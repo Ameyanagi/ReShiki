@@ -68,6 +68,29 @@ setup opens and keeps what you typed there. Finish an inline
 text draft before printing to include the latest text; ⌘P commits that draft.
 Use the dialog's PDF button to save the print result as a PDF.
 
+## Printing in the browser
+
+In the browser editor, press **⌘P** (macOS) or **Ctrl+P** (Windows/Linux), run
+**Print…** from the command palette, or open **Export → Pages & printing** to
+choose **Print…** or **Print selection…**. Printing uses the same frozen page
+snapshot without modifying the drawing, selection or undo history, prepares the
+page PDF in the browser render worker (with local fallback), and hands the PDF
+to the browser's own print dialog through a temporary hidden `blob:` iframe.
+
+Browsers do not report whether you completed or canceled the print dialog.
+ReShiki shows `Opening browser print dialog…` during handoff and reports
+`Browser print dialog requested` once the dialog has been requested, rather
+than claiming print completion or cancellation. The hidden iframe is kept alive
+until `afterprint`, a newer print request or a fallback timer so asynchronous
+browser PDF viewers can finish printing.
+
+If a browser disables built-in PDF viewing (`navigator.pdfViewerEnabled` is
+false), ReShiki reports that it cannot print the PDF and directs you to
+**Export pages as PDF…** instead. If a browser or host page policy (such as a
+restrictive `frame-src` Content-Security-Policy) blocks the print iframe or
+dialog, ReShiki reports the handoff failure; use **Export pages as PDF…** to
+download the page PDF and print it externally.
+
 ## Validation
 
 `tests/pages.rs` checks physical sizes, page ordering, native serialization,
@@ -102,8 +125,8 @@ physical print job was submitted.
 
 ## Remaining work
 
-Native printing is available on Windows and macOS. On Windows use Ctrl+P; Page setup previews the drawing, and the system print dialog selects the printer, pages and copies. Choose Microsoft Print to PDF for a local PDF. See the [Windows guide](windows.md). Physical printer output has not been
-verified; Save to PDF and cancellation have. Printer-specific printable-area
+Native printing is available on Windows and macOS. On Windows use Ctrl+P; Page setup previews the drawing, and the system print dialog selects the printer, pages and copies. Choose Microsoft Print to PDF for a local PDF. See the [Windows guide](windows.md). Browser printing hands the prepared page PDF to the browser's print dialog; browsers without built-in PDF viewing, environments that block the print iframe, and Linux desktop fall back to **Export pages as PDF…**. Physical printer output has not been
+verified; desktop Save to PDF and cancellation have. Printer-specific printable-area
 guides on the canvas, calibrated screen actual-size view, automatic pagination,
 headers/footers and independent sizes for different sheets are not implemented.
 Pages share a uniform paper size and margins. Molecular interchange formats do not preserve this page-layout metadata;

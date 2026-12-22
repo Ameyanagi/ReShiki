@@ -125,20 +125,34 @@ pub async fn exchange_send(
     bytes: &[u8],
     deadline: Duration,
 ) -> Result<Vec<u8>, Failure> {
-    struct Pending(Cancel);
+    exchange_send_with_cancel(job, bytes, Cancel::default(), deadline).await
+}
+
+/// Like [`exchange_send`], with a caller's token visible to the queue even
+/// before the local executor first polls the worker request.
+pub async fn exchange_send_with_cancel(
+    job: &'static str,
+    bytes: &[u8],
+    cancel: Cancel,
+    deadline: Duration,
+) -> Result<Vec<u8>, Failure> {
+    struct Pending(Option<Cancel>);
     impl Drop for Pending {
         fn drop(&mut self) {
-            self.0.stop();
+            if let Some(cancel) = &self.0 {
+                cancel.stop();
+            }
         }
     }
-    let pending = Pending(Cancel::default());
-    let cancel = pending.0.clone();
+    let mut pending = Pending(Some(cancel.clone()));
     let (sender, receiver) = futures_channel::oneshot::channel();
     let bytes = bytes.to_vec();
     wasm_bindgen_futures::spawn_local(async move {
         let _ = sender.send(exchange(job, &bytes, &cancel, deadline).await);
     });
-    receiver.await.unwrap_or(Err(Failure::Cancelled))
+    let result = receiver.await.unwrap_or(Err(Failure::Cancelled));
+    pending.0 = None;
+    result
 }
 
 /// A successful worker is reused. Dropping, cancelling or failing a request

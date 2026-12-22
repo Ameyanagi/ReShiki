@@ -54,6 +54,13 @@ pub struct TextMetrics {
     pub baseline: f32,
 }
 impl Request {
+    fn is_drawing_operation(&self) -> bool {
+        matches!(
+            self.operation.as_str(),
+            "analyze" | "aromatic" | "clean" | "abbreviate" | "fischer" | "fischer_wedge"
+        )
+    }
+
     pub fn import_smiles(text: &str) -> Self {
         Self::import("smiles", text)
     }
@@ -279,6 +286,8 @@ pub struct LocalEngine<B = NativeBackend> {
     chemistry: B,
     native_responses: bool,
     inchi: Option<native_response::Config>,
+    #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+    load_cancel: Option<reshiki_browser_worker::Cancel>,
 }
 
 impl Default for LocalEngine<NativeBackend> {
@@ -287,11 +296,22 @@ impl Default for LocalEngine<NativeBackend> {
             native_responses: true,
             chemistry: NativeBackend,
             inchi: None,
+            #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+            load_cancel: None,
         }
     }
 }
 
 impl LocalEngine<NativeBackend> {
+    /// Tie this browser import to the host's current load.
+    #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+    pub fn for_load(cancel: &reshiki_browser_worker::Cancel) -> Self {
+        Self {
+            load_cancel: Some(cancel.clone()),
+            ..Self::default()
+        }
+    }
+
     /// Try strict analysis first. The inspector can still show the drawn
     /// composition when valence checks or descriptor calculation refuse it.
     pub async fn analyze_properties(
@@ -324,6 +344,8 @@ impl<B: ChemistryEngine> LocalEngine<B> {
             chemistry,
             native_responses: false,
             inchi: None,
+            #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+            load_cancel: None,
         }
     }
 
@@ -334,14 +356,35 @@ impl<B: ChemistryEngine> LocalEngine<B> {
 
 impl<B: ChemistryEngine> ChemistryEngine for LocalEngine<B> {
     async fn execute(&self, mut request: Request) -> Result<Response, String> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
         if request.protocol != PROTOCOL {
             return Err("Unsupported protocol version".into());
         }
+        // Drawing operations never edit calculation records. Keep the originals
+        // across both worker and local JSON round trips, which quantize arrays
+        // for file storage and discard in-memory row and orbital identities.
+        if self.native_responses
+            && request.is_drawing_operation()
+            && let Some(document) = &mut request.document
+        {
+            document.science.check_budget()?;
+            let science = std::mem::take(&mut document.science);
+            let mut response = self.dispatch(request).await?;
+            if let Some(edited) = &mut response.document {
+                edited.science = science;
+            }
+            return Ok(response);
+        }
+        self.dispatch(request).await
+    }
+}
+
+impl<B: ChemistryEngine> LocalEngine<B> {
+    async fn dispatch(&self, mut request: Request) -> Result<Response, String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
         #[cfg(all(target_arch = "wasm32", feature = "browser"))]
         if self.native_responses
             && self.inchi.is_none()
-            && let Some(result) = browser::execute(&request).await
+            && let Some(result) = browser::execute(&request, self.load_cancel.as_ref()).await
         {
             return result;
         }

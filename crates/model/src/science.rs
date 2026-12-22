@@ -388,7 +388,7 @@ impl Science {
     }
 
     /// Refuse a document whose calculation data a file could not hold.
-    pub(crate) fn check_budget(&self) -> Result<(), String> {
+    pub fn check_budget(&self) -> Result<(), String> {
         let records = self.frames.len() + self.attachments.len() + self.results.len();
         if self.heap_bytes() > MAX_SCIENCE_BYTES || records > MAX_SCIENCE_RECORDS {
             return Err(ScienceError::TooLarge.to_string());

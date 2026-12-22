@@ -149,6 +149,17 @@ async function fileWorker(page) {
     // arrives during an active parse, regardless of the machine's speed.
     window.Worker = class extends Worker {
       postMessage(message, ...args) {
+        if (message[0] === "chemistry") {
+          const job = JSON.parse(new TextDecoder().decode(message[1]));
+          if (window.holdChemistry && job.Import) {
+            window.holdChemistry = false;
+            window.blocked = this;
+            return;
+          }
+          if (job.Drawing?.operation === "aromatic") {
+            window.ringEdit = job.Drawing.document;
+          }
+        }
         if (message[0] === "drawing") {
           trace.push(message[1].at(-1) === 0 ? "parse" : "encode");
           if (window.holdDrawing) {
@@ -194,6 +205,80 @@ async function fileWorker(page) {
     3,
   );
   assert.deepEqual(await page.evaluate(() => window.jobs), ["parse", "stopped"]);
+
+  // Supersede an active chemistry import with more loads than the queue can hold.
+  await page.evaluate(() => {
+    window.holdChemistry = true;
+    window.interrupted = window.editor.load("C", "smiles").then(
+      () => "unexpected success",
+      (error) => error.message,
+    );
+  });
+  await page.waitForFunction(() => !!window.blocked);
+  const chemistry = await page.evaluate(async () => {
+    const stale = Array.from({ length: 12 }, () => window.editor.load("CC", "smiles"));
+    const outcomes = Promise.allSettled(stale);
+    await window.editor.load("CCCC", "smiles");
+    return {
+      first: await window.interrupted,
+      failures: (await outcomes).map((r) => r.reason?.message),
+      stopped: !window.blocked,
+      atoms: JSON.parse(await window.editor.save()).atoms.length,
+    };
+  });
+  assert.match(chemistry.first, /newer load/);
+  assert.ok(chemistry.failures.every((message) => /newer load/.test(message)));
+  assert.ok(chemistry.stopped);
+  assert.equal(chemistry.atoms, 4);
+
+  // Select the whole drawing so the ring edit crosses the worker boundary
+  // with the models, while the unrelated calculations stay in the editor.
+  const ethane = await readFile(
+    join(
+      import.meta.dirname,
+      "../../../tests/fixtures/transition-state-endpoints/ethane-desktop-save.rsk",
+    ),
+    "utf8",
+  );
+  const previousScience = await page.evaluate(async (drawing) => {
+    await window.editor.load("c1ccccc1", "smiles");
+    const ring = JSON.parse(await window.editor.save());
+    for (const a of ring.atoms) {
+      drawing.atoms.push({
+        ...a,
+        id: a.id + 100,
+        position: { ...a.position, y: a.position.y + 120 },
+      });
+    }
+    for (const b of ring.bonds) drawing.bonds.push({ ...b, a: b.a + 100, b: b.b + 100 });
+    await window.editor.load(JSON.stringify(drawing), "rsk");
+    return JSON.parse(await window.editor.save()).science;
+  }, JSON.parse(ethane));
+  await page.locator("canvas").focus();
+  const command = await page.evaluate(() =>
+    navigator.platform.includes("Mac") ? "Meta" : "Control",
+  );
+  await page.keyboard.press(command + "+a");
+  await page.keyboard.press(command + "+Alt+k");
+  await page.waitForFunction(() => !!window.ringEdit);
+  assert.equal(await page.evaluate(() => window.ringEdit.atoms.length), 10);
+  assert.equal(await page.evaluate(() => window.ringEdit.models.length), 2);
+  assert.equal(await page.evaluate(() => "science" in window.ringEdit), false);
+  assert.ok(await page.evaluate(() => window.ringEdit.bonds.slice(-6).every((b) => b.order !== 4)));
+  await page.waitForFunction(
+    async () =>
+      JSON.parse(await window.editor.save())
+        .bonds.slice(-6)
+        .every((b) => b.order === 4),
+    null,
+    { polling: 250 },
+  );
+  assert.equal(previousScience.results.length, 2);
+  assert.deepEqual(
+    await page.evaluate(async () => JSON.parse(await window.editor.save()).science),
+    previousScience,
+  );
+
   const result = await page.evaluate(async () => {
     const requests = Array.from({ length: 12 }, () => window.editor.load(window.largeFile, "rsk"));
     const outcomes = await Promise.allSettled(requests);

@@ -36,17 +36,14 @@ impl<'a> Job<'a> {
                 text: Cow::Borrowed(request.text.as_deref()?),
                 options: request.drawing_options,
             }),
-            op
-            @ ("analyze" | "aromatic" | "clean" | "abbreviate" | "fischer" | "fischer_wedge") => {
-                Some(Self::Drawing {
-                    operation: Cow::Borrowed(op),
-                    document: Cow::Borrowed(request.document.as_ref()?),
-                    selected: request.selected_ids.as_deref().map(Cow::Borrowed),
-                    cleanup: request.cleanup,
-                    format: request.format.as_deref().map(Cow::Borrowed),
-                    text: request.text.as_deref().map(Cow::Borrowed),
-                })
-            }
+            op if request.is_drawing_operation() => Some(Self::Drawing {
+                operation: Cow::Borrowed(op),
+                document: Cow::Borrowed(request.document.as_ref()?),
+                selected: request.selected_ids.as_deref().map(Cow::Borrowed),
+                cleanup: request.cleanup,
+                format: request.format.as_deref().map(Cow::Borrowed),
+                text: request.text.as_deref().map(Cow::Borrowed),
+            }),
             _ => None,
         }
     }
@@ -60,7 +57,10 @@ impl<'a> Job<'a> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn dispatch<T: serde::de::DeserializeOwned>(job: Job<'_>) -> Option<Result<T, String>> {
+async fn dispatch<T: serde::de::DeserializeOwned>(
+    job: Job<'_>,
+    cancel: Option<&reshiki_browser_worker::Cancel>,
+) -> Option<Result<T, String>> {
     use reshiki_browser_worker::{self as worker, Failure};
     if !worker::available() {
         return None;
@@ -72,8 +72,9 @@ async fn dispatch<T: serde::de::DeserializeOwned>(job: Job<'_>) -> Option<Result
     let timeout = reshiki_process_heap::policy::Capabilities::detect()
         .resolve()
         .analysis_timeout();
+    let cancel = cancel.cloned().unwrap_or_default();
     Some(
-        match worker::exchange_send("chemistry", &bytes, timeout).await {
+        match worker::exchange_send_with_cancel("chemistry", &bytes, cancel, timeout).await {
             Ok(reply) => serde_json::from_slice(&reply)
                 .unwrap_or_else(|e| Err(format!("Invalid chemistry reply: {e}"))),
             Err(Failure::Unavailable(_)) => return None,
@@ -84,15 +85,18 @@ async fn dispatch<T: serde::de::DeserializeOwned>(job: Job<'_>) -> Option<Result
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) async fn execute(request: &Request) -> Option<Result<Response, String>> {
-    dispatch(Job::request(request)?).await
+pub(super) async fn execute(
+    request: &Request,
+    cancel: Option<&reshiki_browser_worker::Cancel>,
+) -> Option<Result<Response, String>> {
+    dispatch(Job::request(request)?, cancel).await
 }
 
 #[cfg(target_arch = "wasm32")]
 pub(super) async fn properties(
     fragment: &AnalysisFragment,
 ) -> Option<Result<super::PropertyAnalysis, String>> {
-    dispatch(Job::properties(fragment)).await
+    dispatch(Job::properties(fragment), None).await
 }
 
 /// Return chemistry errors in-band, so a refused drawing leaves the worker

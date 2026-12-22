@@ -1058,7 +1058,7 @@ async fn read_drawing(
         let (doc, _) = reshiki::browser_render::native::read(data, cancel).await?;
         return Ok((doc, Vec::new()));
     }
-    formats::read_with_warnings(data, format, &LocalEngine::default()).await
+    formats::read_with_warnings(data, format, &LocalEngine::for_load(cancel)).await
 }
 
 struct PendingLoad(u64);
