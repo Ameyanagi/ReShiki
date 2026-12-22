@@ -297,12 +297,6 @@ impl LocalEngine<NativeBackend> {
         fragment: impl Into<crate::editing::AnalysisFragment>,
     ) -> Result<PropertyAnalysis, String> {
         let fragment = fragment.into();
-        #[cfg(all(target_arch = "wasm32", feature = "browser"))]
-        if self.inchi.is_none()
-            && let Some(result) = browser::properties(&fragment).await
-        {
-            return result;
-        }
         native_response::analyze_properties(fragment, self.inchi.clone()).await
     }
 
