@@ -3,8 +3,11 @@
 On Windows and Linux, an ordinary secondary launch sends its native file paths
 to the running desktop window. The window reuses a pristine Untitled drawing,
 selects an existing native-file tab without reloading its edits, or opens each
-new file in a tab. A launch without files requests restore, focus and user
-attention. Platform activation permission still controls whether focus succeeds.
+new file in a tab. A launch without files asks to bring the window forward.
+Wayland launchers can supply an activation token. The running window uses
+it once, when accepting the request. The compositor decides whether to give
+the window focus. Without a token or activation support the application
+requests restore, focus and user attention.
 
 Every Office, LibreOffice and Microsoft 365 edit launch is a waiting proxy,
 including the first launch. A separate GUI host owns the drawing tab. Each tab
@@ -39,8 +42,11 @@ UI channel, 64 ordinary request records and 32 Office leases including retained
 terminal results. Unix filename bytes and Windows wide units are lossless.
 Relative paths are resolved in the launching process's working directory.
 Native connection/read/write operations have deadlines. UI admission has a
-750 ms acknowledgement wait, ordinary handoff has a two-second budget, and
-uncommitted Office reservations expire after five seconds.
+750 ms acknowledgement wait. Ordinary handoff has a two-second budget.
+An Office proxy allows up to 30 seconds for a GUI process it started to
+finish launching. A different running host still gets two seconds.
+Uncommitted Office reservations expire after five seconds of inactivity.
+A matching retry from the same proxy keeps its pending reservation alive.
 
 UI admission waits for startup readiness and rejects temporarily busy/closing
 states. Accepted reads and foreign-file engine imports block window/tab close

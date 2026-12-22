@@ -1218,7 +1218,7 @@ index 8ca4946..2caa4d6 100644
          render_pass.set_bind_group(0, &self.constants, &[]);
          render_pass.set_bind_group(
 diff --git a/src/triangle.rs b/src/triangle.rs
-index fa5ecb9..bc40400 100644
+index fa5ecb9..b8d9f3b 100644
 --- a/src/triangle.rs
 +++ b/src/triangle.rs
 @@ -31,7 +31,6 @@ pub enum Item {
@@ -1277,8 +1277,25 @@ index fa5ecb9..bc40400 100644
                      batch: cache.downgrade(),
                  });
  
-@@ -328,8 +335,10 @@ fn render<'a>(
+@@ -326,10 +333,27 @@ fn render<'a>(
+                 &mut render_pass,
+             );
          }
++
++        // GL resolves the MSAA attachment as the pass ends, still under the
++        // last mesh's scissor, so earlier clipped meshes would be lost. Widen
++        // it to the layer that the blend below reads. Each mesh scissor lies
++        // within it, and the blend already applies it to the same-size target.
++        if msaa.is_some()
++            && let Some(layer) = bounds.snap()
++        {
++            render_pass.set_scissor_rect(
++                layer.x,
++                layer.y,
++                layer.width,
++                layer.height,
++            );
++        }
      }
  
 -    if let Some((state, pipeline)) = msaa {
@@ -1290,7 +1307,7 @@ index fa5ecb9..bc40400 100644
      }
  }
  
-@@ -371,10 +380,6 @@ impl Layer {
+@@ -371,10 +395,6 @@ impl Layer {
          // Count the total amount of vertices & indices we need to handle
          let count = mesh::attribute_count_of(meshes);
  
@@ -1301,7 +1318,7 @@ index fa5ecb9..bc40400 100644
          let _ = self.index_buffer.resize(device, count.indices);
          let _ = self.solid.vertices.resize(device, count.solid_vertices);
          let _ = self
-@@ -399,38 +404,16 @@ impl Layer {
+@@ -399,38 +419,16 @@ impl Layer {
          }
  
          let mut solid_vertex_offset = 0;
@@ -1341,7 +1358,7 @@ index fa5ecb9..bc40400 100644
              );
  
              match mesh {
-@@ -442,14 +425,6 @@ impl Layer {
+@@ -442,14 +440,6 @@ impl Layer {
                          solid_vertex_offset,
                          &buffers.vertices,
                      );
@@ -1356,7 +1373,7 @@ index fa5ecb9..bc40400 100644
                  }
                  Mesh::Gradient { buffers, .. } => {
                      gradient_vertex_offset += self.gradient.vertices.write(
-@@ -459,17 +434,50 @@ impl Layer {
+@@ -459,17 +449,50 @@ impl Layer {
                          gradient_vertex_offset,
                          &buffers.vertices,
                      );
@@ -1415,7 +1432,7 @@ index fa5ecb9..bc40400 100644
      }
  
      fn render<'a>(
-@@ -489,6 +497,9 @@ impl Layer {
+@@ -489,6 +512,9 @@ impl Layer {
          let mut last_is_solid = None;
  
          for mesh in meshes {
@@ -1425,7 +1442,7 @@ index fa5ecb9..bc40400 100644
              let Some(clip_bounds) = bounds
                  .intersection(&(mesh.clip_bounds() * transformation))
                  .and_then(Rectangle::snap)
-@@ -567,14 +578,11 @@ impl Layer {
+@@ -567,14 +593,11 @@ impl Layer {
              };
  
              render_pass.set_index_buffer(

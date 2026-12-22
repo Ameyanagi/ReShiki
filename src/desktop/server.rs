@@ -5,7 +5,7 @@ use super::{
     UI_REPLY,
     admission::Admission,
     native,
-    protocol::{self, Command, NativePath, Process, Request, Response, Status},
+    protocol::{self, Activation, Command, NativePath, Process, Request, Response, Status},
 };
 use crate::session::{Binding, Lease, Phase};
 use std::{
@@ -188,8 +188,8 @@ impl Core {
             return Status::Busy;
         };
         match request.command {
-            Command::Open { paths } => {
-                self.dispatch_open(records, request.id, request.sender, paths)
+            Command::Open { paths, activation } => {
+                self.dispatch_open(records, request.id, request.sender, paths, activation)
             }
             command @ Command::Prepare { .. } => {
                 self.dispatch_prepare(records, request.id, request.sender, command, peer)
@@ -203,7 +203,9 @@ impl Core {
         id: [u8; 16],
         owner: Process,
         paths: Vec<NativePath>,
+        activation: Option<Activation>,
     ) -> Status {
+        // A retry matches by ID and paths; the first copy's token stays with it.
         if let Some(previous) = records
             .ordinary
             .iter()
@@ -235,7 +237,7 @@ impl Core {
             Ok(files) => files,
             Err(_) => return Status::Rejected,
         };
-        let reply = Admission::new();
+        let reply = Admission::open(activation);
         if self
             .events
             .try_send(Event::Open(files, reply.clone()))
@@ -267,7 +269,7 @@ impl Core {
         // capacity/liveness checks; do not scope Prepare deduplication by owner.
         if let Some(previous) = records
             .sessions
-            .iter()
+            .iter_mut()
             .find(|entry| entry.binding.has_token(token))
         {
             if previous.owner != owner
@@ -281,6 +283,12 @@ impl Core {
                 matches!(lease.phase(), Phase::Closed | Phase::Rejected | Phase::Lost)
             }) {
                 return Status::Rejected;
+            }
+            // The owner's retry shows it still waits, e.g. on a cold GUI that
+            // has not drained its queue yet. PREPARE_EXPIRY is therefore an
+            // idle expiry; an abandoned or expired lease was rejected above.
+            if !previous.committed {
+                previous.created = Instant::now();
             }
             let reply = previous.reply.clone();
             drop(records);

@@ -29,11 +29,12 @@ use sctk::reexports::client::protocol::wl_keyboard::WlKeyboard;
 use sctk::reexports::client::protocol::wl_pointer::WlPointer;
 use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
-use sctk::reexports::client::{Connection, Dispatch, Proxy, QueueHandle};
+use sctk::reexports::client::{Connection, Dispatch, Proxy, QueueHandle, Weak as WaylandWeak};
 use sctk::reexports::protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
     zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
 };
+use sctk::reexports::protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_backend::client::ObjectId;
 
 use crate::mime::{ALLOWED_MIME_TYPES, MimeType};
@@ -64,6 +65,7 @@ struct PrimarySource {
 pub struct State {
     pub primary_selection_manager_state: Option<PrimarySelectionManagerState>,
     pub data_device_manager_state: Option<DataDeviceManagerState>,
+    xdg_activation: Option<XdgActivationV1>,
     pub reply_tx: Sender<Result<String>>,
     pub exit: bool,
     pub exit_requested: bool,
@@ -108,6 +110,8 @@ impl State {
             return None;
         }
 
+        let xdg_activation: Option<XdgActivationV1> = globals.bind(queue_handle, 1..=1, ()).ok();
+
         let seat_state = SeatState::new(globals, queue_handle);
         for seat in seat_state.seats() {
             seats.insert(seat.id(), Default::default());
@@ -119,6 +123,7 @@ impl State {
             primary_selection_manager_state,
             primary_sources: Vec::new(),
             data_device_manager_state,
+            xdg_activation,
             data_sources: Vec::new(),
             exit_handoff: None,
             latest_seat: None,
@@ -174,6 +179,18 @@ impl State {
         }
 
         Some(())
+    }
+
+    pub fn activation_proxy(&self) -> Option<WaylandWeak<XdgActivationV1>> {
+        self.xdg_activation.as_ref().map(Proxy::downgrade)
+    }
+
+    pub fn shutdown(&mut self, connection: &Connection) {
+        self.client.clear_activation();
+        if let Some(activation) = self.xdg_activation.take() {
+            activation.destroy();
+            let _ = connection.flush();
+        }
     }
 
     pub fn begin_exit(&mut self) {
@@ -547,6 +564,27 @@ impl PrimarySelectionSourceHandler for State {
         deleted: &ZwpPrimarySelectionSourceV1,
     ) {
         self.primary_sources.retain(|entry| entry.source.inner() != deleted);
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.client.clear_activation();
+        if let Some(activation) = self.xdg_activation.take() {
+            activation.destroy();
+        }
+    }
+}
+
+impl Dispatch<XdgActivationV1, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &XdgActivationV1,
+        _event: <XdgActivationV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qhandle: &QueueHandle<Self>,
+    ) {
     }
 }
 

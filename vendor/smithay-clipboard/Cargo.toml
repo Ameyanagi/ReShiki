@@ -46,6 +46,9 @@ path = "src/lib.rs"
 [dependencies.futures-channel]
 version = "=0.3.34"
 
+[dependencies.raw-window-handle]
+version = "=0.6.2"
+
 [dependencies.rustix]
 version = "=1.1.4"
 features = ["fs"]

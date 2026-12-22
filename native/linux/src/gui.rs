@@ -2,7 +2,7 @@
 
 use std::sync::Mutex;
 
-use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle};
 use smithay_clipboard::rich::{Client, ReadFailure};
 
 use crate::protocol::{self, Response};
@@ -46,6 +46,24 @@ pub fn initialize_clipboard(window: &(impl HasDisplayHandle + ?Sized)) {
     if let Ok(mut current) = DESKTOP.lock() {
         *current = desktop;
     }
+}
+
+/// Apply a launcher-supplied `xdg_activation_v1` token to an existing Wayland
+/// window through Iced's existing Wayland clipboard owner on the same display.
+/// Returns `false` on X11, unavailable handles, missing global, or stopped owner.
+pub fn activate_wayland_window(
+    window: &(impl HasDisplayHandle + HasWindowHandle + ?Sized),
+    token: &str,
+) -> bool {
+    let Ok(RawDisplayHandle::Wayland(display)) =
+        window.display_handle().map(|handle| handle.as_raw())
+    else {
+        return false;
+    };
+    let Some(client) = Client::for_display(display.display.as_ptr() as usize) else {
+        return false;
+    };
+    client.activate_window(window, token)
 }
 
 fn client() -> Result<Option<Client>, String> {
@@ -145,4 +163,30 @@ pub async fn gui_clipboard_request(input: &[u8]) -> Result<Option<Vec<u8>>, Stri
         return Err("Clipboard response is too large".into());
     }
     Ok(Some(output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raw_window_handle::{DisplayHandle, HandleError, WindowHandle};
+
+    struct UnavailableWindow;
+
+    impl HasDisplayHandle for UnavailableWindow {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Err(HandleError::Unavailable)
+        }
+    }
+
+    impl HasWindowHandle for UnavailableWindow {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            Err(HandleError::Unavailable)
+        }
+    }
+
+    #[test]
+    fn unavailable_window_returns_false_without_panicking() {
+        assert!(!activate_wayland_window(&UnavailableWindow, "sway-token"));
+        assert!(!activate_wayland_window(&UnavailableWindow, ""));
+    }
 }

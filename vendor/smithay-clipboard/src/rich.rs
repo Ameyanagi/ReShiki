@@ -15,7 +15,14 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use futures_channel::oneshot;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use sctk::reexports::calloop::channel::Sender;
+use sctk::reexports::client::protocol::wl_surface::WlSurface;
+use sctk::reexports::client::{Connection, Proxy, Weak as WaylandWeak};
+use sctk::reexports::protocols::xdg::activation::v1::client::xdg_activation_v1::{
+    self, XdgActivationV1,
+};
+use wayland_backend::client::{ObjectId, WaylandError};
 
 use crate::worker::Command;
 
@@ -33,6 +40,7 @@ pub const CLIPBOARD_CHANGED: &str = "The clipboard changed while pasting; paste 
 
 pub(crate) const MARKER_PREFIX: &str = "application/x-reshiki-clipboard-receipt-";
 const MAX_MIME_BYTES: usize = 255;
+const MAX_ACTIVATION_TOKEN_BYTES: usize = 256;
 
 /// MIME aliases can share the same immutable allocation.
 pub type Offer = BTreeMap<String, Arc<[u8]>>;
@@ -131,13 +139,25 @@ pub struct Client {
 
 pub(crate) struct Inner {
     pub sender: Sender<Command>,
+    pub display_key: usize,
     pub stopped: AtomicBool,
     pub ready: AtomicBool,
     pub wake_pending: AtomicBool,
+    activation: Mutex<Option<WaylandWeak<XdgActivationV1>>>,
     sequence: AtomicU64,
     pending: Arc<AtomicUsize>,
     pub memory: Arc<AtomicUsize>,
     pub epoch: u64,
+}
+
+impl Inner {
+    pub(crate) fn set_activation(&self, proxy: Option<WaylandWeak<XdgActivationV1>>) {
+        *self.activation.lock().unwrap_or_else(|error| error.into_inner()) = proxy;
+    }
+
+    pub(crate) fn clear_activation(&self) {
+        *self.activation.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    }
 }
 
 type Registry = Mutex<HashMap<usize, Weak<Inner>>>;
@@ -166,9 +186,11 @@ impl Client {
         static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
         let inner = Arc::new(Inner {
             sender,
+            display_key,
             stopped: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             wake_pending: AtomicBool::new(false),
+            activation: Mutex::new(None),
             sequence: AtomicU64::new(1),
             pending: Arc::new(AtomicUsize::new(0)),
             memory: Arc::new(AtomicUsize::new(0)),
@@ -183,12 +205,87 @@ impl Client {
 
     pub(crate) fn stop(&self, display_key: usize) {
         self.inner.stopped.store(true, Ordering::Release);
+        self.inner.clear_activation();
         let mut entries = registry().lock().unwrap_or_else(|error| error.into_inner());
         if entries
             .get(&display_key)
             .is_some_and(|entry| Weak::ptr_eq(entry, &Arc::downgrade(&self.inner)))
         {
             entries.remove(&display_key);
+        }
+    }
+
+    /// Queues a launcher-supplied `xdg_activation_v1` token for a live Wayland
+    /// surface on the same display owned by this client, then flushes without
+    /// polling or opening another registry. Never stores raw handles or logs
+    /// the token.
+    pub fn activate_window(
+        &self,
+        window: &(impl HasDisplayHandle + HasWindowHandle + ?Sized),
+        token: &str,
+    ) -> bool {
+        if !valid_activation_token(token)
+            || self.inner.stopped.load(Ordering::Acquire)
+            || !self.inner.ready.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        let Ok(display_handle) = window.display_handle() else {
+            return false;
+        };
+        let Ok(window_handle) = window.window_handle() else {
+            return false;
+        };
+        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(surface)) =
+            (display_handle.as_raw(), window_handle.as_raw())
+        else {
+            return false;
+        };
+        if display.display.as_ptr() as usize != self.inner.display_key {
+            return false;
+        }
+        let Some(activation) = self
+            .inner
+            .activation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .and_then(|weak| weak.upgrade().ok())
+        else {
+            return false;
+        };
+        let Some(backend) = activation.backend().upgrade() else {
+            return false;
+        };
+        let conn = Connection::from_backend(backend);
+        // SAFETY: `surface` is borrowed from the live `WindowHandle<'_>` on
+        // this stack frame and belongs to the verified matching `wl_display`.
+        // `ObjectId::from_ptr` checks `wl_proxy_get_class` against `wl_surface`
+        // without adopting or destroying the foreign proxy or modifying its
+        // queue/listener. Both `wl_surface` and `conn` drop before return.
+        let Ok(surface_id) = (unsafe {
+            ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast())
+        }) else {
+            return false;
+        };
+        let Ok(wl_surface) = WlSurface::from_id(&conn, surface_id) else {
+            return false;
+        };
+        if activation
+            .send_request(xdg_activation_v1::Request::Activate {
+                token: token.to_owned(),
+                surface: wl_surface,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        match conn.flush() {
+            Ok(()) => true,
+            Err(WaylandError::Io(err)) => {
+                matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+            },
+            Err(_) => false,
         }
     }
 
@@ -435,6 +532,11 @@ fn validate_generation(generation: Option<&str>) -> io::Result<()> {
         return Err(io::Error::other("Invalid clipboard generation"));
     }
     Ok(())
+}
+
+fn valid_activation_token(token: &str) -> bool {
+    (1..=MAX_ACTIVATION_TOKEN_BYTES).contains(&token.len())
+        && token.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 fn validate_type(mime: &str) -> io::Result<()> {
@@ -758,5 +860,314 @@ mod tests {
         too_many.insert("application/one-more".into(), bytes);
         assert!(StoredOffer::new(too_many, memory.clone(), true).is_err());
         assert_eq!(memory.load(Ordering::Acquire), 1);
+    }
+
+    struct UnavailableWindow;
+    impl HasDisplayHandle for UnavailableWindow {
+        fn display_handle(
+            &self,
+        ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            Err(raw_window_handle::HandleError::Unavailable)
+        }
+    }
+    impl HasWindowHandle for UnavailableWindow {
+        fn window_handle(
+            &self,
+        ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            Err(raw_window_handle::HandleError::Unavailable)
+        }
+    }
+
+    struct X11Window;
+    impl HasDisplayHandle for X11Window {
+        fn display_handle(
+            &self,
+        ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            let raw = RawDisplayHandle::Xlib(raw_window_handle::XlibDisplayHandle::new(None, 0));
+            Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
+        }
+    }
+    impl HasWindowHandle for X11Window {
+        fn window_handle(
+            &self,
+        ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            let raw = RawWindowHandle::Xlib(raw_window_handle::XlibWindowHandle::new(1));
+            Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
+        }
+    }
+
+    struct BorrowedWaylandWindow<'a> {
+        display: std::ptr::NonNull<std::ffi::c_void>,
+        surface: std::ptr::NonNull<std::ffi::c_void>,
+        _marker: std::marker::PhantomData<&'a ()>,
+    }
+    impl HasDisplayHandle for BorrowedWaylandWindow<'_> {
+        fn display_handle(
+            &self,
+        ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            let raw = RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(
+                self.display,
+            ));
+            Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
+        }
+    }
+    impl HasWindowHandle for BorrowedWaylandWindow<'_> {
+        fn window_handle(
+            &self,
+        ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            let raw =
+                RawWindowHandle::Wayland(raw_window_handle::WaylandWindowHandle::new(self.surface));
+            Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
+        }
+    }
+
+    #[derive(Default)]
+    struct MockHost {
+        compositor: Option<u32>,
+    }
+    impl
+        sctk::reexports::client::Dispatch<
+            sctk::reexports::client::protocol::wl_registry::WlRegistry,
+            (),
+        > for MockHost
+    {
+        fn event(
+            state: &mut Self,
+            _: &sctk::reexports::client::protocol::wl_registry::WlRegistry,
+            event: sctk::reexports::client::protocol::wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            _: &sctk::reexports::client::QueueHandle<Self>,
+        ) {
+            if let sctk::reexports::client::protocol::wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+                && interface
+                    == sctk::reexports::client::protocol::wl_compositor::WlCompositor::interface()
+                        .name
+                && version >= 1
+            {
+                state.compositor = Some(name);
+            }
+        }
+    }
+    impl
+        sctk::reexports::client::Dispatch<
+            sctk::reexports::client::protocol::wl_compositor::WlCompositor,
+            (),
+        > for MockHost
+    {
+        fn event(
+            _: &mut Self,
+            _: &sctk::reexports::client::protocol::wl_compositor::WlCompositor,
+            _: <sctk::reexports::client::protocol::wl_compositor::WlCompositor as Proxy>::Event,
+            _: &(),
+            _: &Connection,
+            _: &sctk::reexports::client::QueueHandle<Self>,
+        ) {
+        }
+    }
+    impl sctk::reexports::client::Dispatch<WlSurface, ()> for MockHost {
+        fn event(
+            _: &mut Self,
+            _: &WlSurface,
+            _: <WlSurface as Proxy>::Event,
+            _: &(),
+            _: &Connection,
+            _: &sctk::reexports::client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    #[derive(Default)]
+    struct WireReport {
+        registries: usize,
+        activated: Vec<(String, u32)>,
+        activation_destroyed: usize,
+    }
+
+    fn spawn_wire_server(
+        mut stream: std::os::unix::net::UnixStream,
+        globals: Vec<(u32, &'static str, u32)>,
+    ) -> std::thread::JoinHandle<WireReport> {
+        use std::io::Write;
+        fn read_u32(bytes: &[u8], off: &mut usize) -> u32 {
+            let val = u32::from_ne_bytes(bytes[*off..*off + 4].try_into().unwrap());
+            *off += 4;
+            val
+        }
+        fn read_str(bytes: &[u8], off: &mut usize) -> String {
+            let len = read_u32(bytes, off) as usize;
+            let text = String::from_utf8(bytes[*off..*off + len - 1].to_vec()).unwrap();
+            *off += (len + 3) & !3;
+            text
+        }
+        fn send(stream: &mut std::os::unix::net::UnixStream, obj: u32, op: u16, payload: &[u8]) {
+            let word = (((8 + payload.len()) as u32) << 16) | u32::from(op);
+            let _ = stream.write_all(&obj.to_ne_bytes());
+            let _ = stream.write_all(&word.to_ne_bytes());
+            let _ = stream.write_all(payload);
+        }
+        std::thread::spawn(move || {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut report = WireReport::default();
+            let (mut regs, mut acts) = (HashSet::new(), HashSet::new());
+            let mut header = [0_u8; 8];
+            while stream.read_exact(&mut header).is_ok() {
+                let obj = u32::from_ne_bytes(header[0..4].try_into().unwrap());
+                let word = u32::from_ne_bytes(header[4..8].try_into().unwrap());
+                let (size, op) = ((word >> 16) as usize, (word & 0xffff) as u16);
+                let mut payload = vec![0_u8; size.saturating_sub(8)];
+                if !payload.is_empty() && stream.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                let mut off = 0;
+                if obj == 1 && op == 0 {
+                    let cb = read_u32(&payload, &mut off);
+                    send(&mut stream, cb, 0, &0_u32.to_ne_bytes());
+                    send(&mut stream, 1, 1, &cb.to_ne_bytes());
+                } else if obj == 1 && op == 1 {
+                    let reg = read_u32(&payload, &mut off);
+                    regs.insert(reg);
+                    report.registries += 1;
+                    for &(name, iface, ver) in &globals {
+                        let mut ev = Vec::new();
+                        ev.extend_from_slice(&name.to_ne_bytes());
+                        ev.extend_from_slice(&((iface.len() + 1) as u32).to_ne_bytes());
+                        ev.extend_from_slice(iface.as_bytes());
+                        ev.push(0);
+                        while ev.len() & 3 != 0 {
+                            ev.push(0);
+                        }
+                        ev.extend_from_slice(&ver.to_ne_bytes());
+                        send(&mut stream, reg, 0, &ev);
+                    }
+                } else if regs.contains(&obj) && op == 0 {
+                    let _name = read_u32(&payload, &mut off);
+                    let iface = read_str(&payload, &mut off);
+                    let _ver = read_u32(&payload, &mut off);
+                    let new_id = read_u32(&payload, &mut off);
+                    if iface == "xdg_activation_v1" {
+                        acts.insert(new_id);
+                    }
+                } else if acts.contains(&obj) && op == 2 {
+                    let token = read_str(&payload, &mut off);
+                    let surface = read_u32(&payload, &mut off);
+                    report.activated.push((token, surface));
+                } else if acts.contains(&obj) && op == 0 {
+                    report.activation_destroyed += 1;
+                    send(&mut stream, 1, 1, &obj.to_ne_bytes());
+                }
+            }
+            report
+        })
+    }
+
+    #[test]
+    fn activation_rejects_invalid_tokens_and_non_wayland_handles() {
+        let (key, client, _commands) = ready_client();
+        for bad in ["", "has space", "a\nb", "a\0b", "日本語", &"x".repeat(257)] {
+            assert!(!valid_activation_token(bad));
+        }
+        assert!(valid_activation_token("sway-token-0123"));
+        assert!(!client.activate_window(&UnavailableWindow, "sway-token-0123"));
+        assert!(!client.activate_window(&X11Window, "sway-token-0123"));
+        client.stop(key);
+        assert!(!client.activate_window(&UnavailableWindow, "sway-token-0123"));
+    }
+
+    fn with_wire_clipboard(
+        globals: Vec<(u32, &'static str, u32)>,
+        run: impl FnOnce(&Client, &BorrowedWaylandWindow<'_>, &WlSurface, crate::Clipboard),
+    ) -> Option<WireReport> {
+        let (client_sock, server_sock) = std::os::unix::net::UnixStream::pair().unwrap();
+        let server = spawn_wire_server(server_sock, globals);
+        let conn = match Connection::from_socket(client_sock) {
+            Ok(conn) => conn,
+            Err(sctk::reexports::client::ConnectError::NoWaylandLib) => return None,
+            Err(err) => panic!("unexpected Wayland test connection failure: {err}"),
+        };
+        let mut host_queue = conn.new_event_queue::<MockHost>();
+        let qh = host_queue.handle();
+        let registry = conn.display().get_registry(&qh, ());
+        let mut host = MockHost::default();
+        host_queue.roundtrip(&mut host).unwrap();
+        let comp: sctk::reexports::client::protocol::wl_compositor::WlCompositor =
+            registry.bind(host.compositor.unwrap(), 1, &qh, ());
+        let surface = comp.create_surface(&qh, ());
+        conn.flush().unwrap();
+
+        let display_ptr = conn.backend().display_ptr();
+        let display_key = display_ptr as usize;
+        let clipboard = unsafe { crate::Clipboard::new(display_ptr.cast()) };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let client = loop {
+            if let Some(client) = Client::for_display(display_key) {
+                break client;
+            }
+            assert!(Instant::now() < deadline, "clipboard worker did not become ready");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+
+        let window = BorrowedWaylandWindow {
+            display: std::ptr::NonNull::new(display_ptr.cast()).unwrap(),
+            surface: std::ptr::NonNull::new(surface.id().as_ptr().cast()).unwrap(),
+            _marker: std::marker::PhantomData,
+        };
+        run(&client, &window, &surface, clipboard);
+        assert!(Client::for_display(display_key).is_none());
+
+        drop(surface);
+        drop(host_queue);
+        drop(conn);
+        Some(server.join().unwrap())
+    }
+
+    #[test]
+    fn activation_uses_worker_global_once_and_cleans_up_on_owner_stop() {
+        let mut surface_id = 0;
+        let Some(report) = with_wire_clipboard(
+            vec![
+                (1, "wl_compositor", 4),
+                (2, "wl_data_device_manager", 3),
+                (3, "xdg_activation_v1", 1),
+            ],
+            |client, window, surface, clipboard| {
+                surface_id = surface.id().protocol_id();
+                assert!(client.activate_window(window, "sway-token-1234"));
+                assert!(surface.is_alive());
+                let (other_key, other_client, _other_commands) = ready_client();
+                let weak = client.inner.activation.lock().unwrap().clone();
+                other_client.inner.set_activation(weak);
+                assert_ne!(other_key, window.display.as_ptr() as usize);
+                assert!(!other_client.activate_window(window, "sway-token-wrong"));
+                other_client.stop(other_key);
+                drop(clipboard);
+                assert!(!client.activate_window(window, "sway-token-after-stop"));
+            },
+        ) else {
+            return;
+        };
+        assert_eq!(report.registries, 2);
+        assert_eq!(report.activated, vec![("sway-token-1234".into(), surface_id)]);
+        assert_eq!(report.activation_destroyed, 1);
+    }
+
+    #[test]
+    fn missing_xdg_activation_global_keeps_clipboard_ready_and_returns_false() {
+        let Some(report) = with_wire_clipboard(
+            vec![(1, "wl_compositor", 4), (2, "wl_data_device_manager", 3)],
+            |client, window, _surface, clipboard| {
+                assert!(!client.activate_window(window, "sway-token-missing"));
+                drop(clipboard);
+            },
+        ) else {
+            return;
+        };
+        assert_eq!(report.registries, 2);
+        assert!(report.activated.is_empty());
+        assert_eq!(report.activation_destroyed, 0);
     }
 }

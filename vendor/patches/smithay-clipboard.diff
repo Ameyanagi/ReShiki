@@ -131,7 +131,7 @@ index 6936990..0000000
 -**/*.rs.bk
 -Cargo.lock
 diff --git a/Cargo.toml b/Cargo.toml
-index 7b09850..6c1a4b9 100644
+index 7b09850..de10842 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -11,7 +11,7 @@
@@ -143,7 +143,7 @@ index 7b09850..6c1a4b9 100644
  name = "smithay-clipboard"
  version = "0.7.3"
  authors = [
-@@ -37,17 +37,18 @@ repository = "https://github.com/smithay/smithay-clipboard"
+@@ -37,17 +37,21 @@ repository = "https://github.com/smithay/smithay-clipboard"
  [features]
  default = ["dlopen"]
  dlopen = ["wayland-backend/dlopen"]
@@ -161,13 +161,16 @@ index 7b09850..6c1a4b9 100644
  
 -[dependencies.libc]
 -version = "0.2.149"
++[dependencies.raw-window-handle]
++version = "=0.6.2"
++
 +[dependencies.rustix]
 +version = "=1.1.4"
 +features = ["fs"]
  
  [dependencies.sctk]
  version = "0.20.0"
-@@ -59,12 +60,3 @@ package = "smithay-client-toolkit"
+@@ -59,12 +63,3 @@ package = "smithay-client-toolkit"
  version = "0.3.5"
  features = ["client_system"]
  default-features = false
@@ -182,10 +185,10 @@ index 7b09850..6c1a4b9 100644
 -package = "smithay-client-toolkit"
 diff --git b/UPSTREAM.json b/UPSTREAM.json
 new file mode 100644
-index 0000000..f9d2904
+index 0000000..e150a11
 --- /dev/null
 +++ b/UPSTREAM.json
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,34 @@
 +{
 +  "upstream": "https://github.com/Smithay/smithay-clipboard",
 +  "version": "0.7.3",
@@ -206,8 +209,10 @@ index 0000000..f9d2904
 +    "src/mime.rs": "2d42f2c147d6ae93d53197f1eda57335f64e9af71e507415c3e89369a22cf0ce",
 +    "examples/clipboard.rs": "771a50a8458fc4bb74dd0895220e3b7ed8ce95dae601a342a2ae273fcbb2c09a"
 +  },
-+  "purpose": "Bounded asynchronous multi-MIME requests through the existing Iced-owned standard Wayland data-device connection. A command-only weak registry avoids a second data device or extending foreign display lifetime.",
++  "purpose": "Share Iced's Wayland connection for bounded multi-MIME clipboard requests and activation of an existing window, without keeping the foreign display alive.",
 +  "local_changes": [
++    "src/state.rs and src/worker.rs bind xdg_activation_v1 once when available and release it on worker shutdown.",
++    "src/rich.rs uses the weak activation proxy and the live window's borrowed handles to forward a launcher token on the same display. Cargo.toml adds raw-window-handle for these borrows.",
 +    "Rich client lookup and per-request cancellation/completion",
 +    "Positive selection-offer generation receipt before successful Copy/Cut",
 +    "Immutable per-source MIME buffers and bounded nonblocking transfers",
@@ -314,10 +319,10 @@ index 0000000..6978c8d
 +}
 diff --git b/src/rich.rs b/src/rich.rs
 new file mode 100644
-index 0000000..d4c1581
+index 0000000..32a2809
 --- /dev/null
 +++ b/src/rich.rs
-@@ -0,0 +1,762 @@
+@@ -0,0 +1,1173 @@
 +//! Bounded binary clipboard requests through an existing GUI-owned connection.
 +//!
 +//! A [`Client`] contains only a command sender. The original [`crate::Clipboard`]
@@ -335,7 +340,14 @@ index 0000000..d4c1581
 +use std::time::{Duration, Instant};
 +
 +use futures_channel::oneshot;
++use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 +use sctk::reexports::calloop::channel::Sender;
++use sctk::reexports::client::protocol::wl_surface::WlSurface;
++use sctk::reexports::client::{Connection, Proxy, Weak as WaylandWeak};
++use sctk::reexports::protocols::xdg::activation::v1::client::xdg_activation_v1::{
++    self, XdgActivationV1,
++};
++use wayland_backend::client::{ObjectId, WaylandError};
 +
 +use crate::worker::Command;
 +
@@ -353,6 +365,7 @@ index 0000000..d4c1581
 +
 +pub(crate) const MARKER_PREFIX: &str = "application/x-reshiki-clipboard-receipt-";
 +const MAX_MIME_BYTES: usize = 255;
++const MAX_ACTIVATION_TOKEN_BYTES: usize = 256;
 +
 +/// MIME aliases can share the same immutable allocation.
 +pub type Offer = BTreeMap<String, Arc<[u8]>>;
@@ -451,13 +464,25 @@ index 0000000..d4c1581
 +
 +pub(crate) struct Inner {
 +    pub sender: Sender<Command>,
++    pub display_key: usize,
 +    pub stopped: AtomicBool,
 +    pub ready: AtomicBool,
 +    pub wake_pending: AtomicBool,
++    activation: Mutex<Option<WaylandWeak<XdgActivationV1>>>,
 +    sequence: AtomicU64,
 +    pending: Arc<AtomicUsize>,
 +    pub memory: Arc<AtomicUsize>,
 +    pub epoch: u64,
++}
++
++impl Inner {
++    pub(crate) fn set_activation(&self, proxy: Option<WaylandWeak<XdgActivationV1>>) {
++        *self.activation.lock().unwrap_or_else(|error| error.into_inner()) = proxy;
++    }
++
++    pub(crate) fn clear_activation(&self) {
++        *self.activation.lock().unwrap_or_else(|error| error.into_inner()) = None;
++    }
 +}
 +
 +type Registry = Mutex<HashMap<usize, Weak<Inner>>>;
@@ -486,9 +511,11 @@ index 0000000..d4c1581
 +        static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 +        let inner = Arc::new(Inner {
 +            sender,
++            display_key,
 +            stopped: AtomicBool::new(false),
 +            ready: AtomicBool::new(false),
 +            wake_pending: AtomicBool::new(false),
++            activation: Mutex::new(None),
 +            sequence: AtomicU64::new(1),
 +            pending: Arc::new(AtomicUsize::new(0)),
 +            memory: Arc::new(AtomicUsize::new(0)),
@@ -503,12 +530,87 @@ index 0000000..d4c1581
 +
 +    pub(crate) fn stop(&self, display_key: usize) {
 +        self.inner.stopped.store(true, Ordering::Release);
++        self.inner.clear_activation();
 +        let mut entries = registry().lock().unwrap_or_else(|error| error.into_inner());
 +        if entries
 +            .get(&display_key)
 +            .is_some_and(|entry| Weak::ptr_eq(entry, &Arc::downgrade(&self.inner)))
 +        {
 +            entries.remove(&display_key);
++        }
++    }
++
++    /// Queues a launcher-supplied `xdg_activation_v1` token for a live Wayland
++    /// surface on the same display owned by this client, then flushes without
++    /// polling or opening another registry. Never stores raw handles or logs
++    /// the token.
++    pub fn activate_window(
++        &self,
++        window: &(impl HasDisplayHandle + HasWindowHandle + ?Sized),
++        token: &str,
++    ) -> bool {
++        if !valid_activation_token(token)
++            || self.inner.stopped.load(Ordering::Acquire)
++            || !self.inner.ready.load(Ordering::Acquire)
++        {
++            return false;
++        }
++        let Ok(display_handle) = window.display_handle() else {
++            return false;
++        };
++        let Ok(window_handle) = window.window_handle() else {
++            return false;
++        };
++        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(surface)) =
++            (display_handle.as_raw(), window_handle.as_raw())
++        else {
++            return false;
++        };
++        if display.display.as_ptr() as usize != self.inner.display_key {
++            return false;
++        }
++        let Some(activation) = self
++            .inner
++            .activation
++            .lock()
++            .unwrap_or_else(|error| error.into_inner())
++            .as_ref()
++            .and_then(|weak| weak.upgrade().ok())
++        else {
++            return false;
++        };
++        let Some(backend) = activation.backend().upgrade() else {
++            return false;
++        };
++        let conn = Connection::from_backend(backend);
++        // SAFETY: `surface` is borrowed from the live `WindowHandle<'_>` on
++        // this stack frame and belongs to the verified matching `wl_display`.
++        // `ObjectId::from_ptr` checks `wl_proxy_get_class` against `wl_surface`
++        // without adopting or destroying the foreign proxy or modifying its
++        // queue/listener. Both `wl_surface` and `conn` drop before return.
++        let Ok(surface_id) = (unsafe {
++            ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast())
++        }) else {
++            return false;
++        };
++        let Ok(wl_surface) = WlSurface::from_id(&conn, surface_id) else {
++            return false;
++        };
++        if activation
++            .send_request(xdg_activation_v1::Request::Activate {
++                token: token.to_owned(),
++                surface: wl_surface,
++            })
++            .is_err()
++        {
++            return false;
++        }
++        match conn.flush() {
++            Ok(()) => true,
++            Err(WaylandError::Io(err)) => {
++                matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
++            },
++            Err(_) => false,
 +        }
 +    }
 +
@@ -755,6 +857,11 @@ index 0000000..d4c1581
 +        return Err(io::Error::other("Invalid clipboard generation"));
 +    }
 +    Ok(())
++}
++
++fn valid_activation_token(token: &str) -> bool {
++    (1..=MAX_ACTIVATION_TOKEN_BYTES).contains(&token.len())
++        && token.bytes().all(|byte| byte.is_ascii_graphic())
 +}
 +
 +fn validate_type(mime: &str) -> io::Result<()> {
@@ -1078,6 +1185,315 @@ index 0000000..d4c1581
 +        too_many.insert("application/one-more".into(), bytes);
 +        assert!(StoredOffer::new(too_many, memory.clone(), true).is_err());
 +        assert_eq!(memory.load(Ordering::Acquire), 1);
++    }
++
++    struct UnavailableWindow;
++    impl HasDisplayHandle for UnavailableWindow {
++        fn display_handle(
++            &self,
++        ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
++            Err(raw_window_handle::HandleError::Unavailable)
++        }
++    }
++    impl HasWindowHandle for UnavailableWindow {
++        fn window_handle(
++            &self,
++        ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
++            Err(raw_window_handle::HandleError::Unavailable)
++        }
++    }
++
++    struct X11Window;
++    impl HasDisplayHandle for X11Window {
++        fn display_handle(
++            &self,
++        ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
++            let raw = RawDisplayHandle::Xlib(raw_window_handle::XlibDisplayHandle::new(None, 0));
++            Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
++        }
++    }
++    impl HasWindowHandle for X11Window {
++        fn window_handle(
++            &self,
++        ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
++            let raw = RawWindowHandle::Xlib(raw_window_handle::XlibWindowHandle::new(1));
++            Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
++        }
++    }
++
++    struct BorrowedWaylandWindow<'a> {
++        display: std::ptr::NonNull<std::ffi::c_void>,
++        surface: std::ptr::NonNull<std::ffi::c_void>,
++        _marker: std::marker::PhantomData<&'a ()>,
++    }
++    impl HasDisplayHandle for BorrowedWaylandWindow<'_> {
++        fn display_handle(
++            &self,
++        ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
++            let raw = RawDisplayHandle::Wayland(raw_window_handle::WaylandDisplayHandle::new(
++                self.display,
++            ));
++            Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(raw) })
++        }
++    }
++    impl HasWindowHandle for BorrowedWaylandWindow<'_> {
++        fn window_handle(
++            &self,
++        ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
++            let raw =
++                RawWindowHandle::Wayland(raw_window_handle::WaylandWindowHandle::new(self.surface));
++            Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw) })
++        }
++    }
++
++    #[derive(Default)]
++    struct MockHost {
++        compositor: Option<u32>,
++    }
++    impl
++        sctk::reexports::client::Dispatch<
++            sctk::reexports::client::protocol::wl_registry::WlRegistry,
++            (),
++        > for MockHost
++    {
++        fn event(
++            state: &mut Self,
++            _: &sctk::reexports::client::protocol::wl_registry::WlRegistry,
++            event: sctk::reexports::client::protocol::wl_registry::Event,
++            _: &(),
++            _: &Connection,
++            _: &sctk::reexports::client::QueueHandle<Self>,
++        ) {
++            if let sctk::reexports::client::protocol::wl_registry::Event::Global {
++                name,
++                interface,
++                version,
++            } = event
++                && interface
++                    == sctk::reexports::client::protocol::wl_compositor::WlCompositor::interface()
++                        .name
++                && version >= 1
++            {
++                state.compositor = Some(name);
++            }
++        }
++    }
++    impl
++        sctk::reexports::client::Dispatch<
++            sctk::reexports::client::protocol::wl_compositor::WlCompositor,
++            (),
++        > for MockHost
++    {
++        fn event(
++            _: &mut Self,
++            _: &sctk::reexports::client::protocol::wl_compositor::WlCompositor,
++            _: <sctk::reexports::client::protocol::wl_compositor::WlCompositor as Proxy>::Event,
++            _: &(),
++            _: &Connection,
++            _: &sctk::reexports::client::QueueHandle<Self>,
++        ) {
++        }
++    }
++    impl sctk::reexports::client::Dispatch<WlSurface, ()> for MockHost {
++        fn event(
++            _: &mut Self,
++            _: &WlSurface,
++            _: <WlSurface as Proxy>::Event,
++            _: &(),
++            _: &Connection,
++            _: &sctk::reexports::client::QueueHandle<Self>,
++        ) {
++        }
++    }
++
++    #[derive(Default)]
++    struct WireReport {
++        registries: usize,
++        activated: Vec<(String, u32)>,
++        activation_destroyed: usize,
++    }
++
++    fn spawn_wire_server(
++        mut stream: std::os::unix::net::UnixStream,
++        globals: Vec<(u32, &'static str, u32)>,
++    ) -> std::thread::JoinHandle<WireReport> {
++        use std::io::Write;
++        fn read_u32(bytes: &[u8], off: &mut usize) -> u32 {
++            let val = u32::from_ne_bytes(bytes[*off..*off + 4].try_into().unwrap());
++            *off += 4;
++            val
++        }
++        fn read_str(bytes: &[u8], off: &mut usize) -> String {
++            let len = read_u32(bytes, off) as usize;
++            let text = String::from_utf8(bytes[*off..*off + len - 1].to_vec()).unwrap();
++            *off += (len + 3) & !3;
++            text
++        }
++        fn send(stream: &mut std::os::unix::net::UnixStream, obj: u32, op: u16, payload: &[u8]) {
++            let word = (((8 + payload.len()) as u32) << 16) | u32::from(op);
++            let _ = stream.write_all(&obj.to_ne_bytes());
++            let _ = stream.write_all(&word.to_ne_bytes());
++            let _ = stream.write_all(payload);
++        }
++        std::thread::spawn(move || {
++            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
++            let mut report = WireReport::default();
++            let (mut regs, mut acts) = (HashSet::new(), HashSet::new());
++            let mut header = [0_u8; 8];
++            while stream.read_exact(&mut header).is_ok() {
++                let obj = u32::from_ne_bytes(header[0..4].try_into().unwrap());
++                let word = u32::from_ne_bytes(header[4..8].try_into().unwrap());
++                let (size, op) = ((word >> 16) as usize, (word & 0xffff) as u16);
++                let mut payload = vec![0_u8; size.saturating_sub(8)];
++                if !payload.is_empty() && stream.read_exact(&mut payload).is_err() {
++                    break;
++                }
++                let mut off = 0;
++                if obj == 1 && op == 0 {
++                    let cb = read_u32(&payload, &mut off);
++                    send(&mut stream, cb, 0, &0_u32.to_ne_bytes());
++                    send(&mut stream, 1, 1, &cb.to_ne_bytes());
++                } else if obj == 1 && op == 1 {
++                    let reg = read_u32(&payload, &mut off);
++                    regs.insert(reg);
++                    report.registries += 1;
++                    for &(name, iface, ver) in &globals {
++                        let mut ev = Vec::new();
++                        ev.extend_from_slice(&name.to_ne_bytes());
++                        ev.extend_from_slice(&((iface.len() + 1) as u32).to_ne_bytes());
++                        ev.extend_from_slice(iface.as_bytes());
++                        ev.push(0);
++                        while ev.len() & 3 != 0 {
++                            ev.push(0);
++                        }
++                        ev.extend_from_slice(&ver.to_ne_bytes());
++                        send(&mut stream, reg, 0, &ev);
++                    }
++                } else if regs.contains(&obj) && op == 0 {
++                    let _name = read_u32(&payload, &mut off);
++                    let iface = read_str(&payload, &mut off);
++                    let _ver = read_u32(&payload, &mut off);
++                    let new_id = read_u32(&payload, &mut off);
++                    if iface == "xdg_activation_v1" {
++                        acts.insert(new_id);
++                    }
++                } else if acts.contains(&obj) && op == 2 {
++                    let token = read_str(&payload, &mut off);
++                    let surface = read_u32(&payload, &mut off);
++                    report.activated.push((token, surface));
++                } else if acts.contains(&obj) && op == 0 {
++                    report.activation_destroyed += 1;
++                    send(&mut stream, 1, 1, &obj.to_ne_bytes());
++                }
++            }
++            report
++        })
++    }
++
++    #[test]
++    fn activation_rejects_invalid_tokens_and_non_wayland_handles() {
++        let (key, client, _commands) = ready_client();
++        for bad in ["", "has space", "a\nb", "a\0b", "日本語", &"x".repeat(257)] {
++            assert!(!valid_activation_token(bad));
++        }
++        assert!(valid_activation_token("sway-token-0123"));
++        assert!(!client.activate_window(&UnavailableWindow, "sway-token-0123"));
++        assert!(!client.activate_window(&X11Window, "sway-token-0123"));
++        client.stop(key);
++        assert!(!client.activate_window(&UnavailableWindow, "sway-token-0123"));
++    }
++
++    fn with_wire_clipboard(
++        globals: Vec<(u32, &'static str, u32)>,
++        run: impl FnOnce(&Client, &BorrowedWaylandWindow<'_>, &WlSurface, crate::Clipboard),
++    ) -> Option<WireReport> {
++        let (client_sock, server_sock) = std::os::unix::net::UnixStream::pair().unwrap();
++        let server = spawn_wire_server(server_sock, globals);
++        let conn = match Connection::from_socket(client_sock) {
++            Ok(conn) => conn,
++            Err(sctk::reexports::client::ConnectError::NoWaylandLib) => return None,
++            Err(err) => panic!("unexpected Wayland test connection failure: {err}"),
++        };
++        let mut host_queue = conn.new_event_queue::<MockHost>();
++        let qh = host_queue.handle();
++        let registry = conn.display().get_registry(&qh, ());
++        let mut host = MockHost::default();
++        host_queue.roundtrip(&mut host).unwrap();
++        let comp: sctk::reexports::client::protocol::wl_compositor::WlCompositor =
++            registry.bind(host.compositor.unwrap(), 1, &qh, ());
++        let surface = comp.create_surface(&qh, ());
++        conn.flush().unwrap();
++
++        let display_ptr = conn.backend().display_ptr();
++        let display_key = display_ptr as usize;
++        let clipboard = unsafe { crate::Clipboard::new(display_ptr.cast()) };
++        let deadline = Instant::now() + Duration::from_secs(2);
++        let client = loop {
++            if let Some(client) = Client::for_display(display_key) {
++                break client;
++            }
++            assert!(Instant::now() < deadline, "clipboard worker did not become ready");
++            std::thread::sleep(Duration::from_millis(5));
++        };
++
++        let window = BorrowedWaylandWindow {
++            display: std::ptr::NonNull::new(display_ptr.cast()).unwrap(),
++            surface: std::ptr::NonNull::new(surface.id().as_ptr().cast()).unwrap(),
++            _marker: std::marker::PhantomData,
++        };
++        run(&client, &window, &surface, clipboard);
++        assert!(Client::for_display(display_key).is_none());
++
++        drop(surface);
++        drop(host_queue);
++        drop(conn);
++        Some(server.join().unwrap())
++    }
++
++    #[test]
++    fn activation_uses_worker_global_once_and_cleans_up_on_owner_stop() {
++        let mut surface_id = 0;
++        let Some(report) = with_wire_clipboard(
++            vec![
++                (1, "wl_compositor", 4),
++                (2, "wl_data_device_manager", 3),
++                (3, "xdg_activation_v1", 1),
++            ],
++            |client, window, surface, clipboard| {
++                surface_id = surface.id().protocol_id();
++                assert!(client.activate_window(window, "sway-token-1234"));
++                assert!(surface.is_alive());
++                let (other_key, other_client, _other_commands) = ready_client();
++                let weak = client.inner.activation.lock().unwrap().clone();
++                other_client.inner.set_activation(weak);
++                assert_ne!(other_key, window.display.as_ptr() as usize);
++                assert!(!other_client.activate_window(window, "sway-token-wrong"));
++                other_client.stop(other_key);
++                drop(clipboard);
++                assert!(!client.activate_window(window, "sway-token-after-stop"));
++            },
++        ) else {
++            return;
++        };
++        assert_eq!(report.registries, 2);
++        assert_eq!(report.activated, vec![("sway-token-1234".into(), surface_id)]);
++        assert_eq!(report.activation_destroyed, 1);
++    }
++
++    #[test]
++    fn missing_xdg_activation_global_keeps_clipboard_ready_and_returns_false() {
++        let Some(report) = with_wire_clipboard(
++            vec![(1, "wl_compositor", 4), (2, "wl_data_device_manager", 3)],
++            |client, window, _surface, clipboard| {
++                assert!(!client.activate_window(window, "sway-token-missing"));
++                drop(clipboard);
++            },
++        ) else {
++            return;
++        };
++        assert_eq!(report.registries, 2);
++        assert!(report.activated.is_empty());
++        assert_eq!(report.activation_destroyed, 0);
 +    }
 +}
 diff --git b/src/state/binary.rs b/src/state/binary.rs
@@ -2239,7 +2655,7 @@ index 0000000..859cfa7
 +    }
 +}
 diff --git a/src/state.rs b/src/state.rs
-index 866c51e..dc8e0b2 100644
+index 866c51e..e041694 100644
 --- a/src/state.rs
 +++ b/src/state.rs
 @@ -1,10 +1,9 @@
@@ -2272,8 +2688,17 @@ index 866c51e..dc8e0b2 100644
  use sctk::reexports::client::globals::GlobalList;
  use sctk::reexports::client::protocol::wl_data_device::WlDataDevice;
  use sctk::reexports::client::protocol::wl_data_device_manager::DndAction;
-@@ -37,13 +36,37 @@ use sctk::reexports::protocols::wp::primary_selection::zv1::client::{
+@@ -30,20 +29,46 @@ use sctk::reexports::client::protocol::wl_keyboard::WlKeyboard;
+ use sctk::reexports::client::protocol::wl_pointer::WlPointer;
+ use sctk::reexports::client::protocol::wl_seat::WlSeat;
+ use sctk::reexports::client::protocol::wl_surface::WlSurface;
+-use sctk::reexports::client::{Connection, Dispatch, Proxy, QueueHandle};
++use sctk::reexports::client::{Connection, Dispatch, Proxy, QueueHandle, Weak as WaylandWeak};
+ use sctk::reexports::protocols::wp::primary_selection::zv1::client::{
+     zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+     zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
  };
++use sctk::reexports::protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
  use wayland_backend::client::ObjectId;
  
 -use crate::mime::{ALLOWED_MIME_TYPES, MimeType, normalize_to_lf};
@@ -2305,13 +2730,14 @@ index 866c51e..dc8e0b2 100644
  pub struct State {
      pub primary_selection_manager_state: Option<PrimarySelectionManagerState>,
      pub data_device_manager_state: Option<DataDeviceManagerState>,
++    xdg_activation: Option<XdgActivationV1>,
      pub reply_tx: Sender<Result<String>>,
      pub exit: bool,
 +    pub exit_requested: bool,
  
      registry_state: RegistryState,
      seat_state: SeatState,
-@@ -54,12 +77,13 @@ pub struct State {
+@@ -54,12 +79,13 @@ pub struct State {
  
      loop_handle: LoopHandle<'static, Self>,
      queue_handle: QueueHandle<Self>,
@@ -2331,7 +2757,7 @@ index 866c51e..dc8e0b2 100644
  }
  
  impl State {
-@@ -69,6 +93,7 @@ impl State {
+@@ -69,6 +95,7 @@ impl State {
          queue_handle: &QueueHandle<Self>,
          loop_handle: LoopHandle<'static, Self>,
          reply_tx: Sender<Result<String>>,
@@ -2339,7 +2765,16 @@ index 866c51e..dc8e0b2 100644
      ) -> Option<Self> {
          // NOTE: while it's mutable, it's not part of the hash compute.
          #[allow(clippy::mutable_key_type)]
-@@ -90,19 +115,23 @@ impl State {
+@@ -83,6 +110,8 @@ impl State {
+             return None;
+         }
+ 
++        let xdg_activation: Option<XdgActivationV1> = globals.bind(queue_handle, 1..=1, ()).ok();
++
+         let seat_state = SeatState::new(globals, queue_handle);
+         for seat in seat_state.seats() {
+             seats.insert(seat.id(), Default::default());
+@@ -90,19 +119,24 @@ impl State {
  
          Some(Self {
              registry_state: RegistryState::new(globals),
@@ -2349,6 +2784,7 @@ index 866c51e..dc8e0b2 100644
              primary_selection_manager_state,
              primary_sources: Vec::new(),
              data_device_manager_state,
++            xdg_activation,
              data_sources: Vec::new(),
 +            exit_handoff: None,
              latest_seat: None,
@@ -2365,7 +2801,7 @@ index 866c51e..dc8e0b2 100644
          })
      }
  
-@@ -113,34 +142,86 @@ impl State {
+@@ -113,34 +147,98 @@ impl State {
          let latest = self.latest_seat.as_ref()?;
          let seat = self.seats.get_mut(latest)?;
  
@@ -2412,6 +2848,18 @@ index 866c51e..dc8e0b2 100644
          Some(())
      }
  
++    pub fn activation_proxy(&self) -> Option<WaylandWeak<XdgActivationV1>> {
++        self.xdg_activation.as_ref().map(Proxy::downgrade)
++    }
++
++    pub fn shutdown(&mut self, connection: &Connection) {
++        self.client.clear_activation();
++        if let Some(activation) = self.xdg_activation.take() {
++            activation.destroy();
++            let _ = connection.flush();
++        }
++    }
++
 +    pub fn begin_exit(&mut self) {
 +        self.exit = self.start_exit_handoff().is_none();
 +    }
@@ -2461,7 +2909,7 @@ index 866c51e..dc8e0b2 100644
      /// Load selection for the given target.
      pub fn load_selection(&mut self, ty: SelectionTarget) -> Result<()> {
          let latest = self
-@@ -161,6 +242,10 @@ impl State {
+@@ -161,6 +259,10 @@ impl State {
                      .and_then(|data| data.data().selection_offer())
                      .ok_or_else(|| Error::other("selection is empty"))?;
  
@@ -2472,7 +2920,7 @@ index 866c51e..dc8e0b2 100644
                  let mime_type =
                      selection.with_mime_types(MimeType::find_allowed).ok_or_else(|| {
                          Error::new(ErrorKind::NotFound, "supported mime-type is not found")
-@@ -190,85 +275,12 @@ impl State {
+@@ -190,85 +292,12 @@ impl State {
              },
          };
  
@@ -2562,7 +3010,7 @@ index 866c51e..dc8e0b2 100644
  }
  
  impl SeatHandler for State {
-@@ -331,12 +343,15 @@ impl SeatHandler for State {
+@@ -331,12 +360,15 @@ impl SeatHandler for State {
              Capability::Keyboard => {
                  seat_state.data_device = None;
                  seat_state.primary_device = None;
@@ -2578,7 +3026,7 @@ index 866c51e..dc8e0b2 100644
              },
              Capability::Pointer => {
                  if let Some(pointer) = seat_state.pointer.take() {
-@@ -351,6 +366,7 @@ impl SeatHandler for State {
+@@ -351,6 +383,7 @@ impl SeatHandler for State {
  
      fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
          self.seats.remove(&seat.id());
@@ -2586,7 +3034,7 @@ index 866c51e..dc8e0b2 100644
      }
  }
  
-@@ -407,7 +423,9 @@ impl DataDeviceHandler for State {
+@@ -407,7 +440,9 @@ impl DataDeviceHandler for State {
      fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
  
      // The selection is finished and ready to be used.
@@ -2597,7 +3045,7 @@ index 866c51e..dc8e0b2 100644
  }
  
  impl DataSourceHandler for State {
-@@ -415,15 +433,36 @@ impl DataSourceHandler for State {
+@@ -415,15 +450,36 @@ impl DataSourceHandler for State {
          &mut self,
          _: &Connection,
          _: &QueueHandle<Self>,
@@ -2637,7 +3085,7 @@ index 866c51e..dc8e0b2 100644
      }
  
      fn accept_mime(
-@@ -485,11 +524,20 @@ impl PrimarySelectionSourceHandler for State {
+@@ -485,11 +541,20 @@ impl PrimarySelectionSourceHandler for State {
          &mut self,
          _: &Connection,
          _: &QueueHandle<Self>,
@@ -2660,16 +3108,37 @@ index 866c51e..dc8e0b2 100644
      }
  
      fn cancelled(
-@@ -498,7 +546,7 @@ impl PrimarySelectionSourceHandler for State {
+@@ -498,7 +563,28 @@ impl PrimarySelectionSourceHandler for State {
          _: &QueueHandle<Self>,
          deleted: &ZwpPrimarySelectionSourceV1,
      ) {
 -        self.primary_sources.retain(|source| source.inner() != deleted)
 +        self.primary_sources.retain(|entry| entry.source.inner() != deleted);
++    }
++}
++
++impl Drop for State {
++    fn drop(&mut self) {
++        self.client.clear_activation();
++        if let Some(activation) = self.xdg_activation.take() {
++            activation.destroy();
++        }
++    }
++}
++
++impl Dispatch<XdgActivationV1, ()> for State {
++    fn event(
++        _state: &mut Self,
++        _proxy: &XdgActivationV1,
++        _event: <XdgActivationV1 as Proxy>::Event,
++        _data: &(),
++        _conn: &Connection,
++        _qhandle: &QueueHandle<Self>,
++    ) {
      }
  }
  
-@@ -525,10 +573,12 @@ impl Dispatch<WlKeyboard, ObjectId, State> for State {
+@@ -525,10 +611,12 @@ impl Dispatch<WlKeyboard, ObjectId, State> for State {
              WlKeyboardEvent::Enter { serial, .. } => {
                  seat_state.latest_serial = serial;
                  seat_state.has_focus = true;
@@ -2682,7 +3151,7 @@ index 866c51e..dc8e0b2 100644
              },
              _ => (),
          }
-@@ -537,7 +587,6 @@ impl Dispatch<WlKeyboard, ObjectId, State> for State {
+@@ -537,7 +625,6 @@ impl Dispatch<WlKeyboard, ObjectId, State> for State {
  
  delegate_seat!(State);
  delegate_pointer!(State);
@@ -2690,7 +3159,7 @@ index 866c51e..dc8e0b2 100644
  delegate_primary_selection!(State);
  delegate_registry!(State);
  
-@@ -577,17 +626,8 @@ impl Drop for ClipboardSeatState {
+@@ -577,17 +664,8 @@ impl Drop for ClipboardSeatState {
      }
  }
  
@@ -2712,7 +3181,7 @@ index 866c51e..dc8e0b2 100644
      Ok(())
  }
 diff --git a/src/worker.rs b/src/worker.rs
-index 4906495..3c6f547 100644
+index 4906495..d3c647d 100644
 --- a/src/worker.rs
 +++ b/src/worker.rs
 @@ -1,5 +1,6 @@
@@ -2761,7 +3230,7 @@ index 4906495..3c6f547 100644
      /// Shutdown the worker.
      Exit,
  }
-@@ -45,57 +51,98 @@ fn worker_impl(
+@@ -45,23 +51,42 @@ fn worker_impl(
      connection: Connection,
      rx_chan: Channel<Command>,
      reply_tx: Sender<Result<String>>,
@@ -2773,6 +3242,7 @@ index 4906495..3c6f547 100644
 +        fn drop(&mut self) {
 +            self.0.ready.store(false, Ordering::Release);
 +            self.0.stopped.store(true, Ordering::Release);
++            self.0.clear_activation();
 +        }
 +    }
 +    let _stop = StopOnExit(client.clone());
@@ -2808,34 +3278,13 @@ index 4906495..3c6f547 100644
              if let channel::Event::Msg(event) = event {
                  match event {
                      Command::StorePrimary(contents) => {
-                         state.store_selection(SelectionTarget::Primary, contents);
--                    },
-+                    }
-                     Command::Store(contents) => {
-                         state.store_selection(SelectionTarget::Clipboard, contents);
--                    },
-+                    }
-                     Command::Load if state.data_device_manager_state.is_some() => {
-                         if let Err(err) = state.load_selection(SelectionTarget::Clipboard) {
-                             let _ = state.reply_tx.send(Err(err));
-                         }
--                    },
-+                    }
-                     Command::LoadPrimary if state.data_device_manager_state.is_some() => {
-                         if let Err(err) = state.load_selection(SelectionTarget::Primary) {
-                             let _ = state.reply_tx.send(Err(err));
-                         }
--                    },
-+                    }
-                     Command::Load | Command::LoadPrimary => {
-                         let _ = state
+@@ -85,17 +110,39 @@ fn worker_impl(
                              .reply_tx
                              .send(Err(Error::other("requested selection is not supported")));
--                    },
+                     },
 -                    Command::Exit => state.exit = true,
-+                    }
 +                    Command::Rich(operation) => state.request(&command_connection, operation),
-+                    Command::Wake => {}
++                    Command::Wake => {},
 +                    Command::Exit => state.exit_requested = true,
                  }
 +            } else {
@@ -2849,12 +3298,10 @@ index 4906495..3c6f547 100644
 +    }
  
 -    WaylandSource::new(connection, event_queue).insert(loop_handle).unwrap();
-+    if WaylandSource::new(connection, event_queue)
-+        .insert(loop_handle)
-+        .is_err()
-+    {
++    if WaylandSource::new(connection.clone(), event_queue).insert(loop_handle).is_err() {
 +        return;
 +    }
++    client.set_activation(state.activation_proxy());
 +    client.ready.store(true, Ordering::Release);
  
      loop {
@@ -2873,4 +3320,5 @@ index 4906495..3c6f547 100644
 +            state.begin_exit();
 +        }
      }
++    state.shutdown(&connection);
  }
