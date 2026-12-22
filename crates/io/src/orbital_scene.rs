@@ -9,8 +9,8 @@ use crate::qcread;
 use reshiki_model::canvas_theme::CanvasTheme;
 use reshiki_model::document::{Document, Point};
 use reshiki_model::graphics::{
-    EnergyProfileGeometry, Graphic, OrbitalPathLink,
-    path_animation::{self, PathAnimation, PathFrames, Scratch, StillFrame},
+    EnergyProfileGeometry, Graphic,
+    path_animation::{self, PathAnimation, Scratch},
 };
 use reshiki_model::models3d::{
     self,
@@ -25,6 +25,8 @@ use reshiki_qcdata::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+mod raw;
+
 /// The model's size in drawing units; its frame is 0.88 of this.
 const SIZE: f32 = 240.;
 /// Side of a path frame's square, the single model's frame.
@@ -37,6 +39,9 @@ pub const ISO_RANGE: std::ops::RangeInclusive<f32> = 0.005..=0.2;
 const MAX_SHOWN: usize = 8;
 /// Meshes kept for orbitals no longer shown, so showing them again is instant.
 const KEPT: usize = 8;
+/// A raw path can also be rendered without a background builder. Bound
+/// scrubbing there while preserving the viewer's 30-sample playback window.
+const PLAYBACK_WINDOW: usize = 30;
 /// Bonding is quadratic and meshing a full scientific frame can take minutes
 /// in a single-threaded browser, so scenes have a separate rendering limit.
 const MAX_ATOMS: usize = 1000;
@@ -59,6 +64,9 @@ fn failed(message: impl Into<String>) -> Problem {
     Problem::Failed(message.into())
 }
 
+type Built = (Key, usize, Arc<[Mesh; 2]>);
+type Selected = (Key, Option<[[u8; 3]; 2]>);
+
 /// One result's molecule, its orbitals and the meshes built so far.
 pub struct Scene {
     doc: Document,
@@ -69,10 +77,10 @@ pub struct Scene {
     /// Why an orbital has no coefficients in this file.
     missing: String,
     /// Meshes by orbital and path sample; a single geometry's sample is 0.
-    built: Vec<(Key, usize, Arc<[Mesh; 2]>)>,
+    built: Vec<Built>,
     /// Samples whose build failed, so background builds pass them by.
     failed: Vec<(Key, usize)>,
-    shown: Vec<(Key, Option<[[u8; 3]; 2]>)>,
+    shown: Vec<Selected>,
     /// The shown orbitals' meshes at one sample, merged.
     merged: Option<(usize, Arc<[Mesh; 2]>)>,
 }
@@ -89,6 +97,8 @@ enum Source {
 /// A reaction path as a placed path animation plays it.
 struct Path {
     diagram: Arc<WalshDiagram>,
+    /// A raw calculation per frame can always supply its own surface.
+    exact: bool,
     /// The IRC index of each frame the file keeps a geometry for: every
     /// frame of a full save, only the sampled ones of a light save.
     indices: Vec<usize>,
@@ -147,37 +157,13 @@ impl Path {
     /// The placed animation that draws these frames: no card, the saddle as
     /// its still frame, `reach` already grown by the still orbital.
     fn animation(&self, reach: f32, surface: Option<Figure>) -> PathAnimation {
-        PathAnimation {
-            link: OrbitalPathLink {
-                result: String::new(),
-                attachment: 0,
-            },
-            path: PathFrames {
-                numbers: vec![],
-                charge: 0,
-                multiplicity: 1,
-                positions: Arc::from([]),
-                samples: vec![],
-            },
-            source: String::new(),
-            ts: self.ts,
-            ends: self.ends,
+        PathAnimation::for_rendering(
+            self.frames[self.ts].clone(),
+            self.ts,
+            self.ends,
             reach,
-            still: StillFrame::Ts,
-            still_geometry: self.frames[self.ts].clone(),
-            rotation: [1., 0., 0., 0.],
-            style: Default::default(),
-            orbital: None,
-            orbital_label: String::new(),
             surface,
-            panels: vec![],
-            include_structure: false,
-            show_labels: true,
-            card: false,
-            turn: false,
-            still_only: false,
-            repaired: false,
-        }
+        )
     }
 }
 
@@ -594,21 +580,7 @@ impl Scene {
             samples.push(path.nearest(path.current));
             samples.dedup();
         }
-        // Every build must succeed before the cache keeps any of them.
-        let mut fresh: Vec<(Key, usize, Arc<[Mesh; 2]>)> = vec![];
-        for &sample in &samples {
-            for (key, _) in &next {
-                if !self
-                    .built
-                    .iter()
-                    .chain(&fresh)
-                    .any(|(k, s, _)| k == key && *s == sample)
-                {
-                    let meshes = self.build(key.level, f32::from_bits(key.iso), sample)?;
-                    fresh.push((*key, sample, Arc::new(meshes)));
-                }
-            }
-        }
+        let fresh = self.new_meshes(&next, &samples)?;
         self.built.extend(fresh);
         // Forget the oldest meshes of orbitals shown neither now nor recently.
         let shown_now = |key: &Key| next.iter().any(|(n, _)| n == key);
@@ -628,6 +600,26 @@ impl Scene {
             path.growth = None;
         }
         Ok(())
+    }
+
+    /// An explicit selection or frame change only takes effect once every
+    /// missing surface has been built. Return the original error to the host.
+    fn new_meshes(&self, shown: &[Selected], samples: &[usize]) -> Result<Vec<Built>, Problem> {
+        let mut fresh: Vec<Built> = vec![];
+        for &sample in samples {
+            for (key, _) in shown {
+                if !self
+                    .built
+                    .iter()
+                    .chain(&fresh)
+                    .any(|(k, s, _)| k == key && *s == sample)
+                {
+                    let meshes = self.build(key.level, f32::from_bits(key.iso), sample)?;
+                    fresh.push((*key, sample, Arc::new(meshes)));
+                }
+            }
+        }
+        Ok(fresh)
     }
 
     /// Build the shown orbitals at a path's next sample, all of them at one
@@ -757,15 +749,26 @@ impl Scene {
             None | Some("transparent") => None,
             Some(value) => Some(color(value)?),
         };
-        match (&mut self.source, &view.frame) {
+        match (&self.source, &view.frame) {
             (Source::Result(_), Some(_)) => {
                 return Err(invalid("Only a reaction path has frames"));
             }
             (Source::Path(path), at) => {
-                path.current = match at {
+                let target = match at {
                     Some(at) => path.frame(at)?,
                     None => path.ts,
                 };
+                let exact = path.exact;
+                if exact {
+                    let fresh = self.new_meshes(&self.shown, &[target])?;
+                    self.built.extend(fresh);
+                }
+                if let Source::Path(path) = &mut self.source {
+                    path.current = target;
+                }
+                if exact && self.built.len() > (PLAYBACK_WINDOW + 2) * self.shown.len() {
+                    self.build_next(0, PLAYBACK_WINDOW);
+                }
             }
             (Source::Result(_), None) => {}
         }
@@ -1062,6 +1065,7 @@ fn path(result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
     let frame = frames[ts].frame.clone();
     let path = Path {
         diagram,
+        exact: false,
         reactant: end(IrcEndpoint::Reactant),
         product: end(IrcEndpoint::Product),
         ends: irc.reached,

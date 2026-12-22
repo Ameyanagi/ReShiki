@@ -263,6 +263,48 @@ impl PathAnimation {
     /// Maximum synced orbital panels in one object.
     pub const MAX_PANELS: usize = 16;
 
+    /// A scene rendered directly from frames supplied by the caller. It
+    /// needs neither a link to a saved calculation nor a second trajectory.
+    pub fn for_rendering(
+        still_geometry: EnergyProfileGeometry,
+        ts: usize,
+        ends: [IrcEndpoint; 2],
+        reach: f32,
+        surface: Option<Figure>,
+    ) -> Self {
+        Self {
+            link: OrbitalPathLink {
+                result: String::new(),
+                attachment: 0,
+            },
+            path: PathFrames {
+                numbers: vec![],
+                charge: 0,
+                multiplicity: 1,
+                positions: std::sync::Arc::from([]),
+                samples: vec![],
+            },
+            source: String::new(),
+            ts,
+            ends,
+            reach,
+            still: StillFrame::Ts,
+            still_geometry,
+            rotation: [1., 0., 0., 0.],
+            style: Style::default(),
+            orbital: None,
+            orbital_label: String::new(),
+            surface,
+            panels: vec![],
+            include_structure: false,
+            show_labels: true,
+            card: false,
+            turn: false,
+            still_only: false,
+            repaired: false,
+        }
+    }
+
     pub fn frames(&self) -> usize {
         self.path.len()
     }

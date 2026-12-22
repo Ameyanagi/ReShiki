@@ -98,8 +98,8 @@ export function createFigureWorker({
             if (data.type === "result") active.resolve(data.value);
             else {
               const error = new Error(data.error?.message ?? "Rendering failed");
-              if (data.error?.code) error.code = data.error.code;
-              active.reject(error, false);
+              error.code = data.error?.code ?? "failed";
+              active.reject(error, data.fatal === true);
             }
           } else active.reject(failed("The rendering worker returned an unexpected response"));
         };

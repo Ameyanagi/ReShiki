@@ -7,7 +7,7 @@ import * as wasm from "../dist/wasm/reshiki_web.js";
 import { createApi } from "../src/api.js";
 import "./wasm.ts";
 
-const { convert, openScene, renderSvg } = createApi({
+const { convert, openScene, openOrbitals, renderSvg } = createApi({
   load: async () => {},
   wasm,
   workerOptions: { available: () => false },
@@ -33,6 +33,37 @@ const sharePage = (a: string, b: string) => {
 };
 
 describe("orbital scenes", () => {
+  test(
+    "CLI orbital frames follow the chosen reference through a coefficient sign flip",
+    async () => {
+      const xyz = "2\nhydrogen\nH 0 0 -0.37\nH 0 0 0.37\n";
+      const first = JSON.parse(fixture("h2-gxtb.json").toString());
+      const second = structuredClone(first);
+      second.coefficients_alpha.values = second.coefficients_alpha.values.map((x: number) => -x);
+      const path = await openOrbitals(xyz + xyz, [first, second], { reference: 1 });
+      try {
+        expect(path.path).toMatchObject({ frames: 2, ts: 1, samples: 2 });
+        await path.showOrbital("HOMO");
+        const view = { size: 720, idPrefix: "hydrogen" };
+        const svg = await path.render(view);
+        expect(svg).toContain('width="720" height="720"');
+        expect(await path.render({ ...view, frame: 0 })).toBe(svg);
+        await expect(path.renderPng({ size: 4001 })).rejects.toMatchObject({
+          code: "invalid_arguments",
+        });
+      } finally {
+        await path.close();
+      }
+      await expect(openOrbitals(xyz, [first, second])).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
+      await expect(openOrbitals(xyz, first, { reference: 1 })).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
+    },
+    MESHES,
+  );
+
   test(
     "a light save lists its levels and draws its placed HOMO at any rotation",
     async () => {

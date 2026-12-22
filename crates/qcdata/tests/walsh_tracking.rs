@@ -57,6 +57,36 @@ fn neighboring_overlap_follows_swapped_character_and_aligns_sign() {
 }
 
 #[test]
+fn middle_reference_preserves_the_degenerate_basis_and_follows_both_ways() {
+    let identity = [1., 0., 0., 1.];
+    let rotation = [0.6, 0.8, -0.8, 0.6];
+    let mut diagram = WalshDiagram::new(vec![
+        two_levels(1, [0., 0.], identity),
+        two_levels(3, [0., 0.], rotation),
+        two_levels(9, [0., 0.], identity),
+    ]);
+    let geometry = |i| {
+        let x = i as f64 * 0.05;
+        Some(vec![[x, 0., 0.], [8. + x, 0., 0.]])
+    };
+    let mut ordinary = diagram.clone();
+    ordinary.follow(geometry, || false).unwrap();
+    assert_eq!(ordinary.frames[0].channels[0].coefficients, identity);
+    assert!(diagram.follow_from(3, geometry, || false).is_err());
+    diagram.follow_from(1, geometry, || false).unwrap();
+    assert_eq!(diagram.frames[1].channels[0].coefficients, rotation);
+    for frame in &diagram.frames {
+        for (&actual, expected) in frame.channels[0].coefficients.iter().zip(rotation) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+    }
+    let overlaps = diagram.step_overlaps(geometry, || false).unwrap();
+    for (actual, expected) in diagram.tracks.iter().flat_map(|t| &t.steps).zip(overlaps) {
+        assert!((actual - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn ambiguous_rotation_is_flagged_and_light_copy_preserves_track_energies() {
     let t = std::f32::consts::FRAC_1_SQRT_2;
     let mut diagram = WalshDiagram::new(vec![
