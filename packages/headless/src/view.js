@@ -114,6 +114,9 @@ export class ReshikiView extends HTMLElement {
   load(data, format) {
     this.#fetching?.abort();
     this.#fetching = undefined;
+    // This replaces attribute changes made before it, src's download included;
+    // it already draws with the current theme and format.
+    this.#pending.clear();
     return this.#show({ data, format: format ?? this.#format() }, true);
   }
 

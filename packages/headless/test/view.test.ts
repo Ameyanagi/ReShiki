@@ -319,6 +319,17 @@ function makeWheelEvent(
   return event;
 }
 
+function pointer(
+  target: EventTarget,
+  type: string,
+  x = 0,
+  y = 0,
+  extra: { pointerId?: number; pointerType?: string; button?: number } = {},
+) {
+  const init = { pointerId: 1, pointerType: "mouse", button: 0, ...extra, clientX: x, clientY: y };
+  target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), init));
+}
+
 function parseTransform(transform: string): [number, number] {
   const match = transform.match(/translate\(([-\d.]+)px,\s*([-\d.]+)px\)/);
   if (!match) throw new Error(`Unexpected transform: ${transform}`);
@@ -970,5 +981,97 @@ describe("<reshiki-view>", () => {
     await darkLoaded;
     expect(frame.classList.contains("dark")).toBeTrue();
     expect(frame.classList.contains("light")).toBeFalse();
+  });
+
+  test("detached load() overrides prior src on append, while a subsequently set src wins", async () => {
+    const requested: string[] = [];
+    globalThis.fetch = (async (url: URL | RequestInfo) => {
+      requested.push(String(url));
+      return new Response(`FETCHED:${String(url).split("/").at(-1)}`, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const first = createView();
+    let loads = 0;
+    first.view.addEventListener("load", () => (loads += 1));
+    first.view.setAttribute("src", "old.rsk");
+    const p1 = first.view.load("NEWER_LOAD", "rsk");
+    await flushMicrotasks();
+    expect(first.picture.hidden).toBeTrue();
+    connect(first.view);
+    await expect(p1).resolves.toBeUndefined();
+    expect(requested).toEqual([]);
+    expect(loads).toBe(1);
+    expect(await activeBlobs.get(first.picture.src)?.text()).toContain("NEWER_LOAD");
+
+    const afterAppend = waitEvent(first.view, "load");
+    first.view.setAttribute("src", "after.rsk");
+    await afterAppend;
+    expect(requested).toEqual(["https://example.test/pages/after.rsk"]);
+    expect(await activeBlobs.get(first.picture.src)?.text()).toContain("FETCHED:after.rsk");
+
+    requested.length = 0;
+    loads = 0;
+    const second = createView();
+    second.view.addEventListener("load", () => (loads += 1));
+    second.view.setAttribute("src", "old.rsk");
+    const p2Err = second.view.load("MIDDLE_LOAD", "rsk").catch((e) => e);
+    second.view.setAttribute("src", "newer.rsk");
+    await flushMicrotasks();
+    const newerLoaded = waitEvent(second.view, "load");
+    connect(second.view);
+    await newerLoaded;
+    expect(await p2Err).toMatchObject({ name: "AbortError" });
+    expect(requested).toEqual(["https://example.test/pages/newer.rsk"]);
+    expect(loads).toBe(1);
+    expect(await activeBlobs.get(second.picture.src)?.text()).toContain("FETCHED:newer.rsk");
+  });
+
+  test("pointer drag pans, two-finger gesture zooms and pans, and release/cancel ends the gesture", async () => {
+    const { view, stage, picture } = createView();
+    const state = () => [
+      stage.classList.contains("moving"),
+      ...parseTransform(picture.style.transform),
+    ];
+    connect(view);
+    await view.load("POINTERS", "rsk");
+
+    pointer(stage, "pointerdown", 100, 50, { button: 2 });
+    pointer(stage, "pointermove", 140, 80);
+    expect(state()).toEqual([false, 0, 0]);
+
+    pointer(stage, "pointerdown", 100, 80);
+    pointer(stage, "pointermove", 135, 60);
+    expect(state()).toEqual([true, 35, -20]);
+    pointer(stage, "pointerup", 135, 60);
+    pointer(stage, "pointermove", 200, 100);
+    expect(state()).toEqual([false, 35, -20]);
+
+    view.fit();
+    const touch = (type: string, id: number, x = 0, y = 0) =>
+      pointer(stage, type, x, y, { pointerId: id, pointerType: "touch" });
+    touch("pointerdown", 10, 180, 100);
+    touch("pointerdown", 11, 220, 100);
+    touch("pointermove", 11, 260, 100);
+    expect([picture.style.width, stage.classList.contains("zoomed"), ...state()]).toEqual([
+      "800px",
+      true,
+      true,
+      -180,
+      -100,
+    ]);
+
+    touch("pointerup", 11, 260, 100);
+    touch("pointermove", 10, 195, 110);
+    expect(state()).toEqual([true, -165, -90]);
+    touch("pointercancel", 10);
+    touch("pointermove", 10, 250, 150);
+    expect(state()).toEqual([false, -165, -90]);
+
+    pointer(stage, "pointerdown", 100, 100, { pointerId: 20 });
+    pointer(stage, "pointermove", 110, 105, { pointerId: 20 });
+    expect(state()).toEqual([true, -155, -85]);
+    pointer(stage, "lostpointercapture", 0, 0, { pointerId: 20 });
+    pointer(stage, "pointermove", 200, 200, { pointerId: 20 });
+    expect(state()).toEqual([false, -155, -85]);
   });
 });
