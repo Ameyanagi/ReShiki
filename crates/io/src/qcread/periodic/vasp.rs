@@ -1,4 +1,4 @@
-use super::{Atom, Error, Frames, atom_count, cartesian, element, vector};
+use super::{Atom, Error, Frames, atom_count, cartesian, element, partial_vector, vector};
 use quick_xml::{Reader, events::Event};
 
 fn species(name: &str) -> Result<Atom, Error> {
@@ -56,6 +56,9 @@ pub(super) fn outcar(text: &str, frames: &mut Frames) -> Result<(), Error> {
                 let Some(row) = lines.next() else {
                     return Ok(());
                 };
+                if lines.peek().is_none() && partial_vector(row) {
+                    return Ok(());
+                }
                 *axis = vector(row.split_whitespace())
                     .ok_or_else(|| Error::Invalid("Invalid OUTCAR direct lattice vector".into()))?;
             }
@@ -107,7 +110,7 @@ pub(super) fn outcar(text: &str, frames: &mut Frames) -> Result<(), Error> {
                     return Ok(());
                 };
                 let Some(p) = vector(row.split_whitespace()) else {
-                    if lines.peek().is_none() && row.split_whitespace().count() < 3 {
+                    if lines.peek().is_none() && partial_vector(row) {
                         return Ok(());
                     }
                     return Err(Error::Invalid(

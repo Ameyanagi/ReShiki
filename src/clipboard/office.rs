@@ -226,6 +226,11 @@ fn read(bytes: &[u8], drawing: &mut bool) -> Result<Vec<Picture>, String> {
                 && matches!(node.attribute("hidden"), Some("1" | "true")))
                 || (node.has_tag_name((A, "srcRect"))
                     && node.attributes().any(|a| a.value() != "0"))
+                || (node.has_tag_name((A, "xfrm"))
+                    && (node.attribute("rot").is_some_and(|angle| angle != "0")
+                        || ["flipH", "flipV"]
+                            .iter()
+                            .any(|&key| matches!(node.attribute(key), Some("1" | "true")))))
         }) {
             return Ok(Vec::new());
         }
@@ -639,6 +644,19 @@ mod tests {
             });
             assert!(read(&bytes).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn rotated_or_flipped_pictures_use_the_whole_selection_preview() {
+        let selection = |attrs: &str| {
+            let second = pic("N", 1).replace("<a:xfrm>", &format!("<a:xfrm {attrs}>"));
+            fixture(&(pic("O", 0) + &second), |_| {})
+        };
+        for attrs in [r#"rot="5400000""#, r#"flipH="1""#, r#"flipV="true""#] {
+            assert!(paste(&selection(attrs)).result.unwrap().is_none());
+        }
+        let unchanged = selection(r#"rot="0" flipH="false" flipV="0""#);
+        assert_eq!(read(&unchanged).unwrap().len(), 2);
     }
 
     #[test]

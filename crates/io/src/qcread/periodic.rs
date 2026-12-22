@@ -145,6 +145,12 @@ fn number(word: &str) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
+// A calculation can stop between components. A bad component is still an error.
+fn partial_vector(row: &str) -> bool {
+    let mut words = row.split_whitespace();
+    words.clone().nth(2).is_none() && words.all(|word| number(word).is_some())
+}
+
 fn vector<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<Vector> {
     Some([
         number(words.next()?)?,
