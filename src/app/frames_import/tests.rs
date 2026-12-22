@@ -61,7 +61,7 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
         "CH2O_CO2.log · Gaussian 09 · 3 jobs"
     );
     assert_eq!(dialog.index(), 2);
-    assert!(dialog.add_2d && !dialog.keep);
+    assert!(dialog.add_2d && !dialog.keep && !dialog.include_results);
     let rows: Vec<_> = dialog.file.file.jobs.iter().map(job_cells).collect();
     assert_eq!(
         rows.iter().map(|row| row[1].as_str()).collect::<Vec<_>>(),
@@ -82,16 +82,16 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
     assert_eq!(dialog.preview.as_ref().unwrap().atoms.len(), 3);
 
     send(&mut app, Action::Move(-1));
-    assert_eq!(app.frames_import.as_ref().unwrap().index(), 1);
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.index(), 1);
+    assert!(!dialog.include_results);
     send(&mut app, Action::Choose(Choice::Frame(0)));
-    let preview = app
-        .frames_import
-        .as_ref()
-        .unwrap()
-        .preview
-        .as_ref()
-        .unwrap();
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(!dialog.include_results);
+    let preview = dialog.preview.as_ref().unwrap();
     assert_eq!(preview.atoms.len(), 4);
+    send(&mut app, Action::IncludeResults(true));
+    assert!(app.frames_import.as_ref().unwrap().include_results);
     import_calculation(&mut app).await;
     let doc = &app.tab.doc;
     assert_eq!(doc.models[0].display, Display::Both);
@@ -143,7 +143,21 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
         app.status
     );
 
+    // Default import of the final frequencies job retains only its geometry.
     open_calculation(&mut app, "pymatgen/CH2O_CO2.log").await;
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    import_calculation(&mut app).await;
+    assert!(app.tab.doc.science.results.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
+    assert!(
+        app.status.contains("without calculated results"),
+        "{}",
+        app.status
+    );
+
+    // Explicit opt-in opens the frequencies job with its results and honors Add 2D.
+    open_calculation(&mut app, "pymatgen/CH2O_CO2.log").await;
+    send(&mut app, Action::IncludeResults(true));
     send(&mut app, Action::Add2d(false));
     import_calculation(&mut app).await;
     assert_eq!(app.tab.doc.models[0].display, Display::ThreeD);
@@ -156,6 +170,28 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
         "{}",
         app.status
     );
+
+    // Selecting the multi-step optimization job defaults to its final geometry only;
+    // opting into results attaches that job's optimization results.
+    open_calculation(&mut app, "pymatgen/CH2O_CO2.log").await;
+    send(&mut app, Action::Choose(Choice::Frame(1)));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    import_calculation(&mut app).await;
+    assert!(app.tab.doc.science.results.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
+    assert!(
+        app.status.contains("without calculated results"),
+        "{}",
+        app.status
+    );
+
+    open_calculation(&mut app, "pymatgen/CH2O_CO2.log").await;
+    send(&mut app, Action::Choose(Choice::Frame(1)));
+    send(&mut app, Action::IncludeResults(true));
+    assert!(app.frames_import.as_ref().unwrap().include_results);
+    import_calculation(&mut app).await;
+    assert_eq!(app.tab.doc.science.results.len(), 1);
+    assert!(app.xtb_inspector_palette().is_some());
 }
 
 #[tokio::test]
@@ -168,12 +204,56 @@ async fn gaussian_optimization_opens_at_the_chosen_step() {
         "g16_dvb_gopt.out · Gaussian 16 · 6 steps"
     );
     assert_eq!(dialog.file.layout(), Some(Layout::Line));
+    assert_eq!(dialog.choice, Choice::Last);
     assert_eq!(dialog.index(), 5);
-    assert!(!dialog.keep);
+    assert!(!dialog.keep && !dialog.include_results && dialog.add_2d);
     let steps = dialog.file.steps();
     let last = &steps[5];
     assert_eq!(eh(dialog.file.step_energy(last), true), "−382.308266602");
     let (input, final_frame) = (steps[0].frame.hash(), last.frame.hash());
+
+    // By default an optimization opens its final complete geometry only,
+    // without attaching results or source text.
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app)[0], [0.269445, 1.410118, 0.]);
+    let doc = &app.tab.doc;
+    assert!(doc.science.results.is_empty());
+    assert_eq!(doc.science.frames.len(), 1);
+    assert_eq!(doc.science.frames[0].hash(), final_frame);
+    assert!(doc.annotations.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
+    assert!(
+        app.status.starts_with("Last of 6 geometries opened"),
+        "{}",
+        app.status
+    );
+    assert!(
+        app.status.contains("without calculated results"),
+        "{}",
+        app.status
+    );
+    let saved = String::from_utf8(doc.file_json().unwrap()).unwrap();
+    for forbidden in [
+        "g16_dvb_gopt.out",
+        "Gaussian",
+        "RB3LYP",
+        "SCF Done",
+        "Normal termination",
+        "provenance",
+        "trajectory",
+    ] {
+        assert!(
+            !saved.contains(forbidden),
+            "unexpected {forbidden} in {saved}"
+        );
+    }
+
+    // Explicitly opting into calculation results attaches the optimization science.
+    open_calculation(&mut app, "cclib/g16_dvb_gopt.out").await;
+    send(&mut app, Action::IncludeResults(true));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert_eq!(dialog.index(), 5);
     import_calculation(&mut app).await;
     assert_eq!(model(&app)[0], [0.269445, 1.410118, 0.]);
     let science = &app.tab.doc.science;
@@ -187,13 +267,28 @@ async fn gaussian_optimization_opens_at_the_chosen_step() {
     assert!(stored.result.orbitals.is_some());
     assert!(app.xtb_inspector_palette().is_some());
 
+    // Picking a non-result step opens geometry only; opting into results jumps to the
+    // result step, and picking the non-result step again clears the opt-in.
     open_calculation(&mut app, "cclib/g16_dvb_gopt.out").await;
     send(&mut app, Action::Choose(Choice::First));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    send(&mut app, Action::IncludeResults(true));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert_eq!(dialog.index(), 5);
+    send(&mut app, Action::Choose(Choice::First));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
     import_calculation(&mut app).await;
     assert_eq!(model(&app)[0], [1.205666, 0.676891, 0.]);
     assert!(app.tab.doc.science.results.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
     assert!(
-        app.status.contains("Reopen and choose step 6"),
+        app.status.starts_with("Step 1 of 6 opened"),
+        "{}",
+        app.status
+    );
+    assert!(
+        app.status.contains("without calculated results"),
         "{}",
         app.status
     );
@@ -213,14 +308,18 @@ async fn geometry_only_molden_steps_open_without_calculation_results() {
         let dialog = app.frames_import.as_ref().unwrap();
         assert_eq!(dialog.file.steps().len(), 2);
         assert_eq!(dialog.file.result_step_index(), None);
+        assert!(!dialog.include_results);
+        send(&mut app, Action::IncludeResults(true));
+        assert!(!app.frames_import.as_ref().unwrap().include_results);
 
         send(&mut app, Action::Choose(choice));
         import_calculation(&mut app).await;
         assert_eq!(model(&app), [[0., 0., 0.], [0., 0., distance]]);
-        assert!(app.tab.doc.science.is_empty());
+        assert!(app.tab.doc.science.results.is_empty());
+        assert_eq!(app.tab.doc.science.frames.len(), 1);
         assert!(app.xtb_inspector_palette().is_none());
         assert!(
-            app.status.contains("The file has no calculated results."),
+            app.status.contains("without calculated results"),
             "{}",
             app.status
         );
@@ -229,7 +328,9 @@ async fn geometry_only_molden_steps_open_without_calculation_results() {
 }
 
 #[tokio::test]
-async fn interrupted_gaussian_optimization_selects_and_previews_its_result_step() {
+async fn interrupted_gaussian_optimization_defaults_to_final_geometry_and_opts_into_results() {
+    use reshiki::models3d::Display;
+
     let text = include_str!("../../../tests/fixtures/qc/cclib/g16_dvb_gopt.out");
     // Use the same cut before the fourth geometry's SCF as the Gaussian reader test.
     let (truncated, _) = text
@@ -242,49 +343,109 @@ async fn interrupted_gaussian_optimization_selects_and_previews_its_result_step(
     };
     let preview_xyz = |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].atoms[0].xyz;
 
+    // Single-job interrupted optimization defaults to the final complete geometry only.
     let _ = app.update(Message::FilePrepared(open(truncated).await));
     let dialog = app.frames_import.as_ref().unwrap();
     let steps = dialog.file.steps();
     assert_eq!(steps.len(), 4);
-    assert_eq!(dialog.choice, Choice::Frame(2));
+    assert_eq!(dialog.choice, Choice::Last);
+    assert_eq!(dialog.index(), 3);
+    assert!(!dialog.include_results);
     let result_step = dialog.file.result_step_index();
     assert_eq!(result_step, Some(2));
     assert!(step_comment(&steps[2], result_step == Some(2)).starts_with("Results"));
     assert!(!step_comment(&steps[3], result_step == Some(3)).starts_with("Results"));
+    assert!(dialog.results_note().contains("step 3"));
     let bound = steps[2].frame.hash();
+    let final_hash = steps[3].frame.hash();
     let evaluated = steps[2].frame.positions_angstrom[0].map(|x| x as f32);
     let unevaluated = steps[3].frame.positions_angstrom[0].map(|x| x as f32);
     assert_ne!(evaluated, unevaluated);
-    assert_eq!(preview_xyz(dialog), evaluated);
-    import_calculation(&mut app).await;
-    assert_eq!(model(&app)[0], evaluated);
-    assert_eq!(app.tab.doc.science.results[0].result.frame, bound);
-
-    let _ = app.update(Message::FilePrepared(open(truncated).await));
-    send(&mut app, Action::Choose(Choice::Last));
-    assert_eq!(
-        preview_xyz(app.frames_import.as_ref().unwrap()),
-        unevaluated
-    );
+    assert_eq!(preview_xyz(dialog), unevaluated);
     import_calculation(&mut app).await;
     assert_eq!(model(&app)[0], unevaluated);
     assert!(app.tab.doc.science.results.is_empty());
+    assert_eq!(app.tab.doc.science.frames.len(), 1);
+    assert_eq!(app.tab.doc.science.frames[0].hash(), final_hash);
+    assert!(app.tab.doc.annotations.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
     assert!(
-        app.status.contains("Reopen and choose step 3"),
+        app.status.starts_with("Last of 4 geometries opened"),
+        "{}",
+        app.status
+    );
+    assert!(
+        app.status.contains("without calculated results"),
         "{}",
         app.status
     );
 
+    // Explicitly opting into calculation results selects and previews the earlier
+    // geometry that has them, honoring Add 2D structure in both states.
+    for (add_2d, display) in [(true, Display::Both), (false, Display::ThreeD)] {
+        let _ = app.update(Message::FilePrepared(open(truncated).await));
+        send(&mut app, Action::IncludeResults(true));
+        let dialog = app.frames_import.as_ref().unwrap();
+        assert!(dialog.include_results);
+        assert_eq!(dialog.choice, Choice::Frame(2));
+        assert_eq!(preview_xyz(dialog), evaluated);
+        send(&mut app, Action::IncludeResults(false));
+        let dialog = app.frames_import.as_ref().unwrap();
+        assert_eq!(dialog.choice, Choice::Last);
+        assert_eq!(preview_xyz(dialog), unevaluated);
+        send(&mut app, Action::IncludeResults(true));
+        // Switching back to the final unevaluated step turns results back off.
+        send(&mut app, Action::Choose(Choice::Last));
+        let dialog = app.frames_import.as_ref().unwrap();
+        assert!(!dialog.include_results);
+        assert_eq!(preview_xyz(dialog), unevaluated);
+        send(&mut app, Action::IncludeResults(true));
+        send(&mut app, Action::Add2d(add_2d));
+        import_calculation(&mut app).await;
+        assert_eq!(model(&app)[0], evaluated);
+        assert_eq!(app.tab.doc.models[0].display, display);
+        assert_eq!(app.tab.doc.science.results[0].result.frame, bound);
+        assert!(app.xtb_inspector_palette().is_some());
+    }
+
+    // Multi-job linked file: every job defaults to geometry only, and job 2
+    // (interrupted optimization) opts into results at the earlier evaluated geometry.
     let water = include_str!("../../../tests/fixtures/qc/cclib/g16_water_mp2.log");
     let linked = format!("{water}\n{truncated}");
     let _ = app.update(Message::FilePrepared(open(&linked).await));
-    send(&mut app, Action::Choose(Choice::Frame(1)));
     let dialog = app.frames_import.as_ref().unwrap();
     assert!(dialog.file.job_rows());
-    assert_eq!(preview_xyz(dialog), evaluated);
+    assert_eq!(dialog.index(), 0);
+    assert!(!dialog.include_results);
+    send(&mut app, Action::Choose(Choice::Frame(1)));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(!dialog.include_results);
+    assert_eq!(preview_xyz(dialog), unevaluated);
     import_calculation(&mut app).await;
-    assert_eq!(model(&app)[0], evaluated);
-    assert_eq!(app.tab.doc.science.results[0].result.frame, bound);
+    assert_eq!(model(&app)[0], unevaluated);
+    assert!(app.tab.doc.science.results.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
+
+    for (add_2d, display) in [(true, Display::Both), (false, Display::ThreeD)] {
+        let _ = app.update(Message::FilePrepared(open(&linked).await));
+        send(&mut app, Action::Choose(Choice::Frame(1)));
+        send(&mut app, Action::IncludeResults(true));
+        let dialog = app.frames_import.as_ref().unwrap();
+        assert!(dialog.include_results);
+        assert_eq!(preview_xyz(dialog), evaluated);
+        send(&mut app, Action::IncludeResults(false));
+        assert_eq!(
+            preview_xyz(app.frames_import.as_ref().unwrap()),
+            unevaluated
+        );
+        send(&mut app, Action::IncludeResults(true));
+        send(&mut app, Action::Add2d(add_2d));
+        import_calculation(&mut app).await;
+        assert_eq!(model(&app)[0], evaluated);
+        assert_eq!(app.tab.doc.models[0].display, display);
+        assert_eq!(app.tab.doc.science.results[0].result.frame, bound);
+        assert!(app.xtb_inspector_palette().is_some());
+    }
 }
 
 #[test]
@@ -864,4 +1025,859 @@ fn files_opened_together_ask_in_turn() {
     send(&mut app, Action::Close);
     send(&mut app, Action::Next);
     assert!(app.frames_import.is_none());
+}
+
+#[test]
+fn each_step_previews_with_its_own_cell() {
+    let (mut app, _) = App::new();
+    let mut file = qcread::read("cells.xyz", CREST.as_bytes()).unwrap();
+    // A calculation whose second step carries a periodic cell, as a
+    // Gaussian log with Tv vectors does.
+    file.format = Format::GaussianLog;
+    file.jobs[0].steps[1].cell = Some([[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]]);
+    app.ask_frames_import(
+        "cells.log".into(),
+        File::calculation("cells.log".into(), file),
+    );
+    let cell = |app: &App| {
+        let dialog = app.frames_import.as_ref().unwrap();
+        dialog.preview.as_ref().unwrap().models[0].cell.is_some()
+    };
+    send(&mut app, Action::Choose(Choice::Frame(0)));
+    assert!(!cell(&app));
+    send(&mut app, Action::Choose(Choice::Frame(1)));
+    assert!(cell(&app));
+}
+
+#[tokio::test]
+async fn final_geometry_only_open_retains_charge_spin_and_cell_without_result_or_source_text() {
+    let text = include_str!("../../../tests/fixtures/qc/cclib/g16_dvb_gopt.out");
+    let mut file = qcread::read("g16_dvb_gopt.out", text.as_bytes()).unwrap();
+    for step in &mut file.jobs[0].steps {
+        step.frame.charge = 1;
+        step.frame.multiplicity = 2;
+    }
+    let last = file.jobs[0].steps.last().unwrap().frame.clone();
+    let (mut app, _) = App::new();
+    app.ask_frames_import(
+        "g16_dvb_gopt.out".into(),
+        File::calculation("g16_dvb_gopt.out".into(), file),
+    );
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.choice, Choice::Last);
+    assert!(!dialog.include_results);
+    import_calculation(&mut app).await;
+    let doc = &app.tab.doc;
+    assert!(doc.science.results.is_empty());
+    assert!(doc.annotations.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
+    let [frame] = doc.science.frames.as_slice() else {
+        panic!("expected one kept frame: {:?}", doc.science);
+    };
+    assert_eq!(**frame, last);
+    assert_eq!((frame.charge, frame.multiplicity), (1, 2));
+    let saved = String::from_utf8(doc.file_json().unwrap()).unwrap();
+    for forbidden in [
+        "g16_dvb_gopt.out",
+        "Gaussian",
+        "RB3LYP",
+        "SCF Done",
+        "Normal termination",
+        "provenance",
+        "trajectory",
+    ] {
+        assert!(
+            !saved.contains(forbidden),
+            "unexpected {forbidden} in {saved}"
+        );
+    }
+
+    // A periodic optimization retains the final step's unit cell on default open.
+    let mut periodic = qcread::read("cells.xyz", CREST.as_bytes()).unwrap();
+    periodic.format = Format::GaussianLog;
+    periodic.jobs[0].kind = qcread::JobKind::Optimization;
+    let cell = [[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]];
+    periodic.jobs[0].steps.last_mut().unwrap().cell = Some(cell);
+    let (mut app, _) = App::new();
+    app.ask_frames_import(
+        "periodic.log".into(),
+        File::calculation("periodic.log".into(), periodic),
+    );
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    import_calculation(&mut app).await;
+    assert!(app.tab.doc.science.results.is_empty());
+    assert!(app.tab.doc.annotations.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
+    assert_eq!(
+        app.tab.doc.models[0].cell.as_ref().unwrap().vectors,
+        [[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]]
+    );
+}
+
+#[test]
+fn empty_jobs_and_steps_and_option_isolation_are_handled_cleanly() {
+    // Empty step list does not panic on creation or navigation.
+    let mut empty = qcread::read("empty.xyz", CREST.as_bytes()).unwrap();
+    empty.format = Format::GaussianLog;
+    empty.jobs[0].kind = qcread::JobKind::Optimization;
+    empty.jobs[0].steps.clear();
+    let (mut app, _) = App::new();
+    app.ask_frames_import(
+        "empty.log".into(),
+        File::calculation("empty.log".into(), empty),
+    );
+    send(&mut app, Action::Move(1));
+    send(&mut app, Action::Move(-1));
+    send(&mut app, Action::IncludeResults(true));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.preview.is_none());
+    assert!(!dialog.include_results);
+    assert!(!dialog.file.has_row(dialog.index()));
+
+    // Multi-job file with an empty job skips it and keeps IncludeResults off when no results exist.
+    let mut multi = qcread::read("multi.xyz", CREST.as_bytes()).unwrap();
+    multi.format = Format::GaussianLog;
+    let mut populated = multi.jobs[0].clone();
+    populated.index = 1;
+    populated.kind = qcread::JobKind::Optimization;
+    multi.jobs[0].steps.clear();
+    multi.jobs.push(populated);
+    let (mut app, _) = App::new();
+    app.ask_frames_import(
+        "multi.log".into(),
+        File::calculation("multi.log".into(), multi),
+    );
+    assert_eq!(app.frames_import.as_ref().unwrap().index(), 1);
+    send(&mut app, Action::Choose(Choice::Frame(0)));
+    assert_eq!(app.frames_import.as_ref().unwrap().index(), 1);
+    send(&mut app, Action::Move(-1));
+    assert_eq!(app.frames_import.as_ref().unwrap().index(), 1);
+    send(&mut app, Action::IncludeResults(true));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    // Keep (XYZ ensemble) is ignored on calculation outputs.
+    send(&mut app, Action::Keep(true));
+    assert!(!app.frames_import.as_ref().unwrap().keep);
+
+    // IncludeResults is ignored on XYZ/SDF files and never interferes with Keep.
+    let (mut app, _) = App::new();
+    open(&mut app, "crest_conformers.xyz", CREST);
+    send(&mut app, Action::IncludeResults(true));
+    send(&mut app, Action::ChooseStep(0));
+    send(&mut app, Action::MoveStep(-1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(!dialog.include_results);
+    assert!(!dialog.keep);
+    assert_eq!(dialog.choice, Choice::Last);
+    send(&mut app, Action::Keep(true));
+    send(&mut app, Action::IncludeResults(false));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.keep);
+    assert!(!dialog.include_results);
+}
+
+#[tokio::test]
+async fn molden_separate_reference_uses_trajectory_geometries_and_opts_into_reference_results() {
+    let raw = include_str!("../../../tests/fixtures/qc/cclib/molden5.7_water_mp2.molden");
+    let molden = format!(
+        "{raw}\n[GEOCONV]\nenergy\n-74.9\n-75.0\nmax-force\n0.2\n0.01\n\
+         [GEOMETRIES] XYZ\n\
+         3\nfirst\nO 0 0 0\nH 1.1 0 0\nH -0.272880 0.951649 0\n\
+         3\nfinal\nO 0 0 0\nH 1.0 0 0\nH -0.272880 0.951649 0\n"
+    );
+    let path = PathBuf::from("water_opt.molden");
+    let open_molden =
+        || super::super::files::prepare_contents(path.clone(), Ok(molden.as_bytes().to_vec()));
+    let preview_h =
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].frame_positions()[1];
+
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(open_molden().await));
+    let dialog = app.frames_import.as_ref().unwrap();
+    let job = &dialog.file.file.jobs[0];
+    assert!(job.separate_reference);
+    assert_eq!(job.steps.len(), 3);
+    assert_eq!(job.geometries().len(), 2);
+    assert_eq!(dialog.file.steps().len(), 2);
+    assert_eq!(dialog.file.count(), 2);
+    assert!(
+        dialog.file.subtitle().ends_with(" · 2 steps"),
+        "{}",
+        dialog.file.subtitle()
+    );
+    assert_eq!(dialog.file.energies(), Some(vec![-74.9, -75.0]));
+    assert_eq!(dialog.file.layout(), Some(Layout::Line));
+    assert_eq!(dialog.file.result_step_index(), None);
+    assert!(dialog.file.job_has_results(0));
+    assert_eq!(dialog.choice, Choice::Last);
+    assert_eq!(dialog.index(), 1);
+    assert!(!dialog.include_results);
+    assert!(!dialog.showing_separate_reference());
+    assert!(dialog.results_note().contains("separate reference"));
+    let first_hash = job.geometries()[0].frame.hash();
+    let final_hash = job.geometries()[1].frame.hash();
+    let ref_hash = job.result_step().unwrap().frame.hash();
+    assert_ne!(final_hash, ref_hash);
+    assert_eq!(preview_h(dialog), [1.0, 0., 0.]);
+
+    // Default open yields the actual final optimization geometry, not the separate [Atoms] reference.
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app)[1], [1.0, 0., 0.]);
+    assert!(app.tab.doc.science.results.is_empty());
+    assert_eq!(app.tab.doc.science.frames[0].hash(), final_hash);
+    assert!(app.xtb_inspector_palette().is_none());
+    assert!(
+        app.status.starts_with("Last of 2 geometries opened"),
+        "{}",
+        app.status
+    );
+    assert!(
+        app.status.contains("without calculated results"),
+        "{}",
+        app.status
+    );
+
+    // Step selection operates on job.geometries().
+    let _ = app.update(Message::FilePrepared(open_molden().await));
+    send(&mut app, Action::Choose(Choice::First));
+    assert_eq!(
+        preview_h(app.frames_import.as_ref().unwrap()),
+        [1.1, 0., 0.]
+    );
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app)[1], [1.1, 0., 0.]);
+    assert!(app.tab.doc.science.results.is_empty());
+    assert_eq!(app.tab.doc.science.frames[0].hash(), first_hash);
+    assert!(
+        app.status.starts_with("Step 1 of 2 opened"),
+        "{}",
+        app.status
+    );
+
+    // Opting into results previews and opens the separate [Atoms] reference;
+    // turning results off returns preview to the actual final geometry.
+    let _ = app.update(Message::FilePrepared(open_molden().await));
+    send(&mut app, Action::IncludeResults(true));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert!(dialog.showing_separate_reference());
+    assert_eq!(preview_h(dialog), [0.99, 0., 0.]);
+    assert!(dialog.results_note().contains("separate reference"));
+
+    send(&mut app, Action::IncludeResults(false));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(!dialog.include_results);
+    assert!(!dialog.showing_separate_reference());
+    assert_eq!(preview_h(dialog), [1.0, 0., 0.]);
+
+    // Re-enabling results then choosing Last also returns to the actual final geometry.
+    send(&mut app, Action::IncludeResults(true));
+    assert_eq!(
+        preview_h(app.frames_import.as_ref().unwrap()),
+        [0.99, 0., 0.]
+    );
+    send(&mut app, Action::Choose(Choice::Last));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(!dialog.include_results);
+    assert_eq!(preview_h(dialog), [1.0, 0., 0.]);
+
+    send(&mut app, Action::IncludeResults(true));
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app)[1], [0.99, 0., 0.]);
+    let [stored] = app.tab.doc.science.results.as_slice() else {
+        panic!("{}", app.status);
+    };
+    assert_eq!(stored.result.frame, ref_hash);
+    assert!(stored.result.orbitals.is_some());
+    assert!(app.xtb_inspector_palette().is_some());
+}
+
+#[tokio::test]
+async fn linked_multi_job_chooses_earlier_optimization_step_while_keeping_job_selection() {
+    let water = include_str!("../../../tests/fixtures/qc/cclib/g16_water_mp2.log");
+    let dvb = include_str!("../../../tests/fixtures/qc/cclib/g16_dvb_gopt.out");
+    let (truncated, _) = dvb
+        .split_once(" SCF Done:  E(RB3LYP) =  -382.308265702")
+        .unwrap();
+    let linked = format!("{water}\n{truncated}");
+    let path = PathBuf::from("linked_interrupted.log");
+    let open_linked =
+        || super::super::files::prepare_contents(path.clone(), Ok(linked.as_bytes().to_vec()));
+    let preview_atom0 =
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].frame_positions()[0];
+
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(open_linked().await));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.file.job_rows());
+    assert_eq!(dialog.index(), 0);
+    assert!(!dialog.include_results);
+    let geoms = dialog.file.file.jobs[1].geometries();
+    assert_eq!(geoms.len(), 4);
+    let step_xyz: Vec<[f32; 3]> = geoms
+        .iter()
+        .map(|s| s.frame.positions_angstrom[0].map(|x| x as f32))
+        .collect();
+    let step1_hash = geoms[0].frame.hash();
+
+    // Select job 2 (interrupted optimization) and pick earlier step 1.
+    send(&mut app, Action::Choose(Choice::Frame(1)));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.index(), 1);
+    assert!(!dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(3));
+    assert_eq!(preview_atom0(dialog), step_xyz[3]);
+
+    send(&mut app, Action::ChooseStep(0));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.index(), 1);
+    assert!(!dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(0));
+    assert_eq!(preview_atom0(dialog), step_xyz[0]);
+    assert!(
+        dialog.results_note().contains("step 1 of 4"),
+        "{}",
+        dialog.results_note()
+    );
+    assert!(
+        dialog.results_note().contains("step 3 of 4"),
+        "{}",
+        dialog.results_note()
+    );
+
+    // Stepping forward, toggling results on, and stepping off results keeps preview in sync.
+    send(&mut app, Action::MoveStep(1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.active_job_step(), Some(1));
+    assert_eq!(preview_atom0(dialog), step_xyz[1]);
+
+    send(&mut app, Action::IncludeResults(true));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(2));
+    assert_eq!(preview_atom0(dialog), step_xyz[2]);
+
+    send(&mut app, Action::MoveStep(-1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(!dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(1));
+    assert_eq!(preview_atom0(dialog), step_xyz[1]);
+
+    // Import job 2 step 1 geometry-only.
+    send(&mut app, Action::ChooseStep(0));
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app)[0], step_xyz[0]);
+    assert!(app.tab.doc.science.results.is_empty());
+    assert_eq!(app.tab.doc.science.frames[0].hash(), step1_hash);
+    assert!(app.xtb_inspector_palette().is_none());
+    assert!(app.status.contains("Job 2 of 2"), "{}", app.status);
+    assert!(app.status.contains("Step 1 of 4 opened"), "{}", app.status);
+    assert!(
+        app.status.contains("without calculated results"),
+        "{}",
+        app.status
+    );
+
+    // Job selection stays intact and resets step selection when changing jobs.
+    let _ = app.update(Message::FilePrepared(open_linked().await));
+    send(&mut app, Action::Choose(Choice::Frame(1)));
+    send(&mut app, Action::ChooseStep(0));
+    send(&mut app, Action::Move(-1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.index(), 0);
+    assert!(!dialog.include_results);
+    assert_eq!(dialog.job_step_choice, None);
+    assert_eq!(dialog.preview.as_ref().unwrap().atoms.len(), 3);
+
+    send(&mut app, Action::Move(1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.index(), 1);
+    assert!(!dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(3));
+    assert_eq!(preview_atom0(dialog), step_xyz[3]);
+
+    send(&mut app, Action::Choose(Choice::Frame(0)));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    send(&mut app, Action::IncludeResults(true));
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app).len(), 3);
+    assert_eq!(app.tab.doc.science.results.len(), 1);
+    assert!(app.xtb_inspector_palette().is_some());
+}
+
+#[tokio::test]
+async fn multi_job_step_controls_are_accessible_only_for_multi_step_jobs() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Operation, operation},
+    };
+    use iced::widget::Space;
+    use iced::{Rectangle, Size};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use reshiki::accessibility::{Collect, SetValue};
+
+    let water = include_str!("../../../tests/fixtures/qc/cclib/g16_water_mp2.log");
+    let dvb = include_str!("../../../tests/fixtures/qc/cclib/g16_dvb_gopt.out");
+    let (truncated, _) = dvb
+        .split_once(" SCF Done:  E(RB3LYP) =  -382.308265702")
+        .unwrap();
+    let linked = format!("{water}\n{truncated}");
+    let opened = super::super::files::prepare_contents(
+        PathBuf::from("linked_interrupted.log"),
+        Ok(linked.into_bytes()),
+    )
+    .await;
+
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(opened));
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let size = Size::new(1280., 800.);
+    let collect_nodes = |app: &App, renderer: &mut iced::Renderer| {
+        let base = Space::new().width(Length::Fill).height(Length::Fill).into();
+        let mut ui =
+            UserInterface::build(app.with_frames_import(base), size, Cache::new(), renderer);
+        let mut collect = Collect::new(Rectangle::with_size(size));
+        ui.operate(renderer, &mut operation::black_box(&mut collect));
+        collect.snapshot().clone()
+    };
+
+    // Job 1 is single-step: job rows exist, step selector stays hidden.
+    let single = collect_nodes(&app, &mut renderer);
+    assert!(
+        single.duplicate_ids.is_empty(),
+        "{:?}",
+        single.duplicate_ids
+    );
+    assert!(single.nodes.iter().any(|n| n.id == "frames-row-0"));
+    assert!(single.nodes.iter().any(|n| n.id == "frames-row-1"));
+    assert!(!single.nodes.iter().any(|n| n.id == "frames-job-step"));
+
+    // Job 2 has 4 geometries: job rows stay visible and compact step controls appear.
+    send(&mut app, Action::Choose(Choice::Frame(1)));
+    let multi = collect_nodes(&app, &mut renderer);
+    assert!(multi.duplicate_ids.is_empty(), "{:?}", multi.duplicate_ids);
+    for id in [
+        "frames-row-0",
+        "frames-row-1",
+        "frames-job-step",
+        "frames-job-step-first",
+        "frames-job-step-prev",
+        "frames-job-step-next",
+        "frames-job-step-last",
+    ] {
+        let node = multi.nodes.iter().find(|n| n.id == id).expect(id);
+        assert!(node.visible_bounds.is_some(), "{id} should be visible");
+    }
+    let step_picker = multi
+        .nodes
+        .iter()
+        .find(|n| n.id == "frames-job-step")
+        .unwrap();
+    assert!(
+        step_picker
+            .value
+            .as_deref()
+            .is_some_and(|v| v.starts_with("Step 4 of 4")),
+        "{:?}",
+        step_picker.value
+    );
+    assert!(
+        !multi
+            .nodes
+            .iter()
+            .find(|n| n.id == "frames-job-step-next")
+            .unwrap()
+            .enabled
+    );
+    assert!(
+        multi
+            .nodes
+            .iter()
+            .find(|n| n.id == "frames-job-step-prev")
+            .unwrap()
+            .enabled
+    );
+
+    // Setting the accessible step picker selects step 1 of job 2.
+    let step1_label =
+        job_step_options(&app.frames_import.as_ref().unwrap().file.file.jobs[1])[0].to_string();
+    let action = {
+        let base = Space::new().width(Length::Fill).height(Length::Fill).into();
+        let mut ui = UserInterface::build(
+            app.with_frames_import(base),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut set = SetValue::<Message>::new("frames-job-step", step1_label);
+        ui.operate(&renderer, &mut operation::black_box(&mut set));
+        let operation::Outcome::Some(action) = set.finish() else {
+            panic!("expected step selection message");
+        };
+        action
+    };
+    let _ = app.update(action);
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.index(), 1);
+    assert_eq!(dialog.active_job_step(), Some(0));
+    assert!(!dialog.include_results);
+}
+
+#[tokio::test]
+async fn single_step_calculation_outputs_default_to_geometry_only_and_opt_into_results() {
+    use crate::app::xtb::View;
+    use iced::advanced::{renderer::Headless, widget::operation};
+    use iced::widget::Space;
+    use iced::{Rectangle, Size};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use reshiki::accessibility::Collect;
+
+    let (mut app, _) = App::new();
+    for (fixture, modes, has_orbitals) in [
+        ("cclib/orca60_dvb_ir.out", 54, true),
+        ("cclib/g16_water_mp2.log", 0, false),
+        ("cclib/g09_dvb_ir.fchk", 0, true),
+        ("cclib/molden5.7_dvb_ir.molden", 54, true),
+    ] {
+        open_calculation(&mut app, fixture).await;
+        let dialog = app.frames_import.as_ref().expect(fixture);
+        assert!(!dialog.file.job_rows(), "{fixture}");
+        assert_eq!(dialog.file.count(), 1, "{fixture}");
+        assert!(
+            dialog.file.subtitle().ends_with(" · 1 step"),
+            "{fixture}: {}",
+            dialog.file.subtitle()
+        );
+        assert!(
+            app.status.contains("has calculation results"),
+            "{fixture}: {}",
+            app.status
+        );
+        assert!(
+            !app.status.contains("several steps"),
+            "{fixture}: {}",
+            app.status
+        );
+        assert!(dialog.file.layout().is_none(), "{fixture}");
+        assert!(
+            dialog.add_2d && !dialog.keep && !dialog.include_results,
+            "{fixture}"
+        );
+        assert!(dialog.results_note().contains("geometry only"), "{fixture}");
+        let expected_hash = dialog.file.steps()[0].frame.hash();
+        let expected_xyz: Vec<[f32; 3]> = dialog.file.steps()[0]
+            .frame
+            .positions_angstrom
+            .iter()
+            .map(|p| p.map(|v| v as f32))
+            .collect();
+        assert_eq!(
+            dialog.preview.as_ref().unwrap().models[0].frame_positions(),
+            expected_xyz,
+            "{fixture}"
+        );
+
+        // Default import retains only the final geometry.
+        import_calculation(&mut app).await;
+        let doc = &app.tab.doc;
+        assert_eq!(model(&app), expected_xyz, "{fixture}");
+        assert!(doc.science.results.is_empty(), "{fixture}");
+        assert_eq!(doc.science.frames.len(), 1, "{fixture}");
+        assert_eq!(doc.science.frames[0].hash(), expected_hash, "{fixture}");
+        assert!(app.xtb_inspector_palette().is_none(), "{fixture}");
+        assert!(
+            app.status.contains("without calculated results"),
+            "{fixture}: {}",
+            app.status
+        );
+        let saved = String::from_utf8(doc.file_json().unwrap()).unwrap();
+        assert!(!saved.contains("provenance"), "{fixture}: {saved}");
+        assert!(!saved.contains("trajectory"), "{fixture}: {saved}");
+
+        // Explicit opt-in keeps frequencies, orbitals and results accessible.
+        open_calculation(&mut app, fixture).await;
+        send(&mut app, Action::IncludeResults(true));
+        let dialog = app.frames_import.as_ref().unwrap();
+        assert!(dialog.include_results, "{fixture}");
+        assert_eq!(
+            dialog.results_note(),
+            "Opens the geometry with its calculation results.",
+            "{fixture}"
+        );
+        send(&mut app, Action::IncludeResults(false));
+        assert!(
+            !app.frames_import.as_ref().unwrap().include_results,
+            "{fixture}"
+        );
+        send(&mut app, Action::IncludeResults(true));
+        import_calculation(&mut app).await;
+        let [stored] = app.tab.doc.science.results.as_slice() else {
+            panic!("{fixture}: {}", app.status);
+        };
+        assert_eq!(stored.result.frame, expected_hash, "{fixture}");
+        assert_eq!(
+            stored
+                .result
+                .vibrations
+                .as_ref()
+                .map_or(0, |v| v.frequencies_cm1.len()),
+            modes,
+            "{fixture}"
+        );
+        let views = View::available(&stored.result);
+        assert_eq!(views.contains(&View::Vibrations), modes > 0, "{fixture}");
+        assert_eq!(views.contains(&View::Orbitals), has_orbitals, "{fixture}");
+        assert!(app.xtb_inspector_palette().is_some(), "{fixture}");
+    }
+
+    // Single-step UI fits cleanly, omits multi-step controls and bounds inline warnings.
+    open_calculation(&mut app, "cclib/orca60_dvb_ir.out").await;
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let size = Size::new(1280., 800.);
+    let base = Space::new().width(Length::Fill).height(Length::Fill).into();
+    let mut ui = UserInterface::build(
+        app.with_frames_import(base),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut collect = Collect::new(Rectangle::with_size(size));
+    ui.operate(&renderer, &mut operation::black_box(&mut collect));
+    let snapshot = collect.snapshot().clone();
+    assert!(
+        snapshot.duplicate_ids.is_empty(),
+        "{:?}",
+        snapshot.duplicate_ids
+    );
+    for id in [
+        "frames-row-0",
+        "frames-add-2d",
+        "frames-include-results",
+        "frames-cancel",
+        "frames-import",
+    ] {
+        let node = snapshot.nodes.iter().find(|n| n.id == id).expect(id);
+        assert!(node.visible_bounds.is_some(), "{id} should be visible");
+    }
+    for hidden in [
+        "frames-first",
+        "frames-last",
+        "frames-lowest-energy",
+        "frames-overlay-lowest",
+        "frames-job-step",
+    ] {
+        assert!(
+            !snapshot.nodes.iter().any(|n| n.id == hidden),
+            "{hidden} should stay hidden on a single-step output"
+        );
+    }
+
+    assert_eq!(
+        sheet_warnings(&["w1".into(), "w2".into(), "w3".into()]),
+        ["w1", "w2", "w3"]
+    );
+    assert_eq!(
+        sheet_warnings(&["w1".into(), "w2".into(), "w3".into(), "w4".into()]),
+        ["w1", "w2", "w3", "And 1 more warning."]
+    );
+    assert_eq!(
+        sheet_warnings(&[
+            "w1".into(),
+            "w2".into(),
+            "w3".into(),
+            "w4".into(),
+            "w5".into()
+        ]),
+        ["w1", "w2", "w3", "And 2 more warnings."]
+    );
+}
+
+#[tokio::test]
+async fn single_step_molden_separate_reference_and_job_transitions_stay_in_sync() {
+    let raw = include_str!("../../../tests/fixtures/qc/cclib/molden5.7_water_mp2.molden");
+    let molden = format!(
+        "{raw}\n[GEOCONV]\nenergy\n-75.0\nmax-force\n0.01\n\
+         [GEOMETRIES] XYZ\n\
+         3\nfinal\nO 0 0 0\nH 1.0 0 0\nH -0.272880 0.951649 0\n"
+    );
+    let path = PathBuf::from("single_sep.molden");
+    let open_molden =
+        || super::super::files::prepare_contents(path.clone(), Ok(molden.as_bytes().to_vec()));
+    let preview_h =
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].frame_positions()[1];
+
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(open_molden().await));
+    let dialog = app.frames_import.as_ref().unwrap();
+    let job = &dialog.file.file.jobs[0];
+    assert!(job.separate_reference);
+    assert_eq!(dialog.file.count(), 1);
+    assert!(!dialog.include_results);
+    assert!(!dialog.showing_separate_reference());
+    assert_eq!(preview_h(dialog), [1.0, 0., 0.]);
+    assert!(dialog.results_note().contains("separate reference"));
+    let geom_hash = job.geometries()[0].frame.hash();
+    let ref_hash = job.result_step().unwrap().frame.hash();
+    assert_ne!(geom_hash, ref_hash);
+
+    // Opting in shows the separate reference; picking row 0 or opting out returns to geometry.
+    send(&mut app, Action::IncludeResults(true));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results && dialog.showing_separate_reference());
+    assert_eq!(preview_h(dialog), [0.99, 0., 0.]);
+
+    send(&mut app, Action::Choose(Choice::Frame(0)));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(!dialog.include_results && !dialog.showing_separate_reference());
+    assert_eq!(preview_h(dialog), [1.0, 0., 0.]);
+
+    send(&mut app, Action::IncludeResults(true));
+    assert_eq!(
+        preview_h(app.frames_import.as_ref().unwrap()),
+        [0.99, 0., 0.]
+    );
+    send(&mut app, Action::IncludeResults(false));
+    assert_eq!(
+        preview_h(app.frames_import.as_ref().unwrap()),
+        [1.0, 0., 0.]
+    );
+
+    // Default import opens the geometry only; opt-in opens the separate reference with orbitals.
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app)[1], [1.0, 0., 0.]);
+    assert!(app.tab.doc.science.results.is_empty());
+    assert_eq!(app.tab.doc.science.frames[0].hash(), geom_hash);
+
+    let _ = app.update(Message::FilePrepared(open_molden().await));
+    send(&mut app, Action::IncludeResults(true));
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app)[1], [0.99, 0., 0.]);
+    let [stored] = app.tab.doc.science.results.as_slice() else {
+        panic!("{}", app.status);
+    };
+    assert_eq!(stored.result.frame, ref_hash);
+    assert!(stored.result.orbitals.is_some());
+    assert!(app.xtb_inspector_palette().is_some());
+
+    // Switching jobs in a multi-job file resets IncludeResults back to off.
+    open_calculation(&mut app, "pymatgen/CH2O_CO2.log").await;
+    send(&mut app, Action::IncludeResults(true));
+    assert!(app.frames_import.as_ref().unwrap().include_results);
+    send(&mut app, Action::Move(-1));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    send(&mut app, Action::IncludeResults(true));
+    assert!(app.frames_import.as_ref().unwrap().include_results);
+    send(&mut app, Action::Choose(Choice::Frame(0)));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+}
+
+#[tokio::test]
+async fn linked_duplicate_final_geometry_steps_back_from_results_without_sticking() {
+    let water = include_str!("../../../tests/fixtures/qc/cclib/g16_water_mp2.log");
+    let dvb = include_str!("../../../tests/fixtures/qc/cclib/g16_dvb_gopt.out");
+    let linked = format!("{water}\n{dvb}");
+    let path = PathBuf::from("linked_duplicate_final.log");
+    let open_linked =
+        || super::super::files::prepare_contents(path.clone(), Ok(linked.as_bytes().to_vec()));
+    let preview_atom0 =
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].frame_positions()[0];
+
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(open_linked().await));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.file.job_rows());
+    assert_eq!(dialog.index(), 1);
+    assert!(!dialog.include_results);
+    let geoms = dialog.file.file.jobs[1].geometries();
+    assert_eq!(geoms.len(), 6);
+    assert_eq!(
+        geoms[4].frame.hash(),
+        geoms[5].frame.hash(),
+        "Gaussian reprints the converged geometry at steps 5 and 6"
+    );
+    let step_xyz: Vec<[f32; 3]> = geoms
+        .iter()
+        .map(|s| s.frame.positions_angstrom[0].map(|x| x as f32))
+        .collect();
+    assert_ne!(step_xyz[3], step_xyz[4]);
+    assert_eq!(dialog.active_job_step(), Some(5));
+
+    // With results enabled at step 6, pressing Previous reaches step 5 (still with results),
+    // and successive presses reach steps 4, 3, 2, 1 instead of sticking on step 6.
+    send(&mut app, Action::IncludeResults(true));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(5));
+
+    send(&mut app, Action::MoveStep(-1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(4));
+    assert!(
+        dialog.results_note().contains("step 5 of 6"),
+        "{}",
+        dialog.results_note()
+    );
+    assert_eq!(preview_atom0(dialog), step_xyz[4]);
+
+    send(&mut app, Action::MoveStep(-1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(!dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(3));
+    assert_eq!(preview_atom0(dialog), step_xyz[3]);
+
+    for expected in [2, 1, 0] {
+        send(&mut app, Action::MoveStep(-1));
+        let dialog = app.frames_import.as_ref().unwrap();
+        assert!(!dialog.include_results);
+        assert_eq!(dialog.active_job_step(), Some(expected));
+        assert_eq!(preview_atom0(dialog), step_xyz[expected]);
+    }
+
+    // Opting into results at step 5 keeps explicit index 4 and steps cleanly to 6 and back.
+    send(&mut app, Action::ChooseStep(4));
+    send(&mut app, Action::IncludeResults(true));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(4));
+    send(&mut app, Action::MoveStep(1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(5));
+    send(&mut app, Action::MoveStep(-1));
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.include_results);
+    assert_eq!(dialog.active_job_step(), Some(4));
+
+    // Importing step 5 with results attaches the optimization science.
+    import_calculation(&mut app).await;
+    assert_eq!(app.tab.doc.science.results.len(), 1);
+    assert!(app.xtb_inspector_palette().is_some());
+
+    // Reaching step 4 via two Previous presses from results opens step 4 geometry-only.
+    let _ = app.update(Message::FilePrepared(open_linked().await));
+    send(&mut app, Action::IncludeResults(true));
+    send(&mut app, Action::MoveStep(-1));
+    send(&mut app, Action::MoveStep(-1));
+    assert_eq!(
+        app.frames_import.as_ref().unwrap().active_job_step(),
+        Some(3)
+    );
+    import_calculation(&mut app).await;
+    assert_eq!(model(&app)[0], step_xyz[3]);
+    assert!(app.tab.doc.science.results.is_empty());
+    assert!(app.xtb_inspector_palette().is_none());
+    assert!(app.status.contains("Step 4 of 6 opened"), "{}", app.status);
 }

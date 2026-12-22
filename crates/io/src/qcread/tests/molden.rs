@@ -1105,6 +1105,12 @@ fn optimization_energy_stays_with_its_geometry() {
         let file = modified(&format!("{raw}\n{}", path.replace("0.990000", second_x)));
         let job = &file.jobs[0];
         assert_eq!(job.steps.len(), n_steps);
+        assert_eq!(job.geometries().len(), 2);
+        assert_eq!(
+            file.summaries()[0].last_frame,
+            Some(job.steps[1].frame.hash())
+        );
+        assert_eq!(job.separate_reference, n_steps == 3);
         assert_eq!(job.kind, JobKind::Optimization);
         assert_eq!(job.steps[0].energy_hartree, Some(-74.9));
         assert_eq!(job.steps[1].energy_hartree, Some(-75.0));

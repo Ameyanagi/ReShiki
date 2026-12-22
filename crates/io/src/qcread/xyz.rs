@@ -22,7 +22,7 @@ pub fn read_geometry(text: &str) -> Result<(Frame, &str), Error> {
     Ok((frame, header.comment.trim()))
 }
 
-fn check_atom_count(header: &xyz::Header<'_>, frame: usize) -> Result<(), Error> {
+pub(super) fn check_atom_count(header: &xyz::Header<'_>, frame: usize) -> Result<(), Error> {
     if header.count > MAX_FRAME_ATOMS {
         return Err(Error::Unsupported(format!(
             "Frame {frame} has {} atoms; ReShiki reads at most {MAX_FRAME_ATOMS}",
@@ -39,7 +39,7 @@ fn incomplete_frame(line: usize, frame: usize, count: usize) -> Error {
     )
 }
 
-fn read_atoms(
+pub(super) fn read_atoms(
     header: &xyz::Header<'_>,
     lines: &mut xyz::Lines<'_>,
     frame: usize,
@@ -141,6 +141,7 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
                 .filter(|e| e.is_finite())
         };
         steps.push(Step {
+            cell: None,
             frame: frame(&atoms, positions, charge, multiplicity)?,
             energy_hartree,
             label: (!label.is_empty()).then(|| label.into()),
@@ -169,6 +170,7 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
             basis: None,
             keywords: Vec::new(),
             completion: None,
+            separate_reference: false,
             steps,
             result: None,
         }],

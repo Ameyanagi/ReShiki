@@ -172,9 +172,9 @@ mod windows_libreoffice_save;
 mod workspace;
 mod xtb;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use files::Picked;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use files::read_length;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use files::{Picked, check_unread_companions};
 pub(crate) use shortcuts::keys as shortcut_keys;
 pub(crate) use workspace::text_width;
 #[cfg(test)]

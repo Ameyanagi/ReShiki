@@ -134,3 +134,105 @@ fn comment_payloads_and_plus_records_are_bounded() {
     bytes[108..112].copy_from_slice(&0u32.to_le_bytes());
     assert!(validate(&bytes).is_err());
 }
+
+#[test]
+fn private_comment_preserves_the_ink_and_original_eof() {
+    let original = include_bytes!("../../../tests/fixtures/emf-import/controlled-spectrum.emf");
+    assert!(drawing(original).is_none());
+    let eof = original.len() - u32_at(original, original.len() - 4).unwrap() as usize;
+    for len in 1..=4 {
+        let data = &b"RSKD"[..len];
+        let bytes = embed_drawing(original.to_vec(), data).unwrap();
+        assert_eq!(validate(&bytes).unwrap(), validate(original).unwrap());
+        assert_eq!(&bytes[..48], &original[..48]);
+        assert_eq!(&bytes[56..eof], &original[56..eof]);
+        assert!(bytes.ends_with(&original[eof..]));
+        assert_eq!(
+            u32_at(&bytes, 52).unwrap(),
+            u32_at(original, 52).unwrap() + 1
+        );
+        assert_eq!(u32_at(&bytes, eof).unwrap(), 70);
+        assert_eq!(
+            u32_at(&bytes, eof + 8).unwrap() as usize,
+            DRAWING.len() + len
+        );
+        assert_eq!(drawing(&bytes), Some(Drawing::Envelope(data)));
+    }
+}
+
+#[test]
+fn invalid_framing_or_a_marker_outside_a_private_comment_does_not_restore() {
+    let valid = embed_drawing(file(), b"RSKD").unwrap();
+    for (offset, value) in [(52, 2u32), (88, 33), (92, 8), (96, u32::MAX), (100, 0)] {
+        let mut bytes = valid.clone();
+        bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(drawing(&bytes).is_none());
+    }
+    let mut broken = valid;
+    broken.pop();
+    assert!(drawing(&broken).is_none());
+    assert!(embed_drawing(broken, b"RSKD").is_err());
+}
+
+#[test]
+fn adding_a_comment_obeys_record_and_file_limits() {
+    let mut bytes = file();
+    let record = [33u32, 8]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    bytes.splice(88..88, record.repeat(MAX_RECORDS - 2));
+    let length = bytes.len() as u32;
+    bytes[48..52].copy_from_slice(&length.to_le_bytes());
+    bytes[52..56].copy_from_slice(&(MAX_RECORDS as u32).to_le_bytes());
+    assert!(validate(&bytes).is_ok());
+    assert!(embed_drawing(bytes, b"RSKD").is_err());
+    assert!(embed_drawing(file(), &vec![0; MAX_BYTES]).is_err());
+}
+
+#[test]
+fn mac_powerpoint_pdf_comment_is_readable_but_not_playable() {
+    // Header, EMF+ comment, single PDF format, 16-byte EOF omitted from nRecords.
+    let mut bytes = file();
+    bytes.truncate(88);
+    bytes.resize(108, 0);
+    bytes[4..8].copy_from_slice(&108u32.to_le_bytes());
+    bytes[52..56].copy_from_slice(&3u32.to_le_bytes());
+    bytes.extend(
+        [70u32, 28, 16, 0x2b464d45, 0x4002, 12, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes),
+    );
+    let start = bytes.len();
+    let pdf = b"%PDF-1.7\n%%EOF";
+    bytes.extend(
+        [
+            70u32, 72, 58, 0x43494447, 0x40000004, 0, 0, 0, 0, 1, 0x50444620, 0, 14, 44,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes),
+    );
+    bytes.extend_from_slice(pdf);
+    bytes.extend_from_slice(&[0; 2]);
+    bytes.extend([14u32, 16, 0, 0].into_iter().flat_map(u32::to_le_bytes));
+    let length = bytes.len() as u32;
+    bytes[48..52].copy_from_slice(&length.to_le_bytes());
+    assert!(validate(&bytes).is_err());
+    assert_eq!(drawing(&bytes), Some(Drawing::Pdf(pdf)));
+    for (offset, value) in [
+        (8, 57u32),
+        (12, 0),
+        (16, 0),
+        (36, 2),
+        (40, 0),
+        (44, 1),
+        (48, u32::MAX),
+        (52, 40),
+        (56, 0),
+        (84, 1),
+    ] {
+        let mut bad = bytes.clone();
+        bad[start + offset..start + offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(drawing(&bad).is_none(), "offset {offset}");
+    }
+}

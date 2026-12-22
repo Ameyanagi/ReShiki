@@ -199,6 +199,7 @@ explains how the crates and modules fit together.
 - `src/app/office.rs`: An Office save target belongs to its document tab, not to the whole window.
 - `src/app/optimization.rs`: Detached, single-flight 3D optimization sessions.
 - `src/app/optimization/bench.rs`: Opt-in comparison of the production live-relaxation schedule and fixed-20 requests, using the packaged geometry worker and identical seeded starts.
+- `src/app/optimization/coordination.rs`: Per-center UFF coordination choices for Relaxed 3D previews.
 - `src/app/pages.rs`
 - `src/app/palettes.rs`: Compact visual flyouts for toolbar families.
 - `src/app/performance.rs`: Opt-in, release-mode timings of editing work on the event-loop thread.
@@ -947,7 +948,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/nmr/labels.rs`: Predicted shifts written onto a drawing as atom numbers, for scripts.
 - `crates/io/src/nmr/shifts.rs`: The NMR prediction that Python, the command line and MCP return.
 - `crates/io/src/orbital_scene.rs`: A calculation's molecule and orbitals, drawn at any rotation
-- `crates/io/src/payload.rs`: Editable drawing snapshots carried by ordinary PNG, SVG, and PDF figures.
+- `crates/io/src/payload.rs`: Editable drawing snapshots carried by ordinary PNG, SVG, PDF and EMF figures.
 - `crates/io/src/piece_library.rs`: Libraries of equipment pieces
 - `crates/io/src/preview.rs`: The editor's PNG preview of a drawing, shared by the assistant's canvas tools, the MCP `render` and `convert` tools, the CLI and the browser library, so every surface draws the same pixels.
 - `crates/io/src/qc_input.rs`: Quantum chemistry input files and Cartesian geometry exports.
@@ -969,6 +970,11 @@ explains how the crates and modules fit together.
 - `crates/io/src/qcread/molden.rs`: Molden records, converted at the boundary to the canonical AO convention.
 - `crates/io/src/qcread/orca.rs`: ORCA output read job by job into geometries, energies, orbital levels and vibrations.
 - `crates/io/src/qcread/orca_excited.rs`: ORCA's TD-DFT/TDA state, one-photon spectrum and NTO output sections.
+- `crates/io/src/qcread/periodic.rs`: Periodic calculation geometries.
+- `crates/io/src/qcread/periodic/cp2k.rs`
+- `crates/io/src/qcread/periodic/espresso.rs`
+- `crates/io/src/qcread/periodic/vasp.rs`
+- `crates/io/src/qcread/qchem.rs`: Q-Chem molecular inputs and complete Standard Nuclear Orientation tables.
 - `crates/io/src/qcread/sdf.rs`: Molecular geometries from native MOL and SD records.
 - `crates/io/src/qcread/xyz.rs`: Molecular geometries from plain and extended XYZ.
 - `crates/io/src/recovery.rs`

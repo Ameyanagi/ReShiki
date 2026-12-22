@@ -7,6 +7,7 @@ pub mod native_cleanup;
 pub mod native_fischer;
 pub mod native_import;
 pub mod native_response;
+pub use native_response::property_composition;
 #[cfg(feature = "rdkit-reference")]
 mod reference;
 #[cfg(feature = "rdkit-reference")]
@@ -220,6 +221,25 @@ impl Analysis {
         self
     }
 }
+
+/// Inspector results keep unvalidated composition separate from identifiers,
+/// descriptors and the application's reusable strict analysis.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PropertyAnalysis {
+    Complete(Analysis),
+    Drawn(DrawnProperties),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrawnProperties {
+    pub formula: String,
+    pub display_formula: String,
+    pub mass: f64,
+    pub exact_mass: f64,
+    /// Why valence-dependent descriptors could not be returned.
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response {
     pub document: Option<Document>,
@@ -270,6 +290,22 @@ impl Default for LocalEngine<NativeBackend> {
 }
 
 impl LocalEngine<NativeBackend> {
+    /// Try strict analysis first. The inspector can still show the drawn
+    /// composition when valence checks or descriptor calculation refuse it.
+    pub async fn analyze_properties(
+        &self,
+        fragment: impl Into<crate::editing::AnalysisFragment>,
+    ) -> Result<PropertyAnalysis, String> {
+        let fragment = fragment.into();
+        #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+        if self.inchi.is_none()
+            && let Some(result) = browser::properties(&fragment).await
+        {
+            return result;
+        }
+        native_response::analyze_properties(fragment, self.inchi.clone()).await
+    }
+
     /// A headless library engine whose Rust InChI kernel runs in-process.
     /// The default engine continues to use the isolated application helper.
     pub fn in_process() -> Self {

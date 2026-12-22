@@ -30,10 +30,15 @@ pub struct Fragment {
 /// An unavailable isotope pattern can still leave a valid exact mass. Reject
 /// missing masses before displaying either a whole molecule or a cut.
 pub fn validate_mass_atoms(parent: &Document) -> Result<(), String> {
+    if parent.atoms.iter().any(|atom| !atom.purpose.is_chemical()) {
+        return Err("Choose a Chemistry or Reference molecule.".into());
+    }
+    validate_mass_elements(parent)
+}
+
+/// The inspector also accepts explicitly selected illustration atoms.
+pub fn validate_mass_elements(parent: &Document) -> Result<(), String> {
     for atom in &parent.atoms {
-        if !atom.purpose.is_chemical() {
-            return Err("Choose a Chemistry or Reference molecule.".into());
-        }
         if atom.element == "*" {
             return Err("An exact mass requires an element at every atom".into());
         }

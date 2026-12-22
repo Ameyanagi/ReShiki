@@ -3715,3 +3715,49 @@ fn ms_scissors_disables_drawing_history_and_removal_commands_until_done() {
         }
     }
 }
+
+#[test]
+fn import_into_this_tab_is_discoverable_and_distinct_from_open() {
+    let mut app = app();
+    let list = catalog::build(&app);
+    let matches: Vec<_> = list
+        .iter()
+        .filter(|command| command.name == "Import into this tab…")
+        .collect();
+    assert_eq!(matches.len(), 1);
+    let import = matches[0];
+    assert_eq!(import.category, Category::File);
+    assert_eq!(import.need, Need::Nothing);
+    assert!(import.name.chars().count() <= 30);
+    assert!(import.detail.chars().count() <= 80);
+    assert!(matches!(
+        &import.run,
+        Run::Send(messages)
+            if matches!(
+                messages.as_slice(),
+                [Message::Imports(super::super::import::Action::Choose)]
+            )
+    ));
+
+    let open_cmd = list
+        .iter()
+        .find(|command| command.name == "Open…")
+        .expect("Open… stays in the palette");
+    assert_eq!(open_cmd.category, Category::File);
+    assert!(matches!(
+        &open_cmd.run,
+        Run::Send(messages) if matches!(messages.as_slice(), [Message::Open])
+    ));
+
+    for query in [
+        "import into this tab",
+        "import file",
+        "import rsk",
+        "import cdx",
+        "import picture",
+    ] {
+        search(&mut app, query);
+        assert_eq!(top(&app).name, "Import into this tab…", "{query}");
+        let _ = app.update(Message::Commands(Action::Close));
+    }
+}

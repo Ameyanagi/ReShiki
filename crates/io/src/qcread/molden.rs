@@ -352,6 +352,7 @@ pub(super) fn read(
             ));
         }
         steps.push(Step {
+            cell: None,
             frame: frame(
                 &geometry.atoms,
                 geometry.positions.clone(),
@@ -372,6 +373,7 @@ pub(super) fn read(
             energies.last().copied()
         } else {
             steps.push(Step {
+                cell: None,
                 frame: bound_frame.clone(),
                 energy_hartree: None,
                 label: binding.label.clone(),
@@ -380,6 +382,7 @@ pub(super) fn read(
         }
     } else {
         steps.push(Step {
+            cell: None,
             frame: bound_frame.clone(),
             energy_hartree: None,
             label: binding.label.clone(),
@@ -400,6 +403,7 @@ pub(super) fn read(
         basis: None,
         keywords: Vec::new(),
         completion: None,
+        separate_reference: !geometries.is_empty() && steps.len() > geometries.len(),
         steps,
         result: None,
     };

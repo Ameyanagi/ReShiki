@@ -113,12 +113,36 @@ pub enum Ensemble {
     Embedded,
 }
 
+/// A UFF parameter geometry, independent of the number of drawn ligands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UffCoordination {
+    Tetrahedral,
+    Octahedral,
+}
+
+impl UffCoordination {
+    /// Only these metals have both geometries accessible through the pinned
+    /// UFF typer. Some other elements ignore the supplied hybridization.
+    pub fn center_symbol(atomic_number: u32) -> Option<&'static str> {
+        match atomic_number {
+            22 => Some("Ti"),
+            26 => Some("Fe"),
+            42 => Some("Mo"),
+            75 => Some("Re"),
+            _ => None,
+        }
+    }
+}
+
 /// Tetrahedral tags use RDKit's bond insertion order: 0 unspecified, 1 CW, 2 CCW.
 /// The caller must translate its graph's neighbor order before setting a tag.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AtomInput {
     pub atomic_number: u32,
+    /// Absent for automatic typing and all strict requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uff_coordination: Option<UffCoordination>,
     pub isotope: u32,
     pub charge: i32,
     pub explicit_h: u32,
@@ -289,6 +313,21 @@ impl Request {
                 || a.chiral_tag > 2
         }) {
             return Err("Invalid geometry atom input".into());
+        }
+        for (index, atom) in self.atoms.iter().enumerate() {
+            if let Some(choice) = atom.uff_coordination {
+                if !self.relaxed || self.field != ForceField::UFF {
+                    return Err("Coordination overrides require relaxed UFF geometry".into());
+                }
+                if UffCoordination::center_symbol(atom.atomic_number).is_none() {
+                    let symbol = cosmolkit_core::rdkit_element_symbol(atom.atomic_number as u8)
+                        .unwrap_or("?");
+                    return Err(format!(
+                        "{symbol}{} does not support a {choice:?} UFF override",
+                        index + 1
+                    ));
+                }
+            }
         }
         let mut edges = BTreeSet::new();
         for b in &self.bonds {

@@ -2,13 +2,16 @@
 //!
 //! Worker requests own immutable snapshots. Pointer motion replaces one pending
 //! target, and Apply is the only operation that writes the committed document.
+mod coordination;
+
 use super::{App, InspectorTab, Message, document_tab::TabId};
 use crate::canvas::{Edit, Tool, optimization::Context};
 use iced::widget::{Space, column, row, text, tooltip};
 use iced::{Alignment, Element, Length, Task};
 use reshiki::document::Document;
 use reshiki::geometry::{
-    Client, Conformer, ForceField, Mode, Optimized, Pin, Point3, Prepared, ViewFrame,
+    Client, Conformer, ForceField, Mode, Optimized, Pin, Point3, Prepared, UffCoordination,
+    ViewFrame,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -75,6 +78,7 @@ pub(crate) enum Action {
     Begin,
     Mode(Mode),
     Field(ForceField),
+    Coordination(u64, Option<UffCoordination>),
     Start,
     Stop,
     Apply,
@@ -275,6 +279,7 @@ pub(super) struct Session {
     notice: Option<String>,
     depth_enhancement: bool,
     depth_scopes: Vec<reshiki::depth_appearance::Scope>,
+    coordination_revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,6 +287,7 @@ pub(super) struct AccessibilityContext {
     session: u64,
     mode: Mode,
     field: ForceField,
+    coordination: u64,
     running: bool,
     original: bool,
     depth_enhancement: bool,
@@ -298,6 +304,7 @@ impl Session {
             session: self.id,
             mode: self.mode,
             field: self.field,
+            coordination: self.coordination_revision,
             running: self.running,
             original: self.original,
             depth_enhancement: self.depth_enhancement,
@@ -312,6 +319,10 @@ impl Session {
             ready,
             can_start: self.can_start(),
         }
+    }
+
+    fn shows_coordination_controls(&self) -> bool {
+        self.mode == Mode::Relaxed && self.field == ForceField::Uff
     }
 
     fn blocked(&self) -> bool {
@@ -749,6 +760,7 @@ impl App {
                 notice: None,
                 depth_enhancement: true,
                 depth_scopes: self.tab.doc.depth_appearance.clone(),
+                coordination_revision: 0,
                 strict_error,
             };
             let task = if session.blocked() {
@@ -1036,6 +1048,32 @@ impl App {
                 session.pending = true;
                 return session.next_with_status(&mut self.status);
             }
+            Action::Coordination(id, choice) => {
+                if !session.shows_coordination_controls() {
+                    return Task::none();
+                }
+                if !session
+                    .prepared
+                    .uff_centers()
+                    .into_iter()
+                    .any(|(center, _, current)| center == id && current != choice)
+                {
+                    return Task::none();
+                }
+                let mut prepared = (*session.prepared).clone();
+                if !prepared.set_uff_coordination(id, choice) {
+                    return Task::none();
+                }
+                session.initial_pins.clear();
+                session.coordination_revision = session.coordination_revision.wrapping_add(1);
+                let task = session.restart(Mode::Relaxed, Arc::new(prepared));
+                self.status = format!(
+                    "Generating relaxed 3D · {} · Chemistry not validated",
+                    session.field
+                );
+                self.error = false;
+                return task;
+            }
             Action::PinSelected => {
                 if let Some(conformer) = session.effective_conformer() {
                     for id in &self.tab.selected {
@@ -1306,15 +1344,25 @@ impl App {
                     session.can_start(), None,
                     "Start or pause relaxation; the preview stays editable until you Apply or Cancel"),
             ].spacing(6).into()),
-            section("Pins", row![
+        ]
+        .spacing(10)
+        .width(Length::Fill);
+        if session.shows_coordination_controls()
+            && let Some(controls) =
+                coordination::controls(&session.prepared, editable, &self.tab.selected)
+        {
+            panel = panel.push(controls);
+        }
+        panel = panel
+            .push(section("Pins", row![
                 preview_control("optimization.pin-selected", "Pin selected atoms", "Pin selected", Action::PinSelected, ready && !self.tab.selected.is_empty(), None,
                     "Hold selected atoms at their current 3D positions during relaxation"),
                 preview_control("optimization.unpin-selected", "Unpin selected atoms", "Unpin", Action::UnpinSelected, ready && !self.tab.selected.is_empty(), None,
                     "Release selected atoms so they can move and be dragged"),
                 preview_control("optimization.clear-pins", "Clear all atom pins", "Clear pins", Action::ClearPins, ready && !session.pins.is_empty(), None,
                     "Release every pinned atom in this preview"),
-            ].spacing(6).align_y(Alignment::Center).width(Length::Fill).wrap().into()),
-            section("View", column![
+            ].spacing(6).align_y(Alignment::Center).width(Length::Fill).wrap().into()))
+            .push(section("View", column![
                 row![
                     preview_control("optimization.rotate-left", "Rotate projection left", "↶", Action::Rotate(0., -15.), ready, None, "Rotate the view left by 15°; the molecule's energy and pins stay fixed"),
                     preview_control("optimization.rotate-right", "Rotate projection right", "↷", Action::Rotate(0., 15.), ready, None, "Rotate the view right by 15°; the molecule's energy and pins stay fixed"),
@@ -1324,16 +1372,18 @@ impl App {
                 ].spacing(4).align_y(Alignment::Center).width(Length::Fill).wrap().vertical_spacing(5),
                 preview_control("optimization.show-original", "Show original drawing", "Show original", Action::ShowOriginal(!session.original), editable, Some(session.original),
                     "Compare with the original drawing without discarding this preview"),
-            ].spacing(5).into()),
-            section("Depth appearance", row![
+            ].spacing(5).into()))
+            .push(section("Depth appearance", row![
                 preview_control("optimization.automatic-depth", "Automatic depth appearance", "Automatic depth", Action::DepthEnhancement(!session.depth_enhancement), editable, Some(session.depth_enhancement),
                     "Update depth shading as you rotate; turn off to keep the current shading"),
                 preview_control("optimization.clear-depth", "Clear depth appearance", "Clear depth", Action::ClearDepthAppearance, ready, None,
                     "Restore original ink while retaining the 3D projection"),
-            ].spacing(6).align_y(Alignment::Center).width(Length::Fill).wrap().into()),
-            text("Shift-click selects atoms to pin. Unpin to drag; use the Tilt tool to rotate freely.")
-                .size(11).style(super::workspace::muted_text),
-        ].spacing(10).width(Length::Fill);
+            ].spacing(6).align_y(Alignment::Center).width(Length::Fill).wrap().into()))
+            .push(
+                text("Shift-click selects atoms to pin. Unpin to drag; use the Tilt tool to rotate freely.")
+                    .size(11)
+                    .style(super::workspace::muted_text),
+            );
         if let Some(error) = session.strict_error.as_ref().filter(|_| session.blocked()) {
             panel = panel.push(warning(format!("Strict: {error}"))).push(
                 text("Choose Relaxed to optimize it without valence checks. The result is approximate.")

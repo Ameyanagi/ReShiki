@@ -408,6 +408,7 @@ pub(super) fn read(
             .into_iter()
             .collect(),
         completion: None,
+        separate_reference: false,
         steps: Vec::new(),
         result: None,
     };
@@ -468,6 +469,7 @@ pub(super) fn read(
         ));
     }
     job.steps.push(Step {
+        cell: None,
         frame,
         energy_hartree: energy,
         label: nonempty(title),

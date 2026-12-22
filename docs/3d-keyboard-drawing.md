@@ -241,9 +241,16 @@ controls if the panel is hidden or showing another tab.
    that geometry, or contacts to K⁺ that UFF treats as short bonds. UFF matches
    RDKit 2026.03.6; like RDKit, its square-planar angle term can bend trans
    ligands (cisplatin), and the panel says so. Switching modes discards the
-   conformer and pins and generates again. Haptic and multi-centre bonds,
-   query atoms and hydrogen-bond interactions remain unsupported; a per-metal
-   geometry override is planned.
+   conformer and pins and generates again. In **Relaxed** mode with **UFF**,
+   **Metal geometry (UFF)** lets you choose **Auto**, **Tetrahedral** or
+   **Octahedral** per Fe, Ti, Mo or Re center before applying (for Re,
+   **Tetrahedral** uses Re +7 and **Octahedral** uses Re +5). When the same
+   metal appears more than once, selecting an atom in the preview marks its
+   row with **•**. These choices change only UFF parameters for the current
+   preview without adding ligands, saving a preference, or editing the drawing
+   on Cancel, and each change restarts the preview and clears pins. Haptic and
+   multi-center bonds, query atoms and hydrogen-bond interactions remain
+   unsupported.
 3. Wait for the initial conformer. Three mutually exclusive buttons choose
    **MMFF94**, **MMFF94s**, or **UFF**; the selected button is checked and the
    default is **MMFF94s**. If generation fails,

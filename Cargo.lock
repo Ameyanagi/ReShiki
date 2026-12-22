@@ -4751,6 +4751,7 @@ dependencies = [
  "png 0.17.16",
  "quick-xml",
  "reshiki-geometry",
+ "reshiki-metafile",
  "reshiki-model",
  "reshiki-optimize",
  "reshiki-process-heap",

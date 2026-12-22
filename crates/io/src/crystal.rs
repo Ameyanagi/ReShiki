@@ -30,6 +30,16 @@ pub const MAX_ATOMS: usize = 2_000;
 #[error("{0}")]
 pub struct Error(String);
 
+/// A calculation cell must meet the same geometric checks as a crystal file.
+pub(crate) fn validate_cell(vectors: [[f64; 3]; 3]) -> Result<(), Error> {
+    build::Lattice::new(vectors).map(|_| ())
+}
+
+/// Convert lengths in ångström and angles in degrees to Cartesian lattice vectors.
+pub(crate) fn cell_from_parameters(lengths: V3, angles: V3) -> Result<[V3; 3], Error> {
+    Ok(build::Lattice::from_parameters(lengths, angles)?.vectors)
+}
+
 impl Error {
     fn new(message: &str) -> Self {
         Self(message.to_owned())
@@ -121,6 +131,46 @@ pub fn read(format: &str, text: &str) -> Result<(Document, Vec<String>), Error> 
         _ => return Err(Error::new("Unsupported crystal format")),
     };
     finish(structure)
+}
+
+/// Place a calculation geometry in its own lattice. Attach isotope labels
+/// before wrapping and deduplication so they stay with the corresponding site.
+pub fn from_frame(
+    frame: &reshiki_qcdata::Frame,
+    cell: Option<[V3; 3]>,
+) -> Result<(Document, Vec<String>), Error> {
+    if frame.numbers.len() != frame.positions_angstrom.len()
+        || !frame
+            .positions_angstrom
+            .iter()
+            .flatten()
+            .all(|x| x.is_finite())
+    {
+        return Err(Error::new("Each atom needs a finite Cartesian position"));
+    }
+    let mut atoms = Vec::with_capacity(frame.numbers.len());
+    for (index, (&number, &xyz)) in frame
+        .numbers
+        .iter()
+        .zip(&frame.positions_angstrom)
+        .enumerate()
+    {
+        atoms.push(Atom {
+            element: elements::from_number(number.into())
+                .ok_or_else(|| Error(format!("Unknown atomic number {number}")))?,
+            isotope: frame.isotopes.get(index).copied().unwrap_or_default(),
+            charge: 0,
+            label: String::new(),
+            xyz,
+            adp: None,
+            asymmetric: false,
+        });
+    }
+    finish(Structure {
+        atoms,
+        lattice: cell.map(build::Lattice::new).transpose()?,
+        warnings: vec![],
+    })
 }
 
 fn finish(mut structure: Structure) -> Result<(Document, Vec<String>), Error> {

@@ -356,6 +356,24 @@ fn embed_rejects_other_formats_and_invalid_png_headers() {
 }
 
 #[test]
+fn emf_private_comment_restores_only_an_intact_bounded_drawing() {
+    let original = include_bytes!("../../../../tests/fixtures/emf-import/controlled-spectrum.emf");
+    assert!(is_picture(original));
+    assert!(read(original).is_none());
+    let doc = drawing();
+    let mut data = encode(&doc).unwrap();
+    let embedded = embed("emf", original.to_vec(), &data).unwrap();
+    assert_eq!(read(&embedded).unwrap().unwrap(), doc);
+    data[9] ^= 1;
+    let corrupt = embed("emf", original.to_vec(), &data).unwrap();
+    assert!(read(&corrupt).unwrap().unwrap_err().contains("checksum"));
+    data.resize(EMBED_LIMIT + 1, 0);
+    assert!(embed("emf", original.to_vec(), &data).is_err());
+    let oversized = reshiki_metafile::embed_drawing(original.to_vec(), &data).unwrap();
+    assert!(read(&oversized).unwrap().unwrap_err().contains("2 MB"));
+}
+
+#[test]
 fn svg_metadata_has_the_exact_namespace_and_preserves_rendered_pixels() {
     let doc = drawing();
     let envelope = encode(&doc).unwrap();

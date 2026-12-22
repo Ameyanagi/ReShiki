@@ -34,14 +34,14 @@ fn real(text: &str) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-fn cartesian(fields: [&str; 3], line: usize) -> Result<Position, Error> {
+pub(super) fn cartesian(fields: [&str; 3], line: usize) -> Result<Position, Error> {
     let [Some(x), Some(y), Some(z)] = fields.map(real) else {
         return Err(Error::at(line, "Expected numeric Cartesian coordinates"));
     };
     Ok([x, y, z])
 }
 
-fn spin(charge: &str, mult: &str, line: usize) -> Result<(i32, u32), Error> {
+pub(super) fn spin(charge: &str, mult: &str, line: usize) -> Result<(i32, u32), Error> {
     Ok((
         charge
             .parse()
@@ -61,7 +61,7 @@ fn geometry(format: Format, job: Job) -> QcFile {
     }
 }
 
-fn geometry_job(frame: Frame, label: &str) -> Job {
+pub(super) fn geometry_job(frame: Frame, label: &str) -> Job {
     Job {
         index: 0,
         kind: JobKind::Geometry,
@@ -69,8 +69,10 @@ fn geometry_job(frame: Frame, label: &str) -> Job {
         basis: None,
         keywords: Vec::new(),
         completion: None,
+        separate_reference: false,
         steps: vec![Step {
             frame,
+            cell: None,
             energy_hartree: None,
             label: (!label.is_empty()).then(|| label.into()),
         }],
@@ -199,6 +201,17 @@ fn gaussian_job<'a>(mut lines: &'a [Line<'a>]) -> Result<Option<QcFile>, Error> 
         return Ok(None);
     }
     let (rows, variable_lines) = rows.split_at(end);
+    // Gaussian ends the molecule specification with Cartesian translations,
+    // even when the atom positions use internal coordinates.
+    let atom_count = rows
+        .iter()
+        .position(|(_, row)| {
+            words(row)
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("Tv"))
+        })
+        .unwrap_or(rows.len());
+    let (rows, translations) = rows.split_at(atom_count);
     let variables = gaussian_variables(variable_lines.iter().chain(lines));
     let frame = coordinates(
         rows,
@@ -209,6 +222,47 @@ fn gaussian_job<'a>(mut lines: &'a [Line<'a>]) -> Result<Option<QcFile>, Error> 
         mult,
     )?;
     let mut job = geometry_job(frame, &title);
+    if let Some(&(start, _)) = translations.first() {
+        let Some(step) = job
+            .steps
+            .first_mut()
+            .filter(|step| !step.frame.numbers.is_empty())
+        else {
+            return Err(Error::at(
+                start,
+                "Expected atoms before the Gaussian Tv vectors",
+            ));
+        };
+        let mut vectors = [[0.; 3]; 3];
+        for (index, &(line, row)) in translations.iter().enumerate() {
+            let Some(vector) = vectors.get_mut(index) else {
+                return Err(Error::at(
+                    line,
+                    "Expected at most three Gaussian Tv vectors",
+                ));
+            };
+            let mut fields = words(row);
+            let [Some(label), Some(x), Some(y), Some(z), None] =
+                std::array::from_fn(|_| fields.next())
+            else {
+                return Err(Error::at(
+                    line,
+                    "Expected Tv followed by three Cartesian components",
+                ));
+            };
+            if !label.eq_ignore_ascii_case("Tv") {
+                return Err(Error::at(line, "Gaussian Tv vectors must follow all atoms"));
+            }
+            *vector = cartesian([x, y, z], line)?.map(|value| value * scale);
+        }
+        if translations.len() < 3 {
+            return Err(Error::Unsupported(format!(
+                "Line {start}: a three-dimensional cell needs three Gaussian Tv vectors"
+            )));
+        }
+        crate::crystal::validate_cell(vectors).map_err(|error| Error::at(start, error))?;
+        step.cell = Some(vectors);
+    }
     job.keywords = route
         .split_whitespace()
         .filter_map(|word| {
@@ -247,7 +301,9 @@ fn variable_header(row: &str) -> bool {
     row.eq_ignore_ascii_case("variables:") || row.eq_ignore_ascii_case("constants:")
 }
 
-fn gaussian_variables<'a>(lines: impl Iterator<Item = &'a Line<'a>>) -> HashMap<String, f64> {
+pub(super) fn gaussian_variables<'a>(
+    lines: impl Iterator<Item = &'a Line<'a>>,
+) -> HashMap<String, f64> {
     let mut variables = HashMap::new();
     for &(_, row) in lines {
         if row.is_empty() || variable_header(row) {
@@ -267,7 +323,7 @@ fn gaussian_variables<'a>(lines: impl Iterator<Item = &'a Line<'a>>) -> HashMap<
 }
 
 #[derive(Clone, Copy)]
-enum CoordinateKind {
+pub(super) enum CoordinateKind {
     Cartesian,
     ZMatrix,
     OrcaInternal,
@@ -296,6 +352,25 @@ fn orca_scale(units: &str) -> Result<f64, Error> {
 
 /// Read an ORCA geometry defined inline with stars or in `%coords`.
 pub(super) fn orca(text: &str) -> Result<QcFile, Error> {
+    orca_job(text, None)
+}
+
+/// Read an ORCA xyzfile input with a single XYZ geometry explicitly supplied
+/// by the caller. The reference must match the supplied bare filename exactly.
+/// Neither filename is resolved on the filesystem.
+pub fn read_orca_with_xyz(input: &[u8], xyz_name: &str, xyz_bytes: &[u8]) -> Result<QcFile, Error> {
+    super::check_file_size(input.len())?;
+    super::check_file_size(xyz_bytes.len())?;
+    let input = std::str::from_utf8(input)
+        .map_err(|_| Error::Invalid("Expected UTF-8 ORCA input".into()))?;
+    let xyz = String::from_utf8_lossy(xyz_bytes);
+    super::finish(orca_job(
+        input.strip_prefix('\u{feff}').unwrap_or(input),
+        Some((xyz_name, xyz.strip_prefix('\u{feff}').unwrap_or(&xyz))),
+    )?)
+}
+
+fn orca_job(text: &str, companion: Option<(&str, &str)>) -> Result<QcFile, Error> {
     let mut all = Vec::new();
     let mut keywords = Vec::new();
     let mut basis = false;
@@ -361,6 +436,7 @@ pub(super) fn orca(text: &str) -> Result<QcFile, Error> {
         }
     }
     let mut block = None;
+    let mut external = None;
     let mut rest = all.as_slice();
     while let Some((&(line, row), tail)) = rest.split_first() {
         rest = tail;
@@ -375,14 +451,31 @@ pub(super) fn orca(text: &str) -> Result<QcFile, Error> {
                 ));
             };
             if kind.eq_ignore_ascii_case("xyzfile") {
-                let name = fields.collect::<Vec<_>>().join(" ");
-                if name.is_empty() {
-                    return Err(Error::at(line, "Expected an XYZ filename"));
+                let name = match star.split_once('"') {
+                    Some((head, tail)) if words(head).count() == 3 => tail.strip_suffix('"'),
+                    None => fields.next().filter(|_| fields.next().is_none()),
+                    _ => None,
                 }
-                return Err(Error::Unsupported(format!(
-                    "The geometry is in {}; open that file",
-                    name.trim_matches('"')
-                )));
+                .filter(|s| !s.trim().is_empty() && !s.contains('"'))
+                .ok_or_else(|| Error::at(line, "Expected an XYZ filename"))?;
+                let Some((supplied, xyz)) = companion else {
+                    return Err(Error::Unsupported(format!(
+                        "The geometry is in {name}; open that file"
+                    )));
+                };
+                if name.contains(['/', '\\', ':', '\0']) || matches!(name, "." | "..") {
+                    return Err(Error::Unsupported(
+                        "Supply a bare XYZ filename without a path".into(),
+                    ));
+                }
+                if name != supplied {
+                    return Err(Error::at(line, format!("Expected the XYZ file {name}")));
+                }
+                if external.is_some() {
+                    return Err(Error::at(line, "Expected one ORCA xyzfile reference"));
+                }
+                external = Some((spin(charge, mult, line)?, xyz));
+                continue;
             }
             let kind = orca_kind(kind)?;
             let (charge, mult) = spin(charge, mult, line)?;
@@ -439,8 +532,73 @@ pub(super) fn orca(text: &str) -> Result<QcFile, Error> {
             }
         }
     }
-    let (kind, charge, mult, rows) =
-        block.ok_or_else(|| Error::Invalid("The ORCA input has no geometry".into()))?;
+    let (frame, mass_override) = match (external, block) {
+        (Some(((charge, mult), xyz)), None) => {
+            if scale != 1. {
+                return Err(Error::Unsupported(
+                    "Use ångström for an external ORCA XYZ file".into(),
+                ));
+            }
+            (orca_xyz(xyz, charge, mult)?, false)
+        }
+        (Some(_), Some(_)) => {
+            return Err(Error::Invalid(
+                "ORCA input has both inline and external coordinates".into(),
+            ));
+        }
+        (None, _) if companion.is_some() => {
+            return Err(Error::Invalid("Expected an ORCA xyzfile reference".into()));
+        }
+        (None, Some((kind, charge, mult, rows))) => orca_inline(rows, kind, scale, charge, mult)?,
+        (None, None) => return Err(Error::Invalid("The ORCA input has no geometry".into())),
+    };
+    let mut job = geometry_job(frame, "");
+    job.keywords = keywords;
+    let mut file = geometry(Format::OrcaInput, job);
+    if linked {
+        file.warnings
+            .push("Read the geometry of the first job".into());
+    }
+    if mass_override {
+        file.warnings
+            .push("ORCA atom mass overrides (M =) were ignored".into());
+    }
+    Ok(file)
+}
+
+fn orca_xyz(text: &str, charge: i32, mult: u32) -> Result<Frame, Error> {
+    use crate::crystal::xyz;
+
+    let mut lines = text.lines().enumerate();
+    let header = xyz::header(&mut lines)
+        .map_err(|error| Error::Invalid(error.to_string()))?
+        .ok_or_else(|| Error::Invalid("The XYZ file is empty".into()))?;
+    super::xyz::check_atom_count(&header, 1)?;
+    if header.count == 0 {
+        return Err(Error::Invalid("The ORCA XYZ file has no atoms".into()));
+    }
+    let parsed = super::xyz::read_atoms(&header, &mut lines, 1)?;
+    if lines.any(|(_, row)| !row.trim().is_empty()) {
+        return Err(Error::Unsupported(
+            "Expected a single ORCA XYZ geometry".into(),
+        ));
+    }
+    if xyz::value(&parsed.pairs, "lattice").is_some() {
+        return Err(Error::Unsupported(
+            "Open the periodic XYZ file directly to keep its cell".into(),
+        ));
+    }
+    let (atoms, positions): (Vec<_>, Vec<_>) = parsed.atoms.into_iter().unzip();
+    frame(&atoms, positions, charge, mult)
+}
+
+fn orca_inline(
+    rows: &[Line<'_>],
+    kind: CoordinateKind,
+    scale: f64,
+    charge: i32,
+    mult: u32,
+) -> Result<(Frame, bool), Error> {
     let mut mass_override = false;
     let mut clean = Vec::new();
     for &(line, row) in rows {
@@ -464,18 +622,7 @@ pub(super) fn orca(text: &str) -> Result<QcFile, Error> {
         clean.push((line, row));
     }
     let frame = coordinates(&clean, kind, &HashMap::new(), scale, charge, mult)?;
-    let mut job = geometry_job(frame, "");
-    job.keywords = keywords;
-    let mut file = geometry(Format::OrcaInput, job);
-    if linked {
-        file.warnings
-            .push("Read the geometry of the first job".into());
-    }
-    if mass_override {
-        file.warnings
-            .push("ORCA atom mass overrides (M =) were ignored".into());
-    }
-    Ok(file)
+    Ok((frame, mass_override))
 }
 
 fn take_until<'a>(
@@ -534,7 +681,7 @@ fn atom_label(label: &str, line: usize) -> Result<Atom, Error> {
     Ok((z, isotope))
 }
 
-fn coordinates(
+pub(super) fn coordinates(
     rows: &[Line<'_>],
     kind: CoordinateKind,
     variables: &HashMap<String, f64>,

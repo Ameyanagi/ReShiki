@@ -2077,10 +2077,10 @@ fn files() -> Vec<Command> {
         )
         .keys(keys(command, "I")),
         send(
-            "Import file…",
+            "Import into this tab…",
             File,
-            "Insert structures from files",
-            "mol sdf cdxml cdx",
+            "Insert .rsk, CDX/CDXML, MOL/RXN, SMILES or picture files",
+            "file files rsk drawing merge combine mixed mol sdf rxn cdxml cdx cds smiles smi picture image png",
             Message::Imports(import::Action::Choose),
         ),
         send(

@@ -139,6 +139,7 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
             .and_then(|value| value.parse().ok())
             .unwrap_or(multiplicity);
         steps.push(Step {
+            cell: None,
             frame: frame(&atoms, positions, charge, multiplicity)?,
             energy_hartree,
             label: (!label.is_empty()).then(|| label.into()),
@@ -160,6 +161,7 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
             basis: None,
             keywords: Vec::new(),
             completion: None,
+            separate_reference: false,
             steps,
             result: None,
         }],

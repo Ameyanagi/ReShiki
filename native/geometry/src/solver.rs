@@ -118,7 +118,7 @@ fn molecule(request: &Request) -> Result<Molecule> {
     )?;
     let built = builder.build().map_err(|error| error.to_string())?;
     let mol = if request.relaxed {
-        relaxed::prepare(&built)?
+        relaxed::prepare(&built, &request.atoms)?
     } else {
         built.sanitize().map_err(|error| error.to_string())?
     };
@@ -905,7 +905,7 @@ pub(super) fn solve_with_threads(
             Err(error) if field == ForceField::UFF => {
                 // Strict sanitization can assign a geometry UFF has no type for.
                 // Keep the validated connectivity and retry only the UFF typing.
-                uff_type_fallback = relaxed::apply_uff_type_fallback(&mut mol)?;
+                uff_type_fallback = relaxed::apply_uff_types(&mut mol, &request.atoms)?;
                 if !uff_type_fallback {
                     return Err(error);
                 }
@@ -953,7 +953,7 @@ pub(super) fn solve_with_threads(
         approximations: field_note
             .into_iter()
             .chain(if request.relaxed || uff_type_fallback {
-                relaxed::approximations(&mol)?
+                relaxed::approximations(&mol, &request.atoms)?
             } else {
                 Vec::new()
             })

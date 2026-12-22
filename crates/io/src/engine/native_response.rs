@@ -5,7 +5,7 @@
 //! drawing states from the same request snapshot. All chemical work and drawing
 //! serialization run on blocking tasks; only the bounded helper exchange is async.
 use super::{
-    Analysis, Request, Response,
+    Analysis, DrawnProperties, PropertyAnalysis, Request, Response,
     export_notices::{self, Route},
 };
 use crate::{
@@ -251,6 +251,113 @@ pub(crate) async fn execute(request: Request) -> Result<Response, Error> {
     execute_with_config(request, None).await
 }
 
+fn permits_drawn_properties(error: &Error) -> bool {
+    match error {
+        // Only the sanitizer's strict graph.valences() step qualifies.
+        Error::Drawing(molecular::Error::Sanitization(e)) => {
+            e.stage == chemistry::sanitize::Stage::Properties
+        }
+        // Descriptor evaluation reports calculation limits as strings.
+        // Invalid rules, topology and other chemistry errors must propagate.
+        Error::Chemistry(message) => matches!(
+            message.as_str(),
+            "Descriptor work limit exceeded"
+                | "Descriptor hydrogen expansion exceeds 500,000 atoms"
+        ),
+        _ => false,
+    }
+}
+
+/// Count graph H atoms and explicitly attached H once each. Neither cached
+/// drawing labels nor a provisional valence can supply an implicit count.
+fn drawn_composition(
+    document: &Document,
+    uncapped_h: &[(usize, u32)],
+) -> Result<chemistry::Properties, String> {
+    crate::ms_scissors::validate_mass_elements(document)?;
+    let graph = molecular::drawing_graph(document).map_err(|error| error.to_string())?;
+    let mut facts = graph
+        .atoms
+        .iter()
+        .map(|atom| chemistry::AtomFacts {
+            atomic_number: atom.atomic_number,
+            isotope: atom.isotope,
+            charge: atom.charge,
+            hydrogens: atom.explicit_hydrogens,
+            radical_electrons: atom.radical_electrons,
+        })
+        .collect::<Vec<_>>();
+    for &(index, count) in uncapped_h {
+        let atom = facts.get_mut(index).ok_or("Missing atom at a cut bond")?;
+        atom.hydrogens = u8::try_from(count).map_err(|_| "Invalid explicit hydrogen count")?;
+    }
+    chemistry::properties(&facts)
+}
+
+/// Composition for the inspector's immediate summary. Crystal and attachment
+/// drawings continue to use their dedicated composition paths.
+/// The flag indicates that the result counts only atoms explicitly drawn.
+pub fn property_composition(
+    fragment: &crate::editing::AnalysisFragment,
+) -> Result<(chemistry::Properties, bool), String> {
+    match molecular::prepare(&fragment.document).map_err(Error::from) {
+        Ok(molecule) => Ok((
+            chemistry::properties(&molecule.state.graph.atom_facts()?)?,
+            false,
+        )),
+        Err(error) if permits_drawn_properties(&error) => Ok((
+            drawn_composition(&fragment.document, &fragment.uncapped_h)?,
+            true,
+        )),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(super) async fn analyze_properties(
+    fragment: crate::editing::AnalysisFragment,
+    config: Option<Config>,
+) -> Result<PropertyAnalysis, String> {
+    let crate::editing::AnalysisFragment {
+        document,
+        uncapped_h,
+    } = fragment;
+    let request = Arc::new(Request::molecule("analyze", document));
+    let reason = match execute_molecular(Arc::clone(&request), config).await {
+        Ok(response) => {
+            return response
+                .analysis
+                .map(PropertyAnalysis::Complete)
+                .ok_or_else(|| {
+                    response
+                        .warnings
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| "No molecular properties were returned.".into())
+                });
+        }
+        Err(error) if permits_drawn_properties(&error) => error.to_string(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let composition = crate::task::spawn_blocking(move || {
+        drawn_composition(
+            request
+                .document
+                .as_ref()
+                .ok_or("Missing property drawing")?,
+            &uncapped_h,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(PropertyAnalysis::Drawn(DrawnProperties {
+        formula: composition.formula,
+        display_formula: composition.display_formula,
+        mass: composition.mass,
+        exact_mass: composition.exact_mass,
+        reason,
+    }))
+}
+
 pub(crate) async fn execute_with_config(
     mut request: Request,
     config: Option<Config>,
@@ -265,6 +372,13 @@ pub(crate) async fn execute_with_config(
         *document =
             crate::purpose::only(document, crate::purpose::Purpose::is_chemical).into_owned();
     }
+    execute_molecular(Arc::new(request), config).await
+}
+
+async fn execute_molecular(
+    request: Arc<Request>,
+    config: Option<Config>,
+) -> Result<Response, Error> {
     if distance_route(&request) || attachment_analysis_route(&request) {
         // This precedes the attachment-only MOL route, which otherwise does
         // not need ordinary molecular preparation. Validation stays first
@@ -338,7 +452,6 @@ pub(crate) async fn execute_with_config(
         })
         .await?;
     }
-    let request = Arc::new(request);
     let source = Arc::clone(&request);
     let prepared = crate::task::spawn_blocking(move || {
         let Some(document) = source.document.as_ref().filter(|document| {
@@ -705,6 +818,8 @@ fn encode_drawing(
 mod axial_tests;
 #[cfg(test)]
 mod distance_tests;
+#[cfg(test)]
+mod property_tests;
 #[cfg(test)]
 mod stereo_group_tests;
 #[cfg(test)]

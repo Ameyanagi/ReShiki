@@ -14,7 +14,7 @@ use crate::{
 pub use client::{Client, Limits};
 pub use coordination_seed::{starting_model as coordination_start, vsepr_start};
 pub use metal_cluster::starting_model as metal_cluster_start;
-pub use reshiki_geometry::Ensemble;
+pub use reshiki_geometry::{Ensemble, UffCoordination};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 pub use view::{Rotation, ViewFrame};
@@ -318,6 +318,8 @@ pub struct Prepared {
     rough: bool,
     skipped_checks: Vec<String>,
     has_metal: bool,
+    /// Preview-local overrides keyed by drawing atom ID.
+    uff_coordination: HashMap<u64, UffCoordination>,
     radicals: Vec<Radical>,
 }
 impl Prepared {
@@ -589,6 +591,7 @@ impl Prepared {
             source: source.clone(),
             materialized,
             molecule,
+            uff_coordination: HashMap::new(),
             ids,
             drawing_positions,
             units,
@@ -617,6 +620,36 @@ impl Prepared {
     /// elements is checked by the native force field when it is requested.
     pub fn mmff_available(&self) -> bool {
         !self.has_metal
+    }
+    /// Metal centres with more than one available UFF geometry, in drawing order.
+    pub fn uff_centers(&self) -> Vec<(u64, &'static str, Option<UffCoordination>)> {
+        if self.mode != Mode::Relaxed {
+            return Vec::new();
+        }
+        self.ids
+            .iter()
+            .zip(&self.molecule.state.graph.atoms)
+            .filter_map(|(&id, atom)| {
+                let symbol = UffCoordination::center_symbol(u32::from(atom.atomic_number))?;
+                Some((id, symbol, self.uff_coordination.get(&id).copied()))
+            })
+            .collect()
+    }
+    /// Set a preview-only override by drawing ID. None restores automatic typing.
+    pub fn set_uff_coordination(&mut self, id: u64, choice: Option<UffCoordination>) -> bool {
+        if !self
+            .uff_centers()
+            .into_iter()
+            .any(|(center, _, current)| center == id && current != choice)
+        {
+            return false;
+        }
+        if let Some(choice) = choice {
+            self.uff_coordination.insert(id, choice);
+        } else {
+            self.uff_coordination.remove(&id);
+        }
+        true
     }
     pub fn ids(&self) -> &[u64] {
         &self.ids
@@ -912,8 +945,10 @@ impl Prepared {
             .atoms
             .iter()
             .zip(&self.molecule.state.metadata.atoms)
-            .map(|(a, m)| reshiki_geometry::AtomInput {
+            .zip(&self.ids)
+            .map(|((a, m), id)| reshiki_geometry::AtomInput {
                 atomic_number: u32::from(a.atomic_number),
+                uff_coordination: self.uff_coordination.get(id).copied(),
                 isotope: u32::from(a.isotope),
                 charge: i32::from(a.charge),
                 explicit_h: u32::from(a.explicit_hydrogens),
@@ -1015,7 +1050,7 @@ impl Prepared {
     /// existing coordinates stay usable.
     pub fn check_generation(&self) -> Result<(), Error> {
         let request = self.native_request(
-            ForceField::default(),
+            ForceField::Uff,
             reshiki_geometry::Operation::Generate,
             None,
             &[],

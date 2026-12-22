@@ -13,10 +13,12 @@ use crate::appearance::ChemDrawFormat;
 use crate::canvas::Tool;
 use iced::widget::{Space, button, checkbox, column, container, row, text, tooltip};
 use iced::{Alignment, Border, Color, Element, Length, Subscription, Task};
+#[cfg(test)]
+use reshiki::engine::{ChemistryEngine, Request};
 use reshiki::{
     bonds::{BondPreset, DoublePosition},
     document::Document,
-    engine::{Analysis, ChemistryEngine, Request},
+    engine::{Analysis, DrawnProperties, PropertyAnalysis},
 };
 use std::{
     cell::RefCell,
@@ -49,6 +51,12 @@ struct CompositionCache {
     #[cfg(test)]
     calculations: usize,
 }
+
+type PropertyReceipt = (
+    PropertyKey,
+    Result<Analysis, String>,
+    Option<DrawnProperties>,
+);
 
 /// The pin beside a property row.
 const PIN: f32 = 20.;
@@ -315,6 +323,9 @@ pub enum Action {
     StereoGroup(GroupChoice),
     RenumberStereoGroups,
     PropertiesCalculated(PropertyKey, Box<Result<Analysis, String>>),
+    /// Descriptor or valence preparation failed: only the drawn atoms' formula
+    /// and masses are known, never a validated analysis.
+    DrawnPropertiesCalculated(PropertyKey, Box<DrawnProperties>),
 }
 
 /// A stereo group menu entry for the selected stereocentres.
@@ -405,8 +416,10 @@ pub(super) struct State {
     chemical_menu: bool,
     pending: Option<PropertyKey>,
     pending_revision: u64,
-    properties: Option<(PropertyKey, Result<Analysis, String>)>,
-    whole_properties: Option<(PropertyKey, Result<Analysis, String>)>,
+    /// A drawn-only receipt stores its reason as the error and the drawn
+    /// formula and masses beside it.
+    properties: Option<PropertyReceipt>,
+    whole_properties: Option<PropertyReceipt>,
     classes: RefCell<ClassCache>,
     composition: RefCell<CompositionCache>,
     identity_scope: RefCell<identity::ScopeCache>,
@@ -418,7 +431,7 @@ pub(super) struct State {
 }
 impl State {
     pub(super) fn advance_revision(&mut self, epoch: u64, before: u64, after: u64) {
-        for (key, _) in [&mut self.properties, &mut self.whole_properties]
+        for (key, ..) in [&mut self.properties, &mut self.whole_properties]
             .into_iter()
             .flatten()
         {
@@ -522,6 +535,7 @@ impl State {
             | Action::RefreshProperties
             | Action::RefreshPropertiesFor(..)
             | Action::PropertiesCalculated(..)
+            | Action::DrawnPropertiesCalculated(..)
             | Action::Centroid
             | Action::Attachment(_)
             | Action::RingArc
@@ -583,11 +597,16 @@ impl App {
             self.molecular_composition(&key.atoms, &self.tab.selected)
         };
         match properties {
-            Ok(properties) => {
+            Ok((properties, drawn_only)) => {
                 self.status = format!(
-                    "Molecular properties · {} · {} g/mol",
+                    "Molecular properties · {} · {} g/mol{}",
                     self.shown_formula(&properties.display_formula),
-                    molecular_weight(properties.mass, self.appearance.two_decimal_weight)
+                    molecular_weight(properties.mass, self.appearance.two_decimal_weight),
+                    if drawn_only {
+                        " · Drawn atoms only"
+                    } else {
+                        ""
+                    }
                 );
                 self.error = false;
             }
@@ -606,17 +625,15 @@ impl App {
         &self,
         atoms: &[u64],
         selected: &[u64],
-    ) -> Result<reshiki::chemistry::Properties, String> {
+    ) -> Result<(reshiki::chemistry::Properties, bool), String> {
         let doc = &self.tab.doc;
         if reshiki::models3d::crystal::touches(doc, atoms) {
-            reshiki::models3d::crystal::composition(doc, atoms)
+            reshiki::models3d::crystal::composition(doc, atoms).map(|p| (p, false))
         } else if reshiki::attachments::present(doc) {
             let part = (!selected.is_empty()).then(|| reshiki::editing::selection(doc, selected));
-            reshiki::attachments::composition(part.as_ref().unwrap_or(doc))
+            reshiki::attachments::composition(part.as_ref().unwrap_or(doc)).map(|p| (p, false))
         } else {
-            let molecule = reshiki::chemistry::document::prepare(&self.property_fragment(atoms))
-                .map_err(|error| error.to_string())?;
-            reshiki::chemistry::properties(&molecule.state.graph.atom_facts()?)
+            reshiki::engine::property_composition(&self.property_fragment(atoms))
         }
     }
 
@@ -663,15 +680,15 @@ impl App {
     /// The molecule Properties describes. Atom maps belong to a reaction, so
     /// its SMILES (shown and copied there) leaves them out.
     pub(super) fn property_document(&self, key: &PropertyKey) -> Document {
-        self.property_fragment(&key.atoms)
+        self.property_fragment(&key.atoms).document
     }
 
-    fn property_fragment(&self, atoms: &[u64]) -> Document {
-        let mut doc = reshiki::editing::analysis_document(&self.tab.doc, atoms);
-        for atom in &mut doc.atoms {
+    fn property_fragment(&self, atoms: &[u64]) -> reshiki::editing::AnalysisFragment {
+        let mut fragment = reshiki::editing::analysis_fragment(&self.tab.doc, atoms);
+        for atom in &mut fragment.document.atoms {
             atom.map_num = 0;
         }
-        doc
+        fragment
     }
 
     pub(super) fn property_request_key(&self) -> PropertyKey {
@@ -702,8 +719,24 @@ impl App {
         ]
         .into_iter()
         .flatten()
-        .find(|(saved, _)| saved == key)
-        .map(|(_, result)| result)
+        .find(|(saved, ..)| saved == key)
+        .map(|(_, result, _)| result)
+    }
+
+    /// Formula and masses of the drawn atoms when the validated analysis
+    /// failed; `None` once a full analysis exists.
+    fn drawn_properties(&self, key: &PropertyKey) -> Option<&DrawnProperties> {
+        if *key == self.whole_property_key() && self.tab.analysis.is_some() {
+            return None;
+        }
+        [
+            &self.tab.inspector_ui.whole_properties,
+            &self.tab.inspector_ui.properties,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|(saved, ..)| saved == key)
+        .and_then(|(.., drawn)| drawn.as_ref())
     }
 
     fn whole_property_analysis(&self) -> Option<&Analysis> {
@@ -973,7 +1006,7 @@ impl App {
                 {
                     return Task::none();
                 }
-                let request = Request::molecule("analyze", self.property_document(&key));
+                let fragment = self.property_fragment(&key.atoms);
                 self.tab.inspector_ui.pending_revision = key.revision;
                 self.tab.inspector_ui.pending = Some(key.clone());
                 if key == self.whole_property_key() {
@@ -984,36 +1017,27 @@ impl App {
                 }
                 let engine = self.engine.clone();
                 Task::perform(
-                    async move {
-                        engine
-                            .execute(request)
-                            .await?
-                            .analysis
-                            .ok_or_else(|| "No molecular properties were returned.".into())
-                    },
+                    async move { engine.analyze_properties(fragment).await },
                     move |result| {
-                        Message::InspectorAction(Action::PropertiesCalculated(
-                            key.clone(),
-                            Box::new(result),
-                        ))
+                        let key = key.clone();
+                        Message::InspectorAction(match result {
+                            Ok(PropertyAnalysis::Complete(analysis)) => {
+                                Action::PropertiesCalculated(key, Box::new(Ok(analysis)))
+                            }
+                            Ok(PropertyAnalysis::Drawn(drawn)) => {
+                                Action::DrawnPropertiesCalculated(key, Box::new(drawn))
+                            }
+                            Err(error) => Action::PropertiesCalculated(key, Box::new(Err(error))),
+                        })
                     },
                 )
             }
-            Action::PropertiesCalculated(mut key, result) => {
-                if self.tab.inspector_ui.pending.as_ref() == Some(&key) {
-                    self.tab.inspector_ui.pending = None;
-                    key.revision = self.tab.inspector_ui.pending_revision;
-                    // Never apply fragment labels or hydrogen counts to the original drawing.
-                    // A selection change may keep a whole-drawing receipt useful, but a new
-                    // chemistry revision or file epoch makes both kinds of receipt stale.
-                    if self.whole_property_key() == key {
-                        self.tab.inspector_ui.whole_properties =
-                            Some((key.clone(), (*result).clone()));
-                    }
-                    if self.property_request_key() == key {
-                        self.tab.inspector_ui.properties = Some((key, *result));
-                    }
-                }
+            Action::PropertiesCalculated(key, result) => {
+                self.store_properties(key, *result, None);
+                Task::none()
+            }
+            Action::DrawnPropertiesCalculated(key, drawn) => {
+                self.store_properties(key, Err(drawn.reason.clone()), Some(*drawn));
                 Task::none()
             }
             Action::ExportBackground(background) => {
@@ -1038,34 +1062,67 @@ impl App {
         }
     }
 
+    fn store_properties(
+        &mut self,
+        mut key: PropertyKey,
+        result: Result<Analysis, String>,
+        drawn: Option<DrawnProperties>,
+    ) {
+        if self.tab.inspector_ui.pending.as_ref() != Some(&key) {
+            return;
+        }
+        self.tab.inspector_ui.pending = None;
+        key.revision = self.tab.inspector_ui.pending_revision;
+        // Never apply fragment labels or hydrogen counts to the original drawing.
+        // A selection change may keep a whole-drawing receipt useful, but a new
+        // chemistry revision or file epoch makes both kinds of receipt stale.
+        if self.whole_property_key() == key {
+            self.tab.inspector_ui.whole_properties =
+                Some((key.clone(), result.clone(), drawn.clone()));
+        }
+        if self.property_request_key() == key {
+            self.tab.inspector_ui.properties = Some((key, result, drawn));
+        }
+    }
+
     fn property_summary(&self) -> String {
-        let summary = |scope: &str, atoms: &[u64], analysis: Option<&Analysis>| {
-            let properties = if reshiki::models3d::crystal::touches(&self.tab.doc, atoms) {
-                reshiki::models3d::crystal::composition(&self.tab.doc, atoms)
+        let summary = |scope: &str, key: &PropertyKey, analysis: Option<&Analysis>| {
+            let properties = if reshiki::models3d::crystal::touches(&self.tab.doc, &key.atoms) {
+                reshiki::models3d::crystal::composition(&self.tab.doc, &key.atoms)
                     .ok()
-                    .map(|p| (self.shown_formula(&p.display_formula), p.mass))
+                    .map(|p| (self.shown_formula(&p.display_formula), p.mass, ""))
+            } else if let Some(a) = analysis {
+                Some((self.shown_formula(&a.display_formula), a.mass, ""))
             } else {
-                analysis.map(|a| (self.shown_formula(&a.display_formula), a.mass))
+                self.drawn_properties(key).map(|d| {
+                    (
+                        self.shown_formula(&d.display_formula),
+                        d.mass,
+                        " · Drawn atoms only",
+                    )
+                })
             };
             properties.map_or_else(
                 || scope.into(),
-                |(formula, mass)| {
+                |(formula, mass, note)| {
                     format!(
-                        "{scope} · {formula} · {}\u{a0}g/\u{2060}mol",
+                        "{scope} · {formula} · {}\u{a0}g/\u{2060}mol{note}",
                         molecular_weight(mass, self.appearance.two_decimal_weight)
                     )
                 },
             )
         };
+        let whole_key = self.whole_property_key();
         let whole = if !reshiki::models3d::crystal::touches(&self.tab.doc, &[])
             && self.whole_property_analysis().is_none()
+            && self.drawn_properties(&whole_key).is_none()
             && self
                 .property_result(&self.whole_property_key())
                 .is_some_and(Result::is_err)
         {
             "Whole drawing · Unavailable".into()
         } else {
-            summary("Whole drawing", &[], self.whole_property_analysis())
+            summary("Whole drawing", &whole_key, self.whole_property_analysis())
         };
         let Some(key) = self.property_key() else {
             return whole;
@@ -1073,7 +1130,7 @@ impl App {
         let selection = if key.atoms.is_empty() {
             "No atoms selected".into()
         } else {
-            summary("Selection", &key.atoms, self.property_analysis())
+            summary("Selection", &key, self.property_analysis())
         };
         format!("{whole}\n{selection}")
     }
@@ -1727,7 +1784,9 @@ impl App {
         for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &selected) {
             body = body.push(text(note).size(11).style(muted_text));
         }
-        if key.is_some()
+        if key
+            .as_ref()
+            .is_some_and(|key| self.drawn_properties(key).is_none())
             && self
                 .tab
                 .doc
@@ -1764,6 +1823,8 @@ impl App {
                         .style(muted_text),
                 )
                 .into();
+        } else if let Some(drawn) = self.drawn_properties(&self.property_request_key()) {
+            body = body.push(self.drawn_properties_panel(drawn));
         } else if let Some(Err(error)) = self.property_result(&self.property_request_key()) {
             body = body.push(if let Some(notice) = deferred_generic_properties(error) {
                 text(notice).size(12).style(muted_text)
@@ -1789,6 +1850,36 @@ impl App {
         body.push(self.identity_name_options())
             .push(self.molecular_actions())
             .into()
+    }
+
+    /// Drawn formula and masses with why descriptors are missing, so a
+    /// failed validation never reads as zeros.
+    fn drawn_properties_panel(&self, drawn: &DrawnProperties) -> Element<'_, Message> {
+        let line = |label: &'static str, value: String| {
+            row![
+                text(label).size(11).style(muted_text).width(Length::Fill),
+                text(value).size(12)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        };
+        column![
+            text(self.shown_formula(&drawn.display_formula)).size(14).wrapping(text::Wrapping::WordOrGlyph),
+            line(
+                "Weight (g/mol)",
+                molecular_weight(drawn.mass, self.appearance.two_decimal_weight)
+            ),
+            line("Exact mass (Da)", format!("{:.5}", drawn.exact_mass)),
+            text(format!("Drawn atoms only · {}", drawn.reason))
+                .size(11)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .style(muted_text),
+            text("Descriptors unavailable: cLogP, TPSA, H-bond donors and acceptors, rings, unpaired electrons, SMILES and InChI")
+                .size(11)
+                .style(muted_text),
+        ]
+        .spacing(6)
+        .into()
     }
 
     fn molecular_actions(&self) -> Element<'_, Message> {

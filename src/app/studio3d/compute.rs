@@ -1113,6 +1113,7 @@ pub(super) fn forcefield_request(
         .iter()
         .map(|a| reshiki_geometry::AtomInput {
             atomic_number: u32::from(element_info(&a.element).0),
+            uff_coordination: None,
             isotope: u32::from(a.isotope.unwrap_or(0)),
             charge: i32::from(a.charge),
             explicit_h: 0,

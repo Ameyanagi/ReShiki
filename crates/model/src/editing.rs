@@ -424,6 +424,27 @@ pub fn analysis_atoms(doc: &Document, selected: &[u64]) -> Vec<u64> {
 /// count, such as an imported ChemDraw label, get explicit ones, so the open
 /// valences do not read as radicals while intended radicals stay.
 pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
+    analysis_fragment(doc, atoms).document
+}
+
+/// Keep the original hydrogen counts at cut bonds. A complete analysis uses the
+/// capped fragment, but its artificial hydrogens are never part of a drawn mass.
+pub struct AnalysisFragment {
+    pub document: Document,
+    /// Fragment atom index and original explicit H count, for changed atoms only.
+    pub uncapped_h: Vec<(usize, u32)>,
+}
+
+impl From<Document> for AnalysisFragment {
+    fn from(document: Document) -> Self {
+        Self {
+            document,
+            uncapped_h: Vec::new(),
+        }
+    }
+}
+
+pub fn analysis_fragment(doc: &Document, atoms: &[u64]) -> AnalysisFragment {
     let mut part = selection_part(doc, atoms);
     crate::atom_labels::clear_computed(&mut part);
     let kept: HashSet<_> = part.atoms.iter().map(|a| a.id).collect();
@@ -486,7 +507,13 @@ pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
             }
         }
     }
-    for atom in part.atoms.iter_mut().filter(|a| a.no_implicit) {
+    let mut uncapped_h = Vec::new();
+    for (index, atom) in part
+        .atoms
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, a)| a.no_implicit)
+    {
         let Some(v) = valence.get(&atom.id).filter(|v| v.cut != Some(0)) else {
             continue;
         };
@@ -514,14 +541,20 @@ pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
             }
         }
         if fits(kept, cut) {
-            atom.explicit_h += cut / 2;
+            if cut >= 2 {
+                uncapped_h.push((index, atom.explicit_h));
+                atom.explicit_h += cut / 2;
+            }
         } else {
             // Preparation reinterprets other atoms that would exceed their
             // valence, such as a neutral nitro N, so they recalculate.
             atom.no_implicit = false;
         }
     }
-    part
+    AnalysisFragment {
+        document: part,
+        uncapped_h,
+    }
 }
 
 /// Insert `source` at `offset` under new IDs and return the inserted IDs.

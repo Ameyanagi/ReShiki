@@ -40,7 +40,10 @@ async fn png_drop_restores_editable_drawing_with_native_paste_colors() -> Result
     app.tab.doc.canvas_theme = CanvasTheme::Light;
     let before = app.tab.doc.clone();
     let ticket = app.import_ticket();
-    let _ = app.update(Message::Imports(Action::Read(ticket, Ok(files.clone()))));
+    let _ = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((files.clone(), vec![])),
+    )));
     assert!(app.tab.busy && !app.error);
     let batch = load(
         LocalEngine::in_process(),
@@ -102,7 +105,7 @@ async fn png_drop_without_readable_payload_inserts_a_picture() -> Result<(), Str
         assert!(batch.drawings[0].atoms.is_empty());
         assert_eq!(batch.warnings.is_empty(), !warning);
         let mut app = ready();
-        app.insert_batch(batch);
+        app.insert_batch(batch, true);
         assert!(!app.error, "{}", app.status);
         assert_eq!(app.tab.doc.graphics.len(), 1);
         assert_eq!(
@@ -139,7 +142,10 @@ async fn vector_drop_restores_the_drawing_and_inserts_it() -> Result<(), String>
             path: format!("editable.{format}").into(),
             contents,
         }];
-        let _ = app.update(Message::Imports(Action::Read(ticket, Ok(files.clone()))));
+        let _ = app.update(Message::Imports(Action::Read(
+            ticket,
+            Ok((files.clone(), vec![])),
+        )));
         assert!(app.tab.busy && !app.error);
         let batch = load(
             LocalEngine::in_process(),
@@ -202,6 +208,10 @@ async fn vector_drop_requires_a_readable_drawing() -> Result<(), String> {
                     Some(reason) => format!(
                         "This {format} carries a ReShiki drawing that could not be read: {reason}"
                     ),
+                    None if format == "SVG" => {
+                        "This SVG has no ReShiki drawing to import · Use Import SVG as drawing…"
+                            .into()
+                    }
                     None => format!("This {format} has no ReShiki drawing to import"),
                 }
             );
@@ -316,6 +326,7 @@ fn background_file_insertion_keeps_its_status_guards_and_undo() {
         let ticket = Ticket {
             epoch: app.tab.file_epoch,
             revision: app.tab.revision,
+            into_tab: false,
         };
         app.tab.busy = true;
         if stale {
@@ -331,6 +342,7 @@ fn background_file_insertion_keeps_its_status_guards_and_undo() {
             label: "caffeine.mol".into(),
             drawings: vec![drawing],
             warnings: vec![],
+            skipped: vec![],
         };
         let _ = app.update(Message::Tab(
             id,
@@ -365,50 +377,57 @@ fn files_route_by_extension_and_label_the_drop() {
         "e.smi",
         "f.smiles",
     ]);
-    assert_eq!(plan(&insert), Plan::Insert(insert.clone()));
-    assert_eq!(plan(&insert).label(), "Drop to insert · 6 files");
+    assert_eq!(plan(&insert, false), Plan::Insert(insert.clone()));
+    assert_eq!(plan(&insert, false).label(), "Drop to insert · 6 files");
     let one = paths(&["caffeine.mol"]);
-    assert_eq!(plan(&one).label(), "Drop to insert · caffeine.mol");
+    assert_eq!(plan(&one, false).label(), "Drop to insert · caffeine.mol");
     let crystals = paths(&[
         "nacl.cif", "1abc.PDB", "POSCAR", "CONTCAR", "si.vasp", "w.xyz", "s.extxyz",
     ]);
-    assert_eq!(plan(&crystals), Plan::Insert(crystals.clone()));
+    assert_eq!(plan(&crystals, false), Plan::Insert(crystals.clone()));
     let formats: Vec<_> = crystals.iter().map(|p| kind(p)).collect();
     assert_eq!(
         formats,
         ["cif", "pdb", "poscar", "poscar", "poscar", "xyz", "xyz"].map(Kind::Structure)
     );
     let pictures = paths(&["a.png", "b.JPG", "c.jpeg", "d.tif", "e.tiff", "f.webp"]);
-    assert_eq!(plan(&pictures), Plan::Insert(pictures.clone()));
+    assert_eq!(plan(&pictures, false), Plan::Insert(pictures.clone()));
     let drawings = paths(&["a.SVG", "b.pdf", "c.png", "d.mol"]);
-    assert_eq!(plan(&drawings), Plan::Insert(drawings.clone()));
+    assert_eq!(plan(&drawings, false), Plan::Insert(drawings.clone()));
     assert_eq!(kind(&drawings[0]), Kind::Drawing);
     assert_eq!(kind(&drawings[1]), Kind::Drawing);
+    // Played as a picture where the platform can; elsewhere inserted only
+    // for the ReShiki drawing it carries.
     let metafile = paths(&["spectrum.EMF"]);
-    if cfg!(windows) {
-        assert_eq!(plan(&metafile), Plan::Insert(metafile.clone()));
+    assert_eq!(plan(&metafile, false), Plan::Insert(metafile.clone()));
+    let emf = if cfg!(windows) {
+        Kind::Picture
     } else {
-        assert_eq!(plan(&metafile).label(), "Can't import .emf");
-    }
+        Kind::Drawing
+    };
+    assert_eq!(kind(&metafile[0]), emf);
     for native in ["x.rsk", "x.reshiki", "x.moruno"] {
         let path = paths(&[native]);
-        assert_eq!(plan(&path), Plan::Open(path.clone()));
+        assert_eq!(plan(&path, false), Plan::Open(path.clone()));
     }
-    assert_eq!(plan(&paths(&["x.rsk"])).label(), "Drop to open · x.rsk");
     assert_eq!(
-        plan(&paths(&["a.rsk", "b.rsk"])).label(),
+        plan(&paths(&["x.rsk"]), false).label(),
+        "Drop to open · x.rsk"
+    );
+    assert_eq!(
+        plan(&paths(&["a.rsk", "b.rsk"]), false).label(),
         "Drop to open · 2 files"
     );
     for (names, reason) in [
         (&["notes.docx"][..], "Can't import .docx"),
-        (&["a.mol", "notes.docx"][..], "Can't import .docx"),
         (&["README"][..], "Can't import this file"),
+        (&["a.rsk", "notes.docx"][..], "Can't import .docx"),
         (
-            &["a.rsk", "b.mol"][..],
-            "Drop drawings apart from structures and pictures",
+            &["a.mol", "run.out"][..],
+            "Open calculation files apart from structures and pictures",
         ),
     ] {
-        assert_eq!(plan(&paths(names)).label(), reason);
+        assert_eq!(plan(&paths(names), false).label(), reason);
     }
 }
 
@@ -459,11 +478,15 @@ fn mixed_empty_batch_is_rejected_without_inserting_any_files() {
         vec![visible.clone(), Document::default()],
         vec![Document::default(), visible],
     ] {
-        app.insert_batch(Batch {
-            label: "2 files".into(),
-            drawings,
-            warnings: vec![],
-        });
+        app.insert_batch(
+            Batch {
+                label: "2 files".into(),
+                drawings,
+                warnings: vec![],
+                skipped: vec![],
+            },
+            true,
+        );
         assert!(app.error && app.status.contains("contains no drawing"));
         assert_eq!(app.tab.doc, before);
         assert!(!app.tab.history.can_undo());
@@ -480,11 +503,15 @@ fn inserting_a_stored_drawing_preserves_both_source_and_destination_layouts() {
     app.tab.doc = source.clone();
     app.viewport = iced::Size::new(1040., 680.);
     let before = app.tab.doc.clone();
-    app.insert_batch(Batch {
-        label: "authored drawing".into(),
-        drawings: vec![source.clone()],
-        warnings: vec![],
-    });
+    app.insert_batch(
+        Batch {
+            label: "authored drawing".into(),
+            drawings: vec![source.clone()],
+            warnings: vec![],
+            skipped: vec![],
+        },
+        true,
+    );
     assert!(!app.error, "{}", app.status);
     assert_eq!(&app.tab.doc.arrows[..before.arrows.len()], &before.arrows);
     assert_eq!(
@@ -545,6 +572,7 @@ fn stale_import_does_not_release_a_new_documents_operation() {
     let ticket = Ticket {
         epoch: app.tab.file_epoch,
         revision: app.tab.revision,
+        into_tab: false,
     };
     assert!(
         app.update(Message::Imports(Action::Files(paths(&["old.mol"]))))
@@ -688,6 +716,7 @@ async fn files_insert_side_by_side_at_the_pointer_as_one_undo_step() -> Result<(
     let ticket = Ticket {
         epoch: app.tab.file_epoch,
         revision: app.tab.revision,
+        into_tab: false,
     };
     app.tab.busy = true;
     let loaded = |ticket, batch: &Batch| {
@@ -715,6 +744,7 @@ async fn files_insert_side_by_side_at_the_pointer_as_one_undo_step() -> Result<(
         let ticket = Ticket {
             epoch: app.tab.file_epoch,
             revision: app.tab.revision,
+            into_tab: false,
         };
         if new_file {
             app.tab.file_epoch += 1;
@@ -728,16 +758,16 @@ async fn files_insert_side_by_side_at_the_pointer_as_one_undo_step() -> Result<(
     // Import tab, leaves files at the view center.
     let mut app = ready();
     let _ = app.update(Message::Canvas(Edit::Hover(Some(at))));
-    assert_eq!(app.drop_point(0., 0.), at);
+    assert_eq!(app.drop_point(0., 0., true), at);
     let _ = app.update(Message::Canvas(Edit::Hover(None)));
-    assert_eq!(app.drop_point(0., 0.), app.tab.camera.center);
+    assert_eq!(app.drop_point(0., 0., true), app.tab.camera.center);
     // Drawings dropped near an edge move inward rather than scroll the view.
     let edge = app.tab.camera.center.x + app.viewport.width / 2. / app.tab.camera.zoom;
     let _ = app.update(Message::Canvas(Edit::Hover(Some(Point::new(
         edge - 1.,
         at.y,
     )))));
-    let x = app.drop_point(200., 0.).x;
+    let x = app.drop_point(200., 0., true).x;
     assert!(x + 100. < edge && x > app.tab.camera.center.x, "{x}");
     Ok(())
 }
@@ -796,7 +826,7 @@ async fn browser_files_insert_and_open_from_their_contents() -> Result<(), Strin
     let mut app = ready();
     let task = app.update(Message::Imports(Action::Read(
         app.import_ticket(),
-        Ok(vec![mol]),
+        Ok((vec![mol], vec![])),
     )));
     assert!(
         task.units() > 0 && app.tab.busy && !app.error,
@@ -813,7 +843,7 @@ async fn browser_files_insert_and_open_from_their_contents() -> Result<(), Strin
     };
     let task = app.update(Message::Imports(Action::Read(
         app.import_ticket(),
-        Ok(vec![drawing.clone()]),
+        Ok((vec![drawing.clone()], vec![])),
     )));
     assert!(task.units() > 0 && !app.tab.busy && !app.error);
     let opened = super::super::files::prepare_contents(drawing.path, Ok(drawing.contents)).await;
@@ -828,7 +858,7 @@ async fn browser_files_insert_and_open_from_their_contents() -> Result<(), Strin
     };
     let _ = app.update(Message::Imports(Action::Read(
         app.import_ticket(),
-        Ok(vec![notes]),
+        Ok((vec![notes], vec![])),
     )));
     assert!(app.error && app.status == "Can't import .docx");
     let _ = app.update(Message::Imports(Action::Read(
@@ -941,6 +971,9 @@ async fn oversized_structure_files_are_read_only_past_their_limit() -> Result<()
     assert_eq!(limit(Path::new("cell.cif")), u64::MAX);
     assert_eq!(limit(Path::new("drawing.rsk")), u64::MAX);
     assert_eq!(open_limit(Path::new("huge.mol")), max as u64);
+    let xyz = Path::new("water.XYZ");
+    assert_eq!(open_limit(xyz), reshiki::qcread::MAX_FILE_BYTES as u64);
+    assert_eq!(choose_limit(xyz), open_limit(xyz));
     for name in ["cell.cif", "drawing.rsk", "picture.png", "drawing.svg"] {
         assert_eq!(open_limit(Path::new(name)), u64::MAX, "{name}");
     }
@@ -953,8 +986,9 @@ fn chosen_files_belong_to_the_drawing_they_were_chosen_for() {
         Ticket {
             epoch: 0,
             revision: 0,
+            into_tab: false,
         },
-        Ok(vec![]),
+        Ok((vec![], vec![])),
     ));
     assert!(super::super::tabs::document_result(&read));
 }
@@ -967,7 +1001,10 @@ fn edits_made_while_files_are_read_do_not_cancel_their_import() {
     app.tab.doc.add_atom("N", Point::new(-80., 0.));
     app.tab.revision += 1;
     let mol = browser_file("ethanol.mol", "ethanol.mol");
-    let task = app.update(Message::Imports(Action::Read(ticket, Ok(vec![mol]))));
+    let task = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((vec![mol], vec![])),
+    )));
     assert!(
         task.units() > 0 && app.tab.busy && !app.error,
         "{}",
@@ -982,7 +1019,10 @@ fn files_read_for_a_drawing_that_was_replaced_are_not_inserted() {
     let ticket = app.import_ticket();
     app.reset_tab();
     let mol = browser_file("ethanol.mol", "ethanol.mol");
-    let task = app.update(Message::Imports(Action::Read(ticket, Ok(vec![mol]))));
+    let task = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((vec![mol], vec![])),
+    )));
     assert_eq!(task.units(), 0);
     assert!(!app.tab.busy && app.tab.doc.all_ids().is_empty());
 }
@@ -1054,5 +1094,811 @@ fn drop_opens_gbw_and_cube_files_alongside_other_calculation_formats() {
         "orbitals.molden.input",
         "calc.fchk",
     ]);
-    assert_eq!(plan(&dropped), Plan::Open(dropped));
+    assert_eq!(plan(&dropped, false), Plan::Open(dropped));
+}
+
+#[test]
+fn mixed_drops_and_import_into_this_tab_insert_drawings_and_skip_unsupported_files() {
+    let mixed = paths(&["a.rsk", "b.cdxml", "c.mol", "d.png"]);
+    assert_eq!(plan(&mixed, false), Plan::Insert(mixed.clone()));
+    // The drawing is kept, not dropped from the batch.
+    let native_and_mol = paths(&["a.rsk", "b.mol"]);
+    for into_tab in [false, true] {
+        assert_eq!(
+            plan(&native_and_mol, into_tab),
+            Plan::Insert(native_and_mol.clone())
+        );
+    }
+    let with_skipped = paths(&["a.rsk", "notes.docx", "b.mol"]);
+    assert_eq!(
+        plan(&with_skipped, false),
+        Plan::Insert(paths(&["a.rsk", "b.mol"]))
+    );
+    // Calculations never mix with files to insert, dropped or chosen.
+    for names in [
+        &["a.png", "run.out"][..],
+        &["a.mol", "b.rsk", "calc.fchk"],
+        &["a.svg", "run.out", "notes.docx"],
+    ] {
+        for into_tab in [false, true] {
+            assert_eq!(
+                plan(&paths(names), into_tab).label(),
+                "Open calculation files apart from structures and pictures",
+                "{names:?}"
+            );
+        }
+    }
+    let drawings = paths(&["a.rsk", "b.reshiki"]);
+    assert_eq!(plan(&drawings, false), Plan::Open(drawings.clone()));
+    assert_eq!(plan(&drawings, true), Plan::Insert(drawings.clone()));
+    let calculations = paths(&["run.out", "calc.fchk"]);
+    assert_eq!(plan(&calculations, true), Plan::Open(calculations.clone()));
+    let both = paths(&["a.rsk", "run.out"]);
+    assert_eq!(plan(&both, false), Plan::Open(both.clone()));
+    assert_eq!(
+        plan(&both, true).label(),
+        "Open calculation files apart from structures and pictures"
+    );
+    let with_notes = paths(&["a.rsk", "notes.docx", "c.mol"]);
+    assert_eq!(
+        plan(&with_notes, true),
+        Plan::Insert(paths(&["a.rsk", "c.mol"]))
+    );
+    assert_eq!(unsupported(&with_notes), ["Can't import notes.docx"]);
+    assert_eq!(
+        plan(&paths(&["notes.docx"]), true).label(),
+        "Can't import .docx"
+    );
+}
+
+#[test]
+fn import_into_this_tab_inserts_chosen_drawings_instead_of_opening_them() {
+    let mut doc = Document::default();
+    doc.add_atom("S", Point::default());
+    let drawing = Picked {
+        path: "drawing.rsk".into(),
+        contents: serde_json::to_vec(&doc).unwrap(),
+    };
+    let mut app = ready();
+    let ticket = Ticket {
+        into_tab: true,
+        ..app.import_ticket()
+    };
+    let task = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((vec![drawing], vec![])),
+    )));
+    assert!(
+        task.units() > 0 && app.tab.busy && !app.error,
+        "{}",
+        app.status
+    );
+    assert_eq!(app.strip().count(), 1, "No tab opened");
+}
+
+#[tokio::test]
+async fn mixed_native_cdxml_and_mol_insert_in_one_row_as_one_undo_and_skip_bad_files()
+-> Result<(), String> {
+    let mut native = Document::default();
+    native.add_atom("S", Point::default());
+    let files = vec![
+        Picked {
+            path: "drawing.rsk".into(),
+            contents: serde_json::to_vec(&native).map_err(|e| e.to_string())?,
+        },
+        browser_file("rings.cdxml", "aromatic-circle-native.cdxml"),
+        browser_file("ethanol.mol", "ethanol.mol"),
+        Picked {
+            path: "broken.mol".into(),
+            contents: b"not a molfile".to_vec(),
+        },
+        Picked {
+            path: "notes.docx".into(),
+            contents: vec![],
+        },
+    ];
+    let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+    let Plan::Insert(insert) = plan(&paths, true) else {
+        return Err("plan".into());
+    };
+    let readable = files
+        .into_iter()
+        .filter(|file| insert.contains(&file.path))
+        .collect();
+    let mut batch = load_each(
+        LocalEngine::default(),
+        readable,
+        Default::default(),
+        Default::default(),
+    )
+    .await;
+    batch.skipped.extend(unsupported(&paths));
+    assert_eq!(batch.label, "3 files");
+    assert_eq!(batch.drawings.len(), 3);
+    assert_eq!(batch.skipped.len(), 2, "{:?}", batch.skipped);
+    assert!(batch.skipped[0].starts_with("Could not import broken.mol"));
+    let bounds = |d: &Document| reshiki::scene::selection_bounds(d, &d.all_ids());
+    let widths: f32 = batch
+        .drawings
+        .iter()
+        .filter_map(|d| bounds(d).map(|(lo, hi)| hi.x - lo.x))
+        .sum();
+
+    let mut app = ready();
+    app.tab.doc.add_atom("N", Point::new(-300., 0.));
+    let before = app.tab.doc.clone();
+    app.tab.busy = true;
+    let loaded = Action::Loaded(app.import_ticket(), Box::new(Ok(batch)));
+    let _ = app.update(Message::Imports(loaded));
+    assert!(!app.tab.busy && !app.error, "{}", app.status);
+    assert!(
+        app.status.starts_with("Inserted 3 files")
+            && app
+                .status
+                .contains(" · 2 skipped · Could not import broken.mol"),
+        "{}",
+        app.status
+    );
+    assert!(app.tab.doc.atoms.iter().any(|a| a.element == "S"));
+    // Side by side in one row: nothing overlaps.
+    let (lo, hi) =
+        reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).ok_or("bounds")?;
+    let gap = app.tab.doc.drawing_style.bond_length_world;
+    assert!(hi.x - lo.x >= widths + 2. * gap - 1., "{}", hi.x - lo.x);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo(), "One undo step");
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_bad_files_report_why_without_an_empty_edit() {
+    let files = vec![
+        Picked {
+            path: "broken.mol".into(),
+            contents: b"not a molfile".to_vec(),
+        },
+        Picked {
+            path: "empty.rsk".into(),
+            contents: serde_json::to_vec(&Document::default()).unwrap(),
+        },
+    ];
+    let batch = load_each(
+        LocalEngine::default(),
+        files.clone(),
+        Default::default(),
+        Default::default(),
+    )
+    .await;
+    assert!(batch.drawings.is_empty());
+    assert_eq!(
+        batch.skipped[1],
+        "Could not import empty.rsk: The file contains no drawing"
+    );
+    // Open and GitHub still stop at the first bad file.
+    let error = load(
+        LocalEngine::default(),
+        files,
+        Default::default(),
+        Default::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, batch.skipped[0]);
+
+    let mut app = ready();
+    app.tab.doc.add_atom("C", Point::default());
+    let before = app.tab.doc.clone();
+    app.tab.busy = true;
+    let loaded = Action::Loaded(app.import_ticket(), Box::new(Ok(batch)));
+    let _ = app.update(Message::Imports(loaded));
+    assert!(app.error && !app.tab.busy);
+    assert!(
+        app.status
+            .starts_with("Imported nothing · 2 files skipped · Could not import broken.mol"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[tokio::test]
+async fn emf_carrying_a_reshiki_drawing_inserts_the_drawing() -> Result<(), String> {
+    let plain = include_bytes!("../../../tests/fixtures/emf-import/controlled-spectrum.emf");
+    let mut drawing = Document::default();
+    drawing.add_atom("O", Point::default());
+    let drawing = drawing.current();
+    let envelope = reshiki::payload::encode(&drawing)?;
+    let contents = reshiki::payload::embed("emf", plain.to_vec(), &envelope)?;
+    let batch = load(
+        LocalEngine::in_process(),
+        vec![Picked {
+            path: "figure.emf".into(),
+            contents,
+        }],
+        Default::default(),
+        CanvasTheme::Light,
+    )
+    .await?;
+    assert_eq!(
+        batch.drawings,
+        [reshiki::canvas_theme::for_native_paste(
+            drawing,
+            CanvasTheme::Light
+        )]
+    );
+    assert_eq!(
+        batch.warnings,
+        ["Restored the editable drawing from figure.emf"]
+    );
+    // A plain EMF is a picture only where the platform plays it.
+    let plain = read(
+        &LocalEngine::in_process(),
+        Picked {
+            path: "plain.emf".into(),
+            contents: plain.to_vec(),
+        },
+        Default::default(),
+        Default::default(),
+    )
+    .await;
+    if !cfg!(windows) {
+        assert_eq!(
+            plain.unwrap_err(),
+            "This EMF has no ReShiki drawing to import"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn files_without_a_drop_point_go_in_one_row_beside_the_ink() {
+    let picture = picture_drawing(&Picture::import(&png()).unwrap());
+    let mut native = Document::default();
+    native.add_atom("S", Point::default());
+    let mut vector = Document::default();
+    vector.add_atom("O", Point::default());
+    vector.add_atom("N", Point::new(30., 0.));
+    let batch = Batch {
+        label: "3 files".into(),
+        drawings: vec![picture, native, vector],
+        ..Batch::default()
+    };
+    let at = Point::new(40., 25.);
+    for (pointer, hover) in [(true, None), (false, Some(at))] {
+        let mut app = ready();
+        app.viewport = iced::Size::new(900., 600.);
+        let center = app.tab.camera.center;
+        app.tab.doc.add_atom("C", center);
+        app.tab
+            .doc
+            .add_atom("C", Point::new(center.x + 40., center.y));
+        let ink = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.doc.all_ids()).unwrap();
+        let before = app.tab.doc.all_ids();
+        let _ = app.update(Message::Canvas(Edit::Hover(hover)));
+        app.insert_batch(batch.clone(), pointer);
+        assert!(!app.error, "{}", app.status);
+        let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+        assert!(
+            lo.x > ink.1.x,
+            "Beside the ink, not over it: {lo:?} {ink:?}"
+        );
+        assert!(lo.y <= ink.1.y && hi.y >= ink.0.y, "On the ink's row");
+        // One row: each drawing to the right of the one before.
+        let left = |id: u64| {
+            reshiki::scene::selection_bounds(&app.tab.doc, &[id])
+                .unwrap()
+                .0
+                .x
+        };
+        let picture = app.tab.doc.graphics[0].id;
+        let atom = |element: &str| {
+            app.tab
+                .doc
+                .atoms
+                .iter()
+                .find(|a| a.element == element && !before.contains(&a.id))
+                .unwrap()
+                .id
+        };
+        assert!(left(picture) < left(atom("S")) && left(atom("S")) < left(atom("O")));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc.all_ids(), before, "One undo step");
+    }
+
+    // A drop keeps its spot, even over the ink.
+    let mut app = ready();
+    app.viewport = iced::Size::new(900., 600.);
+    app.tab.doc.add_atom("C", at);
+    let _ = app.update(Message::Canvas(Edit::Hover(Some(at))));
+    assert_eq!(app.drop_point(0., 0., true), at);
+    assert_ne!(app.drop_point(0., 0., false), at);
+}
+
+#[test]
+fn unreadable_files_are_skipped_with_a_receipt_or_reported_alone() {
+    let ticket = |app: &App| Ticket {
+        into_tab: true,
+        ..app.import_ticket()
+    };
+    let mol = browser_file("ethanol.mol", "ethanol.mol");
+    let unread = "Could not read locked.mol: Permission denied".to_string();
+
+    // One file read: the import goes on; the failure joins its receipt.
+    let mut app = ready();
+    let task = app.update(Message::Imports(Action::Read(
+        ticket(&app),
+        Ok((vec![mol], vec![unread.clone()])),
+    )));
+    assert!(
+        task.units() > 0 && app.tab.busy && !app.error,
+        "{}",
+        app.status
+    );
+
+    // Only failures: the original reason, and nothing changes.
+    let mut app = ready();
+    app.tab.doc.add_atom("C", Point::default());
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::Imports(Action::Read(
+        ticket(&app),
+        Ok((vec![], vec![unread.clone()])),
+    )));
+    assert!(app.error && !app.tab.busy);
+    assert_eq!(app.status, unread);
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+
+    // A cancelled dialog says nothing.
+    let mut app = ready();
+    let status = app.status.clone();
+    let _ = app.update(Message::Imports(Action::Read(
+        ticket(&app),
+        Ok((vec![], vec![])),
+    )));
+    assert!(!app.error && app.status == status, "{}", app.status);
+}
+
+#[test]
+fn the_drop_hint_counts_files_that_will_be_skipped() {
+    let mut app = ready();
+    app.tab.doc.add_atom("C", Point::default());
+    for name in ["a.rsk", "notes.docx", "b.mol"] {
+        let _ = app.update(Message::Imports(Action::Hovered(name.into())));
+    }
+    assert_eq!(
+        app.drop_label(),
+        (false, "Drop to insert · 2 files · 1 skipped".into())
+    );
+    let _ = app.update(Message::Imports(Action::Left));
+    let _ = app.update(Message::Imports(Action::Hovered("notes.docx".into())));
+    assert_eq!(app.drop_label(), (true, "Can't import .docx".into()));
+}
+
+async fn drive(app: &mut App, task: Task<Message>) {
+    use iced::futures::StreamExt;
+    let mut queue = std::collections::VecDeque::from([task]);
+    while let Some(task) = queue.pop_front() {
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            continue;
+        };
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let follow_up = app.update(message);
+                if follow_up.units() > 0 {
+                    queue.push_back(follow_up);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn new_qc_file_names_route_to_open_without_breaking_crystals_or_native_drops() {
+    let qc = paths(&[
+        "qchem.in",
+        "si.pw",
+        "si.pwi",
+        "si.pwo",
+        "OUTCAR",
+        "OUTCAR.1",
+        "vasprun.xml",
+        "vasprun_relax.xml",
+    ]);
+    for path in &qc {
+        assert_eq!(kind(path), Kind::Calculation, "{}", path.display());
+        assert_eq!(
+            open_limit(path),
+            reshiki::qcread::MAX_FILE_BYTES as u64,
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            choose_limit(path),
+            reshiki::qcread::MAX_FILE_BYTES as u64,
+            "{}",
+            path.display()
+        );
+        for into_tab in [false, true] {
+            assert_eq!(
+                plan(std::slice::from_ref(path), into_tab),
+                Plan::Open(vec![path.clone()])
+            );
+        }
+    }
+    assert_eq!(plan(&qc, false), Plan::Open(qc.clone()));
+    assert_eq!(plan(&qc, true), Plan::Open(qc));
+
+    // Crystal/XYZ names and single native drops preserve existing routing.
+    for name in [
+        "OUTCAR.xyz",
+        "POSCAR",
+        "CONTCAR",
+        "nacl.cif",
+        "water.xyz",
+        "traj.extxyz",
+    ] {
+        let single = paths(&[name]);
+        assert_eq!(plan(&single, false), Plan::Insert(single), "{name}");
+    }
+    for native in ["x.rsk", "x.reshiki", "x.moruno"] {
+        let single = paths(&[native]);
+        assert_eq!(plan(&single, false), Plan::Open(single.clone()), "{native}");
+        assert_eq!(plan(&single, true), Plan::Insert(single), "{native}");
+    }
+    assert_eq!(
+        plan(&paths(&["notes.xml"]), false).label(),
+        "Can't import .xml"
+    );
+    for mixed in [
+        &["OUTCAR", "water.xyz"][..],
+        &["vasprun.xml", "a.mol"],
+        &["qchem.in", "pic.png"],
+    ] {
+        assert_eq!(
+            plan(&paths(mixed), false).label(),
+            "Open calculation files apart from structures and pictures",
+            "{mixed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn orca_inp_and_xyz_pair_routes_together_without_changing_other_xyz_or_mixed_drops() {
+    for pair in [
+        paths(&["job.inp", "water.xyz"]),
+        paths(&["WATER.XYZ", "JOB.INP"]),
+    ] {
+        for into_tab in [false, true] {
+            assert_eq!(plan(&pair, into_tab), Plan::Open(pair.clone()));
+        }
+    }
+    let mut app = ready();
+    app.tab.doc.add_atom("C", Point::default());
+    for name in ["job.inp", "water.xyz"] {
+        let _ = app.update(Message::Imports(Action::Hovered(name.into())));
+    }
+    assert_eq!(app.drop_label(), (false, "Drop to open · 2 files".into()));
+
+    // Unpaired XYZ, mixed native+XYZ, extra files, and other QC+XYZ stay unchanged.
+    assert_eq!(
+        plan(&paths(&["water.xyz"]), false),
+        Plan::Insert(paths(&["water.xyz"]))
+    );
+    assert_eq!(
+        plan(&paths(&["a.rsk", "water.xyz"]), false),
+        Plan::Insert(paths(&["a.rsk", "water.xyz"]))
+    );
+    for rejected in [
+        &["job.inp", "a.xyz", "b.xyz"][..],
+        &["a.inp", "b.inp", "water.xyz"],
+        &["job.inp", "water.extxyz"],
+        &["job.inp", "water.xyz", "ethanol.mol"],
+        &["run.out", "water.xyz"],
+        &["OUTCAR", "water.xyz"],
+    ] {
+        for into_tab in [false, true] {
+            assert_eq!(
+                plan(&paths(rejected), into_tab).label(),
+                "Open calculation files apart from structures and pictures",
+                "{rejected:?}"
+            );
+        }
+    }
+    assert_eq!(
+        plan(&paths(&["job.inp", "water.xyz", "notes.docx"]), false).label(),
+        "Can't import .docx"
+    );
+
+    // Paired drop routes both files to files.rs together; solo .inp never reads siblings.
+    let dir = tempfile::tempdir().unwrap();
+    let inp_path = dir.path().join("job.inp");
+    let xyz_path = dir.path().join("water.xyz");
+    let inp_bytes = b"! HF STO-3G\n* xyzfile 0 1 water.xyz\n".to_vec();
+    let xyz_bytes = b"3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n".to_vec();
+    std::fs::write(&inp_path, &inp_bytes).unwrap();
+    std::fs::write(&xyz_path, &xyz_bytes).unwrap();
+
+    let mut app = ready();
+    let task = app.update(Message::Imports(Action::Files(vec![
+        inp_path.clone(),
+        xyz_path.clone(),
+    ])));
+    assert!(task.units() > 0);
+    drive(&mut app, task).await;
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.strip().count(), 1);
+    assert_eq!(app.tab.name(), "job.inp");
+    assert_eq!(app.tab.doc.models[0].atoms.len(), 3);
+
+    // Dropping only job.inp does not silently read the sibling water.xyz on disk.
+    let mut app = ready();
+    let task = app.update(Message::Imports(Action::Files(vec![inp_path.clone()])));
+    drive(&mut app, task).await;
+    assert!(app.error);
+    assert!(app.status.contains("water.xyz"), "{}", app.status);
+
+    // Choosing both files in Import into this tab… also routes them together to open.
+    let mut app = ready();
+    let ticket = Ticket {
+        into_tab: true,
+        ..app.import_ticket()
+    };
+    let task = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((
+            vec![
+                Picked {
+                    path: xyz_path,
+                    contents: xyz_bytes,
+                },
+                Picked {
+                    path: inp_path,
+                    contents: inp_bytes,
+                },
+            ],
+            vec![],
+        )),
+    )));
+    drive(&mut app, task).await;
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.name(), "job.inp");
+    assert_eq!(app.tab.doc.models[0].atoms.len(), 3);
+}
+
+#[tokio::test]
+async fn read_with_unread_preserves_insert_plan_for_native_cif_and_unsupported_files() {
+    const SALT_CIF: &str = "data_salt\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'F m -3 m'\nloop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nNa1 0 0 0\nCl1 0.5 0.5 0.5\n";
+    let unread = "Could not read locked.mol: Permission denied".to_string();
+
+    let mut native = Document::default();
+    native.add_atom("S", Point::default());
+    let valid_rsk = Picked {
+        path: "valid.rsk".into(),
+        contents: serde_json::to_vec(&native).unwrap(),
+    };
+
+    // Only success is valid.rsk (into_tab = false, e.g. mixed browser drop):
+    // must insert into this tab and report the unread file rather than opening a tab.
+    let mut app = ready();
+    app.engine = LocalEngine::in_process();
+    app.tab.doc.add_atom("C", Point::new(-120., 0.));
+    let ticket = app.import_ticket();
+    let task = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((vec![valid_rsk.clone()], vec![unread.clone()])),
+    )));
+    assert!(task.units() > 0 && app.tab.busy);
+    drive(&mut app, task).await;
+    assert!(!app.tab.busy && !app.error, "{}", app.status);
+    assert_eq!(app.strip().count(), 1, "No tab opened");
+    assert!(app.tab.doc.atoms.iter().any(|a| a.element == "S"));
+    assert!(
+        app.status.starts_with("Inserted valid.rsk"),
+        "{}",
+        app.status
+    );
+    assert!(
+        app.status.contains(&format!("1 skipped · {unread}")),
+        "{}",
+        app.status
+    );
+
+    // valid.rsk + unsupported + unread keeps the insert plan and counts both skips.
+    let mut app = ready();
+    app.engine = LocalEngine::in_process();
+    app.tab.doc.add_atom("C", Point::new(-120., 0.));
+    let ticket = app.import_ticket();
+    let task = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((
+            vec![
+                valid_rsk,
+                Picked {
+                    path: "notes.docx".into(),
+                    contents: vec![],
+                },
+            ],
+            vec![unread.clone()],
+        )),
+    )));
+    drive(&mut app, task).await;
+    assert!(!app.tab.busy && !app.error, "{}", app.status);
+    assert_eq!(app.strip().count(), 1);
+    assert!(app.tab.doc.atoms.iter().any(|a| a.element == "S"));
+    assert!(
+        app.status.contains(&format!("2 skipped · {unread}")),
+        "{}",
+        app.status
+    );
+
+    // Only success is valid.cif: bypasses the single-CIF dialog shortcut and reports unread.
+    for into_tab in [false, true] {
+        let mut app = ready();
+        app.engine = LocalEngine::in_process();
+        app.tab.doc.add_atom("C", Point::new(-120., 0.));
+        let ticket = Ticket {
+            into_tab,
+            ..app.import_ticket()
+        };
+        let task = app.update(Message::Imports(Action::Read(
+            ticket,
+            Ok((
+                vec![Picked {
+                    path: "valid.cif".into(),
+                    contents: SALT_CIF.as_bytes().to_vec(),
+                }],
+                vec![unread.clone()],
+            )),
+        )));
+        assert!(task.units() > 0 && app.tab.busy, "into_tab={into_tab}");
+        drive(&mut app, task).await;
+        assert!(
+            !app.tab.busy && !app.error,
+            "into_tab={into_tab}: {}",
+            app.status
+        );
+        assert!(
+            app.cif_imports.is_empty(),
+            "Did not drop unread into CIF dialog"
+        );
+        assert_eq!(app.strip().count(), 1);
+        assert!(app.tab.doc.atoms.len() > 1);
+        assert!(
+            app.status.starts_with("Inserted valid.cif"),
+            "{}",
+            app.status
+        );
+        assert!(
+            app.status.contains(&format!("1 skipped · {unread}")),
+            "{}",
+            app.status
+        );
+    }
+
+    // Only success is unsupported: reports both the unread file and the skipped unsupported file.
+    for into_tab in [false, true] {
+        let mut app = ready();
+        app.tab.doc.add_atom("C", Point::default());
+        let before = app.tab.doc.clone();
+        let ticket = Ticket {
+            into_tab,
+            ..app.import_ticket()
+        };
+        let _ = app.update(Message::Imports(Action::Read(
+            ticket,
+            Ok((
+                vec![Picked {
+                    path: "notes.docx".into(),
+                    contents: vec![],
+                }],
+                vec![unread.clone()],
+            )),
+        )));
+        assert!(app.error && !app.tab.busy);
+        assert_eq!(app.tab.doc, before);
+        assert!(!app.tab.history.can_undo());
+        assert_eq!(
+            app.status,
+            format!("Imported nothing · 2 files skipped · {unread}")
+        );
+    }
+
+    // Calculation Plan::Open with unread still opens the calculation and reports unread.
+    let mut app = ready();
+    let ticket = app.import_ticket();
+    let task = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((
+            vec![Picked {
+                path: "water.com".into(),
+                contents: b"#p hf/sto-3g\n\nwater\n\n0 1\nO 0 0 0\nH 0 0 0.96\nH 0 0.96 0\n\n"
+                    .to_vec(),
+            }],
+            vec![unread.clone()],
+        )),
+    )));
+    drive(&mut app, task).await;
+    assert_eq!(app.tab.name(), "water.com");
+    assert!(app.error && app.status == unread, "{}", app.status);
+
+    // Calculation Plan::Reject with unread preserves both the rejection reason and unread.
+    let mut app = ready();
+    let ticket = app.import_ticket();
+    let _ = app.update(Message::Imports(Action::Read(
+        ticket,
+        Ok((
+            vec![
+                Picked {
+                    path: "run.out".into(),
+                    contents: vec![],
+                },
+                browser_file("ethanol.mol", "ethanol.mol"),
+            ],
+            vec![unread.clone()],
+        )),
+    )));
+    assert!(app.error);
+    assert!(
+        app.status
+            .contains("Open calculation files apart from structures and pictures")
+            && app.status.contains(&unread),
+        "{}",
+        app.status
+    );
+}
+
+#[tokio::test]
+async fn choose_bounds_pictures_and_embedded_figures_while_leaving_open_limit_untouched()
+-> Result<(), String> {
+    let max = reshiki::pictures::MAX_BYTES;
+    for name in [
+        "picture.png",
+        "photo.JPG",
+        "scan.tif",
+        "img.webp",
+        "figure.svg",
+        "figure.pdf",
+        "spectrum.emf",
+    ] {
+        assert_eq!(choose_limit(Path::new(name)), max as u64, "{name}");
+        assert_eq!(open_limit(Path::new(name)), u64::MAX, "{name}");
+    }
+    assert_eq!(choose_limit(Path::new("notes.docx")), 0);
+    assert_eq!(choose_limit(Path::new("README")), 0);
+    assert_eq!(
+        choose_limit(Path::new("huge.mol")),
+        reshiki::exchange::LIMIT as u64
+    );
+    assert_eq!(choose_limit(Path::new("cell.cif")), u64::MAX);
+    assert_eq!(choose_limit(Path::new("drawing.rsk")), u64::MAX);
+    assert_eq!(
+        choose_limit(Path::new("calc.gbw")),
+        super::super::files::MAX_GBW_BYTES as u64
+    );
+    assert_eq!(
+        choose_limit(Path::new("esp.cube")),
+        reshiki::qcread::cube::MAX_FILE_BYTES as u64
+    );
+
+    let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
+    for extension in ["png", "svg", "pdf", "emf"] {
+        let huge = folder.path().join(format!("huge.{extension}"));
+        std::fs::write(&huge, vec![0; max + 4096]).map_err(|e| e.to_string())?;
+        let (files, unread) =
+            super::super::files::read_import_paths(vec![huge], choose_limit).await?;
+        assert!(unread.is_empty(), "{unread:?}");
+        assert_eq!(files[0].contents.len(), max + 1, "{extension}");
+        let error = load(
+            LocalEngine::in_process(),
+            files,
+            Default::default(),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("exceeds 16 MB"), "{extension}: {error}");
+    }
+    Ok(())
 }
