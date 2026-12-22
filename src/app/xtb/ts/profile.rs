@@ -205,7 +205,8 @@ impl App {
     /// Whether placing a profile for `arrow` draws a transition-state barrier
     /// rather than separated-species endpoints alone.
     pub(in crate::app::xtb) fn xtb_arrow_places_path_profile(&self, arrow: u64) -> bool {
-        let answer = self.xtb_resolve_reaction(&self.tab.doc, arrow, None);
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
+        let answer = self.xtb_resolve_reaction_canonical(&self.tab.doc, arrow, None);
         let profile_answer = reaction_profile::Answer {
             search: answer.result.map(Arc::as_ref),
             stale: answer.stale,
@@ -220,7 +221,7 @@ impl App {
         }
         answer.batch.is_none()
             && self
-                .xtb_ts_card_result(arrow)
+                .xtb_ts_arrow_result(&self.tab.doc, arrow)
                 .found()
                 .is_some_and(|result| {
                     self.xtb_single_path_for(result)
@@ -237,6 +238,7 @@ impl App {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;
         }
+        let arrow = arrow.map(|id| self.xtb_canonical_arrow(&self.tab.doc, id));
         if self.xtb_scheme_result_selected()
             && self.xtb_scheme_profile_available()
             && arrow.is_none_or(|arrow| self.xtb_referenced_arrow_profile(arrow))
@@ -254,15 +256,27 @@ impl App {
             })
             .map(|g| g.id);
         let arrow = arrow
-            .or_else(|| self.selected_reaction_arrow().map(|arrow| arrow.id))
+            .or_else(|| {
+                self.selected_reaction_arrow()
+                    .map(|arrow| self.xtb_canonical_arrow(&self.tab.doc, arrow.id))
+            })
             .or_else(|| match self.tab.selected.as_slice() {
-                [id] => profile(&self.tab.doc, *id).filter(|p| p.linked)?.source,
-                [] => self.xtb_shown()?.arrow,
+                [id] => profile(&self.tab.doc, *id)
+                    .filter(|p| p.linked)?
+                    .source
+                    .map(|id| self.xtb_canonical_arrow(&self.tab.doc, id)),
+                [] => self
+                    .xtb_shown()?
+                    .arrow
+                    .map(|id| self.xtb_canonical_arrow(&self.tab.doc, id)),
                 _ => None,
             })
             .or_else(|| self.xtb_review_target());
         if let Some(arrow) = arrow
-            && let Some(result) = self.xtb_ts_card_result(arrow).found().cloned()
+            && let Some(result) = self
+                .xtb_ts_arrow_result(&self.tab.doc, arrow)
+                .found()
+                .cloned()
         {
             self.xtb_restore_single_path(&result);
             if self.xtb_single_path_for(&result) {
@@ -272,7 +286,7 @@ impl App {
                 }
                 // The arrow card can show newer endpoint energies after a failed rerun.
                 if self
-                    .xtb_resolve_reaction(&self.tab.doc, arrow, None)
+                    .xtb_resolve_reaction_canonical(&self.tab.doc, arrow, None)
                     .batch
                     .is_none()
                 {
@@ -303,7 +317,7 @@ impl App {
             self.select_energy_profile(id);
             return;
         }
-        let answer = self.xtb_resolve_reaction(doc, reaction.arrow, None);
+        let answer = self.xtb_resolve_reaction_canonical(doc, reaction.arrow, None);
         let fresh = self.xtb_resolved_profile(doc, &reaction, answer);
         let Some(fresh) = fresh else {
             self.status = "Calculate a reaction energy first".into();
@@ -442,10 +456,11 @@ impl App {
         arrow: u64,
         finishing_serial: Option<u64>,
     ) -> bool {
+        let arrow = self.xtb_canonical_arrow(doc, arrow);
         let Some(reaction) = reaction_profile::linked_reaction(doc, arrow) else {
             return false;
         };
-        let answer = self.xtb_resolve_reaction(doc, arrow, finishing_serial);
+        let answer = self.xtb_resolve_reaction_canonical(doc, arrow, finishing_serial);
         let new_answer = reaction_profile::is_new_arrow_answer(
             doc,
             answer.result,

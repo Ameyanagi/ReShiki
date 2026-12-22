@@ -75,7 +75,8 @@ impl Batch {
         if !task.optimizes() || !valid_species(doc, &species) {
             return Err(StartError::InvalidTerms);
         }
-        let snapshot = snapshot(doc, arrow, &species).ok_or(StartError::MissingReaction)?;
+        let (arrow, snapshot) =
+            snapshot(doc, arrow, &species).ok_or(StartError::MissingReaction)?;
         Ok(Self {
             arrow,
             species,
@@ -132,7 +133,8 @@ impl Batch {
     }
 
     pub fn is_current(&self, doc: &Document) -> bool {
-        snapshot(doc, self.arrow, &self.species).as_ref() == Some(&self.snapshot)
+        snapshot(doc, self.arrow, &self.species)
+            .is_some_and(|(arrow, snapshot)| arrow == self.arrow && snapshot == self.snapshot)
     }
 
     /// After Run, accept its result before asking for the next term.
@@ -338,11 +340,9 @@ impl Input {
 /// A conservative snapshot of roles and chemistry, independent of generated
 /// 3D models and stored results. Edits never silently carry reviewed settings
 /// over to a different species while the queue runs.
-fn snapshot(doc: &Document, arrow: u64, species: &[Species]) -> Option<String> {
-    if !crate::xtb_data::arrow::is_reaction_arrow(doc, arrow) {
-        return None;
-    }
-    let reaction = doc.reactions.iter().find(|r| r.arrow == arrow)?;
+fn snapshot(doc: &Document, arrow: u64, species: &[Species]) -> Option<(u64, String)> {
+    // Either arrow around a drawn transition state selects the same minima.
+    let reaction = crate::xtb_data::arrow::search_reaction(doc, arrow).ok()?;
     let mut ids: Vec<_> = species
         .iter()
         .flat_map(|s| s.atoms.iter().copied())
@@ -396,8 +396,9 @@ fn snapshot(doc: &Document, arrow: u64, species: &[Species]) -> Option<String> {
     let conditions = species
         .iter()
         .any(|s| s.atoms.is_empty())
-        .then(|| crate::reactions::calculation_condition_text(doc, reaction).collect::<Vec<_>>());
-    Some(
+        .then(|| crate::reactions::calculation_condition_text(doc, &reaction).collect::<Vec<_>>());
+    Some((
+        reaction.arrow,
         serde_json::json!([
             reaction.reactants,
             reaction.products,
@@ -407,5 +408,5 @@ fn snapshot(doc: &Document, arrow: u64, species: &[Species]) -> Option<String> {
             conditions
         ])
         .to_string(),
-    )
+    ))
 }

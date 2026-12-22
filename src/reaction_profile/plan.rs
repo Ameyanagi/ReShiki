@@ -259,6 +259,7 @@ impl Plan {
         let marked = reactions::resting_states(doc);
         let resting_atoms: HashSet<_> = marked.iter().flatten().copied().collect();
         let mut excluded = HashSet::new();
+        let mut resolved = HashSet::new();
         let mut reactions = Vec::new();
         for arrow in doc
             .arrows
@@ -269,6 +270,10 @@ impl Plan {
                 return Err("Select forward reaction arrows to calculate a scheme".into());
             }
             let reaction = preview(doc, arrow.id)?;
+            // Either arrow around a drawn transition state selects the same step.
+            if !resolved.insert(reaction.arrow) {
+                continue;
+            }
             if !reaction.ready() {
                 return Err(
                     "Each selected arrow needs starting material and product molecules".into(),

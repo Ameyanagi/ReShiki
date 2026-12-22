@@ -93,6 +93,43 @@ fn a_bracketed_transition_state_binds_only_the_outer_endpoints() {
 }
 
 #[test]
+fn accepted_search_stays_current_on_either_transition_state_arrow_after_reopening() {
+    let mut doc = Document::from_native_file(include_bytes!(
+        "../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    ))
+    .unwrap();
+    doc.reactions.clear();
+    for assigned in [false, true] {
+        if assigned {
+            let previews = reactions::Previews::new(&doc);
+            doc.reactions = vec![previews.raw(19).unwrap(), previews.raw(20).unwrap()];
+        }
+        let (accepted, run) = review::accept(review::review(&doc, 20, Default::default())).unwrap();
+        let plan = run.search.unwrap().plan;
+        let reaction = search_reaction(&accepted, 19).unwrap();
+        let mut search: TransitionStateRun = serde_json::from_value(serde_json::json!({
+            "saddle_converged": true,
+            "imaginary": 1,
+            "climbing_image": 1,
+            "mapping": mapping(&accepted, &plan),
+            "context": context(&accepted, &reaction, &plan, String::new(), None),
+            "diagnostics": [],
+        }))
+        .unwrap();
+
+        let mut reopened = Document::from_native_file(&accepted.file_json().unwrap()).unwrap();
+        assert_eq!(reopened.reactions, doc.reactions);
+        for arrow in [19, 20] {
+            search.arrow = Some(arrow);
+            assert_eq!(current_plan(&reopened, arrow).unwrap(), plan);
+            assert!(!saved_search_stale(&reopened, &search));
+        }
+        reopened.atom_mut(13).unwrap().map_num = 99;
+        assert!(saved_search_stale(&reopened, &search));
+    }
+}
+
+#[test]
 fn reaction_label_uses_names_then_formulas() {
     let (mut doc, arrow) = claisen();
     let atoms = doc.reactions[0].reactants[0].atoms.clone();
