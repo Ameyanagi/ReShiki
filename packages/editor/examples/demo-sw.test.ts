@@ -126,21 +126,55 @@ test("a repeat visit opens offline from the cache", async () => {
   }
 });
 
-test("an online navigation gets the network's page", async () => {
+test("a second tab uses the active release until the update takes over", async () => {
+  const { world, sw: v1 } = await installed("v1");
+  const url = `${ORIGIN}/demo/`;
+  const next = `${PAGE}<!-- updated -->`;
+  world.serve({ ...files("v2", next), [url]: next });
+  const v2 = worker(world, "v2");
+  await v2.install();
+  expect(await (await v1.fetch(url, { mode: "navigate" }))!.text()).toBe(PAGE);
+  world.serve(null);
+  expect(await (await v1.fetch(new URL(WORKER_WASM, url).href))!.text()).toBe("v1");
+  await v2.activate();
+  expect(await (await v2.fetch(url, { mode: "navigate" }))!.text()).toBe(next);
+  expect(await (await v2.fetch(new URL(WORKER_WASM, url).href))!.text()).toBe("v2");
+});
+
+test("the demo can still open online after eviction or loss of cache access", async () => {
   const { world, sw } = await installed("v1");
-  world.serve({ ...files("v2"), [`${ORIGIN}/demo/`]: "new page" });
-  expect(await (await sw.fetch(`${ORIGIN}/demo/`, { mode: "navigate" }))!.text()).toBe("new page");
+  await world.caches.delete("reshiki-demo:v1");
+  const url = `${ORIGIN}/demo/`;
+  const wasm = new URL(WASM, url).href;
+  world.serve({ [url]: "new page", [wasm]: "module" });
+  expect(await (await sw.fetch(url, { mode: "navigate" }))!.text()).toBe("new page");
+  world.caches.open = async () => {
+    throw new Error("storage unavailable");
+  };
+  expect(await (await sw.fetch(url, { mode: "navigate" }))!.text()).toBe("new page");
+  expect(await (await sw.fetch(wasm))!.text()).toBe("module");
 });
 
 test("a redirected cached page is copied so a navigation may use it", async () => {
   const { world, sw } = await installed("v1");
   const store = world.caches.stores.get("reshiki-demo:v1")!;
-  const redirected = new Response(PAGE);
-  Object.defineProperty(redirected, "redirected", { value: true });
+  const redirected = new Response(PAGE, {
+    headers: {
+      "Content-Security-Policy": "default-src 'self'",
+      "Content-Encoding": "gzip",
+      "Content-Length": "42",
+    },
+  });
+  // Cache.match returns a fresh response with the original redirect history.
+  redirected.clone = () =>
+    Object.defineProperty(Response.prototype.clone.call(redirected), "redirected", { value: true });
   store.set(`${ORIGIN}/demo/index.html`, redirected);
   world.serve(null);
   const page = await sw.fetch(`${ORIGIN}/demo/`, { mode: "navigate" });
   expect(page!.redirected).toBe(false);
+  expect(page!.headers.get("Content-Security-Policy")).toBe("default-src 'self'");
+  expect(page!.headers.has("Content-Encoding")).toBe(false);
+  expect(page!.headers.has("Content-Length")).toBe(false);
   expect(await page!.text()).toBe(PAGE);
 });
 

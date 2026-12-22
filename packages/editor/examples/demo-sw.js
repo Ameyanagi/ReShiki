@@ -79,27 +79,35 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
-  if (request.mode === "navigate") {
-    // The network first, so an online visit gets the latest release. A query
-    // or fragment does not change the page.
+  const navigation = request.mode === "navigate";
+  if (navigation) {
+    // A newer page can name worker files that only the waiting release has.
+    // Keep every tab on this release's page until the update activates.
     const path = url.origin + url.pathname;
     if (path !== SCOPE && path !== PAGE) return;
-    event.respondWith(
-      self.fetch(request).catch(async (error) => {
-        const page = await (await self.caches.open(CACHE)).match(PAGE);
-        if (!page) throw error;
-        // A navigation may not use a redirected response (a host that sends
-        // index.html to ./), so answer with a copy.
-        return new Response(page.body, page);
-      }),
-    );
+  } else if (url.search || !KNOWN.has(url.href)) {
     return;
   }
-  if (url.search || !KNOWN.has(url.href)) return;
   event.respondWith(
     (async () => {
-      const cache = await self.caches.open(CACHE);
-      const hit = await cache.match(url.href);
+      let cache, hit;
+      try {
+        cache = await self.caches.open(CACHE);
+        hit = await cache.match(navigation ? PAGE : url.href);
+      } catch {
+        // Losing access to storage must not prevent online use.
+        return self.fetch(request);
+      }
+      if (navigation) {
+        if (!hit) return self.fetch(request);
+        if (!hit.redirected) return hit;
+        // A host may redirect index.html to ./. A navigation needs a fresh
+        // response, and the cached body has already been decompressed.
+        const page = new Response(hit.body, hit);
+        page.headers.delete("content-encoding");
+        page.headers.delete("content-length");
+        return page;
+      }
       if (hit) return hit;
       const response = await asset(url.href);
       await cache.put(url.href, response.clone()).catch(() => {});

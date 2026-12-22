@@ -403,6 +403,25 @@ const failed = {
   },
 };
 const estimate = { textContent: "" };
+const notice = { hidden: true };
+const closeButton = { focus() {} };
+const offline = {
+  _text: "",
+  get textContent() { return this._text; },
+  set textContent(v) {
+    this._text = v;
+    if (v === "Ready offline") queueMicrotask(finish);
+  },
+};
+const retry = {
+  _hidden: true,
+  get hidden() { return this._hidden; },
+  set hidden(v) {
+    this._hidden = v;
+    if (v === false) queueMicrotask(() => fail(new Error(offline.textContent || "offline failed")));
+  },
+  addEventListener() {},
+};
 const loading = {
   removed: false,
   remove() {
@@ -430,6 +449,10 @@ const elements = {
   "demo-progress": progress,
   "demo-failed": failed,
   "demo-estimate": estimate,
+  "demo-notice": notice,
+  "demo-close": closeButton,
+  "demo-offline": offline,
+  "demo-offline-retry": retry,
   editor: editorEl,
 };
 
@@ -438,6 +461,7 @@ globalThis.location = { pathname: "/demo/", href: "https://reshiki.com/demo/", r
 globalThis.Worker = class Worker {};
 globalThis.matchMedia = (query) => ({ matches: query === wasmMedia });
 globalThis.document = {
+  activeElement: null,
   getElementById: (id) => elements[id],
   createElement: () => ({ getContext: () => ({}) }),
 };
@@ -446,11 +470,15 @@ Object.defineProperty(globalThis, "navigator", {
   value: {
     gpu: {},
     serviceWorker: {
+      getRegistration() {
+        return Promise.resolve(undefined);
+      },
       register(url, options) {
         events.push("sw.register");
         swRegistrations.push([url, options]);
-        queueMicrotask(finish);
-        return Promise.resolve();
+        return Promise.resolve({
+          active: { state: "activated", addEventListener() {} },
+        });
       },
     },
   },
@@ -497,6 +525,9 @@ console.log(
     loadingRemoved: loading.removed,
     hasEditor: Boolean(globalThis.window.editor),
     estimateText: estimate.textContent,
+    offlineText: offline.textContent,
+    offlineRetryHidden: retry.hidden,
+    noticeHidden: notice.hidden,
     state: reshikiMod.state,
   }),
 );
@@ -541,6 +572,9 @@ console.log(
         self.assertEqual(report["state"]["mountArgs"], [{"hasElement": True, "title": True}])
         self.assertTrue(report["loadingRemoved"])
         self.assertTrue(report["hasEditor"])
+        self.assertEqual(report["offlineText"], "Ready offline")
+        self.assertTrue(report["offlineRetryHidden"])
+        self.assertFalse(report["noticeHidden"])
         self.assertEqual(report["swRegistrations"], [["./demo-sw.js", {"scope": "./"}]])
         self.assertEqual(
             report["state"]["events"],

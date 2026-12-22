@@ -89,6 +89,13 @@
         line-height: 1;
         padding: 2px 6px;
       }
+      #demo-notice #demo-offline-retry {
+        padding: 3px 8px;
+        border: 1px solid #dadce0;
+        border-radius: 6px;
+        background: #fff;
+        font-size: 13px;
+      }
       main {
         position: relative;
         flex: 1;
@@ -143,14 +150,23 @@
     </style>
   </head>
   <body>
-    <div id="demo-notice" role="note" hidden>
-      <span>
+    <div id="demo-notice" hidden>
+      <span id="demo-preview" role="note">
         Browser preview, not the full app. For the complete ReShiki,
         <a href="https://reshiki.com/guide/install/" target="_blank" rel="noopener"
           >download the desktop app</a
         >.
       </span>
-      <button type="button" aria-label="Close">×</button>
+      <span id="demo-offline" role="status"></span>
+      <button
+        id="demo-offline-retry"
+        type="button"
+        aria-label="Retry saving for offline use"
+        hidden
+      >
+        Retry
+      </button>
+      <button id="demo-close" type="button" aria-label="Close">×</button>
     </div>
     <main>
       <div id="editor"></div>
@@ -185,13 +201,15 @@
       {
         const key = "reshiki-demo-notice-closed";
         const notice = document.getElementById("demo-notice");
+        const preview = document.getElementById("demo-preview");
         let closed = false;
         try {
           closed = localStorage.getItem(key) === "1";
         } catch {}
-        notice.hidden = closed;
-        notice.querySelector("button").addEventListener("click", () => {
-          notice.remove();
+        notice.hidden = preview.hidden = closed;
+        document.getElementById("demo-close").addEventListener("click", () => {
+          // Offline progress can open the row again, without the preview note.
+          notice.hidden = preview.hidden = true;
           try {
             localStorage.setItem(key, "1");
           } catch {}
@@ -206,6 +224,8 @@
       const bar = progress.querySelector("progress");
       const label = progress.querySelector("p");
       const failed = document.getElementById("demo-failed");
+      const offline = document.getElementById("demo-offline");
+      const retry = document.getElementById("demo-offline-retry");
       const estimatedBytes = Number(wasm.dataset.gzipBytes);
       if (estimatedBytes > 0) {
         document.getElementById("demo-estimate").textContent =
@@ -239,6 +259,50 @@
         return new Response(counted, { headers: { "Content-Type": "application/wasm" } });
       }
 
+      function showOffline(text) {
+        document.getElementById("demo-notice").hidden = false;
+        offline.textContent = text;
+      }
+
+      // Keep the packaged demo for offline visits. It is saved once a worker
+      // is active, since installing fills the release's whole cache.
+      async function saveOffline() {
+        if (document.activeElement === retry) document.getElementById("demo-close").focus();
+        retry.hidden = true;
+        try {
+          const workers = navigator.serviceWorker;
+          const found = await workers.getRegistration("./");
+          // A worker for the whole site also matches, but holds no demo files.
+          const saved = found && found.scope === new URL("./", location.href).href && found.active;
+          if (!saved) showOffline("Saving for offline use…");
+          const registering = workers.register("./demo-sw.js", { scope: "./" });
+          if (saved) {
+            // The saved release keeps working whether or not an update does.
+            // A row closed on an earlier visit stays closed.
+            offline.textContent = "Ready offline";
+            registering.catch(console.error);
+            return;
+          }
+          const { active, waiting, installing } = await registering;
+          const worker = active ?? waiting ?? installing;
+          await new Promise((resolve, reject) => {
+            const check = () => {
+              if (worker?.state === "activated") resolve();
+              else if (!worker || worker.state === "redundant") {
+                reject(new Error("The offline copy did not install."));
+              }
+            };
+            worker?.addEventListener("statechange", check);
+            check();
+          });
+          showOffline("Ready offline");
+        } catch (error) {
+          console.error(error);
+          showOffline("Could not save for offline use");
+          retry.hidden = false;
+        }
+      }
+
       async function start() {
         phone.hidden = true;
         progress.hidden = false;
@@ -260,11 +324,11 @@
           // The page's title follows the drawing's, as the desktop window's does.
           window.editor = await mount(document.getElementById("editor"), { title: true });
           loading.remove();
-          // Keep the packaged demo for offline visits. Registering after the
-          // editor starts keeps the worker's downloads from competing with it;
-          // the unpackaged example has no file list, so it registers nothing.
+          // Registering after the editor starts keeps the worker's downloads
+          // from competing with it. The unpackaged example has no file list,
+          // so it registers nothing.
           if ("serviceWorker" in navigator && /\/demo\/(index\.html)?$/.test(location.pathname)) {
-            navigator.serviceWorker.register("./demo-sw.js", { scope: "./" }).catch(console.error);
+            saveOffline();
           }
         } catch (error) {
           console.error(error);
@@ -275,6 +339,7 @@
         }
       }
 
+      retry.addEventListener("click", saveOffline);
       failed.querySelector("button").addEventListener("click", () => location.reload());
       if (matchMedia(wasm.media).matches) {
         start();
