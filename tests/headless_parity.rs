@@ -1,5 +1,6 @@
 //! `reshiki --cli`, `reshiki --mcp`, an in-process HeadlessHost and the
-//! library the app exports with give the same results.
+//! library the app exports with give the same results. For byte-for-byte
+//! comparisons with MCP, request plain pictures from the CLI too.
 //!
 //! Depiction and label metrics come from system fonts, so every comparison
 //! runs on one machine and no pixels are stored. PNGs are compared as
@@ -243,7 +244,7 @@ fn convert_svg_modes_are_the_same_over_cli_mcp_and_in_process() {
         );
         let local_document = &imported.value["value"]["document"];
         for live in [false, true] {
-            let mut args = vec!["convert", "--to", "svg"];
+            let mut args = vec!["convert", "--to", "svg", "--no-editable-drawing"];
             if live {
                 args.extend(["--svg-text", "live"]);
             }
@@ -321,8 +322,10 @@ fn render_png_and_svg_modes_are_the_same_over_cli_and_mcp() {
             .decode(image["data"].as_str().expect("image data"))
             .expect("base64 image data");
         assert_same_pixels(&cli_png, &png, input.format);
+        assert!(matches!(reshiki::payload::read(&cli_png), Some(Ok(_))));
+        assert!(reshiki::payload::read(&png).is_none());
         for live in [false, true] {
-            let mut args = vec!["render", "--to", "svg"];
+            let mut args = vec!["render", "--to", "svg", "--no-editable-drawing"];
             if live {
                 args.extend(["--svg-text", "live"]);
             }
@@ -347,7 +350,13 @@ fn compose_svg_modes_are_the_same_over_cli_and_mcp() {
     );
     let document = composed["structuredContent"]["value"]["document"].clone();
     for live in [false, true] {
-        let mut args = vec!["compose", "proposal.json", "--to", "svg"];
+        let mut args = vec![
+            "compose",
+            "proposal.json",
+            "--to",
+            "svg",
+            "--no-editable-drawing",
+        ];
         if live {
             args.extend(["--svg-text", "live"]);
         }
@@ -390,6 +399,7 @@ fn native_figures_match_the_library() {
                 format,
                 "--svg-text",
                 "live",
+                "--no-editable-drawing",
             ],
         );
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
@@ -449,7 +459,8 @@ fn figure_warnings_come_in_ops_order() {
         format!("reshiki: warning: {size}\nreshiki: warning: {notice}\n")
     );
     let png = fs::read(dir.path().join("ring.png")).expect("ring.png");
-    assert!(png == library.bytes, "CLI and library differ");
+    assert_same_pixels(&png, &library.bytes, "ring");
+    assert!(matches!(reshiki::payload::read(&png), Some(Ok(_))));
 }
 
 #[test]
