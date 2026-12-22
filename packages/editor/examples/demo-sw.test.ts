@@ -40,6 +40,7 @@ function origin() {
       if (!stores.has(name)) stores.set(name, new Map());
       const store = stores.get(name)!;
       return {
+        keys: async () => [...store.keys()].map((url) => ({ url })),
         put: async (url: string, response: Response) => {
           store.set(url, response);
         },
@@ -81,15 +82,23 @@ function worker(world: ReturnType<typeof origin>, build: string) {
     "self",
     `const BUILD = ${JSON.stringify(build)}; const ASSETS = ${JSON.stringify(ASSETS)};\n${source}`,
   )(self);
-  const lifecycle = async (type: string) => {
+  const lifecycle = async (type: string, fields = {}) => {
     let done!: Promise<unknown>;
-    listeners[type]({ waitUntil: (promise: Promise<unknown>) => (done = promise) });
+    listeners[type]({ ...fields, waitUntil: (promise: Promise<unknown>) => (done = promise) });
     await done;
   };
   return {
     install: () => lifecycle("install"),
     activate: () => lifecycle("activate"),
     claimed: () => claimed,
+    ensureOffline: async () => {
+      let ready: boolean | undefined;
+      await lifecycle("message", {
+        data: "ensure-offline",
+        ports: [{ postMessage: (saved: boolean) => (ready = saved) }],
+      });
+      return ready;
+    },
     // The response the worker gives, or null when the browser goes to the network.
     fetch: async (url: string, init: { method?: string; mode?: string } = {}) => {
       let answer: Promise<Response> | null = null;
@@ -153,6 +162,32 @@ test("the demo can still open online after eviction or loss of cache access", as
   };
   expect(await (await sw.fetch(url, { mode: "navigate" }))!.text()).toBe("new page");
   expect(await (await sw.fetch(wasm))!.text()).toBe("module");
+});
+
+test("a registered worker repairs its own missing files before reporting ready offline", async () => {
+  const { world, sw } = await installed("v1");
+  const key = "reshiki-demo:v1";
+  const icon = `${ORIGIN}/demo/icon-192.png`;
+  world.caches.stores.get(key)!.delete(icon);
+  world.serve(null);
+  expect(await sw.ensureOffline()).toBe(false);
+  expect(world.caches.stores.get(key)?.size).toBe(ASSETS.length - 1);
+  // Repair only the missing icon. Even a completely offline visit can then succeed.
+  world.serve({ [icon]: "icon" });
+  expect(await sw.ensureOffline()).toBe(true);
+  world.serve(null);
+  expect(await sw.ensureOffline()).toBe(true);
+
+  await world.caches.delete(key);
+  world.serve(files("v2", PAGE.replace("0123456789ab", "ba9876543210")));
+  expect(await sw.ensureOffline()).toBe(false);
+  expect(world.caches.stores.get(key)!.has(`${ORIGIN}/demo/index.html`)).toBe(false);
+  world.serve(files("v1"));
+  expect(await sw.ensureOffline()).toBe(true);
+  expect(world.caches.stores.get(key)?.size).toBe(ASSETS.length);
+  world.serve(null);
+  const page = await sw.fetch(`${ORIGIN}/demo/`, { mode: "navigate" });
+  expect(await page!.text()).toBe(PAGE);
 });
 
 test("a redirected cached page is copied so a navigation may use it", async () => {

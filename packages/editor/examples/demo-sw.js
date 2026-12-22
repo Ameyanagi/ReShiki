@@ -27,39 +27,51 @@ async function asset(url) {
   if (url !== PAGE && response.headers.get("content-type")?.startsWith("text/html")) {
     throw new Error(`Expected an application file at ${url}`);
   }
+  if (url === PAGE) {
+    // The host may still serve the previous index.html or already have the
+    // next one. Neither can open offline with this release's modules.
+    const page = await response.clone().text();
+    const names = new Set([...KNOWN].map((file) => file.slice(file.lastIndexOf("/") + 1)));
+    for (const name of page.match(/[\w-]+\.[0-9a-f]{12}\.(?:js|wasm)/g) ?? []) {
+      if (!names.has(name)) throw new Error(`index.html loads ${name}, not in this release`);
+    }
+    for (const name of names) {
+      if (/^(editor|reshiki_bg)\./.test(name) && !page.includes(name)) {
+        throw new Error(`index.html does not load ${name}`);
+      }
+    }
+  }
   return response;
+}
+
+// Cache Storage can be evicted independently of the worker registration.
+// Check the URLs without reading the WebAssembly bodies on every visit.
+async function ensureOffline() {
+  const cache = await self.caches.open(CACHE);
+  const saved = new Set((await cache.keys()).map((request) => request.url));
+  const missing = [...KNOWN].filter((url) => !saved.has(url));
+  const responses = await Promise.all(missing.map((url) => asset(url)));
+  await Promise.all(missing.map((url, i) => cache.put(url, responses[i])));
 }
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    (async () => {
-      try {
-        // Install after mount. The first offline import or export also needs
-        // the worker, even if the visitor never started it while online.
-        const responses = await Promise.all([...KNOWN].map(async (url) => [url, await asset(url)]));
-        // A host may serve the previous index.html for minutes after a deploy.
-        // Cached, it would ask for files this release does not hold, so wait
-        // for the browser's next update check instead.
-        const page = await responses
-          .find(([url]) => url === PAGE)[1]
-          .clone()
-          .text();
-        const names = new Set([...KNOWN].map((url) => url.slice(url.lastIndexOf("/") + 1)));
-        for (const name of page.match(/[\w-]+\.[0-9a-f]{12}\.(?:js|wasm)/g) ?? []) {
-          if (!names.has(name)) throw new Error(`index.html loads ${name}, not in this release`);
-        }
-        for (const name of names) {
-          if (/^(editor|reshiki_bg)\./.test(name) && !page.includes(name)) {
-            throw new Error(`index.html does not load ${name}`);
-          }
-        }
-        const cache = await self.caches.open(CACHE);
-        await Promise.all(responses.map(([url, response]) => cache.put(url, response)));
-      } catch (error) {
-        await self.caches.delete(CACHE);
-        throw error;
-      }
-    })(),
+    ensureOffline().catch(async (error) => {
+      await self.caches.delete(CACHE);
+      throw error;
+    }),
+  );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data !== "ensure-offline") return;
+  const [reply] = event.ports;
+  // Preserve existing files if a repair fails. Retry can fill the remaining gaps.
+  event.waitUntil(
+    ensureOffline().then(
+      () => reply.postMessage(true),
+      () => reply.postMessage(false),
+    ),
   );
 });
 

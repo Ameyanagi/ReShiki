@@ -264,8 +264,26 @@
         offline.textContent = text;
       }
 
-      // Keep the packaged demo for offline visits. It is saved once a worker
-      // is active, since installing fills the release's whole cache.
+      // Ask a worker to save any of its files the browser has evicted. Resolves
+      // to true only once it holds them all.
+      function ensureOffline(worker) {
+        return new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          const finish = (saved) => {
+            clearTimeout(timer);
+            port1.close();
+            resolve(saved);
+          };
+          // A stopped worker, or one from before this message, never replies.
+          // Five minutes leaves room for a slow download of the whole demo.
+          const timer = setTimeout(finish, 5 * 60_000, false);
+          port1.onmessage = ({ data }) => finish(data === true);
+          worker.postMessage("ensure-offline", [port2]);
+        });
+      }
+
+      // Keep the packaged demo for offline visits. A first install fills the
+      // release's whole cache; later visits check that it is still there.
       async function saveOffline() {
         if (document.activeElement === retry) document.getElementById("demo-close").focus();
         retry.hidden = true;
@@ -278,9 +296,11 @@
           const registering = workers.register("./demo-sw.js", { scope: "./" });
           if (saved) {
             // The saved release keeps working whether or not an update does.
-            // A row closed on an earlier visit stays closed.
-            offline.textContent = "Ready offline";
             registering.catch(console.error);
+            // A row closed on an earlier visit stays closed unless this fails.
+            offline.textContent = "Saving for offline use…";
+            if (!(await ensureOffline(saved))) throw new Error("The offline copy is incomplete.");
+            offline.textContent = "Ready offline";
             return;
           }
           const { active, waiting, installing } = await registering;

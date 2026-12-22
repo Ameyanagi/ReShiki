@@ -52,15 +52,22 @@ try {
       return route.abort("failed");
     }
     const pathname = new URL(request).pathname;
-    // Fail the service worker's initial install via a worker-only asset so the
-    // editor itself mounts cleanly and keeps working until the user retries.
+    // Fail the service worker's initial install or cache repair via a worker-only
+    // asset so the editor itself mounts cleanly and keeps working until retry.
     if (failInstallOnce && isWorkerWasm(request)) {
       failInstallOnce = false;
       return route.abort("failed");
     }
     const path = resolve(root, pathname.slice("/demo/".length) || "index.html");
     if (!path.startsWith(root + sep)) return route.abort();
-    return route.fulfill({ body: await readFile(path), contentType: types[extname(path)] });
+    // Keep the immutable worker wasm out of Chromium's HTTP cache so a cache
+    // repair fetch hits this route even when the worker uses force-cache.
+    const headers = isWorkerWasm(request) ? { "cache-control": "no-store" } : undefined;
+    return route.fulfill({
+      body: await readFile(path),
+      contentType: types[extname(path)],
+      headers,
+    });
   });
   const page = await context.newPage();
   page.setDefaultTimeout(60_000);
@@ -77,6 +84,17 @@ try {
     }));
     assert.equal(state.controller?.startsWith(url) ?? false, false);
     assert.equal(state.caches, 0);
+  };
+  const waitForReadyOffline = async () => {
+    await page.waitForFunction((demoUrl) => {
+      const status = document.getElementById("demo-offline");
+      return (
+        Boolean(navigator.serviceWorker.controller?.scriptURL.startsWith(demoUrl)) &&
+        Boolean(status?.textContent?.includes("Ready offline"))
+      );
+    }, url);
+    await retryButton.waitFor({ state: "hidden" });
+    assert.equal(await offlineStatus.isVisible(), true);
   };
   // Register a pass-through root worker first; a parent scope must never make
   // /demo/ report ready offline when its own worker fails to register or install.
@@ -115,19 +133,14 @@ try {
   await assertOfflineFailed();
   // Second retry completes installation without remounting or losing the edit.
   await retryButton.click();
-  await page.waitForFunction((demoUrl) => {
-    const status = document.getElementById("demo-offline");
-    return (
-      Boolean(navigator.serviceWorker.controller?.scriptURL.startsWith(demoUrl)) &&
-      Boolean(status?.textContent?.includes("Ready offline"))
-    );
-  }, url);
-  await retryButton.waitFor({ state: "hidden" });
-  assert.equal(await offlineStatus.isVisible(), true);
+  await waitForReadyOffline();
   const first = await page.evaluate(async () => {
     const drawing = JSON.parse(await window.editor.save("rsk"));
     const registration = await navigator.serviceWorker.ready;
     const [name] = (await caches.keys()).filter((key) => key.startsWith("reshiki-demo:"));
+    const urls = name
+      ? (await (await caches.open(name)).keys()).map((request) => request.url).sort()
+      : [];
     return {
       sameEditor: window.editor === window.__beforeRetry.editor,
       sameCanvas:
@@ -137,6 +150,7 @@ try {
       atoms: drawing.atoms.length,
       scope: registration.scope,
       name,
+      urls,
     };
   });
   assert.equal(first.sameEditor, true);
@@ -145,6 +159,45 @@ try {
   assert.equal(first.atoms, 0);
   assert.equal(first.scope, url);
   assert.match(first.name, /^reshiki-demo:/);
+  assert.ok(first.urls.includes(url + "index.html"), "Expected initial cache to hold index.html");
+  assert.ok(first.urls.some(isWorkerWasm), "Expected initial cache to hold worker wasm");
+  // Evict the demo cache while keeping the active registration; reloading must
+  // not claim Ready offline until every asset is repaired.
+  assert.equal(await page.evaluate((key) => caches.delete(key), first.name), true);
+  failInstallOnce = true;
+  await page.reload();
+  await page.waitForFunction(() => typeof window.editor?.documents === "function");
+  await page.waitForFunction(() => {
+    const retry = document.getElementById("demo-offline-retry");
+    const status = document.getElementById("demo-offline");
+    return (
+      Boolean(retry && !retry.hidden) || Boolean(status?.textContent?.includes("Ready offline"))
+    );
+  });
+  assert.equal(await retryButton.isVisible(), true);
+  assert.equal(await offlineStatus.isVisible(), true);
+  assert.doesNotMatch(await offlineStatus.textContent(), /Ready offline/);
+  assert.equal(failInstallOnce, false, "Expected cache repair to abort the worker wasm once");
+  await page.evaluate(() => {
+    window.__beforeRepair = window.editor;
+  });
+  await retryButton.click();
+  await waitForReadyOffline();
+  const repaired = await page.evaluate(async (key) => {
+    const names = (await caches.keys()).filter((name) => name.startsWith("reshiki-demo:"));
+    const urls = names.includes(key)
+      ? (await (await caches.open(key)).keys()).map((request) => request.url).sort()
+      : [];
+    return {
+      sameEditor:
+        window.editor === window.__beforeRepair && (await window.editor.documents()).length > 0,
+      names,
+      urls,
+    };
+  }, first.name);
+  assert.equal(repaired.sameEditor, true);
+  assert.deepEqual(repaired.names, [first.name]);
+  assert.deepEqual(repaired.urls, first.urls);
   if (update) {
     root = resolve(update);
     // Chromium bypasses route interception on registration.update(). Give
