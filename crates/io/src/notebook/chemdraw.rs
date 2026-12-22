@@ -85,6 +85,8 @@ struct Drawing {
 }
 
 fn drawing(xml: &str) -> Result<Drawing, String> {
+    // The notice mixes style changes with chemistry losses. Track skipped
+    // properties by object on the original tree before this rewrite.
     let (xml, _) = cdxml::approximate(xml);
     let (xml, variables) = cdxml::drawing_variables(&xml).map_err(|e| e.to_string())?;
     // As in Open, keep the drawing on a sanitization error. Each participant
@@ -134,6 +136,7 @@ type Entries<'a, 'i> = HashMap<u64, Option<Node<'a, 'i>>>;
 struct Records<'a, 'i> {
     entries: Entries<'a, 'i>,
     drawing: Drawing,
+    skipped: HashMap<roxmltree::NodeId, u64>,
     incomplete_groups: HashMap<u64, Resolution>,
     structures: HashMap<u64, Result<String, String>>,
     remaining: usize,
@@ -308,6 +311,12 @@ impl<'a, 'i> Records<'a, 'i> {
                         _ => "has an unsupported object type or mapping",
                     };
                     row.problem(&path, format!("ChemDraw reference {object} {issue}."));
+                } else if let Some(&count) = target.and_then(|n| self.skipped.get(&n.id())) {
+                    let noun = if count == 1 { "setting" } else { "settings" };
+                    row.problem(
+                        &path,
+                        format!("Skipped {count} unknown atom or bond {noun} in ChemDraw object {object}."),
+                    );
                 }
                 match field {
                     Arrow => {
@@ -470,6 +479,7 @@ pub fn read_chem_draw(bytes: &[u8], format: Format) -> Result<Notebook, String> 
         return Err("Expected a ChemDraw document with a page.".into());
     }
     let mut entries = HashMap::new();
+    let mut skipped = HashMap::new();
     let mut metadata = vec![];
     for node in tree.descendants().filter(Node::is_element) {
         if node.has_tag_name("font") {
@@ -486,6 +496,17 @@ pub fn read_chem_draw(bytes: &[u8], format: Format) -> Result<Notebook, String> 
                 .entry(key)
                 .and_modify(|n| *n = None)
                 .or_insert(Some(node));
+        }
+        if let Some(count) = node.attribute(exchange::SKIPPED)
+            && matches!(node.tag_name().name(), "n" | "b" | "fragment")
+        {
+            let count = u64::from(count.parse::<u32>().unwrap_or(1));
+            for owner in node
+                .ancestors()
+                .filter(|n| matches!(n.tag_name().name(), "n" | "fragment" | "group"))
+            {
+                *skipped.entry(owner.id()).or_default() += count;
+            }
         }
         if matches!(node.tag_name().name(), "scheme" | "step") {
             metadata.push(node);
@@ -605,6 +626,7 @@ pub fn read_chem_draw(bytes: &[u8], format: Format) -> Result<Notebook, String> 
     let mut records = Records {
         entries,
         drawing,
+        skipped,
         incomplete_groups,
         structures: HashMap::new(),
         remaining: 100_000,

@@ -1,6 +1,7 @@
 use super::*;
 
 const CHAIN: &str = include_str!("../../../tests/fixtures/reaction_steps/multi_step.cdxml");
+const BINARY_CHAIN: &[u8] = include_bytes!("../../../tests/fixtures/reaction_steps/multi_step.cdx");
 
 fn pair(name: &str) -> Notebook {
     let read = |extension, format| {
@@ -104,6 +105,42 @@ fn paired_multi_scheme_routes_and_pages() {
             (row.page_id, row.scheme_id, row.id),
             (Some(page), Some(scheme), step)
         );
+    }
+}
+
+#[test]
+fn skipped_cdx_properties_follow_the_referenced_molecule() {
+    // Atom 3 belongs only to the first reactant. Bond 16 belongs to the
+    // intermediate shared by the two steps.
+    for (kind, id) in [(4, 3), (5, 16)] {
+        let mut bytes = BINARY_CHAIN.to_vec();
+        let header = [kind, 0x80, id, 0, 0, 0];
+        let offset = bytes
+            .windows(header.len())
+            .position(|w| w == header)
+            .unwrap()
+            + header.len();
+        // Unknown property 0x7777 with a one-byte value.
+        bytes.splice(offset..offset, [0x77, 0x77, 1, 0, 1]);
+        let book = read_chem_draw(&bytes, Format::Cdx).unwrap();
+        assert_eq!(book.links.len(), 1);
+        assert_eq!(book.steps[0].products[0].smiles.as_deref(), Some("CC=O"));
+        let field = if id == 3 {
+            "reactants[0]"
+        } else {
+            "products[0]"
+        };
+        assert!(matches!(book.steps[0].diagnostics.as_slice(), [d] if
+            d.field == field && d.message.contains("1 unknown atom or bond setting")));
+        if id == 3 {
+            assert_eq!(book.summary.partial, 1);
+            assert_eq!(book.steps[1].status, Status::Ready);
+        } else {
+            assert_eq!(book.summary.partial, 2);
+            assert!(
+                matches!(book.steps[1].diagnostics.as_slice(), [d] if d.field == "reactants[0]")
+            );
+        }
     }
 }
 
@@ -478,11 +515,7 @@ fn moving_the_arrows_and_reordering_steps_preserves_the_route() {
         read_chem_draw(moved.as_bytes(), Format::Cdxml).unwrap(),
         expected
     );
-    let mut binary = read_chem_draw(
-        include_bytes!("../../../tests/fixtures/reaction_steps/multi_step.cdx"),
-        Format::Cdx,
-    )
-    .unwrap();
+    let mut binary = read_chem_draw(BINARY_CHAIN, Format::Cdx).unwrap();
     binary.format = Format::Cdxml;
     assert_eq!(binary, expected);
 }
