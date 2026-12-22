@@ -93,19 +93,45 @@ fn removing_computed_esp_keeps_imported_fields_and_remaps_their_panels() {
 }
 
 #[test]
+fn esp_sampling_clamps_faces_and_uses_each_available_axis_order() {
+    let grid = Lattice {
+        origin: [0.; 3],
+        axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        size: [2, 3, 6],
+    };
+    let potential = |[x, y, z]: [f64; 3]| ((1. + x) * y * y + z * z * z - 2. * z) as f32;
+    let esp = field("ESP", Kind::Potential, grid, potential);
+    for point in [
+        [0.5_f64, 1.25, 0.25],
+        [0.25, 0.75, 2.5],
+        [0.75, 1.5, 4.75],
+        [-0.1, 0.5, 5.1],
+        [1.1, 2.1, -0.1],
+    ] {
+        let [x, y, z] = point;
+        let expected = potential([x.clamp(0., 1.), y.clamp(0., 2.), z.clamp(0., 5.)]);
+        assert_eq!(esp.sample(point), expected, "{point:?}");
+    }
+    for z in 0..6 {
+        let point = [1., 1., z as f64];
+        assert_eq!(esp.sample(point), potential(point));
+    }
+}
+
+#[test]
 fn esp_interpolates_on_a_skew_grid_and_range_keeps_the_mesh_key() {
     let grid = Lattice {
         origin: [-2., -2., -2.],
         axes: [[0.25, 0.05, 0.], [0., 0.22, 0.], [0.01, 0., 0.2]],
         size: [17; 3],
     };
+    // A cubic Cartesian field stays cubic along each skew lattice axis.
+    let potential = |[x, y, z]: [f64; 3]| (x * x * x + 2. * y - z * z + x * y * z) as f32;
     let mut volume = volume(vec![
         field("Density", Kind::Density, grid, |p| {
             (1. - p.into_iter().map(|v| v * v).sum::<f64>()) as f32
         }),
-        field("ESP", Kind::Potential, grid, |[x, y, z]| {
-            (x + 2. * y - z) as f32
-        }),
+        field("ESP", Kind::Potential, grid, potential),
     ]);
     assert_eq!(volume.mapping(1), Some((0, 1)));
     let mut placement = volume.placement(0).unwrap();
@@ -125,10 +151,10 @@ fn esp_interpolates_on_a_skew_grid_and_range_keeps_the_mesh_key() {
         assert!(samples.values.iter().any(|v| *v > 0.));
         assert!(samples.values.iter().any(|v| *v < 0.));
         assert_eq!(samples.limit, meshes[0].esp.as_ref().unwrap().limit);
-        for (&[x, y, z], &value) in mesh.positions.iter().zip(&samples.values) {
+        for (&point, &value) in mesh.positions.iter().zip(&samples.values) {
             assert!(
-                (value - (x + 2. * y - z)).abs() < 1e-6,
-                "{value} at {x}, {y}, {z}"
+                (value - potential(point.map(f64::from))).abs() < 1e-6,
+                "{value} at {point:?}"
             );
         }
     }

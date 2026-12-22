@@ -282,26 +282,41 @@ impl Field {
         }
     }
 
-    /// Trilinear interpolation in grid coordinates. Roundoff at the outer
-    /// faces is clamped to the first or last sample.
+    /// Tensor-product Lagrange interpolation in potential-grid coordinates.
+    /// Shift the four-node window at the faces and clamp outside the grid.
+    /// Short axes use all their nodes (linear or quadratic interpolation).
     fn sample(&self, point: [f64; 3]) -> f32 {
-        let [nx, ny, _] = self.data.lattice.size;
-        let point: [(usize, f64); 3] = std::array::from_fn(|i| {
-            let p = point[i].clamp(0., (self.data.lattice.size[i] - 1) as f64);
-            let lower = (p as usize).min(self.data.lattice.size[i] - 2);
-            (lower, p - lower as f64)
-        });
-        let [(x, fx), (y, fy), (z, fz)] = point;
-        let at = |dx, dy, dz| f64::from(self.data.values[x + dx + nx * (y + dy + ny * (z + dz))]);
-        let lerp = |a, b, t| (1. - t) * a + t * b;
-        let layer = |dz| {
-            lerp(
-                lerp(at(0, 0, dz), at(1, 0, dz), fx),
-                lerp(at(0, 1, dz), at(1, 1, dz), fx),
-                fy,
-            )
+        let [nx, ny, nz] = self.data.lattice.size;
+        let stencil = |p: f64, n: usize| {
+            let p = p.clamp(0., (n - 1) as f64);
+            let count = n.min(4);
+            let first = (p as usize).saturating_sub(1).min(n - count);
+            let mut weights = [0.; 4];
+            for (j, w) in weights.iter_mut().take(count).enumerate() {
+                *w = 1.;
+                for k in 0..count {
+                    if j != k {
+                        *w *= (p - (first + k) as f64) / (j as f64 - k as f64);
+                    }
+                }
+            }
+            (first, weights)
         };
-        lerp(layer(0), layer(1), fz) as f32
+        let (x, wx) = stencil(point[0], nx);
+        let (y, wy) = stencil(point[1], ny);
+        let (z, wz) = stencil(point[2], nz);
+        let mut value = 0.;
+        for (k, z_weight) in wz.into_iter().take(nz).enumerate() {
+            for (j, y_weight) in wy.into_iter().take(ny).enumerate() {
+                let row = x + nx * (y + j + ny * (z + k));
+                let mut line = 0.;
+                for (i, x_weight) in wx.into_iter().take(nx).enumerate() {
+                    line += x_weight * f64::from(self.data.values[row + i]);
+                }
+                value += z_weight * y_weight * line;
+            }
+        }
+        value as f32
     }
 }
 

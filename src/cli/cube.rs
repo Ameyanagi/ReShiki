@@ -33,18 +33,17 @@ pub(super) const ESP_FILE: &str = "esp.cube";
 /// drops about 3e-6 of the electrons (8e-5 of benzene's 30), a tenth of what a
 /// 0.25 bohr grid misses anyway.
 const DENSITY_FLOOR: f32 = 1e-6;
-/// `esp.cube` is exact at every node of each cell with a corner at or above this
-/// density (bohr⁻³), and one node beyond: half the app's 0.001 default, the floor
-/// of its own ESP slider. A surface at any isovalue from here up reads only exact
-/// nodes.
+/// Lowest supported density (bohr⁻³) for sampling the exact band of `esp.cube`.
 pub(super) const EXACT_DENSITY: f64 = 5e-4;
+/// Above this spacing (bohr), even the outer stencil can reach steep potential
+/// near a nucleus. The smaller grids are cheap enough to evaluate directly.
+const MAX_FILL_SPACING: f64 = 0.3;
 
 /// The lattice `density.cube` and `esp.cube` share.
 pub(super) struct EspGrid {
     pub(super) spacing_bohr: f64,
     pub(super) points: [usize; 3],
-    /// Nodes calculated exactly: the cells at [`EXACT_DENSITY`] and every second
-    /// node per axis elsewhere, which the rest interpolate.
+    /// Nodes evaluated directly, including the entire grid at coarse spacing.
     pub(super) exact_nodes: usize,
 }
 
@@ -262,7 +261,9 @@ fn stage_and_publish(
                     potential,
                 ),
             ] {
-                let note = if file == ESP_FILE {
+                let note = if file == ESP_FILE && exact_nodes == values.len() {
+                    "; ESP exact at every node"
+                } else if file == ESP_FILE {
                     "; ESP exact where rho >= 0.0005 bohr^-3, interpolated elsewhere"
                 } else {
                     ""
@@ -306,7 +307,7 @@ fn stage_and_publish(
 /// `spacing` bohr apart, over the box where the density reaches [`DENSITY_FLOOR`],
 /// and the number of nodes calculated exactly. The potential is exact around
 /// [`EXACT_DENSITY`] and above; elsewhere, outside the molecule where it is smooth,
-/// every second node per axis is exact and the rest are trilinear between them.
+/// every second node per axis is exact and the rest interpolate between them.
 /// Progress goes to `err` in tenths.
 #[allow(clippy::indexing_slicing)] // Node indices come from the lattice size.
 fn esp_cubes(
@@ -344,10 +345,14 @@ fn esp_cubes(
         Potential::new(frame, orbitals, &canceled).map_err(|error| error.to_string())?;
     let [nx, ny, nz] = lattice.size;
     let node = |i: usize| [i % nx, i / nx % ny, i / (nx * ny)];
-    let near = near_dense(lattice.size, &density);
-    let exact: Vec<usize> = (0..density.len())
-        .filter(|&i| near[i] || (0..3).all(|axis| coarse(node(i)[axis], lattice.size[axis])))
-        .collect();
+    let exact: Vec<usize> = if spacing > MAX_FILL_SPACING {
+        (0..density.len()).collect()
+    } else {
+        let near = near_dense(lattice.size, &density);
+        (0..density.len())
+            .filter(|&i| near[i] || (0..3).all(|axis| coarse(node(i)[axis], lattice.size[axis])))
+            .collect()
+    };
     let points: Vec<[f64; 3]> = exact
         .iter()
         .map(|&i| {
@@ -397,28 +402,15 @@ fn esp_cubes(
     for (&i, value) in exact.iter().zip(values) {
         potential[i] = value;
     }
-    // Every axis of a filled node is either on the coarse lattice or halfway
-    // between two of its nodes, so its corners are all exact.
-    let stride = [1, nx, nx * ny];
     for i in 0..potential.len() {
         if potential[i].is_nan() {
-            let corners = |axis: usize| {
-                let c = node(i)[axis];
-                let s = stride[axis] as isize;
-                if coarse(c, lattice.size[axis]) {
-                    [(0, 1.), (0, 0.)]
-                } else {
-                    [(-s, 0.5), (s, 0.5)]
-                }
-            };
+            let [x, y, z] = node(i);
             let mut sum = 0.;
-            for (dx, wx) in corners(0) {
-                for (dy, wy) in corners(1) {
-                    for (dz, wz) in corners(2) {
-                        let weight = wx * wy * wz;
-                        if weight != 0. {
-                            sum += weight * potential[(i as isize + dx + dy + dz) as usize];
-                        }
+            for &(dz, wz) in fill_weights(z, nz) {
+                for &(dy, wy) in fill_weights(y, ny) {
+                    for &(dx, wx) in fill_weights(x, nx) {
+                        let offset = dx + nx as isize * (dy + ny as isize * dz);
+                        sum += wx * wy * wz * potential[(i as isize + offset) as usize];
                     }
                 }
             }
@@ -439,16 +431,58 @@ fn coarse(c: usize, n: usize) -> bool {
     c.is_multiple_of(2) || c + 1 == n
 }
 
-/// Nodes within two of a dense node along each axis, diagonals included: every
-/// corner of each cell with a corner at [`EXACT_DENSITY`] or above, and one node
-/// beyond for renderers that move vertices slightly (single precision, mesh
-/// simplification). The seed allows for the six digits the cube keeps.
+/// Lagrange weights at the midpoint between coarse nodes. Six centred samples
+/// resolve the curvature just outside the exact band. Near a face, use a cubic
+/// through the closest four instead of extrapolating the wider stencil. Every
+/// sample is exact, so the result is independent of traversal order.
+fn fill_weights(c: usize, n: usize) -> &'static [(isize, f64)] {
+    if coarse(c, n) {
+        &[(0, 1.)]
+    } else if c >= 5 && c + 5 < n {
+        &[
+            (-5, 3. / 256.),
+            (-3, -25. / 256.),
+            (-1, 150. / 256.),
+            (1, 150. / 256.),
+            (3, -25. / 256.),
+            (5, 3. / 256.),
+        ]
+    } else if c >= 3 && c + 3 < n {
+        &[
+            (-3, -1. / 16.),
+            (-1, 9. / 16.),
+            (1, 9. / 16.),
+            (3, -1. / 16.),
+        ]
+    } else if c + 5 < n {
+        &[
+            (-1, 5. / 16.),
+            (1, 15. / 16.),
+            (3, -5. / 16.),
+            (5, 1. / 16.),
+        ]
+    } else if c >= 5 {
+        &[
+            (-5, 1. / 16.),
+            (-3, -5. / 16.),
+            (-1, 15. / 16.),
+            (1, 5. / 16.),
+        ]
+    } else {
+        // Fewer than four evenly spaced samples on this axis.
+        &[(-1, 0.5), (1, 0.5)]
+    }
+}
+
+/// Cover the cell touching [`EXACT_DENSITY`], a neighbouring cell for vertices
+/// displaced by mesh simplification, and the extra node a cubic sample reads.
+/// The seed allows for the six digits the cube keeps.
 #[allow(clippy::indexing_slicing)] // Node indices come from the lattice size.
 fn near_dense(size: [usize; 3], density: &[f32]) -> Vec<bool> {
     let seed = EXACT_DENSITY * (1. - 1e-5);
     let mut near: Vec<bool> = density.iter().map(|&v| f64::from(v) >= seed).collect();
     let stride = [1, size[0], size[0] * size[1]];
-    for axis in (0..3).flat_map(|axis| [axis, axis]) {
+    for axis in (0..3).flat_map(|axis| [axis; 3]) {
         let before = near.clone();
         for (i, near) in near.iter_mut().enumerate() {
             let c = i / stride[axis] % size[axis];

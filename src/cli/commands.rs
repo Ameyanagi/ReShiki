@@ -810,7 +810,7 @@ const CALC: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--esp",
             value: None,
-            help: "With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid, the ESP exact where density >= 0.0005 and interpolated beyond. Not for gfnff.",
+            help: "With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid. ESP is exact where density >= 0.0005 and everywhere for spacing above 0.3 bohr. Not for gfnff.",
             default: None,
             sets: None,
             equivalent: None,

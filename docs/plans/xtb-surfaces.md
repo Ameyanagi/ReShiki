@@ -837,17 +837,26 @@ analytic demo keeps its own colours.
 
 ### ESP colour scale
 
+A newly placed computed (xTB) ESP starts at isovalue `0.002` bohr⁻³ (matching
+`reshiki_io::esp_scene::Options::default().iso`) while keeping the `0.001`
+bohr⁻³ sampling recipe so the cropped density grid, the `0.0005` bohr⁻³ slider
+floor (`iso / 2`), and saved recipes stay compatible.
+
 A computed (xTB) ESP's legend is **Auto**, each surface's own range shown
-read-only, or **Fixed**: ± a typed kcal/mol or 25 / 50 / 75. The scale lives
-only in the document, as the `esp.limit` of every redrawable computed ESP, so
-molecules compare on one scale: Auto ↔ Fixed and a new Fixed value edit all
-of them, and their placed ESP panels (captioned "ESP"), as one Undo step
-(typing continues one step; Fixed while Fixed is no edit), a surface placed
-later joins the Fixed range the others share, and Undo and Redo keep every
-legend and the inspector's mode and value in agreement. The field's
-unfinished text belongs to its drawing's tab. A saved picture that cannot
-be rebuilt keeps its original scale and legend. A standalone `.cube` ESP in
-atomic units keeps its own range slider and **Auto range**.
+read-only, or **Fixed**: ± a typed kcal/mol or 25 / 50 / 75. When no
+redrawable computed ESP is shown or panelled yet, a newly placed surface
+starts on **Fixed** at the headless default ±0.05 Eₕ/e (±31.4 kcal/mol,
+`reshiki_io::esp_scene::Options::default().range_eh_per_e`); a surface placed
+while another redrawable computed ESP is already active joins the **Auto** or
+**Fixed** scale the others share. The scale lives only in the document, as the
+`esp.limit` of every redrawable computed ESP, so molecules compare on one
+scale: Auto ↔ Fixed and a new Fixed value edit all of them, and their placed
+ESP panels (captioned "ESP"), as one Undo step (typing continues one step;
+Fixed while Fixed is no edit), and Undo and Redo keep every legend and the
+inspector's mode and value in agreement. The field's unfinished text belongs
+to its drawing's tab. Existing saved surfaces and pictures that cannot be
+rebuilt keep their original isovalue, scale, and legend. A standalone `.cube`
+ESP in atomic units keeps its own defaults, range slider, and **Auto range**.
 
 The inspector's Summary sets its numbers (Energy, Gap, Dipole) in one aligned
 block, then its notes, then **Surfaces** with the ESP controls. Results reach

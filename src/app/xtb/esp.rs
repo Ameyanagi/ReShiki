@@ -33,6 +33,8 @@ const GFN_FF_HINT: &str =
     "GFN-FF has no electron density for an ESP. Rerun with GFN2-xTB or g-xTB.";
 const MISSING_ORBITALS: &str = "The saved calculation has no orbital data";
 
+/// Sampling recipe isovalue (bohr^-3); keeps the cropped density grid wide
+/// enough for the 0.0005 bohr^-3 slider floor (`iso / 2`) and saved recipes.
 #[cfg(not(target_arch = "wasm32"))]
 const ISO: f32 = 0.001;
 
@@ -372,6 +374,9 @@ impl App {
         }
         self.changed(before);
         if !self.error {
+            if crate::app::cube::computed_limit(&self.tab.doc).is_none() {
+                self.tab.xtb.esp_range_draft = None;
+            }
             self.tab.history.set_last_operation("Remove ESP surface");
             self.status = "Removed the ESP surface".into();
         }
@@ -386,8 +391,9 @@ impl App {
         (volume, orbitals): (Volume, Option<Orbitals>),
     ) {
         let before = self.tab.doc.clone();
-        // A new surface joins the Fixed scale the others share.
-        let scale = crate::app::cube::computed_limit(&before);
+        // Start at the headless default range when no redrawable computed ESP
+        // is active; otherwise join the Auto or Fixed scale the others share.
+        let scale = crate::app::cube::initial_computed_limit(&before);
         if self.attach_volume(index, volume) {
             if let Some(volume) = self
                 .tab
@@ -732,10 +738,14 @@ fn calculate(
         density: 0,
         potential: 1,
     };
+    let initial_iso = reshiki_io::esp_scene::Options::default().iso;
     for _ in 0..5 {
-        if let Some((fields, placed)) = recipe.sample(frame, &orbitals, cancel.flag(), &|n| {
-            report(Progress::Potential(n));
-        })? {
+        if let Some((fields, mut placed)) =
+            recipe.sample(frame, &orbitals, cancel.flag(), &|n| {
+                report(Progress::Potential(n));
+            })?
+        {
+            placed.iso = initial_iso;
             return Ok((
                 Volume {
                     geometry: Arc::clone(frame),
