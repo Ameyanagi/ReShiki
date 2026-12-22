@@ -33,16 +33,91 @@ function serve(route) {
   });
 }
 
+async function replaceDuringMount(page, insertFirst) {
+  await page.goto(origin);
+  // Hold the first mount inside initEditor until the replacement claims its slot.
+  const wasm = origin + "/dist/editor/reshiki_bg.wasm";
+  const held = Promise.withResolvers();
+  await page.route(
+    wasm,
+    async (route) => {
+      await held.promise;
+      await serve(route);
+    },
+    { times: 1 },
+  );
+  const requested = page.waitForRequest(wasm);
+  await page.evaluate(async () => {
+    await import("/src/element.js");
+    const first = document.createElement("reshiki-editor");
+    first.setAttribute("cjk-font", "false");
+    document.querySelector("main").append(first);
+    window.removed = first.ready.then(
+      () => "mounted",
+      (error) => error.message,
+    );
+  });
+  await requested;
+  await page.evaluate((insertFirst) => {
+    const first = document.querySelector("reshiki-editor");
+    const next = first.cloneNode();
+    if (insertFirst) first.after(next);
+    first.remove();
+    if (!insertFirst) document.querySelector("main").append(next);
+  }, insertFirst);
+  held.resolve();
+  // An editor removed before wasm.mount reaches the DOM fails the native
+  // attachment check. A handle already created is destroyed by the element.
+  assert.match(await page.evaluate(() => window.removed), /removed|attached to the page/);
+  const count = await page.evaluate(async () => {
+    const next = document.querySelector("reshiki-editor");
+    await next.ready;
+    await next.load("CC", "smiles");
+    return JSON.parse(await next.save()).atoms.length;
+  });
+  assert.equal(count, 2);
+  assert.equal(await page.locator("canvas").count(), 1);
+  await page.evaluate(() => document.querySelector("reshiki-editor").remove());
+}
+
 async function host(page) {
   await page.goto(origin);
   await page.evaluate(async () => {
+    const { embed } = await import("/src/embed.js");
     const { mount } = await import("/src/editor.js");
     const owner = document.querySelector("main");
-    window.editor = await mount(owner, { cjkFont: false });
-    await window.editor.load("C1CCCCC1", "smiles");
+    const options = { cjkFont: false, onCrash: (error) => console.error("onCrash", error.message) };
+    const frame = embed(owner, options);
+    await frame.ready;
+    await frame.documents();
+    frame.destroy();
+    window.mountEditor = () => mount(owner, options);
+    window.editor = await window.mountEditor();
   });
+  assert.equal(await page.locator("iframe").count(), 0);
+  const superseded = await page.evaluate(async () => {
+    const first = window.editor.load("C", "smiles").then(
+      () => "loaded",
+      (error) => error.message,
+    );
+    await window.editor.load("CCO", "smiles");
+    return first;
+  });
+  assert.match(superseded, /newer load/i);
+  await assert.rejects(page.evaluate(() => window.editor.load("{", "rsk")));
+  await assert.rejects(page.evaluate(() => window.editor.save("unsupported")));
   const atoms = () =>
     page.evaluate(async () => JSON.parse(await window.editor.save()).atoms.length);
+  assert.equal(await atoms(), 3);
+  await page.evaluate(() => window.editor.destroy());
+  await assert.rejects(
+    page.evaluate(() => window.editor.save()),
+    /destroyed/,
+  );
+  await page.evaluate(async () => {
+    window.editor = await window.mountEditor();
+    await window.editor.load("C1CCCCC1", "smiles");
+  });
   assert.equal(await atoms(), 6);
   assert.equal(await page.locator("canvas").count(), 1);
 }
@@ -137,13 +212,13 @@ async function printHandoff(page) {
   assert.equal(await page.locator("iframe").count(), 0);
 }
 
-async function fileWorker(page) {
+async function fileWorker(page, stress) {
   const input = await readFile(
     join(import.meta.dirname, "../../../crates/io/tests/fixtures/orbital-scene/claisen-path.rsk"),
     "utf8",
   );
   await page.goto(origin);
-  await page.evaluate(async (input) => {
+  const shortcut = await page.evaluate(async (input) => {
     const trace = (window.jobs = []);
     // Hold a request at the real worker boundary so the next operation always
     // arrives during an active parse, regardless of the machine's speed.
@@ -193,6 +268,7 @@ async function fileWorker(page) {
       () => "unexpected success",
       (e) => e.message,
     );
+    return navigator.platform.includes("Mac") ? "Meta" : "Control";
   }, input);
   await page.waitForFunction(() => !!window.blocked);
   const status = await page.evaluate(async () => {
@@ -292,7 +368,194 @@ async function fileWorker(page) {
   assert.equal(result.last, "fulfilled", JSON.stringify(result));
   assert.equal(result.atoms, JSON.parse(input).atoms.length);
   assert.ok(result.failures.every((message) => /newer load/.test(message)));
+  await page.evaluate(async () => {
+    window.editor.destroy();
+    const { mount } = await import("/src/editor.js");
+    const jobs = window.jobs;
+    jobs.length = 0;
+    const handle = {
+      kind: "file",
+      name: "Molecule.rsk",
+      async getFile() {
+        return new File([window.largeFile], this.name);
+      },
+      async queryPermission({ mode }) {
+        jobs.push("query-" + mode);
+        return "prompt";
+      },
+      async requestPermission({ mode }) {
+        jobs.push("ask-" + mode);
+        return "granted";
+      },
+      async createWritable() {
+        return {
+          async write(bytes) {
+            jobs.push("write");
+            window.written = JSON.parse(new TextDecoder().decode(bytes));
+          },
+          async close() {
+            jobs.push("close");
+          },
+        };
+      },
+    };
+    window.showOpenFilePicker = async () => [handle];
+    window.editor = await mount(document.querySelector("main"), { cjkFont: false, title: true });
+    document.querySelector("canvas").focus();
+  });
+  await page.keyboard.press(shortcut + "+o");
+  await page.waitForFunction(() => window.jobs.includes("parse"));
+  await page.waitForFunction(() => document.title.includes("Molecule"));
+  await page.keyboard.press(shortcut + "+s");
+  await page.waitForFunction(() => window.jobs.includes("close"));
+  const saved = await page.evaluate(() => ({
+    jobs: window.jobs,
+    atoms: window.written.atoms.length,
+  }));
+  assert.equal(saved.atoms, JSON.parse(input).atoms.length);
+  assert.deepEqual(saved.jobs, [
+    "parse",
+    "query-readwrite",
+    "ask-readwrite",
+    "encode",
+    "write",
+    "close",
+  ]);
+  // Change the saved molecule using the normal editor commands. Observe the
+  // committed IndexedDB snapshot without racing the one-second draft timer.
+  await page.evaluate(() => {
+    window.jobs.length = 0;
+    window.writes = [];
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      const request = put.apply(this, arguments);
+      if (this.name === "files" && String(key).startsWith("recovery/")) {
+        this.transaction.addEventListener("complete", () => {
+          window.writes.push(key);
+          if (window.draft) return;
+          this.transaction.db.transaction("files").objectStore("files").get(key).onsuccess = (
+            event,
+          ) => {
+            window.draft = JSON.parse(new TextDecoder().decode(event.target.result));
+          };
+        });
+      }
+      return request;
+    };
+    document.querySelector("canvas").focus();
+  });
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.waitForFunction(() => window.editor.isDirty());
+  await page.waitForFunction(() => !!window.draft);
+  const recovered = await page.evaluate(() => ({
+    jobs: window.jobs,
+    changed:
+      JSON.stringify(window.written.models) !== JSON.stringify(window.draft.document.models) ||
+      window.written.atoms[0].position.x !== window.draft.document.atoms[0].position.x,
+    results:
+      JSON.stringify(window.written.science.results) ===
+      JSON.stringify(window.draft.document.science.results),
+    count: window.draft.document.atoms.length,
+  }));
+  assert.equal(recovered.count, saved.atoms);
+  assert.ok(recovered.changed);
+  assert.ok(recovered.results);
+  assert.deepEqual(recovered.jobs, ["encode"]);
   await page.evaluate(() => window.editor.destroy());
+  if (stress) await draftQueue(page, shortcut, saved.atoms);
+}
+
+// More dirty tabs than the drawing worker's eight slots must still leave room
+// for an explicit save. Hold the first encode until all tabs have been edited.
+async function draftQueue(page, shortcut, atoms) {
+  await page.evaluate(async () => {
+    window.writes.length = 0;
+    window.jobs.length = 0;
+    const { mount } = await import("/src/editor.js");
+    window.editor = await mount(document.querySelector("main"), { cjkFont: false });
+  });
+  const tabs = shortcut === "Meta" ? "Control" : "Alt";
+  for (let i = 0; i < 9; i++) {
+    if (i) {
+      await page.keyboard.press(tabs + "+n");
+      await page.waitForFunction(
+        async (i) => (await window.editor.documents()).length === i + 1,
+        i,
+      );
+    }
+    await page.evaluate(async (i) => {
+      await window.editor.load(window.largeFile, "rsk", { name: "Sample " + i + ".rsk" });
+      document.querySelector("canvas").focus();
+    }, i);
+  }
+  await page.evaluate(() => (window.holdDrawing = true));
+  for (let i = 0; i < 9; i++) {
+    await page.keyboard.press(shortcut + "+a");
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.waitForFunction(
+      async (i) => (await window.editor.documents()).filter((d) => d.dirty).length === i + 1,
+      i,
+    );
+    if (i < 8) {
+      await page.keyboard.press(tabs + "+[");
+      await page.waitForFunction(async () =>
+        (await window.editor.documents()).some((d) => d.active && !d.dirty),
+      );
+    }
+  }
+  await page.waitForFunction(() => !!window.blocked);
+  // Give the last dirty tab one autosave tick before the explicit save.
+  await page.waitForTimeout(1500);
+  const saved = await page.evaluate(async () => {
+    // The snapshot and documents requests go through the same editor channel.
+    // Let the save enqueue its work before releasing the first draft.
+    const [data] = await Promise.all([
+      window.editor.save(),
+      window.editor.documents().then(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        window.release();
+      }),
+    ]);
+    return { atoms: JSON.parse(data).atoms.length, writes: window.writes.length };
+  });
+  assert.equal(saved.atoms, atoms);
+  assert.ok(saved.writes < 9, "explicit save waited behind every draft");
+  await page.waitForFunction(() => new Set(window.writes).size === 9);
+  assert.equal(await page.evaluate(() => window.jobs.filter((j) => j === "encode").length), 10);
+
+  // Tear down with one active draft and one waiting for its turn. Neither
+  // should start a worker or commit to IndexedDB after a new mount.
+  const count = await page.evaluate(() => {
+    window.holdDrawing = true;
+    return window.writes.length;
+  });
+  assert.equal(count, 9);
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.waitForFunction(() => !!window.blocked);
+  const previous = await page.evaluate(
+    async () => (await window.editor.documents()).find((d) => d.active).id,
+  );
+  await page.keyboard.press(tabs + "+]");
+  await page.waitForFunction(
+    async (id) => (await window.editor.documents()).some((d) => d.active && d.id !== id),
+    previous,
+  );
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.waitForTimeout(1500);
+  const result = await page.evaluate(async () => {
+    window.jobs.length = 0;
+    window.editor.destroy();
+    const { mount } = await import("/src/editor.js");
+    window.editor = await mount(document.querySelector("main"), { cjkFont: false });
+    await window.editor.load(window.largeFile, "rsk");
+    const atoms = JSON.parse(await window.editor.save()).atoms.length;
+    window.editor.destroy();
+    return { atoms, jobs: window.jobs, writes: window.writes.length };
+  });
+  assert.deepEqual(result, { atoms, jobs: ["stopped", "parse", "encode"], writes: count });
 }
 
 const names = process.argv.slice(2);
@@ -309,10 +572,21 @@ for (const name of names.length ? names : ["chromium", "webkit", "firefox"]) {
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    // embed.destroy() detaches the host listener before the frame's pagehide.
+    // Also catch a false crash reported inside the closing frame itself.
+    page.on("console", (message) => {
+      if (
+        /onCrash|editor window stopped unexpectedly|content security policy/i.test(message.text())
+      ) {
+        errors.push(message.text());
+      }
+    });
+    await replaceDuringMount(page, true);
+    await replaceDuringMount(page, false);
     await host(page);
     if (name === "chromium") await printHandoff(page);
     else await page.evaluate(() => window.editor.destroy());
-    await fileWorker(page);
+    await fileWorker(page, name === "chromium");
     assert.deepEqual(errors, []);
     console.log(`${name}: editor lifecycle checks passed`);
   } finally {

@@ -68,6 +68,8 @@ for module in reshiki_web:headless/dist/wasm reshiki:editor/dist/editor \
     --enable-mutable-globals --enable-reference-types --enable-multivalue \
     "$wasm" -o "$wasm"
 done
+# Standalone frame and worker modules for embed(), which bundlers copy as assets.
+bun "$packages/editor/scripts/build-frame.mjs"
 
 # Each package carries the same license texts and notices as the desktop release.
 metadata=$(mktemp)

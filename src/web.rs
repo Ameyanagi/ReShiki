@@ -6,7 +6,7 @@
 //! The page and the editor share one thread. Requests reach the app through
 //! a channel its subscription drains; drawings come back through one-shot
 //! replies, and edits are reported after each update.
-use crate::app::{App, Message};
+use crate::app::{App, Front, Message};
 use iced::futures::{
     StreamExt,
     channel::{mpsc, oneshot},
@@ -18,6 +18,7 @@ use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 use wasm_bindgen::{JsCast, prelude::*};
 
 mod ime;
+mod lifecycle;
 mod storage;
 
 /// Remove recovery copies only after the browser's durable transaction succeeds.
@@ -43,10 +44,32 @@ pub(crate) async fn refresh_recovery_owners() -> Result<(), String> {
 /// What the page asks of the running editor.
 #[derive(Debug, Clone)]
 pub(crate) enum Request {
-    /// Replace the drawing in front.
-    Load(Box<Document>, Vec<String>),
-    /// Hand the drawing in front to the waiting reply with this number.
-    Snapshot(u64),
+    /// Replace the drawing in front, named `name` when given, answering the
+    /// page's `load` if it waits.
+    Load {
+        doc: Box<Document>,
+        warnings: Vec<String>,
+        name: Option<String>,
+        ticket: Option<LoadTicket>,
+    },
+    /// Hand the tab with this host ID, or else the one in front, to the
+    /// waiting reply with this number.
+    Snapshot(u64, Option<String>),
+    /// The page saved the tab with this host ID, or else the one in front,
+    /// at this revision, or as it stands; answer this reply.
+    MarkSaved {
+        reply: u64,
+        tab: Option<String>,
+        revision: Option<String>,
+    },
+    /// Name the drawing in front as `load` would, for a `mount` with a name
+    /// and no data.
+    Name(String),
+    /// Hand the open tabs, as `documents` lists them, to this reply.
+    Documents(u64),
+    /// Hand the drawing in front to this reply, for a load asked before the
+    /// editor first updated.
+    Front(u64),
     /// Stop the editor.
     Close,
     /// Draw again, as after a font arrives.
@@ -67,6 +90,24 @@ pub(crate) enum Request {
     Drop(Vec<web_sys::File>),
 }
 
+/// A load the page waits on: the reply to answer, which `load` call it was,
+/// and the drawing in front when it was asked for, which it may replace.
+#[derive(Debug, Clone)]
+pub(crate) struct LoadTicket {
+    pub(crate) reply: u64,
+    pub(crate) load: u64,
+    pub(crate) front: Front,
+}
+
+/// What the app hands a waiting call.
+#[derive(Debug)]
+pub(crate) enum Reply {
+    Done,
+    Doc(Box<Document>),
+    Documents(String),
+    Front(Front),
+}
+
 type DragListener = Closure<dyn FnMut(web_sys::DragEvent)>;
 
 /// All dirty tabs share one place in the drawing worker queue. Each mount
@@ -83,18 +124,27 @@ pub(crate) fn recovery_writes() -> Rc<RecoveryWrites> {
 
 #[derive(Default)]
 struct Host {
+    /// Distinguishes work still in flight when the page replaces an editor.
+    instance: u64,
     requests: Option<mpsc::UnboundedSender<Request>>,
     /// Until the app's subscription takes it.
     receiver: Option<mpsc::UnboundedReceiver<Request>>,
-    replies: HashMap<u64, oneshot::Sender<Result<Document, String>>>,
+    replies: HashMap<u64, oneshot::Sender<Result<Reply, String>>>,
     next_reply: u64,
     /// How many times the page has called `load`; only the latest lands.
     loads: u64,
     /// Cancels the latest in-flight `load` parse on supersession or teardown.
     load_cancel: Option<(u64, reshiki::browser_worker::Cancel)>,
     recovery_writes: Rc<RecoveryWrites>,
+    /// The drawing in front as of the last update.
+    front: Option<Front>,
+    on_tab_change: Option<js_sys::Function>,
     exports: HashMap<u64, reshiki::browser_worker::Cancel>,
     on_change: Option<js_sys::Function>,
+    /// Save and Open hand drawings to the page in place of downloads and the
+    /// file chooser, once it sets these.
+    on_save: Option<js_sys::Function>,
+    on_open: Option<js_sys::Function>,
     /// Called with "ja", "ko" or "zh", once for each, the first time text in
     /// that language has characters no loaded font draws.
     on_missing_font: Option<js_sys::Function>,
@@ -104,7 +154,8 @@ struct Host {
     /// The CJK characters `text_drawn` has looked up, with the font count and
     /// answered requests they were looked up with.
     checked: ((usize, usize), std::collections::HashSet<char>),
-    revision: Option<(u64, u64)>,
+    /// The front tab's host ID and revision as of the last update.
+    revision: Option<(u64, String)>,
     /// Whether any tab has unsaved changes, as of the last update.
     dirty: bool,
     on_dirty_change: Option<js_sys::Function>,
@@ -113,8 +164,6 @@ struct Host {
     on_title_change: Option<js_sys::Function>,
     /// Whether the title becomes the page's `document.title`.
     sync_title: bool,
-    /// winit runs one event loop per page, even after it exits.
-    mounted: bool,
     /// The listener that trades ⌘ and Control on a Mac, until `destroy`.
     command_key: Option<Closure<dyn FnMut(web_sys::Event)>>,
     /// The clipboard handoff for canvas drawing shortcuts, until `destroy`.
@@ -123,7 +172,7 @@ struct Host {
     drops: Option<(web_sys::Element, DragListener)>,
     /// The textarea that takes input method text, until `destroy`.
     input_method: Option<ime::InputMethod>,
-    /// The canvas once Iced has created it and its DOM semantics are set.
+    /// The mounted editor canvas, until `destroy`.
     canvas: Option<web_sys::HtmlElement>,
     /// The screen reader's copy of the editor status, until `destroy`.
     live_status: Option<web_sys::HtmlElement>,
@@ -157,7 +206,6 @@ extern "C" {
     async fn abort(this: &WritableFile) -> Result<JsValue, JsValue>;
 }
 
-/// Report panics on the console; the browser build aborts on them.
 /// Waits until the next frame is drawn, so a busy status shows before work
 /// holds the page's thread.
 pub(crate) async fn after_paint() {
@@ -190,7 +238,9 @@ pub(crate) async fn yield_now() {
 }
 
 pub(crate) fn start() {
-    std::panic::set_hook(Box::new(|info| error(&info.to_string())));
+    std::panic::set_hook(Box::new(|info| lifecycle::crash(&info.to_string())));
+    ask_before_unload();
+    lifecycle::watch_page_hide();
 }
 
 fn js(message: impl std::fmt::Display) -> JsError {
@@ -201,8 +251,9 @@ fn js(message: impl std::fmt::Display) -> JsError {
 /// `format` when given. `on_missing_font` is called with "ja", "ko" or "zh",
 /// once for each, the first time text in that language has characters no
 /// loaded font draws. With `sync_title`, the page's title follows the
-/// document's, as the desktop window's does. A page can mount one editor; put
-/// further editors in iframes.
+/// document's, as the desktop window's does. `name` titles the first drawing,
+/// `data`'s or the empty one, as `load`'s does. Only one editor runs at a time.
+/// A new mount waits for a destroyed editor's event loop to finish.
 #[wasm_bindgen]
 pub async fn mount(
     element: web_sys::Element,
@@ -210,13 +261,9 @@ pub async fn mount(
     format: Option<String>,
     on_missing_font: Option<js_sys::Function>,
     sync_title: bool,
+    name: Option<String>,
 ) -> Result<(), JsError> {
-    const TARGET: &str = "reshiki-editor-canvas";
-    if HOST.with_borrow(|host| host.mounted) {
-        return Err(js(
-            "ReShiki is already mounted on this page; use an iframe for another editor",
-        ));
-    }
+    let _reservation = lifecycle::reserve().await?;
     // Read the drawing first, so data that cannot be read leaves the page free
     // to mount again.
     let opened = match data {
@@ -230,75 +277,88 @@ pub async fn mount(
         }
         None => None,
     };
-    // iced replaces the element with this id by its canvas.
+    // Decide on antialiasing before launch. It leaves some WebGL2 fallback
+    // canvases blank, so only enable it when WebGPU is available.
+    let antialiasing = webgpu().await;
+    storage::open().await;
+    lifecycle::check_failed()?;
+    if !element.is_connected() {
+        return Err(js("Mount the editor on an element attached to the page"));
+    }
+    // Hand winit the canvas itself. A document-level id lookup misses canvases
+    // inside a shadow root and can match unrelated elements on the host page.
     let document = element
         .owner_document()
         .ok_or_else(|| js("The element has no page"))?;
-    let target = document
-        .create_element("div")
-        .map_err(|_| js("Could not create the editor canvas"))?;
-    target.set_id(TARGET);
+    let canvas = document
+        .create_element("canvas")
+        .ok()
+        .and_then(|node| node.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+        .ok_or_else(|| js("Could not create the editor canvas"))?;
     element
-        .append_child(&target)
+        .append_child(&canvas)
         .map_err(|_| js("Could not add the editor canvas"))?;
-    // iced looks the placeholder up from the page's body, which cannot see
-    // into shadow roots or detached elements.
-    let found = document
-        .body()
-        .and_then(|body| body.query_selector(&format!("#{TARGET}")).ok().flatten());
-    if found.as_ref() != Some(&target) {
-        target.remove();
-        return Err(js(
-            "Mount the editor on an element in the page's body, outside shadow roots",
-        ));
-    }
+    let canvas_element: web_sys::HtmlElement = canvas.clone().unchecked_into();
     let (sender, receiver) = mpsc::unbounded();
-    if let Some((doc, warnings)) = opened {
-        let _ = sender.unbounded_send(Request::Load(Box::new(doc), warnings));
-    }
-    HOST.with_borrow_mut(|host| {
+    let _ = match (opened, name) {
+        (Some((doc, warnings)), name) => sender.unbounded_send(Request::Load {
+            doc: Box::new(doc),
+            warnings,
+            name,
+            ticket: None,
+        }),
+        (None, Some(name)) => sender.unbounded_send(Request::Name(name)),
+        (None, None) => Ok(()),
+    };
+    let instance = HOST.with_borrow_mut(|host| {
+        let instance = host.instance + 1;
         *host = Host {
+            instance,
             requests: Some(sender),
             receiver: Some(receiver),
-            mounted: true,
+            // No asynchronous call from an earlier mount can claim this
+            // editor's reply id or present a still-current load ticket.
+            next_reply: host.next_reply,
+            loads: host.loads + 1,
             on_missing_font,
             sync_title,
+            canvas: Some(canvas_element.clone()),
             ..Host::default()
-        }
+        };
+        instance
     });
-    ask_before_unload();
     // Before the ⌘ swap, so it sees the keys as pressed.
-    let paste = canvas_paste(&element);
+    let paste = canvas_paste(&element, canvas_element.clone());
     HOST.with_borrow_mut(|host| host.canvas_paste = paste);
     if crate::platform::mac() {
         let swap = command_key(&element);
         HOST.with_borrow_mut(|host| host.command_key = swap);
     }
     let drops = file_drops(&element);
-    let input_method = ime::start(&element);
+    let input_method = ime::start(&element, canvas_element.clone());
     let live_status = live_status(&element);
+    let _ = canvas_element.style().set_property("touch-action", "none");
+    let _ = canvas_element.set_attribute("role", "application");
+    let _ = canvas_element.set_attribute("aria-label", "ReShiki molecular drawing editor");
+    if let Some(status) = &live_status {
+        let _ = canvas_element.set_attribute("aria-describedby", &status.id());
+    }
     HOST.with_borrow_mut(|host| {
         host.drops = Some((element, drops));
         host.input_method = input_method;
         host.live_status = live_status;
     });
-    // iced's multisampling leaves most canvases blank on WebGL2, the fallback
-    // when the browser offers no WebGPU adapter.
-    let antialiasing = webgpu().await;
-    // Settings, templates, themes and fonts kept from earlier visits, before
-    // the app reads them.
-    storage::open().await;
-    crate::run(
+    lifecycle::attach(canvas, instance);
+    if let Err(reason) = crate::run(
         crate::session::Arguments::default(),
-        iced::window::Settings {
-            platform_specific: iced::window::settings::PlatformSpecific {
-                target: Some(TARGET.into()),
-            },
-            ..Default::default()
-        },
+        Default::default(),
         antialiasing,
-    )
-    .map_err(js)
+    ) {
+        let _ = destroy();
+        lifecycle::crash(&reason.to_string());
+        return Err(js(reason));
+    }
+    Ok(())
 }
 
 /// Keep status text in the accessibility tree without taking canvas space.
@@ -374,8 +434,12 @@ thread_local! {
 /// supplies clipboard text where available; otherwise a browser API read
 /// precedes the drawing shortcut. Text widgets use the input-method textarea's
 /// native paste event instead and never replay a key (see `ime`).
-fn canvas_paste(element: &web_sys::Element) -> Option<PasteListeners> {
+fn canvas_paste(
+    element: &web_sys::Element,
+    canvas: web_sys::HtmlElement,
+) -> Option<PasteListeners> {
     let window = web_sys::window()?;
+    let instance = HOST.with_borrow(|host| host.instance);
     let element = element.clone();
     let mac = crate::platform::mac();
     let paste = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
@@ -410,15 +474,14 @@ fn canvas_paste(element: &web_sys::Element) -> Option<PasteListeners> {
             || key.alt_key()
             || key.shift_key()
             || !is_v(key)
-            || !editor_keys(&event, &element)
+            || !editor_keys(&event, &element, &canvas)
         {
             return;
         }
         // A real editable target can receive the browser's native paste.
         // Replaying V after an asynchronous clipboard permission prompt can
         // reach Iced before its modifier update and type a literal "v".
-        if key
-            .target()
+        if event_target(&event)
             .is_some_and(|target| target.is_instance_of::<web_sys::HtmlTextAreaElement>())
         {
             return;
@@ -428,11 +491,17 @@ fn canvas_paste(element: &web_sys::Element) -> Option<PasteListeners> {
         HELD_PASTE.set(Some(key.clone()));
         // Browsers that send no paste event here get the key next turn,
         // with the text read through the Clipboard API where allowed.
-        let fallback = Closure::once_into_js(|| {
+        let fallback = Closure::once_into_js(move || {
+            if !current_instance(instance) {
+                return;
+            }
             if let Some(key) = HELD_PASTE.take() {
                 wasm_bindgen_futures::spawn_local(async move {
-                    window_clipboard::set_contents(read_clipboard_text().await);
-                    relay_key(&key);
+                    let text = read_clipboard_text().await;
+                    if current_instance(instance) {
+                        window_clipboard::set_contents(text);
+                        relay_key(&key);
+                    }
                 });
             }
         });
@@ -452,18 +521,28 @@ fn canvas_paste(element: &web_sys::Element) -> Option<PasteListeners> {
     Some(listeners)
 }
 
-/// Whether `event` is for the editor's own keys: its canvas, or an element
-/// of the editor marked `data-reshiki-keys`, and not a page control placed
-/// inside the editor's element.
-fn editor_keys(event: &web_sys::Event, element: &web_sys::Element) -> bool {
-    let Some(target) = event
-        .target()
-        .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
-    else {
+fn current_instance(instance: u64) -> bool {
+    HOST.with_borrow(|host| host.instance == instance && host.requests.is_some())
+}
+
+/// Window listeners see the shadow host as the target. The first entry still
+/// identifies the editor control that received the event.
+fn event_target(event: &web_sys::Event) -> Option<web_sys::Element> {
+    event.composed_path().get(0).dyn_into().ok()
+}
+
+/// Whether `event` is for the editor's own keys: its mounted canvas, or an
+/// element of the editor marked `data-reshiki-keys`, and not a page control
+/// placed inside the editor's element.
+fn editor_keys(
+    event: &web_sys::Event,
+    element: &web_sys::Element,
+    canvas: &web_sys::Element,
+) -> bool {
+    let Some(target) = event_target(event) else {
         return false;
     };
-    let canvas = element.query_selector("canvas").ok().flatten();
-    canvas.as_ref() == Some(&target)
+    &target == canvas
         || (target.has_attribute("data-reshiki-keys") && element.contains(Some(&target)))
 }
 
@@ -493,22 +572,19 @@ async fn read_clipboard_text() -> Option<String> {
 
 /// Hand a held key press to the editor's canvas as pressed.
 fn relay_key(key: &web_sys::KeyboardEvent) {
-    let canvas = HOST
-        .with_borrow(|host| host.drops.as_ref().map(|(element, _)| element.clone()))
-        .and_then(|element| element.query_selector("canvas").ok().flatten());
-    let Some(canvas) = canvas else {
+    let Some(canvas) = HOST.with_borrow(|host| host.canvas.clone()) else {
         return;
     };
+    let canvas_el: &web_sys::Element = &canvas;
     // The read may have waited for browser permission. Do not deliver its
     // drawing shortcut to a text widget or another page control focused since.
-    let focus = web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| document.active_element());
-    if focus.as_ref() != Some(&canvas) {
+    let focus = ime::active_element();
+    if focus.as_ref() != Some(canvas_el) {
         return;
     }
     let init = web_sys::KeyboardEventInit::new();
     init.set_bubbles(true);
+    init.set_composed(true);
     init.set_cancelable(true);
     init.set_key(&key.key());
     init.set_code(&key.code());
@@ -558,10 +634,7 @@ fn command_key(element: &web_sys::Element) -> Option<Closure<dyn FnMut(web_sys::
     // The pointer whose Control-click became a right-click, until it lifts.
     let secondary: Cell<Option<JsValue>> = Cell::new(None);
     let swap = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-        let inside = event
-            .target()
-            .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
-            .is_some_and(|target| element.contains(Some(&target)));
+        let inside = event_target(&event).is_some_and(|target| element.contains(Some(&target)));
         let get = |name: &str| js_sys::Reflect::get(&event, &name.into()).ok();
         let flag = |name: &str| get(name).and_then(|value| value.as_bool());
         let (true, Some(control), Some(command)) = (inside, flag("ctrlKey"), flag("metaKey"))
@@ -1018,11 +1091,50 @@ fn send(request: Request) -> Result<(), JsError> {
     })
 }
 
+/// Ask the app for something and wait for its answer.
+async fn ask(request: impl FnOnce(u64) -> Request) -> Result<Reply, JsError> {
+    let (sender, receiver) = oneshot::channel();
+    let id = HOST.with_borrow_mut(|host| {
+        host.next_reply += 1;
+        host.replies.insert(host.next_reply, sender);
+        host.next_reply
+    });
+    if let Err(stopped) = send(request(id)) {
+        HOST.with_borrow_mut(|host| host.replies.remove(&id));
+        return Err(stopped);
+    }
+    receiver
+        .await
+        .map_err(|_| js("The editor stopped"))?
+        .map_err(js)
+}
+
+/// The tab in front as of the last update, by host ID, for calls that name
+/// no tab.
+fn front_tab() -> Option<String> {
+    HOST.with_borrow(|host| host.front.as_ref().map(|front| front.tab().to_string()))
+}
+
 /// Replace the drawing in front with `data` read as `format`: `rsk`, `mol`,
-/// `smiles`, `inchi`, `cdxml`, `cdx`, `rxn`, `rsmi` or `auto`.
+/// `smiles`, `inchi`, `cdxml`, `cdx`, `rxn`, `rsmi` or `auto`, titled `name`
+/// when given. With `document`, a tab ID exactly as `documents` lists it, only
+/// if that tab is in front. Resolves once the drawing is in the editor, which
+/// reports it to `onChange` as the host's; refuses if, before then, a newer
+/// load was asked for, another tab came to the front, the drawing or its text
+/// draft changed, or the tab closed.
 #[wasm_bindgen]
-pub async fn load(data: Vec<u8>, format: String) -> Result<LoadResult, JsError> {
-    let (load, cancel, previous) = HOST.with_borrow_mut(|host| {
+pub async fn load(
+    data: Vec<u8>,
+    format: String,
+    document: Option<String>,
+    name: Option<String>,
+    signal: Option<web_sys::AbortSignal>,
+) -> Result<LoadResult, JsError> {
+    let aborted = || signal.as_ref().is_some_and(web_sys::AbortSignal::aborted);
+    if aborted() {
+        return Err(js("The load was canceled"));
+    }
+    let (instance, load, cancel, previous) = HOST.with_borrow_mut(|host| {
         if host.requests.is_none() {
             return Err(js("The editor is not running"));
         }
@@ -1030,22 +1142,64 @@ pub async fn load(data: Vec<u8>, format: String) -> Result<LoadResult, JsError> 
         let load = host.loads;
         let cancel = reshiki::browser_worker::Cancel::default();
         let previous = host.load_cancel.replace((load, cancel.clone()));
-        Ok((load, cancel, previous))
+        Ok((host.instance, load, cancel, previous))
     })?;
     if let Some((_, previous)) = previous {
         previous.stop();
     }
     let _pending = PendingLoad(load);
+    let _abort = signal
+        .as_ref()
+        .map(|signal| AbortGuard::attach(signal, instance, load));
+    // Before the editor first updates, the app says what is in front, after
+    // the drawing `mount` opened.
+    let front = match HOST.with_borrow(|host| host.front.clone()) {
+        Some(front) => front,
+        None => match ask(Request::Front).await? {
+            Reply::Front(front) => front,
+            _ => return Err(js("The editor answered with something else")),
+        },
+    };
+    if !current_instance(instance) {
+        return Err(js("The editor stopped"));
+    }
+    if aborted() {
+        return Err(js("The load was canceled"));
+    }
+    if !latest_load(load) {
+        return Err(js("A newer load replaced this one"));
+    }
+    if document.is_some_and(|tab| tab != front.tab().to_string()) {
+        return Err(js(
+            "Only the tab in front can be loaded; name it by the ID documents() lists",
+        ));
+    }
     let parsed = read_drawing(data, &format, &cancel).await;
     drop(_pending);
-    if HOST.with_borrow(|host| host.requests.is_none()) {
+    if !current_instance(instance) {
         return Err(js("The editor stopped"));
+    }
+    if aborted() {
+        return Err(js("The load was canceled"));
     }
     if !latest_load(load) {
         return Err(js("A newer load replaced this one"));
     }
     let (doc, warnings) = parsed.map_err(js)?;
-    send(Request::Load(Box::new(doc), warnings.clone()))?;
+    let applied = ask(|reply| Request::Load {
+        doc: Box::new(doc),
+        warnings: warnings.clone(),
+        name,
+        ticket: Some(LoadTicket { reply, load, front }),
+    })
+    .await;
+    if let Err(error) = applied {
+        return Err(if aborted() {
+            js("The load was canceled")
+        } else {
+            error
+        });
+    }
     Ok(LoadResult { warnings })
 }
 
@@ -1081,6 +1235,51 @@ impl Drop for PendingLoad {
     }
 }
 
+/// Invalidate a specific `load` id and stop its worker parse synchronously
+/// when its `AbortSignal` aborts, detaching the listener once `load` settles.
+struct AbortGuard {
+    signal: web_sys::AbortSignal,
+    listener: Closure<dyn FnMut()>,
+}
+
+impl AbortGuard {
+    fn attach(signal: &web_sys::AbortSignal, instance: u64, load: u64) -> Self {
+        let listener = Closure::<dyn FnMut()>::new(move || {
+            let cancel = HOST.with_borrow_mut(|host| {
+                if host.instance != instance {
+                    return None;
+                }
+                // Invalidating only this load id stops a queued Request::Load
+                // from committing without disturbing any newer host load.
+                if host.loads == load {
+                    host.loads += 1;
+                }
+                if host.load_cancel.as_ref().is_some_and(|(id, _)| *id == load) {
+                    host.load_cancel.take().map(|(_, cancel)| cancel)
+                } else {
+                    None
+                }
+            });
+            if let Some(cancel) = cancel {
+                cancel.stop();
+            }
+        });
+        let _ = signal.add_event_listener_with_callback("abort", listener.as_ref().unchecked_ref());
+        Self {
+            signal: signal.clone(),
+            listener,
+        }
+    }
+}
+
+impl Drop for AbortGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .signal
+            .remove_event_listener_with_callback("abort", self.listener.as_ref().unchecked_ref());
+    }
+}
+
 /// Whether `load` is the page's latest call to `load`.
 pub(crate) fn latest_load(load: u64) -> bool {
     HOST.with_borrow(|host| host.loads == load)
@@ -1092,29 +1291,173 @@ pub struct LoadResult {
     pub warnings: Vec<String>,
 }
 
-/// The drawing in front as `format`: `rsk`, `mol`, `smiles`, `inchi`, `cdxml`,
-/// `cdx`, `rxn`, `rsmi`, or a figure (`svg`, `png` or `pdf`) as Export makes it.
+/// A drawing as `format`: `rsk`, `mol`, `smiles`, `inchi`, `cdxml`, `cdx`,
+/// `rxn`, `rsmi`, or a figure (`svg`, `png` or `pdf`) as Export makes it. With
+/// `document`, a tab ID exactly as `documents` lists it, that tab even if it
+/// is behind; otherwise the tab in front when called. Refuses if that tab has
+/// closed.
 #[wasm_bindgen]
-pub async fn save(format: String) -> Result<Vec<u8>, JsError> {
-    let (sender, receiver) = oneshot::channel();
+pub async fn save(format: String, document: Option<String>) -> Result<Vec<u8>, JsError> {
+    let instance = HOST.with_borrow(|host| host.instance);
+    let tab = document.or_else(front_tab);
+    let Reply::Doc(doc) = ask(|id| Request::Snapshot(id, tab)).await? else {
+        return Err(js("The editor answered with something else"));
+    };
+    if !current_instance(instance) {
+        return Err(js("The editor stopped"));
+    }
+    let cancel = reshiki::browser_worker::Cancel::default();
     let id = HOST.with_borrow_mut(|host| {
         host.next_reply += 1;
-        host.replies.insert(host.next_reply, sender);
+        host.exports.insert(host.next_reply, cancel.clone());
         host.next_reply
     });
-    send(Request::Snapshot(id))?;
-    let doc = receiver
-        .await
-        .map_err(|_| js("The editor stopped"))?
-        .map_err(js)?;
-    let cancel = reshiki::browser_worker::Cancel::default();
-    HOST.with_borrow_mut(|host| host.exports.insert(id, cancel.clone()));
     let _pending = PendingExport(id);
-    let output = reshiki::browser_render::save(doc, &format, &cancel).await;
-    if HOST.with_borrow(|host| host.requests.is_none()) {
+    let output = reshiki::browser_render::save(*doc, &format, &cancel).await;
+    if !current_instance(instance) {
         return Err(js("The editor stopped"));
     }
     output.map_err(js)
+}
+
+/// The open tabs in strip order, as a JSON array of
+/// `{id, title, active, dirty, revision}`; `id` names the tab to `load`,
+/// `save` and `markSaved`. `revision` is opaque: it changes when the drawing
+/// is replaced or edited, or its text draft is begun or typed in.
+#[wasm_bindgen]
+pub async fn documents() -> Result<String, JsError> {
+    match ask(Request::Documents).await? {
+        Reply::Documents(list) => Ok(list),
+        _ => Err(js("The editor answered with something else")),
+    }
+}
+
+/// The page saved the tab `document`, or else the one in front when called,
+/// at `revision` from `documents`, `onChange` or `onSave`, or as it stands:
+/// it no longer has unsaved changes. Refuses if the tab closed or its
+/// revision has changed, leaving it unsaved. A text draft still being typed
+/// stays unsaved until it is applied.
+#[wasm_bindgen(js_name = markSaved)]
+pub async fn mark_saved(document: Option<String>, revision: Option<String>) -> Result<(), JsError> {
+    let tab = document.or_else(front_tab);
+    ask(|reply| Request::MarkSaved {
+        reply,
+        tab,
+        revision,
+    })
+    .await?;
+    Ok(())
+}
+
+/// Hand in-app Save and Save As to the page, or give them back to downloads
+/// and the browser's file chooser with none. `callback(format, bytes,
+/// {saveAs, name, document, revision})` gets the drawing as `format` (`rsk`)
+/// and returns a promise of `true` once the page has kept it, or `false` when
+/// the user cancelled; a rejection is shown as the save's failure. Only a
+/// `true` marks that revision saved; edits made meanwhile stay unsaved.
+/// `saveAs` is true when the user chose Save As, false for Save, even on a
+/// drawing with no name yet.
+#[wasm_bindgen(js_name = onSave)]
+pub fn on_save(callback: Option<js_sys::Function>) {
+    HOST.with_borrow_mut(|host| host.on_save = callback);
+}
+
+/// Hand in-app Open to the page, or give it back to the browser's file
+/// chooser with none. `callback()` returns a promise of `null` when the user
+/// cancelled, or `{data, format, name?}`, which opens in a new tab as a chosen
+/// file named `name` would; `format` is as for `load`.
+#[wasm_bindgen(js_name = onOpen)]
+pub fn on_open(callback: Option<js_sys::Function>) {
+    HOST.with_borrow_mut(|host| host.on_open = callback);
+}
+
+pub(crate) fn save_hook() -> Option<js_sys::Function> {
+    HOST.with_borrow(|host| host.on_save.clone())
+}
+
+pub(crate) fn open_hook() -> Option<js_sys::Function> {
+    HOST.with_borrow(|host| host.on_open.clone())
+}
+
+/// What the page's `onSave` callback is told besides the bytes.
+pub(crate) struct SaveDetails {
+    pub(crate) save_as: bool,
+    pub(crate) name: String,
+    pub(crate) document: String,
+    pub(crate) revision: String,
+}
+
+/// A thrown value's message, for the status line.
+fn thrown(value: &JsValue) -> String {
+    value
+        .dyn_ref::<js_sys::Error>()
+        .map(|error| String::from(error.message()))
+        .or_else(|| value.as_string())
+        .unwrap_or_else(|| format!("{value:?}"))
+}
+
+/// Call `callback` and wait for what it, or the promise it returns, gives.
+async fn settle(callback: &js_sys::Function, args: &js_sys::Array) -> Result<JsValue, String> {
+    let answer = callback
+        .apply(&JsValue::NULL, args)
+        .map_err(|e| thrown(&e))?;
+    wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&answer))
+        .await
+        .map_err(|e| thrown(&e))
+}
+
+/// Hand `bytes` to the page's `onSave`: whether it kept them, or why not.
+pub(crate) async fn host_save(
+    callback: &js_sys::Function,
+    bytes: &[u8],
+    details: SaveDetails,
+) -> Result<bool, String> {
+    let object = js_sys::Object::new();
+    for (key, value) in [
+        ("saveAs", JsValue::from(details.save_as)),
+        ("name", details.name.into()),
+        ("document", details.document.into()),
+        ("revision", details.revision.into()),
+    ] {
+        let _ = js_sys::Reflect::set(&object, &key.into(), &value);
+    }
+    let args = js_sys::Array::of3(&"rsk".into(), &js_sys::Uint8Array::from(bytes), &object);
+    let answer = settle(callback, &args)
+        .await
+        .map_err(|reason| format!("Could not save the drawing: {reason}"))?;
+    answer.as_bool().ok_or_else(|| {
+        "Could not save the drawing: the page answered neither true nor false".into()
+    })
+}
+
+/// Ask the page's `onOpen` for a drawing: its bytes, format and name, or
+/// none when the user cancelled.
+pub(crate) async fn host_open(
+    callback: js_sys::Function,
+) -> Result<Option<(Vec<u8>, String, Option<String>)>, String> {
+    const FAILED: &str = "Could not open the drawing";
+    let answer = settle(&callback, &js_sys::Array::new())
+        .await
+        .map_err(|reason| format!("{FAILED}: {reason}"))?;
+    if answer.is_null() || answer.is_undefined() {
+        return Ok(None);
+    }
+    let get = |key: &str| js_sys::Reflect::get(&answer, &key.into()).ok();
+    let data = get("data")
+        .and_then(|data| data.dyn_into::<js_sys::Uint8Array>().ok())
+        .ok_or_else(|| format!("{FAILED}: the page gave no data bytes"))?;
+    let format = get("format")
+        .and_then(|format| format.as_string())
+        .ok_or_else(|| format!("{FAILED}: the page gave no format"))?;
+    let name = get("name").and_then(|name| name.as_string());
+    Ok(Some((data.to_vec(), format, name)))
+}
+
+/// Call `callback` with the ID of the tab that comes to the front, or stop
+/// with none.
+#[wasm_bindgen(js_name = onTabChange)]
+pub fn on_tab_change(callback: Option<js_sys::Function>) {
+    HOST.with_borrow_mut(|host| host.on_tab_change = callback);
 }
 
 struct PendingExport(u64);
@@ -1126,7 +1469,11 @@ impl Drop for PendingExport {
     }
 }
 
-/// Call `callback` after each edit to the drawing in front, or stop with none.
+/// Call `callback` with `{source, revision, document}` whenever the drawing
+/// in front or its revision changes: an edit, a text draft typed, another tab
+/// coming to the front, or a load. `source` is `"host"` for the page's own
+/// `load` and `"user"` otherwise; `document` is the front tab's ID. Stop with
+/// none.
 #[wasm_bindgen(js_name = onChange)]
 pub fn on_change(callback: Option<js_sys::Function>) {
     HOST.with_borrow_mut(|host| host.on_change = callback);
@@ -1259,9 +1606,9 @@ pub(crate) fn text_drawn(text: &str) {
         if asked(lang).is_some() || reshiki::style::has_glyph(c) {
             continue;
         }
-        let callback = HOST.with_borrow_mut(|host| {
+        let (callback, instance) = HOST.with_borrow_mut(|host| {
             host.fonts_asked.push((lang, false));
-            host.on_missing_font.clone()
+            (host.on_missing_font.clone(), host.instance)
         });
         let Some(callback) = callback else {
             continue;
@@ -1271,7 +1618,9 @@ pub(crate) fn text_drawn(text: &str) {
             Ok(result) => match result.dyn_into::<js_sys::Promise>() {
                 Ok(loading) => wasm_bindgen_futures::spawn_local(async move {
                     let _ = wasm_bindgen_futures::JsFuture::from(loading).await;
-                    font_request_settled(lang);
+                    if current_instance(instance) {
+                        font_request_settled(lang);
+                    }
                 }),
                 Err(_) => font_request_settled(lang),
             },
@@ -1301,11 +1650,19 @@ fn font_request_settled(lang: &str) {
     let _ = send(Request::Redraw);
 }
 
-/// Stop the editor. Its canvas stays until the page removes it.
+/// Stop the editor and remove the DOM nodes it added.
 #[wasm_bindgen]
 pub fn destroy() -> Result<(), JsError> {
-    send(Request::Close)?;
+    let close = send(Request::Close);
+    teardown();
+    close
+}
+
+/// Retire listeners, workers, print handoffs, owned DOM nodes and host state.
+pub(super) fn teardown() {
     recovery_writes().cancel.stop();
+    HELD_PASTE.take();
+    window_clipboard::set_contents(None);
     reshiki::printing::close_dialog();
     if let Some((_, cancel)) = HOST.with_borrow_mut(|host| host.load_cancel.take()) {
         cancel.stop();
@@ -1327,6 +1684,9 @@ pub fn destroy() -> Result<(), JsError> {
     }
     if let Some(status) = HOST.with_borrow_mut(|host| host.live_status.take()) {
         status.remove();
+    }
+    if let Some(canvas) = HOST.with_borrow_mut(|host| host.canvas.take()) {
+        canvas.remove();
     }
     let paste = HOST.with_borrow_mut(|host| host.canvas_paste.take());
     if let (Some(paste), Some(window)) = (paste, web_sys::window()) {
@@ -1352,14 +1712,16 @@ pub fn destroy() -> Result<(), JsError> {
             cancel.stop();
         }
         host.on_change = None;
+        host.on_save = None;
+        host.on_open = None;
         host.on_missing_font = None;
         host.on_dirty_change = None;
         host.on_title_change = None;
-        host.canvas = None;
+        host.on_tab_change = None;
+        host.front = None;
         // The drawings are gone, so leaving the page loses nothing more.
         host.dirty = false;
     });
-    Ok(())
 }
 
 /// The app's subscriptions and the page's requests.
@@ -1367,8 +1729,7 @@ pub(crate) fn subscription(app: &App) -> Subscription<Message> {
     Subscription::batch([
         app.subscription(),
         Subscription::run(requests),
-        // Iced creates and inserts its canvas after mount starts the app.
-        // Refresh once it exists, before the user needs to interact with it.
+        // Refresh once Iced has opened its window.
         iced::window::open_events().map(|_| Message::Host(Request::Redraw)),
     ])
 }
@@ -1381,80 +1742,124 @@ fn requests() -> impl iced::futures::Stream<Item = Message> {
 /// The app's update, then the page's callbacks for what changed: the drawing
 /// in front, whether any tab has unsaved changes, and the title.
 pub(crate) fn update(app: &mut App, message: Message) -> Task<Message> {
+    // Once destroyed, suppress queued old messages and tasks (such as
+    // Action::Prepared print handoffs) and only let Request::Close exit.
+    if HOST.with_borrow(|host| host.requests.is_none()) {
+        return if matches!(message, Message::Host(Request::Close)) {
+            app.receive(message)
+        } else {
+            Task::none()
+        };
+    }
+    let loaded = matches!(message, Message::Host(Request::Load { .. }));
     let task = app.receive(message);
+    if HOST.with_borrow(|host| host.requests.is_none()) {
+        return Task::none();
+    }
     // Captions ask for fonts as they are drawn; the interface's names do here.
     for text in app.interface_text() {
         text_drawn(&text);
     }
-    let revision = app.revision();
+    let revision = app.host_revision();
+    let front = app.host_front();
     let (dirty, title) = (app.unsaved(), app.title());
     let status = app.accessible_status();
-    let (changed, dirty_changed, title_changed, sync_title) = HOST.with_borrow_mut(|host| {
-        if host.canvas.is_none()
-            && let Some(canvas) = host
-                .drops
-                .as_ref()
-                .and_then(|(element, _)| element.query_selector("canvas").ok().flatten())
-                .and_then(|canvas| canvas.dyn_into::<web_sys::HtmlElement>().ok())
-        {
-            let _ = canvas.style().set_property("touch-action", "none");
-            let _ = canvas.set_attribute("role", "application");
-            let _ = canvas.set_attribute("aria-label", "ReShiki molecular drawing editor");
-            if let Some(status) = &host.live_status {
-                let _ = canvas.set_attribute("aria-describedby", &status.id());
+    // Record everything first, so a callback that asks the editor sees it.
+    let (tab_changed, changed, dirty_changed, title_changed, sync_title) =
+        HOST.with_borrow_mut(|host| {
+            host.front = Some(front);
+            // Iced resets the mounted canvas's inline CSS text on window open;
+            // keep touch-action disabled on the actual mounted canvas.
+            if let Some(canvas) = &host.canvas
+                && canvas
+                    .style()
+                    .get_property_value("touch-action")
+                    .ok()
+                    .as_deref()
+                    != Some("none")
+            {
+                let _ = canvas.style().set_property("touch-action", "none");
             }
-            host.canvas = Some(canvas);
-        }
-        if let Some(live) = &host.live_status
-            && live.text_content().as_deref() != Some(status.as_str())
-        {
-            live.set_text_content(Some(&status));
-        }
-        let previous = host.revision.replace(revision);
-        let changed = previous
-            .is_some_and(|previous| previous != revision)
-            .then(|| host.on_change.clone())
-            .flatten();
-        // After `destroy` the drawings cannot be saved, so leaving loses
-        // nothing; its Close request still passes through here.
-        let dirty = dirty && host.requests.is_some();
-        let dirty_changed = (host.dirty != dirty)
-            .then(|| host.on_dirty_change.clone())
-            .flatten();
-        host.dirty = dirty;
-        let title_changed = host.title.as_ref() != Some(&title);
-        if title_changed {
-            host.title = Some(title.clone());
-        }
-        (
-            changed,
-            dirty_changed,
-            title_changed.then(|| host.on_title_change.clone()),
-            title_changed && host.sync_title,
-        )
-    });
-    if let Some(callback) = changed
-        && let Err(thrown) = callback.call0(&JsValue::NULL)
-    {
-        error(&format!("The change callback failed: {thrown:?}"));
+            if let Some(live) = &host.live_status
+                && live.text_content().as_deref() != Some(status.as_str())
+            {
+                live.set_text_content(Some(&status));
+            }
+            let previous = host.revision.replace(revision.clone());
+            let tab_changed = previous
+                .as_ref()
+                .is_some_and(|previous| previous.0 != revision.0)
+                .then(|| host.on_tab_change.clone())
+                .flatten();
+            let changed = previous
+                .is_some_and(|previous| previous != revision)
+                .then(|| host.on_change.clone())
+                .flatten();
+            let dirty = dirty && host.requests.is_some();
+            let dirty_changed = (host.dirty != dirty)
+                .then(|| host.on_dirty_change.clone())
+                .flatten();
+            host.dirty = dirty;
+            let title_changed = host.title.as_ref() != Some(&title);
+            if title_changed {
+                host.title = Some(title.clone());
+            }
+            (
+                tab_changed,
+                changed,
+                dirty_changed,
+                title_changed.then(|| host.on_title_change.clone()),
+                title_changed && host.sync_title,
+            )
+        });
+    // The tab first, so a page saving on change saves under the new ID.
+    if let Some(callback) = tab_changed {
+        call(&callback, &revision.0.to_string().into(), "tab change");
     }
-    if let Some(callback) = dirty_changed {
+    if let Some(callback) = changed
+        && HOST.with_borrow(|host| host.requests.is_some())
+    {
+        let change = js_sys::Object::new();
+        for (key, value) in [
+            (
+                "source",
+                JsValue::from(if loaded { "host" } else { "user" }),
+            ),
+            ("revision", revision.1.into()),
+            ("document", revision.0.to_string().into()),
+        ] {
+            let _ = js_sys::Reflect::set(&change, &key.into(), &value);
+        }
+        call(&callback, &change, "change");
+    }
+    if let Some(callback) = dirty_changed
+        && HOST.with_borrow(|host| host.requests.is_some())
+    {
         call(&callback, &dirty.into(), "dirty change");
     }
     // winit's set_title only labels the canvas, so the page's title is set here.
-    if sync_title && let Some(document) = web_sys::window().and_then(|window| window.document()) {
+    if sync_title
+        && HOST.with_borrow(|host| host.requests.is_some())
+        && let Some(document) = web_sys::window().and_then(|window| window.document())
+    {
         document.set_title(&title);
     }
-    if let Some(Some(callback)) = title_changed {
+    if let Some(Some(callback)) = title_changed
+        && HOST.with_borrow(|host| host.requests.is_some())
+    {
         call(&callback, &title.into(), "title change");
     }
-    task
+    if HOST.with_borrow(|host| host.requests.is_none()) {
+        Task::none()
+    } else {
+        task
+    }
 }
 
-/// Answer the page's waiting `save` with the drawing in front.
-pub(crate) fn reply(id: u64, doc: Result<Document, String>) {
+/// Answer the page's waiting call.
+pub(crate) fn reply(id: u64, answer: Result<Reply, String>) {
     if let Some(reply) = HOST.with_borrow_mut(|host| host.replies.remove(&id)) {
-        let _ = reply.send(doc);
+        let _ = reply.send(answer);
     }
 }
 

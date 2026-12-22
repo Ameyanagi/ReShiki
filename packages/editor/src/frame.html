@@ -20,23 +20,96 @@
     <script type="module">
       // The page embed.js loads into an iframe. It answers its parent's
       // { id, method, args } messages with { id, result } or { id, error },
-      // and posts { event: "ready" | "change" } and { event: "fonterror", error }.
-      // embed() passes its fonts as JSON in the `fonts` query parameter.
+      // posts { event: "ready", dirty, documents, markSaved, name, hooks },
+      // { event: "tab", id, dirty? }, { event: "change", detail?, dirty? },
+      // { event: "dirty", dirty }, { event: "title", title },
+      // { event: "error", error }, { event: "fonterror", error } and
+      // { event: "crash", error }, and invokes opted-in host hooks via
+      // { hook, hookId, ... } answered with { hookId, result } or
+      // { hookId, error }.
+      // Refused fonts and callbacks fired while mount() runs are posted as
+      // they occur (before "ready").
+      // embed() passes fonts, optional initial name, and hook opt-ins in the
+      // query string (or data-options on #reshiki-runtime in srcdoc mode),
+      // never file data.
       import { mount } from "./editor.js";
 
-      const METHODS = new Set(["load", "save", "exportImage"]);
+      const METHODS = new Set(["load", "save", "exportImage", "documents", "markSaved"]);
+      const validOrigin = (value) => {
+        if (typeof value !== "string" || !value || value === "null") return undefined;
+        try {
+          const origin = new URL(value).origin;
+          return origin === "null" ? undefined : origin;
+        } catch {
+          return undefined;
+        }
+      };
+      const editorElement = document.getElementById("editor");
+      for (const node of [document.documentElement, document.body, editorElement]) {
+        if (!node?.style) continue;
+        node.style.margin = "0";
+        node.style.width = "100%";
+        node.style.height = "100%";
+        node.style.overflow = "hidden";
+      }
+      const runtimeCandidate = document.getElementById("reshiki-runtime");
+      const runtime =
+        typeof runtimeCandidate?.getAttribute === "function" &&
+        (runtimeCandidate.id === "reshiki-runtime" ||
+          runtimeCandidate.getAttribute("data-options") !== null ||
+          runtimeCandidate.getAttribute("data-parent") !== null ||
+          runtimeCandidate.getAttribute("data-editor-wasm") !== null)
+          ? runtimeCandidate
+          : null;
+      const runtimeParent = runtime?.getAttribute("data-parent");
+      const runtimeOptions = runtime?.getAttribute("data-options");
+      const runtimeSrc = runtime?.getAttribute("src");
+      const windowOrigin = validOrigin(globalThis.origin);
+      const locationOrigin = validOrigin(location?.origin);
+      const scriptOrigin = validOrigin(runtimeSrc);
+      const pinnedParent = validOrigin(runtimeParent);
       // The page that embeds this frame. The frame posts to that origin only
       // and answers no other, so the drawing never reaches another page.
-      const embedder =
-        location.ancestorOrigins?.[0] ??
-        (document.referrer ? new URL(document.referrer).origin : location.origin);
-      const post = (message) => parent.postMessage(message, embedder);
+      // In a same-origin srcdoc iframe, location.origin is "null", so use
+      // the explicit data-parent origin or window.origin instead.
+      const embedder = runtime
+        ? pinnedParent && windowOrigin && pinnedParent !== windowOrigin
+          ? undefined
+          : (pinnedParent ??
+            validOrigin(location.ancestorOrigins?.[0]) ??
+            windowOrigin ??
+            validOrigin(document.referrer) ??
+            locationOrigin)
+        : (validOrigin(location.ancestorOrigins?.[0]) ??
+          validOrigin(document.referrer) ??
+          locationOrigin ??
+          windowOrigin);
+      const post = (message) => {
+        if (embedder) parent.postMessage(message, embedder);
+      };
+      const params = new URLSearchParams(runtime ? (runtimeOptions ?? "") : location.search);
       // Anyone can link to this page with a `fonts` parameter, so it fetches
       // fonts only from its own origin or the embedding page's, and follows
       // no redirect: one could lead from there to any other origin.
-      const fonts = JSON.parse(new URLSearchParams(location.search).get("fonts") ?? "{}");
-      const allowed = (font) =>
-        [location.origin, embedder].includes(new URL(font, location.href).origin);
+      const fonts = JSON.parse(params.get("fonts") ?? "{}");
+      const allowedOrigins = new Set(
+        [locationOrigin, windowOrigin, scriptOrigin, embedder].filter(Boolean),
+      );
+      const baseHref = locationOrigin
+        ? location.href
+        : scriptOrigin
+          ? runtimeSrc
+          : embedder
+            ? `${embedder}/`
+            : undefined;
+      const allowed = (font) => {
+        try {
+          const url = baseHref ? new URL(font, baseHref) : new URL(font);
+          return allowedOrigins.has(url.origin);
+        } catch {
+          return false;
+        }
+      };
       const refuse = (font) =>
         post({
           event: "fonterror",
@@ -49,23 +122,132 @@
         refuse(cjkFont);
         cjkFont = false;
       }
-      const ready = mount(document.getElementById("editor"), {
+      const name = params.has("name") ? params.get("name") : undefined;
+      const embedded = typeof window === "undefined" || parent !== window;
+      const hooks = embedded
+        ? new Set((params.get("hooks") ?? "").split(",").filter(Boolean))
+        : new Set();
+      const pendingHooks = new Map();
+      let nextHook = 0;
+      let crashed = false;
+      let crashMessage = "";
+      const errorMessage = (error, fallback) =>
+        (error instanceof Error ? error.message : error != null ? String(error) : "") || fallback;
+      const rejectPendingHooks = (message) => {
+        for (const { reject } of pendingHooks.values()) {
+          reject(new Error(message));
+        }
+        pendingHooks.clear();
+      };
+      const reportCrash = (error) => {
+        if (crashed) return;
+        crashed = true;
+        crashMessage = errorMessage(error, "The editor crashed");
+        rejectPendingHooks(crashMessage);
+        post({ event: "crash", error: crashMessage });
+      };
+      const callHook = (payload) => {
+        if (crashed) return Promise.reject(new Error(crashMessage));
+        const hookId = ++nextHook;
+        return new Promise((resolve, reject) => {
+          pendingHooks.set(hookId, { resolve, reject });
+          post({ ...payload, hookId });
+        });
+      };
+      let mounted;
+      const mountOptions = {
         fonts: pageFonts.filter(allowed),
         cjkFont,
         fontRedirect: "error",
-        onChange: () => post({ event: "change" }),
-        onError: (error) => post({ event: "fonterror", error: String(error?.message ?? error) }),
-      });
+        onChange: (detail) => {
+          if (crashed) return;
+          const message = { event: "change" };
+          if (detail !== undefined) message.detail = detail;
+          if (mounted) message.dirty = mounted.isDirty();
+          post(message);
+        },
+        onDirtyChange: (dirty) => {
+          if (!crashed) post({ event: "dirty", dirty });
+        },
+        onTitleChange: (title) => {
+          if (!crashed) post({ event: "title", title });
+        },
+        onTabChange: (id) => {
+          if (crashed) return;
+          post(mounted ? { event: "tab", id, dirty: mounted.isDirty() } : { event: "tab", id });
+        },
+        onError: (error) => {
+          if (!crashed) post({ event: "fonterror", error: String(error?.message ?? error) });
+        },
+        onCrash: (error) => reportCrash(error),
+      };
+      if (name !== undefined) mountOptions.name = name;
+      if (hooks.has("save")) {
+        mountOptions.onSave = async (format, bytes, details) => {
+          const saved = await callHook({ hook: "save", format, bytes, details });
+          if (typeof saved !== "boolean") {
+            throw new TypeError("onSave must return a boolean");
+          }
+          return saved;
+        };
+      }
+      if (hooks.has("open")) {
+        mountOptions.onOpen = () => callHook({ hook: "open" });
+      }
+      const ready = mount(editorElement, mountOptions);
       ready.then(
-        () => post({ event: "ready" }),
-        (error) => post({ event: "error", error: String(error) }),
+        (editor) => {
+          if (crashed) return;
+          mounted = editor;
+          post({
+            event: "ready",
+            dirty: editor.isDirty(),
+            documents: typeof editor.documents === "function",
+            markSaved: typeof editor.markSaved === "function",
+            name: true,
+            hooks: {
+              save: hooks.has("save"),
+              open: hooks.has("open"),
+            },
+          });
+        },
+        (error) => {
+          if (crashed) return;
+          rejectPendingHooks(errorMessage(error, "The editor could not start"));
+          post({ event: "error", error: String(error) });
+        },
       );
 
       addEventListener("message", async ({ source, origin, data }) => {
-        if (source !== parent || origin !== embedder || !METHODS.has(data?.method)) return;
+        if (!embedder || source !== parent || origin !== embedder) return;
+        if (
+          data &&
+          typeof data === "object" &&
+          typeof data.hookId === "number" &&
+          pendingHooks.has(data.hookId)
+        ) {
+          const { resolve, reject } = pendingHooks.get(data.hookId);
+          pendingHooks.delete(data.hookId);
+          if ("error" in data) reject(new Error(data.error));
+          else resolve(data.result);
+          return;
+        }
+        if (!METHODS.has(data?.method)) return;
+        if (crashed) {
+          post({ id: data.id, error: crashMessage });
+          return;
+        }
         try {
           const editor = await ready;
-          const result = await editor[data.method](...(data.args ?? []));
+          if (crashed) {
+            post({ id: data.id, error: crashMessage });
+            return;
+          }
+          const result = await editor[data.method](...(Array.isArray(data.args) ? data.args : []));
+          if (crashed) {
+            post({ id: data.id, error: crashMessage });
+            return;
+          }
           post({ id: data.id, result });
         } catch (error) {
           post({ id: data.id, error: String(error?.message ?? error) });

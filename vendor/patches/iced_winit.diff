@@ -54,10 +54,10 @@ index 0000000..f1148e2
 +CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 diff --git b/UPSTREAM.json b/UPSTREAM.json
 new file mode 100644
-index 0000000..0d03dbd
+index 0000000..9b9ea22
 --- /dev/null
 +++ b/UPSTREAM.json
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,31 @@
 +{
 +  "upstream": "https://github.com/iced-rs/iced/tree/0.14/winit",
 +  "version": "0.14.1",
@@ -76,8 +76,10 @@ index 0000000..0d03dbd
 +    "src/window.rs": "ce13c18da33760b65fb3402300de8d31e24f4cb0fe4cc0beec5d0b195d8ffc28",
 +    "src/window/state.rs": "95482e880de39ce7ea0a7c9a200df2dd1c9ce8789e334736902061db23fb93c2"
 +  },
-+  "purpose": "Support browser input methods and canvas sizing, and display a high-contrast native drawing cursor on Windows.",
++  "purpose": "Support browser input methods, canvas sizing and editor remounts, and display a high-contrast native drawing cursor on Windows.",
 +  "local_changes": [
++    "src/web_mount.rs (new, wasm32 only) hands the host canvas and an exit callback to one event loop.",
++    "src/lib.rs and src/web_ime.rs let a replacement web editor wait for the previous loop to exit and remove the old input method hook.",
 +    "src/window/crosshair.rs, src/window.rs and src/lib.rs: use a native, DPI-scaled dark crosshair with a white outline for Windows precision drawing",
 +    "src/web_ime.rs (new, wasm32 only): on_input_method tells the page where a text widget's cursor is, or that none wants text; send queues winit Ime events from the page and wakes the window",
 +    "src/lib.rs: declare web_ime on wasm32; deliver the queued Ime events before each window event; register the window that send wakes",
@@ -88,20 +90,57 @@ index 0000000..0d03dbd
 +  ]
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index fe3269c..17c3da8 100644
+index fe3269c..fb9d097 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -29,6 +29,9 @@ pub use winit;
+@@ -29,6 +29,14 @@ pub use winit;
  pub mod clipboard;
  pub mod conversion;
  
 +#[cfg(target_arch = "wasm32")]
 +pub mod web_ime;
 +
++// ReShiki patch: a caller-owned canvas can live in a shadow tree. The caller
++// also needs to know when the web event loop has exited before restarting it.
++#[cfg(target_arch = "wasm32")]
++pub mod web_mount;
++
  mod error;
  mod proxy;
  mod window;
-@@ -203,6 +206,34 @@ where
+@@ -152,7 +160,7 @@ where
+         system_theme: Option<oneshot::Sender<theme::Mode>>,
+ 
+         #[cfg(target_arch = "wasm32")]
+-        canvas: Option<web_sys::HtmlCanvasElement>,
++        mount: Option<web_mount::Mount>,
+     }
+ 
+     let runner = Runner {
+@@ -165,7 +173,7 @@ where
+         system_theme: Some(system_theme_sender),
+ 
+         #[cfg(target_arch = "wasm32")]
+-        canvas: None,
++        mount: web_mount::take(),
+     };
+ 
+     boot_span.finish();
+@@ -175,6 +183,13 @@ where
+     where
+         F: Future<Output = ()>,
+     {
++        #[cfg(target_arch = "wasm32")]
++        fn exiting(&mut self, _: &winit::event_loop::ActiveEventLoop) {
++            if let Some(mount) = self.mount.take() {
++                (mount.exited)(self.error.take());
++            }
++        }
++
+         fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+             if let Some(sender) = self.system_theme.take() {
+                 let _ = sender.send(
+@@ -203,6 +218,34 @@ where
              window_id: winit::window::WindowId,
              event: winit::event::WindowEvent,
          ) {
@@ -136,7 +175,19 @@ index fe3269c..17c3da8 100644
              #[cfg(target_os = "windows")]
              let is_move_or_resize = matches!(
                  event,
-@@ -364,8 +395,10 @@ where
+@@ -329,8 +372,9 @@ where
+                                 #[cfg(target_arch = "wasm32")]
+                                 let window_attributes = {
+                                     use winit::platform::web::WindowAttributesExtWebSys;
+-                                    window_attributes
+-                                        .with_canvas(self.canvas.take())
++                                    let canvas = self.mount.as_ref()
++                                        .map(|mount| mount.canvas.clone());
++                                    window_attributes.with_canvas(canvas)
+                                 };
+ 
+                                 log::info!(
+@@ -364,49 +408,63 @@ where
                                          .canvas()
                                          .expect("Get window canvas");
  
@@ -149,8 +200,70 @@ index fe3269c..17c3da8 100644
                                          "display: block; width: 100%; height: 100%",
                                      );
  
-@@ -402,11 +435,21 @@ where
-                                     };
+-                                    let window = web_sys::window().unwrap();
+-                                    let document = window.document().unwrap();
+-                                    let body = document.body().unwrap();
+-
+-                                    let target = target.and_then(|target| {
+-                                        body.query_selector(&format!(
+-                                            "#{target}"
+-                                        ))
+-                                        .ok()
+-                                        .unwrap_or(None)
+-                                    });
+-
+-                                    match target {
+-                                        Some(node) => {
+-                                            let _ = node
+-                                                .replace_with_with_node_1(
+-                                                    &canvas,
+-                                                )
+-                                                .expect(&format!(
+-                                                    "Could not replace #{}",
+-                                                    node.id()
+-                                                ));
+-                                        }
+-                                        None => {
+-                                            let _ = body
+-                                                .append_child(&canvas)
+-                                                .expect(
+-                                                "Append canvas to HTML body",
+-                                            );
+-                                        }
+-                                    };
++                                    if self.mount.is_none() {
++                                        let window = web_sys::window().unwrap();
++                                        let document = window.document().unwrap();
++                                        let body = document.body().unwrap();
++
++                                        let target = target.and_then(|target| {
++                                            body.query_selector(&format!(
++                                                "#{target}"
++                                            ))
++                                            .ok()
++                                            .unwrap_or(None)
++                                        });
++
++                                        match target {
++                                            Some(node) => {
++                                                let _ = node
++                                                    .replace_with_with_node_1(
++                                                        &canvas,
++                                                    )
++                                                    .expect(&format!(
++                                                        "Could not replace #{}",
++                                                        node.id()
++                                                    ));
++                                            }
++                                            None => {
++                                                let _ = body
++                                                    .append_child(&canvas)
++                                                    .expect(
++                                                    "Append canvas to HTML body",
++                                                );
++                                            }
++                                        };
++                                    }
                                  }
  
 +                                let window = Arc::new(window);
@@ -172,7 +285,7 @@ index fe3269c..17c3da8 100644
                                          exit_on_close_request,
                                          make_visible: visible,
                                          on_open,
-@@ -467,11 +510,18 @@ where
+@@ -467,11 +525,18 @@ where
  enum Event<Message: 'static> {
      WindowCreated {
          id: window::Id,
@@ -191,7 +304,7 @@ index fe3269c..17c3da8 100644
      EventLoopAwakened(winit::event::Event<Message>),
      Exit,
  }
-@@ -570,8 +620,17 @@ async fn run_instance<P>(
+@@ -570,8 +635,17 @@ async fn run_instance<P>(
          };
  
          match event {
@@ -209,7 +322,7 @@ index fe3269c..17c3da8 100644
                  window,
                  exit_on_close_request,
                  make_visible,
-@@ -668,6 +727,8 @@ async fn run_instance<P>(
+@@ -668,6 +742,8 @@ async fn run_instance<P>(
                      system_theme,
                  );
  
@@ -220,10 +333,10 @@ index fe3269c..17c3da8 100644
                  ));
 diff --git b/src/web_ime.rs b/src/web_ime.rs
 new file mode 100644
-index 0000000..16432b5
+index 0000000..9f7ea56
 --- /dev/null
 +++ b/src/web_ime.rs
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +//! ReShiki patch: input methods in the browser.
 +//!
 +//! winit's web backend implements no input method: it ignores
@@ -257,6 +370,7 @@ index 0000000..16432b5
 +/// Stop calling the hook given to [`on_input_method`].
 +pub fn clear_input_method() {
 +    HOOK.with_borrow_mut(|current| *current = None);
++    QUEUE.with_borrow_mut(VecDeque::clear);
 +}
 +
 +/// Hand Iced an input method event, as winit would on the desktop. It
@@ -285,6 +399,39 @@ index 0000000..16432b5
 +            hook(area);
 +        }
 +    });
++}
+diff --git b/src/web_mount.rs b/src/web_mount.rs
+new file mode 100644
+index 0000000..0ff7492
+--- /dev/null
++++ b/src/web_mount.rs
+@@ -0,0 +1,27 @@
++//! ReShiki patch: hand an existing canvas to the next web event loop.
++use std::cell::Cell;
++
++pub(crate) struct Mount {
++    pub canvas: web_sys::HtmlCanvasElement,
++    pub exited: Box<dyn FnOnce(Option<crate::Error>)>,
++}
++
++thread_local! {
++    static NEXT: Cell<Option<Mount>> = const { Cell::new(None) };
++}
++
++/// Call immediately before running the program. The callback runs on
++/// `LoopExiting`. Start a replacement only after returning to JavaScript.
++pub fn prepare(
++    canvas: web_sys::HtmlCanvasElement,
++    exited: impl FnOnce(Option<crate::Error>) + 'static,
++) {
++    NEXT.set(Some(Mount {
++        canvas,
++        exited: Box::new(exited),
++    }));
++}
++
++pub(crate) fn take() -> Option<Mount> {
++    NEXT.take()
 +}
 diff --git b/src/window/crosshair.rs b/src/window/crosshair.rs
 new file mode 100644
