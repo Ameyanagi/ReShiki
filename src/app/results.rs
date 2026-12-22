@@ -1163,7 +1163,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ProfileAnimation(_) => None,
         #[cfg(not(target_arch = "wasm32"))]
         Message::GifExport(action) => {
-            use super::gif_export::Action;
+            use super::gif_export::{Action, model_panel};
             match action {
                 #[cfg(any(
                     windows,
@@ -1171,12 +1171,21 @@ fn completion(message: &Message) -> Option<Completion> {
                     all(test, feature = "xtb", target_os = "macos")
                 ))]
                 Action::Mp4Available(..) => Some(Completion::GifExport),
-                Action::Picked(..) | Action::Finished(..) | Action::CloseTimeout(..) => {
-                    Some(Completion::GifExport)
-                }
+                Action::Picked(..)
+                | Action::Finished(..)
+                | Action::CloseTimeout(..)
+                | Action::Model(model_panel::Action::Frame(..)) => Some(Completion::GifExport),
                 Action::OpenIrc
                 | Action::OpenMode
                 | Action::OpenProfile
+                | Action::OpenModel
+                | Action::Model(
+                    model_panel::Action::Movement(..)
+                    | model_panel::Action::Seconds(..)
+                    | model_panel::Action::Looped(..)
+                    | model_panel::Action::Play
+                    | model_panel::Action::Tick(..),
+                )
                 | Action::Replace
                 | Action::OpenOrbitals
                 | Action::Separate(_)

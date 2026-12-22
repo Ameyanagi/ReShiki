@@ -163,7 +163,7 @@ fn broken_software_falls_back_to_vaapi_probed_with_the_actual_export_options() {
     let arguments = fs::read_to_string(arguments).unwrap();
     assert!(arguments.contains("480x480"), "{arguments}");
     assert!(arguments.contains("-frames:v\n1\n"), "{arguments}");
-    let export = found.command(&directory.path("actual.mp4"), settings(480));
+    let export = found.command(&directory.path("actual.mp4"), settings(480).into());
     let export: Vec<_> = export
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
@@ -359,6 +359,43 @@ fn fake_success_reuses_frames_and_sends_composited_nv12_pixels() {
     assert!(args.contains("-pix_fmt\nyuv420p\n"));
     assert!(args.contains("-movflags\n+faststart\n"));
     assert!(args.contains("-color_trc\nbt709\n"));
+}
+
+#[test]
+fn wide_frames_reach_ffmpeg_with_the_requested_dimensions_rate_and_faststart() {
+    let directory = Directory::new();
+    let args = directory.path("arguments");
+    let ffmpeg = directory.fake(&format!(
+        "printf '%s\\n' \"$@\" > {}\nfor argument do output=$argument; done\ncat > \"$output\"",
+        quote(&args)
+    ));
+    let path = directory.path("animation.mp4");
+    let video = VideoSettings {
+        width: 1920,
+        height: 1080,
+        fps: 25,
+        per_frame: false,
+        background: [255; 3],
+    };
+    assert!(pixels(video, &[0; 4]).is_err());
+    assert!(
+        encode_with(
+            &ffmpeg,
+            &path,
+            video,
+            &[0],
+            || false,
+            |_| {},
+            |_, _| Ok(vec![0; 1920 * 1080 * 4])
+        )
+        .unwrap()
+    );
+    assert_eq!(fs::metadata(path).unwrap().len(), 1920 * 1080 * 3 / 2);
+    let args = fs::read_to_string(args).unwrap();
+    assert!(args.contains("-video_size\n1920x1080\n-framerate\n25\n"));
+    assert!(args.contains("-b:v\n8000000\n"));
+    assert!(args.contains("-pix_fmt\nyuv420p\n"));
+    assert!(args.contains("-movflags\n+faststart\n"));
 }
 
 #[test]

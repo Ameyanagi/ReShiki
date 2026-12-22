@@ -22,11 +22,14 @@ use std::time::Duration;
 
 mod encode;
 mod frame_cache;
+mod model;
+pub(super) mod model_panel;
 mod multi;
 mod orbital_glb;
 mod orbital_raster;
 mod placed;
 mod publication;
+mod stills;
 use super::xtb::ts::path_animation::export::PathSource;
 use placed::Background;
 pub use publication::PreparedExport;
@@ -77,6 +80,7 @@ pub(super) struct OrbitalPanel {
 pub(super) enum Motion {
     Orbitals(Vec<OrbitalPanel>),
     Path(Box<PathSource>),
+    Model,
     Profile {
         id: u64,
         timeline: Timeline,
@@ -104,6 +108,7 @@ impl Source {
         match &self.motion {
             Motion::Orbitals(panels) => multi::sequence(panels, self, options),
             Motion::Path(path) => placed::sequence(path, options, self.mode, self.speed),
+            Motion::Model => model::sequence(options),
             Motion::Profile { timeline, .. } => {
                 timeline.sequence(options.fps, self.mode, self.speed)
             }
@@ -128,6 +133,7 @@ impl Source {
 #[derive(Clone, Copy)]
 struct Options {
     multi: multi::Settings,
+    model: model::Settings,
     size: u16,
     fps: usize,
     background: Background,
@@ -140,6 +146,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             multi: multi::Settings::DEFAULT,
+            model: model::Settings::DEFAULT,
             size: 480,
             fps: FPS,
             background: Background::White,
@@ -154,6 +161,8 @@ impl Default for Options {
 pub enum Format {
     #[default]
     Gif,
+    Apng,
+    PngFrames,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Mp4,
     Glb,
@@ -167,9 +176,22 @@ impl Format {
         &[Self::Gif]
     }
 
+    fn model_available() -> &'static [Self] {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        return &[Self::Gif, Self::Apng, Self::PngFrames, Self::Mp4];
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+        &[Self::Gif, Self::Apng, Self::PngFrames]
+    }
+
+    fn supports_transparency(self) -> bool {
+        matches!(self, Self::Gif | Self::Apng | Self::PngFrames)
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Gif => "GIF",
+            Self::Apng => "APNG",
+            Self::PngFrames => "PNG frames",
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Mp4 => "MP4",
             Self::Glb => reshiki::model_export::GLB_LABEL,
@@ -179,6 +201,8 @@ impl Format {
     fn extension(self) -> &'static str {
         match self {
             Self::Gif => "gif",
+            Self::Apng => "apng",
+            Self::PngFrames => "png",
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             Self::Mp4 => "mp4",
             Self::Glb => "glb",
@@ -191,8 +215,10 @@ pub enum Action {
     OpenIrc,
     OpenMode,
     OpenProfile,
+    OpenModel,
     OpenPath(u64),
     OpenOrbitals,
+    Model(model_panel::Action),
     Separate(bool),
     Spin(bool),
     Speed(super::animation::PlaybackSpeed),
@@ -236,6 +262,7 @@ pub(super) struct Dialog {
     #[cfg(target_os = "linux")]
     mp4_default: bool,
     stage: Stage,
+    preview: model_panel::Preview,
     waiting_for_close: bool,
     error: Option<String>,
 }
@@ -265,14 +292,27 @@ impl Dialog {
                     export_thread(move || {
                         let path = match destination {
                             ExportDestination::Single(path) => path,
-                            ExportDestination::Separate(files) => {
-                                let Motion::Orbitals(panels) = &source.motion else {
-                                    return Err("Select orbital tracks to export.".into());
-                                };
-                                return multi::separate(
-                                    panels, &source, options, format, &sequence, work, files,
-                                );
-                            }
+                            ExportDestination::Separate(files) => match &source.motion {
+                                Motion::Orbitals(panels) => {
+                                    return multi::separate(
+                                        panels, &source, options, format, &sequence, work, files,
+                                    );
+                                }
+                                Motion::Model if format == Format::PngFrames => {
+                                    if work.state.load(Relaxed) == CANCELED {
+                                        return Ok(None);
+                                    }
+                                    let mut renderer = model::Renderer::new(&source, options)?;
+                                    return stills::sequence(
+                                        files,
+                                        options,
+                                        &sequence,
+                                        work,
+                                        |_, sample_index| renderer.frame(sample_index),
+                                    );
+                                }
+                                _ => return Err("Select orbital tracks to export.".into()),
+                            },
                         };
                         let prepared = PreparedExport::new(path, work.clone())?;
                         if render(
@@ -300,12 +340,16 @@ impl Dialog {
     }
 
     /// MP4 stays visible but disabled until the platform encoder is confirmed.
-    fn offers(&self, _action: &Action) -> bool {
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        if matches!(_action, Action::Format(Format::Mp4)) {
-            return self.mp4_available == Some(true);
+    fn offers(&self, action: &Action) -> bool {
+        match action {
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Action::Format(Format::Mp4) => self.mp4_available == Some(true),
+            Action::Format(Format::Apng | Format::PngFrames) => {
+                matches!(self.source.motion, Motion::Model)
+            }
+            Action::Format(Format::Glb) => self.source.path().is_some(),
+            _ => true,
         }
-        true
     }
 
     /// Frame count and playing time at the chosen rate.
@@ -314,6 +358,26 @@ impl Dialog {
         // The GIF's own rounding of its delays: the time the file plays.
         let seconds = encode::centiseconds(frames, self.options.fps) as f32 / 100.;
         format!("{frames} frames · {seconds:.1} s")
+    }
+
+    fn model_summary(&self) -> String {
+        let s = self.options.model;
+        let movement = match s.movement {
+            model::Movement::Turntable => "Turntable",
+            model::Movement::Rock => "Rock",
+            model::Movement::Morph => "2D → 3D",
+        };
+        if self.format == Format::PngFrames {
+            let frames = self.source.sequence(self.options).len();
+            let seconds = encode::centiseconds(frames, self.options.fps) as f32 / 100.;
+            return format!("{movement} · {frames} PNG files · {seconds:.1} s");
+        }
+        let mode = match (self.format, s.looped) {
+            (Format::Gif | Format::Apng, true) => "Loop",
+            (_, true) => "1 cycle",
+            (_, false) => "Once",
+        };
+        format!("{movement} · {mode} · {}", self.timing())
     }
 }
 
@@ -412,16 +476,80 @@ impl App {
         Continue(message)
     }
 
+    pub(super) fn can_export_model_animation(&self) -> bool {
+        self.model_export_target().is_ok()
+    }
+
+    fn model_export_target(&self) -> Result<(Vec<u64>, usize), &'static str> {
+        #[cfg(feature = "xtb")]
+        let seeded = self.tab.seeded_model_job.is_some();
+        #[cfg(not(feature = "xtb"))]
+        let seeded = false;
+        if !self.can_open_model_in_studio() || seeded || self.figure_exporting.is_some() {
+            return Err("Wait for the current operation to finish.");
+        }
+        let (atoms, Some(index)) = self
+            .selected_model()
+            .ok_or("Select a 3D model to export.")?
+        else {
+            return Err("Select a 3D model to export.");
+        };
+        let model = self
+            .tab
+            .doc
+            .models
+            .get(index)
+            .ok_or("Select a 3D model to export.")?;
+        if model.display == reshiki::models3d::Display::TwoD {
+            return Err("Show the molecule in 3D before exporting an animation.");
+        }
+        if self.model_stale(index) {
+            return Err("Update the 3D model before exporting an animation.");
+        }
+        Ok((atoms, index))
+    }
+
+    fn model_export_source(&self) -> Result<Source, &'static str> {
+        let (atoms, index) = self.model_export_target()?;
+        let model = self
+            .tab
+            .doc
+            .models
+            .get(index)
+            .ok_or("Select a 3D model to export.")?;
+        let label = reshiki::molecule_names::label(&self.tab.doc, &atoms)
+            .map(|label| label.text.trim().to_owned())
+            .or_else(|| {
+                self.export_stem()
+                    .filter(|_| self.tab.doc.models.len() == 1)
+            })
+            .filter(|name| !name.is_empty() && name.len() <= 64);
+        let style = super::models3d::name(model.style);
+        let subject = match &label {
+            Some(name) => format!("{name} · {style}"),
+            None => format!("3D model · {style}"),
+        };
+        Ok(Source {
+            name: label.unwrap_or_else(|| "3d-model".into()),
+            subject,
+            doc: self.tab.doc.clone(),
+            model: index,
+            motion: Motion::Model,
+            mode: PlaybackMode::Loop,
+            speed: 1.,
+            zoom: 1.,
+        })
+    }
+
     pub(super) fn gif_export_subscription(&self) -> Subscription<Message> {
-        if self
-            .gif_export
-            .as_ref()
-            .is_some_and(|dialog| matches!(dialog.stage, Stage::Rendering(..)))
-        {
-            iced::time::every(Duration::from_millis(100))
-                .map(|_| Message::GifExport(Action::Progress))
-        } else {
-            Subscription::none()
+        let Some(dialog) = &self.gif_export else {
+            return Subscription::none();
+        };
+        match (&dialog.stage, &dialog.source.motion) {
+            (Stage::Rendering(..), _) => iced::time::every(Duration::from_millis(100))
+                .map(|_| Message::GifExport(Action::Progress)),
+            (Stage::Options, Motion::Model) => model_panel::subscription(dialog),
+            _ => Subscription::none(),
         }
     }
 
@@ -431,98 +559,105 @@ impl App {
             Action::OpenIrc
                 | Action::OpenMode
                 | Action::OpenProfile
+                | Action::OpenModel
                 | Action::OpenPath(_)
                 | Action::OpenOrbitals
         ) {
             if self.gif_export.is_some() {
                 return Task::none();
             }
+            let missing = "Export needs saved frames and a matching 3D model.";
             let source = match action {
-                Action::OpenIrc => self.xtb_irc_gif_source(),
-                Action::OpenPath(_) | Action::OpenOrbitals => {
-                    match if let Action::OpenPath(id) = action {
-                        self.placed_export_source(id)
-                    } else {
-                        self.orbital_export_source()
-                    } {
-                        Ok(source) => Some(source),
-                        Err(reason) => {
-                            self.status = reason.into();
-                            self.error = true;
-                            return Task::none();
-                        }
-                    }
-                }
-                Action::OpenProfile => self.profile_export_source(),
-                _ => self.xtb_vibration_gif_source(),
+                Action::OpenIrc => self.xtb_irc_gif_source().ok_or(missing),
+                Action::OpenMode => self.xtb_vibration_gif_source().ok_or(missing),
+                Action::OpenProfile => self
+                    .profile_export_source()
+                    .ok_or("Select an energy profile to export."),
+                Action::OpenPath(id) => self.placed_export_source(id),
+                Action::OpenOrbitals => self.orbital_export_source(),
+                Action::OpenModel => self.model_export_source(),
+                _ => return Task::none(),
             };
-            if let Some(source) = source {
-                self.context_menu = None;
-                #[cfg(windows)]
-                let mp4_available = None;
-                #[cfg(target_os = "linux")]
-                let mp4_available = mp4::cached_available();
-                #[cfg(not(any(windows, target_os = "linux")))]
-                let mp4_available = Some(cfg!(target_os = "macos"));
-                let (options, format) = match &source.motion {
-                    Motion::Path(_) | Motion::Orbitals(_) => (
-                        Options {
-                            size: 720,
-                            orbital: matches!(source.motion, Motion::Orbitals(_)),
-                            plot: matches!(source.motion, Motion::Orbitals(_))
-                                && source.path().is_some_and(PathSource::has_energy),
-                            ..Options::default()
-                        },
-                        if mp4_available == Some(false) {
-                            Format::Gif
-                        } else {
-                            Background::White.preferred()
-                        },
-                    ),
-                    _ => (Options::default(), Format::Gif),
-                };
-                let id = NEXT_DIALOG.fetch_add(1, Relaxed);
-                #[cfg(windows)]
-                let probe = mp4_available.is_none();
-                #[cfg(target_os = "linux")]
-                let probe = mp4_available != Some(true);
-                #[cfg(target_os = "linux")]
-                let mp4_default = source.path().is_some();
-                self.gif_export = Some(Dialog {
-                    id,
-                    source: Arc::new(source),
-                    options,
-                    format,
-                    mp4_available,
-                    #[cfg(target_os = "linux")]
-                    mp4_default,
-                    stage: Stage::Options,
-                    waiting_for_close: false,
-                    error: None,
-                });
-                let focus = iced::widget::operation::focus(ACTION_ID);
-                #[cfg(any(windows, target_os = "linux"))]
-                if probe {
-                    let available = Task::perform(
-                        async { export_thread(mp4::available).await.unwrap_or(false) },
-                        move |ready| Message::GifExport(Action::Mp4Available(id, ready)),
-                    );
-                    return Task::batch([focus, available]);
+            let source = match source {
+                Ok(source) => source,
+                Err(reason) => {
+                    self.status = reason.into();
+                    self.error = true;
+                    return Task::none();
                 }
-                return focus;
+            };
+            self.context_menu = None;
+            #[cfg(windows)]
+            let mp4_available = None;
+            #[cfg(target_os = "linux")]
+            let mp4_available = mp4::cached_available();
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let mp4_available = Some(cfg!(target_os = "macos"));
+            let (options, format) = match &source.motion {
+                Motion::Path(_) | Motion::Orbitals(_) => (
+                    Options {
+                        size: 720,
+                        orbital: matches!(source.motion, Motion::Orbitals(_)),
+                        plot: matches!(source.motion, Motion::Orbitals(_))
+                            && source.path().is_some_and(PathSource::has_energy),
+                        ..Options::default()
+                    },
+                    if mp4_available == Some(false) {
+                        Format::Gif
+                    } else {
+                        Background::White.preferred()
+                    },
+                ),
+                Motion::Model => (
+                    Options {
+                        size: 720,
+                        ..Options::default()
+                    },
+                    Format::Gif,
+                ),
+                _ => (Options::default(), Format::Gif),
+            };
+            let id = NEXT_DIALOG.fetch_add(1, Relaxed);
+            #[cfg(windows)]
+            let probe = mp4_available.is_none();
+            #[cfg(target_os = "linux")]
+            let probe = mp4_available != Some(true);
+            #[cfg(target_os = "linux")]
+            let mp4_default = source.path().is_some();
+            self.gif_export = Some(Dialog {
+                id,
+                source: Arc::new(source),
+                options,
+                format,
+                mp4_available,
+                #[cfg(target_os = "linux")]
+                mp4_default,
+                stage: Stage::Options,
+                preview: model_panel::Preview::default(),
+                waiting_for_close: false,
+                error: None,
+            });
+            let focus = iced::widget::operation::focus(ACTION_ID);
+            #[cfg(any(windows, target_os = "linux"))]
+            if probe {
+                let available = Task::perform(
+                    async { export_thread(mp4::available).await.unwrap_or(false) },
+                    move |ready| Message::GifExport(Action::Mp4Available(id, ready)),
+                );
+                return Task::batch([focus, available]);
             }
-            self.status = if matches!(action, Action::OpenProfile) {
-                "Select an energy profile to export."
-            } else {
-                "Export needs saved frames and a matching 3D model."
-            }
-            .into();
-            self.error = true;
-            return Task::none();
+            return focus;
         }
         let Some(dialog) = &mut self.gif_export else {
             return Task::none();
         };
+        if let Action::Model(action) = action {
+            return if matches!(dialog.source.motion, Motion::Model) {
+                model_panel::update(dialog, action)
+            } else {
+                Task::none()
+            };
+        }
         if matches!(dialog.source.motion, Motion::Orbitals(_))
             && matches!(dialog.stage, Stage::Options)
             && multi::edit(&action, &mut dialog.options)
@@ -590,7 +725,12 @@ impl App {
                 return super::focus_drawing();
             }
             Action::Size(size) if matches!(dialog.stage, Stage::Options) => {
-                if [480, 720, 1080].contains(&size) {
+                let allowed: &[u16] = if matches!(dialog.source.motion, Motion::Model) {
+                    &[720, 1080]
+                } else {
+                    &[480, 720, 1080]
+                };
+                if allowed.contains(&size) {
                     dialog.options.size = size;
                 }
             }
@@ -600,15 +740,21 @@ impl App {
                 }
             }
             Action::Format(format) if matches!(dialog.stage, Stage::Options) => {
-                if Format::available().contains(&format) && dialog.offers(&Action::Format(format)) {
+                let allowed = if matches!(dialog.source.motion, Motion::Model) {
+                    Format::model_available()
+                } else {
+                    Format::available()
+                };
+                if allowed.contains(&format) && dialog.offers(&Action::Format(format)) {
                     dialog.format = format;
-                    if format != Format::Gif {
+                    if !format.supports_transparency() {
                         dialog.options.background = Background::White;
                     }
                 }
             }
             Action::Transparent(value)
-                if matches!(dialog.stage, Stage::Options) && dialog.format == Format::Gif =>
+                if matches!(dialog.stage, Stage::Options)
+                    && dialog.format.supports_transparency() =>
             {
                 dialog.options.background = if value {
                     Background::Transparent
@@ -659,6 +805,23 @@ impl App {
                         }
                     }
                 }
+                if matches!(dialog.source.motion, Motion::Model)
+                    && dialog.format == Format::PngFrames
+                {
+                    let count = dialog.source.sequence(dialog.options).len();
+                    match SeparateFiles::frames(&path, count) {
+                        Ok(files) if files.replacements() > 0 => {
+                            dialog.stage = Stage::ConfirmReplace(files);
+                            return iced::widget::operation::focus(CANCEL_ID);
+                        }
+                        Ok(files) => return dialog.start(ExportDestination::Separate(files)),
+                        Err(reason) => {
+                            dialog.stage = Stage::Options;
+                            dialog.error = Some(reason);
+                            return iced::widget::operation::focus(ACTION_ID);
+                        }
+                    }
+                }
                 return dialog.start(ExportDestination::Single(path));
             }
             Action::Replace if matches!(dialog.stage, Stage::ConfirmReplace(_)) => {
@@ -688,8 +851,13 @@ impl App {
                         super::focus_drawing()
                     };
                 }
-                let file_count = match &dialog.source.motion {
-                    Motion::Orbitals(panels) if dialog.options.multi.separate => Some(panels.len()),
+                let multi_files = match &dialog.source.motion {
+                    Motion::Orbitals(panels) if dialog.options.multi.separate => {
+                        Some((panels.len(), "orbital files"))
+                    }
+                    Motion::Model if dialog.format == Format::PngFrames => {
+                        Some((dialog.source.sequence(dialog.options).len(), "PNG frames"))
+                    }
                     _ => None,
                 };
                 let result = result.and_then(|ready| match ready {
@@ -698,12 +866,13 @@ impl App {
                 });
                 match result {
                     Ok(Some(path)) => {
-                        self.status = if let Some(count) = file_count.filter(|&n| n > 1) {
-                            let folder = path.parent().unwrap_or(Path::new("."));
-                            format!("Saved {count} orbital files in {}", folder.display())
-                        } else {
-                            format!("Saved {}", path.display())
-                        };
+                        self.status =
+                            if let Some((count, noun)) = multi_files.filter(|&(n, _)| n > 1) {
+                                let folder = path.parent().unwrap_or(Path::new("."));
+                                format!("Saved {count} {noun} in {}", folder.display())
+                            } else {
+                                format!("Saved {}", path.display())
+                            };
                         self.error = false;
                     }
                     Err(error) => {
@@ -734,7 +903,9 @@ impl App {
         let format = dialog.format.title();
         let placed = dialog.source.path().is_some();
         let multi = matches!(dialog.source.motion, Motion::Orbitals(_));
+        let model = matches!(dialog.source.motion, Motion::Model);
         let configuring_panels = multi && matches!(dialog.stage, Stage::Options);
+        let configuring_model = model && matches!(dialog.stage, Stage::Options);
         let mut content = column![
             column![
                 text("Export animation").size(16),
@@ -760,6 +931,12 @@ impl App {
             }
             (Stage::Options, Motion::Path(path)) => {
                 content = content.push(placed::controls(path, dialog));
+                true
+            }
+            (Stage::Options, Motion::Model) => {
+                content = content
+                    .push(model_panel::controls(dialog))
+                    .push(text(dialog.model_summary()).size(12).style(muted_text));
                 true
             }
             (Stage::Options, _) => {
@@ -909,15 +1086,15 @@ impl App {
         modal(
             base,
             content.into(),
-            if placed { 460. } else { 420. },
-            if configuring_panels {
+            if placed || model { 460. } else { 420. },
+            if configuring_panels || configuring_model {
                 590.
             } else if placed {
                 470.
             } else {
                 400.
             },
-            if configuring_panels {
+            if configuring_panels || configuring_model {
                 Placement::Center
             } else {
                 Placement::Fit
@@ -967,6 +1144,9 @@ fn encode_animation(
         Format::Gif => encode::save(path, options, mode, sequence, work, render),
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Format::Mp4 => mp4::save(path, options, sequence, work, render),
+        Format::Apng | Format::PngFrames => {
+            Err("Select a 3D model animation for PNG export.".into())
+        }
         Format::Glb => Err("Select a reaction-path animation for 3D export.".into()),
     }
 }
@@ -1019,6 +1199,34 @@ fn render(
         }
         Motion::Path(path_source) => {
             placed::render(path_source, source, options, format, sequence, work, path)
+        }
+        Motion::Model => {
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            let options = if format == Format::Mp4 {
+                Options {
+                    background: Background::White,
+                    ..options
+                }
+            } else {
+                options
+            };
+            let mut renderer = model::Renderer::new(source, options)?;
+            let paint = |_, sample_index| renderer.frame(sample_index);
+            let mode = if options.model.looped {
+                PlaybackMode::Loop
+            } else {
+                PlaybackMode::Once
+            };
+            match format {
+                Format::Apng => stills::apng(path, options, sequence, work, paint),
+                Format::Gif => encode::save(path, options, mode, sequence, work, paint),
+                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                Format::Mp4 => mp4::save(path, options, sequence, work, paint),
+                Format::PngFrames => {
+                    Err("PNG frames must be saved as separate numbered files.".into())
+                }
+                Format::Glb => Err("Select a reaction-path animation for 3D export.".into()),
+            }
         }
         Motion::Profile {
             id,
@@ -1119,6 +1327,8 @@ fn render(
     }
 }
 
+#[cfg(test)]
+mod model_tests;
 #[cfg(test)]
 mod profile_tests;
 

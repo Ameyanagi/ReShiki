@@ -7,14 +7,36 @@ use std::sync::Arc;
 
 pub mod arrows;
 pub mod correlation;
+pub mod export;
 pub mod figure;
 pub mod irc;
 pub mod localized;
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+pub(crate) mod movie;
 pub mod report;
 #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
 pub(crate) mod saved;
 pub mod scale;
 pub mod symmetry;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, PartialEq)]
+pub(crate) enum MovieTrack {
+    Canonical(String),
+    Localized(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, PartialEq)]
+pub(crate) struct MovieSettings {
+    pub size: [u16; 2],
+    pub fps: u16,
+    pub duration: f64,
+    pub hold: f64,
+    pub rotation: Option<[f32; 4]>,
+    pub iso: f32,
+    pub tracks: Vec<MovieTrack>,
+}
 
 /// Levels below the HOMO and above the LUMO in the frontier window.
 pub const FRONTIER: usize = 4;

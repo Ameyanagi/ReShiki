@@ -29,6 +29,9 @@ mod labels;
 mod ligands;
 #[cfg(test)]
 mod mo_diagram_tests;
+#[cfg(test)]
+mod model_tests;
+mod models;
 mod objects;
 #[cfg(test)]
 mod panel_tests;
@@ -50,6 +53,7 @@ mod tree;
 #[cfg(test)]
 mod turned_text_tests;
 pub use clipboard::write as write_clipboard;
+pub(crate) use models::model_export_notice;
 use tree::{Key, Tree};
 
 #[derive(Debug, thiserror::Error)]
@@ -269,12 +273,19 @@ pub fn has_unwritten_reactions(document: &Document) -> bool {
     if lowered.reactions.len() < document.reactions.len() {
         return true;
     }
-    // A ChemDraw step has no place for a coefficient.
+    // A step needs all its participants as editable fragments, and
+    // ChemDraw has no place for a coefficient.
     if document.reactions.iter().any(|reaction| {
         [&reaction.reactants, &reaction.products, &reaction.agents]
             .into_iter()
             .flatten()
-            .any(|participant| participant.coefficient > 1)
+            .any(|participant| {
+                participant.coefficient > 1
+                    || participant
+                        .atoms
+                        .iter()
+                        .any(|&id| crate::models3d::hides(document, id))
+            })
     }) {
         return true;
     }
@@ -293,6 +304,10 @@ pub(crate) fn write_preserving(document: &Document, options: Options<'_>) -> Res
 }
 
 pub(crate) fn check_editable_appearance(document: &Document) -> Result<()> {
+    check_visible_appearance(models::drawing(document)?.as_ref())
+}
+
+fn check_visible_appearance(document: &Document) -> Result<()> {
     if !crate::fischer::marked_centers(document).is_empty() {
         return Err(invalid(FISCHER_EXPORT_ADVICE));
     }
@@ -310,14 +325,34 @@ fn write_impl(
     preserve_drawing: bool,
     variable_labels: bool,
 ) -> Result<String> {
-    check_editable_appearance(document)?;
+    let visible = models::drawing(document)?;
+    write_visible(
+        document,
+        &visible,
+        options,
+        preserve_drawing,
+        variable_labels,
+    )
+}
+
+fn write_visible(
+    source: &Document,
+    document: &Document,
+    options: Options<'_>,
+    preserve_drawing: bool,
+    variable_labels: bool,
+) -> Result<String> {
+    check_visible_appearance(document)?;
     let original = document;
     let depth_painted = crate::depth_appearance::materialize(document);
     let document = depth_painted.as_ref();
     let resolved = crate::canvas_theme::resolved_exchange_document(document);
     let document = resolved.as_ref();
     // A catalytic cycle travels as the arrows and text it draws.
-    let (cycles, written_cycles) = crate::cycles::materialized(document);
+    let (cycles, mut written_cycles) = crate::cycles::materialized(document);
+    // Preserve the drawn arrows and labels, but never bind a cycle part to
+    // another object that has reused a hidden source atom's ID.
+    written_cycles.retain(|m| !models::has_hidden_cycle_part(source, &m.graphic));
     let document = cycles.as_ref();
     // Lab equipment travels as a group of plain curves per piece.
     let pieces = crate::equipment::placed::materialized(document);
@@ -493,6 +528,7 @@ fn write_impl(
     let mut w = Writer::new(
         document,
         original,
+        source,
         options,
         crate::palette::Palette::of(original),
     )?;
@@ -507,7 +543,9 @@ fn write_impl(
     w.marks()?;
     w.hidden_charges()?;
     w.arrows()?;
-    let reactions = w.preview_steps();
+    // Resolve complete roles before testing for an exported fragment per
+    // participant. Pruning hidden atoms first could invent a smaller reaction.
+    let reactions = w.preview_steps(source);
     // Each participant needs a fragment of its own for a step to name it.
     let fragments = if reactions.is_empty() {
         groups::Fragments::default()
@@ -583,6 +621,7 @@ fn write_impl(
             }
         }
     }
+    let model_cells = w.model_views(source, middle)?;
     w.crossings(middle)?;
     w.groups()?;
     w.abbreviations()?;
@@ -629,8 +668,19 @@ fn write_impl(
         }
     }
     let payload = w.cycles(&written_cycles)?;
-    w.tables()?;
+    w.tables(model_cells)?;
     w.reaction_schemes(reactions, &fragments)?;
+    if source
+        .models
+        .iter()
+        .any(|m| m.display != crate::models3d::Display::TwoD)
+    {
+        for key in w.tree.descendants(w.page)? {
+            if w.z(key)?.is_some_and(|z| z > i16::MAX as usize) {
+                return Err(Error::Limit);
+            }
+        }
+    }
     let (_, hi) = w.painted_bounds;
     let right = (hi.x * w.scale + w.shift.x + 30.).ceil().max(612.);
     let bottom = (hi.y * w.scale + w.shift.y + 30.).ceil().max(792.);
@@ -673,6 +723,7 @@ impl<'a> Writer<'a> {
     fn new(
         doc: &'a Document,
         original: &'a Document,
+        source: &Document,
         options: Options<'a>,
         palette: crate::palette::Palette,
     ) -> Result<Self> {
@@ -738,7 +789,7 @@ impl<'a> Writer<'a> {
                     .reduce(f64::min)
                     .unwrap_or(0.),
         };
-        let (lo, hi) = crate::scene::bounds(&crate::scene::primitives(original));
+        let (lo, hi) = crate::scene::bounds(&crate::scene::primitives(source));
         let painted_bounds = (P::from(lo), P::from(hi));
         for (coordinate, translation) in [
             (painted_bounds.0.x, &mut shift.x),

@@ -1098,6 +1098,82 @@ pub(crate) const TS_RSK: CommandSpec = CommandSpec {
     ..TS
 };
 
+pub(crate) const TS_MOVIE: CommandSpec = CommandSpec {
+    name: "ts --animate",
+    usage: "reshiki --cli ts --from DIR|FILE.rsk --animate FILE.mp4 [--result N]
+    [--orbital NAME]... [--localized NAME]... [--iso VALUE]
+    [--size WIDTHxHEIGHT] [--camera W,X,Y,Z|fit-reacting-atoms] [--background white]
+    [--fps N] [--duration SECONDS] [--ts-hold SECONDS] [--posters DIR]",
+    options: &[
+        ts_option(
+            "--from",
+            Some("PATH"),
+            "Read a ts --out-dir with report.json and irc-path.json, or a full .rsk save.",
+        ),
+        ts_option(
+            "--animate",
+            Some("FILE.mp4"),
+            "Create a new H.264 video of the reaction path.",
+        ),
+        ts_option(
+            "--result",
+            Some("N"),
+            "Pick the zero-based calculation index in a drawing with several paths.",
+        ),
+        ts_option(
+            "--orbital",
+            Some("NAME"),
+            "Show a TS level such as HOMO-1 or a canonical track name. Repeat for more panels.",
+        ),
+        ts_option(
+            "--localized",
+            Some("NAME"),
+            "Show a localized track by label or one-based rank. Repeat for more panels.",
+        ),
+        ts_option(
+            "--iso",
+            Some("VALUE"),
+            "Use the same isovalue for all panels (default 0.05).",
+        ),
+        ts_option(
+            "--size",
+            Some("WIDTHxHEIGHT"),
+            "Use even pixel dimensions (default 1920x1080, up to 3840x2160).",
+        ),
+        ts_option(
+            "--camera",
+            Some("VIEW"),
+            "Use a W,X,Y,Z quaternion or fit-reacting-atoms (default).",
+        ),
+        ts_option(
+            "--background",
+            Some("white"),
+            "Use white paper. H.264 has no transparent background.",
+        ),
+        ts_option(
+            "--fps",
+            Some("N"),
+            "Set the frame rate from 1 to 60 (default 30).",
+        ),
+        ts_option(
+            "--duration",
+            Some("SECONDS"),
+            "Set the total running time, including the pause (default 6, maximum 60).",
+        ),
+        ts_option(
+            "--ts-hold",
+            Some("SECONDS"),
+            "Hold the saddle for this long (default 0.6).",
+        ),
+        ts_option(
+            "--posters",
+            Some("DIR"),
+            "Save R.png, TS.png and P.png beside each other in this directory.",
+        ),
+    ],
+    ..TS
+};
+
 const SCHEME: CommandSpec = CommandSpec {
     name: "scheme",
     summary: "Calculate a reaction scheme and place its energy profile in a drawing",
@@ -1799,6 +1875,14 @@ failure, unverified candidate or endpoint-only result, and 2 for usage or\n\
 review errors. The drawing is saved only when there is a result to store.\n",
         TS_RSK.usage,
         option_help(&TS_RSK, 28),
+    ));
+    text.push_str(&format!(
+        "\nReaction-path movie\n\nUsage: {}\n\n\
+Show the structure or up to four synchronized orbital panels in argument order.\n\
+The profile shows kcal/mol relative to the optimized reactant. Use path-orbitals\n\
+to find orbital names and localized ranks. Output files must be new.\n\n{}",
+        TS_MOVIE.usage,
+        option_help(&TS_MOVIE, 28),
     ));
     text
 }

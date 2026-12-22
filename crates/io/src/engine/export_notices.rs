@@ -110,6 +110,7 @@ fn drawing_losses(
         notices.extend(crate::exchange::drawing::energy_profile_export_notice(
             appearance,
         ));
+        notices.extend(crate::exchange::drawing::model_export_notice(appearance));
         notices.extend(chemdraw_lacks(appearance, format));
     }
     // Preparation can change appearance, so rear opacity reads the source document.
@@ -122,7 +123,14 @@ fn drawing_losses(
 }
 
 pub(crate) fn coordination_notices(document: &Document, format: &str, notices: &mut Vec<String>) {
-    if document.bonds.iter().any(|bond| bond.is_projected_dative()) {
+    let exported = |bond: &crate::document::Bond| {
+        !matches!(format, "cdxml" | "cdx") || !crate::models3d::hides(document, bond.a)
+    };
+    if document
+        .bonds
+        .iter()
+        .any(|bond| bond.is_projected_dative() && exported(bond))
+    {
         match format {
             "mol" => notices.push(DATIVE_MOL_NOTICE.into()),
             "cdxml" | "cdx" => notices.push(DATIVE_CDX_NOTICE.into()),
@@ -132,7 +140,7 @@ pub(crate) fn coordination_notices(document: &Document, format: &str, notices: &
     if document
         .bonds
         .iter()
-        .any(|bond| bond.is_dative() && bond.display == "solid")
+        .any(|bond| bond.is_dative() && bond.display == "solid" && exported(bond))
     {
         match format {
             "mol" => notices.push("MOL keeps donor direction and metal charge. It omits the solid coordination line style.".into()),
@@ -156,7 +164,7 @@ fn chemdraw_lacks(document: &Document, format: &str) -> Option<String> {
     let purposes: Vec<_> = [Purpose::Reference, Purpose::Illustration]
         .into_iter()
         .filter(|p| {
-            document.atoms.iter().any(|a| a.purpose == *p)
+            document.atoms.iter().any(|a| a.purpose == *p && !crate::models3d::hides(&document, a.id))
                 // An arrow through nodes opens again as a path.
                 || document
                     .arrows

@@ -111,6 +111,8 @@ explains how the crates and modules fit together.
 - `src/app/gif_export.rs`: Desktop export for molecular previews and placed figures.
 - `src/app/gif_export/encode.rs`
 - `src/app/gif_export/frame_cache.rs`: Keep finished frames through their last use in holds and reverse passes.
+- `src/app/gif_export/model.rs`: One molecular model, painted through the same SVG renderer as its thumbnail.
+- `src/app/gif_export/model_panel.rs`: Options and a live preview for animating one molecular model.
 - `src/app/gif_export/mp4.rs`: Safe, cancellable MP4 export with atomic destination replacement.
 - `src/app/gif_export/multi.rs`: Synchronized orbital panels and separate-file animation jobs.
 - `src/app/gif_export/nv12.rs`: Pixel layout and color conversion shared by the native H.264 encoders.
@@ -118,6 +120,7 @@ explains how the crates and modules fit together.
 - `src/app/gif_export/orbital_raster.rs`: Labeled orbital panels sharing one synchronized raster animation frame.
 - `src/app/gif_export/placed.rs`: Options, timing and rendering for a placed reaction-path export.
 - `src/app/gif_export/publication.rs`: Staged animation files and publication after the window accepts a completed job.
+- `src/app/gif_export/stills.rs`: Full-size, straight-alpha PNG frames, encoded one at a time.
 - `src/app/github.rs`: GitHub in the editor
 - `src/app/github/account.rs`: The sign-in dialog
 - `src/app/github/compare.rs`: Two versions of a drawing side by side, with what changed marked by kind
@@ -168,6 +171,7 @@ explains how the crates and modules fit together.
 - `src/app/mlip.rs`: Machine Learning Potential (OrbMol / Orb-v3) management for Settings
 - `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
+- `src/app/models3d/polyhedra.rs`: Coordination polyhedra choices for a crystal's 3D model (#1227).
 - `src/app/models3d/refine.rs`: Drive a starting-geometry refinement and keep its progress attached to the model job.
 - `src/app/models3d/selection.rs`: A linked model frame can be selected independently of its source drawing.
 - `src/app/models3d/thumbnail.rs`: Prepared ball-and-stick thumbnails using the paper's model renderer.
@@ -496,6 +500,8 @@ explains how the crates and modules fit together.
 - `src/cli/host.rs`: The in-process `HeadlessHost` a CLI command runs on, called through `ToolHost::call` like `reshiki --mcp` calls it.
 - `src/cli/io.rs`: The CLI's file and standard-input access
 - `src/cli/mcp_usage.rs`: Shared MCP help and heap limits for headless entry points.
+- `src/cli/movie.rs`: Turn an existing traced IRC into a movie without opening a window.
+- `src/cli/movie_input.rs`: Full IRC geometries and their optimized reactant energy for movie export.
 - `src/cli/name.rs`: `reshiki --cli name`
 - `src/cli/path_orbitals.rs`: `path-orbitals`
 - `src/cli/pieces.rs`: `reshiki --cli pieces`
@@ -585,9 +591,13 @@ explains how the crates and modules fit together.
 - `src/path_orbitals.rs`: What the Path tab shows for a transition-state path's orbitals, without the window
 - `src/path_orbitals/arrows.rs`: Editable electron-flow arrows from the localized tracks of a saved path.
 - `src/path_orbitals/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
+- `src/path_orbitals/export.rs`: Phase-aligned orbital surfaces and camera fit for path previews and movies.
 - `src/path_orbitals/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/path_orbitals/irc.rs`: A transition-state report's IRC as the path the Path tab and `ts --out-dir` keep.
 - `src/path_orbitals/localized.rs`: IBO track names in the calculation's format, with the path's atom names.
+- `src/path_orbitals/movie.rs`: Fixed-camera reaction films.
+- `src/path_orbitals/movie/layout.rs`: Compose 16:9 white publication-quality movie frames for reaction-path orbitals.
+- `src/path_orbitals/movie/legend.rs`: The energy timeline and readout under each frame of a reaction-path movie.
 - `src/path_orbitals/report.rs`: What `reshiki --cli path-orbitals` reports for a path whose orbitals are computed
 - `src/path_orbitals/saved.rs`: Select a saved search for a path report, movie or editable electron-flow arrows.
 - `src/path_orbitals/scale.rs`: Round axis intervals shared by the Path plot and GIF export.
@@ -929,6 +939,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/exchange/drawing/groups.rs`
 - `crates/io/src/exchange/drawing/labels.rs`
 - `crates/io/src/exchange/drawing/ligands.rs`: Hidden-charge and aromatic-ligand presentation using native CDX symbols.
+- `crates/io/src/exchange/drawing/models.rs`: A ChemDraw model is one group of ordinary shapes in projection order.
 - `crates/io/src/exchange/drawing/objects.rs`
 - `crates/io/src/exchange/drawing/partial_charges.rs`
 - `crates/io/src/exchange/drawing/reaction_goldens.rs`: Reproducible editable reaction drawings for before/after reader checks.
@@ -1209,6 +1220,8 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/ellipsoids.rs`: ORTEP displacement ellipsoids in Cartesian ångström and their exact silhouettes.
 - `crates/model/src/models3d/export_geometry.rs`: Static molecular solids shared by the 3D file exporters.
 - `crates/model/src/models3d/polish.rs`: Persistent generated chemistry, separate from the live source drawing.
+- `crates/model/src/models3d/polyhedra.rs`: Coordination shells in the original lattice, independent of display copies.
+- `crates/model/src/models3d/polyhedron_view.rs`: Place one coordination shell at each displayed copy of its centre.
 - `crates/model/src/models3d/reaction_row.rs`: Align the models of a reaction beneath its drawing.
 - `crates/model/src/models3d/surface.rs`: Orbital isosurfaces drawn as vector shapes in a 3D model (see docs/plans/xtb-surfaces.md).
 - `crates/model/src/models3d/surface/draw.rs`: Orbital meshes and their projection into a model's picture.
@@ -1514,6 +1527,7 @@ explains how the crates and modules fit together.
 - `native/windows/src/lib.rs`: Safe entry points for the editor.
 - `native/windows/src/metafile_worker.rs`: Native file playback is isolated from the editor and bounded by a Windows job, including allocations GDI+ makes outside the Rust global allocator.
 - `native/windows/src/mp4.rs`: H.264 movies written with the Windows Media Foundation sink writer.
+- `native/windows/src/mp4/fast_start.rs`: Media Foundation can accept the fast-start attribute and still put the index last.
 - `native/windows/src/mp4/foundation.rs`: Optional Media Foundation entry points.
 - `native/windows/src/ole.rs`: Out-of-process OLE embedding.
 - `native/windows/src/ole/embedded.rs`: Read embedded ChemDraw's root CONTENTS stream without activating its server.
