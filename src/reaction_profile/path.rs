@@ -422,6 +422,28 @@ fn profile_levels(plan: &Plan, report: &Report, gibbs: bool) -> Option<Vec<(Leve
             Some(if incoming.is_some() { delta } else { 0. })
         });
     }
+    // Choose electronic energies if this retains the scheme's detached zero.
+    // Standalone searches above use their own optimized endpoints.
+    if gibbs
+        && let Some(RestingState::Detached {
+            species,
+            complement,
+        }) = &plan.reference
+    {
+        let available = |free| {
+            std::iter::once(*species)
+                .chain(complement.iter().map(|term| term.species))
+                .all(|i| {
+                    report
+                        .species(i)
+                        .and_then(|s| species_energy(s, free))
+                        .is_some()
+                })
+        };
+        if !available(true) && available(false) {
+            return None;
+        }
+    }
     let mut reference = None;
     energy_levels(plan, report, |level, _| {
         let energy = sum_energy(level.terms(), |index| {

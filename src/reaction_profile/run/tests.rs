@@ -273,7 +273,7 @@ fn first_accepted_map_updates_the_energy_only_profile_in_place() {
     let mut step = path::StepValue::empty(arrow, options.level);
     step.energy = Some(0.);
     let report = Report {
-        species: vec![minimum(original, &plan.species[0], 0, &options, &cancel).unwrap()],
+        species: vec![minimum(original, &plan.species[0], 0, &options, &cancel, |_| {}).unwrap()],
         steps: vec![Some(step)],
     };
     let second =
@@ -363,7 +363,15 @@ fn a_calculation_only_product_cannot_own_a_two_to_two_search() {
 fn discovered_single_scheme_uses_separated_minima_and_standalone_uses_complexes() {
     let (doc, options) = water_scheme();
     let plan = selected_plan(&doc, &[doc.arrows[0].id], false).unwrap();
-    let species = minimum(&doc, &plan.species[0], 0, &options, &Cancel::default()).unwrap();
+    let species = minimum(
+        &doc,
+        &plan.species[0],
+        0,
+        &options,
+        &Cancel::default(),
+        |_| {},
+    )
+    .unwrap();
     let end = |energy| DiscoveredMinimum {
         drawn: None,
         frame: species.frame.clone(),

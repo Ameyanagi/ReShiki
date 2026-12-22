@@ -142,7 +142,8 @@ async fn compute(
             let stored = selected.stored;
             let drawn = arrows::preflight(&doc, &stored.result, stored.attachment)
                 .map_err(CliError::Failed)?;
-            drawing = Some((drawn, doc, crate::document::View::read(&bytes)));
+            let cache = (selected.path.orbitals.clone(), stored.keep_full);
+            drawing = Some((drawn, cache, doc, crate::document::View::read(&bytes)));
         }
         data
     };
@@ -209,7 +210,7 @@ async fn compute(
             view.key()
         );
     }
-    if let (Some(file), Some(name), Some((drawn, mut doc, camera))) =
+    if let (Some(file), Some(name), Some((drawn, (cache, keep_full), mut doc, camera))) =
         (arrows_file, &command.place_arrows, drawing)
     {
         let names = arrows::atom_names(&doc, &path.trajectory.numbers, &drawn);
@@ -228,6 +229,13 @@ async fn compute(
                     }),
             ));
         }
+        // Sampling detaches the working path from the selected result.
+        // Save its diagram with the drawing's usual full or light policy.
+        cache.publish(if keep_full {
+            plot.diagram.clone()
+        } else {
+            std::sync::Arc::new(plot.diagram.light())
+        });
         doc.validate().map_err(CliError::Failed)?;
         write(
             file,

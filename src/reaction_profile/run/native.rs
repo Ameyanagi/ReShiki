@@ -134,8 +134,13 @@ pub fn calculate_scheme(
             plan.species.len(),
             species.label
         ));
-        let value = minimum(doc, species, index, options, cancel)
-            .map_err(|reason| format!("{}: {reason}", species.label))?;
+        let value = minimum(doc, species, index, options, cancel, |reason| {
+            plan.notes.push(format!(
+                "{}: frequencies unavailable. {reason}",
+                species.label
+            ));
+        })
+        .map_err(|reason| format!("{}: {reason}", species.label))?;
         report.species.push(value);
     }
     let drawings = options.barriers.then(|| Drawings::new(doc));
@@ -267,6 +272,7 @@ fn minimum(
     index: usize,
     options: &Options,
     cancel: &Cancel,
+    note: impl FnOnce(String),
 ) -> Result<path::SpeciesValue, String> {
     let level = options.level;
     for atoms in &species.instances {
@@ -302,7 +308,8 @@ fn minimum(
     } else {
         CalcTask::Optimize
     };
-    let (launch, frame, result) = optimize(drawing, &input, task, level, options.threads, cancel)?;
+    let (launch, frame, result) =
+        optimize(drawing, &input, task, level, options.threads, cancel, note)?;
     Ok(path::SpeciesValue {
         species: index,
         level,
@@ -319,6 +326,7 @@ fn optimize(
     level: Level,
     threads: u32,
     cancel: &Cancel,
+    note: impl FnOnce(String),
 ) -> Result<(Launch, qcdata::Frame, qcdata::CalcResult), String> {
     let mut config = reaction_energy::job_config(input, task, level, threads.max(1));
     config.tight = true;
@@ -333,19 +341,32 @@ fn optimize(
     )
     .map_err(|error| error.to_string())?
     .launch;
-    if launch.frame.numbers.len() > task.limit() {
+    let oversized =
+        task.frequencies() && launch.frame.numbers.len() > CalcTask::Frequencies.limit();
+    if oversized {
+        config.task = CalcTask::Optimize;
+    }
+    if launch.frame.numbers.len() > config.task.limit() {
         return Err(format!(
             "{} accepts up to {} atoms",
-            task.label(),
-            task.limit()
+            config.task.label(),
+            config.task.limit()
         ));
     }
     let job = calculation_result::job(&config, &mut launch);
     let started = Instant::now();
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let report =
-        reshiki_xtb_jobs::run::run(&exe, job, cancel, |_| {}).map_err(|e| e.to_string())?;
+    let (report, frequency_error) =
+        reshiki_xtb_jobs::run::run_minimum(&exe, job, cancel).map_err(|e| e.to_string())?;
     check_cancel(cancel)?;
+    if oversized {
+        note(format!(
+            "The frequency limit is {} atoms.",
+            CalcTask::Frequencies.limit()
+        ));
+    } else if let Some(reason) = frequency_error {
+        note(reason);
+    }
     if !report.converged {
         return Err(format!(
             "Optimization did not converge after {} steps",
@@ -467,6 +488,7 @@ fn search_start(
                             request.level,
                             threads,
                             cancel,
+                            |_| {},
                         )?;
                         Ok((Arc::new(frame), launch.atoms))
                     })

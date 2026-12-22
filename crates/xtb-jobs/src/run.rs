@@ -211,10 +211,30 @@ pub fn run_with_spin(
     execute(executable, job.into(), cancel, on_event).map(Completed::with_spin)
 }
 
+/// Keep a scheme's optimized electronic minimum if its optional vibrational
+/// analysis fails. Both evaluations use the same coordinates and worker.
+pub fn run_minimum(
+    executable: &Path,
+    job: Job,
+    cancel: &Cancel,
+) -> Result<(Report, Option<String>), Failure> {
+    execute(
+        executable,
+        Run {
+            job,
+            capture: Capture::KeepMinimum,
+        },
+        cancel,
+        |_| {},
+    )
+    .map(|completed| (completed.report, completed.frequency_error))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Capture {
     FinalOnly,
     Coordinates,
+    KeepMinimum,
     WithGradients,
 }
 
@@ -234,6 +254,7 @@ impl From<Job> for Run {
 
 pub(crate) struct Completed {
     report: Report,
+    frequency_error: Option<String>,
     spin_warning: Option<String>,
     gradients: StepGradients,
 }
@@ -416,15 +437,28 @@ pub(crate) fn run_on(
         None
     };
     let final_xyz = outcome.as_ref().map(|outcome| outcome.positions.as_slice());
-    // One evaluation gives the stored energy, gradient and properties.
-    let final_request = final_request(&job, final_xyz);
-    if job.frequencies {
-        on_event(Event::Hessian);
-    }
-    let computed = session
-        .compute(&final_request, cancel)
-        .map_err(worker_failure)?;
-    evaluations.push(Evaluation::from(&computed));
+    let mut request = final_request(&job, final_xyz);
+    let mut evaluate = |request: &Compute| {
+        if request.hessian.is_some() {
+            on_event(Event::Hessian);
+        }
+        let computed = session.compute(request, cancel)?;
+        evaluations.push(Evaluation::from(&computed));
+        Ok(computed)
+    };
+    // A separate electronic result lets the scheme keep a minimum if the
+    // optional Hessian fails. Use the same worker, coordinates and GFN-FF topology.
+    let minimum = if capture == Capture::KeepMinimum
+        && let Some(hessian) = request.hessian.take()
+    {
+        let electronic = evaluate(&request).map_err(worker_failure)?;
+        request.hessian = Some(hessian);
+        Some(electronic)
+    } else {
+        None
+    };
+    let (computed, frequency_error) =
+        final_properties(evaluate(&request), minimum).map_err(worker_failure)?;
     let energy = computed.energy;
     let positions = final_xyz.map_or_else(|| open.positions, angstroms);
     let converged = outcome
@@ -464,6 +498,7 @@ pub(crate) fn run_on(
     };
     Ok(Completed {
         report,
+        frequency_error,
         spin_warning,
         gradients: history.gradients,
     })
@@ -507,6 +542,27 @@ fn options(job: &Job) -> Options {
         options.max_steps = max_steps;
     }
     options
+}
+
+fn final_properties(
+    result: Result<Computed, Error>,
+    minimum: Option<Computed>,
+) -> Result<(Computed, Option<String>), Error> {
+    // The electronic result was validated before the optional Hessian ran.
+    // Report a failed frequency job even if its worker reached a resource limit.
+    match (result, minimum) {
+        (
+            Err(
+                error @ (Error::Engine { .. }
+                | Error::Limit(_)
+                | Error::Unsupported(_)
+                | Error::Timeout
+                | Error::Exited { .. }),
+            ),
+            Some(electronic),
+        ) => Ok((electronic, Some(error.to_string()))),
+        (result, _) => result.map(|value| (value, None)),
+    }
 }
 
 fn final_request(job: &Job, positions: Option<&[f64]>) -> Compute {
@@ -932,6 +988,33 @@ pub(super) mod tests {
             Optimizer::for_system(job.numbers.len(), true),
             Optimizer::Lbfgs
         );
+    }
+
+    #[test]
+    fn scheme_keeps_the_minimum_only_on_a_frequency_calculation_failure() {
+        let run = |response| final_properties(response, Some(example_computed(-5., 3.)));
+        for error in [
+            Error::Engine {
+                kind: ErrorKind::Scf,
+                message: "Hessian failed".into(),
+            },
+            Error::Limit("Memory limit".into()),
+            Error::Timeout,
+        ] {
+            let message = error.to_string();
+            let (minimum, warning) = run(Err(error)).unwrap();
+            assert_eq!(minimum.energy, -5.);
+            assert_eq!(warning, Some(message));
+        }
+        let (full, warning) = run(Ok(example_computed(-5.1, 3.))).unwrap();
+        assert_eq!(full.energy, -5.1);
+        assert!(warning.is_none());
+        assert!(matches!(run(Err(Error::Cancelled)), Err(Error::Cancelled)));
+        assert!(matches!(
+            run(Err(Error::Protocol("bad response".into()))),
+            Err(Error::Protocol(_))
+        ));
+        assert!(final_properties(Err(Error::Timeout), None).is_err());
     }
 
     #[test]
