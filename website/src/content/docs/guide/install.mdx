@@ -18,6 +18,23 @@ Apple Silicon and Intel Macs require macOS 14 or later. Windows requires Windows
 
 [All downloads and SHA-256 checksums](https://github.com/Ameyanagi/ReShiki/releases/latest) · [Windows setup help](#windows-setup) · [File compatibility](#file-compatibility)
 
+### Homebrew on macOS
+
+Install the stable app and the `reshiki` command together on Apple Silicon or Intel.
+Homebrew chooses the disk image for your Mac.
+
+```sh
+brew install --cask ameyanagi/tap/reshiki
+```
+
+If Homebrew asks for trust, run `brew tap ameyanagi/tap`, review the
+[ReShiki cask](https://github.com/Ameyanagi/homebrew-tap/blob/main/Casks/reshiki.rb),
+then run `brew trust --cask ameyanagi/tap/reshiki` and repeat the install command.
+
+Open ReShiki from Applications. In Terminal, `reshiki --cli info` reports the
+installed version. To remove the app and command while keeping your settings
+and recovery drafts, quit ReShiki and run `brew uninstall --cask ameyanagi/tap/reshiki`.
+
 ## 2. Start drawing
 
 [Draw your first molecule →](/guide/first-molecule/)
