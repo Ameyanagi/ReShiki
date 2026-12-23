@@ -905,12 +905,18 @@ async fn rigid_partial_orbital_drag_matches_whole_preview_and_reuses_tiles() {
         demo_on_this_thread(Some(&format!("pi,look=shaded,opacity={opacity}"))).unwrap();
         let mut state = State::default();
         let mut reference = State::default();
-        for (frame, dx) in [12., 24., 48.].into_iter().enumerate() {
+        for (frame, dx) in [12., 12.5, 24., 48.].into_iter().enumerate() {
             drag(&mut state, dx);
             drag(&mut reference, dx);
+            DRAG_ROUTES.set([0; 5]);
             models3d::TILE_RENDERS.set(0);
             render::DRAWN_PRIMITIVES.set(0);
             let retained = shot(&state, true);
+            assert_eq!(
+                DRAG_ROUTES.get(),
+                [0, 0, 1, 0, 0],
+                "opacity={opacity}, dx={dx} must use rigid non-figure model fragment"
+            );
             {
                 let cache = state.scene.borrow();
                 let scene = cache
@@ -1054,7 +1060,7 @@ fn placed_below(fixture: &[u8]) -> Document {
     doc
 }
 
-fn placed_cube_figure() -> Document {
+pub(super) fn placed_cube_figure() -> Document {
     use reshiki::models3d::surface::{
         draw,
         volume::{Esp, EspUnits, Field, FieldData, Kind, Lattice, Panel, Volume, esp_labels},

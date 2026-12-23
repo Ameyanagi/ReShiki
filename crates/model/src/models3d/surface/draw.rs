@@ -1225,28 +1225,23 @@ fn prepare(
     paint: &SurfacePaint,
 ) -> (Prepared, Option<Primitive>) {
     let prepared = Prepared::new(meshes, model, view, look, paint);
-    let primitive = prepared.paint(paint, view.scale);
+    let mut primitive = prepared.paint(paint, view.scale);
+    if !model.turning
+        && let Some(Primitive::Surface { groups }) = &mut primitive
+    {
+        // Quantize fitted paths before caching. Mesh coordinates stay exact.
+        for group in groups {
+            group.align_to_grid(Point::default());
+        }
+    }
     (prepared, primitive)
 }
 
 fn translated(primitive: &Primitive, dx: f32, dy: f32) -> Primitive {
     let mut moved = primitive.clone();
     if let Primitive::Surface { groups } = &mut moved {
-        let move_path = |path: &mut [crate::graphics::PathCommand]| {
-            for command in path {
-                *command = command.map(|p| p.offset(dx, dy));
-            }
-        };
         for group in groups {
-            for fill in &mut group.fills {
-                move_path(&mut fill.region);
-                for (path, _) in &mut fill.tones {
-                    move_path(path);
-                }
-            }
-            for stroke in &mut group.strokes {
-                move_path(&mut stroke.paths);
-            }
+            group.map_points(|p| p.offset(dx, dy));
         }
     }
     moved

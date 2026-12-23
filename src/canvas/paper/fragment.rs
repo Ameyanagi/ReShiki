@@ -113,6 +113,21 @@ impl ScenePart {
         }
     }
 
+    fn from_ink(scene: Rc<[Primitive]>) -> Self {
+        let mut layout = Vec::new();
+        for p in scene.iter() {
+            push_ink(p, &mut layout);
+        }
+        Self {
+            geometry: Default::default(),
+            layout,
+            index: None,
+            markers: Rc::default(),
+            scene,
+        }
+        .indexed()
+    }
+
     fn band(ink: &[Primitive]) -> Rc<Self> {
         Rc::new(Self {
             scene: ink.into(),
@@ -260,6 +275,7 @@ impl Footprint {
 /// Both paint bands and the selection at the beginning of one rigid figure drag.
 pub(in crate::canvas) struct FigurePlan {
     remainder: Rc<ScenePart>,
+    after: Option<Rc<ScenePart>>,
     moving: Rc<[Primitive]>,
     pub(super) markers: Rc<Markers>,
     pub selection: Option<SelectionBox>,
@@ -284,18 +300,24 @@ impl FigurePlan {
         if !can_split_artwork(base) {
             return None;
         }
-        let (remainder, moving, footprint, selection, markers) = match target {
+        let (remainder, after, moving, footprint, selection, markers) = match target {
             FigureTarget::Artwork(ids) => {
                 let part = independent_artwork(base, ids)?;
-                let (rest, moving, mut footprint) = if part.atoms.is_empty() {
+                let (rest, after, moving, mut footprint) = if part.atoms.is_empty() {
                     // A table's wrapped cell ink and clip are emitted at the
                     // table's paint site, in their original document context.
                     let (rest, moving) = target.layers(base, &cache.plots)?;
+                    let (before, after) = split_layer_bands(base, rest, &moving, &cache.plots)?;
                     let mut footprint = Vec::new();
                     for primitive in &moving {
                         push_ink(primitive, &mut footprint);
                     }
-                    (ScenePart::from_scene(base, rest.into()), moving, footprint)
+                    (
+                        ScenePart::from_scene(base, before.into()),
+                        after.map(|ink| Rc::new(ScenePart::from_ink(ink.into()))),
+                        moving,
+                        footprint,
+                    )
                 } else {
                     // Bonds of different molecules can share a single path.
                     // Build the two complete components in source coordinates.
@@ -307,9 +329,15 @@ impl FigurePlan {
                     let rest = reshiki::editing::drag_selection(base, &kept)?;
                     let moving = scene::drag_component(base, &part)?;
                     let stationary = scene::drag_component(base, &rest)?;
+                    if moving.iter().any(splits_layer)
+                        && stationary_overlaps_removed_split(base, &selected, false, None, camera)
+                    {
+                        return None;
+                    }
                     let footprint = layout(&part, &moving);
                     (
                         ScenePart::from_scene(&rest, stationary.into()),
+                        None,
                         moving,
                         footprint,
                     )
@@ -325,6 +353,7 @@ impl FigurePlan {
                 footprint.extend(part.annotations.iter().map(|a| a.bounds()));
                 (
                     rest.indexed(),
+                    after,
                     moving,
                     footprint,
                     cache.selection(base, ids, camera, bounds),
@@ -341,12 +370,22 @@ impl FigurePlan {
                 }
                 let model = reshiki::models3d::model_of(base, *id)?;
                 let (rest, moving) = target.layers(base, &cache.plots)?;
+                let (before, after) = if !base.arrows.is_empty()
+                    || !base.annotations.is_empty()
+                    || base.graphics.iter().any(|g| g.layer >= 0)
+                    || base.models.len() > 1
+                {
+                    split_layer_bands(base, rest, &moving, &cache.plots)?
+                } else {
+                    (rest, None)
+                };
                 let footprint = vec![
                     scene::bounds(&moving),
                     reshiki::models3d::frame_with_panels(base, model)?,
                 ];
                 (
-                    ScenePart::from_scene(base, rest.into()).indexed(),
+                    ScenePart::from_scene(base, before.into()).indexed(),
+                    after.map(|ink| Rc::new(ScenePart::from_ink(ink.into()))),
                     moving,
                     footprint,
                     Some(SelectionBox::model_view(base, *id, camera, bounds)?),
@@ -357,6 +396,7 @@ impl FigurePlan {
         let footprint = Footprint::new(footprint)?;
         Some(Self {
             remainder: Rc::new(remainder),
+            after,
             moving: moving.into(),
             markers,
             selection,
@@ -413,7 +453,13 @@ impl FigurePlan {
             3.
         } / camera.zoom
             + self.label_margin;
-        let apart = |d| self.footprint.clear_of(&self.remainder, d, margin);
+        let apart = |d| {
+            self.footprint.clear_of(&self.remainder, d, margin)
+                && self
+                    .after
+                    .as_ref()
+                    .is_none_or(|after| self.footprint.clear_of(after, d, margin))
+        };
         // Drawing disjoint bands commutes. At either contact, return to the
         // original ordered painter, including all crossing and knockout passes.
         let origin_clear = match self.origin_clear.get() {
@@ -429,7 +475,7 @@ impl FigurePlan {
             scene: self.moving.clone(),
             shift: Some(delta),
             peers: None,
-            after: None,
+            after: self.after.clone(),
             figure: Some(self.clone()),
         })
     }
@@ -584,12 +630,21 @@ impl Fragment {
         {
             return None;
         }
-        let (part, excluded) = if let Some((piece, original)) = appended_piece(base, preview) {
+        let (part, excluded, appended_rank) = if let Some((piece, original)) =
+            appended_piece(base, preview)
+        {
             if !changed_atoms(base, preview, original)?.is_empty() {
                 return None;
             }
             let part = reshiki::editing::preserved_expansion_selection(preview, &[piece]).ok()?;
-            (part, Vec::new())
+            let rank = preview.graphics.last().map(|g| {
+                (
+                    if g.layer < 0 { 0 } else { 4 },
+                    g.layer,
+                    base.graphics.len(),
+                )
+            });
+            (part, Vec::new(), rank)
         } else {
             let atoms = molecules(
                 base,
@@ -611,7 +666,7 @@ impl Fragment {
             let drawn: HashSet<_> = part.object_ids().chain(atoms).collect();
             let mut excluded: Vec<_> = base.object_ids().filter(|id| drawn.contains(id)).collect();
             excluded.sort_unstable();
-            (part, excluded)
+            (part, excluded, None)
         };
         // The rigid translation plan was unavailable. A deforming 2D
         // component needs fresh ink; a moving model must translate as a unit.
@@ -636,6 +691,18 @@ impl Fragment {
             let boxes = layout(&part, &scene);
             (scene, boxes, None)
         };
+        if scene.iter().any(splits_layer) {
+            let excluded_set: HashSet<_> = excluded.iter().copied().collect();
+            if stationary_overlaps_removed_split(
+                base,
+                &excluded_set,
+                !part.models.is_empty(),
+                appended_rank,
+                camera,
+            ) {
+                return None;
+            }
+        }
         // A pixel of antialiasing and a little more for estimated text widths,
         // plus the gap automatic hydrogens, charges and group labels keep from
         // other ink: 0.12 of their font size.
@@ -896,6 +963,213 @@ fn push_ink(p: &Primitive, ink: &mut Vec<(World, World)>) {
         }
         p => ink.push(scene::bounds(std::slice::from_ref(p))),
     }
+}
+
+fn splits_layer(p: &Primitive) -> bool {
+    match p {
+        p if crate::canvas::models3d::is_model(p) => true,
+        Primitive::Picture(_) => true,
+        Primitive::Opacity { primitive, .. } => splits_layer(primitive),
+        Primitive::MoLevel { primitives, .. } => primitives.iter().any(splits_layer),
+        _ => false,
+    }
+}
+
+/// Keep stationary bands separated across a removed raster/picture layer split.
+/// Merging them into one retained layer changes WGPU MSAA compositing where
+/// stationary primitives on opposite sides of the removed split overlap.
+fn split_layer_bands(
+    base: &Document,
+    rest: Vec<Primitive>,
+    moving: &[Primitive],
+    plots: &scene::PlotLayouts,
+) -> Option<(Vec<Primitive>, Option<Vec<Primitive>>)> {
+    if !moving.iter().any(splits_layer) || rest.is_empty() {
+        return Some((rest, None));
+    }
+    let full = plots.scene(base);
+    let splits = removed_layer_splits(&full, &rest, moving)?;
+    match splits.as_slice() {
+        [] => Some((rest, None)),
+        &[split] => {
+            let mut before = rest;
+            let after = before.split_off(split);
+            Some((before, (!after.is_empty()).then_some(after)))
+        }
+        _ => None,
+    }
+}
+
+/// Find interior indices in `rest` where a removed layer-splitting primitive
+/// sat in `full`. Returns `None` if the interleaving is ambiguous.
+fn removed_layer_splits(
+    full: &[Primitive],
+    rest: &[Primitive],
+    moving: &[Primitive],
+) -> Option<Vec<usize>> {
+    if full.len() != rest.len() + moving.len() {
+        return None;
+    }
+    let prefix = full.iter().zip(rest).take_while(|(a, b)| a == b).count();
+    let suffix = full
+        .iter()
+        .rev()
+        .zip(rest.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if prefix + suffix >= rest.len() {
+        let lo = rest.len().saturating_sub(suffix);
+        let hi = prefix.min(rest.len());
+        let start = (lo..=hi).find(|&s| full.get(s..s + moving.len()) == Some(moving))?;
+        return Some(if start > 0 && start < rest.len() {
+            vec![start]
+        } else {
+            Vec::new()
+        });
+    }
+    let mut r = 0;
+    let mut m = 0;
+    let mut splits = Vec::new();
+    let mut pending_split = false;
+    for p in full {
+        match (rest.get(r) == Some(p), moving.get(m) == Some(p)) {
+            (true, false) => {
+                if pending_split && r > 0 {
+                    if splits.last().copied() != Some(r) {
+                        splits.push(r);
+                    }
+                    pending_split = false;
+                }
+                r += 1;
+            }
+            (false, true) => {
+                if splits_layer(p) && r > 0 {
+                    pending_split = true;
+                }
+                m += 1;
+            }
+            _ => return None,
+        }
+    }
+    (r == rest.len() && m == moving.len()).then_some(splits)
+}
+
+type PaintRank = (u8, i32, usize);
+
+/// Whether any stationary objects on opposite sides of a removed layer-splitting
+/// object overlap in world space. Used where `remainder` stays one band.
+fn stationary_overlaps_removed_split(
+    base: &Document,
+    excluded: &HashSet<u64>,
+    moving_models: bool,
+    extra_split: Option<PaintRank>,
+    camera: Camera,
+) -> bool {
+    let mut removed_splits = Vec::new();
+    if let Some(rank) = extra_split {
+        removed_splits.push(rank);
+    }
+    if moving_models {
+        for (index, model) in base.models.iter().enumerate() {
+            if model.display != reshiki::models3d::Display::TwoD
+                && model
+                    .linked_ids(base)
+                    .iter()
+                    .any(|id| excluded.contains(id))
+            {
+                removed_splits.push((2, 0, index));
+            }
+        }
+    }
+    for (index, g) in base.graphics.iter().enumerate() {
+        if excluded.contains(&g.id) {
+            removed_splits.push((if g.layer < 0 { 0 } else { 4 }, g.layer, index));
+        }
+    }
+    if removed_splits.is_empty() {
+        return false;
+    }
+    let pad = 4. / camera.zoom;
+    let padded = |(lo, hi): Bounds| (lo.offset(-pad, -pad), hi.offset(pad, pad));
+    let style = base.drawing_style.text_style();
+    let mut stationary: Vec<(PaintRank, Bounds)> = Vec::new();
+    for (index, g) in base.graphics.iter().enumerate() {
+        if !excluded.contains(&g.id) {
+            stationary.push((
+                (if g.layer < 0 { 0 } else { 4 }, g.layer, index),
+                padded(g.bounds_with_text_style(&style)),
+            ));
+        }
+    }
+    for atom in &base.atoms {
+        if !excluded.contains(&atom.id) {
+            stationary.push((
+                (1, 0, 0),
+                padded((
+                    atom.position.offset(-12., -12.),
+                    atom.position.offset(12., 12.),
+                )),
+            ));
+        }
+    }
+    for bond in &base.bonds {
+        if !excluded.contains(&bond.a)
+            && !excluded.contains(&bond.b)
+            && let Some((a, b)) = base.atom(bond.a).zip(base.atom(bond.b))
+        {
+            let (p, q) = (a.position, b.position);
+            stationary.push((
+                (1, 0, 0),
+                padded((
+                    World::new(p.x.min(q.x), p.y.min(q.y)),
+                    World::new(p.x.max(q.x), p.y.max(q.y)),
+                )),
+            ));
+        }
+    }
+    for (index, model) in base.models.iter().enumerate() {
+        if model.display != reshiki::models3d::Display::TwoD
+            && !model
+                .linked_ids(base)
+                .iter()
+                .any(|id| excluded.contains(id))
+            && let Some(bounds) = reshiki::models3d::frame_with_panels(base, model)
+        {
+            stationary.push(((2, 0, index), padded(bounds)));
+        }
+    }
+    for (index, arrow) in base.arrows.iter().enumerate() {
+        if !excluded.contains(&arrow.id) {
+            stationary.push(((3, 0, index), padded(arrow.bounds())));
+        }
+    }
+    for (index, annotation) in base.annotations.iter().enumerate() {
+        if !excluded.contains(&annotation.id) {
+            stationary.push(((3, 1, index), padded(annotation.bounds())));
+        }
+    }
+    removed_splits.iter().any(|&split| {
+        let before: Vec<Bounds> = stationary
+            .iter()
+            .filter(|(rank, _)| *rank < split)
+            .map(|(_, b)| *b)
+            .collect();
+        let after: Vec<Bounds> = stationary
+            .iter()
+            .filter(|(rank, _)| *rank > split)
+            .map(|(_, b)| *b)
+            .collect();
+        let Some((before_all, after_all)) = enclosing(&before).zip(enclosing(&after)) else {
+            return false;
+        };
+        if !overlap(&before_all, &after_all) {
+            return false;
+        }
+        before
+            .iter()
+            .filter(|b| overlap(b, &after_all))
+            .any(|b| after.iter().any(|a| overlap(b, a)))
+    })
 }
 
 fn overlap(a: &(World, World), b: &(World, World)) -> bool {

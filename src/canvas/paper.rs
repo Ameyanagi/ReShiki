@@ -436,7 +436,9 @@ impl MoleculeCanvas<'_> {
                 markers.draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
             // Its markers are empty: the preview's markers lie below both parts.
-            fragment.remainder.geometry.borrow_mut().draw(
+            let mut remainder = fragment.remainder.geometry.borrow_mut();
+            remainder.adopt(&fragment.remainder.scene, &state.geometry.borrow());
+            remainder.draw(
                 frame,
                 (
                     fragment.remainder.markers.clone(),
@@ -447,9 +449,12 @@ impl MoleculeCanvas<'_> {
                 &[],
                 self.reviewing_pair,
             );
+            drop(remainder);
             let draw_band = |frame: &mut layered::Frame<'_>, band: &ScenePart| {
                 self.reserve_result_label_ink(frame, &band.scene, self.camera, bounds);
-                band.geometry.borrow_mut().draw(
+                let mut geometry = band.geometry.borrow_mut();
+                geometry.adopt(&band.scene, &state.geometry.borrow());
+                geometry.draw(
                     frame,
                     (band.markers.clone(), band.scene.clone()),
                     (self.camera, bounds),
@@ -463,29 +468,30 @@ impl MoleculeCanvas<'_> {
             }
             if let Some(camera) = shifted_camera {
                 self.reserve_result_label_ink(frame, &fragment.scene, camera, bounds);
-                state
-                    .scene
-                    .borrow_mut()
+                let mut cache = state.scene.borrow_mut();
+                let moved = cache
                     .moved_geometry
-                    .get_or_insert_with(SceneGeometryCache::with_pan_margin)
-                    .draw(
-                        frame,
-                        (
-                            fragment.figure.as_ref().map_or_else(
-                                || fragment.remainder.markers.clone(),
-                                |plan| plan.markers.clone(),
-                            ),
-                            fragment.scene.clone(),
+                    .get_or_insert_with(SceneGeometryCache::with_pan_margin);
+                // A rigid shift paints the part in its resting coordinates.
+                moved.adopt(&fragment.scene, &state.geometry.borrow());
+                moved.draw(
+                    frame,
+                    (
+                        fragment.figure.as_ref().map_or_else(
+                            || fragment.remainder.markers.clone(),
+                            |plan| plan.markers.clone(),
                         ),
-                        (camera, bounds),
-                        fragment.figure.as_ref().map(|_| self.camera),
-                        if fragment.figure.is_some() {
-                            &nmr_ids
-                        } else {
-                            &[]
-                        },
-                        self.reviewing_pair,
-                    );
+                        fragment.scene.clone(),
+                    ),
+                    (camera, bounds),
+                    Some(self.camera),
+                    if fragment.figure.is_some() {
+                        &nmr_ids
+                    } else {
+                        &[]
+                    },
+                    self.reviewing_pair,
+                );
             } else if let Some(record) = &memo
                 && self.tool == Tool::Equipment
             {
@@ -551,7 +557,7 @@ impl MoleculeCanvas<'_> {
                 frame,
                 (markers, below),
                 (camera, bounds),
-                None,
+                translation.map(|_| self.camera),
                 &nmr_ids,
                 self.reviewing_pair,
             );
