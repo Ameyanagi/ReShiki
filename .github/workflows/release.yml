@@ -709,7 +709,8 @@ jobs:
               || (github.event_name == 'workflow_dispatch' && inputs.web_preview
                   && github.ref == 'refs/heads/main')) }}
     outputs:
-      deployed: ${{ steps.deploy.outputs.deployed }}
+      attempt: ${{ github.run_attempt }}
+      digest: ${{ steps.deploy.outputs.digest }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     # One release at a time writes the web-demo asset.
@@ -741,7 +742,7 @@ jobs:
       # The npm job publishes this same tested build.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: npm-package-dist
+          name: npm-package-dist-${{ github.run_attempt }}
           # Both paths share packages/, so the artifact holds editor/dist and headless/dist.
           path: |
             packages/editor/dist
@@ -810,7 +811,8 @@ jobs:
           fi
           gh release upload web-demo dist/reshiki-web-demo.tar.gz --clobber
           gh workflow run docs.yml --ref main
-          echo "deployed=true" >> "$GITHUB_OUTPUT"
+          digest=$(sha256sum dist/reshiki-web-demo.tar.gz)
+          echo "digest=sha256:${digest%% *}" >> "$GITHUB_OUTPUT"
   # @ameyanagi/reshiki (packages/editor) and @ameyanagi/reshiki-headless
   # (packages/headless) follow each release on npm with the app's version. A
   # manual run with npm_only publishes main's version, for a first publish
@@ -825,7 +827,7 @@ jobs:
           && ((github.event_name == 'push' && needs.publish.result == 'success')
               || (github.event_name == 'workflow_dispatch' && inputs.npm_only && !inputs.web_preview)
               || (inputs.web_preview && needs.web_demo.result == 'success'
-                  && needs.web_demo.outputs.deployed == 'true')) }}
+                  && needs.web_demo.outputs.digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: npm
@@ -892,7 +894,8 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && (github.event_name == 'push' || inputs.web_preview)
         with:
-          name: npm-package-dist
+          # Retrying npm alone reuses the attempt that built the demo.
+          name: npm-package-dist-${{ needs.web_demo.outputs.attempt }}
           path: packages
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && github.event_name != 'push'
@@ -912,8 +915,26 @@ jobs:
         run: |
           (cd packages/headless && bun test)
           (cd packages/editor && bun test)
+      # A retry can still have a successful demo job from an older preview.
+      # Check under the npm lock before moving either package's next tag.
+      - name: Read the current demo digest
+        if: inputs.web_preview
+        id: current_demo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          digest=$(gh release view web-demo --json assets -q '.assets[] | select(.name == "reshiki-web-demo.tar.gz") | .digest')
+          if [[ $digest != sha256:* ]]; then
+            echo "::error::Could not read the current web-demo archive digest."
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Publish the app's version of each package unless npm has it
-        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false'
+        if: >-
+          steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false'
+          && (!inputs.web_preview || steps.current_demo.outputs.digest == needs.web_demo.outputs.digest)
         env:
           MODE: ${{ steps.auth.outputs.mode }}
           WEB_PREVIEW: ${{ inputs.web_preview }}
@@ -922,6 +943,28 @@ jobs:
           set -euo pipefail
           # validate has checked that a tag matches this version.
           version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          # A delayed release candidate must not move next behind a preview
+          # (or vice versa). Decide once for the pair, before the first upload.
+          prerelease_tag=next
+          if [[ $version == *-* ]]; then
+            for name in @ameyanagi/reshiki-headless @ameyanagi/reshiki; do
+              if ! tags=$(npm view "$name" dist-tags --json); then
+                # Only a first publish can proceed without a registry response.
+                jq -e '.error.code == "E404"' <<< "$tags" > /dev/null || exit 1
+                continue
+              fi
+              newer=$(bun -e '
+                const {latest, next} = JSON.parse(process.argv[2])
+                console.log([latest, next].find(v => v && Bun.semver.order(v, process.argv[1]) > 0) ?? "")
+              ' "$version" "$tags")
+              if [[ -n $newer ]]; then
+                echo "::notice::$name already has $newer. Leaving next in place."
+                if [[ $WEB_PREVIEW == true ]]; then exit 0; fi
+                prerelease_tag=release-$version
+                break
+              fi
+            done
+          fi
           printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "$RUNNER_TEMP/.npmrc"
           for package in headless editor; do
             cd "$GITHUB_WORKSPACE/packages/$package"
@@ -943,11 +986,10 @@ jobs:
               echo "::notice::$name@$version is already on npm."
               continue
             fi
-            # latest stays on the newest stable release: prereleases go under next,
-            # and an older stable release under release-<major.minor>.
+            # Keep latest on the newest stable release.
             tag=latest
             if [[ $version == *-* ]]; then
-              tag=next
+              tag=$prerelease_tag
             else
               latest=$(npm view "$name" dist-tags.latest 2> /dev/null || true)
               if [[ -n $latest && $(printf '%s\n' "$latest" "$version" | sort -V | tail -n 1) != "$version" ]]; then

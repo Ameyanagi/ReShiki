@@ -29,12 +29,15 @@ def stamp(
             or not re.fullmatch(r"[1-9][0-9]*", web_run)
         ):
             raise ValueError("Use a numeric Actions run ID for a web preview")
-        # Sort after the current release but before the next patch. Retrying
-        # the same run must keep the version of a partially published pair.
-        line, patch = base.rsplit(".", 1)
-        if "-" not in previous.split("+")[0]:
+        # A numeric prefix sorts before alpha, beta and rc. On a release
+        # candidate, keep its number so the next candidate supersedes us.
+        prerelease = previous.partition("+")[0].partition("-")[2]
+        if not prerelease:
+            line, patch = base.rsplit(".", 1)
             base = f"{line}.{int(patch) + 1}"
-        version = f"{base}-web.{web_run}"
+            prerelease = "0"
+        prerelease = re.sub(r"\.web\.\d+$", "", prerelease)
+        version = f"{base}-{prerelease}.web.{web_run}"
     else:
         if identifier is not None:
             if version is not None or not re.fullmatch(

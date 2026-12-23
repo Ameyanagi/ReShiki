@@ -41,13 +41,20 @@ class NightlyVersionTests(unittest.TestCase):
         (self.root / "Cargo.lock").write_text(
             "[[package]]\n" + package + '[[package]]\nname = "other"\nversion = "0.18.0"\n'
         )
-        expected = "0.18.1-web.51217015648"
+        expected = "0.18.1-0.web.51217015648"
         self.assertEqual(stamp(self.root, web_run="51217015648"), expected)
         self.assertEqual(self.read("Cargo.toml")["package"]["version"], expected)
         locked = self.read("Cargo.lock")["package"]
         self.assertEqual([entry["version"] for entry in locked], [expected, "0.18.0"])
         self.assertEqual(stamp(self.root, web_run="51217015648"), expected)
-        self.assertEqual(stamp(self.root, web_run="51217015649"), "0.18.1-web.51217015649")
+        self.assertEqual(stamp(self.root, web_run="51217015649"), "0.18.1-0.web.51217015649")
+
+    def test_web_preview_keeps_the_release_candidate_number(self):
+        package = 'name = "reshiki"\nversion = "0.18.1-rc.1"\n'
+        (self.root / "Cargo.toml").write_text("[package]\n" + package)
+        (self.root / "Cargo.lock").write_text("[[package]]\n" + package)
+        self.assertEqual(stamp(self.root, web_run="123"), "0.18.1-rc.1.web.123")
+        self.assertEqual(stamp(self.root, web_run="124"), "0.18.1-rc.1.web.124")
 
     def test_web_preview_cannot_supply_a_stable_version_or_mix_with_nightly(self):
         for run in ("", "0", "01", "0.18.1", "123.2", "123\n"):
