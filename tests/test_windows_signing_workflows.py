@@ -28,6 +28,7 @@ def evaluate(expression: str, **context):
     """Evaluate the checked-in gates' boolean/string subset with supplied events."""
     expression = expression.strip().removeprefix("${{").removesuffix("}}").strip()
     expression = expression.replace("\n", " ").replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", " not ", expression).strip()
     return eval(expression, {"__builtins__": {}, "always": lambda: True}, context)
 
 
@@ -113,6 +114,57 @@ class NightlyApplicationWorkflowTests(unittest.TestCase):
                         environment[helper],
                     )
                     self.assertEqual(resolved, expected)
+
+
+class WebPreviewWorkflowTests(unittest.TestCase):
+    def test_preview_only_publishes_from_main_and_after_a_demo_upload(self):
+        inputs = SimpleNamespace(web_preview=True, npm_only=False, pypi_only=False)
+        github = SimpleNamespace(event_name="workflow_dispatch", ref="refs/heads/main")
+        demo = SimpleNamespace(result="success", outputs=SimpleNamespace(digest="sha256:a"))
+        needs = SimpleNamespace(publish=SimpleNamespace(result="skipped"), web_demo=demo)
+
+        def enabled(name):
+            return evaluate(
+                condition(RELEASE, name),
+                github=github,
+                inputs=inputs,
+                needs=needs,
+                cancelled=lambda: False,
+            )
+
+        self.assertFalse(enabled("validate"))
+        self.assertFalse(enabled("python_wheels"))
+        self.assertTrue(enabled("web_demo"))
+        self.assertTrue(enabled("npm"))
+        demo.outputs.digest = ""
+        self.assertFalse(enabled("npm"))
+        github.ref = "refs/heads/topic"
+        self.assertFalse(enabled("web_demo"))
+        github.ref = "refs/heads/main"
+        inputs.web_preview = False
+        self.assertFalse(enabled("web_demo"))
+        self.assertFalse(enabled("npm"))
+        inputs.npm_only = True
+        self.assertTrue(enabled("npm"))
+        self.assertFalse(enabled("web_demo"))
+
+    def test_retry_publishes_only_if_its_preview_is_still_current(self):
+        publish = job(RELEASE, "npm").split("      - name: Publish the app's version")[1]
+        gate = publish.split("        if: ", 1)[1].split("        env:", 1)[0].removeprefix(">-")
+        inputs = SimpleNamespace(web_preview=True)
+        needs = SimpleNamespace(
+            web_demo=SimpleNamespace(outputs=SimpleNamespace(digest="sha256:a"))
+        )
+        steps = SimpleNamespace(
+            auth=SimpleNamespace(outputs=SimpleNamespace(mode="oidc")),
+            token=SimpleNamespace(outputs=SimpleNamespace(valid="")),
+            current_demo=SimpleNamespace(outputs=SimpleNamespace(digest="sha256:a")),
+        )
+        self.assertTrue(evaluate(gate, inputs=inputs, steps=steps, needs=needs))
+        steps.current_demo.outputs.digest = "sha256:b"
+        self.assertFalse(evaluate(gate, inputs=inputs, steps=steps, needs=needs))
+        inputs.web_preview = False
+        self.assertTrue(evaluate(gate, inputs=inputs, steps=steps, needs=needs))
 
 
 class ReleaseSymbolsWorkflowTests(unittest.TestCase):
