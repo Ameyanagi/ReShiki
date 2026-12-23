@@ -4704,6 +4704,7 @@ dependencies = [
  "png 0.17.16",
  "reqwest",
  "reshiki-agent",
+ "reshiki-browser-worker",
  "reshiki-chemistry",
  "reshiki-depict-math",
  "reshiki-geometry",
@@ -4772,6 +4773,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reshiki-browser-worker"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
 name = "reshiki-chemistry"
 version = "0.1.0"
 dependencies = [
@@ -4779,6 +4792,7 @@ dependencies = [
  "cosmolkit-core",
  "cosmolkit-inchi",
  "miniz_oxide 0.8.9",
+ "reshiki-browser-worker",
  "reshiki-depict-math",
  "reshiki-process-heap",
  "serde",
@@ -4820,6 +4834,7 @@ dependencies = [
  "pdf-writer",
  "png 0.17.16",
  "quick-xml",
+ "reshiki-browser-worker",
  "reshiki-geometry",
  "reshiki-metafile",
  "reshiki-model",

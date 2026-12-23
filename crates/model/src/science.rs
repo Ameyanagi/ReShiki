@@ -128,6 +128,11 @@ impl Stored {
 }
 
 impl Stored {
+    /// Only full, recomputable results can be reduced by Make lighter.
+    pub fn can_make_lighter(&self) -> bool {
+        self.keep_full && matches!(self.result.settings, Settings::Xtb(_))
+    }
+
     fn pretty_json_bytes(&self) -> usize {
         serde_json::to_vec_pretty(self).map_or(0, |json| json.len())
     }
@@ -383,7 +388,7 @@ impl Science {
     }
 
     /// Refuse a document whose calculation data a file could not hold.
-    pub(crate) fn check_budget(&self) -> Result<(), String> {
+    pub fn check_budget(&self) -> Result<(), String> {
         let records = self.frames.len() + self.attachments.len() + self.results.len();
         if self.heap_bytes() > MAX_SCIENCE_BYTES || records > MAX_SCIENCE_RECORDS {
             return Err(ScienceError::TooLarge.to_string());
@@ -402,11 +407,47 @@ impl Science {
     /// The saved form, retaining the orbital rows needed by placed figures.
     /// Pins are grouped by [`result_key`].
     pub fn saved_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Self {
+        self.saved_with_sizes(pins, None)
+    }
+
+    /// Measure each import against the exact snapshot being saved. A forced
+    /// full result spends budget only if a later import can use that budget.
+    pub(crate) async fn saved_with_measurements(
+        &self,
+        pins: &HashMap<String, Vec<(Spin, u32)>>,
+        mut measure: impl AsyncFnMut(&CalcResult) -> Result<usize, String>,
+    ) -> Result<Self, String> {
+        let mut needed = HashSet::new();
+        let mut sizes = HashMap::new();
+        for (index, stored) in self.results.iter().enumerate().rev() {
+            if !matches!(stored.result.settings, Settings::Imported { .. }) {
+                continue;
+            }
+            let molecule = self.molecule_key(stored.attachment);
+            if stored.keep_full && !needed.contains(&molecule) {
+                continue;
+            }
+            needed.insert(molecule);
+            let full = measure(&stored.result).await?;
+            let unpinned = measure(&stored.result.light(&[])).await?;
+            sizes.insert(index, (full, unpinned));
+        }
+        Ok(self.saved_with_sizes(pins, Some(&sizes)))
+    }
+
+    fn saved_with_sizes(
+        &self,
+        pins: &HashMap<String, Vec<(Spin, u32)>>,
+        sizes: Option<&HashMap<usize, (usize, usize)>>,
+    ) -> Self {
         Self {
             orbital_revision: self.orbital_revision,
             frames: self.frames.clone(),
             attachments: self.attachments.clone(),
-            results: self.saved_results(pins).map(|(stored, _)| stored).collect(),
+            results: self
+                .saved_results(pins, sizes)
+                .map(|(stored, _)| stored)
+                .collect(),
         }
     }
 
@@ -414,15 +455,30 @@ impl Science {
     fn saved_results<'a>(
         &'a self,
         pins: &'a HashMap<String, Vec<(Spin, u32)>>,
+        sizes: Option<&'a HashMap<usize, (usize, usize)>>,
     ) -> impl Iterator<Item = (Stored, usize)> + 'a {
         let mut budgets = HashMap::<Vec<u64>, usize>::new();
-        self.results.iter().map(move |stored| {
+        self.results.iter().enumerate().map(move |(index, stored)| {
             let budget = budgets
                 .entry(self.molecule_key(stored.attachment))
                 .or_insert(MAX_IMPORTED_HEAVY_BYTES);
             let available = *budget;
+            let measured = match sizes {
+                Some(sizes) => sizes.get(&index).copied(),
+                None if matches!(stored.result.settings, Settings::Imported { .. }) => {
+                    Some(stored.result.import_sizes())
+                }
+                None => None,
+            };
             let result = if stored.keep_full {
                 Cow::Borrowed(stored.result.as_ref())
+            } else if let Some((full, unpinned)) = measured {
+                stored.result.imported_for_file(
+                    available,
+                    Self::pinned_rows(pins, stored),
+                    full,
+                    unpinned,
+                )
             } else {
                 stored
                     .result
@@ -430,8 +486,8 @@ impl Science {
             };
             let saved = match result {
                 Cow::Borrowed(_) => {
-                    if matches!(stored.result.settings, Settings::Imported { .. }) {
-                        *budget = budget.saturating_sub(stored.result.heavy_bytes());
+                    if let Some((full, unpinned)) = measured {
+                        *budget = budget.saturating_sub(full.saturating_sub(unpinned));
                     }
                     stored.clone()
                 }
@@ -533,7 +589,7 @@ impl Science {
 
     /// Saved result sizes including the orbital rows needed by placed figures.
     pub fn saved_sizes_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Vec<usize> {
-        self.saved_results(pins)
+        self.saved_results(pins, None)
             .map(|(stored, _)| stored.pretty_json_bytes())
             .collect()
     }
@@ -548,7 +604,7 @@ impl Science {
     ) -> Option<(usize, usize)> {
         let stored = self.results.get(index)?;
         let (_, (saved, available)) = self
-            .saved_results(pins)
+            .saved_results(pins, None)
             .enumerate()
             .find(|(row, _)| *row == index)?;
         let bytes = saved.pretty_json_bytes();
@@ -599,7 +655,7 @@ impl Science {
     pub fn make_lighter_with_pins(&mut self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> usize {
         let mut changed = 0;
         for stored in &mut self.results {
-            if stored.keep_full && matches!(stored.result.settings, Settings::Xtb(_)) {
+            if stored.can_make_lighter() {
                 let pinned = pins
                     .get(&result_key(&stored.result))
                     .map_or(&[][..], Vec::as_slice);

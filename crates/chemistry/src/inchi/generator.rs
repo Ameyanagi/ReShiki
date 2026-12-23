@@ -1,6 +1,6 @@
 //! InChI generation and import through an isolated, versioned Rust helper.
-//! Both the chemistry adapter and InChI kernel are Rust. One process handles
-//! one immutable request; dropping the future kills the child.
+//! Desktop processes and browser workers share immutable request frames.
+//! Dropping the future cancels the active operation.
 mod transport;
 use super::{
     kernel::{Imported, Molecule as Input},
@@ -125,6 +125,9 @@ pub enum Error {
     },
     #[error("InChI operation exceeded its time limit")]
     Timeout,
+    #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+    #[error("InChI browser worker: {0}")]
+    Worker(String),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -134,7 +137,9 @@ async fn read_limited(
     name: &'static str,
 ) -> Result<Vec<u8>, Error> {
     let mut result = Vec::new();
-    let mut buffer = [0_u8; 8192];
+    // Both pipe reads run together. Inline buffers would add 16 KiB to
+    // every enclosing import future on the worker's limited stack.
+    let mut buffer = vec![0_u8; 8192];
     loop {
         let count = stream.read(&mut buffer).await?;
         if count == 0 {
@@ -294,8 +299,8 @@ fn helper_command(helper: &Path) -> Command {
     command
 }
 
-/// The browser has no helper processes, so the request runs in-process
-/// through the same framing. The timeout and heap budget do not apply there.
+/// The editor registers a worker factory. Standalone Wasm embeddings and
+/// jobs already inside a worker have no factory and use the local kernel.
 #[cfg(target_arch = "wasm32")]
 async fn exchange(
     _helper: &Path,
@@ -303,7 +308,21 @@ async fn exchange(
     _timeout: Duration,
     _heap_bytes: usize,
 ) -> Result<Vec<u8>, Error> {
-    super::worker::respond(request).map_err(Error::Rejected)
+    #[cfg(feature = "browser")]
+    if reshiki_browser_worker::available() {
+        use reshiki_browser_worker::Failure;
+        // Once dispatched, even a failed job stays off the page. The bridge
+        // keeps the engine future Send and cancels the job on drop.
+        return reshiki_browser_worker::exchange_send("inchi", request, _timeout)
+            .await
+            .map_err(|failure| {
+                Error::Worker(match failure {
+                    Failure::Cancelled => "InChI operation cancelled".into(),
+                    Failure::Failed(message) | Failure::Unavailable(message) => message,
+                })
+            });
+    }
+    exchange_in_process(request)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

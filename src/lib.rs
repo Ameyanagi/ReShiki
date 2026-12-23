@@ -51,7 +51,7 @@ pub mod assistant;
 pub mod browser_render;
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
-pub mod browser_worker;
+pub use reshiki_browser_worker as browser_worker;
 #[doc(hidden)]
 pub mod calculation_model;
 #[doc(hidden)]

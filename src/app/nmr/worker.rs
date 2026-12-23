@@ -10,6 +10,7 @@ static WORK: Semaphore = Semaphore::const_new(1);
 /// deadline so an engine error normally arrives before this outer timeout.
 pub(super) const PREDICTION_TIMEOUT: Duration = Duration::from_secs(6);
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn calculate(
     request: engine::Request,
     nucleus: Nucleus,
@@ -39,19 +40,30 @@ async fn run<T: Send + 'static>(
         .map_err(|e| format!("NMR calculation failed: {e}"))?
 }
 
-/// The browser has no worker thread yet, so prediction runs on the page's
-/// thread, bounded by the engine's three-second `Environment::deadline()`.
 #[cfg(target_arch = "wasm32")]
-async fn run<T>(
-    work: &'static Semaphore,
-    _timeout: Duration,
-    calculate: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    let _permit = work
+pub(super) async fn calculate(
+    request: engine::Request,
+    nucleus: Nucleus,
+) -> Result<Arc<Report>, String> {
+    use reshiki::browser_worker::{self, Failure};
+    let _permit = WORK
         .try_acquire()
         .map_err(|_| "An NMR calculation is already running; try again shortly")?;
     crate::web::after_paint().await;
-    calculate()
+    if browser_worker::available() {
+        let bytes = serde_json::to_vec(&(&request, nucleus)).map_err(|e| e.to_string())?;
+        match browser_worker::exchange_send("nmr", &bytes, PREDICTION_TIMEOUT).await {
+            Ok(reply) => {
+                let result: Result<Report, String> = serde_json::from_slice(&reply)
+                    .map_err(|e| format!("Invalid NMR response: {e}"))?;
+                return result.map(Arc::new);
+            }
+            Err(Failure::Failed(reason)) => return Err(reason),
+            Err(Failure::Cancelled) => return Err("NMR prediction canceled".into()),
+            Err(Failure::Unavailable(_)) => {}
+        }
+    }
+    engine::predict(&request, nucleus).map(Arc::new)
 }
 
 #[cfg(test)]

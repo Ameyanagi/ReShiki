@@ -297,6 +297,14 @@ fn mo_diagram_pictures_draw_with_an_unsupported_source_style() {
     }
 }
 
+// Serialize on one side of a worker boundary and finish the file in
+// another process with an empty registry.
+fn worker_copy(doc: &Document) -> Document {
+    let snapshot = doc.with_surface_snapshots().unwrap();
+    let bytes = serde_json::to_vec(&snapshot).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
 #[test]
 fn mo_diagram_pictures_draw_live_and_saved_after_reopening() {
     let _guard = lock_registry();
@@ -331,7 +339,10 @@ fn mo_diagram_pictures_draw_live_and_saved_after_reopening() {
             .is_none()
     );
     let bytes = doc.file_json().unwrap();
+    let copy = worker_copy(&doc);
+    let direct = doc.file_json().unwrap();
     REGISTERED.lock().unwrap().clear();
+    assert_eq!(copy.file_json().unwrap(), direct);
     assert_eq!(mo_surfaces(&saved), 1, "the saved picture needs no mesh");
     assert!(!live_widths.is_empty());
     assert_eq!(stroke_widths(&saved), live_widths);
@@ -810,7 +821,10 @@ fn placed_orbital_uses_live_meshes_or_a_matching_current_snapshot() {
     );
     assert!(groups(&stale).is_none());
 
+    let copy = worker_copy(&doc);
+    let direct = doc.file_json().unwrap();
     REGISTERED.lock().unwrap().clear();
+    assert_eq!(copy.file_json().unwrap(), direct);
     assert!(groups(&stale).is_none());
     let mut reopened = Document::from_json(&bytes).unwrap();
     assert_eq!(frame(&reopened, &reopened.models[0]), Some(live_frame));
@@ -1148,7 +1162,10 @@ fn panels_draw_small_models_with_captions_and_keep_their_snapshots() {
     assert_eq!(reopened.models[0].panels[1].caption, "LUMO (−7.66 eV)");
     assert!(saved.models[0].panels[0].figure.snapshot.is_some());
     assert!(saved.models[0].panels[1].figure.snapshot.is_none());
+    let copy = worker_copy(&doc);
+    let direct = doc.file_json().unwrap();
     REGISTERED.lock().unwrap().clear();
+    assert_eq!(copy.file_json().unwrap(), direct);
     assert!(
         groups(&saved).is_some(),
         "the snapshot draws without the mesh"

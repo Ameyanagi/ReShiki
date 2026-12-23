@@ -14,7 +14,7 @@ use iced::futures::{
 };
 use iced::{Subscription, Task};
 use reshiki::{document::Document, engine::LocalEngine, formats};
-use std::{cell::RefCell, collections::HashMap, path::Path};
+use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 use wasm_bindgen::{JsCast, prelude::*};
 
 mod ime;
@@ -69,6 +69,18 @@ pub(crate) enum Request {
 
 type DragListener = Closure<dyn FnMut(web_sys::DragEvent)>;
 
+/// All dirty tabs share one place in the drawing worker queue. Each mount
+/// owns a fresh queue so a task scheduled before destroy cannot join the next.
+#[derive(Default)]
+pub(crate) struct RecoveryWrites {
+    pub(crate) turn: tokio::sync::Mutex<()>,
+    pub(crate) cancel: reshiki::browser_worker::Cancel,
+}
+
+pub(crate) fn recovery_writes() -> Rc<RecoveryWrites> {
+    HOST.with_borrow(|host| Rc::clone(&host.recovery_writes))
+}
+
 #[derive(Default)]
 struct Host {
     requests: Option<mpsc::UnboundedSender<Request>>,
@@ -76,6 +88,11 @@ struct Host {
     receiver: Option<mpsc::UnboundedReceiver<Request>>,
     replies: HashMap<u64, oneshot::Sender<Result<Document, String>>>,
     next_reply: u64,
+    /// How many times the page has called `load`; only the latest lands.
+    loads: u64,
+    /// Cancels the latest in-flight `load` parse on supersession or teardown.
+    load_cancel: Option<(u64, reshiki::browser_worker::Cancel)>,
+    recovery_writes: Rc<RecoveryWrites>,
     exports: HashMap<u64, reshiki::browser_worker::Cancel>,
     on_change: Option<js_sys::Function>,
     /// Called with "ja", "ko" or "zh", once for each, the first time text in
@@ -203,15 +220,14 @@ pub async fn mount(
     // Read the drawing first, so data that cannot be read leaves the page free
     // to mount again.
     let opened = match data {
-        Some(data) => Some(
-            formats::read_with_warnings(
-                data,
-                format.as_deref().unwrap_or("auto"),
-                &LocalEngine::default(),
+        Some(data) => {
+            let cancel = reshiki::browser_worker::Cancel::default();
+            Some(
+                read_drawing(data, format.as_deref().unwrap_or("auto"), &cancel)
+                    .await
+                    .map_err(js)?,
             )
-            .await
-            .map_err(js)?,
-        ),
+        }
         None => None,
     };
     // iced replaces the element with this id by its canvas.
@@ -866,12 +882,12 @@ fn js_error_name(error: &JsValue) -> Option<String> {
         .as_string()
 }
 
-/// Complete a save only after the writable stream closes successfully.
-pub(crate) async fn write_file(handle: &JsValue, bytes: &[u8]) -> Result<(), String> {
+/// Ask for write access while the Save command still has user activation.
+pub(crate) async fn request_write_permission(handle: &JsValue) -> Result<(), String> {
     let handle: &FileHandle = handle.unchecked_ref();
     let options = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&options, &"mode".into(), &"readwrite".into());
-    let write = async {
+    let request = async {
         if handle
             .query_permission(&options)
             .await?
@@ -887,6 +903,18 @@ pub(crate) async fn write_file(handle: &JsValue, bytes: &[u8]) -> Result<(), Str
         {
             return Err(JsValue::from_str("Write permission was not granted"));
         }
+        Ok(())
+    };
+    request
+        .await
+        .map_err(|error: JsValue| format!("Could not save the drawing: {error:?}"))
+}
+
+/// Complete a save only after the writable stream closes successfully.
+/// Call [`request_write_permission`] first, while user activation is active.
+pub(crate) async fn write_file(handle: &JsValue, bytes: &[u8]) -> Result<(), String> {
+    let handle: &FileHandle = handle.unchecked_ref();
+    let write = async {
         let writable = handle.create_writable().await?;
         let result = async {
             writable.write(&js_sys::Uint8Array::from(bytes)).await?;
@@ -994,11 +1022,68 @@ fn send(request: Request) -> Result<(), JsError> {
 /// `smiles`, `inchi`, `cdxml`, `cdx`, `rxn`, `rsmi` or `auto`.
 #[wasm_bindgen]
 pub async fn load(data: Vec<u8>, format: String) -> Result<LoadResult, JsError> {
-    let (doc, warnings) = formats::read_with_warnings(data, &format, &LocalEngine::default())
-        .await
-        .map_err(js)?;
+    let (load, cancel, previous) = HOST.with_borrow_mut(|host| {
+        if host.requests.is_none() {
+            return Err(js("The editor is not running"));
+        }
+        host.loads += 1;
+        let load = host.loads;
+        let cancel = reshiki::browser_worker::Cancel::default();
+        let previous = host.load_cancel.replace((load, cancel.clone()));
+        Ok((load, cancel, previous))
+    })?;
+    if let Some((_, previous)) = previous {
+        previous.stop();
+    }
+    let _pending = PendingLoad(load);
+    let parsed = read_drawing(data, &format, &cancel).await;
+    drop(_pending);
+    if HOST.with_borrow(|host| host.requests.is_none()) {
+        return Err(js("The editor stopped"));
+    }
+    if !latest_load(load) {
+        return Err(js("A newer load replaced this one"));
+    }
+    let (doc, warnings) = parsed.map_err(js)?;
     send(Request::Load(Box::new(doc), warnings.clone()))?;
     Ok(LoadResult { warnings })
+}
+
+async fn read_drawing(
+    data: Vec<u8>,
+    format: &str,
+    cancel: &reshiki::browser_worker::Cancel,
+) -> Result<(Document, Vec<String>), String> {
+    if matches!(format, "rsk" | "reshiki") {
+        let (doc, _) = reshiki::browser_render::native::read(data, cancel).await?;
+        return Ok((doc, Vec::new()));
+    }
+    formats::read_with_warnings(data, format, &LocalEngine::for_load(cancel)).await
+}
+
+struct PendingLoad(u64);
+impl Drop for PendingLoad {
+    fn drop(&mut self) {
+        let cancel = HOST.with_borrow_mut(|host| {
+            if host
+                .load_cancel
+                .as_ref()
+                .is_some_and(|(load, _)| *load == self.0)
+            {
+                host.load_cancel.take().map(|(_, cancel)| cancel)
+            } else {
+                None
+            }
+        });
+        if let Some(cancel) = cancel {
+            cancel.stop();
+        }
+    }
+}
+
+/// Whether `load` is the page's latest call to `load`.
+pub(crate) fn latest_load(load: u64) -> bool {
+    HOST.with_borrow(|host| host.loads == load)
 }
 
 /// Warnings also displayed in the editor's status line after a load.
@@ -1220,6 +1305,11 @@ fn font_request_settled(lang: &str) {
 #[wasm_bindgen]
 pub fn destroy() -> Result<(), JsError> {
     send(Request::Close)?;
+    recovery_writes().cancel.stop();
+    reshiki::printing::close_dialog();
+    if let Some((_, cancel)) = HOST.with_borrow_mut(|host| host.load_cancel.take()) {
+        cancel.stop();
+    }
     reshiki::browser_worker::shutdown();
     // The page may reuse the element; its events keep their own keys.
     let swap = HOST.with_borrow_mut(|host| host.command_key.take());

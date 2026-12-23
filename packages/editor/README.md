@@ -269,8 +269,9 @@ windows, the editor starts with defaults and saving a setting, template, theme
 or abbreviation says that browser storage is unavailable. Clearing the site's
 data removes it all.
 
-As in the desktop app, each drawing with unsaved changes has a recovery draft,
-written within about a second of each change. If the page is reloaded, closed
+As in the desktop app, each drawing with unsaved changes has a recovery draft.
+The browser checks for changes once a second. A large drawing may take longer
+to encode and write to IndexedDB. If the page is reloaded, closed
 or crashes, the next page of the site offers the drafts in the status bar: the
 number of drafts, the newest drawing's title and its age, with **Restore…**,
 **Discard…** and **Dismiss**. **Restore…** lists the drafts by title, date and
@@ -279,7 +280,7 @@ asks before deleting the offered drafts permanently, since the browser has no
 Trash. **Dismiss** hides the offer until the page is loaded again and keeps
 the drafts. Drafts of the site's other open tabs are not offered (this needs
 Web Locks, which current browsers have). The page cannot write while it unloads,
-so a change made in the last second before a reload can be lost.
+so any edits made since the last completed draft can be lost.
 
 ### Content Security Policy
 
@@ -305,6 +306,23 @@ page `embed()` loads, has an inline `<style>`, so serve it with
 
 ### Workers
 
+The bundled editor starts a module worker on first use for each kind of
+job. These include structure import and cleanup, formula and mass analysis,
+InChI, NMR prediction, 3D geometry and optimization, orbital surfaces and
+electrostatic potential. The editor also uses workers to prepare drawings
+for the clipboard and page PDFs for the browser print dialog.
+
+Opening a native drawing larger than 64 KiB sends its bytes to a worker for
+validation and migration. Binary fields come back unpacked so the page can
+reuse the decoded data. A newer `load()` cancels the previous native import.
+
+For saves and recovery drafts, the editor captures the drawing and its surface
+pictures on the page. A worker measures large imported calculation results
+against the file's size allowance, compresses scientific arrays and encodes
+binary data such as pictures in Base64. The editor writes small files and
+drawings without binary data directly. If the worker cannot start, the editor
+finishes that save on the page.
+
 Figure export runs in a lazy module Web Worker, including menu Export and
 `save`/`exportImage` figures (PNG, SVG and PDF, plus `save` CDXML/CDX).
 It uses the same preparation and export code as the desktop, with all fonts
@@ -313,9 +331,10 @@ a snapshot; later edits do not change it, and destroying the editor cancels
 pending API exports. File pickers, downloads and clipboard access stay on the
 page thread.
 
-An explicit module passed to `initEditor(module)` or `mount(..., { module })`
-keeps figure preparation in that editor module. Its build cannot be assumed to
-match the bundled render worker. The existing naming worker is still configured.
+Passing a custom module to `initEditor(module)` or `mount(..., { module })`
+keeps figure preparation and native drawing reads and writes in that module.
+The editor cannot verify that the bundled render worker matches a custom
+build. Naming still uses the configured worker.
 
 The export queue accepts at most eight pending calls per job kind. Loading,
 queue waits and export jobs each have a 60-second limit. Request data including
@@ -362,11 +381,13 @@ it.
 
 ### What the browser editor leaves out
 
-- Naming and NMR prediction work: naming runs in its own worker (see
-  [Naming](#naming)). 3D models and 3D optimization work, but pause the page
-  while they compute. The assistant and printing need the desktop app and are
-  hidden, Check for updates does not apply (the page updates the editor), and
-  Office and LibreOffice integration are not available.
+- The Assistant and integration with Office and LibreOffice require the
+  desktop app. The host page supplies editor updates.
+- Print sends a page PDF to the browser's print dialog. The editor can
+  report the handoff, but the browser doesn't say whether you printed or
+  cancelled. If the browser has no PDF viewer or the host blocks the print
+  frame, use **Export pages as PDF…**. An embedded editor needs permission
+  to open dialogs and to load `blob:` frames.
 - Open and Save use the browser: Open, Insert from file and the drawing style,
   theme, template and picture choosers use the browser's file chooser, and
   files dropped on the editor open or insert as in the desktop app. Save and
@@ -387,8 +408,9 @@ it.
 - Shortcuts follow the desktop app, with ⌘ as Command on a Mac, except
   three that browsers keep for their own tabs: New is Alt+N, Close tab Alt+W
   and next/previous tab Alt+] / Alt+[ (⌃N, ⌃W, ⌃] / ⌃[ on a Mac).
-- Work other than [worker jobs](#workers) runs on the page's thread, so a long
-  cleanup, import, NMR prediction or 3D model pauses the page.
+- Work outside the [worker jobs](#workers), including assembling a large
+  snapshot and painting the result, still runs on the page thread. If workers
+  are unavailable, some jobs run on the page and can pause interaction.
 - Without WebGPU, lines are drawn without antialiasing: WebGL2 loses most
   canvases with it.
 

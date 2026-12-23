@@ -9,6 +9,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use iced_core::Bytes;
 use iced_core::image::Handle;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use reshiki_qcdata::compact::worker::{Base64, opened_bytes};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     io::{Cursor, Read as _},
@@ -47,27 +48,57 @@ impl Serialize for Picture {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let Some((emf, _)) = &self.0.emf {
             StoredMetafile {
-                png: STANDARD.encode(&self.0.png),
-                emf: STANDARD.encode(emf),
+                png: Base64(&self.0.png),
+                emf: Base64(emf),
             }
             .serialize(serializer)
         } else {
-            serializer.serialize_str(&STANDARD.encode(&self.0.png))
+            Base64(&self.0.png).serialize(serializer)
         }
     }
 }
 impl<'de> Deserialize<'de> for Picture {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = match Stored::deserialize(deserializer)? {
-            Stored::Png(text) => text,
-            Stored::Metafile(source) => {
-                let png = decode_base64_limited(&source.png).map_err(serde::de::Error::custom)?;
-                let emf = decode_base64_limited(&source.emf).map_err(serde::de::Error::custom)?;
-                return Self::from_emf(&emf, &png).map_err(serde::de::Error::custom);
-            }
+        let (text, metafile) = match Stored::deserialize(deserializer)? {
+            Stored::Png(text) => (text, None),
+            Stored::Metafile(source) => (source.png, Some(source.emf)),
         };
-        let bytes = decode_base64_limited(&text).map_err(serde::de::Error::custom)?;
-        let (decoded, format) = decode(&bytes).map_err(serde::de::Error::custom)?;
+        // Check the preview first, before allocating or decoding its metafile.
+        let (png, from_worker) = match opened_bytes(&text, MAX_BYTES) {
+            Some(png) => (png, true),
+            None => (
+                decode_base64_limited(&text).map_err(serde::de::Error::custom)?,
+                false,
+            ),
+        };
+        let metafile = metafile
+            .as_deref()
+            .map(|text| {
+                opened_bytes(text, MAX_BYTES).map_or_else(|| decode_base64_limited(text), Ok)
+            })
+            .transpose()
+            .map_err(serde::de::Error::custom)?;
+        if from_worker {
+            // The worker already decoded the source and wrote our canonical
+            // PNG. Only read its dimensions when creating the editor handle.
+            let (width, height) = ImageReader::with_format(Cursor::new(&png), ImageFormat::Png)
+                .into_dimensions()
+                .map_err(serde::de::Error::custom)?;
+            let picture = Self::stored(png, width, height);
+            return match metafile {
+                Some(emf) => {
+                    let dimensions = emf_dimensions(&emf).map_err(serde::de::Error::custom)?;
+                    picture
+                        .with_metafile(emf, dimensions)
+                        .map_err(serde::de::Error::custom)
+                }
+                None => Ok(picture),
+            };
+        }
+        if let Some(emf) = metafile {
+            return Self::from_emf(&emf, &png).map_err(serde::de::Error::custom);
+        }
+        let (decoded, format) = decode(&png).map_err(serde::de::Error::custom)?;
         if format != ImageFormat::Png {
             return Err(serde::de::Error::custom("Stored pictures must be PNG"));
         }
@@ -82,9 +113,9 @@ enum Stored {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredMetafile {
-    png: String,
-    emf: String,
+struct StoredMetafile<T = String> {
+    png: T,
+    emf: T,
 }
 
 /// The pictures of a drawing may store at most this many bytes and pixels.
@@ -236,13 +267,19 @@ impl Picture {
             return Err("EMF and its preview exceed the 16 MB picture storage limit".into());
         }
         let (image, _) = decode_limited(png, Some(ImageFormat::Png), MAX_PIXELS)?;
-        let mut picture = Self::from_decoded(image)?;
-        let data = Arc::get_mut(&mut picture.0).ok_or("Picture storage is shared")?;
+        Self::from_decoded(image)?.with_metafile(emf.to_vec(), dimensions)
+    }
+    fn with_metafile(
+        mut self,
+        emf: Vec<u8>,
+        dimensions: reshiki_metafile::Dimensions,
+    ) -> Result<Self, String> {
+        let data = Arc::get_mut(&mut self.0).ok_or("Picture storage is shared")?;
         if emf.len().saturating_add(data.png.len()) > MAX_BYTES {
             return Err("EMF and its preview exceed the 16 MB picture storage limit".into());
         }
-        data.emf = Some((Bytes::from(emf.to_vec()), dimensions));
-        Ok(picture)
+        data.emf = Some((Bytes::from(emf), dimensions));
+        Ok(self)
     }
     fn from_decoded(image: DynamicImage) -> Result<Self, String> {
         let (width, height) = (image.width(), image.height());

@@ -43,19 +43,20 @@ impl<'de> Deserialize<'de> for OrbitalCache {
         // Consume the optional field completely even when a compact row or its
         // schema is corrupt. Other calculation fields must still be decoded.
         let value = serde_json::Value::deserialize(deserializer)?;
-        let cache = Self::default();
-        match serde_json::from_value::<Option<WalshDiagram>>(value) {
-            Ok(Some(mut diagram)) => {
-                diagram.restore_crossing_ids();
-                cache.publish(Arc::new(diagram));
-            }
-            Ok(None) => (),
-            Err(error) => {
-                cache.0.write().expect("orbital cache lock").warning =
-                    Some(format!("Discarded invalid path orbital diagram: {error}"))
-            }
-        }
-        Ok(cache)
+        Ok(
+            match serde_json::from_value::<Option<WalshDiagram>>(value) {
+                Ok(Some(mut diagram)) => {
+                    diagram.restore_crossing_ids();
+                    let cache = Self::default();
+                    cache.publish(Arc::new(diagram));
+                    cache
+                }
+                Ok(None) => Self::default(),
+                Err(error) => {
+                    Self::discarded(format!("Discarded invalid path orbital diagram: {error}"))
+                }
+            },
+        )
     }
 }
 
@@ -71,6 +72,13 @@ impl PartialEq for OrbitalCache {
 }
 
 impl OrbitalCache {
+    /// Record a reader diagnostic without saving it as part of the diagram.
+    pub fn discarded(warning: String) -> Self {
+        Self(Arc::new(RwLock::new(CacheEntry {
+            diagram: None,
+            warning: Some(warning),
+        })))
+    }
     pub fn get(&self) -> Option<Arc<WalshDiagram>> {
         self.0.read().expect("orbital cache lock").diagram.clone()
     }

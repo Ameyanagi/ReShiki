@@ -1390,12 +1390,18 @@ fn manual_write_large_results_fixture() {
 fn wave_zero_save_skips_the_question_when_results_would_not_get_smaller() {
     let mut app = large_results();
     let stored = &mut app.tab.doc.science.results[0];
+    let xtb = stored.result.clone();
     Arc::make_mut(&mut stored.result).settings =
         reshiki::qcdata::Settings::Imported { keywords: vec![] };
     assert!(app.tab.doc.science.file_bytes() > reshiki::science::LIGHTER_BYTES);
     let _ = app.update(Message::Save);
     assert!(app.prompt.is_none());
     assert!(app.file_io.saving);
+    assert!(!app.tab.xtb.palette.size_checked);
+
+    // A later full xTB result in this tab should still get the question.
+    app.tab.doc.science.results[0].result = xtb;
+    assert!(app.xtb_size_question(Message::Save));
     assert!(app.tab.xtb.palette.size_checked);
 }
 

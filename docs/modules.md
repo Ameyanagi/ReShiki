@@ -420,8 +420,8 @@ explains how the crates and modules fit together.
 - `src/branding.rs`: The Reaction Cycle mark shared by the desktop app and release packages.
 - `src/browser_render.rs`: Browser export jobs use the existing renderers in a separate worker memory.
 - `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
+- `src/browser_render/native.rs`: Native file jobs.
 - `src/browser_render/snapshot.rs`: File JSON omits transient display state.
-- `src/browser_worker.rs`: One bounded module worker per job kind.
 - `src/calculation_model.rs`: Stage, align and apply a model produced for a calculation.
 - `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
 - `src/calculation_model/stages.rs`: Select the starting model and prepare, generate and stage its replacement.
@@ -609,6 +609,7 @@ explains how the crates and modules fit together.
 - `src/path_orbitals/symmetry.rs`: Mirror labels, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/platform.rs`: The keyboard conventions of the system the editor runs on.
 - `src/printing.rs`: Snapshot-based printing.
+- `src/printing/browser.rs`: The browser's own print dialog for a prepared PDF.
 - `src/reaction_energy.rs`: Select independent endpoint minima and calculate a reaction's energy.
 - `src/reaction_energy/batch.rs`: Sequence independent endpoint calculations against a single reaction.
 - `src/reaction_profile.rs`: Build and refresh energy profiles from reaction and path calculations.
@@ -715,6 +716,10 @@ explains how the crates and modules fit together.
 - `crates/agent/src/sketch/mechanism/schema.rs`
 - `crates/agent/src/stability.rs`: The agent API's experimental labels, shared by `reshiki --mcp` and `reshiki --cli` so every surface states the same status.
 - `crates/agent/src/tool_spec.rs`: Protocol-neutral tool definitions.
+
+## reshiki-browser-worker
+
+- `crates/browser-worker/src/lib.rs`: One bounded module worker per job kind.
 
 ## reshiki-chemistry
 
@@ -916,6 +921,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/crystal/xyz.rs`: Plain XYZ (a molecule without a cell) and extended XYZ, whose comment line gives the cell as `Lattice="ax ay az bx by bz cx cy cz"` and the columns as `Properties=species:S:1:pos:R:3:…`.
 - `crates/io/src/document_styles.rs`: Transactional document formatting, independent of chemistry and the interface.
 - `crates/io/src/engine.rs`
+- `crates/io/src/engine/browser.rs`: Editor chemistry work runs outside the page.
 - `crates/io/src/engine/coordgen.rs`: Atom-ordered 2D coordinates from COSMolKit's Rust port of CoordGen.
 - `crates/io/src/engine/coordgen/symmetry.rs`: Orient porphyrins rigidly.
 - `crates/io/src/engine/export_notices.rs`: Ordered export loss notices for each native response route.
@@ -968,7 +974,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/geometry/metal_cluster/ligand.rs`: Local η5-ring coordinates from connectivity.
 - `crates/io/src/geometry/view.rs`: Proper rigid view transforms.
 - `crates/io/src/geometry/wire.rs`: Byte-bounded, versioned frames; native memory layouts never cross the pipe.
-- `crates/io/src/geometry/worker.rs`: Framed self-executable worker.
+- `crates/io/src/geometry/worker.rs`: Geometry requests share one protocol between the native process and browser worker.
 - `crates/io/src/lib.rs`
 - `crates/io/src/model_export.rs`: Static molecular meshes for slide presentations and 3D printing.
 - `crates/io/src/model_export/glb.rs`: Self-contained glTF 2.0 binary meshes, using only core materials and attributes.
@@ -1415,6 +1421,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/basis.rs`: Basis sets, molecular orbitals and the canonical atomic-orbital contract.
 - `crates/qcdata/src/capabilities.rs`: Method × task capabilities and calculation admission checks.
 - `crates/qcdata/src/compact.rs`: Compact encodings for floating-point arrays in their field's declared units.
+- `crates/qcdata/src/compact/worker.rs`: Transfer binary fields between the editor and a drawing worker.
 - `crates/qcdata/src/esp.rs`: Electron density and molecular electrostatic potential from stored Gaussian orbitals.
 - `crates/qcdata/src/esp/integrals.rs`: McMurchie–Davidson nuclear-attraction integrals for contracted Gaussians.
 - `crates/qcdata/src/excited.rs`: Electronic excited states and their reported orbital contributions.

@@ -31,6 +31,29 @@ fn ethyl_acetate() -> Document {
     .unwrap()
 }
 #[test]
+fn worker_preserves_selected_sites_and_prediction_values() {
+    let mut doc = ethanol();
+    let selected = doc.atoms[1].id;
+    doc.add_atom("O", Point::new(300., 0.));
+    let request = prepare(&doc, &[selected]).unwrap();
+    for nucleus in [Nucleus::H1, Nucleus::C13] {
+        let bytes = serde_json::to_vec(&(&request, nucleus)).unwrap();
+        let reply = browser_respond(&bytes).unwrap();
+        let report: Result<Report, String> = serde_json::from_slice(&reply).unwrap();
+        let expected = predict(&request, nucleus).unwrap();
+        assert_eq!(
+            serde_json::to_value(report.unwrap()).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+    assert!(
+        browser_respond(b"{}")
+            .unwrap_err()
+            .contains("Invalid NMR request")
+    );
+}
+
+#[test]
 fn complete_component_and_collapsed_groups_retain_drawing_atom_links() {
     let mut doc = ethanol();
     let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();

@@ -1905,7 +1905,17 @@ impl App {
     /// Save asks once per document when its results exceed [`science::LIGHTER_BYTES`]
     /// and can get smaller. `then` is the save that goes on after.
     pub(in crate::app) fn xtb_size_question(&mut self, then: Message) -> bool {
-        if self.tab.xtb.palette.size_checked {
+        // Measuring the saved sizes compresses all imported calculation data.
+        // Skip it unless there is a choice the user could actually make.
+        if self.tab.xtb.palette.size_checked
+            || !self
+                .tab
+                .doc
+                .science
+                .results
+                .iter()
+                .any(Stored::can_make_lighter)
+        {
             return false;
         }
         let pins = self.tab.doc.orbital_pins();
@@ -1916,9 +1926,6 @@ impl App {
         self.tab.xtb.palette.size_checked = true;
         let mut lighter = self.tab.doc.science.clone();
         let results = lighter.make_lighter_with_pins(&pins);
-        if results == 0 {
-            return false;
-        }
         let after = lighter.file_bytes_with_pins(&pins);
         if after >= bytes {
             return false;

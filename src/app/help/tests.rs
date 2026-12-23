@@ -293,6 +293,23 @@ fn registry_uses_menu_bindings_and_covers_every_context() {
 }
 
 #[test]
+fn print_shortcut_is_listed_and_searchable_in_help() {
+    let expected = crate::app::shortcuts::label(&Message::Printing(
+        crate::app::printing::Action::Start(reshiki::printing::Scope::Document),
+    ))
+    .unwrap();
+    let entry = entries()
+        .iter()
+        .find(|entry| entry.name == "Print")
+        .expect("Print shortcut is listed in Help");
+    assert_eq!(entry.keys, expected);
+    assert_eq!(entry.scope, registry::Scope::Anywhere);
+    assert_eq!(top("print").name, "Print");
+    assert!(search::score(entry, "cmd p").is_some());
+    assert!(search::score(entry, "ctrl p").is_some());
+}
+
+#[test]
 fn molecular_weight_precision_help_names_the_option_and_both_display_defaults() {
     for query in ["molecular weight precision", "MW rounding"] {
         let entry = top(query);

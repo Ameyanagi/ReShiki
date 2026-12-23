@@ -214,6 +214,8 @@ fn reference_80_cubed_mesh_is_built_on_a_worker_and_cached() {
 
 #[test]
 fn cube_samples_use_a_compact_exact_little_endian_wire_format() {
+    use reshiki_qcdata::compact::worker;
+
     let grid = Lattice {
         origin: [0.; 3],
         axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
@@ -225,8 +227,17 @@ fn cube_samples_use_a_compact_exact_little_endian_wire_format() {
     let wire = serde_json::to_value(&field).unwrap();
     let expected = "AAAAAAAAgD8AAABAAABAQAAAgL8AAAAAAACAPwAAAEA=";
     assert_eq!(wire["values"], expected);
+    let worker::Save::Pending(packet) = worker::prepare(&field).unwrap() else {
+        panic!("Cube samples should be encoded in the worker");
+    };
+    assert_eq!(
+        worker::finish(&packet).unwrap(),
+        serde_json::to_vec_pretty(&field).unwrap()
+    );
     let restored: Field = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(*field, restored);
+    let from_worker: Field = worker::restore(worker::opened(&field).unwrap()).unwrap();
+    assert_eq!(from_worker, restored);
     let mut legacy = wire.clone();
     legacy["values"] = serde_json::json!(field.data().values);
     assert_eq!(serde_json::from_value::<Field>(legacy).unwrap(), restored);

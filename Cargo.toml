@@ -36,6 +36,7 @@ members = [
   "native/geometry",
   "native/process",
   "crates/agent",
+  "crates/browser-worker",
   "crates/chemistry",
   "crates/depict-math",
   "crates/io",
@@ -206,6 +207,7 @@ open = "5"
 
 # The browser editor: one thread, no processes, and the page's own APIs.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+reshiki-browser-worker = { path = "crates/browser-worker" }
 reshiki-io = { path = "crates/io", features = ["browser"] }
 # Browser canvases have no sRGB surface format, so pack sRGB colours as-is.
 iced = { version = "0.14", default-features = false, features = ["wgpu", "webgl", "web-colors"] }
@@ -242,7 +244,9 @@ web-sys = { version = "0.3", features = [
   "FocusEvent",
   "FocusEventInit",
   "Headers",
+  "HtmlCanvasElement",
   "HtmlElement",
+  "HtmlIFrameElement",
   "HtmlInputElement",
   "HtmlTextAreaElement",
   "IdbDatabase",
@@ -260,6 +264,7 @@ web-sys = { version = "0.3", features = [
   "MessageEvent",
   "Navigator",
   "Node",
+  "PageTransitionEvent",
   "ReadableStream",
   "ReadableStreamDefaultReader",
   "Request",
@@ -269,7 +274,9 @@ web-sys = { version = "0.3", features = [
   "RequestRedirect",
   "ReferrerPolicy",
   "Response",
+  "ShadowRoot",
   "StorageManager",
+  "Url",
   "Window",
   "Worker",
 ] }

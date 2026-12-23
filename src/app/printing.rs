@@ -19,6 +19,37 @@ pub struct State {
     next: u64,
     pub active: Option<u64>,
 }
+
+fn print_title(path: Option<&std::path::Path>, scope: Scope) -> String {
+    let mut title = path
+        .and_then(|p| p.file_stem())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled drawing".into());
+    if scope == Scope::Selection {
+        title.push_str(" — Selection");
+    }
+    title
+}
+
+fn dialog_status(browser: bool) -> &'static str {
+    if browser {
+        "Opening browser print dialog…"
+    } else {
+        "Print dialog open"
+    }
+}
+
+fn completion_status(outcome: Outcome, browser: bool) -> &'static str {
+    if browser {
+        // Browsers do not report whether the user printed or canceled.
+        "Browser print dialog requested"
+    } else if outcome.completed {
+        "Print operation completed"
+    } else {
+        "Print canceled or not completed"
+    }
+}
+
 impl App {
     /// A closed drawing no longer needs its pending print dialog or status.
     pub(super) fn discard_print_result(&mut self, action: Action) {
@@ -30,6 +61,10 @@ impl App {
     }
 
     fn finish_print(&mut self, ticket: Ticket, result: Result<Outcome, String>) {
+        self.finish_print_for(ticket, result, cfg!(target_arch = "wasm32"));
+    }
+
+    fn finish_print_for(&mut self, ticket: Ticket, result: Result<Outcome, String>, browser: bool) {
         if self.printing.active != Some(ticket.serial) {
             return;
         }
@@ -40,12 +75,7 @@ impl App {
         match result {
             Ok(outcome) => {
                 self.error = false;
-                self.status = if outcome.completed {
-                    "Print operation completed"
-                } else {
-                    "Print canceled or not completed"
-                }
-                .into();
+                self.status = completion_status(outcome, browser).into();
             }
             Err(error) => {
                 self.error = true;
@@ -72,7 +102,10 @@ impl App {
                     Ok(doc) => doc,
                     Err(error) => {
                         // Page setup opens to fix it, keeping what is typed there.
-                        if source.page_layout.is_none() && !source.all_ids().is_empty() {
+                        if source.page_layout.is_none()
+                            && !source.all_ids().is_empty()
+                            && (scope == Scope::Document || !self.tab.selected.is_empty())
+                        {
                             if self.tab.pages.editor.is_some() {
                                 self.inspector_open = true;
                                 self.inspector_tab = super::InspectorTab::Pages;
@@ -94,17 +127,21 @@ impl App {
                 self.printing.active = Some(ticket.serial);
                 self.error = false;
                 self.status = "Preparing print preview…".into();
-                let mut title = self
-                    .tab
-                    .path
-                    .as_ref()
-                    .and_then(|p| p.file_stem())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Untitled drawing".into());
-                if scope == Scope::Selection {
-                    title.push_str(" — Selection");
-                }
-                return Task::perform(
+                let title = print_title(self.tab.path.as_deref(), scope);
+                #[cfg(target_arch = "wasm32")]
+                let prepare = {
+                    let engine = self.engine.clone();
+                    Task::perform(
+                        async move {
+                            // Let the busy status paint before serialization or a local fallback.
+                            crate::web::after_paint().await;
+                            reshiki::printing::prepare_browser(&engine, snapshot, title).await
+                        },
+                        move |result| Message::Printing(Action::Prepared(ticket, result)),
+                    )
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                let prepare = Task::perform(
                     async move {
                         reshiki::task::spawn_blocking(move || {
                             reshiki::printing::prepare(snapshot, title)
@@ -114,6 +151,7 @@ impl App {
                     },
                     move |result| Message::Printing(Action::Prepared(ticket, result)),
                 );
+                return prepare;
             }
             Action::Prepared(ticket, result) => {
                 if self.printing.active != Some(ticket.serial) {
@@ -124,7 +162,8 @@ impl App {
                         if ticket.epoch == self.tab.file_epoch
                             && ticket.revision == self.tab.revision
                         {
-                            self.status = "Print dialog open".into();
+                            self.error = false;
+                            self.status = dialog_status(cfg!(target_arch = "wasm32")).into();
                         }
                         return Task::perform(reshiki::printing::show_dialog(job), move |result| {
                             Message::Printing(Action::Finished(ticket, result))

@@ -1,4 +1,4 @@
-//! Framed self-executable worker. Rust geometry runs only in this process.
+//! Geometry requests share one protocol between the native process and browser worker.
 use super::{client, wire};
 use std::io::{self, Read, Write};
 fn operation() -> Result<reshiki_geometry::Response, String> {
@@ -8,10 +8,14 @@ fn operation() -> Result<reshiki_geometry::Response, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     let request: wire::Request = wire::decode(&bytes, wire::MAX_REQUEST_BYTES)?;
+    io::stderr().flush().map_err(|e| e.to_string())?;
+    solve_bounded(request)
+}
+
+fn solve_bounded(request: wire::Request) -> Result<reshiki_geometry::Response, String> {
     if request.heap_bytes == 0 || request.heap_bytes > client::MAX_HEAP_BYTES {
         return Err("Invalid geometry heap budget".into());
     }
-    io::stderr().flush().map_err(|e| e.to_string())?;
     reshiki_process_heap::begin(request.heap_bytes);
     solve(request)
 }
@@ -51,11 +55,26 @@ fn resolved_capacity(
 /// Answer one framed request in-process for browsers and framing tests.
 #[cfg(any(target_arch = "wasm32", test))]
 pub(super) fn respond(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let response = wire::Response {
-        version: reshiki_geometry::RDKIT_VERSION.into(),
-        result: wire::decode(bytes, wire::MAX_REQUEST_BYTES).and_then(solve),
-    };
-    wire::encode(&response, wire::MAX_RESPONSE_BYTES)
+    reply(wire::decode(bytes, wire::MAX_REQUEST_BYTES).and_then(solve))
+}
+
+/// Run only in the separate worker. Never arm the page's allocator.
+#[cfg(all(target_arch = "wasm32", feature = "browser"))]
+pub fn browser_respond(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let response = reply(wire::decode(bytes, wire::MAX_REQUEST_BYTES).and_then(solve_bounded));
+    reshiki_process_heap::begin(0);
+    response
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn reply(result: Result<reshiki_geometry::Response, String>) -> Result<Vec<u8>, String> {
+    wire::encode(
+        &wire::Response {
+            version: reshiki_geometry::RDKIT_VERSION.into(),
+            result,
+        },
+        wire::MAX_RESPONSE_BYTES,
+    )
 }
 
 /// Enter before initializing the GUI or async runtime. The executable must

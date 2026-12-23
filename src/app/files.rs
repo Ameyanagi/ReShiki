@@ -1598,6 +1598,24 @@ pub(super) async fn prepare_contents(path: PathBuf, contents: Result<Vec<u8>, St
     for _ in 0..2 {
         crate::web::after_paint().await;
     }
+    #[cfg(target_arch = "wasm32")]
+    if source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(reshiki::compatibility::is_native_extension)
+    {
+        let opened = match contents {
+            Ok(data) => {
+                let cancel = reshiki::browser_worker::Cancel::default();
+                reshiki::browser_render::native::read(data, &cancel)
+                    .await
+                    .map(|(doc, view)| Prepared::Native(Box::new(doc), Some(NativeSource { view })))
+                    .map_err(|error| format!("Could not open document: {error}"))
+            }
+            Err(error) => Err(error),
+        };
+        return Some((path, opened));
+    }
     let result = reshiki::task::spawn_blocking(move || prepare(&source, contents?))
         .await
         .map_err(|e| e.to_string())
@@ -2317,6 +2335,9 @@ impl super::App {
             async move {
                 #[cfg(target_arch = "wasm32")]
                 {
+                    let cancel = reshiki::browser_worker::Cancel::default();
+                    let bytes =
+                        reshiki::browser_render::native::save(&save_snapshot, view, &cancel);
                     let handle = if let Some(handle) = handle {
                         Some(handle)
                     } else if download_name.is_none() && crate::web::can_save_file() {
@@ -2328,6 +2349,9 @@ impl super::App {
                     } else {
                         None
                     };
+                    if let Some(handle) = &handle {
+                        crate::web::request_write_permission(handle).await?;
+                    }
                     let path = if let Some(handle) = &handle {
                         use wasm_bindgen::JsValue;
                         js_sys::Reflect::get(handle, &JsValue::from_str("name"))
@@ -2343,7 +2367,7 @@ impl super::App {
                             reshiki::compatibility::NATIVE_EXTENSION,
                         )
                     };
-                    let bytes = save_snapshot.file_json_with_view(view)?;
+                    let bytes = bytes.await?;
                     if let Some(handle) = &handle {
                         crate::web::write_file(handle, &bytes).await?;
                     } else {

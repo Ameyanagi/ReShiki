@@ -529,11 +529,11 @@ pub(crate) fn github_word(command: &Command, query: &str) -> bool {
 }
 
 /// Commands the browser build cannot run: the assistant needs a local Codex
-/// process, and printing a native dialog.
-fn browser_unavailable(message: &Message) -> bool {
+/// process.
+pub(super) fn browser_unavailable(message: &Message) -> bool {
     matches!(
         message,
-        Message::Assistant(_) | Message::Printing(_) | Message::Inspector(InspectorTab::Assistant)
+        Message::Assistant(_) | Message::Inspector(InspectorTab::Assistant)
     )
 }
 
