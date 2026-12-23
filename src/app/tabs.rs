@@ -43,6 +43,9 @@ pub(super) struct State {
     pub(super) active: usize,
     /// Changes when a tab switch, file replacement or history step ends a gesture.
     pub(super) canvas_generation: u64,
+    /// Changes whenever another tab comes to the front, even one that was
+    /// in front before.
+    pub(super) switches: u64,
     next: u64,
     epochs: u64,
     pub(super) menu: bool,
@@ -511,6 +514,7 @@ impl App {
             self.view_open = false;
             self.status_style_open = false;
         }
+        self.tabs.switches = self.tabs.switches.wrapping_add(1);
         let mut previous = std::mem::replace(&mut self.tab, next);
         previous.status = std::mem::replace(&mut self.status, std::mem::take(&mut self.tab.status));
         previous.error = std::mem::replace(&mut self.error, self.tab.error);

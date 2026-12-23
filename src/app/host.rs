@@ -1,24 +1,48 @@
 //! Requests from the page that hosts the browser editor; see web.rs.
 use super::{App, Message};
-use crate::web::Request;
+use crate::web::{Reply, Request};
 use iced::Task;
 
 impl App {
     pub(super) fn host_request(&mut self, request: Request) -> Task<Message> {
         match request {
-            // Start the front tab over, dropping text drafts and previews
-            // that belong to the drawing it replaces.
-            Request::Load(doc, warnings) => {
-                self.reset_tab();
-                self.show_opened(*doc, None);
-                for warning in warnings {
-                    self.status.push_str(" · ");
-                    self.status.push_str(&warning);
+            // A load the page asked for answers once its drawing is in front,
+            // or refuses if a newer load, a switch, an edit or a close came first.
+            Request::Load {
+                doc,
+                warnings,
+                name,
+                ticket,
+            } => match ticket {
+                None => {
+                    let _ = self.host_load(*doc, warnings, name, None);
                 }
+                Some(ticket) => {
+                    let loaded = if crate::web::latest_load(ticket.load) {
+                        self.host_load(*doc, warnings, name, Some(&ticket.front))
+                    } else {
+                        Err("A newer load replaced this one".into())
+                    };
+                    crate::web::reply(ticket.reply, loaded.map(|()| Reply::Done));
+                }
+            },
+            Request::Snapshot(id, tab) => {
+                let doc = self.host_snapshot(tab.as_deref());
+                crate::web::reply(id, doc.map(|doc| Reply::Doc(Box::new(doc))));
             }
-            // Include a text draft still being typed, as Save and Export do,
-            // without ending the edit.
-            Request::Snapshot(id) => crate::web::reply(id, self.inline_candidate()),
+            Request::MarkSaved {
+                reply,
+                tab,
+                revision,
+            } => {
+                let marked = self.host_mark_saved(tab.as_deref(), revision.as_deref());
+                crate::web::reply(reply, marked.map(|()| Reply::Done));
+            }
+            Request::Name(name) => self.host_name(Some(name)),
+            Request::Front(id) => crate::web::reply(id, Ok(Reply::Front(self.host_front()))),
+            Request::Documents(id) => {
+                crate::web::reply(id, Ok(Reply::Documents(self.host_documents())))
+            }
             Request::Close => return iced::exit(),
             // The canvas sees the new font when it draws after this update;
             // the interface's text is shaped again with it now.
@@ -106,10 +130,5 @@ impl App {
         } else {
             format!("{} · {selection}", self.status)
         }
-    }
-
-    /// The drawing in front and its revision, which changes with every edit.
-    pub(crate) fn revision(&self) -> (u64, u64) {
-        (self.tab.id.0, self.tab.revision)
     }
 }

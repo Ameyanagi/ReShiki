@@ -143,6 +143,7 @@ explains how the crates and modules fit together.
 - `src/app/help/search.rs`: Fuzzy ranking over the shortcut registry and the command palette.
 - `src/app/history.rs`: Undo and redo of drawing history.
 - `src/app/host.rs`: Requests from the page that hosts the browser editor; see web.rs.
+- `src/app/host_tabs.rs`: Which tab the browser host means.
 - `src/app/hover_qa.rs`: Opt-in real-widget evidence for the exact large-gallery pointer report.
 - `src/app/icon_browser.rs`: The Icons tool
 - `src/app/icons.rs`
@@ -639,6 +640,7 @@ explains how the crates and modules fit together.
 - `src/updates/install_browser.rs`: The browser build has no installer; the host page serves new releases.
 - `src/web.rs`: The editor in the browser.
 - `src/web/ime.rs`: Typing with an input method in the browser editor
+- `src/web/lifecycle.rs`: A WebAssembly instance can run one winit loop at a time.
 - `src/web/storage.rs`: Application data in the browser (see `reshiki::storage::browser`)
 - `src/window_fit.rs`: Windows work-area sizing; UI scale stays under Iced's DPI handling.
 - `src/workers.rs`: Worker modes

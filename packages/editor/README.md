@@ -52,12 +52,13 @@ import { mount } from "@ameyanagi/reshiki/editor";
 const editor = await mount(document.getElementById("editor"), {
   data: "CN1C=NC2=C1C(=O)N(C(=O)N2C)C",
   format: "smiles",
-  onChange: () => console.log("edited"),
+  name: "caffeine.rsk",
+  onChange: ({ source, revision, document }) => console.log(source, document, revision),
 });
-await editor.load(molfile, "mol"); // replaces the drawing in front
+await editor.load(molfile, "mol", { name: "aspirin.mol" }); // replaces the drawing in front
 const mol = await editor.save("mol"); // rsk, mol, smiles, inchi, cdxml, cdx, rxn, rsmi
 const svg = await editor.exportImage("svg"); // svg (text), png or pdf (bytes)
-const stop = editor.onChange(() => {}); // returns a function that stops it
+const stop = editor.onChange((detail) => {}); // returns a function that stops it
 editor.destroy();
 ```
 
@@ -71,21 +72,72 @@ const editor = await mount(element, {
   title: true, // document.title follows the drawing: "Untitled • — ReShiki"
   onDirtyChange: (dirty) => console.log(dirty ? "unsaved" : "saved"),
   onTitleChange: (title) => console.log(title),
+  onTabChange: (id) => console.log("active tab:", id),
 });
 editor.isDirty(); // whether any tab has unsaved changes
 const stopDirty = editor.onDirtyChange((dirty) => {}); // returns a function that stops it
 const stopTitle = editor.onTitleChange((title) => {});
+const stopTab = editor.onTabChange((id) => {});
 ```
 
 The title is `Name — ReShiki`, with a `•` after the name while the tab in
 front has unsaved changes, as on the desktop. Without `title: true` the page
 keeps its own title, and `onTitleChange` hands it the editor's.
 
+Because users can open and switch between multiple tabs inside the editor,
+`documents()` lists the open tabs as `{ id, title, active, dirty, revision }`
+records and `onTabChange` reports the active tab's opaque `id` when the tab in
+front changes (before `onChange` and `onDirtyChange`, with `isDirty()` already
+updated in each callback). `onChange` receives `{ source, revision, document }`,
+with `source` set to `"user"` for edits and `"host"` for `load`. Pass
+`{ document: id }` to bind a call to a specific tab, `{ name }` on `mount`,
+`embed` or `load` to set the tab's document name, and `markSaved` to clear the
+unsaved state once your host has persisted a snapshot:
+
+```js
+const tabs = await editor.documents();
+const active = tabs.find((tab) => tab.active);
+await editor.load(molfile, "mol", { document: active.id, name: "aspirin.mol" });
+const rsk = await editor.save("rsk", { document: tabs[0].id });
+await editor.markSaved({ document: tabs[0].id, revision: tabs[0].revision });
+const png = await editor.exportImage("png", { document: tabs[0].id });
+```
+
+An explicit `{ document }` passed to `load` must be the tab in front and must
+stay in front while the load runs; otherwise `load` rejects without replacing
+another tab. `save` and `exportImage` with `{ document }` return the named tab
+(even when it is in the background) or reject if that tab does not exist.
+`markSaved({ document?, revision? })` rejects if the tab does not exist or has
+moved past `revision`. Without `{ document }`, `load`, `save`, `exportImage`
+and `markSaved` use the tab in front.
+
+Pages that persist drawings themselves can opt into `onSave` and `onOpen` hooks
+on `mount()` or `embed()` instead of the browser's built-in file picker and
+download:
+
+```js
+const editor = await mount(element, {
+  name: "aspirin.rsk",
+  onSave: async (format, bytes, { saveAs, name, document, revision }) => {
+    // Return true once saved, false if cancelled, or throw on error.
+    await saveToBackend(name, format, bytes, { saveAs, document, revision });
+    return true;
+  },
+  onOpen: async () => {
+    // Return { data, format?, name? }, null to cancel, or throw on error.
+    return { data: await fetchDrawingBytes(), format: "rsk", name: "other.rsk" };
+  },
+});
+```
+
+When `onSave` or `onOpen` is omitted, the editor keeps its built-in browser
+save/open behavior and never sends file bytes out of the editor.
+
 `load` takes the same formats as `convert` in
 [`@ameyanagi/reshiki-headless`](../headless/README.md#use) and rejects with
 the app's message when it cannot read the data; so does `mount` for its
-`data`, before the editor starts. Mount on an element in the page's body: the
-editor cannot start inside a shadow root. `save` and `exportImage` return what
+`data`, before the editor starts. `mount` works on a connected element in the
+document or inside an open shadow root. `save` and `exportImage` return what
 that `convert` would for the drawing in front.
 
 Some inputs import with a change or an assumption. For these, `load` resolves
@@ -98,10 +150,26 @@ const { warnings } = await editor.load("C~C", "smiles");
 // ["Bond C1–C2 has any order (~); bond order assumed single"]
 ```
 
-A page runs one editor: the editor and the page share one thread and one
-WebAssembly instance, and a second `mount`, or one after `destroy`, rejects.
-For several editors, or to keep the page's styles away from the editor, put
-each in an iframe:
+A page runs one direct editor at a time: the editor and the page share one
+thread and one WebAssembly instance, so a concurrent second `mount` rejects
+while an editor is active. After `destroy()`, a subsequent `mount` awaits the
+previous instance's disposal and can start again, unless the WebAssembly
+instance stopped after a fatal runtime error.
+
+Fatal runtime errors (such as a WebAssembly panic or unrecoverable runner
+failure) are reported separately from recoverable `onError` font errors via
+`onCrash`: pass `onCrash` in `mount` / `embed` options to catch startup or
+runtime crashes, or subscribe with `editor.onCrash(callback)`. After a fatal
+crash, pending and future calls reject, `isDirty()` keeps its last known value
+until `destroy()`, and a direct WebAssembly instance cannot be mounted again on
+the same page—recover by reloading the page (or, with `embed()`, destroying and
+replacing the iframe). Where browser IndexedDB storage is available, the next
+instance may offer recent recovery drafts (see [Storage](#storage)), though
+recovery of every edit is not guaranteed (for example, edits from the last
+second before a crash or when browser storage is unavailable).
+
+For several editors, style isolation, or crash recovery without reloading the
+host page, put each in an iframe:
 
 ```js
 import { embed } from "@ameyanagi/reshiki/embed";
@@ -111,12 +179,58 @@ await editor.ready;
 await editor.load("CCO", "smiles");
 ```
 
-`embed` returns the same methods as `mount`, sent to `src/frame.html` with
-`postMessage`. Serve that page with the package's `src` and `dist` folders, or
-pass its URL as `frameUrl`. The frame answers only the page that embeds it. It
-learns that page's origin from the browser: `location.ancestorOrigins`, or the
-referrer in Firefox, so a page on another origin must not hide its referrer
-from the frame.
+`embed` returns the same methods as `mount`, including `documents()`,
+`markSaved()`, `onTabChange`, `onCrash`, `name`, optional `{ document, name }`
+targeting for `load`, `{ document }` targeting for `save` and `exportImage`,
+and opted-in `onSave` / `onOpen` host hooks, sent over `postMessage` (never
+placing file data in URLs). It takes `onChange`, `onDirtyChange`,
+`onTitleChange`, `onTabChange`, `onCrash`, `onSave` and `onOpen` as options
+too. By default (when `frameUrl` is omitted), `embed()` creates a same-origin
+`srcdoc` iframe backed by the package's bundled `dist/frame.js`,
+`dist/frame-worker.js`, and WebAssembly assets referenced with literal
+`new URL(..., import.meta.url)` calls, so Vite and webpack production builds
+emit and serve all required assets automatically with no inline scripts or
+styles and no manual copying of `src/frame.html` (in Vite development when
+installed from npm, Vite 7 may need
+`optimizeDeps: { exclude: ["@ameyanagi/reshiki"] }` so prebundling does not
+break those asset URLs). `embed()` requires a non-opaque page origin (both for the default `srcdoc` frame
+and for an explicit `frameUrl`, including same-origin `about:srcdoc`/`about:blank`
+hosts that inherit a valid `window.origin`), because `frame.html` pins and
+verifies a non-opaque embedding origin; truly opaque hosts (such as `data:`/`file:`
+pages or iframes sandboxed without `allow-same-origin`) reject immediately
+without creating a frame or listener. `isDirty()` answers at once from the frame's last
+report: `false` until `ready` (even if early dirty callbacks fire during
+mount), then the frame's state (already updated when `onTabChange` and
+`onChange` run, with `onTabChange` before `onChange` and one `onDirtyChange`
+call per transition), and `false` again after `destroy()` or a failed/timed-out
+startup, which detaches the frame and stops every listener. On a fatal crash
+(during startup or while running), the frame reports `{ event: "crash" }`
+only to its pinned embedding origin and rejects pending hooks; `embed()`
+detaches the crashed frame, notifies `onCrash` listeners once, rejects pending
+and future calls promptly, preserves the last known `isDirty()` flag until
+explicit `destroy()`, and ignores crash messages from any other source or
+origin. To recover in place, call `destroy()` and create a new `embed()` iframe
+(which may offer IndexedDB drafts where available, without guaranteeing
+recovery). The frame advertises its capabilities in its `ready` message;
+against an older `frame.html` that does not, untargeted `load`, `save` and
+`exportImage` (and `onCrash` registration) keep behaving as before while
+unsupported options and calls (`name`, `onSave`, `onOpen`, `documents()`,
+`markSaved()`, `{ document }`, `{ name }`) reject instead of silently ignoring
+them or acting on the wrong tab. Older frames can send a change without
+details. In both the `onChange` option and `editor.onChange(callback)`, check
+that `detail` is present before reading its revision or document ID.
+
+Save bytes are posted only to the embedding
+page's origin and only when the host opted into `onSave`. The frame keeps the
+page's `document.title`; `title` names the iframe for screen readers.
+
+To host the frame separately (for example on another origin), serve
+`src/frame.html` with the package's `src` and `dist` folders and pass its URL
+as `frameUrl`. The frame answers only the page that embeds it. In `srcdoc`
+mode it pins the embedding page's origin via `data-parent` / `window.origin`;
+when loaded via `frameUrl`, it learns that page's origin from
+`location.ancestorOrigins`, or the referrer in Firefox, so a page on another
+origin must not hide its referrer from the frame.
 
 The custom element wraps `mount`:
 
@@ -127,18 +241,26 @@ The custom element wraps `mount`:
 <reshiki-editor src="caffeine.mol" format="mol" style="height: 680px"></reshiki-editor>
 ```
 
-It fires `ready` and `change`, and `error` when the editor cannot start, for
-example when `src` answers 404, and has `load`, `save` and `exportImage`.
+It fires `ready`, `change` (carrying `{ source, revision, document }` in
+`event.detail`), `error` (`ErrorEvent`) for recoverable font errors or when
+`src` cannot be loaded (for example HTTP 404), and `crash` (`ErrorEvent`) for a
+fatal runtime crash, and has `load`, `save`, `exportImage`, `documents` and
+`markSaved`, plus an optional `name` attribute for the tab name.
 `await element.ready` resolves to the mounted editor once it runs, or rejects
 if it could not start. This promise also works when the `ready` event has
 already fired.
 
-Changing the `src` or `format` attribute once the editor runs loads the drawing
-at `src` in place of the one in front. Loading does not ask about unsaved
-changes, so once the file is fetched the element fires a cancelable
-`beforeload` event whose `detail` is `{ src, format, dirty }`; `dirty` is
-`isDirty()` at that moment. Call `preventDefault()` to keep the current
-drawing:
+Moving `<reshiki-editor>` synchronously within the page keeps the running
+editor intact. Disconnecting it from the page aborts in-flight fetches and
+loads, destroys the mounted editor, and clears its reference so reconnecting
+mounts a fresh editor (including inside an open shadow root, subject to the
+single active direct mount per page limit) without late completions from the
+previous connection mutating the new one. Changing the `src` or `format`
+attribute once the editor runs loads the drawing at `src` in place of the one
+in front. Loading does not ask about unsaved changes, so once the file is
+fetched the element fires a cancelable `beforeload` event whose `detail` is
+`{ src, format, dirty }`; `dirty` is `isDirty()` at that moment. Call
+`preventDefault()` to keep the current drawing:
 
 ```js
 element.addEventListener("beforeload", (event) => {
@@ -150,7 +272,9 @@ element.setAttribute("src", "aspirin.mol");
 A `src` that cannot be loaded fires `error` and keeps the current drawing.
 Removing `src` keeps it too. Of several changes in a row, only the last loads.
 If the editor could not start, for example because the first `src` answered
-404, a changed `src` starts it.
+404, changing or re-setting `src`, removing `src`, or reconnecting retries
+startup. On a fatal `crash` event, reload the page to start a fresh WebAssembly
+instance (or use `embed()` to recover by replacing an iframe).
 
 ### Plain HTML page
 
@@ -299,10 +423,12 @@ The optional, user-confirmed PubChem name lookup also needs
 without affecting local name parsing. The editor never sends a chemical name
 to PubChem until the user confirms that individual lookup.
 
-`style-src` can stay strict: `mount` and `<reshiki-editor>` style the editor
-through the CSSOM, which `style-src` does not restrict. `src/frame.html`, the
-page `embed()` loads, has an inline `<style>`, so serve it with
-`style-src 'unsafe-inline'` or a page of your own.
+`style-src` and `script-src` can stay strict (no `'unsafe-inline'`): `mount`,
+`<reshiki-editor>`, and default `embed()` (which uses a same-origin `srcdoc`
+iframe with an external module script and CSSOM styling) need no inline styles
+or inline scripts. Serving `src/frame.html` directly via `frameUrl` still uses
+an inline `<style>` and inline module `<script>`, so serve it with matching CSP
+or a page of your own.
 
 ### Workers
 
@@ -355,11 +481,11 @@ budget. Each worker has a 2 GiB memory ceiling, including its 32 MiB stack;
 these are bounds, not memory allocated at startup. A stopped worker is replaced
 for the next request.
 
-Browsers start workers only from the page's own origin, so serve the package
-from the page's site to use workers. A Content-Security-Policy whose
-`script-src` allows that site needs nothing more. If it sets `worker-src` (or
-`child-src`), that must allow the site too, for example
-`worker-src 'self' blob:`.
+For direct mounts, serve the worker script from the page's origin. The
+bundled iframe can load a worker module from a CDN through a local `blob:`
+URL if the CDN allows cross-origin requests. Allow the module source in
+`script-src` and the worker source in `worker-src` (or `child-src` if it
+applies), for example `worker-src 'self' blob:`.
 
 ### Demo
 

@@ -5,91 +5,177 @@
 //
 // `fonts` lists font URLs separated by spaces, and `cjk-font` is the CJK
 // fallback's URL, or "false" for none. It fires `ready` once the editor runs,
-// `change` after each edit and `error` for a font that could not load, and has
-// the editor's load, save and exportImage methods. Changing `src` or `format`
-// afterwards loads the drawing again, after a cancelable `beforeload`.
+// `change` after each edit, `error` for recoverable font or `src` load errors,
+// and `crash` (`ErrorEvent`) for a fatal runtime crash, and has the editor's
+// load, save, exportImage, documents and markSaved methods. Changing `src` or
+// `format` afterwards loads the drawing again, after a cancelable `beforeload`.
 import { mount } from "./editor.js";
+
+// Tracks an in-flight mount() across <reshiki-editor> instances so replacing a
+// still-mounting element with another waits for the disconnected owner's mount
+// to finish and destroy itself before claiming the page's single editor slot.
+let pendingMount;
+// Tracks scheduled disconnect microtasks so inserting a replacement before
+// removing the previous element in the same synchronous turn still lets the
+// previous element's teardown run first.
+const pendingTeardowns = new Set();
 
 export class ReshikiEditor extends HTMLElement {
   static observedAttributes = ["src", "format"];
 
   #editor;
+  #mounted;
+  // Incremented on each start and real disconnect so stale fetches, mounts,
+  // reloads and callbacks from an earlier connection never affect a newer one.
+  #session = 0;
   // Counts attribute changes, so a slow fetch never replaces a later one.
   #loads = 0;
   #changed = false;
-  // Stops the first file's fetch, and the change the editor started with.
+  #startFailed = false;
+  #crashed = false;
+  #crashError;
+  // Stops the first file's fetch, and any in-flight reload fetch.
   #abort;
+  #reloadAbort;
+  // Stops a mount that is still downloading when the element is removed.
+  #mountAbort;
   #started = 0;
 
   connectedCallback() {
-    if (this.#editor) return;
+    if (this.#editor && !this.#startFailed) return;
     if (!this.style.display) this.style.display = "block";
     this.#run();
   }
 
   #run() {
-    this.#editor = this.#start();
-    this.#editor.catch((error) => this.#error(error));
+    const session = ++this.#session;
+    this.#startFailed = false;
+    this.#crashed = false;
+    this.#crashError = undefined;
+    this.#mounted = undefined;
+    const promise = this.#start(session);
+    this.#editor = promise;
+    promise.catch((error) => {
+      if (session === this.#session && this.isConnected && !this.#crashed) {
+        this.#startFailed = true;
+        this.#error(error);
+      }
+    });
   }
 
   #error(error) {
-    this.dispatchEvent(new ErrorEvent("error", { error, message: error.message }));
+    const err = error instanceof Error ? error : new Error(String(error));
+    this.dispatchEvent(new ErrorEvent("error", { error: err, message: err.message }));
+  }
+
+  #crash(session, error) {
+    if (session !== this.#session || this.#crashed) return;
+    const err = error instanceof Error ? error : new Error(String(error ?? "The editor crashed"));
+    this.#crashed = true;
+    this.#crashError = err;
+    this.#abort?.abort();
+    this.#abort = undefined;
+    this.#reloadAbort?.abort();
+    this.#reloadAbort = undefined;
+    this.dispatchEvent(new ErrorEvent("crash", { error: err, message: err.message }));
+  }
+
+  #teardown() {
+    this.#session += 1;
+    this.#loads += 1;
+    this.#changed = false;
+    this.#startFailed = false;
+    this.#crashed = false;
+    this.#crashError = undefined;
+    this.#abort?.abort();
+    this.#abort = undefined;
+    this.#reloadAbort?.abort();
+    this.#reloadAbort = undefined;
+    this.#mountAbort?.abort(new Error("The editor was removed"));
+    this.#mountAbort = undefined;
+    const mounted = this.#mounted;
+    this.#mounted = undefined;
+    this.#editor = undefined;
+    try {
+      mounted?.destroy();
+    } catch {
+      // Destruction of a crashed or already-torn-down editor is best-effort.
+    }
   }
 
   // A move disconnects and reconnects the element at once; only stop the
-  // editor if it is still out of the page afterwards.
+  // editor and abort in-flight loads if it is still out of the page afterwards.
   disconnectedCallback() {
-    this.#editor
-      ?.then((editor) => {
-        if (!this.isConnected) editor.destroy();
-      })
-      .catch(() => {});
+    const session = this.#session;
+    const done = Promise.resolve().then(() => {
+      pendingTeardowns.delete(done);
+      if (this.isConnected || session !== this.#session) return;
+      this.#teardown();
+    });
+    pendingTeardowns.add(done);
   }
 
   // The browser also reports the attributes the element starts with; those
   // are read by #start. `src` and `format` set together load once.
   attributeChangedCallback(_name, before, now) {
-    if (!this.#editor || before === now) return;
+    if (!this.#editor || (before === now && !this.#startFailed)) return;
+    if (this.#crashed) return;
+    const session = this.#session;
     this.#loads += 1;
     this.#abort?.abort();
+    this.#reloadAbort?.abort();
+    this.#reloadAbort = undefined;
     if (this.#changed) return;
     this.#changed = true;
     queueMicrotask(() => {
       this.#changed = false;
-      this.#reload().catch((error) => this.#error(error));
+      if (session !== this.#session || this.#crashed) return;
+      this.#reload(session).catch((error) => {
+        if (session === this.#session && this.isConnected && !this.#crashed) this.#error(error);
+      });
     });
   }
 
-  async #reload() {
+  async #reload(session) {
     const load = this.#loads;
-    // Whether no later change, and no removal from the page, overtook this one.
-    const current = () => load === this.#loads && this.isConnected;
+    // Whether no later change, crash, or removal from the page overtook this one.
+    const current = () =>
+      session === this.#session && load === this.#loads && this.isConnected && !this.#crashed;
     const src = this.getAttribute("src");
-    if (!src) return;
     const format = this.getAttribute("format") ?? "auto";
     let editor;
     try {
       editor = await this.#editor;
     } catch {
       // The editor never started, for example on a src that answered 404,
-      // and reported it then. Start it with the new attributes.
+      // and reported it then. Start it with the current attributes.
       if (current()) this.#run();
       return;
     }
+    if (!current() || !src) return;
     // The start itself took a change made while its first file was on the way.
     if (load === this.#started) return;
-    const data = await this.#fetch(src).catch((error) => {
+    const controller = new AbortController();
+    this.#reloadAbort = controller;
+    try {
+      const data = await this.#fetch(src, controller.signal);
+      if (!current()) return;
+      // load() replaces the drawing in front without asking, so the page gets
+      // to keep one with unsaved changes. It is asked once the file is here,
+      // so edits made while it was fetched count.
+      const asked = new CustomEvent("beforeload", {
+        cancelable: true,
+        detail: { src, format, dirty: editor.isDirty() },
+      });
+      if (this.dispatchEvent(asked) && current()) {
+        const name = this.getAttribute("name");
+        await editor.load(data, format, name === null ? undefined : { name }, controller.signal);
+      }
+    } catch (error) {
       if (current()) throw error;
-    });
-    if (!current()) return;
-    // load() replaces the drawing in front without asking, so the page gets
-    // to keep one with unsaved changes. It is asked once the file is here,
-    // so edits made while it was fetched count.
-    const asked = new CustomEvent("beforeload", {
-      cancelable: true,
-      detail: { src, format, dirty: editor.isDirty() },
-    });
-    if (this.dispatchEvent(asked) && current()) await editor.load(data, format);
+    } finally {
+      if (this.#reloadAbort === controller) this.#reloadAbort = undefined;
+    }
   }
 
   async #fetch(src, signal) {
@@ -98,32 +184,88 @@ export class ReshikiEditor extends HTMLElement {
     return new Uint8Array(await response.arrayBuffer());
   }
 
-  async #start() {
+  async #start(session) {
+    const active = () => session === this.#session && this.isConnected && !this.#crashed;
     let load, data, format;
     // A src or format changed while the file is on its way starts over with
     // the new pair, without waiting for the old file.
     do {
+      if (!active()) throw new Error("The editor was removed");
       load = this.#loads;
       const src = this.getAttribute("src");
       format = this.getAttribute("format") ?? "auto";
-      this.#abort = new AbortController();
+      const controller = new AbortController();
+      this.#abort = controller;
       data = src
-        ? await this.#fetch(src, this.#abort.signal).catch((error) => {
+        ? await this.#fetch(src, controller.signal).catch((error) => {
+            if (session !== this.#session || !this.isConnected) {
+              throw new Error("The editor was removed");
+            }
             if (load === this.#loads) throw error;
           })
         : undefined;
+      if (this.#abort === controller) this.#abort = undefined;
+      if (!active()) throw new Error("The editor was removed");
     } while (load !== this.#loads);
-    this.#abort = undefined;
     this.#started = load;
+    // Let a different element removed by the same DOM update (in either
+    // remove-before-insert or insert-before-remove order) release the editor
+    // slot. A synchronous move of this node still keeps its editor.
+    await Promise.resolve();
+    if (!active()) throw new Error("The editor was removed");
+    while (pendingTeardowns.size || pendingMount?.disconnected()) {
+      if (pendingTeardowns.size) {
+        await Promise.all(pendingTeardowns);
+      } else {
+        await pendingMount.done;
+      }
+      if (!active()) throw new Error("The editor was removed");
+    }
     const cjkFont = this.getAttribute("cjk-font");
-    const editor = await mount(this, {
-      data,
-      format,
-      fonts: this.getAttribute("fonts")?.split(/\s+/).filter(Boolean),
-      cjkFont: cjkFont === "false" ? false : (cjkFont ?? undefined),
-      onChange: () => this.dispatchEvent(new Event("change")),
-      onError: (error) => this.#error(error),
-    });
+    const name = this.getAttribute("name");
+    let doneMounting;
+    const entry = {
+      disconnected: () => !active(),
+      done: new Promise((resolve) => (doneMounting = resolve)),
+    };
+    if (!pendingMount) pendingMount = entry;
+    const controller = new AbortController();
+    this.#mountAbort = controller;
+    let editor;
+    try {
+      const options = {
+        data,
+        format,
+        ...(name === null ? {} : { name }),
+        fonts: this.getAttribute("fonts")?.split(/\s+/).filter(Boolean),
+        cjkFont: cjkFont === "false" ? false : (cjkFont ?? undefined),
+        onChange: (detail) => {
+          if (session !== this.#session) return;
+          this.dispatchEvent(
+            detail === undefined ? new Event("change") : new CustomEvent("change", { detail }),
+          );
+        },
+        onError: (error) => {
+          if (session !== this.#session) return;
+          this.#error(error);
+        },
+        onCrash: (error) => this.#crash(session, error),
+      };
+      editor = await mount(this, options, controller.signal);
+      if (!active()) {
+        try {
+          editor.destroy();
+        } catch {
+          // Already destroyed or crashed.
+        }
+        throw new Error("The editor was removed");
+      }
+    } finally {
+      if (this.#mountAbort === controller) this.#mountAbort = undefined;
+      if (pendingMount === entry) pendingMount = undefined;
+      doneMounting();
+    }
+    this.#mounted = editor;
     this.dispatchEvent(new Event("ready"));
     return editor;
   }
@@ -133,16 +275,31 @@ export class ReshikiEditor extends HTMLElement {
     return this.#editor ?? Promise.reject(new Error("The element is not in a page"));
   }
 
-  async load(data, format) {
-    return (await this.ready).load(data, format);
+  async #liveEditor() {
+    if (this.#crashed) throw this.#crashError;
+    const editor = await this.ready;
+    if (this.#crashed) throw this.#crashError;
+    return editor;
   }
 
-  async save(format) {
-    return (await this.ready).save(format);
+  async load(data, format, options) {
+    return (await this.#liveEditor()).load(data, format, options);
   }
 
-  async exportImage(format) {
-    return (await this.ready).exportImage(format);
+  async save(format, options) {
+    return (await this.#liveEditor()).save(format, options);
+  }
+
+  async exportImage(format, options) {
+    return (await this.#liveEditor()).exportImage(format, options);
+  }
+
+  async documents() {
+    return (await this.#liveEditor()).documents();
+  }
+
+  async markSaved(options) {
+    return (await this.#liveEditor()).markSaved(options);
   }
 }
 

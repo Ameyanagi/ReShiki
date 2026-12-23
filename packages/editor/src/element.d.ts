@@ -1,10 +1,20 @@
-import type { Editor } from "./editor.js";
+import type { ChangeDetail, Editor } from "./editor.js";
 
-/** `<reshiki-editor src="…" format="…" fonts="…" cjk-font="…">`, defined by
- * importing `@ameyanagi/reshiki/element`. `fonts` lists font URLs separated by
- * spaces; `cjk-font` is the CJK fallback's URL, or `false` for none.
- * Fires `ready`, `change`, and `error` for a font that could not load or an
- * editor that could not start, such as a `src` that answers 404.
+/** `<reshiki-editor src="…" format="…" name="…" fonts="…" cjk-font="…">`,
+ * defined by importing `@ameyanagi/reshiki/element`. `name` sets the initial
+ * document name; `fonts` lists font URLs separated by spaces; `cjk-font` is
+ * the CJK fallback's URL, or `false` for none.
+ * Fires `ready`, `change` ({@link ChangeEvent} with `{ source, revision,
+ * document }`), `error` (`ErrorEvent`) for recoverable font errors or a `src`
+ * that could not be loaded, and `crash` ({@link CrashEvent}, an `ErrorEvent`)
+ * for a fatal runtime crash.
+ *
+ * Moving the element synchronously within the page keeps the running editor;
+ * disconnecting it aborts in-flight loads, destroys the editor and clears the
+ * handle so reconnecting starts a fresh editor (including inside an open shadow
+ * root, subject to the single active direct mount per page limit). If the
+ * initial `src` fetch fails, changing or re-setting `src`, removing `src`, or
+ * reconnecting retries startup.
  *
  * Changing `src` or `format` once the editor runs loads the drawing at `src`
  * in place of the one in front. Once the file is fetched it fires a cancelable
@@ -16,7 +26,15 @@ export class ReshikiEditor extends HTMLElement {
   load: Editor["load"];
   save: Editor["save"];
   exportImage: Editor["exportImage"];
+  documents: Editor["documents"];
+  markSaved: Editor["markSaved"];
 }
+
+/** Fired after each edit or host load to the drawing in front. */
+export type ChangeEvent = CustomEvent<ChangeDetail>;
+
+/** Fired when the mounted editor stops after a fatal runtime error. */
+export type CrashEvent = ErrorEvent;
 
 /** Fired before a changed `src` or `format` replaces the drawing in front. */
 export type BeforeLoadEvent = CustomEvent<{

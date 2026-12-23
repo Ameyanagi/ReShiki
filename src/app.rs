@@ -90,6 +90,8 @@ mod help;
 mod history;
 #[cfg(target_arch = "wasm32")]
 mod host;
+#[cfg(any(target_arch = "wasm32", test))]
+mod host_tabs;
 mod icons;
 mod import;
 mod inline_text;
@@ -175,6 +177,8 @@ mod xtb;
 pub(crate) use files::read_length;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use files::{Picked, check_unread_companions};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use host_tabs::Front;
 pub(crate) use shortcuts::keys as shortcut_keys;
 pub(crate) use workspace::text_width;
 #[cfg(test)]

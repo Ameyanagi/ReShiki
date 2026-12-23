@@ -779,6 +779,9 @@ pub struct Saved {
     /// None means a download handoff, which does not establish a saved file.
     #[cfg(target_arch = "wasm32")]
     pub handle: Option<wasm_bindgen::JsValue>,
+    /// The page's `onSave` kept it; see web.rs.
+    #[cfg(target_arch = "wasm32")]
+    pub hosted: bool,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1317,6 +1320,21 @@ pub(super) fn open_dialog(
         wasm_bindgen::JsValue,
     )>,
 ) -> Task<Message> {
+    // The page that opted in chooses the drawing; it opens as a chosen file.
+    #[cfg(target_arch = "wasm32")]
+    if let Some(callback) = crate::web::open_hook() {
+        let open = crate::web::host_open(callback);
+        return Task::future(open).then(move |opened| {
+            let files = opened.map(|opened| {
+                Vec::from_iter(opened.map(|(contents, format, name)| Picked {
+                    path: super::host_tabs::opened_path(name.as_deref(), &format, &contents),
+                    contents,
+                    handle: None,
+                }))
+            });
+            open_picked(files, handles.clone())
+        });
+    }
     // Accept supported extensions without relying on macOS type
     // registration; the worker validates the content.
     Task::future(pick(OPEN_TITLE, None, true, super::import::open_limit)).then(move |files| {
@@ -1726,6 +1744,13 @@ impl super::App {
             Ok(Some(saved)) => {
                 #[cfg(target_arch = "wasm32")]
                 let path = {
+                    // The page keeps the drawing; the tab keeps its name.
+                    if saved.hosted {
+                        self.tab.mark_saved(snapshot);
+                        self.status = "Document saved".into();
+                        self.error = false;
+                        return self.after_save();
+                    }
                     let Some(handle) = saved.handle else {
                         self.pending = None;
                         self.status = download_status(
@@ -1789,21 +1814,7 @@ impl super::App {
                     self.status
                         .push_str(" · Could not remember export settings");
                 }
-                if !self.dirty() {
-                    self.clear_recovery();
-                    if let Some(action) = self.pending.take() {
-                        return self.perform(action);
-                    }
-                } else if self.pending.is_some() {
-                    // Edits made during the write need another answer before
-                    // New, Open or Close can continue.
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        self.prompt = Some(super::prompt::Prompt::Save(self.document_name()));
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    return ask_to_save(self.document_name());
-                }
+                return self.after_save();
             }
             // A cancelled Save As or a failed save also cancels the dialog's action.
             Ok(None) => self.pending = None,
@@ -1816,6 +1827,27 @@ impl super::App {
                 self.status = e;
                 self.error = true;
             }
+        }
+        iced::Task::none()
+    }
+
+    /// After a save kept the drawing: go on with the save dialog's action when
+    /// nothing is left unsaved, or ask again about edits made meanwhile.
+    fn after_save(&mut self) -> iced::Task<super::Message> {
+        if !self.dirty() {
+            self.clear_recovery();
+            if let Some(action) = self.pending.take() {
+                return self.perform(action);
+            }
+        } else if self.pending.is_some() {
+            // Edits made during the write need another answer before
+            // New, Open or Close can continue.
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.prompt = Some(super::prompt::Prompt::Save(self.document_name()));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            return ask_to_save(self.document_name());
         }
         iced::Task::none()
     }
@@ -2299,8 +2331,37 @@ impl super::App {
             self.status = "A document save is already in progress".into();
             return Task::none();
         }
+        // The page that opted in keeps the drawing in place of a download.
         #[cfg(target_arch = "wasm32")]
-        if download_name.is_none() && !crate::web::can_save_file() && (save_as || path.is_none()) {
+        let hosted = crate::web::save_hook().map(|callback| {
+            let details = crate::web::SaveDetails {
+                // The user's command, even when a drawing with no name yet
+                // makes Save ask where, as Save As does.
+                save_as,
+                // The page gets a native drawing, whatever the tab's file.
+                name: if std::path::Path::new(&suggested_name)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(reshiki::compatibility::is_native_extension)
+                {
+                    suggested_name.clone()
+                } else {
+                    std::path::Path::new(&suggested_name)
+                        .with_extension(reshiki::compatibility::NATIVE_EXTENSION)
+                        .to_string_lossy()
+                        .into_owned()
+                },
+                document: self.tab.id.0.to_string(),
+                revision: super::host_tabs::revision(&self.tab),
+            };
+            (callback, details)
+        });
+        #[cfg(target_arch = "wasm32")]
+        if hosted.is_none()
+            && download_name.is_none()
+            && !crate::web::can_save_file()
+            && (save_as || path.is_none())
+        {
             self.prompt = Some(super::prompt::Prompt::Download {
                 name: suggested_name,
                 action: super::prompt::Download::Drawing,
@@ -2338,6 +2399,16 @@ impl super::App {
                     let cancel = reshiki::browser_worker::Cancel::default();
                     let bytes =
                         reshiki::browser_render::native::save(&save_snapshot, view, &cancel);
+                    if let Some((callback, details)) = hosted {
+                        let path = PathBuf::from(&details.name);
+                        let bytes = bytes.await?;
+                        let kept = crate::web::host_save(&callback, &bytes, details).await?;
+                        return Ok(kept.then_some(Saved {
+                            path,
+                            handle: None,
+                            hosted: true,
+                        }));
+                    }
                     let handle = if let Some(handle) = handle {
                         Some(handle)
                     } else if download_name.is_none() && crate::web::can_save_file() {
@@ -2373,7 +2444,11 @@ impl super::App {
                     } else {
                         write(&path, &bytes)?;
                     }
-                    Ok(Some(Saved { path, handle }))
+                    Ok(Some(Saved {
+                        path,
+                        handle,
+                        hosted: false,
+                    }))
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {

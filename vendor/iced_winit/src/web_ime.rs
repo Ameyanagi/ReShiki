@@ -31,6 +31,7 @@ pub fn on_input_method(hook: impl Fn(Option<Rectangle>) + 'static) {
 /// Stop calling the hook given to [`on_input_method`].
 pub fn clear_input_method() {
     HOOK.with_borrow_mut(|current| *current = None);
+    QUEUE.with_borrow_mut(VecDeque::clear);
 }
 
 /// Hand Iced an input method event, as winit would on the desktop. It

@@ -34,13 +34,13 @@ const REGULAR_OR_BOLD = /^(regular|normal|w3|bold|w6)$/i;
 /** The bytes of `font`: a URL to fetch, or the bytes themselves. `redirect`
  * is fetch's own option: "error" fails on a URL that redirects, before the
  * address it redirects to is asked. */
-export async function fontBytes(font, fetchFont = fetch, redirect = "follow") {
+export async function fontBytes(font, fetchFont = fetch, redirect = "follow", signal) {
   if (typeof font !== "string" && !(font instanceof URL)) {
     return font instanceof ArrayBuffer ? new Uint8Array(font) : font;
   }
   let response;
   try {
-    response = await fetchFont(font, { redirect });
+    response = await fetchFont(font, { redirect, signal });
   } catch (error) {
     throw new Error(`Could not load the font ${font}: ${error?.message ?? error}`);
   }
@@ -88,8 +88,8 @@ export async function cjkFonts(cjkFont, page = globalThis, language = "ja") {
  * first needs that language's fallback, or undefined for none. A `cjkFont`
  * the page chose serves every language and loads once. Failures go to
  * `onError`. `options.fontRedirect` is how `fonts` and a chosen `cjkFont` are
- * fetched when they redirect. */
-export async function loadFonts(wasm, options = {}, page = globalThis) {
+ * fetched when they redirect. `signal` stops the page's `fonts`. */
+export async function loadFonts(wasm, options = {}, page = globalThis, signal) {
   const onError = options.onError ?? ((error) => console.error(error));
   const add = (bytes) => {
     try {
@@ -100,8 +100,9 @@ export async function loadFonts(wasm, options = {}, page = globalThis) {
   };
   const fetchFont = page.fetch?.bind(page) ?? fetch;
   const loaded = await Promise.allSettled(
-    (options.fonts ?? []).map((font) => fontBytes(font, fetchFont, options.fontRedirect)),
+    (options.fonts ?? []).map((font) => fontBytes(font, fetchFont, options.fontRedirect, signal)),
   );
+  signal?.throwIfAborted();
   for (const result of loaded) {
     if (result.status === "fulfilled") add(result.value);
     else onError(result.reason);

@@ -24,11 +24,13 @@ type Listener = Closure<dyn FnMut(web_sys::Event)>;
 pub(super) struct InputMethod {
     textarea: web_sys::HtmlTextAreaElement,
     textarea_listeners: Vec<(&'static str, Listener)>,
-    window_listener: Listener,
+    element: web_sys::Element,
+    blur_listener: Listener,
+    focus_listener: Listener,
 }
 
 /// The textarea's events that `start` handles.
-const TEXTAREA_EVENTS: [&str; 9] = [
+const TEXTAREA_EVENTS: [&str; 10] = [
     "keydown",
     "keyup",
     "paste",
@@ -37,6 +39,7 @@ const TEXTAREA_EVENTS: [&str; 9] = [
     "compositionend",
     "beforeinput",
     "input",
+    "focus",
     "blur",
 ];
 
@@ -45,16 +48,12 @@ thread_local! {
     static AREA: Cell<Option<Rectangle>> = const { Cell::new(None) };
 }
 
-fn canvas(element: &web_sys::Element) -> Option<web_sys::HtmlElement> {
-    element
-        .query_selector("canvas")
-        .ok()
-        .flatten()
-        .and_then(|canvas| canvas.dyn_into().ok())
-}
-
-fn active_element() -> Option<web_sys::Element> {
-    web_sys::window()?.document()?.active_element()
+pub(super) fn active_element() -> Option<web_sys::Element> {
+    let mut active = web_sys::window()?.document()?.active_element()?;
+    while let Some(focused) = active.shadow_root().and_then(|root| root.active_element()) {
+        active = focused;
+    }
+    Some(active)
 }
 
 /// Whether `target` is `element`.
@@ -67,8 +66,11 @@ fn has_focus(element: &impl AsRef<web_sys::EventTarget>) -> bool {
     active_element().is_some_and(|active| is(active.as_ref(), element))
 }
 
-/// Add the textarea to `element`, whose canvas the editor draws in.
-pub(super) fn start(element: &web_sys::Element) -> Option<InputMethod> {
+/// Add the textarea to `element`, bound to the mounted `canvas`.
+pub(super) fn start(
+    element: &web_sys::Element,
+    canvas: web_sys::HtmlElement,
+) -> Option<InputMethod> {
     let window = web_sys::window()?;
     let textarea: web_sys::HtmlTextAreaElement = window
         .document()?
@@ -100,24 +102,21 @@ pub(super) fn start(element: &web_sys::Element) -> Option<InputMethod> {
 
     // Iced says where text goes; the textarea follows, and leaves when no
     // widget wants text.
-    let (hook_textarea, hook_element) = (textarea.clone(), element.clone());
+    let (hook_textarea, hook_canvas) = (textarea.clone(), canvas.clone());
     web_ime::on_input_method(move |area| {
         AREA.set(area);
-        let Some(canvas) = canvas(&hook_element) else {
-            return;
-        };
         let focused = has_focus(&hook_textarea);
         match area {
             Some(area) => {
-                place(&hook_textarea, &canvas, area);
+                place(&hook_textarea, &hook_canvas, area);
                 // Only when the editor has the focus, not another part of
                 // the page.
-                if !focused && has_focus(&canvas) {
+                if !focused && has_focus(&hook_canvas) {
                     let _ = hook_textarea.focus();
                 }
             }
             None if focused => {
-                let _ = canvas.focus();
+                let _ = hook_canvas.focus();
             }
             None => {}
         }
@@ -129,11 +128,9 @@ pub(super) fn start(element: &web_sys::Element) -> Option<InputMethod> {
     let textarea_listeners: Vec<_> = TEXTAREA_EVENTS
         .into_iter()
         .map(|name| {
-            let (listening, element) = (textarea.clone(), element.clone());
+            let (listening, canvas) = (textarea.clone(), canvas.clone());
             let listener = Listener::new(move |event: web_sys::Event| {
-                if let Some(canvas) = canvas(&element) {
-                    textarea_event(&event, &listening, &canvas, mac);
-                }
+                textarea_event(&event, &listening, &canvas, mac);
             });
             let _ =
                 textarea.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref());
@@ -141,32 +138,55 @@ pub(super) fn start(element: &web_sys::Element) -> Option<InputMethod> {
         })
         .collect();
 
-    // Moving the focus from the canvas to the textarea is not leaving the
-    // editor: winit must not hear the canvas's blur.
-    let (suppressing, element_for_window) = (textarea.clone(), element.clone());
-    let window_listener = Listener::new(move |event: web_sys::Event| {
+    // Moving the focus between the canvas and the textarea is not leaving or
+    // re-entering the editor: winit must not hear duplicate internal blur or
+    // focus events. Inside a shadow root these changes never reach window.
+    let (suppressing_blur, blur_canvas) = (textarea.clone(), canvas.clone());
+    let blur_listener = Listener::new(move |event: web_sys::Event| {
         let Some(focus) = event.dyn_ref::<web_sys::FocusEvent>() else {
             return;
         };
-        let from_canvas = canvas(&element_for_window)
-            .zip(event.target())
-            .is_some_and(|(canvas, target)| is(&target, &canvas));
+        let from_canvas = event
+            .target()
+            .is_some_and(|target| is(&target, &blur_canvas));
         let to_textarea = focus
             .related_target()
-            .is_some_and(|target| is(&target, &suppressing));
+            .is_some_and(|target| is(&target, &suppressing_blur));
         if from_canvas && to_textarea {
             event.stop_immediate_propagation();
         }
     });
-    let _ = window.add_event_listener_with_callback_and_bool(
+    let _ = element.add_event_listener_with_callback_and_bool(
         "blur",
-        window_listener.as_ref().unchecked_ref(),
+        blur_listener.as_ref().unchecked_ref(),
+        true,
+    );
+    let (suppressing_focus, focus_canvas) = (textarea.clone(), canvas);
+    let focus_listener = Listener::new(move |event: web_sys::Event| {
+        let Some(focus) = event.dyn_ref::<web_sys::FocusEvent>() else {
+            return;
+        };
+        let on_canvas = event
+            .target()
+            .is_some_and(|target| is(&target, &focus_canvas));
+        let from_textarea = focus
+            .related_target()
+            .is_some_and(|target| is(&target, &suppressing_focus));
+        if on_canvas && from_textarea {
+            event.stop_immediate_propagation();
+        }
+    });
+    let _ = element.add_event_listener_with_callback_and_bool(
+        "focus",
+        focus_listener.as_ref().unchecked_ref(),
         true,
     );
     Some(InputMethod {
         textarea,
         textarea_listeners,
-        window_listener,
+        element: element.clone(),
+        blur_listener,
+        focus_listener,
     })
 }
 
@@ -258,6 +278,26 @@ fn textarea_event(
                 listening.set_value("");
             }
         }
+        "focus" => {
+            let from = event
+                .dyn_ref::<web_sys::FocusEvent>()
+                .and_then(web_sys::FocusEvent::related_target);
+            if !from.as_ref().is_some_and(|from| is(from, canvas)) {
+                // Focus returned from outside the editor directly to the
+                // textarea (for example, print restoring previous focus): tell
+                // winit on the canvas without duplicating internal moves.
+                let init = web_sys::FocusEventInit::new();
+                init.set_related_target(from.as_ref());
+                if let Ok(focus) =
+                    web_sys::FocusEvent::new_with_focus_event_init_dict("focus", &init)
+                {
+                    let _ = canvas.dispatch_event(&focus);
+                }
+                if AREA.get().is_none() {
+                    let _ = canvas.focus();
+                }
+            }
+        }
         "blur" => {
             let to = event
                 .dyn_ref::<web_sys::FocusEvent>()
@@ -298,13 +338,16 @@ pub(super) fn stop(input: InputMethod) {
             .textarea
             .remove_event_listener_with_callback(name, listener.as_ref().unchecked_ref());
     }
-    if let Some(window) = web_sys::window() {
-        let _ = window.remove_event_listener_with_callback_and_bool(
-            "blur",
-            input.window_listener.as_ref().unchecked_ref(),
-            true,
-        );
-    }
+    let _ = input.element.remove_event_listener_with_callback_and_bool(
+        "blur",
+        input.blur_listener.as_ref().unchecked_ref(),
+        true,
+    );
+    let _ = input.element.remove_event_listener_with_callback_and_bool(
+        "focus",
+        input.focus_listener.as_ref().unchecked_ref(),
+        true,
+    );
     input.textarea.remove();
 }
 
@@ -343,6 +386,7 @@ fn forward(key: &web_sys::KeyboardEvent, canvas: &web_sys::HtmlElement, mac: boo
     };
     let init = web_sys::KeyboardEventInit::new();
     init.set_bubbles(true);
+    init.set_composed(true);
     init.set_cancelable(true);
     init.set_key(&key.key());
     init.set_code(&key.code());
