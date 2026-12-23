@@ -124,7 +124,10 @@ impl App {
             self.error = false;
             return Ok(false);
         }
-        let mut doc: Document = serde_json::from_str(drawing).map_err(|e| e.to_string())?;
+        // Share the native file reader's byte-slice deserializer. A separate
+        // string reader duplicates the entire document parser in Wasm.
+        let mut doc: Document =
+            serde_json::from_slice(drawing.as_bytes()).map_err(|e| e.to_string())?;
         doc.validate()?;
         reshiki::atom_labels::clear_computed(&mut doc);
         prepare(&mut doc);

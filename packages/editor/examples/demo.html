@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- The reshiki.com/demo/ page: the editor with a loading screen, a note that
      it is a preview of the desktop app, and a notice on phones.
-     scripts/package_web_demo.sh publishes it as demo/index.html. -->
+     scripts/package_web_demo.sh publishes it as demo/index.html, with
+     demo.webmanifest and demo-sw.js beside it for installing and offline use. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -27,6 +28,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon.png" type="image/png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="./demo.webmanifest" />
     <!-- Fetch the modules and the WebAssembly at once instead of one after the
          other. Phones wait for "Continue anyway" before downloading WebAssembly. -->
     <link rel="modulepreload" href="../src/editor.js" />
@@ -87,6 +89,13 @@
         line-height: 1;
         padding: 2px 6px;
       }
+      #demo-notice #demo-offline-retry {
+        padding: 3px 8px;
+        border: 1px solid #dadce0;
+        border-radius: 6px;
+        background: #fff;
+        font-size: 13px;
+      }
       main {
         position: relative;
         flex: 1;
@@ -141,14 +150,23 @@
     </style>
   </head>
   <body>
-    <div id="demo-notice" role="note" hidden>
-      <span>
+    <div id="demo-notice" hidden>
+      <span id="demo-preview" role="note">
         Browser preview, not the full app. For the complete ReShiki,
         <a href="https://reshiki.com/guide/install/" target="_blank" rel="noopener"
           >download the desktop app</a
         >.
       </span>
-      <button type="button" aria-label="Close">×</button>
+      <span id="demo-offline" role="status"></span>
+      <button
+        id="demo-offline-retry"
+        type="button"
+        aria-label="Retry saving for offline use"
+        hidden
+      >
+        Retry
+      </button>
+      <button id="demo-close" type="button" aria-label="Close">×</button>
     </div>
     <main>
       <div id="editor"></div>
@@ -165,7 +183,8 @@
             <p class="demo-small">Loading the editor…</p>
           </div>
           <p id="demo-estimate" class="demo-small">
-            The editor's JavaScript and WebAssembly load first. Naming and CJK fonts load on demand.
+            The editor's JavaScript and WebAssembly load first. Once it starts, the rest downloads
+            in the background so the demo also opens offline. CJK fonts load on demand.
           </p>
           <div id="demo-failed" hidden>
             <p class="demo-error"></p>
@@ -182,13 +201,15 @@
       {
         const key = "reshiki-demo-notice-closed";
         const notice = document.getElementById("demo-notice");
+        const preview = document.getElementById("demo-preview");
         let closed = false;
         try {
           closed = localStorage.getItem(key) === "1";
         } catch {}
-        notice.hidden = closed;
-        notice.querySelector("button").addEventListener("click", () => {
-          notice.remove();
+        notice.hidden = preview.hidden = closed;
+        document.getElementById("demo-close").addEventListener("click", () => {
+          // Offline progress can open the row again, without the preview note.
+          notice.hidden = preview.hidden = true;
           try {
             localStorage.setItem(key, "1");
           } catch {}
@@ -203,10 +224,12 @@
       const bar = progress.querySelector("progress");
       const label = progress.querySelector("p");
       const failed = document.getElementById("demo-failed");
+      const offline = document.getElementById("demo-offline");
+      const retry = document.getElementById("demo-offline-retry");
       const estimatedBytes = Number(wasm.dataset.gzipBytes);
       if (estimatedBytes > 0) {
         document.getElementById("demo-estimate").textContent =
-          `Estimated first download: ${Math.round(estimatedBytes / 1e6)} MB compressed for the editor's JavaScript and WebAssembly. Naming and CJK fonts load on demand.`;
+          `Estimated first download: ${Math.round(estimatedBytes / 1e6)} MB compressed for the editor's JavaScript and WebAssembly. Once it starts, the rest downloads in the background so the demo also opens offline. CJK fonts load on demand.`;
       }
 
       // The WebAssembly as a Response that reports its progress as it streams.
@@ -236,6 +259,70 @@
         return new Response(counted, { headers: { "Content-Type": "application/wasm" } });
       }
 
+      function showOffline(text) {
+        document.getElementById("demo-notice").hidden = false;
+        offline.textContent = text;
+      }
+
+      // Ask a worker to save any of its files the browser has evicted. Resolves
+      // to true only once it holds them all.
+      function ensureOffline(worker) {
+        return new Promise((resolve) => {
+          const { port1, port2 } = new MessageChannel();
+          const finish = (saved) => {
+            clearTimeout(timer);
+            port1.close();
+            resolve(saved);
+          };
+          // A stopped worker, or one from before this message, never replies.
+          // Five minutes leaves room for a slow download of the whole demo.
+          const timer = setTimeout(finish, 5 * 60_000, false);
+          port1.onmessage = ({ data }) => finish(data === true);
+          worker.postMessage("ensure-offline", [port2]);
+        });
+      }
+
+      // Keep the packaged demo for offline visits. A first install fills the
+      // release's whole cache; later visits check that it is still there.
+      async function saveOffline() {
+        if (document.activeElement === retry) document.getElementById("demo-close").focus();
+        retry.hidden = true;
+        try {
+          const workers = navigator.serviceWorker;
+          const found = await workers.getRegistration("./");
+          // A worker for the whole site also matches, but holds no demo files.
+          const saved = found && found.scope === new URL("./", location.href).href && found.active;
+          if (!saved) showOffline("Saving for offline use…");
+          const registering = workers.register("./demo-sw.js", { scope: "./" });
+          if (saved) {
+            // The saved release keeps working whether or not an update does.
+            registering.catch(console.error);
+            // A row closed on an earlier visit stays closed unless this fails.
+            offline.textContent = "Saving for offline use…";
+            if (!(await ensureOffline(saved))) throw new Error("The offline copy is incomplete.");
+            offline.textContent = "Ready offline";
+            return;
+          }
+          const { active, waiting, installing } = await registering;
+          const worker = active ?? waiting ?? installing;
+          await new Promise((resolve, reject) => {
+            const check = () => {
+              if (worker?.state === "activated") resolve();
+              else if (!worker || worker.state === "redundant") {
+                reject(new Error("The offline copy did not install."));
+              }
+            };
+            worker?.addEventListener("statechange", check);
+            check();
+          });
+          showOffline("Ready offline");
+        } catch (error) {
+          console.error(error);
+          showOffline("Could not save for offline use");
+          retry.hidden = false;
+        }
+      }
+
       async function start() {
         phone.hidden = true;
         progress.hidden = false;
@@ -245,13 +332,24 @@
               "This browser has neither WebGPU nor WebGL 2, which the editor draws with. Try a current Chrome, Edge, Firefox or Safari.",
             );
           }
-          const [{ mount }, module] = await Promise.all([
+          const [{ mount }, { default: load }, module] = await Promise.all([
             import("../src/editor.js"),
+            // The same module editor.js imports, so it holds the instance this
+            // starts. mount() without a module then finds it already loaded and
+            // uses the bundled worker, which matches it.
+            import("../dist/editor/reshiki.js"),
             download(wasm.href),
           ]);
+          await load({ module_or_path: module });
           // The page's title follows the drawing's, as the desktop window's does.
-          window.editor = await mount(document.getElementById("editor"), { module, title: true });
+          window.editor = await mount(document.getElementById("editor"), { title: true });
           loading.remove();
+          // Registering after the editor starts keeps the worker's downloads
+          // from competing with it. The unpackaged example has no file list,
+          // so it registers nothing.
+          if ("serviceWorker" in navigator && /\/demo\/(index\.html)?$/.test(location.pathname)) {
+            saveOffline();
+          }
         } catch (error) {
           console.error(error);
           progress.hidden = true;
@@ -261,6 +359,7 @@
         }
       }
 
+      retry.addEventListener("click", saveOffline);
       failed.querySelector("button").addEventListener("click", () => location.reload());
       if (matchMedia(wasm.media).matches) {
         start();
