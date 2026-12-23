@@ -151,6 +151,7 @@ fn framing_errors_omit_the_id_and_serving_continues() {
 fn usage_errors_exit_2_without_output() {
     for args in [
         &["--mcp", "--attach", "--allow-read", "/in"][..],
+        &["--mcp", "--attach", "--instance", "../key"],
         &["--mcp", "--instance", "0a1b"],
         &["--mcp", "--bogus"],
         &["--mcp", "--cli"],
@@ -180,7 +181,7 @@ fn usage_errors_exit_2_without_output() {
         text(&output.stderr)
     );
     // Without the attach transport, --attach alone is a usage error too.
-    #[cfg(windows)]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let output = run(&["--mcp", "--attach"]);
         assert_eq!(output.status.code(), Some(2));

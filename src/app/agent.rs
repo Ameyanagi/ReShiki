@@ -82,10 +82,6 @@ pub(super) fn subscription() -> Subscription<Message> {
 }
 
 /// A new connection's store, whose requests reach this window.
-#[cfg_attr(
-    all(windows, not(test)),
-    expect(dead_code, reason = "The Windows attach pipe opens connections")
-)]
 pub(crate) fn connect(sender: mpsc::Sender<Envelope>) -> Arc<CompositeStore> {
     Arc::new_cyclic(|store| {
         CompositeStore::new(Arc::new(LiveStore {
@@ -95,24 +91,22 @@ pub(crate) fn connect(sender: mpsc::Sender<Envelope>) -> Arc<CompositeStore> {
     })
 }
 
-/// The app-wide sender, for [`open`].
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// The app-wide sender, for [`opened`].
+#[cfg(all(not(test), any(windows, target_os = "macos", target_os = "linux")))]
 pub(crate) fn sender() -> Option<mpsc::Sender<Envelope>> {
     SENDER.get().cloned()
 }
 
-/// A connection the attach transport just authenticated: its store, which
-/// the app knows from now on, before any request.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) fn open(sender: &mpsc::Sender<Envelope>) -> Arc<CompositeStore> {
-    let store = connect(sender.clone());
-    let _ = sender.blocking_send(Envelope::new(Arc::downgrade(&store), Request::Connected));
-    store
+/// Announce a connection before its first request. The listener already
+/// holds the store so shutdown can revoke it even while this send waits.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn opened(sender: &mpsc::Sender<Envelope>, store: &Arc<CompositeStore>) {
+    let _ = sender.blocking_send(Envelope::new(Arc::downgrade(store), Request::Connected));
 }
 
 /// The connection's transport ended: its access ends at once, and the app
 /// forgets it. Called outside any async runtime.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn close(sender: &mpsc::Sender<Envelope>, store: &Arc<CompositeStore>) {
     store.disconnect_soon();
     let _ = sender.blocking_send(Envelope::new(Arc::downgrade(store), Request::Closed));
@@ -150,6 +144,10 @@ pub enum Action {
     Revoke(Principal, TabId),
     /// Ends a connection's access to every tab and its scratch drawings.
     Disconnect(Principal),
+    /// Settings › Agents: opens the attach endpoint, or closes it and ends
+    /// every connection, its grants and its prompt.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    AllowConnections(bool),
 }
 
 /// One request, taken once by `update`. Messages are cloned, so it is shared;
@@ -186,10 +184,10 @@ impl Envelope {
 )]
 pub(crate) enum Request {
     /// A transport authenticated this connection.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     Connected,
     /// The connection's transport ended.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     Closed,
     /// The client gave its name.
     Named,
@@ -495,6 +493,27 @@ fn panic_at(stage: u8) {
     }
 }
 
+/// Opens the user's attach endpoint; tests never do, and fail on request.
+#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), not(test)))]
+fn start_listener() -> std::io::Result<()> {
+    crate::attach::start("ReShiki")
+}
+
+#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), test))]
+thread_local! {
+    /// Makes the next [`start_listener`] fail.
+    pub(super) static START_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), test))]
+fn start_listener() -> std::io::Result<()> {
+    if START_FAILS.with(|fails| fails.replace(false)) {
+        Err(std::io::Error::other("refused"))
+    } else {
+        Ok(())
+    }
+}
+
 fn busy(reason: &str, wait: Duration) -> OpError {
     OpError::new(ErrorKind::Busy, format!("{reason}; try again shortly")).retry_after(wait)
 }
@@ -590,28 +609,63 @@ impl App {
                 Task::none()
             }
             Action::Disconnect(connection) => {
-                let connections = &mut self.agent.connections;
-                if let Some(index) = connections
+                if let Some(index) = self
+                    .agent
+                    .connections
                     .iter()
                     .position(|live| live.store.principal() == &connection)
                 {
-                    // Its waiting prompt goes too, so that call ends at once.
-                    let gone = connections.remove(index);
-                    gone.store.disconnect_soon();
-                    for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
-                        tab.agent_receipts.forget(&connection);
-                    }
-                    self.agent.popover &= !self.agent.connections.is_empty();
-                    let label = label(gone.store.client());
+                    let label = self.agent_disconnect(index);
                     self.agent_status(&label, format!("{label} disconnected"));
                 }
+                Task::none()
+            }
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Action::AllowConnections(true) => {
+                match start_listener() {
+                    Ok(()) => {
+                        self.status = "Agents can connect".into();
+                        self.error = false;
+                    }
+                    Err(error) => {
+                        self.status = format!("Agents cannot connect: {error}");
+                        self.error = true;
+                    }
+                }
+                Task::none()
+            }
+            // A connection queued before this is refused as disconnected, and
+            // the next start asks for consent afresh.
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Action::AllowConnections(false) => {
+                crate::attach::shutdown();
+                while !self.agent.connections.is_empty() {
+                    let label = self.agent_disconnect(0);
+                    self.agent_status(&label, String::new());
+                }
+                self.agent.scope = Sharing::ThisTab;
+                self.status = "Agents can no longer connect".into();
+                self.error = false;
                 Task::none()
             }
         }
     }
 
+    /// Ends a connection's access and forgets its receipts. Its waiting
+    /// prompt goes too, so that call ends at once. Returns its label.
+    fn agent_disconnect(&mut self, index: usize) -> String {
+        let gone = self.agent.connections.remove(index);
+        gone.store.disconnect_soon();
+        let who = gone.store.principal();
+        for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
+            tab.agent_receipts.forget(who);
+        }
+        self.agent.popover &= !self.agent.connections.is_empty();
+        label(gone.store.client())
+    }
+
     fn agent_request(&mut self, store: Arc<CompositeStore>, request: Request) -> Task<Message> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if matches!(request, Request::Closed) {
             let task = self.agent_action(Action::Disconnect(store.principal().clone()));
             return Task::batch([task, self.accessibility_refresh()]);
@@ -622,7 +676,7 @@ impl App {
         }
         self.agent.register(&store);
         match request {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Request::Connected | Request::Closed => {}
             // Announced once named, since the name comes after the transport
             // connects; a request already waiting keeps its message.
@@ -1125,5 +1179,5 @@ pub(crate) use view::label;
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod transport_tests;

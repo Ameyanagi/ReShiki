@@ -32,7 +32,7 @@ explains how the crates and modules fit together.
 - `src/app/arrows/attachments.rs`: Two target clicks are one document edit; the source is tab-local UI state.
 - `src/app/assistant.rs`: The assistant
 - `src/app/assistant/attachments.rs`: Image attachments
-- `src/app/assistant/connection.rs`: Connecting to Codex and loading the account and model catalog, guarded by the request serial.
+- `src/app/assistant/connection.rs`: Connecting to Codex or a loopback local server and loading its model catalog, guarded by the request serial.
 - `src/app/assistant/drafts.rs`: Reviewing drafts
 - `src/app/assistant/image_viewer.rs`: The full-window viewer for an attached or sent image.
 - `src/app/assistant/menus.rs`: The composer's popup menus
@@ -105,6 +105,8 @@ explains how the crates and modules fit together.
 - `src/app/files/feedback.rs`: File results close to the drawing, with an action when the result can be used or retried.
 - `src/app/files/orca.rs`: Convert ORCA checkpoints privately, then open the existing Molden reader.
 - `src/app/files/performance.rs`
+- `src/app/files/watch.rs`: Follow the front native drawing on disk.
+- `src/app/files/watch/fingerprint.rs`: Compare files without reloading pictures, calculation arrays or the editor's session caches.
 - `src/app/frames_import.rs`: Choose the job or geometry to open from a calculation or a multi-frame file.
 - `src/app/gates.rs`: Modal gates that run before message dispatch.
 - `src/app/generic.rs`: Finite expansion creates a new drawing; the source and its history stay intact.
@@ -406,11 +408,14 @@ explains how the crates and modules fit together.
 - `src/appearance.rs`: Interface preferences and defaults for new drawings.
 - `src/assistant/codex.rs`: Small JSONL app-server client using the user's existing Codex sign-in.
 - `src/assistant/codex/connection.rs`: Setup failures are classified at their source, never by matching provider text.
+- `src/assistant/local.rs`: Opt-in, text-only Chat Completions for new drawings on a loopback server.
 - `src/assistant/mod.rs`: Reviewed, editable drawing proposals.
 - `src/assistant/settings.rs`: Catalog-driven assistant choices with an application default and explicit overrides.
-- `src/attach.rs`: Live attach on macOS and Linux, through a private socket for each window.
-- `src/attach/endpoint.rs`: The attach folder and each window's lock, socket, key and record in it.
+- `src/attach.rs`: Opt-in live attachment through a private Unix socket or a Windows named pipe.
+- `src/attach/endpoint.rs`: Per-window locks, keys and records in the user's private attach folder.
+- `src/attach/endpoint/unix.rs`: Per-user Unix endpoints and local peer checks.
 - `src/attach/listener.rs`: The window's side of live attach, which serves MCP for one agent at a time.
+- `src/attach/pipe.rs`: Named pipes have no write half-close.
 - `src/attach/proof.rs`: The handshake in which each side proves it holds the window's key.
 - `src/branding.rs`: The Reaction Cycle mark shared by the desktop app and release packages.
 - `src/browser_render.rs`: Browser export jobs use the existing renderers in a separate worker memory.
@@ -1524,6 +1529,8 @@ explains how the crates and modules fit together.
 - `native/windows/src/clipboard.rs`
 - `native/windows/src/credentials.rs`: One generic credential in the user's Credential Manager, by target name.
 - `native/windows/src/desktop.rs`: Local, authenticated desktop IPC.
+- `native/windows/src/desktop/attach.rs`: A local pipe per opt-in window.
+- `native/windows/src/desktop/records.rs`: Per-user storage for opt-in desktop attachment.
 - `native/windows/src/lib.rs`: Safe entry points for the editor.
 - `native/windows/src/metafile_worker.rs`: Native file playback is isolated from the editor and bounded by a Windows job, including allocations GDI+ makes outside the Rust global allocator.
 - `native/windows/src/mp4.rs`: H.264 movies written with the Windows Media Foundation sink writer.

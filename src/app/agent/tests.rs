@@ -37,7 +37,7 @@ enum Kind {
 impl Envelope {
     fn kind(&self) -> Kind {
         match self.0.lock().unwrap().as_ref().map(|(_, request)| request) {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Some(Request::Connected | Request::Closed) => Kind::Transport,
             Some(Request::Named) => Kind::Transport,
             Some(Request::Consent(_)) => Kind::Consent,
@@ -584,6 +584,60 @@ async fn disconnect_drops_the_connections_receipts() {
         .app
         .update(Message::Agent(Action::Disconnect(agent.who())));
     assert!(agent.app.tab.agent_receipts.0.is_empty());
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_connections_off_ends_grants_prompts_and_receipts() {
+    let mut agent = Agent::new(chain());
+    let shared = agent.share().await;
+    let edit = agent.delete(&shared, 3, "kept");
+    assert_eq!(agent.call("apply", edit).await["value"]["recorded"], true);
+    let _ = agent.app.update(Message::Agent(Action::Pill));
+    let _ = agent
+        .app
+        .update(Message::Agent(Action::AllowConnections(false)));
+    assert!(agent.store.is_disconnected());
+    assert!(agent.app.agent.connections.is_empty());
+    assert!(!agent.app.agent.popover);
+    assert!(agent.app.tab.agent_receipts.0.is_empty());
+    assert_eq!(
+        code(&agent.call("document_list", json!({})).await),
+        "unknown_document"
+    );
+    assert!(
+        agent.app.agent.connections.is_empty(),
+        "never registered again"
+    );
+
+    // A prompt waiting for the user goes, and its call ends.
+    let mut agent = Agent::new(chain());
+    let call = agent.spawn("document_list", json!({}));
+    let who = agent.who();
+    let result = agent
+        .pump(call, |app, kind, when| {
+            if kind == Kind::Consent && when == When::After {
+                assert!(app.agent.asking(&who));
+                let _ = app.update(Message::Agent(Action::AllowConnections(false)));
+            }
+        })
+        .await;
+    assert_ne!(code(&result), "ok", "{result}");
+    assert!(agent.app.agent.prompt().is_none());
+    assert!(agent.app.agent.connections.is_empty());
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[test]
+fn turning_connections_on_reports_a_failure() {
+    let (mut app, _) = App::new();
+    START_FAILS.with(|fails| fails.set(true));
+    let _ = app.update(Message::Agent(Action::AllowConnections(true)));
+    assert!(app.error);
+    assert!(app.status.contains("refused"), "{}", app.status);
+    let _ = app.update(Message::Agent(Action::AllowConnections(true)));
+    assert!(!app.error);
+    assert_eq!(app.status, "Agents can connect");
 }
 
 #[test]

@@ -752,6 +752,38 @@ fn results(lines: &[Value]) -> HashMap<Value, usize> {
 }
 
 #[test]
+fn closing_admission_ends_a_held_eof_without_a_reply() {
+    let Connection {
+        mut inbound,
+        outbound,
+        tracker,
+        status,
+        writer,
+    } = start(
+        Cursor::new(with_id("1")),
+        io::sink,
+        Limits::default(),
+        Log::silent(),
+        None,
+        None,
+        Duration::from_secs(120),
+    );
+    assert!(matches!(
+        inbound.blocking_recv(),
+        Some(Inbound::Request { .. })
+    ));
+    assert_eq!(tracker.unreplied(), 1);
+    assert!(!status.eof());
+    drop(outbound);
+    tracker.close();
+    // The reader holds the last outbound sender until it leaves its EOF wait.
+    assert!(writer.wait(Duration::from_secs(2)));
+    assert!(status.eof());
+    assert!(!status.writer_failed());
+    assert_eq!(tracker.unanswered(), 1);
+}
+
+#[test]
 fn framing_accepts_crlf_blank_lines_and_an_unterminated_last_line() {
     let mut harness = Harness::new(Limits::default(), Sink::default(), OPEN);
     harness.send_raw(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\r\n\r\n\n");

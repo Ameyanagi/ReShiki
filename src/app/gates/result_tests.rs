@@ -464,6 +464,11 @@ async fn every_constructible_completion_pins_all_five_admission_predicates() {
     // SetupHelpOpened (the setup-help browser receipt) joins the matrix after the count
     // above, which pins the completion variants that existed before it.
     cases.push((
+        "Assistant LocalConnected",
+        Message::Assistant(assistant::Action::LocalConnected(0, Err(FAILURE.into()))),
+        [false, true, true, false, true],
+    ));
+    cases.push((
         "Assistant SetupHelpOpened",
         Message::Assistant(assistant::Action::SetupHelpOpened(
             assistant::Help::Setup,

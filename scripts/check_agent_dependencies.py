@@ -84,6 +84,15 @@ WEBPKI_ROOT_CERTS_CDLA_REVIEW = {
     "source": "registry+https://github.com/rust-lang/crates.io-index",
     "checksum": "58ec80e73fd8baf57bf0d9615554c75348bda990d6d5bbeab964dd068319fecb",
 }
+# The native file watcher ships the CC0 text. Only this archive is covered.
+# See licenses/rust/notify-8.2.2-cc0-review.json.
+NOTIFY_CC0_REVIEW = {
+    "name": "notify",
+    "version": "8.2.2",
+    "license": "CC0-1.0",
+    "source": "registry+https://github.com/rust-lang/crates.io-index",
+    "checksum": "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab",
+}
 AXTB_SOURCE = "https://github.com/Ameyanagi/axtb"
 AXTB_LICENSE = "LGPL-3.0-or-later"
 AXTB_PACKAGES = frozenset(
@@ -358,36 +367,21 @@ def network_problems(target, packages):
     ]
 
 
-def selected_mit_license(package, locked_packages):
-    """Match the explicit MIT choice against both metadata and locked provenance."""
-    choice = AHO_CORASICK_MIT_CHOICE
-    if any(
-        package.get(field) != choice[field] for field in ("name", "version", "license", "source")
-    ):
-        return False
-    return any(
-        all(
-            locked.get(field) == choice[field]
-            for field in ("name", "version", "source", "checksum")
-        )
-        for locked in locked_packages
-    )
-
-
-def reviewed_certificate_data_license(package, locked_packages):
-    """Accept only the exact published certificate-data archive reviewed for CDLA."""
-    reviewed = WEBPKI_ROOT_CERTS_CDLA_REVIEW
-    if any(
-        package.get(field) != reviewed[field] for field in ("name", "version", "license", "source")
-    ):
-        return False
-    return any(
-        all(
-            locked.get(field) == reviewed[field]
-            for field in ("name", "version", "source", "checksum")
-        )
-        for locked in locked_packages
-    )
+def reviewed_archive(package, locked_packages):
+    """Match the published terms and the locked source of the same review."""
+    for review in (AHO_CORASICK_MIT_CHOICE, WEBPKI_ROOT_CERTS_CDLA_REVIEW, NOTIFY_CC0_REVIEW):
+        if all(
+            package.get(field) == review[field]
+            for field in ("name", "version", "license", "source")
+        ) and any(
+            all(
+                locked.get(field) == review[field]
+                for field in ("name", "version", "source", "checksum")
+            )
+            for locked in locked_packages
+        ):
+            return True
+    return False
 
 
 def kde_protocol_problems(root, locked_packages):
@@ -410,8 +404,7 @@ def license_problems(metadata, known, locked_packages):
         if (
             key not in known
             and not license_allowed(package.get("license"))
-            and not selected_mit_license(package, locked_packages)
-            and not reviewed_certificate_data_license(package, locked_packages)
+            and not reviewed_archive(package, locked_packages)
         ):
             problems.append(
                 f"{key} has a license outside the allowed list: {package.get('license')!r}"

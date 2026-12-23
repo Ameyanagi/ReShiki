@@ -35,7 +35,21 @@ impl Connection {
         }
     }
 
-    fn copy(self) -> SetupCopy {
+    fn copy(self, local: bool) -> SetupCopy {
+        if local {
+            // Local failures arrive as Unchecked with the error in the status line.
+            let (title, detail) = match self {
+                Self::Checking => (LOCAL_CHECKING_TITLE, CHECKING_DETAIL),
+                Self::Ready => (LOCAL_READY_TITLE, READY_DETAIL),
+                Self::Cancelled => (CANCELLED_TITLE, CANCELLED_DETAIL),
+                _ => (LOCAL_UNCHECKED_TITLE, LOCAL_UNCHECKED_DETAIL),
+            };
+            return SetupCopy {
+                title,
+                detail: detail.into(),
+                help: Help::Setup,
+            };
+        }
         let (title, detail, help) = match self {
             Self::Unchecked => (UNCHECKED_TITLE, UNCHECKED_DETAIL.into(), Help::Setup),
             Self::Checking => (CHECKING_TITLE, CHECKING_DETAIL.into(), Help::Setup),
@@ -118,6 +132,10 @@ const READY_TITLE: &str = "Connected to Codex";
 const READY_DETAIL: &str = "You can send requests from this drawing.";
 const CANCELLED_TITLE: &str = "Connection check canceled";
 const CANCELLED_DETAIL: &str = "Test the connection again when ready.";
+const LOCAL_UNCHECKED_TITLE: &str = "Connect a local server";
+const LOCAL_UNCHECKED_DETAIL: &str = "Start an OpenAI-compatible server on this computer, set its loopback address in Settings, then test the connection.";
+const LOCAL_CHECKING_TITLE: &str = "Checking local server…";
+const LOCAL_READY_TITLE: &str = "Connected to local server";
 const EXAMPLE_PROMPT: &str = concat!(
     "Reconstruct the attached image as an editable molecule. Preserve the visible atoms ",
     "and bonds; report any uncertainty. Do not add a title.",
@@ -141,6 +159,11 @@ const IMAGE_TRANSFER: &str = concat!(
 const DRAWING_TRANSFER: &str = concat!(
     "Send shares the request, conversation and drawing context through Codex. Review ",
     "shares rendered drafts. Account access and usage limits apply; API-key usage has separate billing.",
+);
+/// Local mode sends the request and conversation text, nothing from the canvas.
+pub(super) const LOCAL_TRANSFER: &str = concat!(
+    "Send shares only your request and this conversation's text with the server at the ",
+    "loopback address in Settings. No drawing data, selection or images leave ReShiki.",
 );
 
 /// A setup command; `primary` marks the card's next step.
@@ -210,14 +233,29 @@ impl App {
     }
 
     pub(super) fn assistant_setup_card(&self) -> Element<'_, Message> {
-        let copy = self.assistant.connection.copy();
-        let actions = self.setup_actions(&copy);
+        let local = self.assistant.preferences.local;
+        let copy = self.assistant.connection.copy(local);
+        let actions = if local {
+            self.local_setup_actions()
+        } else {
+            self.setup_actions(&copy).into()
+        };
+        let url = &self.assistant.preferences.local_url;
         let content = column![
             text(copy.title).size(16),
             text(copy.detail).size(12).style(muted_text)
         ]
         .spacing(9)
         .width(Length::Fill)
+        .push(local.then(|| {
+            text(if url.trim().is_empty() {
+                "No server address set".into()
+            } else {
+                format!("Server · {url}")
+            })
+            .size(11)
+            .style(muted_text)
+        }))
         .push(actions);
         container(content)
             .padding(12)
@@ -275,6 +313,44 @@ impl App {
         actions
     }
 
+    /// Local setup: test the address from Settings, or open Settings to change it.
+    fn local_setup_actions(&self) -> Element<'_, Message> {
+        let checking = self.assistant.connection == Connection::Checking;
+        let first = if checking {
+            setup_action(
+                "assistant.setup.cancel",
+                "Cancel check",
+                Action::Stop,
+                false,
+            )
+        } else {
+            setup_action(
+                "assistant.setup.test",
+                "Test connection",
+                Action::Connect,
+                true,
+            )
+            .on_press_maybe(
+                (!self.assistant.preferences.local_url.trim().is_empty())
+                    .then_some(Message::Assistant(Action::Connect)),
+            )
+        };
+        let settings = accessible_command(
+            "assistant.setup.settings",
+            "Open Assistant settings",
+            "Server settings",
+        )
+        .style(iced::widget::button::text)
+        .on_press(Message::Settings(crate::app::settings_page::Action::Open(
+            Some(crate::app::settings_page::Section::Assistant),
+        )));
+        row![first, settings]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .wrap()
+            .into()
+    }
+
     pub(super) fn assistant_example_card(&self) -> Element<'_, Message> {
         let mut content = column![
             text(EXAMPLE_TITLE).size(14),
@@ -306,7 +382,9 @@ impl App {
     }
 
     pub(super) fn assistant_transfer_note(&self, summary: &'static str) -> Element<'_, Message> {
-        let note = if self.assistant.source_image.is_some() {
+        let note = if self.assistant.preferences.local {
+            LOCAL_TRANSFER
+        } else if self.assistant.source_image.is_some() {
             IMAGE_TRANSFER
         } else {
             DRAWING_TRANSFER

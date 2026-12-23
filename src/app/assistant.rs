@@ -27,6 +27,9 @@ pub enum Action {
     Open,
     Connect,
     Connected(u64, Result<codex::Account, codex::ConnectionError>),
+    LocalConnected(u64, Result<codex::Account, String>),
+    Local(bool),
+    LocalUrl(String),
     SetupHelp(Help),
     CopySignInCommand,
     SetupHelpOpened(Help, Result<(), String>),
@@ -119,6 +122,8 @@ pub struct State {
     messages: Vec<ChatMessage>,
     account: Option<codex::Account>,
     connection: setup::Connection,
+    /// Latest Local connection check feedback `(message, is_error)` for Settings.
+    local_connection: Option<(String, bool)>,
     guided_example: bool,
     /// The pending/draft request waits for Apply even if its composer image changes.
     requires_apply: bool,
@@ -163,6 +168,11 @@ impl Drop for State {
     }
 }
 impl State {
+    #[cfg(test)]
+    pub(super) fn request_serial(&self) -> u64 {
+        self.serial
+    }
+
     /// Ends the guided example; a pending draft keeps its Apply requirement.
     fn clear_example(&mut self) {
         self.guided_example = false;
@@ -225,7 +235,9 @@ impl State {
         self.messages.push(ChatMessage {
             role: role.into(),
             text,
-            image: (role == "You").then(|| self.source_image.clone()).flatten(),
+            image: (role == "You" && !self.preferences.local)
+                .then(|| self.source_image.clone())
+                .flatten(),
         });
     }
     // Bound model context without removing older messages or their images from
@@ -292,6 +304,9 @@ impl App {
             Action::Open => return self.assistant_open(),
             Action::SetupHelp(help) => return self.assistant_setup_help(help),
             Action::CopySignInCommand => {
+                if self.assistant.preferences.local {
+                    return Task::none();
+                }
                 self.assistant.connection = setup::Connection::SignInCommandCopied;
                 self.status = "Sign-in command copied".into();
                 self.error = false;
@@ -300,7 +315,12 @@ impl App {
             Action::SetupHelpOpened(help, result) => {
                 self.assistant_setup_help_opened(help, result);
             }
-            Action::ImageExample => self.assistant_image_example(),
+            Action::ImageExample => {
+                if self.assistant.preferences.local {
+                    return Task::none();
+                }
+                self.assistant_image_example();
+            }
             Action::Input(action) => {
                 self.assistant.input.perform(action);
             }
@@ -321,8 +341,12 @@ impl App {
             Action::Example(value) => {
                 self.assistant.input = text_editor::Content::with_text(value);
             }
-            Action::Replace(value) => self.assistant.replace = value,
+            Action::Replace(value) => {
+                self.assistant.replace = value && !self.assistant.preferences.local;
+            }
             Action::AutoApply(value) => return self.assistant_auto_apply(value),
+            Action::Local(value) => self.assistant_set_local(value),
+            Action::LocalUrl(value) => self.assistant_set_local_url(value),
             Action::Model(value) => self.assistant_set_model(value),
             Action::Menu(value) => self.assistant_toggle_menu(value),
             Action::Search(value) => self.assistant.search = value,
@@ -338,6 +362,9 @@ impl App {
             Action::Stop => self.assistant_stop(),
             Action::Connect => return self.assistant_connect(),
             Action::Connected(serial, result) => return self.assistant_connected(serial, result),
+            Action::LocalConnected(serial, result) => {
+                return self.assistant_local_connected(serial, result);
+            }
             Action::Poll => return self.assistant_poll(),
             Action::Reject => self.assistant_reject(),
             Action::Apply => return self.assistant_apply(),
@@ -351,6 +378,8 @@ impl App {
             Action::Retry => {
                 if self.assistant.retry
                     && !self.assistant.busy
+                    && (!self.assistant.preferences.local
+                        || self.assistant.connection == setup::Connection::Ready)
                     && let Some(message) = self
                         .assistant
                         .messages
@@ -359,7 +388,11 @@ impl App {
                         .find(|m| m.role == "You")
                 {
                     self.assistant.input = text_editor::Content::with_text(&message.text);
-                    self.assistant.source_image = message.image.clone();
+                    self.assistant.source_image = if self.assistant.preferences.local {
+                        None
+                    } else {
+                        message.image.clone()
+                    };
                     // Keep the retained draft when the request cannot start.
                     let draft = self.assistant.draft.take();
                     let task = self.assistant_request(false);
@@ -389,7 +422,10 @@ impl App {
         {
             self.assistant.connection = setup::Connection::Ready;
         }
-        if self.assistant.connection == setup::Connection::Unchecked && !self.assistant.busy {
+        if !self.assistant.preferences.local
+            && self.assistant.connection == setup::Connection::Unchecked
+            && !self.assistant.busy
+        {
             return self.assistant_action(Action::Connect);
         }
         if self.assistant.follow_chat {
@@ -441,5 +477,7 @@ fn card() -> container::Style {
 
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(test)]
+mod local_tests;
 #[cfg(test)]
 mod tests;

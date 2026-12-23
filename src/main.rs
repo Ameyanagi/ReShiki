@@ -15,7 +15,7 @@
 
 mod app;
 mod appearance;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod attach;
 mod branding;
 mod canvas;
@@ -210,6 +210,8 @@ fn main() -> iced::Result {
         },
         true,
     );
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    attach::shutdown();
     #[cfg(target_os = "macos")]
     if let Err(error) = reshiki_macos::accessibility::shutdown() {
         eprintln!("{error}");
