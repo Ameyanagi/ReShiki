@@ -21,8 +21,12 @@ on:
         type: choice
         options: [test-signing, release-signing]
         default: test-signing
+      web_preview:
+        description: Publish the browser demo and both npm packages under next from main only
+        type: boolean
+        default: false
       npm_only:
-        description: Only publish @ameyanagi/reshiki at main's version to npm (no builds, release or demo)
+        description: Publish both npm packages at main's version (no app builds, release or demo)
         type: boolean
         default: false
       pypi_only:
@@ -79,9 +83,8 @@ jobs:
     with:
       live_reference: true
   validate:
-    # Every build, signing and release job needs validate, so npm_only and
-    # pypi_only skip them all.
-    if: ${{ !inputs.npm_only && !inputs.pypi_only }}
+    # Package-only runs skip the desktop builds, signing and GitHub release.
+    if: ${{ !inputs.npm_only && !inputs.pypi_only && !inputs.web_preview }}
     runs-on: ubuntu-22.04
     outputs:
       nightly_version: ${{ steps.nightly.outputs.version }}
@@ -697,12 +700,16 @@ jobs:
           args=(--latest)
           if [[ "$RELEASE_TAG" == *-* ]]; then args=(--prerelease --latest=false); fi
           gh release create "$RELEASE_TAG" --verify-tag --generate-notes --notes-file notes.md "${args[@]}" *.zip *.tar.gz *.dmg *-setup.exe *-source.tar.gz.sha256 SHA256SUMS
-  # The browser editor demo on reshiki.com/demo/ follows the latest release.
   # docs.yml copies the web-demo asset into the site on every deploy.
   web_demo:
     needs: publish
-    # always(): publish itself runs after skipped jobs, which would skip this one.
-    if: ${{ always() && github.event_name == 'push' && needs.publish.result == 'success' }}
+    if: >-
+      ${{ !cancelled()
+          && ((github.event_name == 'push' && needs.publish.result == 'success')
+              || (github.event_name == 'workflow_dispatch' && inputs.web_preview
+                  && github.ref == 'refs/heads/main')) }}
+    outputs:
+      deployed: ${{ steps.deploy.outputs.deployed }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     # One release at a time writes the web-demo asset.
@@ -723,6 +730,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
+      - &stamp_web_preview
+        name: Stamp the web preview version
+        if: inputs.web_preview
+        run: uv run --no-project --python 3.12.15 python scripts/prepare_nightly.py --web-run "$GITHUB_RUN_ID"
       - run: rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
       - run: rustup default 1.99.1
       # build_wasm.sh pins wasm-bindgen to Cargo.lock and binaryen to a checked release.
@@ -759,14 +770,17 @@ jobs:
           fi
           scripts/package_web_demo.sh "${args[@]}"
       - name: Replace the web-demo asset and redeploy the site
+        id: deploy
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           version=$(tar -xzOf dist/reshiki-web-demo.tar.gz demo/VERSION)
           notes="The browser editor at https://reshiki.com/demo/, built from v$version."
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            notes="Browser preview $version at https://reshiki.com/demo/, built from $GITHUB_SHA."
+          fi
           if gh release view web-demo > /dev/null; then
             # Leave a demo from a newer release in place (semver order).
             if [[ -f $RUNNER_TEMP/published/reshiki-web-demo.tar.gz ]]; then
@@ -796,11 +810,12 @@ jobs:
           fi
           gh release upload web-demo dist/reshiki-web-demo.tar.gz --clobber
           gh workflow run docs.yml --ref main
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
   # @ameyanagi/reshiki (packages/editor) and @ameyanagi/reshiki-headless
   # (packages/headless) follow each release on npm with the app's version. A
   # manual run with npm_only publishes main's version, for a first publish
-  # without a new tag. docs/releasing.md describes the npm setup; without a
-  # working credential this job leaves a notice and succeeds.
+  # without a new tag. A web preview follows its demo upload and requires
+  # both packages. See docs/releasing.md for npm setup.
   npm:
     needs: [publish, web_demo]
     # A tag needs the demo job's build, not its demo upload. !cancelled() and
@@ -808,7 +823,9 @@ jobs:
     if: >-
       ${{ !cancelled()
           && ((github.event_name == 'push' && needs.publish.result == 'success')
-              || (github.event_name == 'workflow_dispatch' && inputs.npm_only)) }}
+              || (github.event_name == 'workflow_dispatch' && inputs.npm_only && !inputs.web_preview)
+              || (inputs.web_preview && needs.web_demo.result == 'success'
+                  && needs.web_demo.outputs.deployed == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: npm
@@ -827,7 +844,7 @@ jobs:
           HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
         run: |
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF != refs/heads/main ]]; then
-            echo "npm_only publishes main's version; run it on main" >&2
+            echo "Run manual npm publishing on main" >&2
             exit 1
           fi
           if [[ $TRUSTED_PUBLISHING == true ]]; then
@@ -866,9 +883,14 @@ jobs:
             echo "::notice::npm rejected NPM_TOKEN (expired or invalid; see docs/releasing.md), so the npm packages were not published."
             echo "valid=false" >> "$GITHUB_OUTPUT"
           fi
-      # A tag publishes the build web_demo tested; npm_only builds it here.
+      - name: Require npm credentials for a web preview
+        if: inputs.web_preview && (steps.auth.outputs.mode == 'none' || steps.token.outputs.valid == 'false')
+        run: |
+          echo "::error::Web previews require npm publishing. Check the npm environment."
+          exit 1
+      # Only npm_only builds here. Tags and previews reuse the tested demo build.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && github.event_name == 'push'
+        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && (github.event_name == 'push' || inputs.web_preview)
         with:
           name: npm-package-dist
           path: packages
@@ -878,8 +900,9 @@ jobs:
           version: "0.13.5"
           python-version: "3.12.15"
           enable-cache: false
+      - *stamp_web_preview
       - name: Build the packages
-        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && github.event_name != 'push'
+        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && inputs.npm_only && !inputs.web_preview
         run: |
           rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
           rustup default 1.99.1
@@ -893,6 +916,7 @@ jobs:
         if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false'
         env:
           MODE: ${{ steps.auth.outputs.mode }}
+          WEB_PREVIEW: ${{ inputs.web_preview }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
@@ -933,8 +957,8 @@ jobs:
             status=0
             npm publish --provenance --access public --tag "$tag" --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/publish.log" || status=$?
             if (( status != 0 )); then
-              # Refused credentials skip this package; any other failure fails the job.
-              if grep -qE 'E401|E403|E404|ENEEDAUTH|EOTP' "$RUNNER_TEMP/publish.log"; then
+              # An optional upload can skip refused credentials. A preview must publish both.
+              if [[ $WEB_PREVIEW != true ]] && grep -qE 'E401|E403|E404|ENEEDAUTH|EOTP' "$RUNNER_TEMP/publish.log"; then
                 echo "::notice::npm refused the $credential credential (see docs/releasing.md), so $name@$version was not published."
                 continue
               fi
@@ -945,7 +969,7 @@ jobs:
   # version; maturin turns a tag such as v0.13.1-rc.1 into 0.13.1rc1. A manual
   # run with pypi_only publishes main's version. See docs/releasing.md.
   python_wheels:
-    if: github.event_name == 'push' || inputs.pypi_only
+    if: github.event_name == 'push' || (inputs.pypi_only && !inputs.web_preview)
     uses: ./.github/workflows/python-wheels.yml
   # The LGPL reshiki-xtb engine wheels publish only from a version tag, after
   # the GitHub release carries their corresponding source, which each wheel's

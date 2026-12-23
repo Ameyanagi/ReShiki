@@ -1,4 +1,4 @@
-"""Nightly packages must identify their source without changing dependency locks."""
+"""Nightly packages and browser previews must identify their source without changing dependency locks."""
 
 import sys
 import tempfile
@@ -34,6 +34,27 @@ class NightlyVersionTests(unittest.TestCase):
         self.assertEqual(original_lock, self.read("Cargo.lock"))
         # All build jobs stamp exactly the version selected by the validation job.
         self.assertEqual(stamp(self.root, version=version), version)
+
+    def test_web_preview_uses_the_next_patch_and_reuses_its_run_id(self):
+        package = 'name = "reshiki"\nversion = "0.18.0"\n'
+        (self.root / "Cargo.toml").write_text("[package]\n" + package)
+        (self.root / "Cargo.lock").write_text(
+            "[[package]]\n" + package + '[[package]]\nname = "other"\nversion = "0.18.0"\n'
+        )
+        expected = "0.18.1-web.51217015648"
+        self.assertEqual(stamp(self.root, web_run="51217015648"), expected)
+        self.assertEqual(self.read("Cargo.toml")["package"]["version"], expected)
+        locked = self.read("Cargo.lock")["package"]
+        self.assertEqual([entry["version"] for entry in locked], [expected, "0.18.0"])
+        self.assertEqual(stamp(self.root, web_run="51217015648"), expected)
+        self.assertEqual(stamp(self.root, web_run="51217015649"), "0.18.1-web.51217015649")
+
+    def test_web_preview_cannot_supply_a_stable_version_or_mix_with_nightly(self):
+        for run in ("", "0", "01", "0.18.1", "123.2", "123\n"):
+            with self.subTest(run=run), self.assertRaises(ValueError):
+                stamp(self.root, web_run=run)
+        with self.assertRaises(ValueError):
+            stamp(self.root, identifier="20260928.12345.2", web_run="12345")
 
     def test_mismatched_lockfile_changes_neither_file(self):
         lock = self.root / "Cargo.lock"

@@ -1,4 +1,4 @@
-"""Stamp a nightly version into an ephemeral checkout's package and lockfile."""
+"""Stamp a nightly or web preview version into an ephemeral checkout's package and lockfile."""
 
 import argparse
 import re
@@ -8,7 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def stamp(root: Path, *, identifier: str | None = None, version: str | None = None) -> str:
+def stamp(
+    root: Path,
+    *,
+    identifier: str | None = None,
+    version: str | None = None,
+    web_run: str | None = None,
+) -> str:
     manifest_path = root / "Cargo.toml"
     lock_path = root / "Cargo.lock"
     manifest = manifest_path.read_text(encoding="utf-8")
@@ -16,16 +22,30 @@ def stamp(root: Path, *, identifier: str | None = None, version: str | None = No
     package = tomllib.loads(manifest)["package"]
     previous = package["version"]
     base = re.split(r"[-+]", previous, maxsplit=1)[0]
-    if identifier is not None:
-        if version is not None or not re.fullmatch(
-            r"[1-9][0-9]{7}\.[1-9][0-9]*\.[1-9][0-9]*", identifier
+    if web_run is not None:
+        if (
+            identifier is not None
+            or version is not None
+            or not re.fullmatch(r"[1-9][0-9]*", web_run)
         ):
-            raise ValueError("Use a date.run_id.run_attempt nightly identifier")
-        version = f"{base}-nightly.{identifier}"
-    if version is None or not re.fullmatch(
-        rf"{re.escape(base)}-nightly\.[1-9][0-9]{{7}}\.[1-9][0-9]*\.[1-9][0-9]*", version
-    ):
-        raise ValueError("Nightly version must preserve this checkout's base package version")
+            raise ValueError("Use a numeric Actions run ID for a web preview")
+        # Sort after the current release but before the next patch. Retrying
+        # the same run must keep the version of a partially published pair.
+        line, patch = base.rsplit(".", 1)
+        if "-" not in previous.split("+")[0]:
+            base = f"{line}.{int(patch) + 1}"
+        version = f"{base}-web.{web_run}"
+    else:
+        if identifier is not None:
+            if version is not None or not re.fullmatch(
+                r"[1-9][0-9]{7}\.[1-9][0-9]*\.[1-9][0-9]*", identifier
+            ):
+                raise ValueError("Use a date.run_id.run_attempt nightly identifier")
+            version = f"{base}-nightly.{identifier}"
+        if version is None or not re.fullmatch(
+            rf"{re.escape(base)}-nightly\.[1-9][0-9]{{7}}\.[1-9][0-9]*\.[1-9][0-9]*", version
+        ):
+            raise ValueError("Nightly version must preserve this checkout's base package version")
 
     # Limit replacements to the root package, preserving all dependency versions.
     manifest_pattern = rf'(\[package\]\s*\n(?:(?!\[)[^\n]*\n)*?version = "){re.escape(previous)}(")'
@@ -50,8 +70,9 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--identifier", help="UTC YYYYMMDD.GitHub-run-id.run-attempt")
     mode.add_argument("--version", help="Exact nightly version supplied by the validation job")
+    mode.add_argument("--web-run", help="GitHub run ID for a browser preview")
     args = parser.parse_args()
-    print(stamp(ROOT, identifier=args.identifier, version=args.version))
+    print(stamp(ROOT, identifier=args.identifier, version=args.version, web_run=args.web_run))
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ def evaluate(expression: str, **context):
     """Evaluate the checked-in gates' boolean/string subset with supplied events."""
     expression = expression.strip().removeprefix("${{").removesuffix("}}").strip()
     expression = expression.replace("\n", " ").replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", " not ", expression).strip()
     return eval(expression, {"__builtins__": {}, "always": lambda: True}, context)
 
 
@@ -113,6 +114,39 @@ class NightlyApplicationWorkflowTests(unittest.TestCase):
                         environment[helper],
                     )
                     self.assertEqual(resolved, expected)
+
+
+class WebPreviewWorkflowTests(unittest.TestCase):
+    def test_preview_only_publishes_from_main_and_after_a_demo_upload(self):
+        inputs = SimpleNamespace(web_preview=True, npm_only=False, pypi_only=False)
+        github = SimpleNamespace(event_name="workflow_dispatch", ref="refs/heads/main")
+        demo = SimpleNamespace(result="success", outputs=SimpleNamespace(deployed="true"))
+        needs = SimpleNamespace(publish=SimpleNamespace(result="skipped"), web_demo=demo)
+
+        def enabled(name):
+            return evaluate(
+                condition(RELEASE, name),
+                github=github,
+                inputs=inputs,
+                needs=needs,
+                cancelled=lambda: False,
+            )
+
+        self.assertFalse(enabled("validate"))
+        self.assertFalse(enabled("python_wheels"))
+        self.assertTrue(enabled("web_demo"))
+        self.assertTrue(enabled("npm"))
+        demo.outputs.deployed = ""
+        self.assertFalse(enabled("npm"))
+        github.ref = "refs/heads/topic"
+        self.assertFalse(enabled("web_demo"))
+        github.ref = "refs/heads/main"
+        inputs.web_preview = False
+        self.assertFalse(enabled("web_demo"))
+        self.assertFalse(enabled("npm"))
+        inputs.npm_only = True
+        self.assertTrue(enabled("npm"))
+        self.assertFalse(enabled("web_demo"))
 
 
 class ReleaseSymbolsWorkflowTests(unittest.TestCase):

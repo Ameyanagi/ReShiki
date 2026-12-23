@@ -181,7 +181,7 @@ The packaged demo names its JavaScript and WebAssembly by content hash (`src/edi
 
 Leave `/demo/` and `/demo/index.html` out of the rule, so a release reaches visitors within the 10-minute default.
 
-The **npm** job then publishes the two browser packages, the editor `@ameyanagi/reshiki` (`packages/editor`) and the headless library `@ameyanagi/reshiki-headless` (`packages/headless`), from the build the **web_demo** job tested, so the WebAssembly is built only once. It runs both packages' tests, sets each package version to the app's version from `Cargo.toml` (which the tag matches, so `v0.13.1` publishes `0.13.1`; the `version` in each `package.json` is only a placeholder), and publishes each with `npm publish --provenance`. Stable versions get the `latest` dist-tag. Prerelease tags such as `v0.13.1-rc.1` get `next`, and a stable version older than the current `latest` gets `release-<major.minor>`, so `bun add @ameyanagi/reshiki` keeps installing the newest stable release, the same way the GitHub release is marked as a prerelease. Nightly builds never publish to npm. A version already on npm is skipped, so rerunning a release is safe. Without a credential, or when npm refuses it for a package (an expired token, or a trusted publisher that is not set up), the job leaves a notice for that package and succeeds, so npm never fails a release. See [Configure npm publishing](#configure-npm-publishing).
+The **npm** job then publishes the two browser packages, the editor `@ameyanagi/reshiki` (`packages/editor`) and the headless library `@ameyanagi/reshiki-headless` (`packages/headless`), from the build the **web_demo** job tested, so the WebAssembly is built only once. It runs both packages' tests, sets each package version to the app's version from `Cargo.toml` (which the tag matches, so `v0.13.1` publishes `0.13.1`; the `version` in each `package.json` is only a placeholder), and publishes each with `npm publish --provenance`. Stable versions get the `latest` dist-tag. Prerelease tags such as `v0.13.1-rc.1` get `next`, and a stable version older than the current `latest` gets `release-<major.minor>`, so `bun add @ameyanagi/reshiki` keeps installing the newest stable release, the same way the GitHub release is marked as a prerelease. Nightly builds never publish to npm. A version already on npm is skipped, so rerunning a release is safe. On a tagged release or an `npm_only` run, the job records a notice and skips a package if the credential is missing or refused. A browser preview fails in that case so you can retry the upload. See [Configure npm publishing](#configure-npm-publishing).
 
 The **pypi** job publishes the Python package `reshiki` (`crates/python`) after the GitHub release. The reusable **Python wheels** workflow (`python-wheels.yml`) builds abi3 wheels for all six targets: manylinux2014 x64 and ARM64, macOS ARM64 and Intel, and Windows x64 and ARM64. It runs the Python tests against the built wheel on Linux x64, Linux ARM64, macOS ARM64 and Windows x64; the tests' RDKit has no Intel macOS or Windows ARM64 wheel. The wheel version is the app's version from `Cargo.toml`, which maturin writes in PEP 440 form, so `v0.13.1` publishes `0.13.1` and `v0.13.1-rc.1` publishes `0.13.1rc1`. pip and uv skip prereleases unless asked for one. There is no sdist: the package compiles assets, presets and vendored crates from the repository root, which a maturin source distribution cannot include. Nightly builds never publish to PyPI, and files already on PyPI are skipped, so rerunning a release is safe. Pull requests that change `crates/python` or that workflow build and test the same wheels without publishing. See [Configure PyPI publishing](#configure-pypi-publishing).
 
@@ -211,6 +211,25 @@ patched. The [dated security review](changes/security-dependency-audit.md)
 records fixed versions and accepted exceptions.
 
 Both Mac builds use the fixed abbreviation drawing coordinates recorded on Apple Silicon. The release reference suite validates abbreviation layouts on supported targets. The updater selects a separate DMG for each Mac architecture.
+
+## Publish a browser preview
+
+To update [the demo](https://reshiki.com/demo/) and both npm packages between desktop releases, run **Release builds** on `main` with only `web_preview` selected.
+
+```sh
+gh workflow run release.yml --ref main -f web_preview=true
+```
+
+The workflow stamps a prerelease in the build checkout. For example, `0.18.0` becomes `0.18.1-web.<run-id>`. This sorts after the current demo and before the next stable patch. The workflow tests the editor, its worker and the headless library together. It reuses those builds for the demo and npm. The workflow leaves npm’s `latest` tag in place and skips desktop builds, signing and Python uploads. Scheduled nightly builds keep their usual behavior.
+
+Wait for **Release builds** and the **Documentation** deployment it starts. Check [the live version](https://reshiki.com/demo/VERSION) against both package versions.
+
+```sh
+npm view @ameyanagi/reshiki@next version
+npm view @ameyanagi/reshiki-headless@next version
+```
+
+If npm publishes only one package, rerun the failed job. The same run ID keeps both versions together, and the job skips the package already published.
 
 ## Configure npm publishing
 
