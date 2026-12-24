@@ -12,6 +12,7 @@
 //!
 //! A model read from a crystal file (#417) may hold several molecules, or an
 //! extended network, with its unit cell: see [`crystal`].
+mod alignment;
 mod bridges;
 mod cell_occlusion;
 mod contact;
@@ -22,6 +23,7 @@ pub mod export_geometry;
 mod polish;
 pub mod polyhedra;
 mod polyhedron_view;
+pub use alignment::align_conformer;
 pub use bridges::lay_out_bridges;
 pub use coordination::{
     CoordinationLigand, CoordinationTopology, can_draw_coordination_diagram, coordination_faces,
