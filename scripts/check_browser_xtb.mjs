@@ -2,16 +2,9 @@
 // helper. A compile check alone cannot catch a wasm32 clock trap in Compute.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import init, {
-  calculate,
-  Protocol,
-  runJob,
-} from "../packages/headless/dist/xtb/reshiki_xtb_web.js";
+import init, { calculate, Protocol, runJob } from "../packages/xtb/dist/reshiki_xtb_web.js";
 
-const moduleFile = new URL(
-  "../packages/headless/dist/xtb/reshiki_xtb_web_bg.wasm",
-  import.meta.url,
-);
+const moduleFile = new URL("../packages/xtb/dist/reshiki_xtb_web_bg.wasm", import.meta.url);
 await init({ module_or_path: await readFile(moduleFile) });
 const encode = (object) => new TextEncoder().encode(JSON.stringify(object));
 const decode = (bytes) => JSON.parse(new TextDecoder().decode(bytes));

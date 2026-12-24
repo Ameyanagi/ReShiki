@@ -160,15 +160,18 @@ save/open behavior and never sends file bytes out of the editor.
 
 ### Optional xTB calculations
 
-The editor does not bundle or load an xTB engine by default. To enable the
-editor's xTB calculation panel and programmatic `editor.calculate()` in the
-browser, pass an optional xTB provider such as `createXtb()` from
-`@ameyanagi/reshiki-headless/xtb/browser` (`@next`) to `mount()`, `embed()`,
-or `<reshiki-editor>`:
+To enable the calculation panel and `editor.calculate()`, install the optional
+[engine package](https://github.com/Ameyanagi/ReShiki/tree/main/packages/xtb#readme)
+alongside the matching editor preview. Pass `createXtb()` to `mount()`,
+`embed()` or `<reshiki-editor>`. The editor itself ships without axtb.
+
+```sh
+npm install @ameyanagi/reshiki@next @ameyanagi/reshiki-xtb@next
+```
 
 ```js
 import { mount } from "@ameyanagi/reshiki/editor";
-import { createXtb } from "@ameyanagi/reshiki-headless/xtb/browser";
+import { createXtb } from "@ameyanagi/reshiki-xtb";
 
 const xtb = createXtb();
 const editor = await mount(element, { xtb });
@@ -183,6 +186,10 @@ const result = await editor.calculate({
   maxSteps: 100,
 });
 ```
+
+If you serve the engine, link its
+[LGPL notices and source](https://github.com/Ameyanagi/ReShiki/tree/main/packages/xtb#serve-the-worker-and-its-notices)
+using `xtbNoticesUrl` from the engine package.
 
 With `<reshiki-editor>`, assign the provider to the `element.xtb` property
 (before or after connecting) and call `await element.calculate(options?)`.

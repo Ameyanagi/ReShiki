@@ -32,7 +32,9 @@ function serve(route) {
   const engine = withXtb && /^\/xtb\/[\w.]+\.(js|wasm)$/.test(url.pathname);
   if (!engine && !/^\/(src|dist)\/.*\.(js|wasm)$/.test(url.pathname)) return route.abort();
   return route.fulfill({
-    path: join(import.meta.dirname, engine ? "../../headless/dist" : "..", url.pathname),
+    path: engine
+      ? join(import.meta.dirname, "../../xtb/dist", url.pathname.slice("/xtb/".length))
+      : join(import.meta.dirname, "..", url.pathname),
     contentType: url.pathname.endsWith(".wasm") ? "application/wasm" : "text/javascript",
   });
 }

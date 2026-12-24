@@ -32,49 +32,90 @@ def parse_service_worker_header(source: str) -> tuple[str, list[str], str]:
 
 @unittest.skipUnless(shutil.which("node"), "The preview publisher runs under Node")
 class BrowserXtbPackageTests(unittest.TestCase):
-    def test_only_a_web_preview_can_expose_the_engine_and_its_matching_source(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "scripts").mkdir()
-            script = root / "scripts/prepare_browser_xtb.mjs"
-            shutil.copy(ROOT / "scripts" / script.name, script)
-            package = root / "packages/headless"
-            dist = package / "dist/xtb"
-            (dist / "licenses").mkdir(parents=True)
-            manifest = package / "package.json"
-            shutil.copy(ROOT / "packages/headless/package.json", manifest)
-            original = json.loads(manifest.read_text())
-            for name in (
-                "index.js",
-                "index.d.ts",
-                "worker.js",
-                "reshiki_xtb_web.js",
-                "reshiki_xtb_web_bg.wasm",
-            ):
-                (dist / name).touch()
-            notices = dist / "licenses/THIRD-PARTY-NOTICES.txt"
-            notices.write_text(
-                "\n".join(f"licenses/axtb/{f.name}" for f in (ROOT / "licenses/axtb").iterdir())
-            )
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.script = self.root / "scripts/prepare_browser_xtb.mjs"
+        self.script.parent.mkdir()
+        shutil.copy(ROOT / "scripts" / self.script.name, self.script)
+        self.package = self.root / "packages/xtb"
+        self.dist = self.package / "dist"
+        licenses = self.dist / "licenses"
+        licenses.mkdir(parents=True)
+        shutil.copy(ROOT / "packages/xtb/package.json", self.package)
+        for name in (
+            "index.js",
+            "index.d.ts",
+            "worker.js",
+            "reshiki_xtb_web.js",
+            "reshiki_xtb_web_bg.wasm",
+        ):
+            (self.dist / name).touch()
+        for name in ("LICENSE", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"):
+            shutil.copy(ROOT / name, licenses)
+        self.notices = licenses / "THIRD-PARTY-NOTICES.txt"
+        self.notices.write_text(
+            "\n".join(f"licenses/axtb/{f.name}" for f in (ROOT / "licenses/axtb").iterdir())
+        )
 
-            stable = subprocess.run(["node", script, "0.18.0"], capture_output=True)
-            self.assertNotEqual(stable.returncode, 0)
-            self.assertEqual(json.loads(manifest.read_text()), original)
-            self.assertFalse((dist / "SOURCE.txt").exists())
+    def test_only_a_web_preview_gets_a_versioned_source_offer(self):
+        notice = self.dist / "NOTICE.txt"
+        stable = subprocess.run(["node", self.script, "0.18.0"], capture_output=True)
+        self.assertNotEqual(stable.returncode, 0)
+        self.assertFalse(notice.exists())
 
-            version = "0.18.1-0.web.123456"
-            subprocess.run(["node", script, version], check=True)
-            preview = json.loads(manifest.read_text())
-            self.assertEqual(preview["license"], "(MIT OR Apache-2.0) AND LGPL-3.0-or-later")
-            self.assertEqual(
-                preview["exports"].pop("./xtb/browser"),
-                {"types": "./dist/xtb/index.d.ts", "default": "./dist/xtb/index.js"},
+        subprocess.run(["node", self.script, "--local"], check=True)
+        self.assertNotIn("/releases/download/", notice.read_text())
+        version = "0.18.1-0.web.123456"
+        subprocess.run(["node", self.script, version], check=True)
+        text = notice.read_text()
+        self.assertIn(
+            f"https://github.com/Ameyanagi/ReShiki/releases/download/web-demo/reshiki-{version}-source.tar.gz",
+            text,
+        )
+        self.assertIn("workerUrl", text)
+        self.assertNotIn("Local build", text)
+        for file in self.notices.parent.iterdir():
+            self.assertIn(file.read_text(), text)
+
+        self.notices.write_text("licenses/axtb/COPYING")
+        missing = subprocess.run(["node", self.script, version], capture_output=True)
+        self.assertNotEqual(missing.returncode, 0)
+
+    def test_only_the_engine_tarball_includes_the_browser_worker(self):
+        npm = shutil.which("npm")
+        if npm is None:
+            self.skipTest("Checking the package contents requires npm")
+
+        def contents(package):
+            listing = subprocess.check_output(
+                [npm, "pack", "--dry-run", "--json", "--offline", "--ignore-scripts"],
+                cwd=package,
             )
-            self.assertEqual(preview["exports"], original["exports"])
-            self.assertIn(
-                f"https://github.com/Ameyanagi/ReShiki/releases/download/web-demo/reshiki-{version}-source.tar.gz",
-                (dist / "SOURCE.txt").read_text(),
-            )
+            return {f["path"] for f in json.loads(listing)[0]["files"]}
+
+        subprocess.run(["node", self.script, "0.18.1-0.web.123456"], check=True)
+        engine = contents(self.package)
+        self.assertEqual(
+            engine,
+            {
+                "package.json",
+                "dist/index.js",
+                "dist/index.d.ts",
+                "dist/worker.js",
+                "dist/reshiki_xtb_web.js",
+                "dist/reshiki_xtb_web_bg.wasm",
+                "dist/NOTICE.txt",
+            },
+        )
+        # A developer may still have the former preview under headless/dist.
+        headless = self.root / "packages/headless"
+        shutil.copytree(self.dist, headless / "dist/xtb")
+        shutil.copy(ROOT / "packages/headless/package.json", headless)
+        (headless / "dist/wasm").mkdir()
+        (headless / "dist/wasm/reshiki_web_bg.wasm").touch()
+        self.assertEqual(contents(headless), {"package.json", "dist/wasm/reshiki_web_bg.wasm"})
 
 
 @unittest.skipUnless(

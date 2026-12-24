@@ -1,5 +1,5 @@
 // Shared structural validation and cancellation helpers for optional host xTB
-// providers (such as `createXtb()` from `@ameyanagi/reshiki-headless/xtb/browser`).
+// providers (such as `createXtb()` from `@ameyanagi/reshiki-xtb`).
 // No xTB engine or package dependency lives here.
 
 const XTB_METHODS = new Set(["gfn2", "gfnff", "gxtb"]);

@@ -77,7 +77,7 @@ export interface EmbedOptions {
   /** Opt-in host hook for Open, invoked via `postMessage` when provided. */
   onOpen?: OpenHook;
   /** Optional host-supplied xTB provider (such as `createXtb()` from
-   * `@ameyanagi/reshiki-headless/xtb/browser` in `@next`). When provided, panel
+   * `@ameyanagi/reshiki-xtb` in `@next`). When provided, panel
    * byte requests are bridged over `postMessage` to the host with cancellation
    * and teardown handling, and `editor.calculate()` snapshots via `save("rsk")`
    * and runs on the host provider. Rejects startup against an older frame that

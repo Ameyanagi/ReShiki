@@ -1,5 +1,5 @@
 // After RESHIKI_BROWSER_XTB=true scripts/build_wasm.sh, run with Node:
-// node packages/headless/browser-tests/xtb.mjs [chromium|firefox|webkit]...
+// node packages/xtb/browser-tests/xtb.mjs [chromium|firefox|webkit]...
 // Like viewer.mjs, this serves only local files through Playwright's routing.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 
 const playwright = await import(process.env.RESHIKI_PLAYWRIGHT_MODULE ?? "playwright");
 const root = resolve(import.meta.dirname, "../../..");
-const dist = resolve(root, "packages/headless/dist/xtb");
+const dist = resolve(root, "packages/xtb/dist");
 const fixtures = resolve(root, "tests/fixtures/xtb");
 const reference = JSON.parse(await readFile(resolve(fixtures, "reference.json"))).axtb;
 const molecules = {};
@@ -35,6 +35,8 @@ async function exercise(browser) {
     if (url.pathname === "/")
       return route.fulfill({ contentType: "text/html", body: "<!doctype html>" });
     const file = url.pathname.slice(1);
+    if (file === "NOTICE.txt")
+      return route.fulfill({ path: resolve(dist, file), contentType: "text/plain" });
     if (!/^[\w.]+\.(js|wasm)$/.test(file)) return route.abort();
     files.add(url.href);
     return route.fulfill({
@@ -43,11 +45,13 @@ async function exercise(browser) {
     });
   });
   await page.goto(origin);
-  const assets = await page.evaluate(async () => {
-    const { createXtb, xtbAssets } = await import("/index.js");
+  const { assets, notice } = await page.evaluate(async () => {
+    const { createXtb, xtbAssets, xtbNoticesUrl } = await import("/index.js");
     window.xtb = createXtb();
-    return xtbAssets();
+    return { assets: xtbAssets(), notice: await (await fetch(xtbNoticesUrl)).text() };
   });
+  assert.match(notice, /axtb \(LGPL-3\.0-or-later\)/);
+  assert.match(notice, /licenses\/axtb\/COPYING.LESSER/);
   assert.deepEqual([...files], [origin + "/index.js"]);
   for (const [name, molecule] of Object.entries(molecules)) {
     // The reference is a single point. A Hessian uses a tighter SCF tolerance.

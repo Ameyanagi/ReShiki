@@ -22,8 +22,8 @@ g-xTB is on: the fork's `gxtb` feature is on by default and ReShiki keeps it.
 | Windows, macOS and Linux desktops and nightlies | yes         | `build_release.py` builds with `--features xtb` |
 | `cargo build` / `cargo run` (default features)  | no          | the `xtb` feature is off by default             |
 | Python wheel `reshiki`                          | no          | `crates/python` never enables it                |
-| Stable npm packages, web editor and demo        | no          | default WebAssembly builds omit the engine      |
-| Headless npm web preview                        | yes         | separate `dist/xtb` module loaded on demand     |
+| Headless and editor npm packages, demo          | no          | default WebAssembly builds omit the engine      |
+| `@ameyanagi/reshiki-xtb@next`                   | yes         | separately installed browser worker             |
 | Nix flake                                       | no          | builds default features                         |
 | Python package `reshiki-xtb`                    | yes         | separate LGPL distribution, see below           |
 
@@ -119,9 +119,15 @@ jobs stamp the same version into `Cargo.toml` and `Cargo.lock` first.
 For each web preview, the workflow uploads a versioned archive and checksum to
 the [web-demo release](https://github.com/Ameyanagi/ReShiki/releases/tag/web-demo)
 before the npm job can publish. Keep those assets when replacing the demo.
-The headless package contains the exact archive URL in `dist/xtb/SOURCE.txt`
-and the engine notices in `dist/xtb/licenses`. The source archive explains how
-to rebuild the engine and supply a replacement via `createXtb({ workerUrl })`.
+The `@ameyanagi/reshiki-xtb` package collects the exact archive URL, license
+texts and notices in `dist/NOTICE.txt`. Link `xtbNoticesUrl` from a site
+that distributes the worker and verify the link after bundling. The source
+archive explains how to rebuild the engine and supply a replacement via
+`createXtb({ workerUrl })`. See [deployment instructions](https://github.com/Ameyanagi/ReShiki/tree/main/packages/xtb#serve-the-worker-and-its-notices).
+
+The earlier `@ameyanagi/reshiki-headless@0.18.1-0.web.51571550207` preview
+bundled the engine. Its source link and notices remain in `dist/xtb/SOURCE.txt`
+and `dist/xtb/licenses` in that version.
 
 The archive supports rebuilding the ReShiki application, browser worker and
 `reshiki-xtb` Python wheel. It excludes

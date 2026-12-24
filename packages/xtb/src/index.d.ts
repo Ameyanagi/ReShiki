@@ -65,5 +65,7 @@ export function createXtb(options?: {
   /** Replacement worker entry point, served from your origin. */
   workerUrl?: string | URL;
 }): Xtb;
+/** Link to the engine notices, corresponding source and replacement instructions. */
+export const xtbNoticesUrl: string;
 /** Browser entry point, worker, loader and Wasm URLs for an unbundled service worker cache. */
 export function xtbAssets(): string[];

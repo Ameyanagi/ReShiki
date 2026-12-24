@@ -18,8 +18,10 @@ negotiation: a frame of any other version is a protocol error.
 
 ## Browser preview
 
-The optional `@ameyanagi/reshiki-headless/xtb/browser` entry creates a dedicated
-module worker on the first request. `createXtb().openSession()` exposes
+Install [`@ameyanagi/reshiki-xtb@next`](https://github.com/Ameyanagi/ReShiki/tree/main/packages/xtb#readme)
+for browser calculations. The editor and headless packages work without it.
+Import `createXtb` from `@ameyanagi/reshiki-xtb`. The provider creates a
+dedicated module worker on the first request. `createXtb().openSession()` exposes
 `exchange(frame, { signal })`. Send one complete v3 request per call, including
 the header below. The returned byte array contains the response frame and all
 its binary frames in order. Wait for each reply before sending the next request.

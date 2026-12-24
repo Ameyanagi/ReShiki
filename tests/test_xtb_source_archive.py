@@ -438,6 +438,8 @@ directory = "vendored-crates"
                 browser[6:10], ["--features", "engine", "--target", "wasm32-unknown-unknown"]
             )
             self.assertEqual(browser[10:], patch_arguments(root / "axtb-source"))
+            self.assertIn("cp packages/xtb/src/worker.js replacement/", instructions)
+            self.assertTrue((ROOT / "packages/xtb/src/worker.js").is_file())
             self.assertIn('createXtb({ workerUrl: "/replacement/worker.js" })', instructions)
             wheel_command = next(
                 line

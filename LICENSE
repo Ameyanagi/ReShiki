@@ -23,20 +23,20 @@ Optional LGPL component: axtb (xTB calculations)
 ------------------------------------------------
 
 Desktop builds with the Cargo feature `xtb`, the Python package `reshiki-xtb`
-and the optional WebAssembly engine in the headless npm preview contain
+and the optional npm package `@ameyanagi/reshiki-xtb` contain
 axtb, an implementation of the xTB methods, built from the
 fork at https://github.com/Ameyanagi/axtb at the
 revision recorded in Cargo.lock and licenses/axtb/SOURCE. axtb is licensed
 under the GNU Lesser General Public License, version 3 or later
 (LGPL-3.0-or-later). It is not covered by the MIT OR Apache-2.0 grant above,
 which applies to original ReShiki code only, including the code that calls
-axtb. The default build, the base Python package `reshiki`, the web editor,
-the demo and stable npm packages do not contain axtb.
+axtb. The default build, the base Python package `reshiki`, the editor and
+headless npm packages, and the demo do not contain axtb.
 
 licenses/axtb/ holds the GNU license texts, axtb's own notice and the pinned
 revision. Each release that contains axtb publishes the complete
 corresponding source and steps to rebuild ReShiki with a modified axtb.
-See docs/xtb-licensing.md and the preview's dist/xtb/SOURCE.txt.
+See docs/xtb-licensing.md and the browser engine's dist/NOTICE.txt.
 
 (This section is pending outside review before the first release that
 includes xTB.)

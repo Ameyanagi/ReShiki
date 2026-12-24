@@ -22,11 +22,11 @@ on:
         options: [test-signing, release-signing]
         default: test-signing
       web_preview:
-        description: Publish the browser demo and both npm packages under next from main only
+        description: Publish the browser demo and all three npm packages under next from main only
         type: boolean
         default: false
       npm_only:
-        description: Publish both npm packages at main's version (no app builds, release or demo)
+        description: Publish the editor and headless packages at main's version (no app builds, release or demo)
         type: boolean
         default: false
       pypi_only:
@@ -748,10 +748,11 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: npm-package-dist-${{ github.run_attempt }}
-          # Both paths share packages/, so the artifact holds editor/dist and headless/dist.
+          # Only web previews build the optional xtb/dist directory.
           path: |
             packages/editor/dist
             packages/headless/dist
+            packages/xtb/dist
           if-no-files-found: error
           retention-days: 7
       # Keep the published demo's files, which a page cached before this
@@ -837,7 +838,8 @@ jobs:
   # (packages/headless) follow each release on npm with the app's version. A
   # manual run with npm_only publishes main's version, for a first publish
   # without a new tag. A web preview follows its demo upload and requires
-  # both packages. See docs/releasing.md for npm setup.
+  # all three packages, including @ameyanagi/reshiki-xtb (preview only).
+  # See docs/releasing.md for npm setup.
   npm:
     needs: [publish, web_demo]
     # A tag needs the demo job's build, not its demo upload. !cancelled() and
@@ -935,8 +937,9 @@ jobs:
         run: |
           (cd packages/headless && bun test)
           (cd packages/editor && bun test)
+          (cd packages/xtb && bun test)
       # A retry can still have a successful demo job from an older preview.
-      # Check under the npm lock before moving either package's next tag.
+      # Check under the npm lock before moving any package's next tag.
       - name: Read the current demo digest
         if: inputs.web_preview
         id: current_demo
@@ -963,16 +966,28 @@ jobs:
           set -euo pipefail
           # validate has checked that a tag matches this version.
           version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
-          # A delayed release candidate must not move next behind a preview
-          # (or vice versa). Decide once for the pair, before the first upload.
+          packages=(headless editor)
+          if [[ $WEB_PREVIEW == true ]]; then
+            node scripts/prepare_browser_xtb.mjs "$version"
+            # Do not retire the old headless browser entry before the engine is available.
+            packages=(xtb headless editor)
+          fi
+          # Check the entire set before publishing. A delayed release candidate
+          # must not move next behind a preview (or vice versa).
           prerelease_tag=next
-          if [[ $version == *-* ]]; then
-            for name in @ameyanagi/reshiki-headless @ameyanagi/reshiki; do
-              if ! tags=$(npm view "$name" dist-tags --json); then
-                # Only a first publish can proceed without a registry response.
-                jq -e '.error.code == "E404"' <<< "$tags" > /dev/null || exit 1
-                continue
-              fi
+          declare -A credentials
+          for package in "${packages[@]}"; do
+            name=$(jq -r .name "packages/$package/package.json")
+            # The preview-only engine has no latest tag.
+            if [[ $package == xtb ]]; then name+=@next; fi
+            credentials[$package]=$MODE
+            if ! tags=$(npm view "$name" dist-tags --json); then
+              # A new package needs a first upload before npm can configure OIDC.
+              jq -e '.error.code == "E404"' <<< "$tags" > /dev/null || exit 1
+              if [[ -n $NPM_TOKEN ]]; then credentials[$package]=token; fi
+              continue
+            fi
+            if [[ $version == *-* ]]; then
               newer=$(bun -e '
                 const {latest, next} = JSON.parse(process.argv[2])
                 console.log([latest, next].find(v => v && Bun.semver.order(v, process.argv[1]) > 0) ?? "")
@@ -981,24 +996,15 @@ jobs:
                 echo "::notice::$name already has $newer. Leaving next in place."
                 if [[ $WEB_PREVIEW == true ]]; then exit 0; fi
                 prerelease_tag=release-$version
-                break
               fi
-            done
-          fi
+            fi
+          done
           printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "$RUNNER_TEMP/.npmrc"
-          if [[ $WEB_PREVIEW == true ]]; then
-            node scripts/prepare_browser_xtb.mjs "$version"
-          fi
-          for package in headless editor; do
+          for package in "${packages[@]}"; do
             cd "$GITHUB_WORKSPACE/packages/$package"
             bun pm pkg set version="$version"
             name=$(bun pm pkg get name | tr -d '"')
-            # Trusted publishing cannot create a package, so NPM_TOKEN, when set,
-            # publishes the first version of a package npm does not have yet.
-            credential=$MODE
-            if [[ $MODE == oidc && -n $NPM_TOKEN && -z $(npm view "$name" name 2> /dev/null || true) ]]; then
-              credential=token
-            fi
+            credential=${credentials[$package]}
             if [[ $credential == token ]]; then
               export NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/.npmrc
             else
@@ -1022,7 +1028,7 @@ jobs:
             status=0
             npm publish --provenance --access public --tag "$tag" --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/publish.log" || status=$?
             if (( status != 0 )); then
-              # An optional upload can skip refused credentials. A preview must publish both.
+              # An optional upload can skip refused credentials. A preview must publish all three.
               if [[ $WEB_PREVIEW != true ]] && grep -qE 'E401|E403|E404|ENEEDAUTH|EOTP' "$RUNNER_TEMP/publish.log"; then
                 echo "::notice::npm refused the $credential credential (see docs/releasing.md), so $name@$version was not published."
                 continue
