@@ -41,6 +41,97 @@ fn spectrum(set: &OrbitalSet, aos: usize, levels: usize, filled: usize, frontier
 }
 
 #[test]
+fn axtb_gxtb_uses_valence_occupations_in_both_ao_representations() {
+    for mode in ["sph", "cart"] {
+        for (name, count, charge, core) in [("HCl", 10, 0, vec![10, 0]), ("Ce", 16, 4, vec![54])] {
+            let input = text(&format!("axtb/{name}-{mode}.molden"));
+            for version in ["0.2.0", "0.3.0"] {
+                let file = modified(&input.replace("axtb 0.3.0", &format!("axtb {version}")));
+                assert_eq!(file.program.as_deref(), Some("axtb"));
+                assert_eq!(orbitals(&file).alpha.rows.len(), count);
+                assert_eq!(orbitals(&file).core_electrons, core);
+                assert_eq!(file.jobs[0].result_step().unwrap().frame.charge, charge);
+                assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+            }
+        }
+    }
+    let chlorine = modified(&text("axtb/Cl-cart.molden"));
+    let frame = &chlorine.jobs[0].result_step().unwrap().frame;
+    assert_eq!((frame.charge, frame.multiplicity), (0, 2));
+    let Beta::Unrestricted(beta) = &orbitals(&chlorine).beta else {
+        panic!("missing beta orbitals")
+    };
+    assert_eq!(beta.rows.len(), 9);
+    assert_eq!(orbitals(&chlorine).alpha.rows.len(), 9);
+    assert!(chlorine.warnings.is_empty(), "{:?}", chlorine.warnings);
+    let full = text("axtb/HCl-cart.molden");
+    let (partial, _) = full.rsplit_once("Sym=").unwrap();
+    let truncated = modified(partial);
+    assert!(
+        truncated
+            .warnings
+            .iter()
+            .any(|s| s.contains("assumed neutral"))
+    );
+}
+
+#[test]
+fn oversized_axtb_basis_keeps_charge_and_spin_without_shapes() {
+    // Each Cartesian d shell expands to six AO rows but only five MO levels.
+    let shells = reshiki_qcdata::MAX_BASIS_FUNCTIONS / 6 + 1;
+    let levels = shells * 5;
+    let mut input = String::from(
+        "[Molden Format]\n[Title]\naxtb 0.3.0 gxtb-v2.0.1\n[Atoms] AU\nCl 1 17 0 0 0\n[GTO]\n1 0\n",
+    );
+    input.push_str(&"d 1\n1 1\n".repeat(shells));
+    input.push_str("[6D]\n[MO]\n");
+    // Cl+ has six valence electrons, with two unpaired in this triplet.
+    for (spin, occupied) in [("Alpha", 4), ("Beta", 2)] {
+        input.push_str(&format!("Ene=-1\nSpin={spin}\nOccup=1\n1 1\n").repeat(occupied));
+        input.push_str(&format!("Ene=1\nSpin={spin}\nOccup=0\n").repeat(levels - occupied));
+    }
+    let file = modified(&input);
+    let frame = &file.jobs[0].result_step().unwrap().frame;
+    assert_eq!((frame.charge, frame.multiplicity), (1, 3));
+    let mos = orbitals(&file);
+    assert_eq!(mos.core_electrons, [10]);
+    assert_eq!(mos.alpha.energies_hartree.len(), levels);
+    assert!(mos.basis.is_none() && mos.alpha.rows.is_empty());
+    assert_eq!(file.warnings.len(), 1, "{:?}", file.warnings);
+    assert!(file.warnings[0].starts_with("Orbital shapes left out"));
+}
+
+#[test]
+fn only_verified_axtb_headers_and_shell_flags_enable_higher_shells() {
+    let full = text("axtb/HCl-sph.molden");
+    for unverified in [
+        full.replace("axtb 0.3.0", "axtb 0.3.1"),
+        include_str!("../../../tests/fixtures/orbital-scene/butadiene-gfn2.molden").to_owned(),
+    ] {
+        let file = modified(&unverified);
+        assert_eq!(file.jobs[0].result_step().unwrap().frame.charge, 0);
+        assert!(file.warnings.iter().any(|w| w.contains("assumed neutral")));
+    }
+    for input in [
+        full.replace("axtb 0.3.0", "xtb 0.3.0"),
+        full.replace("axtb 0.3.0", "axtb 0.3.1"),
+        full.replace("gxtb-v1.1", "gxtb-v1.1 extra"),
+        full.replace("gxtb-v1.1", "gxtb-v1.1\nother writer"),
+        full.replace("[Title]", "made by pyscf v[2.15.0]\n[Title]"),
+        text("axtb/Ce-sph.molden").replace("[7F]\n[5D]", "[6D7F]"),
+    ] {
+        let file = modified(&input);
+        assert!(orbitals(&file).alpha.rows.is_empty());
+        assert!(!orbitals(&file).alpha.energies_hartree.is_empty());
+        assert!(
+            file.warnings
+                .iter()
+                .any(|s| s.starts_with("Orbital shapes left out"))
+        );
+    }
+}
+
+#[test]
 fn carbon_water_and_divinylbenzene_spectra() {
     // C_bigbasis: "C      1  6", 109 "Sym= A" records ending at "139   -0.000000".
     // "Ene=    -0.3584" is the third "Occup=   2.000000", followed by "Ene=     0.0189".

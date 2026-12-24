@@ -18,8 +18,9 @@
 //! and signs and the pure f order with inverted m = ±3 signs. The adapter
 //! requires the exact title prefix `Molden file created by orca_2mkl for BaseName=`,
 //! with the bare program name. ORCA files without this header keep only orbital
-//! energies. Pure g and Cartesian d/f/g from `orca_2mkl` and d/f/g from other
-//! named producers remain unverified.
+//! energies. axtb's g-xTB writer uses the standard pure and unit Cartesian
+//! d/f conventions, verified against signed PySCF grids for both modes.
+//! Other named xTB writers do not all normalize their functions this way.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,15 +76,19 @@ struct Atoms {
 }
 
 struct GaussianBasis {
-    // Keep the true AO count after dropping an oversized basis, to check sparse indices.
     basis: Option<BasisSet>,
+    // Sparse indices and axtb occupations still need the complete shell counts
+    // when the basis is too large to retain orbital shapes.
     n_ao: usize,
+    n_spherical: usize,
+    max_l: u8,
 }
 
 #[derive(Clone, Copy)]
 enum Writer {
     Orca,
     Pyscf(u32),
+    Axtb,
     /// Both writer headers, or a PySCF header without a readable version.
     Unreadable,
     Other,
@@ -155,8 +160,8 @@ pub(super) fn read(
             "Slater-type orbitals ([STO]) are not supported".into(),
         ));
     }
-    let program = producer(text, &sections);
-    let writer = writer(&sections);
+    let mut program = producer(text, &sections);
+    let mut writer = writer(&sections);
     let orca = matches!(writer, Writer::Orca);
     let representations = read_representations(&sections)?;
     let mut warnings = Vec::new();
@@ -221,7 +226,7 @@ pub(super) fn read(
         .or(geometries.last())
         .or(frequency_geometry.as_ref())
         .ok_or_else(|| Error::Invalid("The Molden file has no geometry".into()))?;
-    let core = atoms
+    let mut core = atoms
         .as_ref()
         .map(|a| a.core.clone())
         .filter(|core| core.iter().any(|&n| n != 0))
@@ -234,6 +239,32 @@ pub(super) fn read(
             read_basis(s, atoms, &representations, orca)
         })
         .transpose()?;
+    // A complete valence spectrum is not an all-electron count. Without a
+    // known axtb method or explicit cores, leave the charge undetermined.
+    let mut spectrum_size =
+        if core.is_empty() && title.as_deref().is_some_and(|t| t.starts_with("axtb ")) {
+            None
+        } else {
+            basis.as_ref().map(|b| b.n_ao)
+        };
+    if let Some(b) = &basis
+        && axtb_gxtb(&sections, b.max_l)
+    {
+        if matches!(writer, Writer::Other)
+            && program.as_deref() == Some("xtb")
+            && binding.atoms.iter().all(|&(z, _)| (1..=103).contains(&z))
+        {
+            writer = Writer::Axtb;
+            program = Some("axtb".into());
+            // Cartesian export expands the AO rows, not the number of MOs.
+            spectrum_size = Some(b.n_spherical);
+            if core.is_empty() {
+                core = binding.atoms.iter().map(|&(z, _)| gxtb_core(z)).collect();
+            }
+        } else {
+            writer = Writer::Unreadable;
+        }
+    }
     let shape_reason = basis
         .as_ref()
         .and_then(|b| b.basis.as_ref())
@@ -258,7 +289,7 @@ pub(super) fn read(
     if molecular.alpha.shapes_dropped || molecular.beta.shapes_dropped {
         warnings.push(format!("Orbital shapes left out (more than {MAX_COEFFICIENTS} coefficients per spin); orbital energies are kept"));
     }
-    let inferred = infer_state(&molecular, basis.as_ref(), &binding.atoms, &core)?;
+    let inferred = infer_state(&molecular, spectrum_size, &binding.atoms, &core)?;
     let charge = explicit_charge
         .or(inferred.as_ref().map(|s| s.charge))
         .unwrap_or(0);
@@ -327,7 +358,15 @@ pub(super) fn read(
         charge,
         multiplicity,
     )?;
-    let orbitals = make_orbitals(molecular, basis, core, multiplicity, &mut warnings, order);
+    let orbitals = make_orbitals(
+        molecular,
+        basis,
+        spectrum_size,
+        core,
+        multiplicity,
+        &mut warnings,
+        order,
+    );
     let vibrations = read_vibrations(
         &sections,
         binding,
@@ -642,8 +681,7 @@ fn coordinate_geometry(section: &Section<'_>, scale: f64) -> Result<Geometry, Er
 }
 
 /// The [Pseudo] extension records label, source atom index and effective nuclear
-/// charge. Core electrons come only from this metadata or [Atoms], never from a
-/// short occupied spectrum.
+/// charge. Never estimate a core from a short occupied spectrum.
 fn read_pseudo(section: &Section<'_>, atoms: &mut Atoms) -> Result<(), Error> {
     let mut seen = BTreeSet::new();
     for line in section.data() {
@@ -741,6 +779,8 @@ fn read_basis(
     let mut centre = None;
     let mut shells = Some(Vec::new());
     let mut n_ao = 0usize;
+    let mut n_spherical = 0;
+    let mut max_l = 0;
     while let Some(line) = lines.next() {
         if line.text.trim().is_empty() {
             centre = None;
@@ -835,10 +875,12 @@ fn read_basis(
                 }
             }
             shell.validate(atoms.geometry.atoms.len())?;
+            n_ao = n_ao
+                .checked_add(shell.n_functions())
+                .ok_or_else(|| Error::Unsupported("Too many Molden basis functions".into()))?;
+            n_spherical += 2 * usize::from(shell.l) + 1;
+            max_l = max_l.max(shell.l);
         }
-        n_ao = n_ao
-            .checked_add(shell.n_functions() + p_shell.as_ref().map_or(0, Shell::n_functions))
-            .ok_or_else(|| Error::Unsupported("Too many Molden basis functions".into()))?;
         if n_ao > MAX_BASIS_FUNCTIONS {
             shells = None;
         }
@@ -853,6 +895,8 @@ fn read_basis(
     Ok(GaussianBasis {
         basis: shells.map(|shells| BasisSet { shells }),
         n_ao,
+        n_spherical,
+        max_l,
     })
 }
 
@@ -985,6 +1029,7 @@ fn finish_mo(
     } else if let Some(GaussianBasis {
         basis: Some(basis),
         n_ao,
+        ..
     }) = basis
     {
         if n_ao
@@ -1040,7 +1085,7 @@ fn near_integer(value: f64) -> Option<i64> {
 
 fn infer_state(
     molecular: &MolecularOrbitals,
-    basis: Option<&GaussianBasis>,
+    spectrum_size: Option<usize>,
     atoms: &[(u8, u16)],
     core: &[u32],
 ) -> Result<Option<InferredState>, Error> {
@@ -1063,9 +1108,9 @@ fn infer_state(
     // Occupied-only and truncated exports cannot establish molecular charge.
     // Count every MO header, including those without an energy, because its
     // recorded Occup= still contributes known electrons.
-    let complete = basis.is_some_and(|basis| {
-        molecular.alpha.occupations.len() == basis.n_ao
-            && (!unrestricted || molecular.beta.occupations.len() == basis.n_ao)
+    let complete = spectrum_size.is_some_and(|n| {
+        molecular.alpha.occupations.len() == n
+            && (!unrestricted || molecular.beta.occupations.len() == n)
     });
     if !complete || all.clone().any(Option::is_none) {
         return Ok(None);
@@ -1155,6 +1200,7 @@ fn spectrum(channel: Channel, order: &mut Vec<u32>) -> OrbitalSet {
 fn make_orbitals(
     molecular: MolecularOrbitals,
     basis: Option<GaussianBasis>,
+    spectrum_size: Option<usize>,
     core_electrons: Vec<u32>,
     multiplicity: u32,
     warnings: &mut Vec<String>,
@@ -1167,8 +1213,8 @@ fn make_orbitals(
     // A spin-summed record can be split uniquely only when the complete
     // spectrum has integer 0/1/2 occupations and every singly occupied MO
     // accounts for one electron of the selected spin imbalance.
-    let shared_spin_known = basis.as_ref().is_some_and(|basis| {
-        molecular.alpha.occupations.len() == basis.n_ao
+    let shared_spin_known = spectrum_size.is_some_and(|n| {
+        molecular.alpha.occupations.len() == n
             && molecular
                 .alpha
                 .occupations
@@ -1468,6 +1514,55 @@ fn read_geometry_energies(section: &Section<'_>) -> Result<Vec<f64>, Error> {
     Ok(values)
 }
 
+// Match the driver title and the separate shell flags that axtb emits for
+// the highest angular momentum present. Neither a generic xTB label nor the
+// spelling of the method alone identifies the coefficient convention.
+fn axtb_gxtb(sections: &[Section<'_>], max_l: u8) -> bool {
+    let Some(title) = sections.iter().find(|s| s.name == "TITLE") else {
+        return false;
+    };
+    let mut lines = title.data();
+    if !matches!(
+        lines.next().map(|l| l.text.trim()),
+        Some(
+            "axtb 0.2.0 gxtb-v1.1"
+                | "axtb 0.2.0 gxtb-v2.0.1"
+                | "axtb 0.3.0 gxtb-v1.1"
+                | "axtb 0.3.0 gxtb-v2.0.1"
+        )
+    ) || lines.next().is_some()
+    {
+        return false;
+    }
+    let has = |name| sections.iter().any(|s| s.name == name);
+    match max_l {
+        0 | 1 => true,
+        2 => has("5D") || has("6D"),
+        3 => has("5D") && has("7F") || has("6D") && has("10F"),
+        _ => false,
+    }
+}
+
+// axtb stores full nuclear charges but only valence orbitals. Both g-xTB
+// parameter sets give the same Z minus the sum of reference occupations
+// (axtb_driver::valence_electrons). No engine is needed to read the file.
+fn gxtb_core(z: u8) -> u32 {
+    match z {
+        1..=2 => 0,
+        3..=10 => 2,
+        11..=18 => 10,
+        19..=29 => 18,
+        30..=36 => 28,
+        37..=47 => 36,
+        48..=54 => 46,
+        55..=71 => 54,
+        72..=79 => 68,
+        80..=86 => 78,
+        87..=103 => 86,
+        _ => 0,
+    }
+}
+
 fn writer(sections: &[Section<'_>]) -> Writer {
     let header = |name, prefix: &str| {
         let line = sections.iter().find(|s| s.name == name)?.data().next()?;
@@ -1585,7 +1680,9 @@ fn unsupported_shapes(basis: &BasisSet, writer: Writer, producer: Option<&str>) 
         (Writer::Unreadable, _) => {
             return Some("Orbital shapes left out: the Molden writer header is conflicting or unreadable; orbital energies are kept".into());
         }
-        (Writer::Pyscf(2..), _) | (Writer::Other, None | Some("Molden")) => return None,
+        (Writer::Axtb | Writer::Pyscf(2..), _) | (Writer::Other, None | Some("Molden")) => {
+            return None;
+        }
         (Writer::Pyscf(_), _) => "PySCF",
         (Writer::Other, Some("ORCA")) => {
             return Some("Orbital shapes left out: ORCA radial primitive normalization is unverified without the orca_2mkl writer signature; orbital energies are kept".into());

@@ -215,6 +215,28 @@ describe("orbital scenes", () => {
   );
 
   test(
+    "g-xTB pure and Cartesian d shells give the same available orbitals",
+    async () => {
+      for (const mode of ["sph", "cart"]) {
+        const text = readFileSync(
+          new URL(`../../../tests/fixtures/qc/axtb/HCl-${mode}.molden`, import.meta.url),
+        );
+        const scene = await openScene(text, "molden");
+        try {
+          expect(scene.warnings).toEqual([]);
+          expect(scene.orbitals).toHaveLength(10);
+          expect(scene.orbitals.every((o) => o.available)).toBeTrue();
+          await scene.showOrbital("HOMO");
+          expect(await scene.render({ quality: "turning" })).toContain("fill-rule");
+        } finally {
+          await scene.close();
+        }
+      }
+    },
+    MESHES,
+  );
+
+  test(
     "a Molden file whose shapes the reader leaves out opens with its levels and says why",
     async () => {
       const orca = readFileSync(

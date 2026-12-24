@@ -201,6 +201,14 @@ sign changes of pure functions belong to the reader's adapter. The printed G09 a
 Mo4OCl4-sp overlaps and the G09 fchk signed grid reference verify that the Gaussian pure d
 order and signs match Molden's.
 
+For axtb 0.2.0 and 0.3.0, the reader recognizes the driver's title for
+`gxtb-v1.1` or `gxtb-v2.0.1` and its separate pure or Cartesian d/f flags.
+Both use Molden order with unit-normalized Cartesian components. A Cartesian
+export expands the coefficient rows, but keeps the pure-basis orbital count
+(2ℓ + 1 per shell). A complete spectrum gives charge from the valence
+electron count. The driver prints full nuclear charges. The HCl and Ce⁴⁺
+exports test both layouts, and atomic Cl tests separate alpha and beta sets.
+
 The ORCA adapter divides bare radial coefficients by `primitive_norm(alpha, l)` and flips
 the pure f coefficients at m = ±3. The implied AO overlap of the complete water TZVP and
 formaldehyde TDDFT MO sets verifies the radial conversion on contracted s/p shells. Every

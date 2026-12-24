@@ -956,10 +956,11 @@ fn molden(path: &str) -> Vec<u8> {
 const GFN2_BUTADIENE: &str = "tests/fixtures/orbital-scene/butadiene-gfn2.molden";
 const ORCA_WATER: &str = "../../tests/fixtures/qc/orca/orca611_water_tzvp.molden";
 const PYSCF_CH2O: &str = "../../tests/fixtures/qc/pyscf/ch2o_ccpvtz_pure.molden";
+const GXTB_HCL: &str = "../../tests/fixtures/qc/axtb/HCl-cart.molden";
 
 #[test]
 fn a_molden_homo_is_the_desktops_placed_homo_of_that_file() {
-    for path in [GFN2_BUTADIENE, ORCA_WATER, PYSCF_CH2O] {
+    for path in [GFN2_BUTADIENE, ORCA_WATER, PYSCF_CH2O, GXTB_HCL] {
         let bytes = molden(path);
         let mut scene = Scene::open_molden(&bytes, None).unwrap();
         assert!(

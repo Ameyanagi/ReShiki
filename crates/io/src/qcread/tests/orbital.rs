@@ -307,6 +307,11 @@ macro_rules! reference_tests {
 }
 
 reference_tests! {
+    reference_axtb_ce_spherical => "axtb-Ce-sph",
+    reference_axtb_ce_cartesian => "axtb-Ce-cart",
+    reference_axtb_hcl_spherical => "axtb-HCl-sph",
+    reference_axtb_hcl_cartesian => "axtb-HCl-cart",
+    reference_axtb_chlorine_cartesian => "axtb-Cl-cart",
     reference_ch2o_ccpvtz_pure => "ch2o_ccpvtz_pure",
     reference_h2o_ccpvqz_pure => "h2o_ccpvqz_pure",
     reference_h2o_ccpvqz_cart => "h2o_ccpvqz_cart",
