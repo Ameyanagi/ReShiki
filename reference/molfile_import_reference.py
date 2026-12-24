@@ -310,6 +310,14 @@ def syntax_cases(emit):
         "M  LIN  1   1   2   2   0",
     ):
         emit(f"v2 record/{record}", block([atom_line(), atom_line()], properties=(record,)))
+    emit(
+        "v2 link node",
+        block(
+            [atom_line("O"), atom_line(), atom_line("N")],
+            ["  1  2  1  0", "  2  3  1  0"],
+            ["M  LIN  1   2   3   1   3"],
+        ),
+    )
     for record, values in (
         ("SUB", (-1, 0, 1)),
         ("UNS", (0, 1, 2)),

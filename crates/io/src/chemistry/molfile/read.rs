@@ -57,6 +57,9 @@ pub struct Superatom {
 pub struct FileAnnotations {
     #[serde(skip_serializing_if = "crate::generic::Generic::is_empty")]
     pub generic: crate::generic::Generic,
+    /// Named ends of a repeat axis must survive display hydrogen folding.
+    #[serde(skip)]
+    pub(crate) link_ends: Vec<u64>,
     /// Original ChemDraw directions for the application's Haworth recognition.
     /// Excluded from the RDKit-compatible serialized parser snapshot.
     #[serde(skip)]
@@ -283,10 +286,11 @@ fn dummy_label(symbol: &str) -> Option<String> {
 struct FileBond {
     attachment: Option<crate::attachments::Attachment>,
     unspecified: bool,
-    query: bool,
+    query: i32,
 }
 struct Parsed {
     generic: crate::generic::Generic,
+    link_ends: Vec<u64>,
     chemdraw: bool,
     graph: Graph,
     metadata: Metadata,
@@ -302,12 +306,14 @@ struct Parsed {
 #[derive(Clone, Copy)]
 enum Context {
     Molecule,
+    Drawing,
     Reaction { agent: bool, v3000: bool },
 }
 impl Parsed {
     fn new(marked_3d: bool) -> Self {
         Self {
             generic: Default::default(),
+            link_ends: Vec::new(),
             chemdraw: false,
             graph: Graph {
                 atoms: Vec::new(),
@@ -348,17 +354,74 @@ impl Parsed {
         self.directions.push(dir);
         self.bonds.push(props);
     }
-    fn finish(self) -> Result<Imported> {
-        self.finish_in(Context::Molecule)
+
+    // The native link stores just the repeated atom. Keep the two connections
+    // intact through display conversion, which can fold other hydrogens.
+    fn link_node(
+        &mut self,
+        r: &Reader<'_>,
+        [(center, left), (other_center, right)]: [(usize, usize); 2],
+        min: u32,
+        max: u32,
+    ) -> Result<()> {
+        let connected = |other| {
+            self.graph.bonds.iter().any(|bond| {
+                (bond.a == center && bond.b == other) || (bond.b == center && bond.a == other)
+            })
+        };
+        if self.generic.links.len() >= crate::generic::limits::MAX_DEFINITIONS {
+            return Err(ReadError::Limit);
+        }
+        if center != other_center || left == right || !connected(left) || !connected(right) {
+            return Err(r.invalid("LINKNODE connection pairs must share their repeated atom and identify two existing bonds"));
+        }
+        self.link_ends.extend([left as u64 + 1, right as u64 + 1]);
+        self.generic.links.push(crate::generic::LinkNode {
+            atom: center as u64 + 1,
+            min,
+            max,
+        });
+        Ok(())
+    }
+
+    // Resolve drawing assumptions before computing hydrogen counts. Marvin
+    // coordinate bonds belong to their data SGroup, even if coded as "any".
+    fn drawing_bond_orders(&mut self) {
+        for ((bond, props), direction) in self
+            .graph
+            .bonds
+            .iter_mut()
+            .zip(&mut self.bonds)
+            .zip(&self.directions)
+        {
+            if !props.unspecified || props.attachment.is_some() || *direction != Direction::None {
+                continue;
+            }
+            let (choices, order) = match props.query {
+                5 => ("single or double", 1),
+                6 => ("single or aromatic", 1),
+                7 => ("double or aromatic", 2),
+                8 => ("any order", 1),
+                _ => continue,
+            };
+            bond.order = order;
+            *props = FileBond::default();
+            let assumed = if order == 1 { "single" } else { "double" };
+            self.notices.push(format!(
+                "MOL query bond between atoms {} and {} allows {choices}. ReShiki assumed a {assumed} bond.",
+                bond.a + 1, bond.b + 1
+            ));
+        }
     }
 
     fn finish_in(mut self, context: Context) -> Result<Imported> {
-        let chemdraw_directions = if self.chemdraw && matches!(context, Context::Molecule) {
+        let reaction = matches!(context, Context::Reaction { .. });
+        let chemdraw_directions = if self.chemdraw && !reaction {
             self.directions.clone()
         } else {
             Vec::new()
         };
-        if !matches!(context, Context::Molecule)
+        if reaction
             && (!self.generic.is_empty() || self.bonds.iter().any(|b| b.attachment.is_some()))
         {
             return Err(ReadError::Unsupported(
@@ -372,6 +435,10 @@ impl Parsed {
                 v3000: false
             }
         );
+        self.groups.reserve_coordinates(&mut self.bonds)?;
+        if matches!(context, Context::Drawing) {
+            self.drawing_bond_orders();
+        }
         self.graph.validate().map_err(ReadError::Chemistry)?;
         let cache = self
             .graph
@@ -394,7 +461,7 @@ impl Parsed {
         }
         let groups = std::mem::take(&mut self.groups);
         groups.apply(&mut self)?;
-        if !matches!(context, Context::Molecule) && !self.generic.is_empty() {
+        if reaction && !self.generic.is_empty() {
             return Err(ReadError::Unsupported(
                 "generic RXN substance groups; use CDXML or native ReShiki",
             ));
@@ -402,13 +469,11 @@ impl Parsed {
         for (atom, props) in self.graph.atoms.iter().zip(&self.atoms) {
             match props.query {
                 FileQuery::None => (),
-                FileQuery::Number(n)
-                    if matches!(context, Context::Reaction { .. })
-                        && n == u32::from(atom.atomic_number) => {}
+                FileQuery::Number(n) if reaction && n == u32::from(atom.atomic_number) => {}
                 _ => return Err(ReadError::Unsupported("substance-group query")),
             }
         }
-        if self.bonds.iter().any(|b| b.unspecified || b.query) {
+        if self.bonds.iter().any(|b| b.unspecified || b.query != 0) {
             return Err(ReadError::Unsupported("query or unspecified bond order"));
         }
         let is_3d =
@@ -571,6 +636,7 @@ impl Parsed {
             molecule,
             annotations: FileAnnotations {
                 generic: self.generic,
+                link_ends: self.link_ends,
                 chemdraw_directions,
                 superatoms,
                 attachments: self
@@ -598,7 +664,7 @@ fn order(code: i32, v3000: bool) -> (u8, FileBond) {
                 0,
                 FileBond {
                     unspecified: true,
-                    query: code != 0,
+                    query: code,
                     ..Default::default()
                 },
             );
@@ -620,6 +686,14 @@ fn radical(code: i32) -> Result<u8> {
 /// File annotations remain separate from the chemical graph and are retained
 /// for drawing reconstruction and the remaining native identifier operations.
 pub fn read(text: &str) -> Result<Imported> {
+    parse(text)?.finish_in(Context::Molecule)
+}
+
+pub(crate) fn read_for_drawing(text: &str) -> Result<Imported> {
+    parse(text)?.finish_in(Context::Drawing)
+}
+
+fn parse(text: &str) -> Result<Parsed> {
     if text.len() > 16 * 1024 * 1024 {
         return Err(ReadError::Limit);
     }
@@ -633,7 +707,7 @@ pub fn read(text: &str) -> Result<Imported> {
         lines: text.lines(),
         line: 0,
     };
-    read_molecule(&mut reader)?.finish()
+    read_molecule(&mut reader)
 }
 
 fn read_molecule(reader: &mut Reader<'_>) -> Result<Parsed> {

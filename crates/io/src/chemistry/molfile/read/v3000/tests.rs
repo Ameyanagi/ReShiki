@@ -706,14 +706,14 @@ fn accepted_ctab_fills_the_raw_parse() {
     assert_eq!(
         file_bonds,
         [
-            (None, false, false),
-            (None, false, false),
-            (None, false, false),
-            (None, false, false),
-            (None, false, false),
-            (Some((4, Kind::MultiCenter, vec![6, 5])), false, false),
-            (None, true, true),
-            (None, true, false),
+            (None, false, 0),
+            (None, false, 0),
+            (None, false, 0),
+            (None, false, 0),
+            (None, false, 0),
+            (Some((4, Kind::MultiCenter, vec![6, 5])), false, 0),
+            (None, true, 8),
+            (None, true, 0),
         ]
     );
     assert!(p.chirality);

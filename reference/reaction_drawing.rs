@@ -221,7 +221,6 @@ fn reaction_drawings_match_native_scene_assembly() -> anyhow::Result<()> {
                 "polymer_crossing_membership"
                     | "empty_polymer_membership"
                     | "generic_rxn_substance_groups"
-                    | "v2000_link_nodes"
                     | "polymer_parent_atoms"
                     | "polymer_crossing_correspondence"
                     | "substance_group_charge_range"

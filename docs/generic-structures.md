@@ -209,3 +209,14 @@ first; unchanged independent components and captions may be copied.
 `.rsk` files keep typed definitions. Supported CDXML/CDX and V3000 MOL subsets
 carry represented semantics and refuse unrepresentable data. Fragment
 alternatives are not ordinary MOL element lists.
+
+ReShiki also reads V2000 MOL link nodes (`M  LIN`). The two named bonds tell
+ReShiki where to repeat the atom, from one copy up to the recorded maximum.
+Saving as MOL writes a V3000 `LINKNODE` with the same connections and range.
+
+When you open a MOL drawing with a query bond, check the import warnings before
+using it for calculations. ReShiki draws a single bond for “single or double”,
+“single or aromatic” and “any order”, and a double bond for “double or aromatic”.
+The warning identifies the two atoms and the assumed order. Saving this drawing
+keeps that order. The original query is lost. SDF and reaction readers still
+require explicit orders.

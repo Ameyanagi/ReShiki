@@ -144,16 +144,19 @@ impl Imported {
             .map(|(index, &id)| (id, index))
             .collect();
         let mut protected = vec![false; n];
-        for attachment in &self.annotations.attachments {
-            for id in std::iter::once(&attachment.id).chain(&attachment.members) {
-                let index = ids
-                    .get(id)
-                    .copied()
-                    .ok_or_else(|| invalid("Missing MOL attachment identity"))?;
-                *protected
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("Missing MOL attachment atom"))? = true;
-            }
+        for id in self.annotations.link_ends.iter().chain(
+            self.annotations
+                .attachments
+                .iter()
+                .flat_map(|a| std::iter::once(&a.id).chain(&a.members)),
+        ) {
+            let index = ids
+                .get(id)
+                .copied()
+                .ok_or_else(|| invalid("Missing MOL attachment identity"))?;
+            *protected
+                .get_mut(index)
+                .ok_or_else(|| invalid("Missing MOL attachment atom"))? = true;
         }
         let mut counts = vec![0usize; n];
         let mut eligible = false;

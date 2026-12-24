@@ -56,6 +56,11 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
             }
             _ => Error::Invalid(format!("Record {k}: {e}")),
         })?;
+        if !imported.annotations.generic.links.is_empty() {
+            return Err(Error::Unsupported(format!(
+                "Record {k} contains a link node. Expand it before using it as a calculation geometry."
+            )));
+        }
         let is_3d = imported.annotations.is_3d;
         let molecule = imported.molecule;
         let graph = &molecule.state.graph;

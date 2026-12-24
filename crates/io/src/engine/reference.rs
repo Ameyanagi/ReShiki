@@ -451,6 +451,7 @@ impl PythonEngine {
         };
         let file = molfile::FileAnnotations {
             generic: Default::default(),
+            link_ends: Vec::new(),
             superatoms: Vec::new(),
             chemdraw_directions: Vec::new(),
             singlets: vec![false; n],

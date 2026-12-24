@@ -306,6 +306,43 @@ async fn generic_drawing_export_keeps_the_snapshot_and_other_drawing_loss_notice
 }
 
 #[tokio::test]
+async fn link_node_precedes_the_stereo_collection_on_mol_export() {
+    let bytes = b"link with stereo
+     ReShiki        2D
+
+  0  0  0  0  0  0  0  0  0  0999 V3000
+M  V30 BEGIN CTAB
+M  V30 COUNTS 5 4 0 0 0
+M  V30 BEGIN ATOM
+M  V30 1 C 1.5 1.299 0 0
+M  V30 2 C 0.75 0 0 0
+M  V30 3 O 1.5 -1.299 0 0
+M  V30 4 C -0.75 0 0 0
+M  V30 5 F -1.5 -1.299 0 0
+M  V30 END ATOM
+M  V30 BEGIN BOND
+M  V30 1 1 2 1 CFG=3
+M  V30 2 1 2 3
+M  V30 3 1 2 4
+M  V30 4 1 4 5
+M  V30 END BOND
+M  V30 LINKNODE 1 3 2 4 2 4 5
+M  V30 BEGIN COLLECTION
+M  V30 MDLV30/STERAC1 ATOMS=(1 2)
+M  V30 END COLLECTION
+M  V30 END CTAB
+M  END
+";
+    let source = imported(bytes.to_vec(), "mol").await;
+    assert_eq!(source.generic.links.len(), 1);
+    assert!(source.atoms[1].stereo_group.is_some());
+    let saved = editable_bytes(&source, "mol").await.unwrap();
+    let restored = imported(saved, "mol").await;
+    assert_eq!(canonical_generic(&restored), canonical_generic(&source));
+    assert_eq!(restored.atoms[1].stereo_group, source.atoms[1].stereo_group);
+}
+
+#[tokio::test]
 async fn generic_choices_do_not_acquire_identifiers_or_molecular_properties() {
     for name in [
         "generic-structures/anonymous-mixed",
@@ -318,12 +355,26 @@ async fn generic_choices_do_not_acquire_identifiers_or_molecular_properties() {
             .await
             .unwrap_err();
         assert!(error.contains(generic::NOTICE), "{error}");
-        for format in ["smiles", "inchi", "mol"] {
+        for format in ["smiles", "inchi"] {
             let error =
                 formats::write_with_engine(document.clone(), format, &LocalEngine::in_process())
                     .await
                     .unwrap_err();
             assert!(error.contains(generic::NOTICE), "{name}/{format}: {error}");
+        }
+        let mol =
+            formats::write_with_engine(document.clone(), "mol", &LocalEngine::in_process()).await;
+        if name == "generic-structures/link-chain" {
+            let bytes = mol.unwrap();
+            assert!(
+                std::str::from_utf8(&bytes)
+                    .unwrap()
+                    .contains("M  V30 LINKNODE ")
+            );
+            let reopened = imported(bytes, "mol").await;
+            assert_eq!(canonical_generic(&reopened), canonical_generic(&document));
+        } else {
+            assert!(mol.unwrap_err().contains(generic::NOTICE), "{name}");
         }
     }
 }

@@ -117,12 +117,15 @@ const ANY_BOND_NOTICE_END: &str = " has any order (~); bond order assumed single
 const ZERO_BOND_NOTICE_END: &str =
     " has zero order (CXSMILES Z); ReShiki imported the atoms without that bond";
 
-/// Recognize the feature-loss notices emitted only by partial SMILES import.
+/// Recognize the feature-loss notices emitted by partial drawing import.
 pub fn is_partial_import_warning(warning: &str) -> bool {
     (warning.starts_with("ReShiki cannot draw the ") && warning.ends_with(CONFIGURATION_NOTICE_END))
         || (warning.starts_with("The allene stereo tag (@AL) at ")
             && warning.ends_with(ALLENE_NOTICE_END))
         || warning == QUERY_NOTICE
+        || (warning.starts_with("MOL query bond between atoms ")
+            && (warning.ends_with(". ReShiki assumed a single bond.")
+                || warning.ends_with(". ReShiki assumed a double bond.")))
         || (warning.starts_with("Ignored CXSMILES w")
             && warning.ends_with(". The bond was imported without a stereo mark."))
         || (warning.starts_with("Bond ")
@@ -311,7 +314,7 @@ fn prepare(request: Request) -> Result<Preparation, Error> {
             }
         }
         "mol" => {
-            let imported = molfile::read(&text)?;
+            let imported = molfile::read_for_drawing(&text)?;
             let expected = axes(&imported.molecule)?;
             // A 3D file is never Haworth-restored, so the molecule keeps its XYZ.
             let file_xyz = imported.annotations.is_3d;
