@@ -12,7 +12,11 @@ const gate = (): Gate => {
 const calls: string[] = [];
 let mountGate: Gate | undefined;
 let loadGate: Gate | undefined;
+const mountArgs: unknown[][] = [];
 const loadArgs: unknown[][] = [];
+let undoError: Error | undefined;
+let redoError: Error | undefined;
+let hostControlsVersionValue: number | undefined = 1;
 let freed = 0;
 let dirty = false;
 let crash: ((message: string) => void) | undefined;
@@ -29,9 +33,11 @@ mock.module("../dist/editor/reshiki.js", () => ({
   onCrash(callback: (message: string) => void) {
     crash = callback;
   },
-  mount: async () => {
+  mount: async (...args: unknown[]) => {
     calls.push("mount");
+    mountArgs.push(args);
     await mountGate?.promise;
+    (args[0] as { addMountedCanvas?: () => void } | undefined)?.addMountedCanvas?.();
   },
   load: async (...args: [Uint8Array, string, ...unknown[]]) => {
     calls.push("load");
@@ -51,6 +57,15 @@ mock.module("../dist/editor/reshiki.js", () => ({
   },
   documents: async () => "[]",
   markSaved: async () => {},
+  undo: async () => {
+    calls.push("undo");
+    if (undoError) throw undoError;
+  },
+  redo: async () => {
+    calls.push("redo");
+    if (redoError) throw redoError;
+  },
+  hostControlsVersion: () => hostControlsVersionValue,
   isDirty: () => {
     calls.push("isDirty");
     return dirty;
@@ -138,6 +153,133 @@ test("an aborted element reload never reaches or replaces the drawing", async ()
   await expect(pending).rejects.toThrow("src changed");
   expect(freed).toBe(freedBefore + 1);
   editor.destroy();
+});
+
+test("mount readOnly/theme, protected load, undo/redo and canvas focus validate and forward cleanly", async () => {
+  // Invalid mount options reject before wasm.mount.
+  mountArgs.length = 0;
+  await expect(
+    mount(host(), { ...options, readOnly: "yes" as unknown as boolean }),
+  ).rejects.toThrow(TypeError);
+  await expect(mount(host(), { ...options, theme: "sepia" as unknown as "dark" })).rejects.toThrow(
+    TypeError,
+  );
+  expect(mountArgs).toEqual([]);
+
+  // Pre-existing decoy canvas is ignored; focus() targets the mounted canvas.
+  const focused: unknown[][] = [];
+  const makeCanvas = (label: string) => ({
+    label,
+    isConnected: true,
+    focus(...args: unknown[]) {
+      focused.push([label, ...args]);
+    },
+  });
+  const decoy = makeCanvas("decoy");
+  const canvases = [decoy];
+  const domHost = {
+    addMountedCanvas() {
+      canvases.push(makeCanvas("mounted"));
+    },
+    querySelectorAll(selector: string) {
+      return selector === "canvas" ? [...canvases] : [];
+    },
+    contains(node: unknown) {
+      return canvases.includes(node as ReturnType<typeof makeCanvas>);
+    },
+    replaceChildren() {
+      canvases.length = 0;
+    },
+  } as unknown as HTMLElement;
+
+  const editor = await mount(domHost, {
+    ...options,
+    name: "view.rsk",
+    readOnly: true,
+    theme: "dark",
+  });
+  expect(mountArgs.at(-1)?.slice(5)).toEqual(["view.rsk", true, "dark"]);
+  expect(mountArgs.at(-1)).toHaveLength(8);
+
+  // focus() targets mounted canvas and forwards validated FocusOptions.
+  await editor.focus();
+  await editor.focus({ preventScroll: true });
+  expect(focused).toEqual([["mounted"], ["mounted", { preventScroll: true }]]);
+  await expect(editor.focus(null as unknown as FocusOptions)).rejects.toThrow(TypeError);
+  await expect(editor.focus({ preventScroll: "yes" as unknown as boolean })).rejects.toThrow(
+    TypeError,
+  );
+
+  // protectUnsaved validates and forwards after signal; omission keeps prior arity.
+  loadArgs.length = 0;
+  await editor.load("C", "smiles", { protectUnsaved: true });
+  await editor.load("CC", "smiles", { document: "tab-1", name: "a.smi", protectUnsaved: true });
+  await editor.load("CCC", "smiles", { protectUnsaved: false });
+  expect(loadArgs).toEqual([
+    ["smiles", undefined, undefined, undefined, true],
+    ["smiles", "tab-1", "a.smi", undefined, true],
+    ["smiles", undefined, undefined, undefined, false],
+  ]);
+  await expect(
+    editor.load("C", "smiles", { protectUnsaved: 1 as unknown as boolean }),
+  ).rejects.toThrow(TypeError);
+
+  // undo/redo delegate to wasm and surface read-only errors.
+  calls.length = 0;
+  await editor.undo();
+  await editor.redo();
+  expect(calls).toEqual(["undo", "redo"]);
+  undoError = new Error("Read-only mode");
+  redoError = new Error("Read-only mode");
+  await expect(editor.undo()).rejects.toThrow("Read-only mode");
+  await expect(editor.redo()).rejects.toThrow("Read-only mode");
+  undoError = undefined;
+  redoError = undefined;
+
+  editor.destroy();
+  await expect(editor.undo()).rejects.toThrow("destroyed");
+  await expect(editor.redo()).rejects.toThrow("destroyed");
+  await expect(editor.focus()).rejects.toThrow("destroyed");
+
+  // Omitting theme keeps 7-arg readOnly arity; missing canvas rejects focus().
+  const plain = await mount(host(), { ...options, readOnly: false });
+  expect(mountArgs.at(-1)?.slice(5)).toEqual([undefined, false]);
+  expect(mountArgs.at(-1)).toHaveLength(7);
+  await expect(plain.focus()).rejects.toThrow("canvas is not available");
+  plain.destroy();
+});
+
+test("legacy wasm glue without hostControlsVersion fails closed on readOnly/theme/protectUnsaved/undo/redo while keeping ordinary calls working", async () => {
+  hostControlsVersionValue = undefined;
+  mountArgs.length = 0;
+  loadArgs.length = 0;
+  try {
+    await expect(mount(host(), { ...options, readOnly: true })).rejects.toThrow(
+      "does not support readOnly",
+    );
+    await expect(mount(host(), { ...options, theme: "dark" })).rejects.toThrow(
+      "does not support theme",
+    );
+    expect(mountArgs).toEqual([]);
+
+    // Ordinary mount (and explicit readOnly: false) still work with legacy arity.
+    const editor = await mount(host(), { ...options, readOnly: false });
+    expect(mountArgs.at(-1)).toHaveLength(5);
+    await editor.load("CCO", "smiles");
+    await editor.load("CC", "smiles", { protectUnsaved: false });
+    expect(loadArgs).toEqual([["smiles"], ["smiles"]]);
+    expect(await editor.save()).toBe("saved");
+
+    await expect(editor.load("C", "smiles", { protectUnsaved: true })).rejects.toThrow(
+      "does not support protectUnsaved",
+    );
+    await expect(editor.undo()).rejects.toThrow("does not support undo");
+    await expect(editor.redo()).rejects.toThrow("does not support redo");
+    expect(loadArgs).toHaveLength(2);
+    editor.destroy();
+  } finally {
+    hostControlsVersionValue = 1;
+  }
 });
 
 test("a crash rejects calls, keeps the dirty warning until destroy, and blocks remounts", async () => {

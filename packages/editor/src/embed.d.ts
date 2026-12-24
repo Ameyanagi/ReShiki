@@ -10,6 +10,7 @@ import type {
   OpenResult,
   SaveDetails,
   SaveHook,
+  Theme,
 } from "./editor.js";
 
 export type {
@@ -23,6 +24,7 @@ export type {
   OpenResult,
   SaveDetails,
   SaveHook,
+  Theme,
 };
 
 export interface EmbedOptions {
@@ -35,13 +37,21 @@ export interface EmbedOptions {
    * `src` and `dist` folders beside it. Against an older frame that does not
    * advertise the matching capability, untargeted `load`, `save` and
    * `exportImage` still work while unsupported options and calls (`name`,
-   * `onSave`, `onOpen`, `documents()`, `markSaved()`, `{ document }`,
-   * `{ name }`) reject. */
+   * `readOnly: true`, `theme`, `onSave`, `onOpen`, `documents()`,
+   * `markSaved()`, `undo()`, `redo()`, `focus()`, `{ document }`, `{ name }`,
+   * `{ protectUnsaved: true }`) reject. */
   frameUrl?: string | URL;
   /** The iframe's accessible title. */
   title?: string;
   /** Optional document name shown on the initial tab. */
   name?: string;
+  /** Mount the editor in read-only mode, disallowing user edits as well as
+   * `undo()` and `redo()`; `false` by default. Rejects startup against an
+   * older frame that does not confirm read-only support. */
+  readOnly?: boolean;
+  /** Initial editor theme: `"light"`, `"dark"`, or `"system"`. Rejects startup
+   * against an older frame that does not confirm theme support. */
+  theme?: Theme;
   /** Called after each edit or host load (detail is omitted by older frames). */
   onChange?: (detail?: ChangeDetail) => void;
   /** As for mount(); `isDirty()` is `false` until the frame is ready. */

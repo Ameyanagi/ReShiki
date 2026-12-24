@@ -14,11 +14,22 @@ const imported: {
   document?: string;
   name?: string;
   signal?: AbortSignal;
+  protectUnsaved?: boolean;
   argCount: number;
 }[] = [];
 const savedCalls: { format: string; document?: string; argCount: number }[] = [];
 const markSavedCalls: { document?: string; revision?: string; argCount: number }[] = [];
-const started: { data?: Uint8Array; format: string; name?: string; argCount: number }[] = [];
+const started: {
+  data?: Uint8Array;
+  format: string;
+  name?: string;
+  readOnly?: boolean;
+  theme?: string;
+  argCount: number;
+}[] = [];
+let undoCalls = 0;
+let redoCalls = 0;
+let readOnlyActive = false;
 let activeTab = "tab-1";
 const tabs = new Map<string, { title: string; dirty: boolean; content: string; revision: string }>([
   ["tab-1", { title: "First", dirty: false, content: "CCO", revision: "rev-1" }],
@@ -48,15 +59,26 @@ mock.module("../dist/editor/reshiki.js", () => ({
     if (loads === 1) throw new Error("network error");
   },
   mount: async (
-    ...args: [unknown, Uint8Array | undefined, string, unknown?, boolean?, string?]
+    ...args: [
+      unknown,
+      Uint8Array | undefined,
+      string,
+      unknown?,
+      boolean?,
+      string?,
+      boolean?,
+      string?,
+    ]
   ) => {
-    const [, data, format, , , name] = args;
+    const [element, data, format, , , name, readOnly, theme] = args;
     mounts += 1;
-    started.push({ data, format, name, argCount: args.length });
+    readOnlyActive = readOnly === true;
+    started.push({ data, format, name, readOnly, theme, argCount: args.length });
     if (mountGate) await mountGate();
+    (element as { _attachCanvas?: () => void } | undefined)?._attachCanvas?.();
   },
-  load: async (...args: [Uint8Array, string, string?, string?, AbortSignal?]) => {
-    const [data, format, document, name, signal] = args;
+  load: async (...args: [Uint8Array, string, string?, string?, AbortSignal?, boolean?]) => {
+    const [data, format, document, name, signal, protectUnsaved] = args;
     if (signal?.aborted) throw new Error("The load was canceled");
     imported.push({
       data,
@@ -65,6 +87,7 @@ mock.module("../dist/editor/reshiki.js", () => ({
       name,
       argCount: args.length,
       ...(signal ? { signal } : {}),
+      ...(protectUnsaved !== undefined ? { protectUnsaved } : {}),
     });
     if (document !== undefined && document !== activeTab) {
       throw new Error(`Document ${document} is not active`);
@@ -114,6 +137,15 @@ mock.module("../dist/editor/reshiki.js", () => ({
     entry.dirty = false;
     dirty = [...tabs.values()].some((tab) => tab.dirty);
   },
+  undo: async () => {
+    undoCalls += 1;
+    if (readOnlyActive) throw new Error("Cannot undo in read-only mode");
+  },
+  redo: async () => {
+    redoCalls += 1;
+    if (readOnlyActive) throw new Error("Cannot redo in read-only mode");
+  },
+  hostControlsVersion: () => 1,
   onChange(
     cb?: (detail?: { source: "user" | "host"; revision: string; document: string }) => void,
   ) {
@@ -157,10 +189,32 @@ class Element extends EventTarget {
   style: Record<string, string> = {};
   attributes: Record<string, string> = {};
   replaced = 0;
+  canvases: { label: string; isConnected: boolean; focus: (...args: unknown[]) => void }[] = [];
+  focusCalls: unknown[][] = [];
   getAttribute(name: string) {
     return this.attributes[name] ?? null;
   }
+  querySelectorAll(selector: string) {
+    return selector === "canvas" ? [...this.canvases] : [];
+  }
+  querySelector(selector: string) {
+    return selector === "canvas" ? (this.canvases[0] ?? null) : null;
+  }
+  contains(node: unknown) {
+    return this.canvases.includes(node as (typeof this.canvases)[number]);
+  }
+  focus(...args: unknown[]) {
+    this.focusCalls.push(["host", ...args]);
+  }
+  _attachCanvas() {
+    this.canvases.push({
+      label: "mounted",
+      isConnected: true,
+      focus: (...args: unknown[]) => this.focusCalls.push(["canvas", ...args]),
+    });
+  }
   replaceChildren() {
+    this.canvases = [];
     this.replaced += 1;
   }
 }
@@ -885,6 +939,73 @@ test("<reshiki-editor> forwards name, change detail, documents() and markSaved()
     await disconnect(element);
     tabs.get("tab-1")!.dirty = false;
     globalThis.fetch = fetched;
+  }
+});
+
+test("<reshiki-editor> supports read-only and theme mount attributes, undo/redo, protectUnsaved, and native focus semantics", async () => {
+  started.length = 0;
+  imported.length = 0;
+  undoCalls = 0;
+  redoCalls = 0;
+
+  // Editable element with theme="light" and pre-existing decoy canvas.
+  const editable = new ReshikiEditor();
+  const editableHost = editable as unknown as Element;
+  editableHost.canvases.push({
+    label: "decoy",
+    isConnected: true,
+    focus: (...args: unknown[]) => editableHost.focusCalls.push(["decoy", ...args]),
+  });
+  editableHost.attributes.theme = "light";
+  editableHost.attributes["read-only"] = "false";
+
+  // Before mount: synchronous native focus falls back to HTMLElement.focus and returns undefined.
+  expect(editable.focus({ preventScroll: true })).toBeUndefined();
+  expect(editableHost.focusCalls).toEqual([["host", { preventScroll: true }]]);
+  editableHost.focusCalls.length = 0;
+
+  editable.connectedCallback();
+  await editable.ready;
+  expect(started.at(-1)).toMatchObject({ readOnly: false, theme: "light", argCount: 8 });
+
+  // While live: synchronous focus() returns undefined and focuses the mounted canvas, not decoy.
+  expect(editable.focus()).toBeUndefined();
+  expect(editable.focus({ preventScroll: true })).toBeUndefined();
+  expect(editableHost.focusCalls).toEqual([["canvas"], ["canvas", { preventScroll: true }]]);
+
+  await editable.load("CCO", "smiles", { protectUnsaved: true });
+  expect(imported.at(-1)).toMatchObject({ protectUnsaved: true, argCount: 6 });
+  await editable.undo();
+  await editable.redo();
+  expect([undoCalls, redoCalls]).toEqual([1, 1]);
+
+  await disconnect(editable);
+  editableHost.focusCalls.length = 0;
+  expect(editable.focus()).toBeUndefined();
+  expect(editableHost.focusCalls).toEqual([["host"]]);
+
+  // Boolean `read-only` attribute + `theme="dark"` mounts read-only; undo/redo reject.
+  const ro = new ReshikiEditor();
+  const roHost = ro as unknown as Element;
+  roHost.attributes["read-only"] = "";
+  roHost.attributes.theme = "dark";
+  ro.connectedCallback();
+  await ro.ready;
+  expect(started.at(-1)).toMatchObject({ readOnly: true, theme: "dark", argCount: 8 });
+  await expect(ro.undo()).rejects.toThrow("read-only");
+  await expect(ro.redo()).rejects.toThrow("read-only");
+  await disconnect(ro);
+
+  // Invalid theme or read-only attribute rejects startup and fires error.
+  for (const attrs of [{ theme: "invalid" }, { "read-only": "maybe" }]) {
+    const bad = new ReshikiEditor();
+    Object.assign((bad as unknown as Element).attributes, attrs);
+    const errors: string[] = [];
+    bad.addEventListener("error", (event) => errors.push((event as ErrorEvent).message));
+    bad.connectedCallback();
+    await expect(bad.ready).rejects.toThrow(TypeError);
+    expect(errors).toHaveLength(1);
+    await disconnect(bad);
   }
 });
 

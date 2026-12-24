@@ -6,8 +6,9 @@ import { readFile } from "node:fs/promises";
 
 const playwright = await import(process.env.RESHIKI_PLAYWRIGHT_MODULE ?? "playwright");
 const origin = "https://editor.reshiki.test";
+// Playwright inserts exactly "body {}" to sync animations before WebKit screenshots.
 const policy =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:; img-src 'self' blob: data:";
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA='; worker-src 'self' blob:; frame-src 'self' blob:; img-src 'self' blob: data:";
 
 function serve(route) {
   const url = new URL(route.request().url());
@@ -640,6 +641,263 @@ async function draftQueue(page, shortcut, atoms) {
   assert.deepEqual(result, { atoms, jobs: ["stopped", "parse", "encode"], writes: count });
 }
 
+async function statusBarLuminance(page, locator) {
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  const png = await locator.screenshot();
+  return page.evaluate(
+    async (bytes) => {
+      const bitmap = await createImageBitmap(
+        new Blob([new Uint8Array(bytes)], { type: "image/png" }),
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close();
+      // Sample inside the bottom status bar (present in both editable and read-only views).
+      const y = Math.floor(canvas.height * 0.96);
+      const height = Math.max(1, Math.floor(canvas.height * 0.03));
+      const { data } = ctx.getImageData(0, y, canvas.width, height);
+      let total = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        total += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      }
+      return total / (data.length / 4);
+    },
+    [...png],
+  );
+}
+
+async function hostControls(page) {
+  await page.goto(origin);
+  const shortcut = await page.evaluate(async () => {
+    const decoy = document.createElement("canvas");
+    decoy.id = "decoy";
+    decoy.tabIndex = 0;
+    decoy.width = 1;
+    decoy.height = 1;
+    document.body.append(decoy);
+    decoy.focus();
+    const { mount } = await import("/src/editor.js");
+    window.editor = await mount(document.querySelector("main"), {
+      cjkFont: false,
+      data: "CCO",
+      format: "smiles",
+      theme: "light",
+    });
+    return navigator.platform.includes("Mac") ? "Meta" : "Control";
+  });
+
+  // Direct mount: theme luminance, canvas focus, edit, protected load, undo/redo, text draft.
+  const lightLum = await statusBarLuminance(page, page.locator("main canvas"));
+  assert.equal(
+    await page.evaluate(async () => {
+      document.getElementById("decoy").focus();
+      await window.editor.focus();
+      return document.activeElement === document.querySelector("main canvas");
+    }),
+    true,
+  );
+  const before = await page.evaluate(async () => JSON.parse(await window.editor.save()));
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.waitForFunction(() => window.editor.isDirty());
+  const edited = await page.evaluate(async () => JSON.parse(await window.editor.save()));
+  assert.notEqual(edited.atoms[0].position.y, before.atoms[0].position.y);
+
+  await assert.rejects(
+    page.evaluate(() => window.editor.load("CC", "smiles", { protectUnsaved: true })),
+  );
+  assert.deepEqual(
+    await page.evaluate(async () => ({
+      dirty: window.editor.isDirty(),
+      atoms: JSON.parse(await window.editor.save()).atoms.length,
+    })),
+    { dirty: true, atoms: 3 },
+  );
+
+  await page.evaluate(() => window.editor.undo());
+  await page.waitForFunction(() => !window.editor.isDirty());
+  assert.equal(
+    await page.evaluate(async () => JSON.parse(await window.editor.save()).atoms[0].position.y),
+    before.atoms[0].position.y,
+  );
+  await page.evaluate(() => window.editor.redo());
+  await page.waitForFunction(() => window.editor.isDirty());
+  assert.equal(
+    await page.evaluate(async () => JSON.parse(await window.editor.save()).atoms[0].position.y),
+    edited.atoms[0].position.y,
+  );
+  await page.evaluate(() => window.editor.undo());
+  await page.waitForFunction(() => !window.editor.isDirty());
+
+  // Clean tab with an active text draft still rejects protectUnsaved: true.
+  await page.evaluate(() => window.editor.focus());
+  const box = await page.locator("main canvas").boundingBox();
+  await page.keyboard.press("t");
+  await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.3);
+  await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+  await page.keyboard.type("draft");
+  await assert.rejects(
+    page.evaluate(() => window.editor.load("CC", "smiles", { protectUnsaved: true })),
+  );
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement?.tagName !== "TEXTAREA");
+  assert.equal(
+    await page.evaluate(async () => {
+      await window.editor.load("CC", "smiles", { protectUnsaved: true });
+      return JSON.parse(await window.editor.save()).atoms.length;
+    }),
+    2,
+  );
+  await page.evaluate(() => window.editor.destroy());
+
+  // Direct mount: readOnly + dark theme blocks user edits and undo/redo.
+  await page.evaluate(async () => {
+    const { mount } = await import("/src/editor.js");
+    window.editor = await mount(document.querySelector("main"), {
+      cjkFont: false,
+      data: "CCO",
+      format: "smiles",
+      readOnly: true,
+      theme: "dark",
+    });
+  });
+  const darkLum = await statusBarLuminance(page, page.locator("main canvas"));
+  assert.ok(lightLum - darkLum > 40, `Expected dark (${darkLum}) darker than light (${lightLum})`);
+  assert.equal(
+    await page.evaluate(() => document.querySelector("main canvas")?.getAttribute("aria-label")),
+    "ReShiki molecular drawing viewer",
+  );
+  await page.evaluate(() => window.editor.focus());
+  const roBefore = await page.evaluate(async () => JSON.parse(await window.editor.save()));
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("t");
+  await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.3);
+  assert.equal(await page.evaluate(() => document.activeElement?.tagName === "TEXTAREA"), false);
+  await assert.rejects(page.evaluate(() => window.editor.undo()));
+  await assert.rejects(page.evaluate(() => window.editor.redo()));
+  const roAfter = await page.evaluate(async () => ({
+    dirty: window.editor.isDirty(),
+    doc: JSON.parse(await window.editor.save()),
+  }));
+  assert.equal(roAfter.dirty, false);
+  assert.deepEqual(roAfter.doc.atoms, roBefore.atoms);
+  assert.deepEqual(roAfter.doc.annotations, roBefore.annotations);
+  await page.evaluate(() => window.editor.destroy());
+
+  // Iframe parity: focus, user edit, protected load, undo/redo, readOnly + dark theme.
+  await page.evaluate(async () => {
+    const { embed } = await import("/src/embed.js");
+    window.frameEditor = embed(document.querySelector("main"), { cjkFont: false, theme: "light" });
+    await window.frameEditor.ready;
+    await window.frameEditor.load("CCO", "smiles");
+  });
+  const iframeLightLum = await statusBarLuminance(page, page.locator("main iframe"));
+  assert.deepEqual(
+    await page.evaluate(async () => {
+      document.getElementById("decoy").focus();
+      await window.frameEditor.focus();
+      const iframe = document.querySelector("main iframe");
+      return {
+        hostFocused: document.activeElement === iframe,
+        innerTag: iframe.contentDocument?.activeElement?.tagName ?? null,
+      };
+    }),
+    { hostFocused: true, innerTag: "CANVAS" },
+  );
+  const frameBefore = await page.evaluate(async () => JSON.parse(await window.frameEditor.save()));
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.waitForFunction(() => window.frameEditor.isDirty());
+  await assert.rejects(
+    page.evaluate(() => window.frameEditor.load("CC", "smiles", { protectUnsaved: true })),
+  );
+  await page.evaluate(() => window.frameEditor.undo());
+  await page.waitForFunction(() => !window.frameEditor.isDirty());
+  assert.equal(
+    await page.evaluate(
+      async () => JSON.parse(await window.frameEditor.save()).atoms[0].position.y,
+    ),
+    frameBefore.atoms[0].position.y,
+  );
+  await page.evaluate(() => window.frameEditor.redo());
+  await page.waitForFunction(() => window.frameEditor.isDirty());
+  await page.evaluate(() => window.frameEditor.destroy());
+
+  await page.evaluate(async () => {
+    const { embed } = await import("/src/embed.js");
+    window.frameEditor = embed(document.querySelector("main"), {
+      cjkFont: false,
+      readOnly: true,
+      theme: "dark",
+    });
+    await window.frameEditor.ready;
+    await window.frameEditor.load("CCO", "smiles");
+    await window.frameEditor.focus();
+  });
+  const iframeDarkLum = await statusBarLuminance(page, page.locator("main iframe"));
+  assert.ok(
+    iframeLightLum - iframeDarkLum > 40,
+    `Expected dark iframe (${iframeDarkLum}) darker than light (${iframeLightLum})`,
+  );
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.keyboard.press("Backspace");
+  await assert.rejects(page.evaluate(() => window.frameEditor.undo()));
+  await assert.rejects(page.evaluate(() => window.frameEditor.redo()));
+  assert.deepEqual(
+    await page.evaluate(async () => ({
+      dirty: window.frameEditor.isDirty(),
+      atoms: JSON.parse(await window.frameEditor.save()).atoms.length,
+    })),
+    { dirty: false, atoms: 3 },
+  );
+  await page.evaluate(() => window.frameEditor.destroy());
+
+  // Custom element: read-only/theme attributes, sync native focus(), undo/redo rejection.
+  const elementResult = await page.evaluate(async () => {
+    await import("/src/element.js");
+    const el = document.createElement("reshiki-editor");
+    el.setAttribute("cjk-font", "false");
+    el.setAttribute("read-only", "");
+    el.setAttribute("theme", "dark");
+    document.querySelector("main").append(el);
+    await el.ready;
+    await el.load("CCO", "smiles");
+    document.getElementById("decoy").focus();
+    const returned = el.focus();
+    const focusedCanvas = document.activeElement === el.querySelector("canvas");
+    const undoErr = await el.undo().then(
+      () => null,
+      (error) => error.message,
+    );
+    const redoErr = await el.redo().then(
+      () => null,
+      (error) => error.message,
+    );
+    el.remove();
+    document.getElementById("decoy").remove();
+    return {
+      returned,
+      focusedCanvas,
+      undoRejected: Boolean(undoErr),
+      redoRejected: Boolean(redoErr),
+    };
+  });
+  assert.deepEqual(elementResult, {
+    returned: undefined,
+    focusedCanvas: true,
+    undoRejected: true,
+    redoRejected: true,
+  });
+}
+
 const names = process.argv.slice(2);
 for (const name of names.length ? names : ["chromium", "webkit", "firefox"]) {
   assert.ok(["chromium", "webkit", "firefox"].includes(name), `Unknown browser: ${name}`);
@@ -670,6 +928,7 @@ for (const name of names.length ? names : ["chromium", "webkit", "firefox"]) {
     if (name === "chromium") await printHandoff(page);
     else await page.evaluate(() => window.editor.destroy());
     await fileWorker(page, name === "chromium");
+    await hostControls(page);
     assert.deepEqual(errors, []);
     console.log(`${name}: editor lifecycle checks passed`);
   } finally {

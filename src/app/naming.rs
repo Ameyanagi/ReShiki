@@ -305,6 +305,15 @@ impl State {
         self.pending.is_some()
     }
 
+    /// Whether the pending request adds a structure or name to the drawing.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn is_inserting(&self) -> bool {
+        matches!(
+            self.pending,
+            Some(Pending::Import { .. } | Pending::Caption(_))
+        )
+    }
+
     fn stop_request(&mut self) {
         self.locant_hover = None;
         self.online_confirmation = None;

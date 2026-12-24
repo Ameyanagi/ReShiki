@@ -191,6 +191,12 @@ impl App {
 }
 
 impl Dialog {
+    /// Whether the chosen block can still go into this tab's drawing.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::app) fn inserts_into(&self, id: TabId) -> bool {
+        self.insert.is_some_and(|(tab, _)| tab == id)
+    }
+
     pub(in crate::app) fn view<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         let send = Message::CifImport;
         let mut rows = column![].spacing(3);

@@ -67,44 +67,47 @@ pub struct Editor {
     columns: String,
     rows: String,
 }
+fn mm_text(pt: f32) -> String {
+    format!("{:.2}", pt * 25.4 / 72.)
+}
+
 impl Editor {
     pub(super) fn new(doc: &reshiki::document::Document, epoch: u64) -> Self {
         let layout = doc
             .page_layout
             .clone()
             .unwrap_or_else(|| Layout::around(doc));
-        let mut editor = Self {
+        Self {
             original: doc.page_layout.clone(),
+            width: mm_text(layout.width_pt),
+            height: mm_text(layout.height_pt),
+            top: mm_text(layout.margins.top),
+            right: mm_text(layout.margins.right),
+            bottom: mm_text(layout.margins.bottom),
+            left: mm_text(layout.margins.left),
+            columns: layout.columns.to_string(),
+            rows: layout.rows.to_string(),
             layout,
             epoch,
-            width: String::new(),
-            height: String::new(),
-            top: String::new(),
-            right: String::new(),
-            bottom: String::new(),
-            left: String::new(),
-            columns: String::new(),
-            rows: String::new(),
-        };
-        editor.reset_inputs();
-        editor
+        }
     }
-    fn reset_inputs(&mut self) {
-        let mm = |pt: f32| format!("{:.2}", pt * 25.4 / 72.);
-        self.width = mm(self.layout.width_pt);
-        self.height = mm(self.layout.height_pt);
-        self.top = mm(self.layout.margins.top);
-        self.right = mm(self.layout.margins.right);
-        self.bottom = mm(self.layout.margins.bottom);
-        self.left = mm(self.layout.margins.left);
-        self.columns = self.layout.columns.to_string();
-        self.rows = self.layout.rows.to_string();
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn edited(&self) -> bool {
+        // Compare the text as shown, including partially typed values.
+        self.width != mm_text(self.layout.width_pt)
+            || self.height != mm_text(self.layout.height_pt)
+            || self.top != mm_text(self.layout.margins.top)
+            || self.right != mm_text(self.layout.margins.right)
+            || self.bottom != mm_text(self.layout.margins.bottom)
+            || self.left != mm_text(self.layout.margins.left)
+            || self.columns != self.layout.columns.to_string()
+            || self.rows != self.layout.rows.to_string()
     }
     /// Width and height as typed, or the applied size while either is not a
     /// paper size Layout::validate accepts (12.7–1016 mm).
     fn typed_size(&self) -> (f32, f32) {
         let typed = |s: &str, old: f32| {
-            if s == format!("{:.2}", old * 25.4 / 72.) {
+            if s == mm_text(old) {
                 return Some(old);
             }
             s.trim()
@@ -132,7 +135,7 @@ impl Editor {
         let mut layout = self.layout.clone();
         // Keep standard paper dimensions exact despite rounded display values.
         let dimension = |s: &str, old: f32| -> Result<f32, String> {
-            if s == format!("{:.2}", old * 25.4 / 72.) {
+            if s == mm_text(old) {
                 Ok(old)
             } else {
                 number(s)

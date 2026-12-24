@@ -610,6 +610,26 @@ impl App {
         }
     }
 
+    /// As `import_ticket`, for files still to be chosen or read. The drawing
+    /// waits on them until `end_read` sees their result.
+    pub(super) fn begin_read(&mut self) -> Ticket {
+        self.tab.reading_files += 1;
+        self.import_ticket()
+    }
+
+    /// If `action` is the result of a `begin_read`, stop waiting on it, whatever
+    /// becomes of the files. Called once per result, by the front tab's gates
+    /// or the background delivery. A drawing that has replaced theirs never
+    /// waited on them.
+    pub(super) fn end_read(&mut self, action: &Action) {
+        if let Action::Read(ticket, _) | Action::SvgRead(ticket, _) | Action::Cif(ticket, _) =
+            action
+            && ticket.epoch == self.tab.file_epoch
+        {
+            self.tab.reading_files = self.tab.reading_files.saturating_sub(1);
+        }
+    }
+
     /// Marks the drawing in front busy for a file import, unless it already is.
     fn begin_import(&mut self) -> bool {
         if self.tab.busy {
@@ -675,11 +695,11 @@ impl App {
             Action::Choose => {
                 return choose(Ticket {
                     into_tab: true,
-                    ..self.import_ticket()
+                    ..self.begin_read()
                 });
             }
             Action::ChooseSvg => {
-                let ticket = self.import_ticket();
+                let ticket = self.begin_read();
                 let files = super::files::pick(
                     SVG_IMPORT,
                     Some(("SVG drawing", &["svg", "svgz"])),
@@ -718,7 +738,7 @@ impl App {
             Action::Files(paths)
                 if paths.len() == 1 && paths.iter().all(|p| kind(p) == Kind::Structure("cif")) =>
             {
-                let ticket = self.import_ticket();
+                let ticket = self.begin_read();
                 let files = super::files::read_import_paths(paths, limit);
                 return Task::perform(files, move |files| {
                     Message::Imports(Action::Read(ticket, files))
@@ -781,6 +801,10 @@ impl App {
                     if files.len() == 1
                         && let Some(file) = files.pop()
                     {
+                        if ticket.epoch != self.tab.file_epoch {
+                            return Task::none();
+                        }
+                        let ticket = self.begin_read();
                         let (path, bytes) = (file.path, file.contents);
                         return Task::perform(
                             async move {

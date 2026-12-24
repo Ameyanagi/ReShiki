@@ -430,7 +430,11 @@ impl App {
             Message::Assistant(action) => return self.assistant_action(action),
             Message::InspectorAction(action) => return self.inspector_action(action),
             Message::Pictures(action) => return self.picture_action(action),
-            Message::Imports(action) => return self.import_action(action),
+            // Only background tabs reach this arm. The front tab ends the read in the gate.
+            Message::Imports(action) => {
+                self.end_read(&action);
+                return self.import_action(action);
+            }
             Message::Naming(action) => return self.naming_action(action),
             Message::Shortcut(action) => return self.shortcut_action(action),
             Message::CopyAsPrepared(key, result) => return self.copy_as_prepared(key, *result),

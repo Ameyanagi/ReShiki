@@ -166,6 +166,7 @@ mod transaction_tests;
 mod typography;
 mod updates;
 mod view_settings;
+mod viewer;
 #[cfg(all(target_os = "linux", feature = "wayland-qa"))]
 mod wayland_qa;
 mod widgets;
@@ -677,6 +678,12 @@ pub struct App {
     text_click: Option<(iced::time::Instant, u64)>,
     path_click: Option<(iced::time::Instant, (document_tab::TabId, u64, usize))>,
     shift_held: bool,
+    /// The drawing can be viewed, loaded and exported but not changed; see
+    /// viewer.rs.
+    read_only: bool,
+    /// The hosting page's interface brightness until the user chooses one,
+    /// never saved with the user's own Appearance setting.
+    host_dark: Option<bool>,
 }
 /// How often drafts catch up with their drawings. A browser page can be
 /// reloaded or closed at any moment, and cannot write when it unloads, so it
@@ -743,6 +750,7 @@ impl App {
         self.cancel_engine_job();
         // A file import has no engine job, and its result for the old epoch is ignored.
         self.tab.busy = false;
+        self.tab.reading_files = 0;
         #[cfg(not(target_arch = "wasm32"))]
         self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
@@ -784,7 +792,8 @@ impl App {
         appearance: crate::appearance::Settings,
         theme_library: theme_files::State,
     ) -> (Self, Task<Message>) {
-        let recovery = if cfg!(test) {
+        // A read-only editor has no work to keep, nor may it restore any.
+        let recovery = if cfg!(test) || startup.read_only {
             None
         } else {
             Recovery::standard().ok()
@@ -867,7 +876,7 @@ impl App {
             recovered: Vec::new(),
             recovery_manager: recovery_manager::State::default(),
             exit: autosave::Exit::default(),
-            inspector_open: true,
+            inspector_open: !startup.read_only,
             inspector_preferred_width: workspace::INSPECTOR_WIDTH,
             inspector_tab: InspectorTab::Properties,
             inspector_pages: Default::default(),
@@ -906,6 +915,8 @@ impl App {
             text_click: None,
             path_click: None,
             shift_held: false,
+            read_only: startup.read_only,
+            host_dark: startup.host_dark,
         };
         if let Some(message) = abbreviations::load_user_catalog() {
             if app.recovered.is_empty() {
@@ -957,7 +968,19 @@ impl App {
         Some(stem.to_string_lossy().into_owned())
     }
     pub fn theme(&self) -> Theme {
-        crate::appearance::theme(self.appearance.mode.is_dark(self.tab.doc.canvas_theme))
+        crate::appearance::theme(self.dark_interface())
+    }
+    /// The interface shown: as the hosting page asks, or else as the user set it.
+    fn interface_mode(&self) -> crate::appearance::Mode {
+        use crate::appearance::Mode;
+        match self.host_dark {
+            Some(true) => Mode::Dark,
+            Some(false) => Mode::Light,
+            None => self.appearance.mode,
+        }
+    }
+    fn dark_interface(&self) -> bool {
+        self.interface_mode().is_dark(self.tab.doc.canvas_theme)
     }
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
@@ -1409,6 +1432,10 @@ impl App {
         let Some(message) = self.resolve_canvas_input(message) else {
             return Task::none();
         };
+        // Before anything else, so no gate or shortcut handles it first.
+        if self.read_only && !viewer::allows(&message) {
+            return Task::none();
+        }
         if let Message::ResizeInspector(width) = message {
             self.resize_inspector(width);
             return Task::none();
@@ -2003,6 +2030,9 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        if self.read_only {
+            return self.viewer();
+        }
         let preview = (self.tab.optimization.is_some() || self.tab.equipment_authoring.is_some())
             && self.inspector_open
             && self.inspector_tab == InspectorTab::Properties;

@@ -10,6 +10,8 @@ use reshiki::document::Document;
 use std::path::PathBuf;
 
 const CLOSED: &str = "No open tab has this ID; it may have been closed";
+const WAITING: &str = "The drawing is waiting on an operation, such as a paste or an import; \
+                       try again after";
 
 /// A tab's revision as the page sees it: an opaque string that changes when
 /// the drawing is replaced (file epoch), edited (revision) or has a text
@@ -132,6 +134,62 @@ impl App {
             self.status.push_str(&warning);
         }
         Ok(())
+    }
+
+    /// As `host_load`, but only over a drawing with nothing to lose: no unsaved
+    /// change, no text or atom label being typed, no equipment, join,
+    /// optimization, tube bend, cycle layout, page setup, drawing style or color
+    /// theme waiting to be applied, and no pending insertion, paste or drawing import.
+    pub(super) fn host_load_protected(
+        &mut self,
+        doc: Document,
+        warnings: Vec<String>,
+        name: Option<String>,
+        front: &Front,
+    ) -> Result<(), String> {
+        // These drafts live outside the document, so `dirty` misses them.
+        let drafting = self.tab.atom_text.as_ref().is_some_and(|l| l.edited())
+            || self.tab.equipment_authoring.is_some()
+            || self.tab.joining.is_some()
+            || self.tab.optimization.is_some()
+            || self.tube_bend_edited()
+            || self.tab.cycle_inputs.proposal.is_some()
+            || self.tab.pages.editor.as_ref().is_some_and(|e| e.edited())
+            || self.tab.styles.editor.as_ref().is_some_and(|e| e.edited())
+            || self
+                .theme_library
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.edited());
+        // Their results are for the drawing in front, and dropped once it is
+        // replaced.
+        let waiting = self.tab.busy
+            || self.tab.clipboard_busy
+            || self.tab.reading_files > 0
+            || self.tab.pictures.active.is_some()
+            || self.tab.naming.is_inserting()
+            || self
+                .cif_imports
+                .iter()
+                .any(|dialog| dialog.inserts_into(self.tab.id));
+        // A front that moved on is `host_load`'s to refuse, with its reason.
+        if *front == self.host_front() {
+            if self.dirty() || drafting {
+                return Err("The drawing has unsaved changes".into());
+            }
+            if waiting {
+                return Err(WAITING.into());
+            }
+        }
+        self.host_load(doc, warnings, name, Some(front))
+    }
+
+    /// The system behind a `mount` that follows it turned dark or light. The
+    /// user's own choice of interface since then stays.
+    pub(super) fn host_theme(&mut self, dark: bool) {
+        if self.host_dark.is_some() {
+            self.host_dark = Some(dark);
+        }
     }
 
     /// Name the front tab as `mount` and `load` do. A native drawing's name
@@ -318,6 +376,350 @@ mod tests {
         let list = documents(&app);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0]["active"], true);
+    }
+
+    #[test]
+    fn protected_load_keeps_unsaved_work_and_drafts() {
+        let refused = Err("The drawing has unsaved changes".to_string());
+        let load = |app: &mut App| {
+            let front = app.host_front();
+            app.host_load_protected(molecule("O"), vec![], None, &front)
+        };
+        // A clean tab in front loads, whatever the tab behind holds.
+        let (mut app, first, _) = two_tabs();
+        assert_eq!(load(&mut app), Ok(()));
+        assert_eq!(element(&app.tab.doc), Some("O"));
+        let _ = app.update(Message::Tabs(tabs::Action::Select(TabId(first))));
+        assert_eq!(load(&mut app), refused);
+        assert_eq!(element(&app.tab.doc), Some("C"));
+        assert_eq!(app.host_mark_saved(None, None), Ok(()));
+        assert_eq!(load(&mut app), Ok(()));
+
+        begin_draft(&mut app, "Typed");
+        assert_eq!(load(&mut app), refused);
+        assert!(app.tab.inline_text.is_some());
+
+        // A label only opened has nothing to lose; one typed in does.
+        use super::super::atom_text::Action;
+        let (mut app, ..) = two_tabs();
+        let atom = app.tab.doc.atoms[0].id;
+        let _ = app.update(Message::AtomText(Action::Begin(Some(atom))));
+        assert!(app.tab.atom_text.is_some());
+        let _ = app.update(Message::AtomText(Action::Align(
+            reshiki::abbreviations::LabelAlignment::Right,
+        )));
+        assert_eq!(load(&mut app), refused);
+        assert!(app.tab.atom_text.is_some());
+        let _ = app.update(Message::AtomText(Action::Cancel));
+        let _ = app.update(Message::AtomText(Action::Begin(Some(atom))));
+        assert_eq!(load(&mut app), Ok(()));
+    }
+
+    #[test]
+    fn protected_load_keeps_detached_previews() {
+        use super::super::{equipment_authoring::Action as Equipment, joining::Action as Join};
+        let refused = Err("The drawing has unsaved changes".to_string());
+        let load = |app: &mut App| {
+            let front = app.host_front();
+            app.host_load_protected(molecule("O"), vec![], None, &front)
+        };
+        let (mut app, _) = App::new();
+        let flask = serde_json::from_str(include_str!(
+            "../../tests/fixtures/equipment-authoring/measured-flask.rsk"
+        ))
+        .unwrap();
+        assert_eq!(app.host_load(flask, vec![], None, None), Ok(()));
+        app.tab.busy = false;
+        app.tab.selected = vec![1];
+        for action in [
+            Equipment::Begin,
+            Equipment::Point(Point::new(-24., -100.)),
+            Equipment::Point(Point::new(24., -100.)),
+            Equipment::Length("16".into()),
+            Equipment::Name("Measured flask".into()),
+        ] {
+            let _ = app.update(Message::EquipmentAuthoring(action));
+        }
+        assert!(!app.dirty());
+        assert_eq!(load(&mut app), refused);
+        assert!(app.tab.equipment_authoring.is_some());
+        let _ = app.update(Message::EquipmentAuthoring(Equipment::Discard));
+        assert_eq!(load(&mut app), Ok(()));
+
+        let mut doc = molecule("C");
+        let source = doc.add_atom("C", Point::new(180., 0.));
+        let end = doc.add_atom("C", Point::new(222., 0.));
+        doc.add_bond(source, end, 1, "plain");
+        assert_eq!(app.host_load(doc, vec![], None, None), Ok(()));
+        app.tab.busy = false;
+        app.tab.selected = vec![source];
+        let _ = app.update(Message::Join(Join::Begin));
+        assert!(!app.dirty());
+        assert_eq!(load(&mut app), refused);
+        assert!(app.tab.joining.is_some());
+    }
+
+    #[test]
+    fn protected_load_keeps_an_edited_drawing_style() {
+        use super::super::document_styles::{Action, Field};
+        for edit in [
+            Action::Name("Mine".into()),
+            Action::Input(Field::Bond, "invalid".into()),
+        ] {
+            let (mut app, ..) = two_tabs();
+            let _ = app.update(Message::DrawingStyle(Action::Open));
+            let _ = app.update(Message::DrawingStyle(edit));
+            assert!(!app.dirty());
+            let front = app.host_front();
+            assert_eq!(
+                app.host_load_protected(molecule("O"), vec![], None, &front),
+                Err("The drawing has unsaved changes".into())
+            );
+            assert!(app.tab.styles.editor.is_some());
+            // An editor only opened has nothing to lose.
+            let _ = app.update(Message::DrawingStyle(Action::Open));
+            assert_eq!(
+                app.host_load_protected(molecule("O"), vec![], None, &front),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn protected_load_preserves_unapplied_page_setup() {
+        use super::super::pages::{Action, Field};
+        for (field, value) in [
+            (Field::Width, "250"),
+            (Field::Top, "7.5"),
+            (Field::Columns, "2"),
+            (Field::Rows, ""),
+        ] {
+            let (mut app, ..) = two_tabs();
+            let _ = app.update(Message::Pages(Action::Open));
+            let front = app.host_front();
+            let _ = app.update(Message::Pages(Action::Input(field, value.into())));
+            assert!(!app.dirty());
+            assert_eq!(
+                app.host_load_protected(molecule("O"), vec![], None, &front),
+                Err("The drawing has unsaved changes".into()),
+                "{field:?}"
+            );
+            assert!(app.tab.pages.editor.is_some());
+            let _ = app.update(Message::Pages(Action::Open));
+            assert_eq!(
+                app.host_load_protected(molecule("O"), vec![], None, &front),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn protected_load_waits_for_a_pending_insert_or_paste() {
+        let waiting = || Err(WAITING.to_string());
+        let load = |app: &mut App| {
+            let front = app.host_front();
+            app.host_load_protected(molecule("O"), vec![], None, &front)
+        };
+        let (mut app, ..) = two_tabs();
+        app.imports.set_text("CCO");
+        let _ = app.insert_input();
+        assert!(app.tab.busy && !app.dirty());
+        assert_eq!(load(&mut app), waiting());
+        assert!(app.tab.engine_job.is_some());
+        let _ = app.update(Message::Escape);
+        assert_eq!(load(&mut app), Ok(()));
+
+        app.tab.clipboard_busy = true;
+        assert_eq!(load(&mut app), waiting());
+        app.tab.clipboard_busy = false;
+        assert_eq!(load(&mut app), Ok(()));
+
+        // A structure still being made from its name.
+        use super::super::naming::Action as Naming;
+        for action in [Naming::Name("ethanol".into()), Naming::InsertName] {
+            let _ = app.update(Message::Naming(action));
+        }
+        assert!(app.tab.naming.is_pending() && !app.tab.busy);
+        assert_eq!(load(&mut app), waiting());
+        app.tab.naming.invalidate_name();
+        assert_eq!(load(&mut app), Ok(()));
+
+        // Without protection, a load still replaces the drawing at once.
+        let _ = app.insert_input();
+        let front = app.host_front();
+        assert_eq!(
+            app.host_load(molecule("N"), vec![], None, Some(&front)),
+            Ok(())
+        );
+        assert!(!app.tab.busy);
+    }
+
+    #[test]
+    fn protected_load_waits_for_dropped_files_and_their_choice() {
+        use super::super::{
+            files::Picked,
+            import::Action,
+            studio3d::cif::{Action as Choice, File},
+        };
+        let waiting = || Err(WAITING.to_string());
+        let load = |app: &mut App| {
+            let front = app.host_front();
+            app.host_load_protected(molecule("O"), vec![], None, &front)
+        };
+        let read = |app: &mut App, ticket, files| {
+            let _ = app.update(Message::Imports(Action::Read(ticket, Ok((files, vec![])))));
+        };
+        let (mut app, ..) = two_tabs();
+        let ticket = app.begin_read();
+        assert!(!app.tab.busy);
+        assert_eq!(load(&mut app), waiting());
+        read(&mut app, ticket, vec![]);
+        assert_eq!(load(&mut app), Ok(()));
+
+        // Files of a drawing already replaced do not end a newer read.
+        let old = app.begin_read();
+        assert_eq!(app.host_load(molecule("N"), vec![], None, None), Ok(()));
+        let ticket = app.begin_read();
+        read(&mut app, old, vec![]);
+        assert_eq!(load(&mut app), waiting());
+        read(&mut app, ticket, vec![]);
+        assert_eq!(load(&mut app), Ok(()));
+
+        // A CIF file is read, parsed and then asks which block to insert.
+        let block = "_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\n\
+            _cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n\
+            _space_group_name_H-M_alt 'F m -3 m'\nloop_\n_atom_site_label\n\
+            _atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nNa1 0 0 0\n";
+        let cif = format!("data_a\n{block}data_b\n{block}");
+        let ticket = app.begin_read();
+        let file = Picked {
+            path: "two.cif".into(),
+            contents: cif.clone().into_bytes(),
+        };
+        read(&mut app, ticket, vec![file]);
+        assert!(app.cif_imports.is_empty());
+        assert_eq!(load(&mut app), waiting(), "the file is being parsed");
+        let parsed = File::parse("two.cif".into(), &cif);
+        let _ = app.update(Message::Imports(Action::Cif(ticket, parsed)));
+        assert_eq!(app.tab.reading_files, 0);
+        assert_eq!(app.cif_imports.len(), 1);
+        assert_eq!(load(&mut app), waiting(), "the choice is open");
+        let _ = app.update(Message::CifImport(Choice::Cancel));
+        assert_eq!(load(&mut app), Ok(()));
+    }
+
+    #[test]
+    fn files_read_for_a_tab_behind_stop_holding_its_protected_load() {
+        use super::super::{files::Picked, import::Action};
+        let (mut app, first, second) = two_tabs();
+        let select = |app: &mut App, id| {
+            let _ = app.update(Message::Tabs(tabs::Action::Select(TabId(id))));
+            assert_eq!(app.tab.id.0, id);
+        };
+        let deliver = |app: &mut App, action| {
+            assert_eq!(app.tab.id.0, first);
+            let result = Box::new(Message::Imports(action));
+            let _ = app.update(Message::Tab(TabId(second), result));
+        };
+        let load = |app: &mut App| {
+            let front = app.host_front();
+            app.host_load_protected(molecule("O"), vec![], None, &front)
+        };
+        // Of two reads, one ends behind the front and the other still holds.
+        let canceled = app.begin_read();
+        let failed = app.begin_read();
+        select(&mut app, first);
+        deliver(&mut app, Action::Read(canceled, Ok((vec![], vec![]))));
+        select(&mut app, second);
+        assert_eq!(app.tab.reading_files, 1);
+        assert_eq!(load(&mut app), Err(WAITING.into()));
+        select(&mut app, first);
+        deliver(&mut app, Action::Read(failed, Err("Unreadable".into())));
+        select(&mut app, second);
+        assert_eq!(load(&mut app), Ok(()));
+
+        // A CIF file goes on to be parsed, which ends behind the front too.
+        let ticket = app.begin_read();
+        select(&mut app, first);
+        let file = Picked {
+            path: "bad.cif".into(),
+            contents: vec![],
+        };
+        deliver(&mut app, Action::Read(ticket, Ok((vec![file], vec![]))));
+        select(&mut app, second);
+        assert_eq!(load(&mut app), Err(WAITING.into()));
+        select(&mut app, first);
+        deliver(&mut app, Action::Cif(ticket, Err("Unreadable".into())));
+        select(&mut app, second);
+        assert_eq!(app.tab.reading_files, 0);
+        assert_eq!(load(&mut app), Ok(()));
+    }
+
+    #[test]
+    fn protected_load_keeps_an_unsaved_color_theme() {
+        use super::super::theme_generator::Action;
+        let load = |app: &mut App| {
+            let front = app.host_front();
+            app.host_load_protected(molecule("O"), vec![], None, &front)
+        };
+        let (mut app, ..) = two_tabs();
+        // Opening the library or changing its preview has nothing to lose.
+        let _ = app.update(Message::ThemeGenerator(Action::Open));
+        let _ = app.update(Message::ThemeGenerator(Action::Bold(false)));
+        assert!(app.theme_library.editor.is_some());
+        assert_eq!(load(&mut app), Ok(()));
+
+        for import in [false, true] {
+            let _ = app.update(Message::ThemeGenerator(Action::Open));
+            if import {
+                let theme = reshiki::theme_files::bundled().unwrap().remove(0);
+                app.review_imported_theme(theme);
+            } else {
+                let _ = app.update(Message::ThemeGenerator(Action::Name("Mine".into())));
+            }
+            assert!(!app.dirty());
+            assert_eq!(
+                load(&mut app),
+                Err("The drawing has unsaved changes".into())
+            );
+            assert!(app.theme_library.editor.is_some());
+            let _ = app.update(Message::ThemeGenerator(Action::Back));
+            assert_eq!(load(&mut app), Ok(()));
+        }
+    }
+
+    #[test]
+    fn the_users_interface_choice_outlasts_the_page_theme() {
+        use super::super::settings_page::{Action, Section};
+        use crate::appearance::Mode;
+        let page = |dark| {
+            let (mut app, _) = App::with_startup(crate::session::Arguments {
+                host_dark: Some(dark),
+                ..Default::default()
+            });
+            app.appearance.mode = Mode::MatchCanvas;
+            app
+        };
+        // Settings shows the page's theme, which follows the system unsaved.
+        let mut app = page(true);
+        assert_eq!(app.interface_mode(), Mode::Dark);
+        app.host_theme(false);
+        assert_eq!(app.interface_mode(), Mode::Light);
+        assert_eq!(app.appearance.mode, Mode::MatchCanvas);
+
+        for mode in Mode::ALL {
+            let mut app = page(true);
+            let _ = app.update(Message::Appearance(mode));
+            for dark in [true, false] {
+                app.host_theme(dark);
+                assert_eq!(app.interface_mode(), mode);
+                assert_eq!(app.appearance.mode, mode);
+            }
+        }
+        let mut app = page(true);
+        let _ = app.settings_action(Action::Restore(Section::Appearance));
+        app.host_theme(true);
+        assert_eq!(app.interface_mode(), Mode::MatchCanvas);
     }
 
     #[test]

@@ -3,13 +3,26 @@
 //
 //   <reshiki-editor src="caffeine.mol" format="mol" style="height: 600px">
 //
-// `fonts` lists font URLs separated by spaces, and `cjk-font` is the CJK
-// fallback's URL, or "false" for none. It fires `ready` once the editor runs,
-// `change` after each edit, `error` for recoverable font or `src` load errors,
-// and `crash` (`ErrorEvent`) for a fatal runtime crash, and has the editor's
-// load, save, exportImage, documents and markSaved methods. Changing `src` or
-// `format` afterwards loads the drawing again, after a cancelable `beforeload`.
+// `fonts` lists font URLs separated by spaces, `cjk-font` is the CJK fallback's
+// URL or "false" for none, `read-only` mounts read-only, and `theme` sets the
+// initial theme ("light", "dark", or "system"). It fires `ready` once the
+// editor runs, `change` after each edit, `error` for recoverable font or `src`
+// load errors, and `crash` (`ErrorEvent`) for a fatal runtime crash, and has
+// the editor's load, save, exportImage, documents, markSaved, undo and redo
+// methods plus native synchronous focus(). Changing `src` or `format`
+// afterwards loads the drawing again, after a cancelable `beforeload`.
 import { mount } from "./editor.js";
+
+const canvasesIn = (root) => {
+  if (typeof root?.querySelectorAll === "function") {
+    return [...root.querySelectorAll("canvas")];
+  }
+  if (typeof root?.querySelector === "function") {
+    const found = root.querySelector("canvas");
+    return found ? [found] : [];
+  }
+  return [];
+};
 
 // Tracks an in-flight mount() across <reshiki-editor> instances so replacing a
 // still-mounting element with another waits for the disconnected owner's mount
@@ -25,6 +38,7 @@ export class ReshikiEditor extends HTMLElement {
 
   #editor;
   #mounted;
+  #canvas;
   // Incremented on each start and real disconnect so stale fetches, mounts,
   // reloads and callbacks from an earlier connection never affect a newer one.
   #session = 0;
@@ -53,6 +67,7 @@ export class ReshikiEditor extends HTMLElement {
     this.#crashed = false;
     this.#crashError = undefined;
     this.#mounted = undefined;
+    this.#canvas = undefined;
     const promise = this.#start(session);
     this.#editor = promise;
     promise.catch((error) => {
@@ -95,6 +110,7 @@ export class ReshikiEditor extends HTMLElement {
     this.#mountAbort = undefined;
     const mounted = this.#mounted;
     this.#mounted = undefined;
+    this.#canvas = undefined;
     this.#editor = undefined;
     try {
       mounted?.destroy();
@@ -223,6 +239,16 @@ export class ReshikiEditor extends HTMLElement {
     }
     const cjkFont = this.getAttribute("cjk-font");
     const name = this.getAttribute("name");
+    const readOnlyAttr = this.getAttribute("read-only");
+    const readOnly =
+      readOnlyAttr === null
+        ? undefined
+        : readOnlyAttr === "" || readOnlyAttr === "true" || readOnlyAttr === "read-only"
+          ? true
+          : readOnlyAttr === "false"
+            ? false
+            : readOnlyAttr;
+    const theme = this.getAttribute("theme");
     let doneMounting;
     const entry = {
       disconnected: () => !active(),
@@ -232,11 +258,14 @@ export class ReshikiEditor extends HTMLElement {
     const controller = new AbortController();
     this.#mountAbort = controller;
     let editor;
+    let mountedCanvas;
     try {
       const options = {
         data,
         format,
         ...(name === null ? {} : { name }),
+        ...(readOnly === undefined ? {} : { readOnly }),
+        ...(theme === null ? {} : { theme }),
         fonts: this.getAttribute("fonts")?.split(/\s+/).filter(Boolean),
         cjkFont: cjkFont === "false" ? false : (cjkFont ?? undefined),
         onChange: (detail) => {
@@ -251,6 +280,7 @@ export class ReshikiEditor extends HTMLElement {
         },
         onCrash: (error) => this.#crash(session, error),
       };
+      const existingCanvases = new Set(canvasesIn(this));
       editor = await mount(this, options, controller.signal);
       if (!active()) {
         try {
@@ -260,12 +290,20 @@ export class ReshikiEditor extends HTMLElement {
         }
         throw new Error("The editor was removed");
       }
+      const canvases = canvasesIn(this);
+      for (let i = canvases.length - 1; i >= 0; i -= 1) {
+        if (!existingCanvases.has(canvases[i])) {
+          mountedCanvas = canvases[i];
+          break;
+        }
+      }
     } finally {
       if (this.#mountAbort === controller) this.#mountAbort = undefined;
       if (pendingMount === entry) pendingMount = undefined;
       doneMounting();
     }
     this.#mounted = editor;
+    this.#canvas = mountedCanvas;
     this.dispatchEvent(new Event("ready"));
     return editor;
   }
@@ -300,6 +338,34 @@ export class ReshikiEditor extends HTMLElement {
 
   async markSaved(options) {
     return (await this.#liveEditor()).markSaved(options);
+  }
+
+  async undo() {
+    return (await this.#liveEditor()).undo();
+  }
+
+  async redo() {
+    return (await this.#liveEditor()).redo();
+  }
+
+  focus(options) {
+    if (this.#mounted && !this.#crashed) {
+      const canvas =
+        this.#canvas &&
+        this.#canvas.isConnected !== false &&
+        (typeof this.contains !== "function" || this.contains(this.#canvas))
+          ? this.#canvas
+          : this.querySelector?.("canvas");
+      if (typeof canvas?.focus === "function") {
+        if (options === undefined) canvas.focus();
+        else canvas.focus(options);
+        return;
+      }
+    }
+    if (typeof super.focus === "function") {
+      if (options === undefined) super.focus();
+      else super.focus(options);
+    }
   }
 }
 

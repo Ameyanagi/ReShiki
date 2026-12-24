@@ -7,8 +7,18 @@ import { createInitializer } from "./initialization.js";
 
 const BINARY = new Set(["png", "pdf", "cdx"]);
 const FIGURES = new Set(["svg", "png", "pdf"]);
+const THEMES = new Set(["light", "dark", "system"]);
+const CAPABILITIES = Symbol.for("reshiki.capabilities");
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+const hasHostControls = () => {
+  try {
+    return typeof wasm.hostControlsVersion === "function" && wasm.hostControlsVersion() >= 1;
+  } catch {
+    return false;
+  }
+};
 
 // Heavy jobs such as naming load their own module in a worker, on first use.
 const worker = () => new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -43,14 +53,49 @@ const loadOptions = (options) => {
   if (typeof options !== "object" || options === null) {
     throw new TypeError("options must be an object");
   }
-  const { document, name } = options;
+  const { document, name, protectUnsaved } = options;
   if (document !== undefined && typeof document !== "string") {
     throw new TypeError("document must be a string");
   }
   if (name !== undefined && typeof name !== "string") {
     throw new TypeError("name must be a string");
   }
-  return { document, name };
+  if (protectUnsaved !== undefined && typeof protectUnsaved !== "boolean") {
+    throw new TypeError("protectUnsaved must be a boolean");
+  }
+  return { document, name, protectUnsaved };
+};
+
+const focusOptions = (options) => {
+  if (options === undefined) return undefined;
+  if (typeof options !== "object" || options === null) {
+    throw new TypeError("options must be an object");
+  }
+  const wire = {};
+  if (options.preventScroll !== undefined) {
+    if (typeof options.preventScroll !== "boolean") {
+      throw new TypeError("preventScroll must be a boolean");
+    }
+    wire.preventScroll = options.preventScroll;
+  }
+  if (options.focusVisible !== undefined) {
+    if (typeof options.focusVisible !== "boolean") {
+      throw new TypeError("focusVisible must be a boolean");
+    }
+    wire.focusVisible = options.focusVisible;
+  }
+  return Object.keys(wire).length ? wire : undefined;
+};
+
+const canvasesIn = (root) => {
+  if (typeof root?.querySelectorAll === "function") {
+    return [...root.querySelectorAll("canvas")];
+  }
+  if (typeof root?.querySelector === "function") {
+    const found = root.querySelector("canvas");
+    return found ? [found] : [];
+  }
+  return [];
 };
 
 const markSavedOptions = (options) => {
@@ -119,6 +164,12 @@ export async function mount(element, options = {}, signal) {
   }
   if (options.name !== undefined && typeof options.name !== "string") {
     throw new TypeError("name must be a string");
+  }
+  if (options.readOnly !== undefined && typeof options.readOnly !== "boolean") {
+    throw new TypeError("readOnly must be a boolean");
+  }
+  if (options.theme !== undefined && !THEMES.has(options.theme)) {
+    throw new TypeError('theme must be "light", "dark", or "system"');
   }
   for (const hook of ["onSave", "onOpen", "onCrash"]) {
     if (options[hook] !== undefined && typeof options[hook] !== "function") {
@@ -198,10 +249,29 @@ export async function mount(element, options = {}, signal) {
   signal?.throwIfAborted();
   signal?.addEventListener("abort", abandon, { once: true });
   current = session;
+  let existingCanvases = new Set();
+  let mountedCanvas = null;
+  let hostControls = false;
+  const findCanvas = () => {
+    const nodes = canvasesIn(element);
+    for (let i = nodes.length - 1; i >= 0; i -= 1) {
+      if (!existingCanvases.has(nodes[i])) return nodes[i];
+    }
+    return null;
+  };
   try {
     await guard(initEditor(options.module));
     if (fatal) throw fatal;
     signal?.throwIfAborted();
+    hostControls = hasHostControls();
+    if (!hostControls) {
+      const unsupported = [];
+      if (options.readOnly === true) unsupported.push("readOnly");
+      if (options.theme !== undefined) unsupported.push("theme");
+      if (unsupported.length) {
+        throw new Error(`This editor build does not support ${unsupported.join(", ")}`);
+      }
+    }
     // Older modules have no crash report.
     wasm.onCrash?.(onFatal);
     // The drawing is read before the editor starts, so data that cannot be read
@@ -218,30 +288,45 @@ export async function mount(element, options = {}, signal) {
     // The module cannot stop its own start, so from here the element waits for
     // it and then destroys the editor.
     signal?.removeEventListener("abort", abandon);
+    existingCanvases = new Set(canvasesIn(element));
     const args = [element, data, options.format ?? "auto", onMissingFont, options.title === true];
-    if (options.name !== undefined) args.push(options.name);
+    if (options.theme !== undefined) {
+      args.push(options.name, options.readOnly, options.theme);
+    } else if (options.readOnly !== undefined && hostControls) {
+      args.push(options.name, options.readOnly);
+    } else if (options.name !== undefined) {
+      args.push(options.name);
+    }
     await guard(wasm.mount(...args));
   } catch (error) {
     if (current === session && !fatal) current = undefined;
     throw state === "crashed" ? reason : error;
   }
+  mountedCanvas = findCanvas();
   state = "live";
   lastDirty = wasm.isDirty();
+  const canUndo = hostControls && typeof wasm.undo === "function";
+  const canRedo = hostControls && typeof wasm.redo === "function";
   const editor = {
     // `signal` is private to <reshiki-editor>: an attribute reload it
     // abandons must not replace the drawing, so the module gets it too.
     load(data, format = "auto", options, signal) {
       return call(async () => {
-        const { document: target, name } = loadOptions(options);
+        const { document: target, name, protectUnsaved } = loadOptions(options);
+        if (protectUnsaved === true && !hostControls) {
+          throw new Error("This editor build does not support protectUnsaved");
+        }
         signal?.throwIfAborted();
         const result =
-          signal !== undefined
-            ? await wasm.load(bytes(data), format, target, name, signal)
-            : name !== undefined
-              ? await wasm.load(bytes(data), format, target, name)
-              : target !== undefined
-                ? await wasm.load(bytes(data), format, target)
-                : await wasm.load(bytes(data), format);
+          protectUnsaved !== undefined && hostControls
+            ? await wasm.load(bytes(data), format, target, name, signal, protectUnsaved)
+            : signal !== undefined
+              ? await wasm.load(bytes(data), format, target, name, signal)
+              : name !== undefined
+                ? await wasm.load(bytes(data), format, target, name)
+                : target !== undefined
+                  ? await wasm.load(bytes(data), format, target)
+                  : await wasm.load(bytes(data), format);
         try {
           signal?.throwIfAborted();
           return { warnings: [...result.warnings] };
@@ -279,6 +364,34 @@ export async function mount(element, options = {}, signal) {
         }
       });
     },
+    undo() {
+      return call(async () => {
+        if (!canUndo) throw new Error("This editor build does not support undo");
+        await wasm.undo();
+      });
+    },
+    redo() {
+      return call(async () => {
+        if (!canRedo) throw new Error("This editor build does not support redo");
+        await wasm.redo();
+      });
+    },
+    focus(options) {
+      return call(async () => {
+        const wire = focusOptions(options);
+        const target =
+          mountedCanvas &&
+          mountedCanvas.isConnected !== false &&
+          (typeof element.contains !== "function" || element.contains(mountedCanvas))
+            ? mountedCanvas
+            : (mountedCanvas = findCanvas());
+        if (typeof target?.focus !== "function") {
+          throw new Error("The editor canvas is not available");
+        }
+        if (wire === undefined) target.focus();
+        else target.focus(wire);
+      });
+    },
     onChange(callback) {
       return subscribe("change", callback);
     },
@@ -311,6 +424,7 @@ export async function mount(element, options = {}, signal) {
       if (state === "destroyed") return;
       const crashed = state === "crashed";
       state = "destroyed";
+      mountedCanvas = null;
       reason = new Error("The editor was destroyed");
       stop(reason);
       for (const event of Object.keys(listeners)) listeners[event] = [];
@@ -362,5 +476,15 @@ export async function mount(element, options = {}, signal) {
   if (options.onDirtyChange) editor.onDirtyChange(options.onDirtyChange);
   if (options.onTitleChange) editor.onTitleChange(options.onTitleChange);
   if (options.onTabChange) editor.onTabChange(options.onTabChange);
+  Object.defineProperty(editor, CAPABILITIES, {
+    value: Object.freeze({
+      readOnly: hostControls && options.readOnly === true,
+      theme: hostControls && options.theme !== undefined,
+      protectUnsaved: hostControls,
+      undo: canUndo,
+      redo: canRedo,
+      focus: true,
+    }),
+  });
   return editor;
 }

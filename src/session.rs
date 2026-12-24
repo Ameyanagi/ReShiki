@@ -152,6 +152,11 @@ pub(crate) struct Arguments {
     pub(crate) data_warning: Option<String>,
     pub(crate) shortcut_examples: bool,
     pub(crate) office_host: Option<Host>,
+    /// Show drawings without letting the user change them, for a web page.
+    pub(crate) read_only: bool,
+    /// Whether the page hosting the editor asked for a dark interface, in
+    /// place of the user's Appearance setting.
+    pub(crate) host_dark: Option<bool>,
 }
 
 impl Arguments {

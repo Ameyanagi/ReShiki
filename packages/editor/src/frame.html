@@ -20,7 +20,8 @@
     <script type="module">
       // The page embed.js loads into an iframe. It answers its parent's
       // { id, method, args } messages with { id, result } or { id, error },
-      // posts { event: "ready", dirty, documents, markSaved, name, hooks },
+      // posts { event: "ready", dirty, documents, markSaved, name,
+      // protectUnsaved, undo, redo, focus, readOnly, theme, hooks },
       // { event: "tab", id, dirty? }, { event: "change", detail?, dirty? },
       // { event: "dirty", dirty }, { event: "title", title },
       // { event: "error", error }, { event: "fonterror", error } and
@@ -29,12 +30,21 @@
       // { hookId, error }.
       // Refused fonts and callbacks fired while mount() runs are posted as
       // they occur (before "ready").
-      // embed() passes fonts, optional initial name, and hook opt-ins in the
-      // query string (or data-options on #reshiki-runtime in srcdoc mode),
-      // never file data.
+      // embed() passes fonts, optional initial name, readOnly, theme, and hook
+      // opt-ins in the query string (or data-options on #reshiki-runtime in
+      // srcdoc mode), never file data.
       import { mount } from "./editor.js";
 
-      const METHODS = new Set(["load", "save", "exportImage", "documents", "markSaved"]);
+      const METHODS = new Set([
+        "load",
+        "save",
+        "exportImage",
+        "documents",
+        "markSaved",
+        "undo",
+        "redo",
+        "focus",
+      ]);
       const validOrigin = (value) => {
         if (typeof value !== "string" || !value || value === "null") return undefined;
         try {
@@ -123,6 +133,16 @@
         cjkFont = false;
       }
       const name = params.has("name") ? params.get("name") : undefined;
+      const readOnlyParam = params.has("readOnly") ? params.get("readOnly") : undefined;
+      const readOnly =
+        readOnlyParam === undefined
+          ? undefined
+          : readOnlyParam === "true"
+            ? true
+            : readOnlyParam === "false"
+              ? false
+              : readOnlyParam;
+      const theme = params.has("theme") ? params.get("theme") : undefined;
       const embedded = typeof window === "undefined" || parent !== window;
       const hooks = embedded
         ? new Set((params.get("hooks") ?? "").split(",").filter(Boolean))
@@ -182,6 +202,8 @@
         onCrash: (error) => reportCrash(error),
       };
       if (name !== undefined) mountOptions.name = name;
+      if (readOnly !== undefined) mountOptions.readOnly = readOnly;
+      if (theme !== undefined) mountOptions.theme = theme;
       if (hooks.has("save")) {
         mountOptions.onSave = async (format, bytes, details) => {
           const saved = await callHook({ hook: "save", format, bytes, details });
@@ -194,10 +216,26 @@
       if (hooks.has("open")) {
         mountOptions.onOpen = () => callHook({ hook: "open" });
       }
-      const ready = mount(editorElement, mountOptions);
+      const CAPABILITIES = Symbol.for("reshiki.capabilities");
+      const ready = mount(editorElement, mountOptions).then((editor) => {
+        const caps = editor?.[CAPABILITIES];
+        const unsupported = [];
+        if (readOnly === true && caps?.readOnly !== true) unsupported.push("readOnly");
+        if (theme !== undefined && caps?.theme !== true) unsupported.push("theme");
+        if (unsupported.length) {
+          try {
+            editor?.destroy?.();
+          } catch {
+            // Best-effort cleanup of an unsafe mount.
+          }
+          throw new Error(`This editor build does not support ${unsupported.join(", ")}`);
+        }
+        return editor;
+      });
       ready.then(
         (editor) => {
           if (crashed) return;
+          const caps = editor?.[CAPABILITIES];
           mounted = editor;
           post({
             event: "ready",
@@ -205,6 +243,12 @@
             documents: typeof editor.documents === "function",
             markSaved: typeof editor.markSaved === "function",
             name: true,
+            protectUnsaved: caps?.protectUnsaved === true,
+            undo: typeof editor.undo === "function" && caps?.undo === true,
+            redo: typeof editor.redo === "function" && caps?.redo === true,
+            focus: typeof editor.focus === "function" && caps?.focus === true,
+            readOnly: caps?.readOnly === true,
+            theme: caps?.theme === true,
             hooks: {
               save: hooks.has("save"),
               open: hooks.has("open"),
@@ -243,6 +287,7 @@
             post({ id: data.id, error: crashMessage });
             return;
           }
+          if (data.method === "focus") globalThis.focus?.();
           const result = await editor[data.method](...(Array.isArray(data.args) ? data.args : []));
           if (crashed) {
             post({ id: data.id, error: crashMessage });

@@ -23,6 +23,7 @@
 //! - `text_cache`: bounded, position-independent text outlines.
 //! - `tilt`: screen-space tilt gestures.
 //! - `tool`: drawing tools and their status-bar hints.
+//! - `viewer`: the drawing in a read-only editor, panned and zoomed only.
 
 mod cache;
 mod dashes;
@@ -59,6 +60,7 @@ mod text_cache;
 pub(crate) mod tilt;
 pub(crate) mod tlc;
 mod tool;
+pub(crate) mod viewer;
 
 #[cfg(test)]
 mod bond_text_render_tests;

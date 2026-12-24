@@ -163,7 +163,7 @@ impl App {
     /// Generate the first waiting caption or visible reaction species' name.
     /// One request runs at a time; refused and completed identities are reused.
     pub(super) fn start_caption_names(&mut self) -> Task<Message> {
-        if !self.naming_can_edit() {
+        if self.read_only || !self.naming_can_edit() {
             return Task::none();
         }
         let state = &self.tab.naming;

@@ -108,6 +108,9 @@ pub(super) struct DocumentTab {
     pub(super) engine_job: Option<super::engine_jobs::Pending>,
     pub(super) engine_serial: u64,
     pub(super) clipboard_busy: bool,
+    /// Files being chosen or read to import into this drawing, before the
+    /// import itself makes it `busy`; see `App::begin_read`.
+    pub(super) reading_files: usize,
     pub(super) labels_dirty: bool,
     pub(super) label_refresh: label_refresh::State,
     /// Counts computed-label writes that need not bump revision; keys the
@@ -294,6 +297,7 @@ impl DocumentTab {
             engine_job: None,
             engine_serial: 0,
             clipboard_busy: false,
+            reading_files: 0,
             labels_dirty: false,
             label_refresh: Default::default(),
             label_generation: 0,
