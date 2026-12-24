@@ -500,14 +500,14 @@ pub(crate) fn entries() -> Vec<Entry> {
         ),
         entry(
             label(Message::Optimization(optimization::Action::Begin)),
-            if xtb::available() {
+            if xtb::can_calculate() {
                 "Force-field 3D model (MMFF94s)…"
             } else {
                 "3D optimize…"
             },
             "Generate an optimized 3D conformer and preview it before Apply",
             Selection,
-            if xtb::available() {
+            if xtb::can_calculate() {
                 &["conformer", "mmff", "uff", "geometry", "3d optimize"]
             } else {
                 &["conformer", "mmff", "uff", "geometry"]

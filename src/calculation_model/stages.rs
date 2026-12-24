@@ -382,7 +382,6 @@ pub fn radical_subject(radicals: &[Radical]) -> Option<String> {
 }
 
 /// Notes carried by the model whose geometry was launched.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn build_notes<'a>(
     doc: &'a Document,
     launch: &Launch,

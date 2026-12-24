@@ -1419,6 +1419,83 @@ fn dropping_a_generation_for_an_open_edit_stops_the_waiting_run() {
     );
 }
 
+/// Water drawn in 2D, whose run waits for a model under a provider the page
+/// has since replaced.
+fn waiting_under_a_replaced_provider() -> App {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    send(&mut app, Action::Run);
+    assert!(app.tab.model_job.is_some());
+    app.tab.xtb.run.as_mut().unwrap().provider += 1;
+    app
+}
+
+fn finish_water(app: &mut App) {
+    let _ = app.finish_model(
+        START.map(|[x, y, z]| Point3 { x, y, z }).to_vec(),
+        vec![0, 0],
+    );
+}
+
+fn assert_provider_stopped_the_run(app: &App) {
+    assert!(!app.xtb_running());
+    assert!(app.tab.model_job.is_none());
+    assert!(app.tab.doc.models.is_empty());
+    let Some(Outcome::Failed(failed)) = app.xtb_outcome() else {
+        panic!("the Calculate card should explain why the run stopped");
+    };
+    assert_eq!(
+        failed.explain(false).0,
+        "xTB not started · The page changed its xTB provider"
+    );
+}
+
+#[test]
+fn replacing_the_provider_while_the_model_is_made_stops_the_run() {
+    let mut app = waiting_under_a_replaced_provider();
+    finish_water(&mut app);
+    assert_provider_stopped_the_run(&app);
+}
+
+#[test]
+fn replacing_the_provider_stops_a_run_waiting_in_a_background_tab() {
+    let mut app = waiting_under_a_replaced_provider();
+    let behind = app.tab.id;
+    app.add_tab();
+    app.in_tab(behind, finish_water);
+    assert!(app.xtb_outcome().is_none());
+    app.in_tab(behind, |app| assert_provider_stopped_the_run(app));
+}
+
+#[test]
+fn replacing_the_provider_drops_a_result_already_queued() {
+    let (mut app, _) = water(CalcTask::OptFreq);
+    let before = app.tab.doc.clone();
+    app.tab.xtb.run.as_mut().unwrap().provider += 1;
+
+    event(&mut app, Event::Done(Ok(Arc::new(optfreq(&START, &MOVED)))));
+
+    assert!(!app.xtb_running());
+    assert_eq!(app.tab.doc, before);
+    let Some(Outcome::Failed(failed)) = app.xtb_outcome() else {
+        panic!("the Calculate card should explain why the result was dropped");
+    };
+    assert_eq!(
+        failed.explain(false).0,
+        "xTB result not applied · The page changed its xTB provider"
+    );
+}
+
+#[test]
+fn replacing_the_provider_keeps_a_model_no_run_waits_for() {
+    let mut app = waiting_under_a_replaced_provider();
+    app.tab.xtb.run.as_mut().unwrap().model = None;
+    finish_water(&mut app);
+    assert_eq!(app.tab.doc.models.len(), 1);
+}
+
 #[cfg(feature = "xtb")]
 #[test]
 fn a_waiting_cef3_run_inherits_the_refined_spin_when_unpaired_is_blank() {

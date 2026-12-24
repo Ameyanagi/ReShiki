@@ -20,6 +20,8 @@ use wasm_bindgen::{JsCast, prelude::*};
 mod ime;
 mod lifecycle;
 mod storage;
+mod xtb;
+pub(crate) use xtb::{calculate_xtb, xtb_available, xtb_generation};
 
 /// Remove recovery copies only after the browser's durable transaction succeeds.
 pub(crate) async fn discard_recovery(
@@ -144,6 +146,7 @@ struct Host {
     /// Cancels the latest in-flight `load` parse on supersession or teardown.
     load_cancel: Option<(u64, reshiki::browser_worker::Cancel)>,
     recovery_writes: Rc<RecoveryWrites>,
+    xtb: xtb::Provider,
     /// The drawing in front as of the last update.
     front: Option<Front>,
     on_tab_change: Option<js_sys::Function>,
@@ -1755,6 +1758,7 @@ pub fn destroy() -> Result<(), JsError> {
 /// Retire listeners, workers, print handoffs, owned DOM nodes and host state.
 pub(super) fn teardown() {
     recovery_writes().cancel.stop();
+    xtb::set_xtb(None);
     HELD_PASTE.take();
     window_clipboard::set_contents(None);
     reshiki::printing::close_dialog();

@@ -1426,7 +1426,8 @@ impl App {
     /// Context row commands, most important first: a short row folds them
     /// into ⋯ from the end. Selection commands come before global ones.
     pub(super) fn context_commands(&self) -> Vec<RowCommand> {
-        let xtb = !self.drawing_focus() && super::xtb::available();
+        let xtb = !self.drawing_focus() && super::xtb::can_calculate();
+        let reactions = xtb && super::xtb::available();
         let keyboard = self.keyboard_drawing_active();
         let mut commands = if keyboard {
             self.keyboard_drawing_commands()
@@ -1501,7 +1502,7 @@ impl App {
         if self.selected_model_view().is_none() {
             commands.extend(self.depth_commands());
         }
-        if xtb && self.xtb_scheme_selection() {
+        if reactions && self.xtb_scheme_selection() {
             let label = if self.selected_cycle().is_some() {
                 "Calculate cycle…"
             } else {
@@ -1513,7 +1514,7 @@ impl App {
                 message: super::xtb::ts::scheme::open_message(),
                 enabled: self.xtb_can_open_scheme(),
             });
-        } else if xtb
+        } else if reactions
             && let Some(arrow) = self
                 .selected_reaction_arrow()
                 .filter(|arrow| super::xtb::ts::review::reaction_arrow(&self.tab.doc, arrow.id))

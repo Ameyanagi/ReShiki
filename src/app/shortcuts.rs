@@ -303,7 +303,7 @@ pub(super) fn key_message(key: &Key, modified: &Key, mods: Modifiers) -> Option<
             "x" => Message::Copy(true),
             "v" => Message::Paste,
             "d" => Message::Shortcut(Action::CopyText("cdxml")),
-            "r" if super::xtb::available() => {
+            "r" if super::xtb::can_calculate() => {
                 Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::Rerun))
             }
             "j" => Message::Shortcut(Action::Join),

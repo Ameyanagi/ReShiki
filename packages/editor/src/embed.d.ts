@@ -1,4 +1,6 @@
 import type {
+  CalculateOptions,
+  CalculateResult,
   ChangeDetail,
   ChangeSource,
   DocumentOptions,
@@ -11,9 +13,14 @@ import type {
   SaveDetails,
   SaveHook,
   Theme,
+  XtbCalculateOptions,
+  XtbMethod,
+  XtbProvider,
 } from "./editor.js";
 
 export type {
+  CalculateOptions,
+  CalculateResult,
   ChangeDetail,
   ChangeSource,
   DocumentOptions,
@@ -25,6 +32,9 @@ export type {
   SaveDetails,
   SaveHook,
   Theme,
+  XtbCalculateOptions,
+  XtbMethod,
+  XtbProvider,
 };
 
 export interface EmbedOptions {
@@ -66,6 +76,14 @@ export interface EmbedOptions {
   onSave?: SaveHook;
   /** Opt-in host hook for Open, invoked via `postMessage` when provided. */
   onOpen?: OpenHook;
+  /** Optional host-supplied xTB provider (such as `createXtb()` from
+   * `@ameyanagi/reshiki-headless/xtb/browser` in `@next`). When provided, panel
+   * byte requests are bridged over `postMessage` to the host with cancellation
+   * and teardown handling, and `editor.calculate()` snapshots via `save("rsk")`
+   * and runs on the host provider. Rejects startup against an older frame that
+   * does not confirm xTB support. When omitted, no xTB traffic occurs and no
+   * engine is loaded. */
+  xtb?: XtbProvider;
   /** Font URLs, as for mount(); relative URLs resolve against this page. */
   fonts?: (string | URL)[];
   /** The CJK fallback's URL, or `false` for none, as for mount(). */

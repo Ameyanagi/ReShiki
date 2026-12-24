@@ -1,11 +1,13 @@
 // Optional checks against a built editor, with no server. Set RESHIKI_PLAYWRIGHT_MODULE
 // to Playwright's index.mjs if installed elsewhere. Pass browser names to select a subset.
+// Set RESHIKI_BROWSER_XTB=true at build and test time to exercise the optional provider.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 
 const playwright = await import(process.env.RESHIKI_PLAYWRIGHT_MODULE ?? "playwright");
 const origin = "https://editor.reshiki.test";
+const withXtb = process.env.RESHIKI_BROWSER_XTB === "true";
 // Playwright inserts exactly "body {}" to sync animations before WebKit screenshots.
 const policy =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA='; worker-src 'self' blob:; frame-src 'self' blob:; img-src 'self' blob: data:";
@@ -27,9 +29,10 @@ function serve(route) {
       body: "html,body,main,reshiki-editor { display:block; width:100%; height:100%; margin:0 }",
     });
   }
-  if (!/^\/(src|dist)\/.*\.(js|wasm)$/.test(url.pathname)) return route.abort();
+  const engine = withXtb && /^\/xtb\/[\w.]+\.(js|wasm)$/.test(url.pathname);
+  if (!engine && !/^\/(src|dist)\/.*\.(js|wasm)$/.test(url.pathname)) return route.abort();
   return route.fulfill({
-    path: join(import.meta.dirname, "..", url.pathname),
+    path: join(import.meta.dirname, engine ? "../../headless/dist" : "..", url.pathname),
     contentType: url.pathname.endsWith(".wasm") ? "application/wasm" : "text/javascript",
   });
 }
@@ -898,6 +901,54 @@ async function hostControls(page) {
   });
 }
 
+// The host API works on an immutable snapshot. A panel command goes through
+// the editor's job bridge and attaches the result to the open document.
+async function molecularCalculations(page) {
+  for (const mode of ["mount", "element", "embed"]) {
+    await page.goto(origin);
+    const shortcut = await page.evaluate(async (mode) => {
+      const { createXtb } = await import("/xtb/index.js");
+      const owner = document.querySelector("main");
+      const options = { xtb: createXtb(), cjkFont: false };
+      if (mode === "mount") {
+        const { mount } = await import("/src/editor.js");
+        window.editor = await mount(owner, options);
+      } else if (mode === "element") {
+        await import("/src/element.js");
+        const element = document.createElement("reshiki-editor");
+        element.setAttribute("cjk-font", "false");
+        element.xtb = options.xtb;
+        owner.append(element);
+        window.editor = element;
+        await element.ready;
+      } else {
+        const { embed } = await import("/src/embed.js");
+        window.editor = embed(owner, options);
+        await window.editor.ready;
+      }
+      await window.editor.load("CCO", "smiles");
+      return navigator.platform.includes("Mac") ? "Meta" : "Control";
+    }, mode);
+    const snapshot = await page.evaluate(async () => {
+      const before = await window.editor.save("rsk");
+      const result = await window.editor.calculate({ method: "gfn2", optimize: true });
+      const unchanged = before === (await window.editor.save("rsk"));
+      await window.editor.focus();
+      return { unchanged, atoms: result.numbers.length, converged: result.converged };
+    });
+    assert.deepEqual(snapshot, { unchanged: true, atoms: 9, converged: true });
+    await page.keyboard.press(shortcut + "+a");
+    await page.keyboard.press(shortcut + "+r");
+    await page.waitForFunction(
+      async () => JSON.parse(await window.editor.save("rsk")).science?.results?.length === 1,
+      null,
+      { polling: 300, timeout: 60000 },
+    );
+    if (mode === "element") await page.evaluate(() => window.editor.remove());
+    else await page.evaluate(() => window.editor.destroy());
+  }
+}
+
 const names = process.argv.slice(2);
 for (const name of names.length ? names : ["chromium", "webkit", "firefox"]) {
   assert.ok(["chromium", "webkit", "firefox"].includes(name), `Unknown browser: ${name}`);
@@ -929,6 +980,7 @@ for (const name of names.length ? names : ["chromium", "webkit", "firefox"]) {
     else await page.evaluate(() => window.editor.destroy());
     await fileWorker(page, name === "chromium");
     await hostControls(page);
+    if (withXtb) await molecularCalculations(page);
     assert.deepEqual(errors, []);
     console.log(`${name}: editor lifecycle checks passed`);
   } finally {

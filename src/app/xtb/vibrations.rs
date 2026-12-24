@@ -547,6 +547,17 @@ impl App {
 
     /// Ticks while a mode animates or a reaction search displays elapsed time.
     pub(in crate::app) fn xtb_subscription(&self) -> iced::Subscription<Message> {
+        // The browser's worker sends no ticks: the elapsed time goes on here.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(run) = &self.tab.xtb.run
+            && run.launch.is_some()
+        {
+            return iced::time::every(Duration::from_millis(250))
+                .with(run.serial)
+                .map(|(serial, _)| {
+                    Message::Xtb(super::Action::Event(serial, super::run::Event::Tick))
+                });
+        }
         if self.xtb_vibrations_ticking() {
             iced::time::every(TICK).map(|_| Message::Xtb(super::Action::Vibrations(Action::Tick)))
         } else if self.xtb_irc_playing() {

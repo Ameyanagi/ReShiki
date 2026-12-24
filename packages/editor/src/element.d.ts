@@ -1,4 +1,14 @@
-import type { ChangeDetail, Editor } from "./editor.js";
+import type {
+  CalculateOptions,
+  CalculateResult,
+  ChangeDetail,
+  Editor,
+  XtbCalculateOptions,
+  XtbMethod,
+  XtbProvider,
+} from "./editor.js";
+
+export type { CalculateOptions, CalculateResult, XtbCalculateOptions, XtbMethod, XtbProvider };
 
 /** `<reshiki-editor src="…" format="…" name="…" read-only theme="…" fonts="…" cjk-font="…">`,
  * defined by importing `@ameyanagi/reshiki/element`. `name` sets the initial
@@ -24,11 +34,17 @@ import type { ChangeDetail, Editor } from "./editor.js";
  * `beforeload` {@link BeforeLoadEvent}; `preventDefault()` keeps the current
  * drawing. A `src` that cannot be loaded fires `error` and keeps it too. */
 export class ReshikiEditor extends HTMLElement {
+  /** Optional host-supplied xTB provider (`runJob`, `calculate`, or both).
+   * May be set before or after the element connects; setting `undefined` or
+   * `null` clears it. */
+  get xtb(): XtbProvider | undefined;
+  set xtb(value: XtbProvider | null | undefined);
   /** Resolves once the editor runs. */
   readonly ready: Promise<Editor>;
   load: Editor["load"];
   save: Editor["save"];
   exportImage: Editor["exportImage"];
+  calculate: Editor["calculate"];
   documents: Editor["documents"];
   markSaved: Editor["markSaved"];
   undo: Editor["undo"];

@@ -235,6 +235,9 @@ impl App {
         let Some(job) = self.tab.model_job.take_if(|job| job.key == key) else {
             return Task::none();
         };
+        if let Some(reason) = self.xtb_model_refused(key) {
+            return self.xtb_model_finished(key, Some(reason));
+        }
         if let Err(reason) = self.model_job_applies(&job) {
             return self.xtb_model_finished(key, Some(reason));
         }
@@ -1271,7 +1274,7 @@ impl App {
         };
         let atoms = model.linked_ids(&self.tab.doc);
         if self.pending(&atoms).is_some()
-            || (super::xtb::available() && self.xtb_palette_can_repeat_stale(&atoms))
+            || (super::xtb::can_calculate() && self.xtb_palette_can_repeat_stale(&atoms))
         {
             return base.into();
         }

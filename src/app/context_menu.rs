@@ -300,7 +300,7 @@ impl App {
                     submenu("Tilt", Page::Tilt),
                     submenu("Show as", Page::Model),
                 ];
-                if !self.drawing_focus() && super::xtb::available() {
+                if !self.drawing_focus() && super::xtb::can_calculate() {
                     entries.push(submenu("Calculate", Page::Calculate));
                 }
                 entries.extend([
@@ -368,6 +368,8 @@ impl App {
                 use super::xtb::{Action, CalcTask, Entry};
                 let idle = !self.tab.busy && !self.xtb_running();
                 CalcTask::ALL
+                    .into_iter()
+                    .filter(|&task| super::xtb::offers(task))
                     .map(|task| {
                         command(
                             task.label(),
@@ -375,7 +377,7 @@ impl App {
                             idle,
                         )
                     })
-                    .into()
+                    .collect()
             }
             Page::Properties => self.property_entries(),
             Page::Purpose => reshiki::purpose::Purpose::ALL
@@ -1006,15 +1008,16 @@ impl App {
             }
         }
         // Builds that cannot calculate hide it, as they hide Run.
-        if !self.drawing_focus() && super::xtb::available() {
-            if self.selected_cycle().is_none() && self.xtb_scheme_selection() {
+        if !self.drawing_focus() && super::xtb::can_calculate() {
+            let reactions = super::xtb::available();
+            if reactions && self.selected_cycle().is_none() && self.xtb_scheme_selection() {
                 entries.push(command(
                     "Calculate scheme…",
                     super::xtb::ts::scheme::open_message(),
                     self.xtb_scheme_open_action().is_some(),
                 ));
             }
-            if let Some(arrow) = self.context_calculate_reaction_arrow() {
+            if reactions && let Some(arrow) = self.context_calculate_reaction_arrow() {
                 entries.push(command(
                     "Calculate",
                     Message::Xtb(super::xtb::Action::Ts(super::xtb::ts::Action::Calculate(

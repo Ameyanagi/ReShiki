@@ -1213,8 +1213,9 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Xtb(action) => {
             use super::xtb::Action;
             match action {
+                Action::Event(..) => Some(Completion::Xtb),
                 #[cfg(not(target_arch = "wasm32"))]
-                Action::Event(..) | Action::Search(..) => Some(Completion::Xtb),
+                Action::Search(..) => Some(Completion::Xtb),
                 Action::Esp(super::xtb::esp::Action::Done(..)) => Some(Completion::Xtb),
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::Esp(super::xtb::esp::Action::Progress(..)) => Some(Completion::Xtb),

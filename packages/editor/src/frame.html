@@ -45,6 +45,22 @@
         "redo",
         "focus",
       ]);
+      const MAX_PENDING_XTB_JOBS = 8;
+      const MAX_XTB_REQUEST_BYTES = 4 * 1024 * 1024;
+      const MAX_XTB_REPLY_BYTES = 64 * 1024 * 1024;
+      const isUint8Array = (value) =>
+        value instanceof Uint8Array ||
+        (ArrayBuffer.isView(value) &&
+          Object.prototype.toString.call(value) === "[object Uint8Array]");
+      const toUint8Array = (value) =>
+        value instanceof Uint8Array
+          ? value
+          : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      const abortError = (message = "The xTB job was aborted") => {
+        const error = new Error(message);
+        error.name = "AbortError";
+        return error;
+      };
       const validOrigin = (value) => {
         if (typeof value !== "string" || !value || value === "null") return undefined;
         try {
@@ -149,15 +165,18 @@
         : new Set();
       const pendingHooks = new Map();
       let nextHook = 0;
+      let pendingXtb = 0;
       let crashed = false;
       let crashMessage = "";
       const errorMessage = (error, fallback) =>
         (error instanceof Error ? error.message : error != null ? String(error) : "") || fallback;
       const rejectPendingHooks = (message) => {
-        for (const { reject } of pendingHooks.values()) {
+        const entries = [...pendingHooks.values()];
+        pendingHooks.clear();
+        for (const { reject, cleanup } of entries) {
+          cleanup?.();
           reject(new Error(message));
         }
-        pendingHooks.clear();
       };
       const reportCrash = (error) => {
         if (crashed) return;
@@ -172,6 +191,70 @@
         return new Promise((resolve, reject) => {
           pendingHooks.set(hookId, { resolve, reject });
           post({ ...payload, hookId });
+        });
+      };
+      const callXtbHook = (request, signal) => {
+        if (crashed) return Promise.reject(new Error(crashMessage));
+        if (signal?.aborted) {
+          return Promise.reject(signal.reason ?? abortError());
+        }
+        if (!isUint8Array(request)) {
+          return Promise.reject(new TypeError("xTB request must be a Uint8Array"));
+        }
+        const rawPayload = toUint8Array(request);
+        if (rawPayload.byteLength > MAX_XTB_REQUEST_BYTES) {
+          return Promise.reject(new RangeError("xTB request exceeds 4 MiB"));
+        }
+        if (pendingXtb >= MAX_PENDING_XTB_JOBS) {
+          return Promise.reject(new Error("Too many concurrent xTB requests"));
+        }
+        const payload =
+          rawPayload.constructor === Uint8Array &&
+          rawPayload.byteOffset === 0 &&
+          rawPayload.byteLength === rawPayload.buffer.byteLength
+            ? rawPayload
+            : new Uint8Array(rawPayload);
+        const hookId = ++nextHook;
+        pendingXtb += 1;
+        return new Promise((resolve, reject) => {
+          let cleaned = false;
+          const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            pendingXtb -= 1;
+            signal?.removeEventListener?.("abort", onAbort);
+          };
+          const onAbort = () => {
+            if (!pendingHooks.delete(hookId)) return;
+            cleanup();
+            post({ hook: "xtb-cancel", hookId });
+            reject(signal.reason ?? abortError());
+          };
+          pendingHooks.set(hookId, {
+            resolve: (result) => {
+              if (!isUint8Array(result)) {
+                reject(new TypeError("xtb.runJob must return a Uint8Array"));
+                return;
+              }
+              const bytes = toUint8Array(result);
+              if (bytes.byteLength > MAX_XTB_REPLY_BYTES) {
+                reject(new RangeError("xTB response exceeds 64 MiB"));
+                return;
+              }
+              resolve(bytes);
+            },
+            reject,
+            cleanup,
+          });
+          signal?.addEventListener?.("abort", onAbort, { once: true });
+          try {
+            post({ hook: "xtb", hookId, request: payload });
+          } catch (error) {
+            if (pendingHooks.delete(hookId)) {
+              cleanup();
+              reject(error);
+            }
+          }
         });
       };
       let mounted;
@@ -197,7 +280,11 @@
           post(mounted ? { event: "tab", id, dirty: mounted.isDirty() } : { event: "tab", id });
         },
         onError: (error) => {
-          if (!crashed) post({ event: "fonterror", error: String(error?.message ?? error) });
+          if (!crashed)
+            post({
+              event: "fonterror",
+              error: String(error?.message ?? error),
+            });
         },
         onCrash: (error) => reportCrash(error),
       };
@@ -206,7 +293,12 @@
       if (theme !== undefined) mountOptions.theme = theme;
       if (hooks.has("save")) {
         mountOptions.onSave = async (format, bytes, details) => {
-          const saved = await callHook({ hook: "save", format, bytes, details });
+          const saved = await callHook({
+            hook: "save",
+            format,
+            bytes,
+            details,
+          });
           if (typeof saved !== "boolean") {
             throw new TypeError("onSave must return a boolean");
           }
@@ -216,12 +308,18 @@
       if (hooks.has("open")) {
         mountOptions.onOpen = () => callHook({ hook: "open" });
       }
+      if (hooks.has("xtb")) {
+        mountOptions.xtb = {
+          runJob: (request, { signal } = {}) => callXtbHook(request, signal),
+        };
+      }
       const CAPABILITIES = Symbol.for("reshiki.capabilities");
       const ready = mount(editorElement, mountOptions).then((editor) => {
         const caps = editor?.[CAPABILITIES];
         const unsupported = [];
         if (readOnly === true && caps?.readOnly !== true) unsupported.push("readOnly");
         if (theme !== undefined && caps?.theme !== true) unsupported.push("theme");
+        if (hooks.has("xtb") && caps?.xtb !== true) unsupported.push("xtb");
         if (unsupported.length) {
           try {
             editor?.destroy?.();
@@ -252,6 +350,7 @@
             hooks: {
               save: hooks.has("save"),
               open: hooks.has("open"),
+              xtb: hooks.has("xtb") && caps?.xtb === true,
             },
           });
         },
@@ -270,10 +369,16 @@
           typeof data.hookId === "number" &&
           pendingHooks.has(data.hookId)
         ) {
-          const { resolve, reject } = pendingHooks.get(data.hookId);
+          const { resolve, reject, cleanup } = pendingHooks.get(data.hookId);
           pendingHooks.delete(data.hookId);
-          if ("error" in data) reject(new Error(data.error));
-          else resolve(data.result);
+          cleanup?.();
+          if ("error" in data) {
+            const error = new Error(data.error);
+            if (typeof data.errorName === "string" && data.errorName) error.name = data.errorName;
+            reject(error);
+          } else {
+            resolve(data.result);
+          }
           return;
         }
         if (!METHODS.has(data?.method)) return;

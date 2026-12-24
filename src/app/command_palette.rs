@@ -746,7 +746,7 @@ impl App {
             _ => 0,
         };
         let prefer_selection = !typed.is_empty() && !self.tab.selected.is_empty();
-        let use_outcome_titles = super::xtb::available()
+        let use_outcome_titles = super::xtb::can_calculate()
             && prefer_selection
             && !reshiki::editing::ELEMENTS.contains(&typed.as_str());
         let normalized = search::normalize_spelling(&typed);
