@@ -1,6 +1,6 @@
 # xTB worker protocol
 
-xTB calculations run in a child process of the application executable,
+On desktop, xTB calculations run in a child process of the application executable,
 `reshiki --xtb-worker`, started by the client in `crates/xtb-worker`. An xTB child
 holds one molecule and can start each SCF from the previous wavefunction.
 An ML Potential (MLIP) child can open successive structures and reuse the
@@ -15,6 +15,21 @@ gradients, charges, multipole moments, bond orders, orbitals with their basis,
 Hessians with vibrational analysis and thermochemistry. The client and
 the worker are always the same executable, so there is no version
 negotiation: a frame of any other version is a protocol error.
+
+## Browser preview
+
+The optional `@ameyanagi/reshiki-headless/xtb/browser` entry creates a dedicated
+module worker on the first request. `createXtb().openSession()` exposes
+`exchange(frame, { signal })`. Send one complete v3 request per call, including
+the header below. The returned byte array contains the response frame and all
+its binary frames in order. Wait for each reply before sending the next request.
+This uses the same request reader, dispatcher and calculation engine as desktop.
+
+The browser supports GFN2-xTB, GFN-FF and g-xTB. Use one thread, at most
+256 MiB of worker heap and up to 128 atoms, or 40 with a Hessian. These limits
+include hydrogens. Send `close` for the final reply or call `session.close()`
+to stop immediately. Aborting a request or reaching its deadline terminates
+that worker. Other sessions keep their own molecule and SCF history.
 
 ## Frames
 
