@@ -80,6 +80,13 @@ const split = reply.indexOf(10);
 const report = decode(reply.subarray(0, split)).Ok;
 assert.equal(report.computed.hessian_method, "analytic");
 assert.equal(reply.length - split - 1, (81 + 27 + 27) * 8);
+// The editor supplies the solvent. Only g-xTB needs the GFN2 correction.
+const solvent = { model: "alpb", name: "water" };
+for (const method of ["gfn2", "gxtb"]) {
+  const bytes = runJob(encode({ ...editorRequest, method, frequencies: false, solvent }));
+  const settings = decode(bytes.subarray(0, bytes.indexOf(10))).Ok.computed.settings;
+  assert.equal(settings.solvent.correction, method === "gxtb" ? "gfn2" : undefined);
+}
 const protocol = new Protocol();
 const hello = encode({ id: 1, op: "hello" });
 const request = Buffer.alloc(16 + hello.length);

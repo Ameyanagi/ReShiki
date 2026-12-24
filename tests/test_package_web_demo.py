@@ -30,6 +30,53 @@ def parse_service_worker_header(source: str) -> tuple[str, list[str], str]:
     return match[1], json.loads(match[2]), source[match.end() :]
 
 
+@unittest.skipUnless(shutil.which("node"), "The preview publisher runs under Node")
+class BrowserXtbPackageTests(unittest.TestCase):
+    def test_only_a_web_preview_can_expose_the_engine_and_its_matching_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            script = root / "scripts/prepare_browser_xtb.mjs"
+            shutil.copy(ROOT / "scripts" / script.name, script)
+            package = root / "packages/headless"
+            dist = package / "dist/xtb"
+            (dist / "licenses").mkdir(parents=True)
+            manifest = package / "package.json"
+            shutil.copy(ROOT / "packages/headless/package.json", manifest)
+            original = json.loads(manifest.read_text())
+            for name in (
+                "index.js",
+                "index.d.ts",
+                "worker.js",
+                "reshiki_xtb_web.js",
+                "reshiki_xtb_web_bg.wasm",
+            ):
+                (dist / name).touch()
+            notices = dist / "licenses/THIRD-PARTY-NOTICES.txt"
+            notices.write_text(
+                "\n".join(f"licenses/axtb/{f.name}" for f in (ROOT / "licenses/axtb").iterdir())
+            )
+
+            stable = subprocess.run(["node", script, "0.18.0"], capture_output=True)
+            self.assertNotEqual(stable.returncode, 0)
+            self.assertEqual(json.loads(manifest.read_text()), original)
+            self.assertFalse((dist / "SOURCE.txt").exists())
+
+            version = "0.18.1-0.web.123456"
+            subprocess.run(["node", script, version], check=True)
+            preview = json.loads(manifest.read_text())
+            self.assertEqual(preview["license"], "(MIT OR Apache-2.0) AND LGPL-3.0-or-later")
+            self.assertEqual(
+                preview["exports"].pop("./xtb/browser"),
+                {"types": "./dist/xtb/index.d.ts", "default": "./dist/xtb/index.js"},
+            )
+            self.assertEqual(preview["exports"], original["exports"])
+            self.assertIn(
+                f"https://github.com/Ameyanagi/ReShiki/releases/download/web-demo/reshiki-{version}-source.tar.gz",
+                (dist / "SOURCE.txt").read_text(),
+            )
+
+
 @unittest.skipUnless(
     os.name == "posix"
     and all(shutil.which(tool) for tool in ["bun", "bash", "perl", "shasum", "gzip", "tar"]),
