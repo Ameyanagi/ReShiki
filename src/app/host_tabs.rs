@@ -138,8 +138,8 @@ impl App {
 
     /// As `host_load`, but only over a drawing with nothing to lose: no unsaved
     /// change, no text or atom label being typed, no equipment, join,
-    /// optimization, tube bend, cycle layout, drawing style or color theme
-    /// waiting to be applied, and no pending insertion, paste or drawing import.
+    /// optimization, tube bend, cycle layout, page setup, drawing style or color
+    /// theme waiting to be applied, and no pending insertion, paste or drawing import.
     pub(super) fn host_load_protected(
         &mut self,
         doc: Document,
@@ -152,8 +152,9 @@ impl App {
             || self.tab.equipment_authoring.is_some()
             || self.tab.joining.is_some()
             || self.tab.optimization.is_some()
-            || self.tube_bend_preview().is_some()
+            || self.tube_bend_edited()
             || self.tab.cycle_inputs.proposal.is_some()
+            || self.tab.pages.editor.as_ref().is_some_and(|e| e.edited())
             || self.tab.styles.editor.as_ref().is_some_and(|e| e.edited())
             || self
                 .theme_library
@@ -477,6 +478,34 @@ mod tests {
             assert!(app.tab.styles.editor.is_some());
             // An editor only opened has nothing to lose.
             let _ = app.update(Message::DrawingStyle(Action::Open));
+            assert_eq!(
+                app.host_load_protected(molecule("O"), vec![], None, &front),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn protected_load_preserves_unapplied_page_setup() {
+        use super::super::pages::{Action, Field};
+        for (field, value) in [
+            (Field::Width, "250"),
+            (Field::Top, "7.5"),
+            (Field::Columns, "2"),
+            (Field::Rows, ""),
+        ] {
+            let (mut app, ..) = two_tabs();
+            let _ = app.update(Message::Pages(Action::Open));
+            let front = app.host_front();
+            let _ = app.update(Message::Pages(Action::Input(field, value.into())));
+            assert!(!app.dirty());
+            assert_eq!(
+                app.host_load_protected(molecule("O"), vec![], None, &front),
+                Err("The drawing has unsaved changes".into()),
+                "{field:?}"
+            );
+            assert!(app.tab.pages.editor.is_some());
+            let _ = app.update(Message::Pages(Action::Open));
             assert_eq!(
                 app.host_load_protected(molecule("O"), vec![], None, &front),
                 Ok(())

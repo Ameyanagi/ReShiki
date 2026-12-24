@@ -79,6 +79,34 @@ fn input_finished(token: Token, field: Field, unfocused: bool) -> Message {
 }
 
 #[test]
+fn protected_load_preserves_bend_inputs_without_a_preview() {
+    let mut app = source();
+    app.tab.saved = app.tab.doc.clone();
+    let target = menu(&mut app);
+    let _ = app.update(message(Action::Begin(target)));
+    let token = app.current_tube_bend().unwrap().input_token;
+    let front = app.host_front();
+    let load = |app: &mut App| app.host_load_protected(Document::default(), vec![], None, &front);
+    let refused = Err("The drawing has unsaved changes".into());
+    let _ = app.update(message(Action::Input(token, Field::Angle, "-".into())));
+    assert!(app.tube_bend_preview().is_none());
+    assert!(!app.dirty());
+    assert_eq!(load(&mut app), refused);
+    assert_eq!(app.current_tube_bend().unwrap().angle, "-");
+
+    let _ = app.update(input_finished(token, Field::Angle, true));
+    let radius = app.current_tube_bend().unwrap().radius.clone();
+    let _ = app.update(message(Action::Input(token, Field::Radius, "18".into())));
+    let _ = app.update(input_finished(token, Field::Radius, true));
+    assert!(app.tube_bend_preview().is_none());
+    assert!(!app.dirty());
+    assert_eq!(load(&mut app), refused);
+    let _ = app.update(message(Action::Input(token, Field::Radius, radius)));
+    let _ = app.update(input_finished(token, Field::Radius, true));
+    assert_eq!(load(&mut app), Ok(()));
+}
+
+#[test]
 fn context_bend_uses_the_exact_hit_and_world_click_even_in_an_expanded_group() {
     let mut app = source();
     let target = menu(&mut app);
