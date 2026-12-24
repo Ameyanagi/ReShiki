@@ -60,6 +60,13 @@ fn frame(mut doc: Document, limit: usize) -> Result<Frame, String> {
         return Err("Browser xTB needs one connected molecule".into());
     }
     let (charge, multiplicity) = science::drawn_state(&doc, atom);
+    // An edit can leave the previous generated model linked to the drawing.
+    // Rebuild it only in this snapshot, as the panel does for a new run.
+    if let [model] = doc.models.as_slice()
+        && model.is_stale(&doc)
+    {
+        doc.models.clear();
+    }
     match doc.models.as_slice() {
         [] => {
             let prepared = Prepared::starting(&doc, &[], Mode::Strict)
@@ -172,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn drawing_keeps_the_saved_water_geometry() {
+    fn drawing_keeps_saved_coordinates_until_the_molecule_changes() {
         let mut doc = Document::default();
         let id = doc.add_atom("O", Point::default());
         let model = Model3d::new(
@@ -205,5 +212,18 @@ mod tests {
             [[3., 1., 0.], [3., 1., 1.], [3., 2., -0.25]]
         );
         assert_eq!(frame.drawing_atoms, [Some(id), None, None]);
+
+        // Add a carbon to the drawing. The saved water model is still linked
+        // to the oxygen, but the next snapshot should calculate methanol.
+        let carbon = doc.add_atom("C", Point::new(42., 0.));
+        doc.add_bond(id, carbon, 1, "plain");
+        let edited = String::from_utf8(doc.file_json().unwrap()).unwrap();
+        let frame = from_drawing(&edited, MAX_ATOMS).unwrap();
+        assert_eq!(frame.numbers, [8, 6, 1, 1, 1, 1]);
+        assert!(
+            from_drawing(&edited, 5)
+                .unwrap_err()
+                .contains("including hydrogens")
+        );
     }
 }
