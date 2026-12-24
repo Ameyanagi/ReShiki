@@ -76,6 +76,32 @@ fn axtb_gxtb_uses_valence_occupations_in_both_ao_representations() {
 }
 
 #[test]
+fn oversized_axtb_basis_keeps_charge_and_spin_without_shapes() {
+    // Each Cartesian d shell expands to six AO rows but only five MO levels.
+    let shells = reshiki_qcdata::MAX_BASIS_FUNCTIONS / 6 + 1;
+    let levels = shells * 5;
+    let mut input = String::from(
+        "[Molden Format]\n[Title]\naxtb 0.3.0 gxtb-v2.0.1\n[Atoms] AU\nCl 1 17 0 0 0\n[GTO]\n1 0\n",
+    );
+    input.push_str(&"d 1\n1 1\n".repeat(shells));
+    input.push_str("[6D]\n[MO]\n");
+    // Cl+ has six valence electrons, with two unpaired in this triplet.
+    for (spin, occupied) in [("Alpha", 4), ("Beta", 2)] {
+        input.push_str(&format!("Ene=-1\nSpin={spin}\nOccup=1\n1 1\n").repeat(occupied));
+        input.push_str(&format!("Ene=1\nSpin={spin}\nOccup=0\n").repeat(levels - occupied));
+    }
+    let file = modified(&input);
+    let frame = &file.jobs[0].result_step().unwrap().frame;
+    assert_eq!((frame.charge, frame.multiplicity), (1, 3));
+    let mos = orbitals(&file);
+    assert_eq!(mos.core_electrons, [10]);
+    assert_eq!(mos.alpha.energies_hartree.len(), levels);
+    assert!(mos.basis.is_none() && mos.alpha.rows.is_empty());
+    assert_eq!(file.warnings.len(), 1, "{:?}", file.warnings);
+    assert!(file.warnings[0].starts_with("Orbital shapes left out"));
+}
+
+#[test]
 fn only_verified_axtb_headers_and_shell_flags_enable_higher_shells() {
     let full = text("axtb/HCl-sph.molden");
     for unverified in [

@@ -76,9 +76,12 @@ struct Atoms {
 }
 
 struct GaussianBasis {
-    // Keep the true AO count after dropping an oversized basis, to check sparse indices.
     basis: Option<BasisSet>,
+    // Sparse indices and axtb occupations still need the complete shell counts
+    // when the basis is too large to retain orbital shapes.
     n_ao: usize,
+    n_spherical: usize,
+    max_l: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -244,8 +247,8 @@ pub(super) fn read(
         } else {
             basis.as_ref().map(|b| b.n_ao)
         };
-    if let Some(b) = basis.as_ref().and_then(|b| b.basis.as_ref())
-        && axtb_gxtb(&sections, b)
+    if let Some(b) = &basis
+        && axtb_gxtb(&sections, b.max_l)
     {
         if matches!(writer, Writer::Other)
             && program.as_deref() == Some("xtb")
@@ -254,7 +257,7 @@ pub(super) fn read(
             writer = Writer::Axtb;
             program = Some("axtb".into());
             // Cartesian export expands the AO rows, not the number of MOs.
-            spectrum_size = Some(b.shells.iter().map(|s| 2 * usize::from(s.l) + 1).sum());
+            spectrum_size = Some(b.n_spherical);
             if core.is_empty() {
                 core = binding.atoms.iter().map(|&(z, _)| gxtb_core(z)).collect();
             }
@@ -776,6 +779,8 @@ fn read_basis(
     let mut centre = None;
     let mut shells = Some(Vec::new());
     let mut n_ao = 0usize;
+    let mut n_spherical = 0;
+    let mut max_l = 0;
     while let Some(line) = lines.next() {
         if line.text.trim().is_empty() {
             centre = None;
@@ -870,10 +875,12 @@ fn read_basis(
                 }
             }
             shell.validate(atoms.geometry.atoms.len())?;
+            n_ao = n_ao
+                .checked_add(shell.n_functions())
+                .ok_or_else(|| Error::Unsupported("Too many Molden basis functions".into()))?;
+            n_spherical += 2 * usize::from(shell.l) + 1;
+            max_l = max_l.max(shell.l);
         }
-        n_ao = n_ao
-            .checked_add(shell.n_functions() + p_shell.as_ref().map_or(0, Shell::n_functions))
-            .ok_or_else(|| Error::Unsupported("Too many Molden basis functions".into()))?;
         if n_ao > MAX_BASIS_FUNCTIONS {
             shells = None;
         }
@@ -888,6 +895,8 @@ fn read_basis(
     Ok(GaussianBasis {
         basis: shells.map(|shells| BasisSet { shells }),
         n_ao,
+        n_spherical,
+        max_l,
     })
 }
 
@@ -1020,6 +1029,7 @@ fn finish_mo(
     } else if let Some(GaussianBasis {
         basis: Some(basis),
         n_ao,
+        ..
     }) = basis
     {
         if n_ao
@@ -1507,7 +1517,7 @@ fn read_geometry_energies(section: &Section<'_>) -> Result<Vec<f64>, Error> {
 // Match the driver title and the separate shell flags that axtb emits for
 // the highest angular momentum present. Neither a generic xTB label nor the
 // spelling of the method alone identifies the coefficient convention.
-fn axtb_gxtb(sections: &[Section<'_>], basis: &BasisSet) -> bool {
+fn axtb_gxtb(sections: &[Section<'_>], max_l: u8) -> bool {
     let Some(title) = sections.iter().find(|s| s.name == "TITLE") else {
         return false;
     };
@@ -1525,10 +1535,10 @@ fn axtb_gxtb(sections: &[Section<'_>], basis: &BasisSet) -> bool {
         return false;
     }
     let has = |name| sections.iter().any(|s| s.name == name);
-    match basis.shells.iter().map(|s| s.l).max() {
-        Some(0 | 1) => true,
-        Some(2) => has("5D") || has("6D"),
-        Some(3) => has("5D") && has("7F") || has("6D") && has("10F"),
+    match max_l {
+        0 | 1 => true,
+        2 => has("5D") || has("6D"),
+        3 => has("5D") && has("7F") || has("6D") && has("10F"),
         _ => false,
     }
 }
