@@ -55,6 +55,14 @@ pub async fn run(job: String, request: Vec<u8>) -> Result<Vec<u8>, String> {
             let request = reshiki::browser_render::install_fonts(&request)?;
             reshiki::clipboard::worker_respond(request).await
         }
+        // The engine-backed xTB prototype job: only the xtb-engine feature
+        // links the axtb engine, and the ordinary browser build keeps
+        // answering "Unknown worker job xtb" exactly as before.
+        #[cfg(feature = "xtb-engine")]
+        "xtb" => {
+            reshiki_process_heap::begin(reshiki_xtb_worker::browser::HEAP_BYTES);
+            reshiki_xtb_worker::browser::respond(&request)
+        }
         _ => Err(format!("Unknown worker job {job}")),
     }
 }
