@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createXtb, xtbAssets } from "../src/index.js";
+import { createXtb, xtbAssets, xtbNoticesUrl } from "../src/index.js";
 
 const original = globalThis.Worker;
 const workers: Probe[] = [];
@@ -42,6 +42,7 @@ test("lazy worker, advertised assets and a single optimization request", async (
   const [worker] = workers;
   expect(worker.options.type).toBe("module");
   expect(xtbAssets()).toContain(String(worker.url));
+  expect(xtbNoticesUrl).toBe(new URL("NOTICE.txt", worker.url).href);
   expect(worker.request.operation).toBe("calculate");
   expect(JSON.parse(new TextDecoder().decode(worker.request.input))).toEqual({
     input: "CCO",
