@@ -310,14 +310,6 @@ def syntax_cases(emit):
         "M  LIN  1   1   2   2   0",
     ):
         emit(f"v2 record/{record}", block([atom_line(), atom_line()], properties=(record,)))
-    emit(
-        "v2 link node",
-        block(
-            [atom_line("O"), atom_line(), atom_line("N")],
-            ["  1  2  1  0", "  2  3  1  0"],
-            ["M  LIN  1   2   3   1   3"],
-        ),
-    )
     for record, values in (
         ("SUB", (-1, 0, 1)),
         ("UNS", (0, 1, 2)),
@@ -490,6 +482,15 @@ def cases(emit):
     if source:
         for path in sorted((Path(source) / "Code/GraphMol/FileParsers/test_data").glob("*.mol")):
             emit(f"source/{path.name}", path.read_text(errors="replace"))
+    # Append cases to preserve the RXN participant rotation and drawing sample.
+    emit(
+        "v2 link node",
+        block(
+            [atom_line("O"), atom_line(), atom_line("N")],
+            ["  1  2  1  0", "  2  3  1  0"],
+            ["M  LIN  1   2   3   1   3"],
+        ),
+    )
 
 
 if __name__ == "__main__":
