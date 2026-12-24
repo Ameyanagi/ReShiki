@@ -277,11 +277,15 @@ background. Set `background: "#ffffff"` for white.
     file that names PySCF only in its title is not);
   - pure d and f shells from ORCA's `orca_2mkl` (not its Cartesian d and f,
     nor g);
+  - pure or Cartesian d and f shells from axtb 0.2.0 and 0.3.0 with
+    `gxtb-v1.1` or `gxtb-v2.0.1`. Keep the driver's title and shell flags
+    intact. ReShiki uses the valence electron count to infer charge from
+    a complete set of orbitals;
   - every shell of a file whose producer is not named, by the Molden
     convention.
 
-  Other files open with their levels and energies only: g-xTB (it puts d
-  shells on carbon), GFN2 with heavier elements, Gaussian, Psi4 and other
+  Some files open with their levels and energies only. These include
+  other g-xTB writers, GFN2 with heavier elements, Gaussian, Psi4 and other
   named programs with d, f or g shells, and ORCA without the `orca_2mkl`
   title. `scene.warnings` says why, and showing a level rejects with `failed`.
 

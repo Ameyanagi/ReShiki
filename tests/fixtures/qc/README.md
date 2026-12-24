@@ -104,6 +104,26 @@ an Apache-2.0 tool. The generated data is offered under ReShiki's MIT OR
 Apache-2.0 licence. The two mixed water exports transform selected angular
 momenta of the pure cc-pVQZ calculation to Cartesian shells.
 
+## axtb (`axtb/`)
+
+These are local calculation outputs from [axtb 0.3.0](https://github.com/Ameyanagi/axtb/tree/ffa88b667964563f594d531bed9cb5e2f69b3753).
+The inputs below were written for ReShiki. No upstream fixtures were copied.
+The files include g-xTB basis data. Keep axtb's [LGPL-3.0-or-later
+terms](../../../licenses/axtb/COPYING.LESSER), [notice](../../../licenses/axtb/NOTICE)
+and [source record](../../../licenses/axtb/SOURCE) with that data.
+
+For each row write an XYZ file with the indicated atoms in Å. Run
+`axtb NAME.xyz OPTIONS --molden=NAME-sph.molden` for the pure file. Use
+`--molden=NAME-cart.molden --molden-cartesian` for the Cartesian file.
+The two right columns give the first 12 hex digits of the SHA-256 hashes of
+the checked-in outputs. Orbital signs may differ on regeneration.
+
+| Name | Atoms in order | Options | Pure | Cartesian |
+| --- | --- | --- | --- | --- |
+| HCl | `Cl 0 0 0`, `H .95 .64 .57` | `--method gxtb-v1.1 --conventions gxtb --chrg 0` | `30aacaee6b3a` | `c3472f2902f3` |
+| Ce | `Ce 0 0 0` | `--method gxtb-v2.0.1 --chrg 4` | `35c3e62f7b3a` | `62cb84964f85` |
+| Cl | `Cl 0 0 0` | `--method gxtb-v2.0.1 --chrg 0 --uhf 1` | — | `148d9c806940` |
+
 ## Signed orbital references (`reference/`)
 
 The same script generates signed MO values at 32 fixed points in bohr, ordered
@@ -123,6 +143,7 @@ under ReShiki's MIT OR Apache-2.0 licence.
 | `orca611_water_tzvp.txt`   | PySCF pure AO evaluation using the ORCA convention established by implied overlap.             |
 | `orca611_h2co_tddft.txt`   | PySCF pure AO evaluation using the ORCA convention established by implied overlap.             |
 | `orca_ch3f_pbe0.txt`       | PySCF pure AO evaluation using the ORCA convention established by implied overlap.             |
+| `axtb-*.txt`               | PySCF reads the five Molden files above and evaluates the alpha orbitals. Regenerate with `uv run scripts/qc_orbital_reference.py --axtb`. |
 
 ## ReShiki (`reshiki/`)
 
