@@ -1484,7 +1484,7 @@ fn replacing_the_provider_drops_a_result_already_queued() {
     };
     assert_eq!(
         failed.explain(false).0,
-        "xTB result not applied · The page changed its xTB provider"
+        "Result not applied · The page changed its xTB provider"
     );
 }
 

@@ -1569,7 +1569,7 @@ impl App {
             // An answer queued before the page replaced its provider.
             run::Event::Done(_) if run.provider != browser::provider() => {
                 self.xtb_fail(state::Failure::Other(format!(
-                    "xTB result not applied · {PROVIDER_CHANGED}"
+                    "Result not applied · {PROVIDER_CHANGED}"
                 )));
             }
             run::Event::Done(result) => match result.and_then(|report| pending(run, &report)) {
