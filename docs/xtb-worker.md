@@ -25,11 +25,14 @@ the header below. The returned byte array contains the response frame and all
 its binary frames in order. Wait for each reply before sending the next request.
 This uses the same request reader, dispatcher and calculation engine as desktop.
 
-The browser supports GFN2-xTB, GFN-FF and g-xTB. Use one thread, at most
-256 MiB of worker heap and up to 128 atoms, or 40 with a Hessian. These limits
-include hydrogens. Send `close` for the final reply or call `session.close()`
-to stop immediately. Aborting a request or reaching its deadline terminates
-that worker. Other sessions keep their own molecule and SCF history.
+The browser supports GFN2-xTB, GFN-FF and g-xTB. Each worker uses one thread
+and has a heap budget of up to 256 MiB. The limit is 128 atoms, or 40 for
+a Hessian, including hydrogens.
+
+To calculate two molecules at once, open two sessions. Each has its own
+worker, heap budget and SCF history. This works without cross-origin isolation.
+Send `close` for the final reply or call `session.close()` to stop immediately.
+Aborting a request or reaching its deadline terminates only that worker.
 
 ## Frames
 
