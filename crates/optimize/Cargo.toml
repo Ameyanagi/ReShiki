@@ -8,6 +8,7 @@ description = "Geometry optimization and conformer ranking for ReShiki"
 
 [dependencies]
 reshiki-qcdata = { path = "../qcdata" }
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
 [dev-dependencies]

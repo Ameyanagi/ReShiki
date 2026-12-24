@@ -181,7 +181,7 @@ fn start(
     let engine = hello
         .engine
         .ok_or_else(|| worker_failure(Error::Unavailable))?;
-    let mut open = job_open(job, limits);
+    let mut open = job_open(job, limits.heap_bytes);
     let opened = open_valence(executable, limits, &mut session, &mut open, cancel)
         .map_err(worker_failure)?;
     Ok((session, engine, opened.numerics))

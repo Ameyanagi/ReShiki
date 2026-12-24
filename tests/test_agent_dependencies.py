@@ -81,6 +81,7 @@ def cargo(
     rmcp=RMCP_TREE,
     default_licenses=DEFAULT_LICENSE_TREE,
     xtb_licenses=FORK_TREE,
+    browser_licenses=FORK_TREE,
     extra_xtb_packages=(),
 ):
     """Answer like cargo: dev-only features appear only when dev edges are requested."""
@@ -102,6 +103,9 @@ def cargo(
             if "--workspace" in command:
                 assert "--features" not in command
                 return default_licenses
+            if "wasm32-unknown-unknown" in command:
+                assert command[3:7] == ("-p", "reshiki-xtb-web", "--features", "engine")
+                return browser_licenses
             assert command[3:7] == ("-p", "reshiki", "--features", "xtb")
             return xtb_licenses
         if command[command.index("-p") + 1] == "rmcp":
@@ -213,6 +217,8 @@ class AgentDependencyTests(unittest.TestCase):
 
     def test_xtb_graph_requires_exactly_the_pinned_fork_with_lgpl(self):
         self.audit(cargo(tree(SERVER), xtb_licenses=FORK_TREE))
+        with self.assertRaisesRegex(ValueError, "wasm32-unknown-unknown"):
+            self.audit(cargo(tree(SERVER), browser_licenses=DEFAULT_LICENSE_TREE))
         first, *remaining = FORK_TREE.splitlines(keepends=True)
         rest = "".join(remaining)
         wrong_rev = REVISION.replace("1", "2")

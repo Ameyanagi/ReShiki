@@ -8,6 +8,11 @@ version (COPYING, COPYING.LESSER, NOTICE). This file is the notice of modificati
 section 5(a) of the GNU GPL v3, incorporated by the LGPL v3, asks for. Run
 `git log v0.3.0..HEAD` to see the fork's commits.
 
+## 2026-12-24
+
+- Use web-time for the driver and calculation phase timers. Web Workers read their
+  monotonic clock through the browser. Native builds still use std::time::Instant.
+
 ## 2026-12-22
 
 - Merged upstream v0.3.0. Kept the optional g-xTB feature, the workspace exclusion for

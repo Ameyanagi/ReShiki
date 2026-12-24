@@ -26,7 +26,8 @@ use trust::{DirectionError, Search, TrustRegion};
 pub use trust::{Rebuild, Trust};
 
 /// Coordinate model and search direction for minimization.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Method {
     /// Translation–rotation–internal coordinates (TRIC), delocalized for RFO
     /// (Wang & Song 2016, Baker et al. 1996, Banerjee et al. 1985)
