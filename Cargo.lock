@@ -4954,6 +4954,7 @@ version = "0.1.0"
 dependencies = [
  "reshiki",
  "reshiki-process-heap",
+ "reshiki-xtb-worker",
  "wasm-bindgen",
  "wasm-bindgen-futures",
 ]

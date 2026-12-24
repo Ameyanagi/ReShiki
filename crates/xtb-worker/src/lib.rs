@@ -5,6 +5,8 @@
 
 #[cfg(any(feature = "engine", test))]
 mod ao;
+/// The browser Web Worker's response face of the engine.
+pub mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod client;
 #[cfg(feature = "engine")]
