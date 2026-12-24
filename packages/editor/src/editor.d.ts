@@ -18,6 +18,9 @@ export type Input = string | Uint8Array;
 /** Figures as the desktop's Export makes them. */
 export type ImageFormat = "svg" | "png" | "pdf";
 
+/** Appearance theme for the mounted editor. */
+export type Theme = "light" | "dark" | "system";
+
 /** Whether a change came from user editing or a host `load`. */
 export type ChangeSource = "user" | "host";
 
@@ -76,6 +79,11 @@ export interface MountOptions {
   format?: InputFormat;
   /** Optional document name shown on the initial tab. */
   name?: string;
+  /** Show the drawing with pan and zoom only. Host loads and exports still
+   * work. User edits, `undo()` and `redo()` are disabled. Defaults to false. */
+  readOnly?: boolean;
+  /** Initial editor appearance. The user's next interface choice overrides it. */
+  theme?: Theme;
   /** Called after each edit or host load to the drawing in front. */
   onChange?: (detail: ChangeDetail) => void;
   /** Called with `true` when a tab gains unsaved changes and `false` when
@@ -153,6 +161,9 @@ export interface DocumentOptions {
 export interface LoadOptions extends DocumentOptions {
   /** Optional document name shown on the tab. */
   name?: string;
+  /** Reject a load over unsaved changes, unapplied edits or pending drawing
+   * imports, insertions and pastes. Checked before replacement. Defaults to false. */
+  protectUnsaved?: boolean;
 }
 
 /** Options for {@link Editor.markSaved}. */
@@ -189,6 +200,12 @@ export interface Editor {
    * `options.revision` is given, rejects if the tab's current revision no
    * longer matches. */
   markSaved(options?: MarkSavedOptions): Promise<void>;
+  /** Undo the last edit on the tab in front. Rejects in read-only mode. */
+  undo(): Promise<void>;
+  /** Redo the last undone edit on the tab in front. Rejects in read-only mode. */
+  redo(): Promise<void>;
+  /** Focus this editor's mounted canvas. */
+  focus(options?: FocusOptions): Promise<void>;
   /** Call `callback` after each edit or host load; returns a function that
    * stops it. */
   onChange(callback: (detail: ChangeDetail) => void): () => void;

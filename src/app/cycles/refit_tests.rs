@@ -383,3 +383,23 @@ fn refit_apply_refuses_a_precision_change_during_review() {
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
 }
+
+#[test]
+fn a_protected_host_load_keeps_a_pending_layout() {
+    let (mut app, _) = fitted_cycle();
+    app.tab.saved = app.tab.doc.clone();
+    let _ = app.update(Message::Cycle(Action::Shape(Shape::Circle)));
+    assert!(app.tab.cycle_inputs.proposal.is_some(), "{}", app.status);
+    assert!(!app.dirty());
+    let front = app.host_front();
+    assert_eq!(
+        app.host_load_protected(Document::default(), vec![], None, &front),
+        Err("The drawing has unsaved changes".into())
+    );
+    assert!(app.tab.cycle_inputs.proposal.is_some());
+    let _ = app.update(Message::Escape);
+    assert_eq!(
+        app.host_load_protected(Document::default(), vec![], None, &front),
+        Ok(())
+    );
+}

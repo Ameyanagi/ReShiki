@@ -13,19 +13,28 @@ impl App {
                 warnings,
                 name,
                 ticket,
-            } => match ticket {
-                None => {
-                    let _ = self.host_load(*doc, warnings, name, None);
-                }
-                Some(ticket) => {
-                    let loaded = if crate::web::latest_load(ticket.load) {
-                        self.host_load(*doc, warnings, name, Some(&ticket.front))
-                    } else {
+            } => {
+                let loaded = match &ticket {
+                    None => self.host_load(*doc, warnings, name, None),
+                    Some(ticket) if !crate::web::latest_load(ticket.load) => {
                         Err("A newer load replaced this one".into())
-                    };
+                    }
+                    Some(ticket) if ticket.protect_unsaved => {
+                        self.host_load_protected(*doc, warnings, name, &ticket.front)
+                    }
+                    Some(ticket) => self.host_load(*doc, warnings, name, Some(&ticket.front)),
+                };
+                // Host requests skip the tail that starts a drawing's labels.
+                let task = if loaded.is_ok() {
+                    super::tagged(self.sync_drawing_follow_ups(false), self.tab.id)
+                } else {
+                    Task::none()
+                };
+                if let Some(ticket) = ticket {
                     crate::web::reply(ticket.reply, loaded.map(|()| Reply::Done));
                 }
-            },
+                return task;
+            }
             Request::Snapshot(id, tab) => {
                 let doc = self.host_snapshot(tab.as_deref());
                 crate::web::reply(id, doc.map(|doc| Reply::Doc(Box::new(doc))));
@@ -38,6 +47,17 @@ impl App {
                 let marked = self.host_mark_saved(tab.as_deref(), revision.as_deref());
                 crate::web::reply(reply, marked.map(|()| Reply::Done));
             }
+            Request::Step { reply, .. } if self.read_only => {
+                crate::web::reply(reply, Err("The editor is read-only".into()));
+            }
+            // As the Undo and Redo buttons, through the same gates.
+            Request::Step { reply, redo } => {
+                let step = if redo { Message::Redo } else { Message::Undo };
+                let task = self.update(step);
+                crate::web::reply(reply, Ok(Reply::Done));
+                return task;
+            }
+            Request::Theme(dark) => self.host_theme(dark),
             Request::Name(name) => self.host_name(Some(name)),
             Request::Front(id) => crate::web::reply(id, Ok(Reply::Front(self.host_front()))),
             Request::Documents(id) => {
@@ -58,7 +78,7 @@ impl App {
             // The import keeps the tab and drawing the files were dropped
             // on, whichever is in front once they are read.
             Request::Drop(files) => {
-                let (id, ticket) = (self.tab.id, self.import_ticket());
+                let (id, ticket) = (self.tab.id, self.begin_read());
                 let read = crate::web::read_files(files, super::import::limit);
                 return Task::perform(read, move |files| {
                     let read = super::import::Action::Read(ticket, files);
@@ -124,6 +144,9 @@ impl App {
 
     /// The full status message and the selection summary shown by the tools.
     pub(crate) fn accessible_status(&self) -> String {
+        if self.read_only {
+            return self.status.clone();
+        }
         let selection = self.selection_summary();
         if self.status.is_empty() {
             selection

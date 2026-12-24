@@ -308,6 +308,10 @@ impl App {
     /// Installs front-tab label refreshes and mapping proposals before any modal gate.
     /// exit_gate, which runs first, still defers them.
     fn background_results_gate(&mut self, message: Message) -> Gate {
+        // Before a preview's gate can refuse the files.
+        if let Message::Imports(action) = &message {
+            self.end_read(action);
+        }
         if let Message::Mapping(action @ super::reaction_mapping::Action::Ready(..)) = message {
             return Break(self.mapping_action(action));
         }

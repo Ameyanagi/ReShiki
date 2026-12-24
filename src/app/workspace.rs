@@ -418,9 +418,19 @@ impl App {
     }
 
     fn drawing_canvas(&self) -> Element<'_, Edit> {
+        canvas(self.molecule_canvas())
+            .sync_state(MoleculeCanvas::sync_pointer)
+            .shifted(crate::canvas::State::shifts)
+            .describe(MoleculeCanvas::describe_figures)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    pub(super) fn molecule_canvas(&self) -> MoleculeCanvas<'_> {
         let tube_bend = self.tube_bend_canvas();
         let show_keyboard_target = tube_bend.is_none() && self.keyboard_drawing_active();
-        canvas(MoleculeCanvas {
+        MoleculeCanvas {
             pointer: Some(&self.canvas_pointer),
             selection_scope: self.canvas_scope(),
             inspector_overlay_width: self.inspector_overlay_width(),
@@ -540,13 +550,7 @@ impl App {
                 let (s, m) = c.shown()?;
                 Some((c.ids.as_slice(), s, m))
             }),
-        })
-        .sync_state(MoleculeCanvas::sync_pointer)
-        .shifted(crate::canvas::State::shifts)
-        .describe(MoleculeCanvas::describe_figures)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        }
     }
 
     /// Clean up runs at once with the current options, which its ▾ menu sets.
@@ -3819,22 +3823,7 @@ impl App {
             .height(32)
             .push(divider())
             .push(self.view_menu())
-            .push(
-                accessible_command("status-zoom-out", "Zoom out", "−").on_press(Message::Zoom(0.8)),
-            )
-            .push(
-                text(format!("{:.0}%", self.tab.camera.zoom * 100.0))
-                    .size(11)
-                    .width(38)
-                    .center(),
-            )
-            .push(
-                accessible_command("status-zoom-in", "Zoom in", "+").on_press(Message::Zoom(1.25)),
-            )
-            .push(
-                accessible_command("status-fit", "Fit drawing in view", "Fit")
-                    .on_press(Message::Fit),
-            );
+            .extend(self.zoom_controls());
         #[cfg(not(target_arch = "wasm32"))]
         let controls = match self.agent_pill() {
             Some(pill) => controls.push(pill),
@@ -3856,6 +3845,25 @@ impl App {
             .padding([6, 14])
             .style(panel)
             .into()
+    }
+
+    pub(super) fn zoom_controls(&self) -> [Element<'_, Message>; 4] {
+        [
+            accessible_command("status-zoom-out", "Zoom out", "−")
+                .on_press(Message::Zoom(0.8))
+                .into(),
+            text(format!("{:.0}%", self.tab.camera.zoom * 100.0))
+                .size(11)
+                .width(38)
+                .center()
+                .into(),
+            accessible_command("status-zoom-in", "Zoom in", "+")
+                .on_press(Message::Zoom(1.25))
+                .into(),
+            accessible_command("status-fit", "Fit drawing in view", "Fit")
+                .on_press(Message::Fit)
+                .into(),
+        ]
     }
 
     /// The combined style chooser and the canvas light/dark control.

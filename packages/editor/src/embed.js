@@ -7,6 +7,7 @@ const FRAME_SCRIPT = new URL("../dist/frame.js", import.meta.url);
 const FRAME_WORKER = new URL("../dist/frame-worker.js", import.meta.url);
 const EDITOR_WASM = new URL("../dist/editor/reshiki_bg.wasm", import.meta.url);
 const WORKER_WASM = new URL("../dist/worker/reshiki_web_worker_bg.wasm", import.meta.url);
+const THEMES = new Set(["light", "dark", "system"]);
 const encoder = new TextEncoder();
 
 const escapeAttr = (value) =>
@@ -59,14 +60,38 @@ const loadOptions = (options) => {
   if (typeof options !== "object" || options === null) {
     throw new TypeError("options must be an object");
   }
-  const { document, name } = options;
+  const { document, name, protectUnsaved } = options;
   if (document !== undefined && typeof document !== "string") {
     throw new TypeError("document must be a string");
   }
   if (name !== undefined && typeof name !== "string") {
     throw new TypeError("name must be a string");
   }
-  return { document, name };
+  if (protectUnsaved !== undefined && typeof protectUnsaved !== "boolean") {
+    throw new TypeError("protectUnsaved must be a boolean");
+  }
+  return { document, name, protectUnsaved };
+};
+
+const focusOptions = (options) => {
+  if (options === undefined) return undefined;
+  if (typeof options !== "object" || options === null) {
+    throw new TypeError("options must be an object");
+  }
+  const wire = {};
+  if (options.preventScroll !== undefined) {
+    if (typeof options.preventScroll !== "boolean") {
+      throw new TypeError("preventScroll must be a boolean");
+    }
+    wire.preventScroll = options.preventScroll;
+  }
+  if (options.focusVisible !== undefined) {
+    if (typeof options.focusVisible !== "boolean") {
+      throw new TypeError("focusVisible must be a boolean");
+    }
+    wire.focusVisible = options.focusVisible;
+  }
+  return Object.keys(wire).length ? wire : undefined;
 };
 
 const markSavedOptions = (options) => {
@@ -151,6 +176,12 @@ export function embed(element, options = {}) {
   if (options.name !== undefined && typeof options.name !== "string") {
     throw new TypeError("name must be a string");
   }
+  if (options.readOnly !== undefined && typeof options.readOnly !== "boolean") {
+    throw new TypeError("readOnly must be a boolean");
+  }
+  if (options.theme !== undefined && !THEMES.has(options.theme)) {
+    throw new TypeError('theme must be "light", "dark", or "system"');
+  }
   if (options.onSave !== undefined && typeof options.onSave !== "function") {
     throw new TypeError("onSave must be a function");
   }
@@ -195,6 +226,14 @@ export function embed(element, options = {}) {
       if (options.name !== undefined) {
         frameUrl.searchParams.set("name", options.name);
       }
+      if (options.readOnly === true) {
+        frameUrl.searchParams.set("readOnly", "true");
+      } else if (options.readOnly === false) {
+        frameUrl.searchParams.delete("readOnly");
+      }
+      if (options.theme !== undefined) {
+        frameUrl.searchParams.set("theme", options.theme);
+      }
       if (hooks.length) {
         frameUrl.searchParams.set("hooks", hooks.join(","));
       } else {
@@ -212,6 +251,12 @@ export function embed(element, options = {}) {
     }
     if (options.name !== undefined) {
       params.set("name", options.name);
+    }
+    if (options.readOnly === true) {
+      params.set("readOnly", "true");
+    }
+    if (options.theme !== undefined) {
+      params.set("theme", options.theme);
     }
     if (hooks.length) {
       params.set("hooks", hooks.join(","));
@@ -246,6 +291,10 @@ export function embed(element, options = {}) {
   let supportsDocuments = false;
   let supportsMarkSaved = false;
   let supportsName = false;
+  let supportsProtectUnsaved = false;
+  let supportsUndo = false;
+  let supportsRedo = false;
+  let supportsFocus = false;
   let started;
   let failed = false;
   let crashed = false;
@@ -281,6 +330,10 @@ export function embed(element, options = {}) {
     supportsDocuments = false;
     supportsMarkSaved = false;
     supportsName = false;
+    supportsProtectUnsaved = false;
+    supportsUndo = false;
+    supportsRedo = false;
+    supportsFocus = false;
     Object.keys(listeners).forEach((kind) => (listeners[kind] = []));
     removeFrame();
   };
@@ -360,6 +413,8 @@ export function embed(element, options = {}) {
       if (isReady) return;
       const unsupported = [];
       if (options.name !== undefined && data.name !== true) unsupported.push("name");
+      if (options.readOnly === true && data.readOnly !== true) unsupported.push("readOnly");
+      if (options.theme !== undefined && data.theme !== true) unsupported.push("theme");
       if (saveHook && data.hooks?.save !== true) unsupported.push("onSave");
       if (openHook && data.hooks?.open !== true) unsupported.push("onOpen");
       if (unsupported.length) {
@@ -370,6 +425,10 @@ export function embed(element, options = {}) {
       supportsDocuments = data.documents === true;
       supportsMarkSaved = data.markSaved === true;
       supportsName = data.name === true;
+      supportsProtectUnsaved = data.protectUnsaved === true;
+      supportsUndo = data.undo === true;
+      supportsRedo = data.redo === true;
+      supportsFocus = data.focus === true;
       started.resolve();
       // A frame without dirty reports, as before #431, stays clean.
       dirty = Boolean(data.dirty);
@@ -479,6 +538,18 @@ export function embed(element, options = {}) {
     if (requires.name && !supportsName) {
       throw new Error("The editor frame does not support document names");
     }
+    if (requires.protectUnsaved && !supportsProtectUnsaved) {
+      throw new Error("The editor frame does not support protectUnsaved");
+    }
+    if (requires.undo && !supportsUndo) {
+      throw new Error("The editor frame does not support undo");
+    }
+    if (requires.redo && !supportsRedo) {
+      throw new Error("The editor frame does not support redo");
+    }
+    if (requires.focus && !supportsFocus) {
+      throw new Error("The editor frame does not support focus");
+    }
     const target = frame.contentWindow;
     if (!target) throw new Error("The editor frame is not available");
     const id = ++next;
@@ -505,16 +576,19 @@ export function embed(element, options = {}) {
   return {
     ready,
     load: async (data, format = "auto", options) => {
-      const { document: target, name } = loadOptions(options);
-      if (target === undefined && name === undefined) {
+      const { document: target, name, protectUnsaved } = loadOptions(options);
+      const protect = protectUnsaved === true;
+      if (target === undefined && name === undefined && !protect) {
         return call("load", [data, format]);
       }
       const wire = {};
       if (target !== undefined) wire.document = target;
       if (name !== undefined) wire.name = name;
+      if (protect) wire.protectUnsaved = true;
       return call("load", [data, format, wire], {
         documents: target !== undefined,
         name: name !== undefined,
+        protectUnsaved: protect,
       });
     },
     save: async (format = "rsk", options) => {
@@ -538,6 +612,22 @@ export function embed(element, options = {}) {
       return Object.keys(wire).length
         ? call("markSaved", [wire], { markSaved: true })
         : call("markSaved", [], { markSaved: true });
+    },
+    undo: () => call("undo", [], { undo: true }),
+    redo: () => call("redo", [], { redo: true }),
+    focus: async (options) => {
+      const wire = focusOptions(options);
+      if (removed) throw new Error("The editor was removed");
+      if (crashed) throw crashError;
+      await ready;
+      if (removed) throw new Error("The editor was removed");
+      if (crashed) throw crashError;
+      if (!supportsFocus) {
+        throw new Error("The editor frame does not support focus");
+      }
+      if (wire === undefined) frame.focus?.();
+      else frame.focus?.(wire);
+      return call("focus", wire === undefined ? [] : [wire], { focus: true });
     },
     onChange: (callback) => subscribe("change", callback),
     isDirty: () => dirty,

@@ -21,6 +21,10 @@ const makeFrame = () => ({
   title: "",
   style: {},
   removed: 0,
+  focused: [] as unknown[][],
+  focus(...args: unknown[]) {
+    this.focused.push(args);
+  },
   remove() {
     this.removed += 1;
   },
@@ -1407,4 +1411,127 @@ test("embed() uses inherited host origin on about:srcdoc/about:blank and rejects
     if (savedOrigin === undefined) delete scope.origin;
     else scope.origin = savedOrigin;
   }
+});
+
+test("embed() supports readOnly, theme, protectUnsaved, undo, redo and focus with strict legacy-frame checks", async () => {
+  expect(() => embed(host, { readOnly: "yes" as unknown as boolean })).toThrow(TypeError);
+  expect(() => embed(host, { theme: "sepia" as unknown as "dark" })).toThrow(TypeError);
+
+  // Explicit readOnly: false strips stray readOnly query param from frameUrl.
+  const stripped = embed(host, {
+    frameUrl: "https://frames.test/frame.html?readOnly=true",
+    readOnly: false,
+  });
+  expect(new URL(frame.src).searchParams.get("readOnly")).toBeNull();
+  stripped.destroy();
+
+  // Default srcdoc carries readOnly and theme in data-options.
+  const srcdocEditor = embed(host, { readOnly: true, theme: "dark" });
+  const srcdocParams = new URLSearchParams(runtimeAttrs(frame.srcdoc)["data-options"]);
+  expect(srcdocParams.get("readOnly")).toBe("true");
+  expect(srcdocParams.get("theme")).toBe("dark");
+  srcdocEditor.destroy();
+
+  // Capable frame: readOnly, theme, protectUnsaved, undo, redo, focus all work.
+  const calls: FrameCall[] = [];
+  const editor = embed(host, {
+    frameUrl: "https://frames.test/frame.html",
+    readOnly: true,
+    theme: "light",
+  });
+  const url = new URL(frame.src);
+  expect(url.searchParams.get("readOnly")).toBe("true");
+  expect(url.searchParams.get("theme")).toBe("light");
+  frame.contentWindow.postMessage = (message: unknown, origin: string) => {
+    expect(origin).toBe("https://frames.test");
+    const msg = message as FrameCall;
+    calls.push(msg);
+    if (msg.method === "load") receive({ id: msg.id, result: { warnings: [] } });
+    else receive({ id: msg.id, result: undefined });
+  };
+  receive({
+    event: "ready",
+    dirty: false,
+    documents: true,
+    markSaved: true,
+    name: true,
+    protectUnsaved: true,
+    undo: true,
+    redo: true,
+    focus: true,
+    readOnly: true,
+    theme: true,
+    hooks: { save: false, open: false },
+  });
+  await editor.ready;
+
+  await editor.load("CCO", "smiles", { protectUnsaved: true });
+  await editor.load("CC", "smiles", { document: "tab-1", protectUnsaved: true });
+  await editor.load("C", "smiles", { protectUnsaved: false });
+  await editor.undo();
+  await editor.redo();
+  await editor.focus();
+  await editor.focus({ preventScroll: true });
+  expect(frame.focused).toEqual([[], [{ preventScroll: true }]]);
+  expect(calls.map(({ method, args }) => [method, args])).toEqual([
+    ["load", ["CCO", "smiles", { protectUnsaved: true }]],
+    ["load", ["CC", "smiles", { document: "tab-1", protectUnsaved: true }]],
+    ["load", ["C", "smiles"]],
+    ["undo", []],
+    ["redo", []],
+    ["focus", []],
+    ["focus", [{ preventScroll: true }]],
+  ]);
+  await expect(
+    editor.load("C", "smiles", { protectUnsaved: "true" as unknown as boolean }),
+  ).rejects.toThrow(TypeError);
+  await expect(editor.focus(null as unknown as FocusOptions)).rejects.toThrow(TypeError);
+  await expect(editor.focus({ preventScroll: 1 as unknown as boolean })).rejects.toThrow(TypeError);
+  editor.destroy();
+
+  // Legacy frames: readOnly: true and theme reject startup and detach instead of giving false assurances.
+  for (const opts of [{ readOnly: true }, { theme: "dark" as const }]) {
+    const legacy = embed(host, opts);
+    const legacyFrame = frame;
+    receive({
+      event: "ready",
+      dirty: false,
+      documents: true,
+      markSaved: true,
+      name: true,
+      hooks: { save: false, open: false },
+    });
+    await expect(legacy.ready).rejects.toThrow("The editor frame does not support");
+    expect(legacyFrame.removed).toBe(1);
+    expect(listeners.size).toBe(0);
+    legacy.destroy();
+  }
+
+  // Legacy frame without new capabilities rejects protectUnsaved: true, undo, redo, focus without posting,
+  // while permitting readOnly: false and unprotected load.
+  const legacyCalls: FrameCall[] = [];
+  const legacy = embed(host, { readOnly: false });
+  frame.contentWindow.postMessage = (message: unknown) => {
+    const msg = message as FrameCall;
+    legacyCalls.push(msg);
+    if (msg.method === "load") receive({ id: msg.id, result: { warnings: [] } });
+  };
+  const queuedProtected = legacy.load("CCO", "smiles", { protectUnsaved: true });
+  receive({ event: "ready", dirty: false, documents: true, markSaved: true, name: true });
+  await legacy.ready;
+  await expect(queuedProtected).rejects.toThrow("does not support protectUnsaved");
+  await expect(legacy.load("CC", "smiles", { protectUnsaved: true })).rejects.toThrow(
+    "does not support protectUnsaved",
+  );
+  await expect(legacy.undo()).rejects.toThrow("does not support undo");
+  await expect(legacy.redo()).rejects.toThrow("does not support redo");
+  await expect(legacy.focus()).rejects.toThrow("does not support focus");
+  expect(frame.focused).toEqual([]);
+  expect(legacyCalls).toEqual([]);
+  await legacy.load("C", "smiles", { protectUnsaved: false });
+  expect(legacyCalls.map(({ method, args }) => [method, args])).toEqual([
+    ["load", ["C", "smiles"]],
+  ]);
+  legacy.destroy();
+  expect(listeners.size).toBe(0);
 });

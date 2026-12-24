@@ -387,6 +387,12 @@ impl Editor {
     fn mark_custom(&mut self) {
         self.apply_semantics_requested = true;
     }
+
+    /// Whether anything was chosen or typed, valid or not, since it opened.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn edited(&self) -> bool {
+        self.apply_semantics_requested
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

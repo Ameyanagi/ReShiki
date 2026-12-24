@@ -309,6 +309,7 @@ explains how the crates and modules fit together.
 - `src/app/typography/background.rs`: The text panel's background section
 - `src/app/updates.rs`
 - `src/app/view_settings.rs`: Window, camera and view-aid preferences.
+- `src/app/viewer.rs`: The read-only editor a web page can mount
 - `src/app/wayland_qa.rs`: Observation only
 - `src/app/widgets.rs`: The panels' shared controls
 - `src/app/windows_libreoffice_save.rs`: A LibreOffice watcher briefly opens the edit file while checking for saves.
@@ -492,6 +493,7 @@ explains how the crates and modules fit together.
 - `src/canvas/tilt.rs`: Screen-space tilt gestures share the same projection as the inspector tilt fields.
 - `src/canvas/tlc.rs`: One TLC placement factory for the live gesture and its committed graphic.
 - `src/canvas/tool.rs`: Drawing tools and their usage hints.
+- `src/canvas/viewer.rs`: The drawing as a read-only editor shows it
 - `src/cli.rs`: `reshiki --cli`
 - `src/cli/analyze.rs`: `reshiki --cli analyze`
 - `src/cli/args.rs`: Token parsing for the grammar in `commands::COMMANDS`, described by `reshiki --cli help`.

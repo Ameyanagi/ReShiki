@@ -53,9 +53,14 @@ const editor = await mount(document.getElementById("editor"), {
   data: "CN1C=NC2=C1C(=O)N(C(=O)N2C)C",
   format: "smiles",
   name: "caffeine.rsk",
+  readOnly: false, // set true to disallow user edits, undo() and redo()
+  theme: "system", // "light", "dark", or "system"
   onChange: ({ source, revision, document }) => console.log(source, document, revision),
 });
-await editor.load(molfile, "mol", { name: "aspirin.mol" }); // replaces the drawing in front
+await editor.load(molfile, "mol", { name: "aspirin.mol", protectUnsaved: true }); // opt-in guard for unsaved edits
+await editor.undo();
+await editor.redo();
+await editor.focus(); // focuses this editor's mounted canvas
 const mol = await editor.save("mol"); // rsk, mol, smiles, inchi, cdxml, cdx, rxn, rsmi
 const svg = await editor.exportImage("svg"); // svg (text), png or pdf (bytes)
 const stop = editor.onChange((detail) => {}); // returns a function that stops it
@@ -104,12 +109,32 @@ const png = await editor.exportImage("png", { document: tabs[0].id });
 ```
 
 An explicit `{ document }` passed to `load` must be the tab in front and must
-stay in front while the load runs; otherwise `load` rejects without replacing
-another tab. `save` and `exportImage` with `{ document }` return the named tab
-(even when it is in the background) or reject if that tab does not exist.
-`markSaved({ document?, revision? })` rejects if the tab does not exist or has
-moved past `revision`. Without `{ document }`, `load`, `save`, `exportImage`
-and `markSaved` use the tab in front.
+stay in front while the load runs. Otherwise `load` rejects without replacing
+another tab. By default `load` replaces a drawing even if it has unsaved edits.
+To protect work in progress, pass `{ protectUnsaved: true }`. The editor checks
+just before replacing the drawing. It rejects the load if the drawing is
+dirty, if there are unapplied edits such as a label, layout preview or edited
+color theme, or if a paste, structure insertion or drawing import is pending.
+Let the user finish the operation and save or discard any edits before retrying.
+
+`save` and `exportImage` with
+`{ document }` return the named tab (even when it is in the background) or
+reject if that tab does not exist. `markSaved({ document?, revision? })`
+rejects if the tab does not exist or has moved past `revision`. Without
+`{ document }`, `load`, `save`, `exportImage` and `markSaved` use the tab in
+front. `undo()` and `redo()` step through that tab's history. Use
+`focus(options?)` to return keyboard focus to the canvas after a host action.
+
+Both `mount()` and `embed()` accept two display options.
+
+- `readOnly: true` shows the drawing with pan and zoom controls. Users cannot
+  edit, paste or drop drawings, and `undo()` and `redo()` reject. The host
+  can still call `load()`, `save()` and `exportImage()`. This option controls
+  interactions. It does not restrict access to the drawing data.
+- `theme: "light" | "dark" | "system"` sets the initial interface appearance
+  without saving a preference. With `"system"`, the editor follows system
+  changes. If the user chooses an interface setting, their choice takes
+  precedence for the rest of that mount.
 
 Pages that persist drawings themselves can opt into `onSave` and `onOpen` hooks
 on `mount()` or `embed()` instead of the browser's built-in file picker and
@@ -180,8 +205,9 @@ await editor.load("CCO", "smiles");
 ```
 
 `embed` returns the same methods as `mount`, including `documents()`,
-`markSaved()`, `onTabChange`, `onCrash`, `name`, optional `{ document, name }`
-targeting for `load`, `{ document }` targeting for `save` and `exportImage`,
+`markSaved()`, `undo()`, `redo()`, `focus()`, `onTabChange`, `onCrash`,
+`name`, `readOnly`, `theme`, optional `{ document, name, protectUnsaved }`
+options for `load`, `{ document }` targeting for `save` and `exportImage`,
 and opted-in `onSave` / `onOpen` host hooks, sent over `postMessage` (never
 placing file data in URLs). It takes `onChange`, `onDirtyChange`,
 `onTitleChange`, `onTabChange`, `onCrash`, `onSave` and `onOpen` as options
@@ -214,9 +240,11 @@ origin. To recover in place, call `destroy()` and create a new `embed()` iframe
 recovery). The frame advertises its capabilities in its `ready` message;
 against an older `frame.html` that does not, untargeted `load`, `save` and
 `exportImage` (and `onCrash` registration) keep behaving as before while
-unsupported options and calls (`name`, `onSave`, `onOpen`, `documents()`,
-`markSaved()`, `{ document }`, `{ name }`) reject instead of silently ignoring
-them or acting on the wrong tab. Older frames can send a change without
+unsupported options and calls (`name`, `readOnly: true`, `theme`, `onSave`,
+`onOpen`, `documents()`, `markSaved()`, `undo()`, `redo()`, `focus()`,
+`{ document }`, `{ name }`, `{ protectUnsaved: true }`) reject instead of
+silently ignoring them, acting on the wrong tab, overwriting unsaved work, or
+running editable when read-only was requested. Older frames can send a change without
 details. In both the `onChange` option and `editor.onChange(callback)`, check
 that `detail` is present before reading its revision or document ID.
 
@@ -244,8 +272,12 @@ The custom element wraps `mount`:
 It fires `ready`, `change` (carrying `{ source, revision, document }` in
 `event.detail`), `error` (`ErrorEvent`) for recoverable font errors or when
 `src` cannot be loaded (for example HTTP 404), and `crash` (`ErrorEvent`) for a
-fatal runtime crash, and has `load`, `save`, `exportImage`, `documents` and
-`markSaved`, plus an optional `name` attribute for the tab name.
+fatal runtime crash, and has `load`, `save`, `exportImage`, `documents`,
+`markSaved`, `undo` and `redo`, plus optional `name`, `read-only` (boolean
+attribute, or `"true"` / `"false"`), and `theme` (`"light"`, `"dark"`, or
+`"system"`) attributes read at mount. `element.focus(options?)` keeps native
+synchronous `HTMLElement` focus semantics (returning `undefined`) while
+focusing the mounted editor canvas once live.
 `await element.ready` resolves to the mounted editor once it runs, or rejects
 if it could not start. This promise also works when the `ready` event has
 already fired.

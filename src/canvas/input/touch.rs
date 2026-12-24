@@ -167,6 +167,30 @@ impl MoleculeCanvas<'_> {
         }
     }
 
+    /// Touches in a read-only editor: one finger pans, two pinch, and none
+    /// becomes a tap, a long press or a drawing gesture.
+    pub(in crate::canvas) fn viewer_touch(
+        &self,
+        state: &mut State,
+        event: touch::Event,
+        bounds: Rectangle,
+    ) -> Option<Action<Edit>> {
+        let action = if let touch::Event::FingerMoved { id, position } = event
+            && let [(finger, last)] = state.touch.fingers.as_mut_slice()
+            && *finger == id
+        {
+            let delta = position - *last;
+            *last = position;
+            Some(crate::canvas::viewer::pan(delta))
+        } else {
+            self.touch_event(state, event, bounds)
+        };
+        state.touch.pending = None;
+        state.touch.navigating = true;
+        state.cursor = None;
+        action
+    }
+
     pub(super) fn touch_long_press(
         &self,
         state: &mut State,

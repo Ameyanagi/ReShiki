@@ -1,9 +1,12 @@
 import type { ChangeDetail, Editor } from "./editor.js";
 
-/** `<reshiki-editor src="…" format="…" name="…" fonts="…" cjk-font="…">`,
+/** `<reshiki-editor src="…" format="…" name="…" read-only theme="…" fonts="…" cjk-font="…">`,
  * defined by importing `@ameyanagi/reshiki/element`. `name` sets the initial
- * document name; `fonts` lists font URLs separated by spaces; `cjk-font` is
- * the CJK fallback's URL, or `false` for none.
+ * document name; `read-only` mounts in read-only mode (boolean attribute, or
+ * `"true"` / `"false"`); `theme` sets the initial theme (`"light"`, `"dark"`,
+ * or `"system"`); `fonts` lists font URLs separated by spaces; `cjk-font` is
+ * the CJK fallback's URL, or `false` for none. These mount attributes are read
+ * when the editor starts.
  * Fires `ready`, `change` ({@link ChangeEvent} with `{ source, revision,
  * document }`), `error` (`ErrorEvent`) for recoverable font errors or a `src`
  * that could not be loaded, and `crash` ({@link CrashEvent}, an `ErrorEvent`)
@@ -28,6 +31,11 @@ export class ReshikiEditor extends HTMLElement {
   exportImage: Editor["exportImage"];
   documents: Editor["documents"];
   markSaved: Editor["markSaved"];
+  undo: Editor["undo"];
+  redo: Editor["redo"];
+  /** Focus the mounted editor canvas synchronously when live, falling back to
+   * native element focus semantics otherwise. */
+  focus(options?: FocusOptions): void;
 }
 
 /** Fired after each edit or host load to the drawing in front. */

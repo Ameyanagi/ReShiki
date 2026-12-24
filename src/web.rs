@@ -65,6 +65,11 @@ pub(crate) enum Request {
     /// Name the drawing in front as `load` would, for a `mount` with a name
     /// and no data.
     Name(String),
+    /// Undo in the tab in front, or redo, and answer this reply.
+    Step { reply: u64, redo: bool },
+    /// The system changed to a dark interface, or a light one, for a `mount`
+    /// that follows it.
+    Theme(bool),
     /// Hand the open tabs, as `documents` lists them, to this reply.
     Documents(u64),
     /// Hand the drawing in front to this reply, for a load asked before the
@@ -97,6 +102,8 @@ pub(crate) struct LoadTicket {
     pub(crate) reply: u64,
     pub(crate) load: u64,
     pub(crate) front: Front,
+    /// Refuse to replace a drawing with unsaved changes or an open draft.
+    pub(crate) protect_unsaved: bool,
 }
 
 /// What the app hands a waiting call.
@@ -109,6 +116,7 @@ pub(crate) enum Reply {
 }
 
 type DragListener = Closure<dyn FnMut(web_sys::DragEvent)>;
+type ThemeListener = Closure<dyn FnMut()>;
 
 /// All dirty tabs share one place in the drawing worker queue. Each mount
 /// owns a fresh queue so a task scheduled before destroy cannot join the next.
@@ -170,6 +178,9 @@ struct Host {
     canvas_paste: Option<PasteListeners>,
     /// The element's file drop listener, until `destroy`.
     drops: Option<(web_sys::Element, DragListener)>,
+    /// The system's brightness and its listener, for a `mount` whose theme
+    /// follows it, until `destroy`.
+    system_theme: Option<(web_sys::MediaQueryList, ThemeListener)>,
     /// The textarea that takes input method text, until `destroy`.
     input_method: Option<ime::InputMethod>,
     /// The mounted editor canvas, until `destroy`.
@@ -254,7 +265,14 @@ fn js(message: impl std::fmt::Display) -> JsError {
 /// document's, as the desktop window's does. `name` titles the first drawing,
 /// `data`'s or the empty one, as `load`'s does. Only one editor runs at a time.
 /// A new mount waits for a destroyed editor's event loop to finish.
+///
+/// With `read_only`, the user can pan and zoom the drawing but not change it,
+/// while the page still loads, saves and exports it. `theme` makes the
+/// interface `light`, `dark` or as the `system` is until the user chooses one
+/// in Settings; the user's own Appearance setting, which it leaves as it was,
+/// applies without one.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // The JavaScript signature.
 pub async fn mount(
     element: web_sys::Element,
     data: Option<Vec<u8>>,
@@ -262,7 +280,13 @@ pub async fn mount(
     on_missing_font: Option<js_sys::Function>,
     sync_title: bool,
     name: Option<String>,
+    read_only: Option<bool>,
+    theme: Option<String>,
 ) -> Result<(), JsError> {
+    let read_only = read_only.unwrap_or(false);
+    if !matches!(theme.as_deref(), None | Some("light" | "dark" | "system")) {
+        return Err(js("The theme must be light, dark or system"));
+    }
     let _reservation = lifecycle::reserve().await?;
     // Read the drawing first, so data that cannot be read leaves the page free
     // to mount again.
@@ -328,29 +352,46 @@ pub async fn mount(
         instance
     });
     // Before the ⌘ swap, so it sees the keys as pressed.
-    let paste = canvas_paste(&element, canvas_element.clone());
-    HOST.with_borrow_mut(|host| host.canvas_paste = paste);
+    if !read_only {
+        let paste = canvas_paste(&element, canvas_element.clone());
+        HOST.with_borrow_mut(|host| host.canvas_paste = paste);
+    }
     if crate::platform::mac() {
         let swap = command_key(&element);
         HOST.with_borrow_mut(|host| host.command_key = swap);
     }
-    let drops = file_drops(&element);
+    let drops = file_drops(&element, read_only);
     let input_method = ime::start(&element, canvas_element.clone());
     let live_status = live_status(&element);
     let _ = canvas_element.style().set_property("touch-action", "none");
     let _ = canvas_element.set_attribute("role", "application");
-    let _ = canvas_element.set_attribute("aria-label", "ReShiki molecular drawing editor");
+    let label = if read_only {
+        "ReShiki molecular drawing viewer"
+    } else {
+        "ReShiki molecular drawing editor"
+    };
+    let _ = canvas_element.set_attribute("aria-label", label);
     if let Some(status) = &live_status {
         let _ = canvas_element.set_attribute("aria-describedby", &status.id());
     }
+    let system = (theme.as_deref() == Some("system"))
+        .then(system_theme)
+        .flatten();
+    let host_dark = theme
+        .map(|theme| theme == "dark" || system.as_ref().is_some_and(|(query, _)| query.matches()));
     HOST.with_borrow_mut(|host| {
+        host.system_theme = system;
         host.drops = Some((element, drops));
         host.input_method = input_method;
         host.live_status = live_status;
     });
     lifecycle::attach(canvas, instance);
     if let Err(reason) = crate::run(
-        crate::session::Arguments::default(),
+        crate::session::Arguments {
+            read_only,
+            host_dark,
+            ..Default::default()
+        },
         Default::default(),
         antialiasing,
     ) {
@@ -359,6 +400,22 @@ pub async fn mount(
         return Err(js(reason));
     }
     Ok(())
+}
+
+/// Whether the system is dark, with a listener that tells the editor when it
+/// changes.
+fn system_theme() -> Option<(web_sys::MediaQueryList, ThemeListener)> {
+    let query = web_sys::window()?
+        .match_media("(prefers-color-scheme: dark)")
+        .ok()??;
+    let changed = query.clone();
+    let listener = ThemeListener::new(move || {
+        let _ = send(Request::Theme(changed.matches()));
+    });
+    query
+        .add_event_listener_with_callback("change", listener.as_ref().unchecked_ref())
+        .ok()?;
+    Some((query, listener))
 }
 
 /// Keep status text in the accessibility tree without taking canvas space.
@@ -697,8 +754,8 @@ const DRAG_EVENTS: [&str; 4] = ["dragenter", "dragover", "dragleave", "drop"];
 
 /// Take files dropped on `element` into the editor, which opens or inserts
 /// them as the desktop app does. The browser would otherwise show or
-/// download the file in place of the page.
-fn file_drops(element: &web_sys::Element) -> DragListener {
+/// download the file in place of the page. A read-only editor refuses them.
+fn file_drops(element: &web_sys::Element, read_only: bool) -> DragListener {
     use std::cell::Cell;
     // dragenter and dragleave also fire on moving between the element's
     // children; the files leave when the count is back at zero.
@@ -711,6 +768,10 @@ fn file_drops(element: &web_sys::Element) -> DragListener {
             return;
         }
         event.prevent_default();
+        if read_only {
+            transfer.set_drop_effect("none");
+            return;
+        }
         match event.type_().as_str() {
             "dragenter" => {
                 if inside.get() == 0 {
@@ -1121,7 +1182,10 @@ fn front_tab() -> Option<String> {
 /// if that tab is in front. Resolves once the drawing is in the editor, which
 /// reports it to `onChange` as the host's; refuses if, before then, a newer
 /// load was asked for, another tab came to the front, the drawing or its text
-/// draft changed, or the tab closed.
+/// draft changed, or the tab closed. With `protect_unsaved`, also refuses to
+/// replace a drawing with unsaved changes, a text draft, an edit not yet
+/// applied, such as an equipment definition, or a pending insertion, paste
+/// or drawing import. The check runs just before replacing the drawing.
 #[wasm_bindgen]
 pub async fn load(
     data: Vec<u8>,
@@ -1129,6 +1193,7 @@ pub async fn load(
     document: Option<String>,
     name: Option<String>,
     signal: Option<web_sys::AbortSignal>,
+    protect_unsaved: Option<bool>,
 ) -> Result<LoadResult, JsError> {
     let aborted = || signal.as_ref().is_some_and(web_sys::AbortSignal::aborted);
     if aborted() {
@@ -1190,7 +1255,12 @@ pub async fn load(
         doc: Box::new(doc),
         warnings: warnings.clone(),
         name,
-        ticket: Some(LoadTicket { reply, load, front }),
+        ticket: Some(LoadTicket {
+            reply,
+            load,
+            front,
+            protect_unsaved: protect_unsaved.unwrap_or(false),
+        }),
     })
     .await;
     if let Err(error) = applied {
@@ -1346,6 +1416,30 @@ pub async fn mark_saved(document: Option<String>, revision: Option<String>) -> R
         revision,
     })
     .await?;
+    Ok(())
+}
+
+/// The version of the page controls, so that a page can tell an older cached
+/// editor, which has no such function and would ignore them: 1 has `mount`'s
+/// `read_only` and `theme`, `load`'s `protect_unsaved`, `undo` and `redo`.
+#[wasm_bindgen(js_name = hostControlsVersion)]
+pub fn host_controls_version() -> u32 {
+    1
+}
+
+/// Undo the last edit in the tab in front, as the editor's Undo does, and
+/// report it to `onChange` as the user's. Does nothing with none to undo;
+/// refuses in a read-only editor.
+#[wasm_bindgen]
+pub async fn undo() -> Result<(), JsError> {
+    ask(|reply| Request::Step { reply, redo: false }).await?;
+    Ok(())
+}
+
+/// Redo the edit last undone in the tab in front; see `undo`.
+#[wasm_bindgen]
+pub async fn redo() -> Result<(), JsError> {
+    ask(|reply| Request::Step { reply, redo: true }).await?;
     Ok(())
 }
 
@@ -1697,6 +1791,10 @@ pub(super) fn teardown() {
                 true,
             );
         }
+    }
+    if let Some((query, listener)) = HOST.with_borrow_mut(|host| host.system_theme.take()) {
+        let _ =
+            query.remove_event_listener_with_callback("change", listener.as_ref().unchecked_ref());
     }
     let drops = HOST.with_borrow_mut(|host| host.drops.take());
     if let Some((element, drops)) = drops {

@@ -145,6 +145,9 @@ pub(super) struct Editor {
     fill: Hue,
     element: String,
     orbital_inputs: OrbitalPhaseInputs,
+    /// Whether the theme was imported or changed and not saved since.
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    edited: bool,
 }
 struct OrbitalPhaseInputs {
     light: [String; 2],
@@ -235,7 +238,14 @@ impl Editor {
             fill: Hue::Blue,
             element: "N".into(),
             orbital_inputs,
+            edited: false,
         }
+    }
+    /// Whether closing the editor would lose something the user imported or
+    /// changed. A theme only opened or picked from the list has nothing to lose.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn edited(&self) -> bool {
+        self.edited
     }
     fn load_theme(&mut self, theme: ThemeFile, selection: Selection) {
         self.recipe = theme
@@ -250,6 +260,7 @@ impl Editor {
         self.orbital_inputs = OrbitalPhaseInputs::from_theme(&theme);
         self.palette = theme;
         self.selection = selection;
+        self.edited = false;
     }
     fn candidate(&self) -> Result<ThemeFile, String> {
         for mode in CanvasTheme::ALL {
@@ -416,6 +427,7 @@ impl App {
         editor.references.retain(|r| r.id != reference.id);
         editor.references.push(reference);
         editor.load_theme(theme, Selection::Draft);
+        editor.edited = true;
         self.status = "Imported for preview · Save to add it to the library".into();
         self.error = false;
     }
@@ -600,6 +612,11 @@ impl App {
                     return Task::none();
                 };
                 self.error = false;
+                // The rest only change what the preview shows.
+                editor.edited |= !matches!(
+                    edit,
+                    Action::Preview(_) | Action::Bold(_) | Action::Fill(_) | Action::Element(_)
+                );
                 match edit {
                     Action::Name(name) => editor.name = name,
                     Action::Reference(choice) => {

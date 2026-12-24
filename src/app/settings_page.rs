@@ -671,6 +671,7 @@ impl App {
                 let previous_unit = self.appearance.energy_unit;
                 self.appearance = restored(section, &self.appearance);
                 match section {
+                    Section::Appearance => self.host_dark = None,
                     Section::Drawing => {
                         self.sync_drawing_style_unit();
                         self.sync_ruler_unit();
@@ -723,9 +724,7 @@ impl App {
     }
 
     fn close_up_key(&self, drawing: Drawing) -> CloseUpKey {
-        let canvas = self.tab.doc.canvas_theme;
-        let mode = self.appearance.mode;
-        let paper = if mode.is_dark(canvas) {
+        let paper = if self.dark_interface() {
             CanvasTheme::Dark
         } else {
             CanvasTheme::Light
@@ -1044,7 +1043,7 @@ impl App {
                             choices(
                                 "settings-interface",
                                 &crate::appearance::Mode::ALL.map(|mode| (mode, mode.to_string())),
-                                a.mode,
+                                self.interface_mode(),
                                 Message::Appearance,
                             ),
                         ),

@@ -82,6 +82,11 @@ pub struct State {
     error: Option<String>,
 }
 impl State {
+    /// Whether applying the draft would keep something the user changed.
+    pub(super) fn edited(&self) -> bool {
+        self.label_edited || self.scripts_edited || self.aligned || self.reverse_edited
+    }
+
     fn scripts_enabled(&self) -> bool {
         self.members.is_none() && self.mode != Mode::Group
     }
@@ -295,10 +300,7 @@ impl App {
             && state.id == id
             && state.members.is_none()
             && state.error.is_none()
-            && !state.label_edited
-            && !state.scripts_edited
-            && !state.aligned
-            && !state.reverse_edited
+            && !state.edited()
         {
             state.present_after = Some(now + DOUBLE_CLICK_INTERVAL);
         }

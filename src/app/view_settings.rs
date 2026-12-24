@@ -345,6 +345,7 @@ impl App {
     }
     pub(super) fn set_appearance(&mut self, mode: crate::appearance::Mode) {
         self.appearance.mode = mode;
+        self.host_dark = None;
         self.save_preference(super::settings_page::Section::Appearance, "appearance");
     }
     pub(super) fn set_smart_guides(&mut self, enabled: bool) {

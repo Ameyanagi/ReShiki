@@ -14,6 +14,12 @@ interface Posted {
     documents?: boolean;
     markSaved?: boolean;
     name?: boolean;
+    protectUnsaved?: boolean;
+    undo?: boolean;
+    redo?: boolean;
+    focus?: boolean;
+    readOnly?: boolean;
+    theme?: boolean;
     hooks?: { save: boolean; open: boolean };
     detail?: { source: "user" | "host"; revision: string; document: string };
     title?: string;
@@ -32,6 +38,8 @@ interface MountedOptions {
   fonts?: string[];
   cjkFont?: unknown;
   name?: string;
+  readOnly?: boolean;
+  theme?: string;
   onChange?: (detail?: { source: "user" | "host"; revision: string; document: string }) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onTitleChange?: (title: string) => void;
@@ -53,14 +61,28 @@ const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? "
 const defaultEditorStub = (dirty = false) =>
   `export const mount = async (_element, options) => {
      globalThis.mounted = options;
-     return {
+     const editor = {
        isDirty: () => ${JSON.stringify(dirty)},
        documents: async () => [{ id: "tab-1", title: options.name ?? "Untitled", active: true, dirty: ${JSON.stringify(dirty)}, revision: "rev-1" }],
        markSaved: async (opts) => { globalThis.lastMarkSaved = opts; },
-       load: async (data, format, opts) => ({ warnings: [format + ":" + data + (opts?.document ? ":" + opts.document : "") + (opts?.name ? "#" + opts.name : "")] }),
+       load: async (data, format, opts) => ({ warnings: [format + ":" + data + (opts?.document ? ":" + opts.document : "") + (opts?.name ? "#" + opts.name : "") + (opts?.protectUnsaved ? "!protect" : "")] }),
        save: async (format, opts) => "saved " + format + (opts?.document ? ":" + opts.document : ""),
        exportImage: async (format, opts) => "image " + format + (opts?.document ? ":" + opts.document : ""),
+       undo: async () => { (globalThis.actions ??= []).push("undo"); },
+       redo: async () => { (globalThis.actions ??= []).push("redo"); },
+       focus: async (opts) => { (globalThis.actions ??= []).push(["focus", opts ?? null]); },
      };
+     Object.defineProperty(editor, Symbol.for("reshiki.capabilities"), {
+       value: Object.freeze({
+         readOnly: options.readOnly === true,
+         theme: options.theme !== undefined,
+         protectUnsaved: true,
+         undo: true,
+         redo: true,
+         focus: true,
+       }),
+     });
+     return editor;
    };`;
 
 /** Runs the frame script as a page at `frame`, embedded by a page on `embedder`. */
@@ -105,6 +127,12 @@ test("the frame posts only to the page that embeds it", async () => {
         documents: true,
         markSaved: true,
         name: true,
+        protectUnsaved: true,
+        undo: true,
+        redo: true,
+        focus: true,
+        readOnly: false,
+        theme: false,
         hooks: { save: false, open: false },
       },
       origin: "https://app.test",
@@ -155,6 +183,12 @@ test("the frame posts the initial dirty snapshot on ready and forwards dirty, ti
         documents: true,
         markSaved: true,
         name: true,
+        protectUnsaved: true,
+        undo: true,
+        redo: true,
+        focus: true,
+        readOnly: false,
+        theme: false,
         hooks: { save: false, open: false },
       },
       origin: "https://app.test",
@@ -215,6 +249,12 @@ test("pre-ready callbacks are posted in order before ready", async () => {
         documents: false,
         markSaved: false,
         name: true,
+        protectUnsaved: false,
+        undo: false,
+        redo: false,
+        focus: false,
+        readOnly: false,
+        theme: false,
         hooks: { save: false, open: false },
       },
       origin: "https://app.test",
@@ -809,6 +849,12 @@ test("frame.html registers hooks only when opted in and filters hook replies by 
       documents: true,
       markSaved: true,
       name: true,
+      protectUnsaved: true,
+      undo: true,
+      redo: true,
+      focus: true,
+      readOnly: false,
+      theme: false,
       hooks: { save: true, open: true },
     },
     origin: "https://app.test",
@@ -1301,6 +1347,12 @@ test("frame script in same-origin srcdoc mode reads data-options/data-parent, fi
         documents: true,
         markSaved: true,
         name: true,
+        protectUnsaved: true,
+        undo: true,
+        redo: true,
+        focus: true,
+        readOnly: false,
+        theme: false,
         hooks: { save: true, open: true },
       },
       origin: "https://app.test",
@@ -1575,6 +1627,9 @@ export const load = async () => ({ warnings: [], free() {} });
 export const save = async () => new Uint8Array();
 export const documents = async () => "[]";
 export const markSaved = async () => {};
+export const undo = async () => {};
+export const redo = async () => {};
+export const hostControlsVersion = () => 1;
 export const onChange = () => {};
 export const onDirtyChange = () => {};
 export const onTitleChange = () => {};
@@ -1602,5 +1657,159 @@ export const run = async () => new Uint8Array();
     expect(bundled).toContain("reshiki-runtime");
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("embed() and frame.html integrate readOnly, theme, protectUnsaved, undo, redo and focus end to end", async () => {
+  const saved = {
+    parent: (globalThis as Record<string, unknown>).parent,
+    location: (globalThis as Record<string, unknown>).location,
+    origin: (globalThis as Record<string, unknown>).origin,
+    document: (globalThis as Record<string, unknown>).document,
+    focus: (globalThis as Record<string, unknown>).focus,
+    addEventListener: (globalThis as Record<string, unknown>).addEventListener,
+    removeEventListener: (globalThis as Record<string, unknown>).removeEventListener,
+    actions: (globalThis as Record<string, unknown>).actions,
+  };
+  try {
+    const hostOrigin = "https://app.test";
+    const frameOrigin = "https://frames.test";
+    const hostListeners = new Set<Listener>();
+    const frameListeners = new Set<Listener>();
+    const frameWindow = {
+      postMessage(data: unknown, targetOrigin: string) {
+        if (targetOrigin !== frameOrigin) return;
+        frameListeners.forEach((listener) =>
+          listener({ source: hostWindow, origin: hostOrigin, data }),
+        );
+      },
+    };
+    const hostWindow = {
+      postMessage(data: unknown, targetOrigin: string) {
+        if (targetOrigin !== hostOrigin) return;
+        hostListeners.forEach((listener) =>
+          listener({ source: frameWindow, origin: frameOrigin, data }),
+        );
+      },
+    };
+    const frameFocusCalls: unknown[][] = [];
+    const createdFrame = {
+      src: "",
+      srcdoc: "",
+      allow: "",
+      title: "",
+      style: { cssText: "" },
+      focus(...args: unknown[]) {
+        frameFocusCalls.push(args);
+      },
+      remove() {},
+      contentWindow: frameWindow,
+    };
+    Object.assign(globalThis, {
+      location: { href: `${hostOrigin}/page.html` },
+      document: { createElement: () => createdFrame },
+      addEventListener: (_: string, listener: Listener) => hostListeners.add(listener),
+      removeEventListener: (_: string, listener: Listener) => hostListeners.delete(listener),
+    });
+
+    const { embed } = await import("../src/embed.js");
+    const editor = embed({ append() {} } as unknown as HTMLElement, {
+      frameUrl: `${frameOrigin}/frame.html`,
+      readOnly: true,
+      theme: "dark",
+    });
+
+    const folder = await mkdtemp(join(tmpdir(), "reshiki-frame-"));
+    await writeFile(join(folder, "editor.js"), defaultEditorStub(false));
+    await writeFile(join(folder, "frame.js"), script);
+    let frameWindowFocused = 0;
+    Object.assign(globalThis, {
+      parent: hostWindow,
+      location: new URL(createdFrame.src),
+      document: { referrer: `${hostOrigin}/page.html`, getElementById: () => ({}) },
+      focus: () => (frameWindowFocused += 1),
+      actions: [],
+      addEventListener: (_: string, listener: Listener) => frameListeners.add(listener),
+    });
+    await import(pathToFileURL(join(folder, "frame.js")).href);
+
+    await editor.ready;
+    const mounted = (globalThis as { mounted?: MountedOptions }).mounted!;
+    expect(mounted.readOnly).toBe(true);
+    expect(mounted.theme).toBe("dark");
+
+    expect(await editor.load("CCO", "smiles", { protectUnsaved: true })).toEqual({
+      warnings: ["smiles:CCO!protect"],
+    });
+    await editor.undo();
+    await editor.redo();
+    await editor.focus({ preventScroll: true });
+    expect(frameFocusCalls).toEqual([[{ preventScroll: true }]]);
+    expect(frameWindowFocused).toBe(1);
+    expect((globalThis as { actions?: unknown[] }).actions).toEqual([
+      "undo",
+      "redo",
+      ["focus", { preventScroll: true }],
+    ]);
+
+    editor.destroy();
+    expect(hostListeners.size).toBe(0);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});
+
+test("new frame.html paired with old editor.js fails closed on readOnly, theme and protectUnsaved", async () => {
+  // Old editor.js: has load/save/documents/markSaved/destroy, ignores readOnly/theme, sets no capabilities.
+  const oldEditorModule = `export const mount = async (_element, options) => {
+    globalThis.mounted = options;
+    globalThis.destroyed = 0;
+    return {
+      isDirty: () => false,
+      documents: async () => [],
+      markSaved: async () => {},
+      load: async () => ({ warnings: [] }),
+      save: async () => "saved",
+      exportImage: async () => "<svg/>",
+      destroy: () => { globalThis.destroyed += 1; },
+    };
+  };`;
+
+  // 1. Ordinary mount succeeds, but advertises false for all new capabilities (never via load existence).
+  const ordinary = await run("https://frames.test/frame.html", "https://app.test", {
+    editorModule: oldEditorModule,
+  });
+  expect(ordinary.posted).toEqual([
+    {
+      message: {
+        event: "ready",
+        dirty: false,
+        documents: true,
+        markSaved: true,
+        name: true,
+        protectUnsaved: false,
+        undo: false,
+        redo: false,
+        focus: false,
+        readOnly: false,
+        theme: false,
+        hooks: { save: false, open: false },
+      },
+      origin: "https://app.test",
+    },
+  ]);
+
+  // 2. Requesting readOnly or theme against old editor.js destroys the unsafe mount and posts error (never ready).
+  for (const [query, missing] of [
+    ["?readOnly=true", "readOnly"],
+    ["?theme=dark", "theme"],
+  ]) {
+    const failed = await run(`https://frames.test/frame.html${query}`, "https://app.test", {
+      editorModule: oldEditorModule,
+    });
+    expect((globalThis as { destroyed?: number }).destroyed).toBe(1);
+    expect(failed.posted).toHaveLength(1);
+    expect(failed.posted[0].message.event).toBe("error");
+    expect(failed.posted[0].message.error).toContain(`does not support ${missing}`);
   }
 });
