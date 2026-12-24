@@ -1229,6 +1229,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/linked_properties.rs`: Property captions linked to a molecule
 - `crates/model/src/materials3d.rs`: Geometry algorithms for molecules, crystals and surfaces
 - `crates/model/src/models3d.rs`: 3D models of structures (#386)
+- `crates/model/src/models3d/alignment.rs`
 - `crates/model/src/models3d/bridges.rs`: Readable editable projections of several hydrogens bridging a metal pair.
 - `crates/model/src/models3d/cell_occlusion.rs`: Cell ink visible past the model's space-filling balls.
 - `crates/model/src/models3d/contact.rs`: Where overlapping 3D-model balls meet.
