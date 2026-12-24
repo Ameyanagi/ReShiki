@@ -415,6 +415,7 @@ fn reaction_completion_is_atomic_and_rejects_incomplete_labels() -> anyhow::Resu
         molecule: document::prepare(&water)?,
         annotations: molfile::FileAnnotations {
             superatoms: Vec::new(),
+            link_ends: Vec::new(),
             singlets: vec![false],
             chemdraw_directions: Vec::new(),
             attachments: Vec::new(),

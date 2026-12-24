@@ -59,7 +59,7 @@ pub struct FileAnnotations {
     pub generic: crate::generic::Generic,
     /// Named ends of a repeat axis must survive display hydrogen folding.
     #[serde(skip)]
-    pub(crate) link_ends: Vec<u64>,
+    pub link_ends: Vec<u64>,
     /// Original ChemDraw directions for the application's Haworth recognition.
     /// Excluded from the RDKit-compatible serialized parser snapshot.
     #[serde(skip)]
