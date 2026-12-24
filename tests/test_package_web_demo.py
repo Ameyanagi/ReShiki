@@ -83,11 +83,14 @@ class BrowserXtbPackageTests(unittest.TestCase):
         missing = subprocess.run(["node", self.script, version], capture_output=True)
         self.assertNotEqual(missing.returncode, 0)
 
-    @unittest.skipUnless(shutil.which("npm"), "Check the actual npm pack list")
     def test_only_the_engine_tarball_includes_the_browser_worker(self):
+        npm = shutil.which("npm")
+        if npm is None:
+            self.skipTest("Checking the package contents requires npm")
+
         def contents(package):
             listing = subprocess.check_output(
-                ["npm", "pack", "--dry-run", "--json", "--offline", "--ignore-scripts"],
+                [npm, "pack", "--dry-run", "--json", "--offline", "--ignore-scripts"],
                 cwd=package,
             )
             return {f["path"] for f in json.loads(listing)[0]["files"]}
