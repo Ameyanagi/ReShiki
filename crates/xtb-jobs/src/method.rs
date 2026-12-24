@@ -1,8 +1,6 @@
 //! Apply a method's capabilities to the options supplied by clients.
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
-use reshiki_qcdata::SolventCorrection;
-use reshiki_qcdata::{Solvent, SolventModel, SolventSupport, XtbMethod};
+use reshiki_qcdata::{Solvent, SolventCorrection, SolventModel, SolventSupport, XtbMethod};
 
 pub fn accepts_spin(method: XtbMethod, unpaired: u32) -> bool {
     unpaired == 0 || method.capabilities().open_shell
@@ -30,7 +28,6 @@ pub fn solvent(model: SolventModel, name: &str) -> Solvent {
     }
 }
 
-#[cfg(any(not(target_arch = "wasm32"), test))]
 pub fn solvent_correction(method: XtbMethod) -> Option<SolventCorrection> {
     (method.capabilities().solvent == SolventSupport::Gfn2Correction)
         .then_some(SolventCorrection::Gfn2)

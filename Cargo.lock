@@ -388,28 +388,30 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 [[package]]
 name = "axtb"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "axtb-base",
  "axtb-d4",
  "axtb-solvation",
  "faer",
  "rayon",
+ "web-time",
 ]
 
 [[package]]
 name = "axtb-base"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "faer",
  "rayon",
+ "web-time",
 ]
 
 [[package]]
 name = "axtb-d4"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "axtb-base",
  "rayon",
@@ -418,41 +420,44 @@ dependencies = [
 [[package]]
 name = "axtb-driver"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "axtb",
  "axtb-gfnff",
  "axtb-gxtb",
  "axtb-solvation",
  "serde",
+ "web-time",
 ]
 
 [[package]]
 name = "axtb-gfnff"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "axtb-base",
  "axtb-d4",
  "faer",
+ "web-time",
 ]
 
 [[package]]
 name = "axtb-gxtb"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "axtb",
  "axtb-base",
  "axtb-d4",
  "faer",
  "rayon",
+ "web-time",
 ]
 
 [[package]]
 name = "axtb-solvation"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "axtb-base",
 ]
@@ -1545,7 +1550,7 @@ dependencies = [
 [[package]]
 name = "faer-traits"
 version = "0.22.1"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -1869,7 +1874,7 @@ dependencies = [
 [[package]]
 name = "gemm-common"
 version = "0.18.2"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -4279,7 +4284,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 [[package]]
 name = "private-gemm-x86"
 version = "0.1.22"
-source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
+source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
 dependencies = [
  "crossbeam",
  "defer",
@@ -4743,6 +4748,7 @@ dependencies = [
  "ttf-parser",
  "unicode-segmentation",
  "url",
+ "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4970,6 +4976,7 @@ version = "0.1.0"
 dependencies = [
  "cosmolkit",
  "reshiki-qcdata",
+ "serde",
  "thiserror 2.0.20",
 ]
 
@@ -5076,6 +5083,22 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "reshiki-xtb-web"
+version = "0.18.0"
+dependencies = [
+ "reshiki-geometry",
+ "reshiki-io",
+ "reshiki-model",
+ "reshiki-process-heap",
+ "reshiki-qcdata",
+ "reshiki-xtb-jobs",
+ "reshiki-xtb-worker",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

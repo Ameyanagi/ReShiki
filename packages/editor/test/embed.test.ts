@@ -1535,3 +1535,296 @@ test("embed() supports readOnly, theme, protectUnsaved, undo, redo and focus wit
   legacy.destroy();
   expect(listeners.size).toBe(0);
 });
+
+test("embed() supports opt-in xtb panel RPC (cancellation, bounds, exact copy, error cleanup, origin checks, teardown) and host calculate()", async () => {
+  for (const bad of [null, 123, {}, { runJob: "bad" }, { calculate: false }]) {
+    expect(() => embed(host, { xtb: bad as never })).toThrow(TypeError);
+  }
+  expect(listeners.size).toBe(0);
+
+  // Without xtb: no hooks=xtb, unsolicited xtb messages ignored, calculate() rejects.
+  const postedNoXtb: unknown[] = [];
+  const plain = embed(host);
+  expect(new URLSearchParams(runtimeAttrs(frame.srcdoc)["data-options"]).get("hooks")).toBeNull();
+  frame.contentWindow.postMessage = (message: unknown) => postedNoXtb.push(message);
+  receive({ event: "ready", hooks: { save: false, open: false, xtb: false } });
+  await plain.ready;
+  receive({ hook: "xtb", hookId: 1, request: new Uint8Array([1]) });
+  receive({ hook: "xtb-cancel", hookId: 1 });
+  expect(postedNoXtb).toEqual([]);
+  await expect(plain.calculate()).rejects.toThrow("No xTB provider");
+  plain.destroy();
+
+  // Legacy frame rejects runJob provider, while calculate-only provider still works without hooks=xtb.
+  const legacyRunJob = embed(host, { xtb: { runJob: async () => new Uint8Array() } });
+  const legacyFrame = frame;
+  receive({ event: "ready", hooks: { save: false, open: false } });
+  await expect(legacyRunJob.ready).rejects.toThrow("does not support xtb");
+  expect(legacyFrame.removed).toBe(1);
+
+  const calcOnly = embed(host, {
+    xtb: {
+      calculate: async ({ rsk }) => ({
+        energy: rsk.length,
+        positions: [[0, 0, 0]],
+        numbers: [6],
+        gradient: [[0, 0, 0]],
+        converged: true,
+        steps: 1,
+      }),
+    },
+  });
+  expect(new URLSearchParams(runtimeAttrs(frame.srcdoc)["data-options"]).get("hooks")).toBeNull();
+  frame.contentWindow.postMessage = (message: unknown) => {
+    const msg = message as FrameCall;
+    if (msg.method === "save") receive({ id: msg.id, result: "rsk-data" });
+  };
+  receive({ event: "ready", hooks: { save: false, open: false } });
+  await calcOnly.ready;
+  expect((await calcOnly.calculate()).energy).toBe("rsk-data".length);
+  await expect(calcOnly.calculate({ document: "tab-2" })).rejects.toThrow("document API");
+  calcOnly.destroy();
+
+  // Explicit frameUrl sets hooks=xtb.
+  const urlOnly = embed(host, {
+    frameUrl: "https://frames.test/frame.html",
+    xtb: { runJob: async () => new Uint8Array() },
+  });
+  expect(new URL(frame.src).searchParams.get("hooks")).toBe("xtb");
+  urlOnly.destroy();
+
+  // Full provider in srcdoc: round-trip, origin filter, cancel, error cleanup, subarray/Buffer copy, bounds, calculate, teardown.
+  const posted: { message: Record<string, unknown>; origin: string }[] = [];
+  const signals = new Map<number, AbortSignal>();
+  const resolvers = new Map<number, (bytes: Uint8Array) => void>();
+  const calcSignals: AbortSignal[] = [];
+  const calcSeen: unknown[][] = [];
+  const backingBuffer = Buffer.from([9, 10, 20, 30, 40]);
+  const editor = embed(host, {
+    xtb: {
+      runJob(request: Uint8Array, { signal }: { signal: AbortSignal }) {
+        const tag = request[0];
+        signals.set(tag, signal);
+        if (tag === 1) return Promise.resolve(new Uint8Array([10, 20]));
+        if (tag === 2) {
+          const err = new Error("converged failed");
+          err.name = "XtbError";
+          return Promise.reject(err);
+        }
+        if (tag === 41) return Promise.resolve("wrong-type" as unknown as Uint8Array);
+        if (tag === 42) return Promise.resolve(new Uint8Array(64 * 1024 * 1024 + 1));
+        if (tag === 43) return Promise.resolve(new Uint8Array([9, 10, 20, 30, 40]).subarray(1, 3));
+        if (tag === 44) return Promise.resolve(new Uint8Array(5 * 1024 * 1024));
+        if (tag === 45) return Promise.resolve(new Uint8Array([7, 8]));
+        if (tag === 47) return Promise.resolve(backingBuffer.subarray(1, 3));
+        return new Promise<Uint8Array>((resolve) => resolvers.set(tag, resolve));
+      },
+      calculate(input: { rsk: string }, opts?: Record<string, unknown>) {
+        const { signal, ...rest } = opts ?? {};
+        expect(signal).toBeInstanceOf(AbortSignal);
+        calcSignals.push(signal as AbortSignal);
+        calcSeen.push([input, rest]);
+        if (rest.maxSteps === 99) return new Promise<never>(() => {});
+        return Promise.resolve({
+          energy: -4.2,
+          positions: [[0, 0, 0]],
+          numbers: [8],
+          gradient: [[0, 0, 0]],
+          converged: true,
+          steps: 1,
+        });
+      },
+    },
+  });
+  expect(new URLSearchParams(runtimeAttrs(frame.srcdoc)["data-options"]).get("hooks")).toBe("xtb");
+  const rpcCalls: FrameCall[] = [];
+  frame.contentWindow.postMessage = (message: unknown, origin: string) => {
+    const msg = message as Record<string, unknown>;
+    posted.push({ message: msg, origin });
+    if (msg.method === "save") {
+      rpcCalls.push(msg as unknown as FrameCall);
+      const target = (msg.args as unknown[])[1] as { document?: string } | undefined;
+      receive({ id: msg.id, result: target?.document ? `rsk:${target.document}` : "rsk:front" });
+    }
+  };
+  receive({
+    event: "ready",
+    dirty: false,
+    documents: true,
+    markSaved: true,
+    name: true,
+    hooks: { save: false, open: false, xtb: true },
+  });
+  await editor.ready;
+
+  // Success & error round-trips, and wrong source/origin filtering.
+  receive({ hook: "xtb", hookId: 1, request: new Uint8Array([1]) });
+  receive({ hook: "xtb", hookId: 2, request: new Uint8Array([2]) });
+  for (const listener of listeners) {
+    listener({
+      source: {},
+      origin: frameOrigin(),
+      data: { hook: "xtb", hookId: 50, request: new Uint8Array([1]) },
+    });
+    listener({
+      source: frame.contentWindow,
+      origin: "https://evil.test",
+      data: { hook: "xtb", hookId: 51, request: new Uint8Array([1]) },
+    });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(posted).toEqual([
+    { message: { hookId: 1, result: new Uint8Array([10, 20]) }, origin: frameOrigin() },
+    {
+      message: { hookId: 2, error: "converged failed", errorName: "XtbError" },
+      origin: frameOrigin(),
+    },
+  ]);
+
+  // Cancellation aborts host signal and suppresses late replies; wrong-origin cancel is ignored.
+  posted.length = 0;
+  receive({ hook: "xtb", hookId: 3, request: new Uint8Array([3]) });
+  for (const listener of listeners) {
+    listener({
+      source: frame.contentWindow,
+      origin: "https://evil.test",
+      data: { hook: "xtb-cancel", hookId: 3 },
+    });
+  }
+  expect(signals.get(3)?.aborted).toBe(false);
+  receive({ hook: "xtb-cancel", hookId: 3 });
+  expect(signals.get(3)?.aborted).toBe(true);
+  resolvers.get(3)?.(new Uint8Array([99]));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(posted).toEqual([]);
+
+  // Wrong reply type, >64 MiB reply, and DataCloneError all reply with error and free the hookId slot.
+  receive({ hook: "xtb", hookId: 41, request: new Uint8Array([41]) });
+  receive({ hook: "xtb", hookId: 42, request: new Uint8Array([42]) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(posted).toEqual([
+    {
+      message: { hookId: 41, error: "xtb.runJob must return a Uint8Array", errorName: "TypeError" },
+      origin: frameOrigin(),
+    },
+    {
+      message: { hookId: 42, error: "xTB response exceeds 64 MiB", errorName: "RangeError" },
+      origin: frameOrigin(),
+    },
+  ]);
+  posted.length = 0;
+  const origPost = frame.contentWindow.postMessage;
+  let failOnce = true;
+  frame.contentWindow.postMessage = (message: unknown, origin: string) => {
+    const msg = message as Record<string, unknown>;
+    if (failOnce && msg.hookId === 45 && "result" in msg) {
+      failOnce = false;
+      throw Object.assign(new Error("could not clone"), { name: "DataCloneError" });
+    }
+    origPost(message, origin);
+  };
+  receive({ hook: "xtb", hookId: 45, request: new Uint8Array([45]) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  frame.contentWindow.postMessage = origPost;
+  expect(posted).toEqual([
+    {
+      message: { hookId: 45, error: "could not clone", errorName: "DataCloneError" },
+      origin: frameOrigin(),
+    },
+  ]);
+  // Slot cleanup verified by reusing hookId 41.
+  posted.length = 0;
+  receive({ hook: "xtb", hookId: 41, request: new Uint8Array([1]) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(posted[0]?.message).toEqual({ hookId: 41, result: new Uint8Array([10, 20]) });
+
+  // Subarray views (both Uint8Array and Buffer subclass) copy into exact-length plain Uint8Array.
+  posted.length = 0;
+  receive({ hook: "xtb", hookId: 43, request: new Uint8Array([43]) });
+  receive({ hook: "xtb", hookId: 47, request: new Uint8Array([47]) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  backingBuffer[1] = 0xff;
+  for (const entry of posted) {
+    const res = entry.message.result as Uint8Array;
+    expect(res.constructor).toBe(Uint8Array);
+    expect(res.buffer.byteLength).toBe(2);
+    expect(res).toEqual(new Uint8Array([10, 20]));
+  }
+
+  // 4 MiB request cap vs 64 MiB reply cap, invalid payload, duplicate hookId, and concurrency cap (8).
+  posted.length = 0;
+  receive({ hook: "xtb", hookId: 4, request: "not-bytes" });
+  expect(posted.pop()?.message).toEqual({ hookId: 4, error: "Invalid xTB hook payload" });
+  receive({ hook: "xtb", hookId: 46, request: new Uint8Array(4 * 1024 * 1024 + 1) });
+  expect(posted.pop()?.message).toEqual({ hookId: 46, error: "xTB request exceeds 4 MiB" });
+  receive({ hook: "xtb", hookId: 44, request: new Uint8Array([44]) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect((posted.pop()?.message?.result as Uint8Array | undefined)?.byteLength).toBe(
+    5 * 1024 * 1024,
+  );
+  for (let i = 10; i < 18; i += 1)
+    receive({ hook: "xtb", hookId: i, request: new Uint8Array([i]) });
+  receive({ hook: "xtb", hookId: 10, request: new Uint8Array([10]) });
+  expect(posted.pop()?.message).toEqual({ hookId: 10, error: "Duplicate xTB hookId" });
+  receive({ hook: "xtb", hookId: 18, request: new Uint8Array([18]) });
+  expect(posted.pop()?.message).toEqual({ hookId: 18, error: "Too many concurrent xTB requests" });
+  for (let i = 10; i < 18; i += 1) receive({ hook: "xtb-cancel", hookId: i });
+
+  // Host calculate() snapshots via save("rsk") stripping `document`; destroy() aborts runJob & calculate().
+  rpcCalls.length = 0;
+  calcSeen.length = 0;
+  expect(
+    (
+      await editor.calculate({
+        document: "tab-2",
+        method: "gxtb",
+        optimize: true,
+        frequencies: true,
+        hessian: "analytic",
+        maxSteps: 10,
+      })
+    ).energy,
+  ).toBe(-4.2);
+  expect(rpcCalls.map(({ method, args }) => [method, args])).toEqual([
+    ["save", ["rsk", { document: "tab-2" }]],
+  ]);
+  expect(calcSeen).toEqual([
+    [
+      { rsk: "rsk:tab-2" },
+      { method: "gxtb", optimize: true, frequencies: true, hessian: "analytic", maxSteps: 10 },
+    ],
+  ]);
+
+  receive({ hook: "xtb", hookId: 30, request: new Uint8Array([30]) });
+  const pendingCalc = editor.calculate({ optimize: true, maxSteps: 99 }).catch((e) => e);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  editor.destroy();
+  expect(signals.get(30)?.aborted).toBe(true);
+  expect(calcSignals.at(-1)?.aborted).toBe(true);
+  expect((await pendingCalc).message).toContain("The editor was removed");
+
+  // Frame crash also aborts pending programmatic calculate() without an external signal.
+  let crashedCalcSignal: AbortSignal | undefined;
+  const crashing = embed(host, {
+    xtb: {
+      runJob: async () => new Uint8Array(),
+      calculate: (_input, opts) => {
+        crashedCalcSignal = opts?.signal;
+        return new Promise<never>(() => {});
+      },
+    },
+  });
+  frame.contentWindow.postMessage = (message: unknown) => {
+    const msg = message as FrameCall;
+    if (msg.method === "save") receive({ id: msg.id, result: "rsk:front" });
+  };
+  receive({ event: "ready", hooks: { save: false, open: false, xtb: true } });
+  await crashing.ready;
+  const crashedCalc = crashing.calculate().catch((e) => e);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  receive({ event: "crash", error: "frame panic" });
+  expect(crashedCalcSignal?.aborted).toBe(true);
+  expect((await crashedCalc).message).toContain("frame panic");
+  crashing.destroy();
+  expect(listeners.size).toBe(0);
+});

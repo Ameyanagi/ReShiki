@@ -222,6 +222,12 @@ gh workflow run release.yml --ref main -f web_preview=true
 
 The workflow stamps a prerelease in the build checkout. For example, `0.18.0` becomes `0.18.1-0.web.<run-id>`. This sorts after the current stable version and before `0.18.1-rc.1`. A preview of `0.18.1-rc.1` becomes `0.18.1-rc.1.web.<run-id>`, so `0.18.1-rc.2` can replace it. The workflow tests the editor, its worker and the headless library together. It reuses those builds for the demo and npm. The workflow leaves npm’s `latest` tag in place and skips desktop builds, signing and Python uploads. Scheduled nightly builds keep their usual behavior.
 
+The preview builds the optional xTB worker separately for
+`@ameyanagi/reshiki-headless/xtb/browser`. The editor, demo and stable npm
+packages stay engine-free. Keep the versioned source and checksum on the
+`web-demo` release for every published worker. Check that the link in
+`dist/xtb/SOURCE.txt` resolves and the archive contains `BUILD-WITH-XTB.md`.
+
 Wait for **Release builds** and the **Documentation** deployment it starts. Check [the live version](https://reshiki.com/demo/VERSION) against both package versions.
 
 ```sh

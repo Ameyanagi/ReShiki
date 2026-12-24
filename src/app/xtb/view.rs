@@ -3,7 +3,7 @@
 use super::level::{Level, molecule_line};
 use super::state::{self, Settings};
 use super::tone::{Tone, line};
-use super::{Action, CalcTask, Outcome, Page};
+use super::{Action, CalcTask, Outcome, Page, browser};
 use crate::app::inspector::Section;
 use crate::app::widgets::{Fit, Segment, back_link, segmented, track};
 use crate::app::workspace::{accessible_checkbox, accessible_command, control, hover_hint};
@@ -52,7 +52,7 @@ fn engine_missing(method: XtbMethod) -> Option<&'static str> {
         _ => reshiki_xtb_worker::INCLUDED,
     };
     #[cfg(target_arch = "wasm32")]
-    let included = false;
+    let included = super::can_calculate();
     (!included).then_some(match method {
         XtbMethod::Mlip => "ML potential engine is not included in this build",
         _ => "xTB engine is not included in this build",
@@ -255,13 +255,15 @@ impl App {
         let count = numbers
             .as_ref()
             .map_or(target.as_ref().map_or(0, Vec::len), Vec::len);
-        let limit = settings.task.limit();
+        let limit = browser::limit(settings.task);
         let state = match typed {
             true => settings.state(drawn).unwrap_or(drawn),
             false => drawn,
         };
         let blocked = if first.is_none() {
             Some(self.xtb_selection_hint().1)
+        } else if let Some(reason) = browser::refusal(settings.task, settings.method) {
+            Some(reason.into())
         } else if count > limit {
             Some(if settings.task.frequencies() {
                 format!("Frequencies are limited to {limit} atoms; this molecule has {count}.")
@@ -298,7 +300,9 @@ impl App {
     }
 
     fn xtb_card(&self, setup: &Setup<'_>) -> Element<'_, Message> {
-        if let Some(reason) = super::unavailable() {
+        if !super::can_calculate()
+            && let Some(reason) = super::unavailable()
+        {
             // Stored results stay readable in builds that cannot calculate.
             return container(text(reason).size(12))
                 .padding(10)
@@ -358,11 +362,14 @@ impl App {
         }
     }
 
-    /// The task, three per row.
+    /// The tasks this build runs, in two rows.
     fn xtb_task_section(&self, task: CalcTask, idle: bool) -> Element<'_, Message> {
+        let choices: Vec<_> = (CalcTask::ALL.into_iter())
+            .filter(|&choice| browser::offers(choice))
+            .collect();
         let tasks = track(
-            column(CalcTask::ALL.chunks(3).map(|three| {
-                row(three.iter().map(|&choice| {
+            column(choices.chunks(choices.len().div_ceil(2)).map(|tasks| {
+                row(tasks.iter().map(|&choice| {
                     Segment::new(
                         format!("xtb-task-{}", choice.label().to_lowercase()),
                         choice.label(),
@@ -399,6 +406,10 @@ impl App {
         let purpose: Option<String> = match (settings.method, setup.mlip) {
             (XtbMethod::Mlip, Some(m)) => {
                 Some(format!("{}{} · {}", m.name, star(&m.id), m.domain_label()))
+            }
+            // A drawing from the desktop: Run says why, and there is nothing to set up.
+            (XtbMethod::Mlip, None) if cfg!(target_arch = "wasm32") => {
+                Some("Choose another method to calculate here".into())
             }
             (XtbMethod::Mlip, None) if ready.is_empty() => None,
             (XtbMethod::Mlip, None) => Some("Selected model removed · pick another below".into()),
@@ -595,7 +606,7 @@ impl App {
     /// Run with this Setup, or Cancel while it runs: pinned below the
     /// inspector's scroll area, never while it shows Results.
     fn xtb_run_footer(&self, setup: Setup<'_>) -> Option<Element<'_, Message>> {
-        if !super::available()
+        if !super::can_calculate()
             || self.inspector_tab != InspectorTab::Predict
             || self.xtb.page != Page::Xtb
             || self.xtb_scheme_selection()
@@ -692,24 +703,31 @@ impl App {
             Fit::Fill,
         );
         let auto = Settings::default().threads();
-        let threads = segmented(
-            [
-                (0, format!("Auto ({auto})")),
-                (1, "1".into()),
-                (2, "2".into()),
-                (4, "4".into()),
-            ]
-            .map(|(count, name)| {
-                Segment::new(
-                    format!("xtb-threads-{count}"),
-                    name.clone(),
-                    settings.threads == count,
-                    set(Action::Threads(count)),
-                )
-                .name(format!("{name} threads"))
-            }),
-            Fit::Fill,
-        );
+        let threads = if cfg!(target_arch = "wasm32") {
+            line(
+                "1 (calculations in the browser use one thread)",
+                Tone::Muted,
+            )
+        } else {
+            segmented(
+                [
+                    (0, format!("Auto ({auto})")),
+                    (1, "1".into()),
+                    (2, "2".into()),
+                    (4, "4".into()),
+                ]
+                .map(|(count, name)| {
+                    Segment::new(
+                        format!("xtb-threads-{count}"),
+                        name.clone(),
+                        settings.threads == count,
+                        set(Action::Threads(count)),
+                    )
+                    .name(format!("{name} threads"))
+                }),
+                Fit::Fill,
+            )
+        };
         // SCF fields: empty is the method's default, shown greyed.
         let scf_idle = idle && electronic;
         let default_kelvin = if self.xtb_level().method == XtbMethod::GXtb {
@@ -842,7 +860,11 @@ fn progress(run: &super::Run) -> Element<'_, Message> {
             .progress
             .line_for(run.config.task, &run.engine_label, run.seconds()),
     };
-    let optimizing = run.config.task.optimizes() && run.launch.is_some() && !run.progress.hessian;
+    // The browser's worker reports no steps to draw.
+    let optimizing = !cfg!(target_arch = "wasm32")
+        && run.config.task.optimizes()
+        && run.launch.is_some()
+        && !run.progress.hessian;
     column![line(status, Tone::Muted)]
         .push(optimizing.then(|| {
             canvas(Spark {
@@ -993,7 +1015,7 @@ impl canvas::Program<Message> for Spark {
                 ..canvas::Stroke::default().with_color(accent).with_width(1.)
             },
         );
-        // Superscript minus: desktop only, like the whole card.
+        // Superscript minus.
         for (log, label) in [(Self::TOP, "10\u{207B}¹"), (Self::BOTTOM, "10\u{207B}⁸")] {
             frame.fill_text(canvas::Text {
                 content: label.into(),

@@ -338,7 +338,8 @@ impl Shown<'_> {
     }
 
     fn repeatable(&self) -> bool {
-        results::config(&self.stored.result, self.frame, self.atoms, 1).is_some()
+        results::config(&self.stored.result, self.frame, self.atoms, 1)
+            .is_some_and(|config| super::browser::refusal(config.task, config.method).is_none())
     }
 
     /// Only atoms present in the drawing can carry a preview or placed charge.
@@ -1080,7 +1081,7 @@ impl App {
 
     /// Whether the card can repeat this molecule's newest calculation.
     pub(in crate::app) fn xtb_can_recalculate_molecule(&self) -> bool {
-        super::available()
+        super::can_calculate()
             && self
                 .xtb_newest()
                 .and_then(|entry| self.xtb_result(entry))

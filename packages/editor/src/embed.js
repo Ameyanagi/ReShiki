@@ -3,6 +3,22 @@
 // package's bundled frame runtime and WebAssembly assets via literal
 // new URL(..., import.meta.url) references so bundlers (Vite, webpack) emit
 // them automatically. An explicit frameUrl loads that page with frame.src.
+import {
+  MAX_PENDING_XTB_JOBS,
+  MAX_XTB_REPLY_BYTES,
+  MAX_XTB_REQUEST_BYTES,
+  abortAll,
+  abortError,
+  calculateOptions,
+  isUint8Array,
+  linkAbort,
+  raceAbort,
+  throwIfAborted,
+  toExactUint8Array,
+  toUint8Array,
+  validateXtb,
+} from "./xtb.js";
+
 const FRAME_SCRIPT = new URL("../dist/frame.js", import.meta.url);
 const FRAME_WORKER = new URL("../dist/frame-worker.js", import.meta.url);
 const EDITOR_WASM = new URL("../dist/editor/reshiki_bg.wasm", import.meta.url);
@@ -38,10 +54,6 @@ const resolveHostOrigin = () => {
   if (location.origin === "null") return undefined;
   return validOrigin(location.origin) ?? validOrigin(location.href);
 };
-
-const isUint8Array = (value) =>
-  value instanceof Uint8Array ||
-  (ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === "[object Uint8Array]");
 
 const documentOption = (options) => {
   if (options === undefined) return undefined;
@@ -191,6 +203,9 @@ export function embed(element, options = {}) {
   if (options.onCrash !== undefined && typeof options.onCrash !== "function") {
     throw new TypeError("onCrash must be a function");
   }
+  let xtbProvider = validateXtb(options.xtb);
+  const hasXtbRunJob = typeof xtbProvider?.runJob === "function";
+  const hasXtbCalculate = typeof xtbProvider?.calculate === "function";
   const hostOrigin = resolveHostOrigin();
   const locationOrigin = validOrigin(location.href);
   const baseHref = locationOrigin
@@ -203,6 +218,7 @@ export function embed(element, options = {}) {
   const hooks = [];
   if (options.onSave) hooks.push("save");
   if (options.onOpen) hooks.push("open");
+  if (hasXtbRunJob) hooks.push("xtb");
   let targetOrigin;
   let frameSrc;
   let frameSrcdoc;
@@ -283,6 +299,8 @@ export function embed(element, options = {}) {
     else frame.srcdoc = frameSrcdoc;
   }
   const pending = new Map();
+  const activeXtbHooks = new Map();
+  const activeXtbCalculates = new Set();
   let next = 0;
   const listeners = { change: [], dirty: [], title: [], tab: [], crash: [] };
   let dirty = false;
@@ -317,11 +335,22 @@ export function embed(element, options = {}) {
     frame?.remove();
   };
 
-  const detach = ({ keepDirty = false } = {}) => {
+  const abortActiveXtbHooks = (reason) => {
+    for (const controller of activeXtbHooks.values()) {
+      if (!controller.signal.aborted) controller.abort(reason);
+    }
+    activeXtbHooks.clear();
+  };
+
+  const detach = ({ keepDirty = false, reason } = {}) => {
     clearTimeout(timer);
     removeEventListener("message", receive);
+    const stopReason = reason ?? new Error("The editor was removed");
+    abortActiveXtbHooks(stopReason);
+    abortAll(activeXtbCalculates, stopReason);
     saveHook = undefined;
     openHook = undefined;
+    xtbProvider = undefined;
     if (!keepDirty) {
       dirty = false;
       reportedDirty = false;
@@ -341,7 +370,7 @@ export function embed(element, options = {}) {
   const failStartup = (error) => {
     if (removed || failed || crashed || isReady) return;
     failed = true;
-    detach();
+    detach({ reason: error });
     started.reject(error);
   };
 
@@ -354,7 +383,7 @@ export function embed(element, options = {}) {
     started.reject(crashError);
     pending.forEach(({ reject }) => reject(crashError));
     pending.clear();
-    detach({ keepDirty: true });
+    detach({ keepDirty: true, reason: crashError });
     if (dirty) addEventListener("beforeunload", warnBeforeUnload);
     for (const { callback } of notify) {
       if (removed) return;
@@ -373,6 +402,7 @@ export function embed(element, options = {}) {
     frameRemoved = true;
     saveHook = undefined;
     openHook = undefined;
+    xtbProvider = undefined;
     started.reject(startupError);
   } else {
     timer = setTimeout(
@@ -417,6 +447,7 @@ export function embed(element, options = {}) {
       if (options.theme !== undefined && data.theme !== true) unsupported.push("theme");
       if (saveHook && data.hooks?.save !== true) unsupported.push("onSave");
       if (openHook && data.hooks?.open !== true) unsupported.push("onOpen");
+      if (hasXtbRunJob && data.hooks?.xtb !== true) unsupported.push("xtb");
       if (unsupported.length) {
         failStartup(new Error(`The editor frame does not support ${unsupported.join(", ")}`));
         return;
@@ -511,6 +542,82 @@ export function embed(element, options = {}) {
           }
         }
       })();
+    } else if (data?.hook === "xtb") {
+      const provider = xtbProvider;
+      if (!isReady || !provider || typeof provider.runJob !== "function") return;
+      if (typeof data.hookId !== "number" || !Number.isSafeInteger(data.hookId)) return;
+      const { hookId } = data;
+      if (activeXtbHooks.has(hookId)) {
+        frame.contentWindow?.postMessage({ hookId, error: "Duplicate xTB hookId" }, targetOrigin);
+        return;
+      }
+      if (!isUint8Array(data.request)) {
+        frame.contentWindow?.postMessage(
+          { hookId, error: "Invalid xTB hook payload" },
+          targetOrigin,
+        );
+        return;
+      }
+      const rawRequest = toUint8Array(data.request);
+      if (rawRequest.byteLength > MAX_XTB_REQUEST_BYTES) {
+        frame.contentWindow?.postMessage(
+          { hookId, error: "xTB request exceeds 4 MiB" },
+          targetOrigin,
+        );
+        return;
+      }
+      if (activeXtbHooks.size >= MAX_PENDING_XTB_JOBS) {
+        frame.contentWindow?.postMessage(
+          { hookId, error: "Too many concurrent xTB requests" },
+          targetOrigin,
+        );
+        return;
+      }
+      const request = toExactUint8Array(rawRequest);
+      const controller = new AbortController();
+      activeXtbHooks.set(hookId, controller);
+      (async () => {
+        try {
+          const reply = await provider.runJob(request, {
+            signal: controller.signal,
+          });
+          if (removed || failed || crashed || activeXtbHooks.get(hookId) !== controller) return;
+          if (!isUint8Array(reply)) {
+            throw new TypeError("xtb.runJob must return a Uint8Array");
+          }
+          const bytes = toUint8Array(reply);
+          if (bytes.byteLength > MAX_XTB_REPLY_BYTES) {
+            throw new RangeError("xTB response exceeds 64 MiB");
+          }
+          frame.contentWindow?.postMessage(
+            { hookId, result: toExactUint8Array(bytes) },
+            targetOrigin,
+          );
+          if (activeXtbHooks.get(hookId) === controller) activeXtbHooks.delete(hookId);
+        } catch (error) {
+          if (activeXtbHooks.get(hookId) !== controller) return;
+          activeXtbHooks.delete(hookId);
+          if (!removed && !failed && !crashed) {
+            const message = String(error?.message ?? error);
+            const payload =
+              typeof error?.name === "string" && error.name && error.name !== "Error"
+                ? { hookId, error: message, errorName: error.name }
+                : { hookId, error: message };
+            try {
+              frame.contentWindow?.postMessage(payload, targetOrigin);
+            } catch {
+              // Best-effort error reply if the frame window cannot receive messages.
+            }
+          }
+        }
+      })();
+    } else if (data?.hook === "xtb-cancel") {
+      if (!isReady || !xtbProvider || typeof xtbProvider.runJob !== "function") return;
+      if (typeof data.hookId !== "number" || !Number.isSafeInteger(data.hookId)) return;
+      const controller = activeXtbHooks.get(data.hookId);
+      if (!controller) return;
+      activeXtbHooks.delete(data.hookId);
+      controller.abort(abortError("The xTB job was canceled"));
     } else if (pending.has(data?.id)) {
       const { resolve, reject } = pending.get(data.id);
       pending.delete(data.id);
@@ -601,7 +708,53 @@ export function embed(element, options = {}) {
       const target = documentOption(options);
       return target === undefined
         ? call("exportImage", [format])
-        : call("exportImage", [format, { document: target }], { documents: true });
+        : call("exportImage", [format, { document: target }], {
+            documents: true,
+          });
+    },
+    calculate: async (options) => {
+      const { document: target, providerOptions, signal: calcSignal } = calculateOptions(options);
+      if (removed) throw new Error("The editor was removed");
+      if (crashed) throw crashError;
+      if (!hasXtbCalculate) {
+        throw new Error("No xTB provider was configured");
+      }
+      const { controller, release } = linkAbort(activeXtbCalculates, calcSignal);
+      try {
+        await raceAbort(ready, controller.signal);
+        if (removed) throw new Error("The editor was removed");
+        if (crashed) throw crashError;
+        throwIfAborted(controller.signal);
+        const provider = xtbProvider;
+        if (typeof provider?.calculate !== "function") {
+          throw new Error("No xTB provider was configured");
+        }
+        const rsk = await raceAbort(
+          target === undefined
+            ? call("save", ["rsk"])
+            : call("save", ["rsk", { document: target }], { documents: true }),
+          controller.signal,
+        );
+        if (removed) throw new Error("The editor was removed");
+        if (crashed) throw crashError;
+        throwIfAborted(controller.signal);
+        if (typeof rsk !== "string") {
+          throw new TypeError("Could not snapshot drawing as rsk");
+        }
+        if (encoder.encode(rsk).byteLength > MAX_XTB_REQUEST_BYTES) {
+          throw new RangeError("xTB request exceeds 4 MiB");
+        }
+        const result = await raceAbort(
+          provider.calculate({ rsk }, { ...providerOptions, signal: controller.signal }),
+          controller.signal,
+        );
+        if (removed) throw new Error("The editor was removed");
+        if (crashed) throw crashError;
+        throwIfAborted(controller.signal);
+        return result;
+      } finally {
+        release();
+      }
     },
     documents: () => call("documents", [], { documents: true }),
     markSaved: async (options) => {
@@ -654,11 +807,12 @@ export function embed(element, options = {}) {
     destroy() {
       if (removed) return;
       removed = true;
+      const error = new Error("The editor was removed");
       removeEventListener("beforeunload", warnBeforeUnload);
-      started.reject(new Error("The editor was removed"));
-      pending.forEach(({ reject }) => reject(new Error("The editor was removed")));
+      started.reject(error);
+      pending.forEach(({ reject }) => reject(error));
       pending.clear();
-      detach();
+      detach({ reason: error });
     },
   };
 }

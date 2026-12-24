@@ -39,6 +39,8 @@ let loadGate: ((signal?: AbortSignal) => Promise<void>) | undefined;
 let mountGate: (() => Promise<void>) | undefined;
 let onSaveRegistrations = 0;
 let onOpenRegistrations = 0;
+const setXtbCalls: (((req: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>) | undefined)[] =
+  [];
 const wasmCallbacks: {
   change?: (detail?: { source: "user" | "host"; revision: string; document: string }) => void;
   dirty?: (value: boolean) => void;
@@ -51,6 +53,7 @@ const wasmCallbacks: {
     details: { saveAs: boolean; name: string; document: string; revision: string },
   ) => Promise<boolean>;
   open?: () => Promise<null | { data: Uint8Array; format: string; name?: string }>;
+  xtb?: (request: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>;
 } = {};
 const encoder = new TextEncoder();
 mock.module("../dist/editor/reshiki.js", () => ({
@@ -178,6 +181,10 @@ mock.module("../dist/editor/reshiki.js", () => ({
   onOpen(cb?: () => Promise<null | { data: Uint8Array; format: string; name?: string }>) {
     onOpenRegistrations += 1;
     wasmCallbacks.open = cb;
+  },
+  setXtb(cb?: (request: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>) {
+    setXtbCalls.push(cb);
+    wasmCallbacks.xtb = cb;
   },
   destroy() {
     destroyed += 1;
@@ -1649,6 +1656,164 @@ test("<reshiki-editor> aborts a stalled custom font fetch on replacement without
     await disconnect(next);
     globalThis.fetch = fetched;
   }
+});
+
+test("<reshiki-editor> supports optional xtb property, same-provider no-op, sync swap, slow-mount abort and teardown", async () => {
+  setXtbCalls.length = 0;
+  imported.length = 0;
+  const calcCalls: unknown[][] = [];
+  const jobSignals: AbortSignal[] = [];
+  const calcSignals: AbortSignal[] = [];
+  let releaseJob: ((bytes: Uint8Array) => void) | undefined;
+  let releaseCalc: ((value: unknown) => void) | undefined;
+  const sample = {
+    energy: -5.25,
+    positions: [[0, 0, 0]],
+    numbers: [6],
+    gradient: [[0, 0, 0]],
+    converged: true,
+    steps: 2,
+  };
+  const makeProvider = (label: string) => ({
+    runJob(req: Uint8Array, { signal }: { signal: AbortSignal }) {
+      jobSignals.push(signal);
+      if (req[0] === 9) return new Promise<Uint8Array>((resolve) => (releaseJob = resolve));
+      return Promise.resolve(new Uint8Array([...req, label.charCodeAt(0)]));
+    },
+    calculate(input: { rsk: string }, opts?: Record<string, unknown>) {
+      const { signal, ...rest } = opts ?? {};
+      expect(signal).toBeInstanceOf(AbortSignal);
+      calcSignals.push(signal as AbortSignal);
+      calcCalls.push([label, input, rest]);
+      if (rest.maxSteps === 99) return new Promise((resolve) => (releaseCalc = resolve)) as never;
+      return Promise.resolve(sample);
+    },
+  });
+
+  // Live mount: no xtb leaves setXtb untouched; late assignment works; re-assigning same provider is a no-op.
+  const plain = new ReshikiEditor();
+  try {
+    plain.connectedCallback();
+    await plain.ready;
+    expect(setXtbCalls).toEqual([]);
+    await expect(plain.calculate()).rejects.toThrow("No xTB provider");
+
+    const providerA = makeProvider("A");
+    plain.xtb = providerA;
+    expect(setXtbCalls).toHaveLength(1);
+    expect(await plain.calculate({ method: "gfnff", document: "tab-2" })).toEqual(sample);
+    expect(calcCalls).toEqual([["A", { rsk: "rsk:tab-2:c1ccccc1" }, { method: "gfnff" }]]);
+    expect(imported).toEqual([]);
+
+    // Re-assigning the same provider while panel job & calculate() are active must NOT re-wire or abort.
+    const keptJob = wasmCallbacks.xtb!(new Uint8Array([9]), new AbortController().signal);
+    const keptCalc = plain.calculate({ optimize: true, maxSteps: 99 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    plain.xtb = providerA;
+    expect(setXtbCalls).toHaveLength(1);
+    expect(jobSignals.at(-1)?.aborted).toBe(false);
+    expect(calcSignals.at(-1)?.aborted).toBe(false);
+    releaseJob?.(new Uint8Array([7]));
+    releaseCalc?.(sample);
+    expect(await keptJob).toEqual(new Uint8Array([7]));
+    expect(await keptCalc).toEqual(sample);
+
+    // Synchronous provider swap after ready aborts in-flight calculate() and never dispatches to B.
+    const providerB = makeProvider("B");
+    calcCalls.length = 0;
+    const swapped = plain.calculate({ method: "gfn2" }).catch((e) => e);
+    plain.xtb = providerB;
+    expect((await swapped).message).toContain("provider changed");
+    expect(calcCalls).toEqual([]);
+
+    // Clearing via null aborts active panel job and calculate() (no external signal) and clears setXtb.
+    const clearedJob = wasmCallbacks.xtb!(new Uint8Array([9]), new AbortController().signal).catch(
+      (e) => e,
+    );
+    const clearedCalc = plain.calculate({ optimize: true, maxSteps: 99 }).catch((e) => e);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    plain.xtb = null;
+    expect(plain.xtb).toBeUndefined();
+    expect(jobSignals.at(-1)?.aborted).toBe(true);
+    expect(calcSignals.at(-1)?.aborted).toBe(true);
+    expect(setXtbCalls.at(-1)).toBeUndefined();
+    expect((await clearedJob).message).toContain("provider changed");
+    expect((await clearedCalc).message).toContain("provider changed");
+    // Clearing again when already undefined is a no-op.
+    const countAfterClear = setXtbCalls.length;
+    plain.xtb = undefined;
+    expect(setXtbCalls.length).toBe(countAfterClear);
+  } finally {
+    await disconnect(plain);
+  }
+
+  // Slow mount: caller abort and provider swap reject immediately without waiting for ready; same-provider re-assign is a no-op.
+  calcCalls.length = 0;
+  let releaseSlowMount: (() => void) | undefined;
+  mountGate = () => new Promise<void>((resolve) => (releaseSlowMount = resolve));
+  const slow = new ReshikiEditor();
+  const slowA = makeProvider("A");
+  slow.xtb = slowA;
+  try {
+    slow.connectedCallback();
+    const abortCtrl = new AbortController();
+    const aborted = slow.calculate({ signal: abortCtrl.signal }).catch((e) => e);
+    abortCtrl.abort(new Error("canceled before mount"));
+    expect((await aborted).message).toBe("canceled before mount");
+
+    const reusedOpts = { document: "tab-2", optimize: true };
+    const keptPending = slow.calculate(reusedOpts);
+    reusedOpts.document = "tab-1";
+    reusedOpts.optimize = false;
+    slow.xtb = slowA; // same provider: must not abort keptPending
+    releaseSlowMount?.();
+    mountGate = undefined;
+    expect(await keptPending).toEqual(sample);
+    expect(calcCalls).toEqual([["A", { rsk: "rsk:tab-2:c1ccccc1" }, { optimize: true }]]);
+  } finally {
+    mountGate = undefined;
+    releaseSlowMount?.();
+    await disconnect(slow);
+  }
+
+  // Slow mount provider swap cancels pending calculate() immediately and never dispatches to B.
+  calcCalls.length = 0;
+  mountGate = () => new Promise<void>((resolve) => (releaseSlowMount = resolve));
+  const swapping = new ReshikiEditor();
+  swapping.xtb = makeProvider("A");
+  try {
+    swapping.connectedCallback();
+    const canceled = swapping.calculate({ method: "gfn2" }).catch((e) => e);
+    swapping.xtb = makeProvider("B");
+    expect((await canceled).message).toContain("provider changed");
+    releaseSlowMount?.();
+    mountGate = undefined;
+    await swapping.ready;
+    expect(calcCalls).toEqual([]);
+  } finally {
+    mountGate = undefined;
+    releaseSlowMount?.();
+    await disconnect(swapping);
+  }
+
+  // Pre-upgrade own-property promotion and disconnect/reconnect preservation.
+  setXtbCalls.length = 0;
+  const upgraded = new ReshikiEditor();
+  expect(() => {
+    upgraded.xtb = {} as never;
+  }).toThrow(TypeError);
+  const pre = makeProvider("P");
+  Object.defineProperty(upgraded, "xtb", { value: pre, configurable: true, writable: true });
+  try {
+    upgraded.connectedCallback();
+    await upgraded.ready;
+    expect(upgraded.xtb).toBe(pre);
+    expect(setXtbCalls).toHaveLength(1);
+  } finally {
+    await disconnect(upgraded);
+  }
+  expect(setXtbCalls.at(-1)).toBeUndefined();
+  expect(upgraded.xtb).toBe(pre);
 });
 
 // Keep this test last because editor.js latches fatal wasm crash at module scope.

@@ -327,6 +327,7 @@ explains how the crates and modules fit together.
 - `src/app/workspace/model_face_qa.rs`: Matched real-renderer and pointer evidence for model faces, frames and hints.
 - `src/app/workspace/selection_canvas_qa.rs`: Opt-in renderer/input regression, also used for matched visual evidence.
 - `src/app/xtb.rs`: Predict → Calculations
+- `src/app/xtb/browser.rs`: What the browser editor's optional xTB worker runs
 - `src/app/xtb/conformers.rs`: Conformer search
 - `src/app/xtb/conformers/bench.rs`: Developer-only command for timing the desktop app's conformer search.
 - `src/app/xtb/conformers/export.rs`: Conformer ensembles as files
@@ -644,6 +645,7 @@ explains how the crates and modules fit together.
 - `src/web/ime.rs`: Typing with an input method in the browser editor
 - `src/web/lifecycle.rs`: A WebAssembly instance can run one winit loop at a time.
 - `src/web/storage.rs`: Application data in the browser (see `reshiki::storage::browser`)
+- `src/web/xtb.rs`: The host owns the optional xTB worker.
 - `src/window_fit.rs`: Windows work-area sizing; UI scale stays under Iced's DPI handling.
 - `src/workers.rs`: Worker modes
 - `src/xtb_agent.rs`: The worker-backed calculation hook for the CLI and MCP hosts.
@@ -1227,6 +1229,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/linked_properties.rs`: Property captions linked to a molecule
 - `crates/model/src/materials3d.rs`: Geometry algorithms for molecules, crystals and surfaces
 - `crates/model/src/models3d.rs`: 3D models of structures (#386)
+- `crates/model/src/models3d/alignment.rs`
 - `crates/model/src/models3d/bridges.rs`: Readable editable projections of several hydrogens bridging a metal pair.
 - `crates/model/src/models3d/cell_occlusion.rs`: Cell ink visible past the model's space-filling balls.
 - `crates/model/src/models3d/contact.rs`: Where overlapping 3D-model balls meet.
@@ -1476,7 +1479,9 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
 - `crates/xtb-jobs/src/periodic.rs`: Native worker-backed periodic drivers on one persistent worker session
 - `crates/xtb-jobs/src/report.rs`: Full-precision JSON data for xTB results and their geometries.
-- `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
+- `crates/xtb-jobs/src/run.rs`: A calculation job and its result, shared by the editor and worker.
+- `crates/xtb-jobs/src/run/solver.rs`: Drive one open molecule through every optimization and final evaluation.
+- `crates/xtb-jobs/src/run/transport.rs`: Private editor-to-worker report format.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
 - `crates/xtb-jobs/src/warm.rs`: Warm ML Potential workers reused across consecutive jobs.
@@ -1485,10 +1490,17 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/wh/geometry.rs`: Mapped least-squares rigid fits, face selection and Cartesian endpoint placement.
 - `crates/xtb-jobs/src/wh/seed.rs`: Preserve the drawn cis/trans arrangement of an unbranched, mirror-symmetric carbon skeleton when generating a fresh 3D structure.
 
+## reshiki-xtb-web
+
+- `crates/xtb-web/src/calculation.rs`: Public molecular inputs and the editor's full-fidelity job transport.
+- `crates/xtb-web/src/geometry.rs`: Build a single molecular frame inside the disposable calculation worker.
+- `crates/xtb-web/src/lib.rs`: The optional xTB module.
+
 ## reshiki-xtb-worker
 
 - `crates/xtb-worker/src/ao.rs`: Conversion from axtb's spherical AOs to qcdata's unit-norm canonical AOs.
 - `crates/xtb-worker/src/bin/reshiki-xtb-worker.rs`
+- `crates/xtb-worker/src/browser.rs`: One Web Worker owns one desktop protocol session.
 - `crates/xtb-worker/src/client.rs`: Persistent, synchronous supervision of one bounded xTB worker.
 - `crates/xtb-worker/src/engine.rs`: Warm-started calculations through the pinned axtb driver.
 - `crates/xtb-worker/src/lib.rs`: The xTB protocol, client and engine-backed worker.

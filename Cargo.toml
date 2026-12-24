@@ -51,6 +51,7 @@ members = [
   "crates/python",
   "crates/xtb-worker",
   "crates/xtb-jobs",
+  "crates/xtb-web",
   "crates/mlip",
 ]
 default-members = [
@@ -68,7 +69,7 @@ version = "0.18.0"
 
 [workspace.dependencies]
 # Pin axtb only here. The dependency audit checks the recorded copies.
-axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "ffa88b667964563f594d531bed9cb5e2f69b3753" }
+axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
 nazuchem-ir = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
 nazuchem-kernel = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
 nazuchem-n2s = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
@@ -132,6 +133,7 @@ reshiki-chemistry = { path = "crates/chemistry" }
 reshiki-model = { path = "crates/model" }
 reshiki-io = { path = "crates/io" }
 reshiki-xtb-jobs = { path = "crates/xtb-jobs" }
+reshiki-xtb-worker = { path = "crates/xtb-worker" }
 reshiki-optimize = { path = "crates/optimize" }
 # Explicitly request the acknowledgment frame before preparing clipboard PDFs.
 iced_runtime = "0.14"
@@ -188,7 +190,6 @@ reshiki-process = { path = "native/process" }
 reshiki-agent = { path = "crates/agent" }
 reshiki-mcp = { path = "crates/mcp" }
 reshiki-mlip = { path = "crates/mlip" }
-reshiki-xtb-worker = { path = "crates/xtb-worker" }
 tokio = { version = "1", features = [
   "process",
   "fs",
@@ -208,6 +209,8 @@ open = "5"
 # The browser editor: one thread, no processes, and the page's own APIs.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reshiki-browser-worker = { path = "crates/browser-worker" }
+# AccessKit uses UUID v4. Select the browser entropy source on wasm32.
+uuid = { version = "1", features = ["js"] }
 reshiki-io = { path = "crates/io", features = ["browser"] }
 # Browser canvases have no sRGB surface format, so pack sRGB colours as-is.
 iced = { version = "0.14", default-features = false, features = ["wgpu", "webgl", "web-colors"] }
@@ -411,9 +414,9 @@ miniz_oxide = "0.8"
 [patch.crates-io]
 # Repeat the fork's registry patches here so the worker uses the same
 # cache detection, bounded packing buffers and Intel eigensolver fix.
-gemm-common = { git = "https://github.com/Ameyanagi/axtb", rev = "ffa88b667964563f594d531bed9cb5e2f69b3753" }
-faer-traits = { git = "https://github.com/Ameyanagi/axtb", rev = "ffa88b667964563f594d531bed9cb5e2f69b3753" }
-private-gemm-x86 = { git = "https://github.com/Ameyanagi/axtb", rev = "ffa88b667964563f594d531bed9cb5e2f69b3753" }
+gemm-common = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
+faer-traits = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
+private-gemm-x86 = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
 # Preserve libjpeg's small-component and edge chroma sampling semantics.
 zune-jpeg = { path = "vendor/zune-jpeg" }
 # Preserve requested variable-font weights through SVG and selectable PDF text.

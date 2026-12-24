@@ -1052,13 +1052,13 @@ fn edits(app: &App) -> Vec<Command> {
         )
         .need(Need::OneAtom),
         selection(
-            if xtb::available() {
+            if xtb::can_calculate() {
                 "Force-field 3D model (MMFF94s)…"
             } else {
                 "3D optimize…"
             },
             "Generate an optimized 3D conformer",
-            if xtb::available() {
+            if xtb::can_calculate() {
                 "conformer mmff uff geometry optimize 3d optimize"
             } else {
                 "conformer mmff uff geometry optimize"
@@ -1759,11 +1759,24 @@ fn analysis(app: &App) -> Vec<Command> {
             )
             .need(Need::XtbScheme),
         );
+    }
+    if xtb::can_calculate() {
+        let (detail, synonyms) = if xtb::available() {
+            (
+                "Energy, geometry optimization or conformer search with GFN2-xTB, g-xTB, GFN-FF or an ML potential",
+                "xtb gfn2 gfn-ff gfnff g-xtb gxtb ml mlip potential machine learning neural orb orbmol orb-v3 semiempirical quantum chemistry energy optimize calculate conformer conformers search ensemble dft homo lumo orbital frequencies ir",
+            )
+        } else {
+            (
+                "Energy, geometry optimization or frequencies with GFN2-xTB, g-xTB or GFN-FF",
+                "xtb gfn2 gfn-ff gfnff g-xtb gxtb semiempirical quantum chemistry energy optimize calculate dft homo lumo orbital frequencies ir",
+            )
+        };
         list.push(Command::new(
             "Calculate…",
             Analyze,
-            "Energy, geometry optimization or conformer search with GFN2-xTB, g-xTB, GFN-FF or an ML potential",
-            "xtb gfn2 gfn-ff gfnff g-xtb gxtb ml mlip potential machine learning neural orb orbmol orb-v3 semiempirical quantum chemistry energy optimize calculate conformer conformers search ensemble dft homo lumo orbital frequencies ir",
+            detail,
+            synonyms,
             Run::Send(xtb::settings_messages().into()),
         ));
         for (name, detail, synonyms, entry, search_title) in [
@@ -1803,6 +1816,9 @@ fn analysis(app: &App) -> Vec<Command> {
                 None,
             ),
         ] {
+            if matches!(entry, xtb::Entry::Task(task) if !xtb::offers(task)) {
+                continue;
+            }
             let mut command = molecule(
                 name,
                 detail,

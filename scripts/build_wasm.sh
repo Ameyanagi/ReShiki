@@ -6,7 +6,8 @@
 #
 # Installs the wasm-bindgen CLI that matches Cargo.lock and a pinned binaryen
 # release (for wasm-opt) under the target directory, so no global tools are
-# needed. Pass --test to run the package tests afterwards.
+# needed. Pass --test to run the package tests afterwards. Only web previews
+# set RESHIKI_BROWSER_XTB=true to include the separate calculation worker.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -45,28 +46,36 @@ if [[ ! -x $wasm_opt ]]; then
 fi
 
 # Size over speed, as one optimized unit. Only this build uses these settings.
-CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
-  CARGO_PROFILE_RELEASE_LTO=true \
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-  CARGO_PROFILE_RELEASE_PANIC=abort \
-  CARGO_PROFILE_RELEASE_DEBUG=false \
-  CARGO_PROFILE_RELEASE_STRIP=true \
-  cargo build --manifest-path "$root/Cargo.toml" -p reshiki-web -p reshiki -p reshiki-web-worker \
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=true \
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort \
+  CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=true
+cargo build --manifest-path "$root/Cargo.toml" -p reshiki-web -p reshiki -p reshiki-web-worker \
   --lib --bin reshiki \
   --target wasm32-unknown-unknown --release --locked
 
 rm -rf "$packages/headless/dist" "$packages/editor/dist"
 # The features are those Rust enables by default for wasm32-unknown-unknown.
-for module in reshiki_web:headless/dist/wasm reshiki:editor/dist/editor \
-  reshiki_web_worker:editor/dist/worker; do
+modules=(reshiki_web:headless/dist/wasm reshiki:editor/dist/editor \
+  reshiki_web_worker:editor/dist/worker)
+if [[ ${RESHIKI_BROWSER_XTB:-false} == true ]]; then
+  # Keep this invocation separate. Cargo otherwise unifies the engine feature
+  # with the editor's protocol-only dependency.
+  cargo build --manifest-path "$root/Cargo.toml" -p reshiki-xtb-web --features engine \
+    --lib --target wasm32-unknown-unknown --release --locked
+  modules+=(reshiki_xtb_web:headless/dist/xtb)
+fi
+for module in "${modules[@]}"; do
   name=${module%%:*}
   out=$packages/${module##*:}
   "$bindgen" --target web --out-dir "$out" "$target/wasm32-unknown-unknown/release/$name.wasm"
   wasm=$out/${name}_bg.wasm
-  "$wasm_opt" -Os --strip-debug --strip-producers \
-    --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
-    --enable-mutable-globals --enable-reference-types --enable-multivalue \
-    "$wasm" -o "$wasm"
+  features=(--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext
+    --enable-mutable-globals --enable-reference-types --enable-multivalue)
+  # Only the optional numerical engine contains SIMD instructions.
+  if [[ $name == reshiki_xtb_web ]]; then
+    features+=(--enable-simd)
+  fi
+  "$wasm_opt" -Os --strip-debug --strip-producers "${features[@]}" "$wasm" -o "$wasm"
 done
 # Standalone frame and worker modules for embed(), which bundlers copy as assets.
 bun "$packages/editor/scripts/build-frame.mjs"
@@ -83,6 +92,15 @@ from license_notices import write_notices
 write_notices(Path(sys.argv[2]), Path(sys.argv[3]), json.loads(Path(sys.argv[4]).read_text()))
 ' "$root/scripts" "$root" "$packages/headless/dist/licenses" "$metadata"
 cp -R "$packages/headless/dist/licenses" "$packages/editor/dist/licenses"
+
+if [[ ${RESHIKI_BROWSER_XTB:-false} == true ]]; then
+  out=$packages/headless/dist/xtb
+  cp "$packages/headless/xtb/"{index.js,index.d.ts,worker.js} "$out/"
+  uv run --no-project --isolated --python 3.12 python "$root/scripts/license_notices.py" \
+    --manifest-path "$root/crates/xtb-web/Cargo.toml" --target wasm32-unknown-unknown \
+    --features engine --destination "$out/licenses"
+  node "$root/scripts/check_browser_xtb.mjs"
+fi
 
 for wasm in "$packages"/*/dist/*/*_bg.wasm; do
   raw=$(wc -c < "$wasm" | tr -d ' ')

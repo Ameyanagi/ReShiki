@@ -3,9 +3,14 @@ use std::fmt;
 
 /// Why a run failed, as reported by the job.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    any(test, target_arch = "wasm32"),
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub enum Failure {
     /// The original xTB client error and the reason used by the Calculate card.
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(test, serde(skip))]
     Worker {
         error: std::sync::Arc<reshiki_xtb_worker::client::Error>,
         reason: Box<Self>,

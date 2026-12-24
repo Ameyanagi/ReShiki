@@ -73,7 +73,7 @@ cp "$icon_512" "$demo/icon-512.png"
 # release.yml compares this with the published demo's.
 awk -F '"' '/^version = / { print $2; exit }' "$root/Cargo.toml" > "$demo/VERSION"
 cp "$package/src/editor.js" "$package/src/fonts.js" "$package/src/initialization.js" \
-  "$package/src/worker.js" "$package/src/worker-handler.js" "$demo/src/"
+  "$package/src/xtb.js" "$package/src/worker.js" "$package/src/worker-handler.js" "$demo/src/"
 cp "$package/dist/editor/reshiki.js" "$package/dist/editor/reshiki_bg.wasm" "$demo/dist/editor/"
 # The service worker caches these modules after the editor starts.
 cp "$package/dist/worker/reshiki_web_worker.js" "$package/dist/worker/reshiki_web_worker_bg.wasm" \
@@ -105,14 +105,15 @@ hashed src/worker.js
 hashed dist/editor/reshiki.js
 hashed src/fonts.js
 hashed src/initialization.js
+hashed src/xtb.js
 hashed src/editor.js
 
-# These five files start the editor. The worker downloads in the background
+# These files start the editor. The worker downloads in the background
 # and the editor requests CJK fonts on demand.
 # Estimate transfer with deterministic gzip -9, after hashing rewrites imports.
 # The host may choose another encoding, so the page labels this an estimate.
 estimate=0
-for file in "$demo"/src/editor.*.js "$demo"/src/fonts.*.js "$demo"/src/initialization.*.js \
+for file in "$demo"/src/editor.*.js "$demo"/src/fonts.*.js "$demo"/src/initialization.*.js "$demo"/src/xtb.*.js \
   "$demo"/dist/editor/reshiki.*.js "$demo"/dist/editor/reshiki_bg.*.wasm; do
   compressed=$(gzip -9nc "$file" | wc -c | tr -d ' ')
   estimate=$((estimate + compressed))

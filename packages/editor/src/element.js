@@ -12,6 +12,16 @@
 // methods plus native synchronous focus(). Changing `src` or `format`
 // afterwards loads the drawing again, after a cancelable `beforeload`.
 import { mount } from "./editor.js";
+import {
+  SET_XTB,
+  abortAll,
+  abortError,
+  calculateOptions,
+  linkAbort,
+  raceAbort,
+  throwIfAborted,
+  validateXtb,
+} from "./xtb.js";
 
 const canvasesIn = (root) => {
   if (typeof root?.querySelectorAll === "function") {
@@ -39,6 +49,8 @@ export class ReshikiEditor extends HTMLElement {
   #editor;
   #mounted;
   #canvas;
+  #xtb;
+  #pendingCalculates = new Set();
   // Incremented on each start and real disconnect so stale fetches, mounts,
   // reloads and callbacks from an earlier connection never affect a newer one.
   #session = 0;
@@ -56,9 +68,28 @@ export class ReshikiEditor extends HTMLElement {
   #started = 0;
 
   connectedCallback() {
+    if (Object.prototype.hasOwnProperty.call(this, "xtb")) {
+      const preUpgrade = this.xtb;
+      delete this.xtb;
+      this.xtb = preUpgrade;
+    }
     if (this.#editor && !this.#startFailed) return;
     if (!this.style.display) this.style.display = "block";
     this.#run();
+  }
+
+  get xtb() {
+    return this.#xtb;
+  }
+
+  set xtb(value) {
+    const validated = validateXtb(value, { allowNull: true });
+    if (validated === this.#xtb) return;
+    if (this.#mounted && !this.#crashed) {
+      this.#mounted[SET_XTB]?.(validated);
+    }
+    abortAll(this.#pendingCalculates, abortError("The xTB provider changed"));
+    this.#xtb = validated;
   }
 
   #run() {
@@ -88,6 +119,7 @@ export class ReshikiEditor extends HTMLElement {
     const err = error instanceof Error ? error : new Error(String(error ?? "The editor crashed"));
     this.#crashed = true;
     this.#crashError = err;
+    abortAll(this.#pendingCalculates, err);
     this.#abort?.abort();
     this.#abort = undefined;
     this.#reloadAbort?.abort();
@@ -102,6 +134,7 @@ export class ReshikiEditor extends HTMLElement {
     this.#startFailed = false;
     this.#crashed = false;
     this.#crashError = undefined;
+    abortAll(this.#pendingCalculates, new Error("The editor was removed"));
     this.#abort?.abort();
     this.#abort = undefined;
     this.#reloadAbort?.abort();
@@ -260,12 +293,14 @@ export class ReshikiEditor extends HTMLElement {
     let editor;
     let mountedCanvas;
     try {
+      const mountXtb = this.#xtb;
       const options = {
         data,
         format,
         ...(name === null ? {} : { name }),
         ...(readOnly === undefined ? {} : { readOnly }),
         ...(theme === null ? {} : { theme }),
+        ...(mountXtb === undefined ? {} : { xtb: mountXtb }),
         fonts: this.getAttribute("fonts")?.split(/\s+/).filter(Boolean),
         cjkFont: cjkFont === "false" ? false : (cjkFont ?? undefined),
         onChange: (detail) => {
@@ -289,6 +324,18 @@ export class ReshikiEditor extends HTMLElement {
           // Already destroyed or crashed.
         }
         throw new Error("The editor was removed");
+      }
+      if (this.#xtb !== mountXtb) {
+        try {
+          editor[SET_XTB]?.(this.#xtb);
+        } catch (error) {
+          try {
+            editor.destroy();
+          } catch {
+            // Already destroyed or crashed.
+          }
+          throw error;
+        }
       }
       const canvases = canvasesIn(this);
       for (let i = canvases.length - 1; i >= 0; i -= 1) {
@@ -330,6 +377,43 @@ export class ReshikiEditor extends HTMLElement {
 
   async exportImage(format, options) {
     return (await this.#liveEditor()).exportImage(format, options);
+  }
+
+  calculate(options) {
+    if (this.#crashed) return Promise.reject(this.#crashError);
+    if (this.#mounted) return this.#mounted.calculate(options);
+    let parsed;
+    try {
+      parsed = calculateOptions(options);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    let linked;
+    try {
+      linked = linkAbort(this.#pendingCalculates, parsed.signal);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const { controller, release } = linked;
+    const providerAtCall = this.#xtb;
+    return (async () => {
+      try {
+        const editor = await raceAbort(this.#liveEditor(), controller.signal);
+        if (this.#crashed) throw this.#crashError;
+        throwIfAborted(controller.signal);
+        if (this.#xtb !== providerAtCall) {
+          throw abortError("The xTB provider changed");
+        }
+        const forwarded = {
+          ...(parsed.document === undefined ? {} : { document: parsed.document }),
+          ...parsed.providerOptions,
+          signal: controller.signal,
+        };
+        return await editor.calculate(forwarded);
+      } finally {
+        release();
+      }
+    })();
   }
 
   async documents() {

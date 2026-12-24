@@ -1083,7 +1083,8 @@ impl Prepared {
         }
     }
 
-    pub(crate) fn generation_request(
+    /// Build the editor's seeded request for a single starting geometry.
+    pub fn generation_request(
         &self,
         field: ForceField,
         seed: i32,

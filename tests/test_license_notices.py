@@ -22,11 +22,16 @@ from license_notices import (
 
 
 class LicenseNoticeTests(unittest.TestCase):
-    def test_axtb_notice_names_the_desktop_and_python_engine_packages(self):
+    def test_axtb_notice_names_all_engine_packages(self):
         root = Path(__file__).resolve().parents[1]
         notice = " ".join((root / "NOTICE").read_text(encoding="utf-8").split())
         self.assertIn("Desktop builds with the Cargo feature `xtb`", notice)
-        self.assertIn("and the `reshiki-xtb` Python package link axtb", notice)
+        self.assertIn("the `reshiki-xtb` Python package", notice)
+        self.assertIn(
+            "optional browser worker in `@ameyanagi/reshiki-headless` web previews link axtb",
+            notice,
+        )
+        self.assertIn("dist/xtb/SOURCE.txt", notice)
         self.assertIn("licenses/axtb/SOURCE", notice)
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "notices"

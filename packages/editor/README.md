@@ -158,6 +158,43 @@ const editor = await mount(element, {
 When `onSave` or `onOpen` is omitted, the editor keeps its built-in browser
 save/open behavior and never sends file bytes out of the editor.
 
+### Optional xTB calculations
+
+The editor does not bundle or load an xTB engine by default. To enable the
+editor's xTB calculation panel and programmatic `editor.calculate()` in the
+browser, pass an optional xTB provider such as `createXtb()` from
+`@ameyanagi/reshiki-headless/xtb/browser` (`@next`) to `mount()`, `embed()`,
+or `<reshiki-editor>`:
+
+```js
+import { mount } from "@ameyanagi/reshiki/editor";
+import { createXtb } from "@ameyanagi/reshiki-headless/xtb/browser";
+
+const xtb = createXtb();
+const editor = await mount(element, { xtb });
+await editor.load("CCO", "smiles");
+
+// Snapshots the current drawing (or `{ document }`) via save("rsk") and runs
+// on the host provider without replacing the open document.
+const result = await editor.calculate({
+  method: "gfn2", // "gfn2" | "gfnff" | "gxtb"
+  optimize: true,
+  frequencies: false,
+  maxSteps: 100,
+});
+```
+
+With `<reshiki-editor>`, assign the provider to the `element.xtb` property
+(before or after connecting) and call `await element.calculate(options?)`.
+With `embed(element, { xtb })`, panel byte requests are bridged opt-in over
+`postMessage` to the host provider with cancellation, concurrency (`8`),
+input (`4 MiB`), and reply (`64 MiB`) bounds, origin checks, and teardown
+handling, while `editor.calculate()` snapshots through `save("rsk")` (up to
+`4 MiB`, `maxSteps` `1`–`999`) and runs directly on the host provider.
+Destroying the editor, replacing or clearing `element.xtb`, or a fatal crash
+aborts any in-flight panel jobs and programmatic `calculate()` calls. Without
+`xtb`, no xTB engine is loaded and no xTB iframe messages are exchanged.
+
 `load` takes the same formats as `convert` in
 [`@ameyanagi/reshiki-headless`](../headless/README.md#use) and rejects with
 the app's message when it cannot read the data; so does `mount` for its
@@ -205,11 +242,11 @@ await editor.load("CCO", "smiles");
 ```
 
 `embed` returns the same methods as `mount`, including `documents()`,
-`markSaved()`, `undo()`, `redo()`, `focus()`, `onTabChange`, `onCrash`,
-`name`, `readOnly`, `theme`, optional `{ document, name, protectUnsaved }`
-options for `load`, `{ document }` targeting for `save` and `exportImage`,
-and opted-in `onSave` / `onOpen` host hooks, sent over `postMessage` (never
-placing file data in URLs). It takes `onChange`, `onDirtyChange`,
+`markSaved()`, `undo()`, `redo()`, `focus()`, `calculate()`, `onTabChange`,
+`onCrash`, `name`, `readOnly`, `theme`, optional `xtb`, optional
+`{ document, name, protectUnsaved }` options for `load`, `{ document }`
+targeting for `save`, `exportImage` and `calculate`, and opted-in `onSave` /
+`onOpen` host hooks, sent over `postMessage` (never placing file data in URLs). It takes `onChange`, `onDirtyChange`,
 `onTitleChange`, `onTabChange`, `onCrash`, `onSave` and `onOpen` as options
 too. By default (when `frameUrl` is omitted), `embed()` creates a same-origin
 `srcdoc` iframe backed by the package's bundled `dist/frame.js`,
@@ -272,10 +309,10 @@ The custom element wraps `mount`:
 It fires `ready`, `change` (carrying `{ source, revision, document }` in
 `event.detail`), `error` (`ErrorEvent`) for recoverable font errors or when
 `src` cannot be loaded (for example HTTP 404), and `crash` (`ErrorEvent`) for a
-fatal runtime crash, and has `load`, `save`, `exportImage`, `documents`,
-`markSaved`, `undo` and `redo`, plus optional `name`, `read-only` (boolean
-attribute, or `"true"` / `"false"`), and `theme` (`"light"`, `"dark"`, or
-`"system"`) attributes read at mount. `element.focus(options?)` keeps native
+fatal runtime crash, and has `load`, `save`, `exportImage`, `calculate`, `documents`,
+`markSaved`, `undo` and `redo`, plus optional `xtb` property and `name`,
+`read-only` (boolean attribute, or `"true"` / `"false"`), and `theme`
+(`"light"`, `"dark"`, or `"system"`) attributes read at mount. `element.focus(options?)` keeps native
 synchronous `HTMLElement` focus semantics (returning `undefined`) while
 focusing the mounted editor canvas once live.
 `await element.ready` resolves to the mounted editor once it runs, or rejects

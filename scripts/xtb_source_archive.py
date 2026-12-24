@@ -310,6 +310,19 @@ def build_instructions(root):
     for index in range(first_patch, len(arguments), 2):
         lines.append(shlex.join(arguments[index : index + 2]))
     command = (" \\" + "\n  ").join(lines)
+    browser = [
+        "cargo",
+        "build",
+        "--release",
+        "--offline",
+        "-p",
+        "reshiki-xtb-web",
+        "--features",
+        "engine",
+        "--target",
+        "wasm32-unknown-unknown",
+    ]
+    browser_command = shlex.join(browser + arguments[first_patch:])
     wheel_arguments = ["maturin", "build", "--release", "--offline"]
     wheel_arguments.extend(
         argument.replace('="axtb-source/', '="../../axtb-source/')
@@ -336,7 +349,7 @@ def build_instructions(root):
     return f"""# Rebuilding ReShiki with xTB
 
 This archive contains the sources for building and testing the ReShiki
-application and the `reshiki-xtb` Python wheel, the pinned axtb fork, and all
+application, optional browser worker and `reshiki-xtb` Python wheel, the pinned axtb fork, and all
 locked Cargo sources. Cargo's source
 replacements in `.cargo/config.toml` let these builds use `vendored-crates/` in
 a fresh, offline Cargo environment. Install the prerequisites below and run
@@ -399,6 +412,24 @@ In Windows Developer PowerShell use the same arguments on one line:
 
 Check the result with `target/dist/reshiki --version` (or
 `target/debug/reshiki --version` if you omit `--profile dist`).
+
+## Replace the browser preview engine
+
+Install the Rust target `wasm32-unknown-unknown` and the `wasm-bindgen-cli`
+version matching `wasm-bindgen` in Cargo.lock. Edit `axtb-source/` and run
+these commands from the archive root. They use the same Cargo patches as
+the desktop build. Use a fresh copy of the archive for each build.
+
+```sh
+{browser_command}
+wasm-bindgen --target web --out-dir replacement target/wasm32-unknown-unknown/release/reshiki_xtb_web.wasm
+cp packages/headless/xtb/worker.js replacement/
+```
+
+Serve the replacement directory on the page's origin with the Wasm MIME
+type `application/wasm`. Pass `createXtb({{ workerUrl: "/replacement/worker.js" }})`
+to use the new engine without rebuilding the editor. For the original size
+optimization settings see `scripts/build_wasm.sh`.
 
 ## Python wheel with a modified axtb
 

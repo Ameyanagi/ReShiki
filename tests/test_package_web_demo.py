@@ -30,6 +30,53 @@ def parse_service_worker_header(source: str) -> tuple[str, list[str], str]:
     return match[1], json.loads(match[2]), source[match.end() :]
 
 
+@unittest.skipUnless(shutil.which("node"), "The preview publisher runs under Node")
+class BrowserXtbPackageTests(unittest.TestCase):
+    def test_only_a_web_preview_can_expose_the_engine_and_its_matching_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            script = root / "scripts/prepare_browser_xtb.mjs"
+            shutil.copy(ROOT / "scripts" / script.name, script)
+            package = root / "packages/headless"
+            dist = package / "dist/xtb"
+            (dist / "licenses").mkdir(parents=True)
+            manifest = package / "package.json"
+            shutil.copy(ROOT / "packages/headless/package.json", manifest)
+            original = json.loads(manifest.read_text())
+            for name in (
+                "index.js",
+                "index.d.ts",
+                "worker.js",
+                "reshiki_xtb_web.js",
+                "reshiki_xtb_web_bg.wasm",
+            ):
+                (dist / name).touch()
+            notices = dist / "licenses/THIRD-PARTY-NOTICES.txt"
+            notices.write_text(
+                "\n".join(f"licenses/axtb/{f.name}" for f in (ROOT / "licenses/axtb").iterdir())
+            )
+
+            stable = subprocess.run(["node", script, "0.18.0"], capture_output=True)
+            self.assertNotEqual(stable.returncode, 0)
+            self.assertEqual(json.loads(manifest.read_text()), original)
+            self.assertFalse((dist / "SOURCE.txt").exists())
+
+            version = "0.18.1-0.web.123456"
+            subprocess.run(["node", script, version], check=True)
+            preview = json.loads(manifest.read_text())
+            self.assertEqual(preview["license"], "(MIT OR Apache-2.0) AND LGPL-3.0-or-later")
+            self.assertEqual(
+                preview["exports"].pop("./xtb/browser"),
+                {"types": "./dist/xtb/index.d.ts", "default": "./dist/xtb/index.js"},
+            )
+            self.assertEqual(preview["exports"], original["exports"])
+            self.assertIn(
+                f"https://github.com/Ameyanagi/ReShiki/releases/download/web-demo/reshiki-{version}-source.tar.gz",
+                (dist / "SOURCE.txt").read_text(),
+            )
+
+
 @unittest.skipUnless(
     os.name == "posix"
     and all(shutil.which(tool) for tool in ["bun", "bash", "perl", "shasum", "gzip", "tar"]),
@@ -89,7 +136,11 @@ class WebDemoPackagingTests(unittest.TestCase):
         for name, data in files.items():
             if is_hashed_bundle_file(name):
                 self.assertEqual(name.split(".")[-2], hashlib.sha256(data).hexdigest()[:12])
-        for parent, helper in [("editor", "initialization"), ("worker", "worker-handler")]:
+        for parent, helper in [
+            ("editor", "initialization"),
+            ("editor", "xtb"),
+            ("worker", "worker-handler"),
+        ]:
             helper_name = next(name for name in files if f"/src/{helper}." in name)
             parent_data = next(data for name, data in files.items() if f"/src/{parent}." in name)
             self.assertIn(Path(helper_name).name.encode(), parent_data)
@@ -102,12 +153,13 @@ class WebDemoPackagingTests(unittest.TestCase):
                     "/src/editor.",
                     "/src/fonts.",
                     "/src/initialization.",
+                    "/src/xtb.",
                     "/dist/editor/reshiki.",
                     "/dist/editor/reshiki_bg.",
                 ]
             )
         ]
-        self.assertEqual(len(first_load), 5)
+        self.assertEqual(len(first_load), 6)
         estimate = sum(
             len(
                 subprocess.run(["gzip", "-9nc"], input=data, capture_output=True, check=True).stdout
@@ -180,6 +232,7 @@ class WebDemoPackagingTests(unittest.TestCase):
             ("icon-192.png", self.branding / "icon-192.png", b"\x00"),
             ("icon-512.png", self.branding / "icon-512.png", b"\x00"),
             ("fonts.js", self.package / "src/fonts.js", b"\n// changed\n"),
+            ("xtb.js", self.package / "src/xtb.js", b"\n// changed\n"),
             ("reshiki_bg.wasm", self.package / "dist/editor/reshiki_bg.wasm", b"\x00"),
             ("demo-sw.js", self.package / "examples/demo-sw.js", b"\n// changed\n"),
         ]
@@ -235,14 +288,14 @@ class WebDemoPackagingTests(unittest.TestCase):
         old_build, old_assets, _ = parse_service_worker_header(
             old_files["demo/demo-sw.js"].decode()
         )
-        for helper in ["initialization", "worker-handler"]:
+        for helper in ["initialization", "xtb", "worker-handler"]:
             source = self.package / "src" / f"{helper}.js"
             source.write_text(source.read_text() + "\n// Next release.\n")
         _, files = self.package_demo(previous=previous)
         for name, data in old_files.items():
             if is_hashed_bundle_file(name):
                 self.assertEqual(files.get(name), data, name)
-        for helper in ["initialization", "worker-handler"]:
+        for helper in ["initialization", "xtb", "worker-handler"]:
             self.assertEqual(sum(f"/src/{helper}." in name for name in files), 2)
 
         new_build, new_assets, _ = parse_service_worker_header(files["demo/demo-sw.js"].decode())

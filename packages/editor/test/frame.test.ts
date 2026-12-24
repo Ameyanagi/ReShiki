@@ -20,7 +20,7 @@ interface Posted {
     focus?: boolean;
     readOnly?: boolean;
     theme?: boolean;
-    hooks?: { save: boolean; open: boolean };
+    hooks?: { save: boolean; open: boolean; xtb?: boolean };
     detail?: { source: "user" | "host"; revision: string; document: string };
     title?: string;
     id?: number | string;
@@ -28,9 +28,11 @@ interface Posted {
     hookId?: number;
     format?: string;
     bytes?: Uint8Array;
+    request?: Uint8Array;
     details?: { saveAs: boolean; name: string; document: string; revision: string };
     result?: unknown;
     error?: string;
+    errorName?: string;
   };
   origin: string;
 }
@@ -50,6 +52,7 @@ interface MountedOptions {
     details: { saveAs: boolean; name: string; document: string; revision: string },
   ) => Promise<boolean>;
   onOpen?: () => Promise<null | { data: Uint8Array; format: string; name?: string }>;
+  xtb?: { runJob: (request: Uint8Array, options: { signal: AbortSignal }) => Promise<Uint8Array> };
   onError?: (error: Error) => void;
   onCrash?: (error: Error) => void;
 }
@@ -80,6 +83,7 @@ const defaultEditorStub = (dirty = false) =>
          undo: true,
          redo: true,
          focus: true,
+         xtb: typeof options.xtb?.runJob === "function",
        }),
      });
      return editor;
@@ -133,7 +137,7 @@ test("the frame posts only to the page that embeds it", async () => {
         focus: true,
         readOnly: false,
         theme: false,
-        hooks: { save: false, open: false },
+        hooks: { save: false, open: false, xtb: false },
       },
       origin: "https://app.test",
     },
@@ -189,7 +193,7 @@ test("the frame posts the initial dirty snapshot on ready and forwards dirty, ti
         focus: true,
         readOnly: false,
         theme: false,
-        hooks: { save: false, open: false },
+        hooks: { save: false, open: false, xtb: false },
       },
       origin: "https://app.test",
     },
@@ -255,7 +259,7 @@ test("pre-ready callbacks are posted in order before ready", async () => {
         focus: false,
         readOnly: false,
         theme: false,
-        hooks: { save: false, open: false },
+        hooks: { save: false, open: false, xtb: false },
       },
       origin: "https://app.test",
     },
@@ -855,7 +859,7 @@ test("frame.html registers hooks only when opted in and filters hook replies by 
       focus: true,
       readOnly: false,
       theme: false,
-      hooks: { save: true, open: true },
+      hooks: { save: true, open: true, xtb: false },
     },
     origin: "https://app.test",
   });
@@ -1353,7 +1357,7 @@ test("frame script in same-origin srcdoc mode reads data-options/data-parent, fi
         focus: true,
         readOnly: false,
         theme: false,
-        hooks: { save: true, open: true },
+        hooks: { save: true, open: true, xtb: false },
       },
       origin: "https://app.test",
     });
@@ -1793,16 +1797,17 @@ test("new frame.html paired with old editor.js fails closed on readOnly, theme a
         focus: false,
         readOnly: false,
         theme: false,
-        hooks: { save: false, open: false },
+        hooks: { save: false, open: false, xtb: false },
       },
       origin: "https://app.test",
     },
   ]);
 
-  // 2. Requesting readOnly or theme against old editor.js destroys the unsafe mount and posts error (never ready).
+  // 2. Requesting readOnly, theme, or xtb against old editor.js destroys the unsafe mount and posts error (never ready).
   for (const [query, missing] of [
     ["?readOnly=true", "readOnly"],
     ["?theme=dark", "theme"],
+    ["?hooks=xtb", "xtb"],
   ]) {
     const failed = await run(`https://frames.test/frame.html${query}`, "https://app.test", {
       editorModule: oldEditorModule,
@@ -1811,5 +1816,127 @@ test("new frame.html paired with old editor.js fails closed on readOnly, theme a
     expect(failed.posted).toHaveLength(1);
     expect(failed.posted[0].message.event).toBe("error");
     expect(failed.posted[0].message.error).toContain(`does not support ${missing}`);
+  }
+});
+
+test("embed() and frame.html integrate opt-in xtb panel RPC, cancellation, crash teardown and host calculate() end to end", async () => {
+  const saved = {
+    parent: (globalThis as Record<string, unknown>).parent,
+    location: (globalThis as Record<string, unknown>).location,
+    origin: (globalThis as Record<string, unknown>).origin,
+    document: (globalThis as Record<string, unknown>).document,
+    addEventListener: (globalThis as Record<string, unknown>).addEventListener,
+    removeEventListener: (globalThis as Record<string, unknown>).removeEventListener,
+  };
+  try {
+    const hostOrigin = "https://app.test";
+    const frameOrigin = "https://frames.test";
+    const hostListeners = new Set<Listener>();
+    const frameListeners = new Set<Listener>();
+    const frameWindow = {
+      postMessage(data: unknown, targetOrigin: string) {
+        if (targetOrigin === frameOrigin) {
+          frameListeners.forEach((l) => l({ source: hostWindow, origin: hostOrigin, data }));
+        }
+      },
+    };
+    const hostWindow = {
+      postMessage(data: unknown, targetOrigin: string) {
+        if (targetOrigin === hostOrigin) {
+          hostListeners.forEach((l) => l({ source: frameWindow, origin: frameOrigin, data }));
+        }
+      },
+    };
+    const createdFrame = {
+      src: "",
+      srcdoc: "",
+      allow: "",
+      title: "",
+      style: { cssText: "" },
+      remove() {},
+      contentWindow: frameWindow,
+    };
+    Object.assign(globalThis, {
+      location: { href: `${hostOrigin}/page.html` },
+      document: { createElement: () => createdFrame },
+      addEventListener: (_: string, l: Listener) => hostListeners.add(l),
+      removeEventListener: (_: string, l: Listener) => hostListeners.delete(l),
+    });
+
+    const hostSignals: AbortSignal[] = [];
+    const calcSignals: AbortSignal[] = [];
+    const calcCalls: unknown[][] = [];
+    const { embed } = await import("../src/embed.js");
+    const editor = embed({ append() {} } as unknown as HTMLElement, {
+      frameUrl: `${frameOrigin}/frame.html`,
+      xtb: {
+        runJob(request: Uint8Array, { signal }: { signal: AbortSignal }) {
+          hostSignals.push(signal);
+          if (request[0] === 2) return new Promise<Uint8Array>(() => {});
+          if (request[0] === 3) return Promise.resolve("not-bytes" as unknown as Uint8Array);
+          return Promise.resolve(new Uint8Array([...request, 42]));
+        },
+        calculate(input: { rsk: string }, opts?: Record<string, unknown>) {
+          const { signal, ...rest } = opts ?? {};
+          calcSignals.push(signal as AbortSignal);
+          calcCalls.push([input, rest]);
+          if (rest.maxSteps === 99) return new Promise<never>(() => {});
+          return Promise.resolve({
+            energy: -7.5,
+            positions: [[0, 0, 0]],
+            numbers: [6],
+            gradient: [[0, 0, 0]],
+            converged: true,
+            steps: 4,
+          });
+        },
+      },
+    });
+
+    const folder = await mkdtemp(join(tmpdir(), "reshiki-frame-"));
+    await writeFile(join(folder, "editor.js"), defaultEditorStub(false));
+    await writeFile(join(folder, "frame.js"), script);
+    Object.assign(globalThis, {
+      parent: hostWindow,
+      location: new URL(createdFrame.src),
+      document: { referrer: `${hostOrigin}/page.html`, getElementById: () => ({}) },
+      addEventListener: (_: string, l: Listener) => frameListeners.add(l),
+    });
+    await import(pathToFileURL(join(folder, "frame.js")).href);
+
+    await editor.ready;
+    const mounted = (globalThis as { mounted?: MountedOptions }).mounted!;
+    expect(
+      await mounted.xtb!.runJob(new Uint8Array([1, 5]), { signal: new AbortController().signal }),
+    ).toEqual(new Uint8Array([1, 5, 42]));
+    await expect(
+      mounted.xtb!.runJob(new Uint8Array([3]), { signal: new AbortController().signal }),
+    ).rejects.toThrow("xtb.runJob must return a Uint8Array");
+
+    const frameAbort = new AbortController();
+    const pending = mounted.xtb!.runJob(new Uint8Array([2]), { signal: frameAbort.signal });
+    frameAbort.abort(new Error("panel canceled"));
+    await expect(pending).rejects.toThrow("panel canceled");
+    expect(hostSignals.at(-1)?.aborted).toBe(true);
+
+    expect(
+      (await editor.calculate({ document: "tab-1", method: "gfn2", optimize: true })).energy,
+    ).toBe(-7.5);
+    expect(calcCalls).toEqual([[{ rsk: "saved rsk:tab-1" }, { method: "gfn2", optimize: true }]]);
+
+    const crashPending = mounted
+      .xtb!.runJob(new Uint8Array([2]), { signal: new AbortController().signal })
+      .catch((e) => e);
+    const crashCalc = editor.calculate({ optimize: true, maxSteps: 99 }).catch((e) => e);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    mounted.onCrash?.(new Error("xtb boom"));
+    expect((await crashPending).message).toContain("xtb boom");
+    expect((await crashCalc).message).toContain("xtb boom");
+    expect(hostSignals.at(-1)?.aborted).toBe(true);
+    expect(calcSignals.at(-1)?.aborted).toBe(true);
+    editor.destroy();
+    expect(hostListeners.size).toBe(0);
+  } finally {
+    Object.assign(globalThis, saved);
   }
 });

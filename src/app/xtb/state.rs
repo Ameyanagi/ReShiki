@@ -123,7 +123,7 @@ pub(crate) struct Settings {
     pub solvent: Option<&'static str>,
     pub hold_fixed: bool,
     pub tight: bool,
-    /// Zero is Auto.
+    /// Zero is Auto. The browser always uses one: see [`build_threads`].
     pub threads: u32,
     pub advanced: bool,
     pub accuracy: String,
@@ -252,7 +252,16 @@ impl Settings {
     }
 
     pub(crate) fn threads(&self) -> u32 {
-        reshiki_xtb_jobs::threads(self.threads)
+        build_threads(reshiki_xtb_jobs::threads(self.threads))
+    }
+}
+
+/// The threads this build runs when asked for `count`: the browser's worker has one.
+pub(super) fn build_threads(count: u32) -> u32 {
+    if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        count
     }
 }
 
@@ -306,8 +315,7 @@ pub(crate) fn scientific(value: f64) -> String {
         .to_string()
         .chars()
         .map(|c| match c {
-            // Superscript minus. The browser build, whose fonts lack it, never
-            // shows the card (see `unavailable`).
+            // Superscript minus.
             '-' => '\u{207B}',
             digit => digit
                 .to_digit(10)
@@ -396,6 +404,11 @@ impl Progress {
             Task::Energy => format!("Computing energy · {time}"),
             Task::Frequencies => format!("Computing frequencies · {time}"),
             Task::Conformers => format!("Searching conformers · {time}"),
+            // The browser's worker reports nothing until it finishes.
+            Task::Optimize if cfg!(target_arch = "wasm32") => format!("Optimizing · {time}"),
+            Task::OptFreq if cfg!(target_arch = "wasm32") => {
+                format!("Optimizing, then computing frequencies · {time}")
+            }
             Task::OptFreq if self.hessian => format!("Computing frequencies · {time}"),
             Task::Optimize | Task::OptFreq => match self.deltas().last() {
                 Some(delta) => format!(

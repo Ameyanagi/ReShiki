@@ -21,6 +21,58 @@ export type ImageFormat = "svg" | "png" | "pdf";
 /** Appearance theme for the mounted editor. */
 export type Theme = "light" | "dark" | "system";
 
+/** Semi-empirical or force-field method supported by an xTB provider. */
+export type XtbMethod = "gfn2" | "gfnff" | "gxtb";
+
+/** Options forwarded to an xTB provider's `calculate()` method. */
+export interface XtbCalculateOptions {
+  method?: XtbMethod;
+  optimize?: boolean;
+  frequencies?: boolean;
+  hessian?: "analytic";
+  signal?: AbortSignal;
+  /** Optimization step limit (`1` to `999`). */
+  maxSteps?: number;
+}
+
+/** Options for {@link Editor.calculate}. `document` selects which open tab to
+ * snapshot locally and is not forwarded to the xTB provider. */
+export interface CalculateOptions extends XtbCalculateOptions, DocumentOptions {}
+
+/** Minimal structural result returned by {@link Editor.calculate}. */
+export interface CalculateResult {
+  energy: number;
+  positions: number[][];
+  numbers: number[];
+  gradient: number[][];
+  converged: boolean;
+  steps: number;
+  frequencies?: number[];
+  hessian?: number[];
+  hessianMethod?: "analytic";
+}
+
+/** Structural interface for an optional xTB provider supplied by the host
+ * (for example, `createXtb()` from `@ameyanagi/reshiki-headless/xtb/browser`
+ * in `@next`). Must provide `runJob` (for the editor's built-in xTB panel),
+ * `calculate` (for {@link Editor.calculate}), or both. */
+export type XtbProvider =
+  | {
+      /** Run an opaque binary calculation request for the editor's built-in xTB panel. */
+      runJob(request: Uint8Array, options: { signal: AbortSignal }): Promise<Uint8Array>;
+      /** Run a programmatic xTB calculation on a serialized `.rsk` drawing. */
+      calculate?: (
+        input: { rsk: string },
+        options?: XtbCalculateOptions,
+      ) => Promise<CalculateResult>;
+    }
+  | {
+      /** Run an opaque binary calculation request for the editor's built-in xTB panel. */
+      runJob?: (request: Uint8Array, options: { signal: AbortSignal }) => Promise<Uint8Array>;
+      /** Run a programmatic xTB calculation on a serialized `.rsk` drawing. */
+      calculate(input: { rsk: string }, options?: XtbCalculateOptions): Promise<CalculateResult>;
+    };
+
 /** Whether a change came from user editing or a host `load`. */
 export type ChangeSource = "user" | "host";
 
@@ -102,6 +154,10 @@ export interface MountOptions {
   /** Opt-in host hook for Open. When omitted, the editor uses the browser's
    * built-in file picker. */
   onOpen?: OpenHook;
+  /** Optional host-supplied xTB provider (such as `createXtb()` from
+   * `@ameyanagi/reshiki-headless/xtb/browser` in `@next`). Enables the editor's
+   * xTB panel and {@link Editor.calculate}. When omitted, no xTB engine is loaded. */
+  xtb?: XtbProvider;
   /** Make the title the page's `document.title`, as the desktop window's
    * is; `false` by default, so the page keeps its own. */
   title?: boolean;
@@ -193,6 +249,10 @@ export interface Editor {
   exportImage(format?: "svg", options?: DocumentOptions): Promise<string>;
   exportImage(format: "png" | "pdf", options?: DocumentOptions): Promise<Uint8Array>;
   exportImage(format: ImageFormat, options?: DocumentOptions): Promise<string | Uint8Array>;
+  /** Snapshot the current drawing (or `options.document`) via `save("rsk")`
+   * and run a calculation through the configured `xtb` provider without
+   * replacing the open document. Rejects if no `xtb` provider was supplied. */
+  calculate(options?: CalculateOptions): Promise<CalculateResult>;
   /** List the editor's open tabs with their opaque IDs, titles, states and
    * revisions. */
   documents(): Promise<EditorDocument[]>;

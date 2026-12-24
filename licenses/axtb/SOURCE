@@ -5,7 +5,7 @@ Component:  axtb, an implementation of the xTB methods (GFN2-xTB, GFN-FF, g-xTB)
 License:    LGPL-3.0-or-later (COPYING.LESSER, with the GPL-3.0 text in COPYING)
 Upstream:   https://github.com/atomsforhumanity/axtb (Colton Hicks)
 Fork:       https://github.com/Ameyanagi/axtb, branch reshiki
-Revision:   ffa88b667964563f594d531bed9cb5e2f69b3753
+Revision:   8ef92d940ce76a90f304d299b3601e32c8046527
 Version:    0.3.0
 Crates:     axtb, axtb-base, axtb-d4, axtb-driver, axtb-gfnff, axtb-gxtb,
             axtb-solvation; with the fork's patched copies of the MIT crates
@@ -20,9 +20,15 @@ modification: what changed relative to upstream commit
 
 The Windows, macOS and Linux desktop releases contain axtb through the Cargo feature
 `xtb`. The separate Python package `reshiki-xtb` also contains axtb. The base
-Python package `reshiki` excludes it. Each release that contains
+Python package `reshiki` excludes it. Each desktop or Python release that contains
 axtb publishes reshiki-<version>-source.tar.gz on the GitHub release of the
 same version (https://github.com/Ameyanagi/ReShiki/releases/tag/v<version>),
 containing ReShiki's source, this revision of the fork, every Cargo dependency,
 and BUILD-WITH-XTB.md with the steps to rebuild the application and Python
 worker wheel, including with a modified axtb.
+
+The headless npm web preview also includes axtb in its opt-in WebAssembly
+worker. The matching archive and checksum are versioned assets of
+https://github.com/Ameyanagi/ReShiki/releases/tag/web-demo. See
+dist/xtb/SOURCE.txt in the package for the exact download and
+BUILD-WITH-XTB.md in the archive for the browser replacement procedure.

@@ -428,6 +428,17 @@ directory = "vendored-crates"
             self.assertEqual(
                 arguments[arguments.index("--config") :], patch_arguments(root / "axtb-source")
             )
+            browser_command = next(
+                line
+                for line in instructions.splitlines()
+                if line.startswith("cargo build --release --offline -p reshiki-xtb-web")
+            )
+            browser = shlex.split(browser_command)
+            self.assertEqual(
+                browser[6:10], ["--features", "engine", "--target", "wasm32-unknown-unknown"]
+            )
+            self.assertEqual(browser[10:], patch_arguments(root / "axtb-source"))
+            self.assertIn('createXtb({ workerUrl: "/replacement/worker.js" })', instructions)
             wheel_command = next(
                 line
                 for line in instructions.replace("\\\n", "").splitlines()

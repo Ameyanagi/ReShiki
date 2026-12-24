@@ -364,12 +364,71 @@ background. Set `background: "#ffffff"` for white.
   caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
 
+## Local xTB in a browser (web preview)
+
+Install `@ameyanagi/reshiki-headless@next`. The browser entry is a separate
+module in the web preview. It runs calculations locally in a dedicated Web
+Worker and requires WebAssembly SIMD. Creating a provider is synchronous
+and the first calculation loads the engine. The regular drawing library and
+the editor can run without it.
+
+```js
+import { createXtb } from "@ameyanagi/reshiki-headless/xtb/browser";
+
+const xtb = createXtb();
+const result = await xtb.optimize("CCO", { method: "gfn2", frequencies: true });
+console.log(result.energy, result.positions, result.converged);
+console.log(result.hessianMethod, result.frequencies);
+```
+
+Use `calculate(input, options)` for a single point or `optimize(input, options)`
+to relax a geometry. Check `converged` before treating the final coordinates
+as a minimum. The input can be a SMILES string, `{ rsk: drawingText }` with
+one molecule, or `{ numbers, positions, charge, uhf }`. For coordinates,
+include hydrogens, use atomic numbers and give one xyz triple in angstroms per
+atom. Charge defaults to zero and the unpaired electron count defaults to
+the electron count's parity. The result's `uhf` is the unpaired valence
+electron count used by the method. As on desktop, it can differ from the
+molecular count when the method assigns an odd number of electrons to the
+core. SMILES and 2D drawings require a supported 3D starting geometry.
+
+| Option                                       | Behavior                                                                           |
+| -------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `method`                                     | `"gfn2"` (default), `"gfnff"` or `"gxtb"`                                          |
+| `frequencies: true` or `hessian: "analytic"` | Compute the analytic Hessian and vibrational frequencies at the final coordinates. |
+| `maxSteps`                                   | Optimization only. Set the step limit from 1 to 999.                               |
+| `signal`                                     | Abort the request and terminate its worker. A new call starts a fresh worker.      |
+
+Energies are in hartree, gradients in hartree/bohr, coordinates in angstroms
+and frequencies in cm⁻¹. `hessian` contains the row-major 3N × 3N matrix
+in hartree/bohr². Each worker uses one thread and a 256 MiB allocation
+budget. The limits are 128 atoms, or 40 with frequencies, including
+hydrogens. The request timeout includes startup and defaults to 120 seconds.
+Set `createXtb({ timeoutMs })` to change it.
+
+For repeated calculations with the same SCF state, use
+[`openSession()` with desktop protocol v3](https://github.com/Ameyanagi/ReShiki/blob/main/docs/xtb-worker.md#browser-preview).
+To enable the editor panel, pass the same provider to
+[`mount` or `embed`](../editor/README.md#optional-xtb-calculations).
+
+Serve the files in `dist/xtb/` together on your origin, with
+`application/wasm` for the Wasm file. For an unbundled offline installation,
+include the four URLs from `xtbAssets()` in your service worker's versioned
+precache and serve those requests from that cache. Bundled apps should cache
+the emitted URLs for the worker, its loader and Wasm. For Vite development,
+set `optimizeDeps: { exclude: ["@ameyanagi/reshiki-headless"] }` so the
+worker stays next to its Wasm module.
+
+The preview includes axtb under LGPL-3.0-or-later. See `dist/xtb/licenses` for notices and
+`dist/xtb/SOURCE.txt` for the matching source archive. To use a replacement,
+pass `createXtb({ workerUrl: "/replacement/worker.js" })`.
+
 ## Local xTB calculations in Node
 
 The optional `@ameyanagi/reshiki-headless/xtb` entry runs `reshiki --cli`
 asynchronously on local files. Install a matching native ReShiki build with
 xTB support. Put `reshiki` on `PATH` or pass `executable` with its path to
-any call. The browser entry and WebAssembly module stay independent of xTB.
+any call. This Node entry is independent of the optional browser worker.
 
 ```js
 import { ts, pathOrbitals, calculateScheme } from "@ameyanagi/reshiki-headless/xtb";
@@ -545,6 +604,19 @@ its rows.
   registration and version queries stay on the calling thread.
 
 ## Build and test
+
+For the optional browser engine, run these commands from the repository root.
+The browser checks need Playwright and its browser binaries. Set
+`RESHIKI_PLAYWRIGHT_MODULE` to the path to Playwright's `index.mjs` if it
+is installed outside this checkout.
+
+```sh
+RESHIKI_BROWSER_XTB=true scripts/build_wasm.sh --test
+node packages/headless/browser-tests/xtb.mjs
+RESHIKI_BROWSER_XTB=true node packages/editor/browser-tests/lifecycle.mjs chromium
+```
+
+For a standard build without the optional engine, run
 
 ```sh
 scripts/build_wasm.sh          # from the repository root

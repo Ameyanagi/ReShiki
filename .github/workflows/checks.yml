@@ -858,6 +858,8 @@ jobs:
           shared-key: wasm32
       - name: Check the browser editor, its worker and the headless library for wasm32
         run: cargo clippy -p reshiki-web -p reshiki -p reshiki-web-worker --lib --bin reshiki --target wasm32-unknown-unknown --locked -- -D warnings
+      - name: Check the optional xTB worker separately from the editor
+        run: cargo clippy -p reshiki-xtb-web --features engine --lib --target wasm32-unknown-unknown --locked -- -D warnings
       - name: Test molecule import in plain Wasm
         run: |
           cargo build -p reshiki-io --example wasm_import_smoke --target wasm32-unknown-unknown --locked
@@ -868,6 +870,11 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
           cargo build -p reshiki-web --lib --target wasm32-unknown-unknown --locked
           wasm-bindgen --target web --out-dir packages/headless/dist/wasm target/wasm32-unknown-unknown/debug/reshiki_web.wasm
+      - name: Run an energy, gradient and analytic Hessian in WebAssembly
+        run: |
+          cargo build -p reshiki-xtb-web --features engine --lib --target wasm32-unknown-unknown --locked
+          wasm-bindgen --target web --out-dir packages/headless/dist/xtb target/wasm32-unknown-unknown/debug/reshiki_xtb_web.wasm
+          node scripts/check_browser_xtb.mjs
       - name: Test the browser packages
         run: |
           (cd packages/headless && bun test)

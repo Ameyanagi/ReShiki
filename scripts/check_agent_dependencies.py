@@ -14,7 +14,7 @@ foreign targets without installing them, so one host covers all release targets.
 
 The xTB audit rejects copyleft licenses and the axtb fork in default production
 graphs for release targets and WebAssembly. It requires exactly the pinned LGPL
-fork crates as the copyleft packages in every native xTB build. All other
+fork crates as the copyleft packages in every native and browser xTB build. All other
 xTB dependencies face the existing license check. The lock, worker revision,
 source notice and upstream license files must agree.
 """
@@ -440,9 +440,11 @@ def verify(root=ROOT, metadata=None):
     revision = axtb_revision(root)
     for target in (*RELEASE_TARGETS, "wasm32-unknown-unknown"):
         problems += default_copyleft_problems(target, license_tree(root, target, "--workspace"))
-        if target in RELEASE_TARGETS:
+        if target == "wasm32-unknown-unknown":
+            entries = license_tree(root, target, "-p", "reshiki-xtb-web", "--features", "engine")
+        else:
             entries = license_tree(root, target, "-p", "reshiki", "--features", "xtb")
-            problems += xtb_copyleft_problems(target, entries, revision)
+        problems += xtb_copyleft_problems(target, entries, revision)
 
     xtb_metadata = json.loads(
         run(root, "cargo", "metadata", "--locked", "--format-version", "1", "--features", "xtb")
