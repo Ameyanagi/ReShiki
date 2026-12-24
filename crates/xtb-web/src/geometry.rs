@@ -1,6 +1,6 @@
 //! Build a single molecular frame inside the disposable calculation worker.
 use reshiki_io::geometry::{
-    Conformer, DEFAULT_SEED, Ensemble, ForceField, Mode, Optimized, Point3, Prepared,
+    Conformer, DEFAULT_SEED, ForceField, Mode, Optimized, Point3, Prepared,
 };
 use reshiki_model::{
     chemistry::{RDKIT_VERSION, depict, document as molecular, smiles},
@@ -62,8 +62,9 @@ fn frame(mut doc: Document, limit: usize) -> Result<Frame, String> {
     let (charge, multiplicity) = science::drawn_state(&doc, atom);
     match doc.models.as_slice() {
         [] => {
-            let prepared =
-                Prepared::starting(&doc, &[], Mode::Strict).map_err(|e| e.to_string())?;
+            let prepared = Prepared::starting(&doc, &[], Mode::Strict)
+                .map_err(|e| e.to_string())?
+                .without_retained_depth();
             let state = &prepared.molecule().state;
             let hydrogens = state
                 .graph
@@ -86,8 +87,10 @@ fn frame(mut doc: Document, limit: usize) -> Result<Frame, String> {
                 .map(|r| usize::from(r.electrons))
                 .sum::<usize>();
             check_size(prepared.ids().len() + hydrogens - caps, limit)?;
+            // Match the panel's starting geometry. An ensemble search seeds
+            // embeddings differently and can converge to a different rotamer.
             let request = prepared
-                .ensemble_request(ForceField::Mmff94s, DEFAULT_SEED, 8, Ensemble::Minimized)
+                .generation_request(ForceField::Mmff94s, DEFAULT_SEED)
                 .map_err(|e| e.to_string())?;
             let result = reshiki_geometry::solve(&request)?;
             // The solver returns the lowest-energy valid conformer. The editor's

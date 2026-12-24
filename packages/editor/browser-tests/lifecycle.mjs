@@ -934,16 +934,29 @@ async function molecularCalculations(page) {
       const result = await window.editor.calculate({ method: "gfn2", optimize: true });
       const unchanged = before === (await window.editor.save("rsk"));
       await window.editor.focus();
-      return { unchanged, atoms: result.numbers.length, converged: result.converged };
+      return {
+        unchanged,
+        atoms: result.numbers.length,
+        converged: result.converged,
+        energy: result.energy,
+      };
     });
-    assert.deepEqual(snapshot, { unchanged: true, atoms: 9, converged: true });
+    const { energy, ...state } = snapshot;
+    assert.deepEqual(state, { unchanged: true, atoms: 9, converged: true });
     await page.keyboard.press(shortcut + "+a");
     await page.keyboard.press(shortcut + "+r");
-    await page.waitForFunction(
-      async () => JSON.parse(await window.editor.save("rsk")).science?.results?.length === 1,
-      null,
-      { polling: 300, timeout: 60000 },
-    );
+    const result = await page.evaluate(async () => {
+      // save() is asynchronous. A promise itself satisfies waitForFunction.
+      const deadline = performance.now() + 60_000;
+      while (performance.now() < deadline) {
+        const results = JSON.parse(await window.editor.save("rsk")).science?.results;
+        if (results?.length === 1) return results[0].result;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      throw Error("The browser panel did not attach the xTB result");
+    });
+    assert.equal(result.status, "converged");
+    assert.ok(Math.abs(result.energy_hartree - energy) < 1e-8, mode);
     if (mode === "element") await page.evaluate(() => window.editor.remove());
     else await page.evaluate(() => window.editor.destroy());
   }
