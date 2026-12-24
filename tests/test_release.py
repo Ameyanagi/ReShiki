@@ -534,12 +534,20 @@ class ReleaseTests(unittest.TestCase):
 
     def test_each_npm_package_ships_only_its_own_webassembly(self):
         root = Path(__file__).resolve().parents[1]
-        exports = {
-            name: json.loads((root / "packages" / name / "package.json").read_text("utf-8"))[
-                "exports"
-            ]
-            for name in ("editor", "headless")
+        packages = {
+            name: json.loads((root / "packages" / name / "package.json").read_text("utf-8"))
+            for name in ("editor", "headless", "xtb")
         }
+        for name in ("editor", "headless"):
+            self.assertEqual(packages[name]["license"], "MIT OR Apache-2.0")
+            for key in ("dependencies", "optionalDependencies", "peerDependencies"):
+                self.assertNotIn("@ameyanagi/reshiki-xtb", packages[name].get(key, {}))
+        self.assertEqual(packages["xtb"]["name"], "@ameyanagi/reshiki-xtb")
+        self.assertEqual(packages["xtb"]["license"], "(MIT OR Apache-2.0) AND LGPL-3.0-or-later")
+        exports = {name: pkg["exports"] for name, pkg in packages.items()}
+        self.assertEqual(
+            exports["xtb"]["."], {"types": "./dist/index.d.ts", "default": "./dist/index.js"}
+        )
         self.assertEqual(
             exports["headless"],
             {
@@ -559,7 +567,14 @@ class ReleaseTests(unittest.TestCase):
             script,
         )
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn("for package in headless editor; do", workflow)
+        self.assertIn("reshiki_xtb_web:xtb/dist", script)
+        self.assertIn("packages/xtb/dist", workflow)
+        self.assertIn("packages=(headless editor)", workflow)
+        self.assertRegex(
+            workflow,
+            r"if \[\[ \$WEB_PREVIEW == true \]\]; then\s+node scripts/prepare_browser_xtb.mjs"
+            r"[^;]+packages=\(xtb headless editor\)\s+fi",
+        )
 
     def test_native_headers_reject_mislabeled_or_damaged_archives(self):
         elf = bytearray(64)

@@ -214,7 +214,7 @@ Both Mac builds use the fixed abbreviation drawing coordinates recorded on Apple
 
 ## Publish a browser preview
 
-To update [the demo](https://reshiki.com/demo/) and both npm packages between desktop releases, run **Release builds** on `main` with only `web_preview` selected.
+To update [the demo](https://reshiki.com/demo/) and all three npm packages between desktop releases, run **Release builds** on `main` with only `web_preview` selected.
 
 ```sh
 gh workflow run release.yml --ref main -f web_preview=true
@@ -222,26 +222,41 @@ gh workflow run release.yml --ref main -f web_preview=true
 
 The workflow stamps a prerelease in the build checkout. For example, `0.18.0` becomes `0.18.1-0.web.<run-id>`. This sorts after the current stable version and before `0.18.1-rc.1`. A preview of `0.18.1-rc.1` becomes `0.18.1-rc.1.web.<run-id>`, so `0.18.1-rc.2` can replace it. The workflow tests the editor, its worker and the headless library together. It reuses those builds for the demo and npm. The workflow leaves npm’s `latest` tag in place and skips desktop builds, signing and Python uploads. Scheduled nightly builds keep their usual behavior.
 
-The preview builds the optional xTB worker separately for
-`@ameyanagi/reshiki-headless/xtb/browser`. The editor, demo and stable npm
-packages stay engine-free. Keep the versioned source and checksum on the
-`web-demo` release for every published worker. Check that the link in
-`dist/xtb/SOURCE.txt` resolves and the archive contains `BUILD-WITH-XTB.md`.
+Only a web preview builds and publishes `@ameyanagi/reshiki-xtb`. Stable
+releases and `npm_only` publish the editor and headless packages without
+the engine. Keep the versioned source archive and checksum on the
+`web-demo` release for every published worker. Check that the archive
+linked from `@ameyanagi/reshiki-xtb/dist/NOTICE.txt` contains
+`BUILD-WITH-XTB.md` and `packages/xtb/src/worker.js`.
 
-Wait for **Release builds** and the **Documentation** deployment it starts. Check [the live version](https://reshiki.com/demo/VERSION) against both package versions.
+Wait for **Release builds** and the **Documentation** deployment it starts.
+Compare [the live version](https://reshiki.com/demo/VERSION) with all three
+package versions.
 
 ```sh
-npm view @ameyanagi/reshiki@next version
+npm view @ameyanagi/reshiki-xtb@next version
 npm view @ameyanagi/reshiki-headless@next version
+npm view @ameyanagi/reshiki@next version
 ```
 
-If npm publishes only one package, rerun the failed job. The job reuses the original build and run ID and skips the published package. If the demo archive has changed or a newer version has reached either package, the retry skips both uploads. Retry the most recent preview in that case.
+If an upload fails, rerun the failed job. The job reuses the original build
+and run ID and skips published versions. It uploads xTB first so consumers can
+install the new engine before the headless package drops its old browser
+entry. If the demo archive has changed or a newer version has reached any
+package, the retry skips the whole set. Retry the most recent preview in that
+case.
 
 ## Configure npm publishing
 
 The **npm** job runs in the `npm` GitHub environment, which GitHub creates on its first run. It publishes with npm trusted publishing (OIDC) when the repository variable `NPM_TRUSTED_PUBLISHING` is `true`, and otherwise with the `NPM_TOKEN` secret. The npm account `ameyanagi` owns the `@ameyanagi` scope.
 
-npm can only add a trusted publisher to a package that already exists, so the first version of each package is published with a token, and every later one through trusted publishing. With trusted publishing on, the job still uses `NPM_TOKEN`, when it is set, for a package npm does not have yet. Both `@ameyanagi/reshiki` and `@ameyanagi/reshiki-headless` are on npm and publish through trusted publishing; the steps below apply to a new package.
+npm can only add a trusted publisher to a package that already exists, so the first version of each package is published with a token, and every later one through trusted publishing. With trusted publishing on, the job still uses `NPM_TOKEN`, when it is set, for a package npm does not have yet. The editor and headless packages already have trusted publishers.
+
+For the first `@ameyanagi/reshiki-xtb` upload, use the first-publish credential
+below with `web_preview`. The `npm_only` run and the manual stable command below
+are for the editor and headless packages only. If the first preview upload
+fails, check the credential and rerun the npm job for that preview. After
+publication configure a trusted publisher for the new package as in step 2.
 
 1. **First publish, with a token.** Create a [granular access token](https://docs.npmjs.com/creating-and-viewing-access-tokens) with **Packages and scopes: Read and write**, for all packages or the `@ameyanagi` scope, and a short expiry. Add it as the repository (or `npm` environment) secret `NPM_TOKEN`. Then publish main's version without a new tag:
 
@@ -261,7 +276,7 @@ npm can only add a trusted publisher to a package that already exists, so the fi
    git checkout package.json
    ```
 
-2. **Add the trusted publisher.** For each package, open **npmjs.com → Packages → @ameyanagi/reshiki** (then **@ameyanagi/reshiki-headless**) **→ Settings → Trusted publishing**, choose **GitHub Actions** and enter:
+2. **Add the trusted publisher.** For each package, open **npmjs.com → Packages**, select the package, open **Settings → Trusted publishing**, choose **GitHub Actions** and enter:
 
    | Field                   | Value         |
    | ----------------------- | ------------- |

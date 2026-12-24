@@ -3,6 +3,9 @@
 const MAX_BODY = 4 * 1024 * 1024;
 const abort = () => new DOMException("The xTB calculation was canceled", "AbortError");
 
+/** Link to the engine notices, corresponding source and replacement instructions. */
+export const xtbNoticesUrl = new URL("./NOTICE.txt", import.meta.url).href;
+
 /** URLs a service worker can precache for an unbundled installation. */
 export function xtbAssets() {
   // Keep bundlers from emitting raw copies alongside the compiled worker.

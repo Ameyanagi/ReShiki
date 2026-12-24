@@ -28,10 +28,10 @@ class LicenseNoticeTests(unittest.TestCase):
         self.assertIn("Desktop builds with the Cargo feature `xtb`", notice)
         self.assertIn("the `reshiki-xtb` Python package", notice)
         self.assertIn(
-            "optional browser worker in `@ameyanagi/reshiki-headless` web previews link axtb",
+            "optional browser package `@ameyanagi/reshiki-xtb` link axtb",
             notice,
         )
-        self.assertIn("dist/xtb/SOURCE.txt", notice)
+        self.assertIn("dist/NOTICE.txt", notice)
         self.assertIn("licenses/axtb/SOURCE", notice)
         with tempfile.TemporaryDirectory() as temporary:
             destination = Path(temporary) / "notices"

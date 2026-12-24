@@ -53,13 +53,14 @@ Leaf crates depend on no layer crate; only `reshiki-windows` uses another leaf, 
 - `reshiki-optimize` (`crates/optimize/`): the geometry optimizer for any energy-and-gradient potential (xTB, force fields) and conformer clustering and ranking, written from the published methods. It uses the leaf `reshiki-qcdata` for result types.
 - `reshiki-macos`, `reshiki-windows` and `reshiki-linux` (`native/macos/`, `native/windows/`, `native/linux/`): platform services such as the clipboard, printing, document handoff and Office integration, as each platform supports them.
 
-Three packages wrap these layers for other hosts. None is a default member:
+The following packages wrap these layers for other hosts.
 
 - `reshiki-web` (`crates/web/`): headless import, export and rendering for the browser, built on `reshiki-io` and `reshiki-model` as a WebAssembly library.
 - `reshiki-web-worker` (`crates/web-worker/`): the browser editor's Web Worker for heavy jobs such as naming and structure conversion, built on the `reshiki` library.
+- `reshiki-xtb-web` (`crates/xtb-web/`) runs molecular calculations in a separate browser worker.
 - `reshiki-python` (`crates/python/`): the Python package `reshiki` (see [Python](python.md)), built on `reshiki-io` and `reshiki-model` with maturin.
 
-`scripts/build_wasm.sh` builds the browser editor from the `reshiki` executable crate, `reshiki-web` and `reshiki-web-worker`. `packages/editor/` is the npm package `@ameyanagi/reshiki`, which wraps the editor and its worker, and `packages/headless/` is `@ameyanagi/reshiki-headless`, which wraps `reshiki-web`. Each package ships only its own WebAssembly modules.
+`scripts/build_wasm.sh` builds the browser editor from the `reshiki` executable crate, `reshiki-web` and `reshiki-web-worker`. `packages/editor/` is the npm package `@ameyanagi/reshiki`, which wraps the editor and its worker, and `packages/headless/` is `@ameyanagi/reshiki-headless`, which wraps `reshiki-web`. With `RESHIKI_BROWSER_XTB=true`, the script builds `@ameyanagi/reshiki-xtb` in `packages/xtb/` separately. Each package ships only its own WebAssembly modules.
 
 `reshiki::chemistry` combines the core with both adapter layers, so existing imports keep working. Crate boundaries enforce the layering: a lower crate cannot import a higher one. The layer crates are workspace default members, so `cargo test` and the pre-commit checks cover them. The leaf crates are workspace members but not default members: `cargo test --workspace`, as in [Run the checks](development.md#run-the-checks) and CI, also runs their tests. Release builds still produce exactly one executable with `cargo build --profile dist --bin reshiki`; `build.rs` stays in the root package. The agent API adds no executable: `reshiki --mcp` and `reshiki --cli` are modes of the same binary, like the chemistry workers.
 

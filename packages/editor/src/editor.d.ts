@@ -53,7 +53,7 @@ export interface CalculateResult {
 }
 
 /** Structural interface for an optional xTB provider supplied by the host
- * (for example, `createXtb()` from `@ameyanagi/reshiki-headless/xtb/browser`
+ * (for example, `createXtb()` from `@ameyanagi/reshiki-xtb`
  * in `@next`). Must provide `runJob` (for the editor's built-in xTB panel),
  * `calculate` (for {@link Editor.calculate}), or both. */
 export type XtbProvider =
@@ -155,7 +155,7 @@ export interface MountOptions {
    * built-in file picker. */
   onOpen?: OpenHook;
   /** Optional host-supplied xTB provider (such as `createXtb()` from
-   * `@ameyanagi/reshiki-headless/xtb/browser` in `@next`). Enables the editor's
+   * `@ameyanagi/reshiki-xtb` in `@next`). Enables the editor's
    * xTB panel and {@link Editor.calculate}. When omitted, no xTB engine is loaded. */
   xtb?: XtbProvider;
   /** Make the title the page's `document.title`, as the desktop window's

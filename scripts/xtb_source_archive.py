@@ -423,7 +423,7 @@ the desktop build. Use a fresh copy of the archive for each build.
 ```sh
 {browser_command}
 wasm-bindgen --target web --out-dir replacement target/wasm32-unknown-unknown/release/reshiki_xtb_web.wasm
-cp packages/headless/xtb/worker.js replacement/
+cp packages/xtb/src/worker.js replacement/
 ```
 
 Serve the replacement directory on the page's origin with the Wasm MIME

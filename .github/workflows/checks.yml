@@ -835,7 +835,7 @@ jobs:
             esac
           done
   # The browser build: the editor and the headless library for wasm32, as
-  # scripts/build_wasm.sh builds them, and the tests of both npm packages. The
+  # scripts/build_wasm.sh builds them, and the tests of all three npm packages. The
   # tests load an unoptimised debug build; only releases build the bundle.
   browser:
     name: Browser build (wasm32)
@@ -873,12 +873,13 @@ jobs:
       - name: Run an energy, gradient and analytic Hessian in WebAssembly
         run: |
           cargo build -p reshiki-xtb-web --features engine --lib --target wasm32-unknown-unknown --locked
-          wasm-bindgen --target web --out-dir packages/headless/dist/xtb target/wasm32-unknown-unknown/debug/reshiki_xtb_web.wasm
+          wasm-bindgen --target web --out-dir packages/xtb/dist target/wasm32-unknown-unknown/debug/reshiki_xtb_web.wasm
           node scripts/check_browser_xtb.mjs
       - name: Test the browser packages
         run: |
           (cd packages/headless && bun test)
           (cd packages/editor && bun test)
+          (cd packages/xtb && bun test)
   geometry:
     name: Rust geometry (${{ matrix.target }})
     needs: scope

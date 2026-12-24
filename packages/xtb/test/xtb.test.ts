@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { createXtb, xtbAssets } from "../xtb/index.js";
+import { createXtb, xtbAssets } from "../src/index.js";
 
 const original = globalThis.Worker;
 const workers: Probe[] = [];

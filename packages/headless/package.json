@@ -12,7 +12,8 @@
   },
   "files": [
     "src",
-    "dist"
+    "dist/wasm",
+    "dist/licenses"
   ],
   "type": "module",
   "engines": {

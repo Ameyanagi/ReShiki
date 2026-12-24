@@ -27,8 +27,8 @@ containing ReShiki's source, this revision of the fork, every Cargo dependency,
 and BUILD-WITH-XTB.md with the steps to rebuild the application and Python
 worker wheel, including with a modified axtb.
 
-The headless npm web preview also includes axtb in its opt-in WebAssembly
-worker. The matching archive and checksum are versioned assets of
+The optional npm package @ameyanagi/reshiki-xtb includes axtb in its
+WebAssembly worker. The matching archive and checksum are versioned assets of
 https://github.com/Ameyanagi/ReShiki/releases/tag/web-demo. See
-dist/xtb/SOURCE.txt in the package for the exact download and
+dist/NOTICE.txt in the package for the exact download and
 BUILD-WITH-XTB.md in the archive for the browser replacement procedure.

@@ -78,15 +78,15 @@ naming sources and provenance live in the external nazuchem repository at the
 pin above.
 
 Desktop builds with the Cargo feature `xtb` (Windows, macOS and Linux releases),
-the `reshiki-xtb` Python package and the optional browser worker in
-`@ameyanagi/reshiki-headless` web previews link axtb, an LGPL-3.0-or-later
+the `reshiki-xtb` Python package and the optional browser package
+`@ameyanagi/reshiki-xtb` link axtb, an LGPL-3.0-or-later
 implementation of the xTB methods, from the
 fork https://github.com/Ameyanagi/axtb at the revision in licenses/axtb/SOURCE.
 axtb's NOTICE there records the upstream projects it reproduces, including
 the g-xTB authors' permission for its g-xTB parts. Each such release also
 publishes reshiki-<version>-source.tar.gz with the complete corresponding
 source and rebuild steps. Web previews give the archive URL in
-dist/xtb/SOURCE.txt. Other builds and packages do not contain axtb.
+dist/NOTICE.txt in the engine package. Other builds and packages do not contain axtb.
 
 ReShiki's optional machine learning interatomic potential (MLIP) engine
 implements the OrbMol / Orb-v3 inference architectures derived from Orbital
