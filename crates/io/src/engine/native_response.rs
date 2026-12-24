@@ -418,21 +418,31 @@ async fn execute_molecular(
         })
         .await?;
     }
+    let mol = request.format.as_deref() == Some("mol");
     if request.protocol == crate::engine::PROTOCOL
         && request.operation == "export"
-        && matches!(request.format.as_deref(), Some("cdxml" | "cdx"))
-        && request
-            .document
-            .as_ref()
-            .is_some_and(crate::generic::present)
+        && matches!(request.format.as_deref(), Some("cdxml" | "cdx" | "mol"))
+        && request.document.as_ref().is_some_and(|doc| {
+            if mol {
+                !doc.generic.links.is_empty()
+                    && doc.generic.repeats.is_empty()
+                    && doc.generic.alternatives.is_empty()
+            } else {
+                crate::generic::present(doc)
+            }
+        })
     {
         // Generic choices are validated drawing data, not a concrete molecule.
         // Keep their source geometry and definitions without preparing an
         // identity that would require choosing atoms or expanding repeats.
         return crate::task::spawn_blocking(move || {
             let document = request.document.as_ref().ok_or(Error::MissingDocument)?;
-            document.validate().map_err(Error::Chemistry)?;
-            let output = encode_drawing(document, &request, true)?;
+            let (output, stereo_fallback) = if mol {
+                molfile::write_document_with_fallback(document)?
+            } else {
+                document.validate().map_err(Error::Chemistry)?;
+                (encode_drawing(document, &request, true)?, false)
+            };
             let mut warnings = vec![crate::generic::NOTICE.into()];
             warnings.extend(export_notices::notices(
                 document,
@@ -442,6 +452,9 @@ async fn execute_molecular(
                     figure_only: false,
                 },
             ));
+            if stereo_fallback {
+                warnings.push(molfile::STEREO_FALLBACK_NOTICE.into());
+            }
             Ok(Response {
                 document: Some(document.clone()),
                 analysis: None,

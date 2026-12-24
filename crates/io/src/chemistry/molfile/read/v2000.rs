@@ -367,9 +367,37 @@ fn properties(r: &mut Reader<'_>, p: &mut Parsed) -> Result<()> {
                 groups.read_v2000(r, p, line)?
             }
             "M  LIN" => {
-                return Err(ReadError::Unsupported(
-                    "V2000 link nodes; use V3000 LINKNODE, CDXML or native ReShiki",
-                ));
+                let count = r.count(r.field_integer(line, 6, 9)?, 4)?;
+                if count == 0
+                    || !line
+                        .get(9 + 16 * count..)
+                        .is_some_and(|s| s.trim().is_empty())
+                {
+                    return Err(r.invalid("Expected four fields per M  LIN entry"));
+                }
+                for i in 0..count {
+                    let start = 9 + i * 16;
+                    let field = |k: usize| r.field_integer(line, start + k, start + k + 4);
+                    let atom = |v| r.index(v, p.graph.atoms.len());
+                    let center = atom(field(0)?)?;
+                    let max =
+                        r.count(field(4)?, crate::generic::limits::MAX_REPEAT_COUNT as usize)?;
+                    if max < 2 {
+                        return Err(r.invalid("M  LIN needs a repeat count of at least two"));
+                    }
+                    let (left, right) = (field(8)?, field(12)?);
+                    if left == 0 || right == 0 {
+                        return Err(ReadError::Unsupported(
+                            "link nodes with open attachment points",
+                        ));
+                    }
+                    p.link_node(
+                        r,
+                        [(center, atom(left)?), (center, atom(right)?)],
+                        1,
+                        max as u32,
+                    )?;
+                }
             }
             "M  CRS" => return Err(ReadError::Unsupported("SGroup subtype")),
             "S  SKP" => {

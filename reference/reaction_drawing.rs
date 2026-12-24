@@ -221,7 +221,6 @@ fn reaction_drawings_match_native_scene_assembly() -> anyhow::Result<()> {
                 "polymer_crossing_membership"
                     | "empty_polymer_membership"
                     | "generic_rxn_substance_groups"
-                    | "v2000_link_nodes"
                     | "polymer_parent_atoms"
                     | "polymer_crossing_correspondence"
                     | "substance_group_charge_range"
@@ -416,6 +415,7 @@ fn reaction_completion_is_atomic_and_rejects_incomplete_labels() -> anyhow::Resu
         molecule: document::prepare(&water)?,
         annotations: molfile::FileAnnotations {
             superatoms: Vec::new(),
+            link_ends: Vec::new(),
             singlets: vec![false],
             chemdraw_directions: Vec::new(),
             attachments: Vec::new(),

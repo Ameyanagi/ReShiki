@@ -29,6 +29,28 @@ const STRUCTURES = [
 const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 describe("headless library", () => {
+  test("MOL link nodes keep their range through V3000 export", async () => {
+    const file = readFileSync(
+      new URL("../../../tests/fixtures/mol/v2000-link-node.mol", import.meta.url),
+    );
+    const { drawing } = await read(file, "mol");
+    const saved = await convert(drawing, "rsk", "mol");
+    expect(saved).toContain("M  V30 LINKNODE 1 3 2 2 1 2 3");
+    const reopened = await read(saved, "mol");
+    expect(JSON.parse(reopened.drawing).generic.links).toEqual([{ atom: 2, min: 1, max: 3 }]);
+  });
+
+  test("MOL drawing import reports which query bond became a double bond", async () => {
+    const file = readFileSync(
+      new URL("../../../tests/fixtures/mol/v2000-query-bond.mol", import.meta.url),
+    );
+    const { drawing, warnings } = await read(file, "mol");
+    expect(warnings).toEqual([
+      "MOL query bond between atoms 2 and 3 allows double or aromatic. ReShiki assumed a double bond.",
+    ]);
+    expect(JSON.parse(drawing).bonds[1]).toMatchObject({ a: 2, b: 3, order: 2 });
+  });
+
   test("read returns any-bond warnings and a usable native drawing", async () => {
     const result = await read("C~C", "smiles");
     expect(result.warnings).toEqual(["Bond C1–C2 has any order (~); bond order assumed single"]);

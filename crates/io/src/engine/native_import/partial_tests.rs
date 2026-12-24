@@ -313,6 +313,59 @@ fn partial_import_zero_bond_removal_preserves_surviving_bonds_and_input_position
 }
 
 #[test]
+fn mol_drawings_name_each_assumed_query_bond_and_keep_explicit_valence() -> anyhow::Result<()> {
+    let v2000 = "\n  ReShiki\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  4\n    1.5000    0.0000    0.0000 C   0  0  0  0  0  4\n  1  2  ?  0\nM  END\n";
+    let v3000 = "\n  ReShiki\n\n  0  0  0  0  0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 2 1 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 C 0 0 0 0\nM  V30 2 C 1.5 0 0 0\nM  V30 END ATOM\nM  V30 BEGIN BOND\nM  V30 1 ? 1 2\nM  V30 END BOND\nM  V30 END CTAB\nM  END\n";
+    for (code, choices, number, assumed) in [
+        ("5", "single or double", "1", "single"),
+        ("6", "single or aromatic", "1", "single"),
+        ("7", "double or aromatic", "2", "double"),
+        ("8", "any order", "1", "single"),
+    ] {
+        let notice = format!(
+            "MOL query bond between atoms 1 and 2 allows {choices}. ReShiki assumed a {assumed} bond."
+        );
+        assert!(is_partial_import_warning(&notice));
+        for template in [v2000, v3000] {
+            let input = template.replace('?', code);
+            assert!(molfile::read(&input).is_err(), "strict reader: {input}");
+            assert_plain_import("mol", &input, &template.replace('?', number), &[&notice])?;
+        }
+    }
+    // Explicit SGroup counts take precedence over H derived from VAL.
+    let hyd = v3000.replace("COUNTS 2 1 0", "COUNTS 2 1 1")
+        .replace("1 C 0 0 0 0", "1 C 0 0 0 0 VAL=4")
+        .replace("M  V30 END CTAB", "M  V30 BEGIN SGROUP\nM  V30 1 DAT 0 ATOMS=(1 1) FIELDNAME=HYD FIELDDATA=2\nM  V30 END SGROUP\nM  V30 END CTAB");
+    let parsed = molfile::read_for_drawing(&hyd.replace('?', "7"))?;
+    assert_eq!(parsed.molecule.state.graph.atoms[0].explicit_hydrogens, 2);
+    // An "any" bond carrying Marvin's coordinate marker is unambiguous.
+    let coordinate = hyd
+        .replace("HYD FIELDDATA=2", "MRV_COORDINATE_BOND_TYPE FIELDDATA=1")
+        .replace(" VAL=4", "")
+        .replace('?', "8");
+    let parsed = molfile::read_for_drawing(&coordinate)?;
+    assert_eq!(parsed.molecule.state.graph.bonds[0].order, 5);
+    assert!(parsed.annotations.notices.is_empty());
+    for invalid in [
+        v2000.replace('?', "0"),
+        v2000.replace('?', "8").replace("  8  0\n", "  8  1\n"),
+        v3000.replace('?', "8junk"),
+        v3000.replace('?', "11"),
+        v3000.replace("? 1 2", "8 1 2 TOPO=1"),
+        v3000.replace("? 1 2", "8 1 2 CFG=1"),
+        v3000.replace("? 1 2", "7 1 2 CFG=2"),
+        v3000.replace("? 1 2", "8 1 2 CFG=2"),
+        v3000.replace("? 1 2", "5 1 2 CFG=3"),
+    ] {
+        assert!(
+            prepare(Request::import("mol", &invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_import_assumes_any_order_bonds_are_single() -> anyhow::Result<()> {
     for (format, text, plain) in [("smiles", "C~C", "CC"), ("rsmi", "C~C>>CC", "CC>>CC")] {
         let prepared = assert_plain_import(format, text, plain, &[ANY_NOTICE])?;
@@ -714,6 +767,7 @@ fn partial_import_warning_classifier_excludes_other_notices() -> anyhow::Result<
         "",
         CUMULENE_EZ_NOTICE,
         "Bond C1–C2",
+        "MOL query bond between atoms 1 and 2",
         "Atom C1 had 3 radical electrons",
         "ReShiki cannot draw the atom",
     ] {

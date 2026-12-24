@@ -47,6 +47,84 @@ fn v3000_link_node_round_trip_expands_lengths() {
     );
 }
 #[test]
+fn v2000_link_nodes_survive_v3000_export_and_expand() {
+    let plain = write_document(&chain()).unwrap();
+    assert!(plain.contains("V2000"));
+    let input = plain.replace("M  END", "M  LIN  1   2   3   1   3\nM  END");
+    let (doc, _, warnings) = read_for_drawing(&input)
+        .unwrap()
+        .display_document()
+        .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        doc.generic.links,
+        [crate::generic::LinkNode {
+            atom: 2,
+            min: 1,
+            max: 3
+        }]
+    );
+    let reopened = roundtrip(&doc);
+    assert_eq!(reopened.generic.links, doc.generic.links);
+    let outputs = crate::generic::expand(&reopened, Default::default()).unwrap();
+    assert_eq!(
+        outputs.iter().map(|d| d.atoms.len()).collect::<Vec<_>>(),
+        [4, 5, 6]
+    );
+    assert!(
+        crate::qcread::read("link.sdf", input.as_bytes())
+            .unwrap_err()
+            .to_string()
+            .contains("link node")
+    );
+
+    let two = plain.replace(
+        "M  END",
+        "M  LIN  2   2   2   3   1   3   4   2   4\nM  END",
+    );
+    let links = read(&two).unwrap().annotations.generic.links;
+    assert_eq!(
+        links.iter().map(|l| (l.atom, l.max)).collect::<Vec<_>>(),
+        [(2, 2), (3, 4)]
+    );
+}
+
+#[test]
+fn v2000_link_nodes_require_complete_records_and_real_neighbors() {
+    let plain = write_document(&chain()).unwrap();
+    for record in [
+        "M  LIN  0",
+        "M  LIN  2   2   3   1   3",
+        "M  LIN  1   2   1   1   3",
+        "M  LIN  1   2   3   0   3",
+        "M  LIN  1   2   3   1   1",
+        "M  LIN  1   2   3   1   4",
+        "M  LIN  1   2   3   1   5",
+        "M  LIN  1   2   3   1   3   4",
+    ] {
+        let input = plain.replace("M  END", &format!("{record}\nM  END"));
+        assert!(read_for_drawing(&input).is_err(), "{record}");
+    }
+}
+
+#[test]
+fn a_link_end_cannot_be_folded_onto_a_different_bond() {
+    let mut source = chain();
+    let h = source.add_atom("H", Point::new(42., 42.));
+    source.add_bond(2, h, 1, "plain");
+    let base = write_document(&source).unwrap();
+    let display = |end| {
+        let file = base.replace("M  END", &format!("M  LIN  1   2   3   1   {end}\nM  END"));
+        read_for_drawing(&file).unwrap().display_document()
+    };
+    // The extra H can be folded only if it is not a named connection.
+    let (doc, _, _) = display(3).unwrap();
+    assert_eq!(doc.atoms.len(), 4);
+    assert_eq!(doc.generic.links.len(), 1);
+    assert!(display(5).is_err());
+}
+
+#[test]
 fn v3000_sru_preserves_members_crossings_and_indefinite_count() {
     for label in ["1-3", "n"] {
         let mut source = chain();

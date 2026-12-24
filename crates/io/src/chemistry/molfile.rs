@@ -19,8 +19,8 @@ mod superatom_tests;
 mod superatoms;
 #[cfg(test)]
 mod tests;
-pub(crate) use read::read_reaction;
 pub use read::{FileAnnotations, Imported, ReadError, Superatom, read};
+pub(crate) use read::{read_for_drawing, read_reaction};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
