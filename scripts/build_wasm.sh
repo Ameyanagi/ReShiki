@@ -69,10 +69,13 @@ for module in "${modules[@]}"; do
   out=$packages/${module##*:}
   "$bindgen" --target web --out-dir "$out" "$target/wasm32-unknown-unknown/release/$name.wasm"
   wasm=$out/${name}_bg.wasm
-  "$wasm_opt" -Os --strip-debug --strip-producers \
-    --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
-    --enable-mutable-globals --enable-reference-types --enable-multivalue \
-    "$wasm" -o "$wasm"
+  features=(--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext
+    --enable-mutable-globals --enable-reference-types --enable-multivalue)
+  # Only the optional numerical engine contains SIMD instructions.
+  if [[ $name == reshiki_xtb_web ]]; then
+    features+=(--enable-simd)
+  fi
+  "$wasm_opt" -Os --strip-debug --strip-producers "${features[@]}" "$wasm" -o "$wasm"
 done
 # Standalone frame and worker modules for embed(), which bundlers copy as assets.
 bun "$packages/editor/scripts/build-frame.mjs"

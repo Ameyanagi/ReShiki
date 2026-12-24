@@ -368,8 +368,9 @@ background. Set `background: "#ffffff"` for white.
 
 Install `@ameyanagi/reshiki-headless@next`. The browser entry is a separate
 module in the web preview. It runs calculations locally in a dedicated Web
-Worker. Creating a provider is synchronous and the first calculation loads
-the engine. The regular drawing library and the editor can run without it.
+Worker and requires WebAssembly SIMD. Creating a provider is synchronous
+and the first calculation loads the engine. The regular drawing library and
+the editor can run without it.
 
 ```js
 import { createXtb } from "@ameyanagi/reshiki-headless/xtb/browser";
