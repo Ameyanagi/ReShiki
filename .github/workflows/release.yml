@@ -739,6 +739,11 @@ jobs:
       - run: rustup default 1.99.1
       # build_wasm.sh pins wasm-bindgen to Cargo.lock and binaryen to a checked release.
       - run: scripts/build_wasm.sh --test
+        env:
+          RESHIKI_BROWSER_XTB: ${{ inputs.web_preview }}
+      - name: Bundle the matching sources for the optional preview worker
+        if: inputs.web_preview
+        run: uv run --no-project --python 3.12.15 python scripts/xtb_source_archive.py build --output dist
       # The npm job publishes this same tested build.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -773,6 +778,7 @@ jobs:
       - name: Replace the web-demo asset and redeploy the site
         id: deploy
         env:
+          WEB_PREVIEW: ${{ inputs.web_preview }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -808,6 +814,20 @@ jobs:
           else
             gh release create web-demo --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Browser editor demo" --notes "$notes"
+          fi
+          if [[ $WEB_PREVIEW == true ]]; then
+            # Retain a versioned source archive for every opt-in engine we distribute.
+            sources=$(gh release view web-demo --json assets)
+            for file in "dist/reshiki-$version-source.tar.gz"{,.sha256}; do
+              digest=$(sha256sum "$file")
+              existing=$(jq -r --arg name "${file##*/}" '.assets[] | select(.name == $name) | .digest' <<< "$sources")
+              if [[ -z $existing ]]; then
+                gh release upload web-demo "$file"
+              elif [[ $existing != "sha256:${digest%% *}" ]]; then
+                echo "The published source for $version differs from this retry" >&2
+                exit 1
+              fi
+            done
           fi
           gh release upload web-demo dist/reshiki-web-demo.tar.gz --clobber
           gh workflow run docs.yml --ref main
@@ -966,6 +986,9 @@ jobs:
             done
           fi
           printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "$RUNNER_TEMP/.npmrc"
+          if [[ $WEB_PREVIEW == true ]]; then
+            node scripts/prepare_browser_xtb.mjs "$version"
+          fi
           for package in headless editor; do
             cd "$GITHUB_WORKSPACE/packages/$package"
             bun pm pkg set version="$version"

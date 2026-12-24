@@ -89,7 +89,11 @@ class WebDemoPackagingTests(unittest.TestCase):
         for name, data in files.items():
             if is_hashed_bundle_file(name):
                 self.assertEqual(name.split(".")[-2], hashlib.sha256(data).hexdigest()[:12])
-        for parent, helper in [("editor", "initialization"), ("worker", "worker-handler")]:
+        for parent, helper in [
+            ("editor", "initialization"),
+            ("editor", "xtb"),
+            ("worker", "worker-handler"),
+        ]:
             helper_name = next(name for name in files if f"/src/{helper}." in name)
             parent_data = next(data for name, data in files.items() if f"/src/{parent}." in name)
             self.assertIn(Path(helper_name).name.encode(), parent_data)
@@ -102,12 +106,13 @@ class WebDemoPackagingTests(unittest.TestCase):
                     "/src/editor.",
                     "/src/fonts.",
                     "/src/initialization.",
+                    "/src/xtb.",
                     "/dist/editor/reshiki.",
                     "/dist/editor/reshiki_bg.",
                 ]
             )
         ]
-        self.assertEqual(len(first_load), 5)
+        self.assertEqual(len(first_load), 6)
         estimate = sum(
             len(
                 subprocess.run(["gzip", "-9nc"], input=data, capture_output=True, check=True).stdout
@@ -180,6 +185,7 @@ class WebDemoPackagingTests(unittest.TestCase):
             ("icon-192.png", self.branding / "icon-192.png", b"\x00"),
             ("icon-512.png", self.branding / "icon-512.png", b"\x00"),
             ("fonts.js", self.package / "src/fonts.js", b"\n// changed\n"),
+            ("xtb.js", self.package / "src/xtb.js", b"\n// changed\n"),
             ("reshiki_bg.wasm", self.package / "dist/editor/reshiki_bg.wasm", b"\x00"),
             ("demo-sw.js", self.package / "examples/demo-sw.js", b"\n// changed\n"),
         ]
@@ -235,14 +241,14 @@ class WebDemoPackagingTests(unittest.TestCase):
         old_build, old_assets, _ = parse_service_worker_header(
             old_files["demo/demo-sw.js"].decode()
         )
-        for helper in ["initialization", "worker-handler"]:
+        for helper in ["initialization", "xtb", "worker-handler"]:
             source = self.package / "src" / f"{helper}.js"
             source.write_text(source.read_text() + "\n// Next release.\n")
         _, files = self.package_demo(previous=previous)
         for name, data in old_files.items():
             if is_hashed_bundle_file(name):
                 self.assertEqual(files.get(name), data, name)
-        for helper in ["initialization", "worker-handler"]:
+        for helper in ["initialization", "xtb", "worker-handler"]:
             self.assertEqual(sum(f"/src/{helper}." in name for name in files), 2)
 
         new_build, new_assets, _ = parse_service_worker_header(files["demo/demo-sw.js"].decode())

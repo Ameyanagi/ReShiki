@@ -22,14 +22,16 @@ g-xTB is on: the fork's `gxtb` feature is on by default and ReShiki keeps it.
 | Windows, macOS and Linux desktops and nightlies | yes         | `build_release.py` builds with `--features xtb` |
 | `cargo build` / `cargo run` (default features)  | no          | the `xtb` feature is off by default             |
 | Python wheel `reshiki`                          | no          | `crates/python` never enables it                |
-| npm packages and the web editor (WebAssembly)   | no          | the web crates never enable it                  |
+| Stable npm packages, web editor and demo        | no          | default WebAssembly builds omit the engine      |
+| Headless npm web preview                        | yes         | separate `dist/xtb` module loaded on demand     |
 | Nix flake                                       | no          | builds default features                         |
 | Python package `reshiki-xtb`                    | yes         | separate LGPL distribution, see below           |
 
 Only the root application crate has the Cargo feature `xtb`. It turns on the
 `engine` feature of `crates/xtb-worker`, the only crate that calls axtb. Library
-crates never enable either feature. The separate Python wheel builds the
-worker executable with `engine`. Without the feature `crates/xtb-worker`
+crates leave both features off by default. The separate Python wheel builds the
+worker executable with `engine`. Web previews build `reshiki-xtb-web` with
+`engine` in a separate Cargo invocation. Without the feature `crates/xtb-worker`
 still builds its protocol types and client (MIT OR Apache-2.0, no axtb code),
 and `reshiki --xtb-worker` answers that xTB is not included.
 
@@ -93,7 +95,8 @@ historical calculation provenance.
    precedence (`WITH`, then `AND`, then `OR`, parentheses respected): an `AND`
    with a GPL-family part fails;
 2. the set of GPL-family packages in the application's `--features xtb` graph
-   for any native release target differs from the seven fork crates
+   on any native release target or the browser worker's `--features engine`
+   graph on Wasm differs from the seven fork crates
    at the pinned revision (`axtb`, `axtb-base`, `axtb-d4`, `axtb-driver`,
    `axtb-gfnff`, `axtb-gxtb`, `axtb-solvation`), or any of those declares a
    license other than LGPL-3.0-or-later;
@@ -107,13 +110,20 @@ byte.
 
 ## Corresponding source
 
-Each release that contains axtb also publishes
+Each desktop or Python release that contains axtb also publishes
 `reshiki-<version>-source.tar.gz` (and its `.sha256`) on the same GitHub
 release page. `scripts/xtb_source_archive.py` packages the tracked working-tree
 files from the release checkout. For nightlies, the source and desktop build
 jobs stamp the same version into `Cargo.toml` and `Cargo.lock` first.
 
-The archive is for building and testing the ReShiki application and the
+For each web preview, the workflow uploads a versioned archive and checksum to
+the [web-demo release](https://github.com/Ameyanagi/ReShiki/releases/tag/web-demo)
+before the npm job can publish. Keep those assets when replacing the demo.
+The headless package contains the exact archive URL in `dist/xtb/SOURCE.txt`
+and the engine notices in `dist/xtb/licenses`. The source archive explains how
+to rebuild the engine and supply a replacement via `createXtb({ workerUrl })`.
+
+The archive supports rebuilding the ReShiki application, browser worker and
 `reshiki-xtb` Python wheel. It excludes
 `docs/images/` assets used by the website, so building the website requires
 the full repository.
@@ -132,7 +142,7 @@ The release workflow publishes binaries only after this archive is built,
 checked and uploaded.
 
 **Each published binary has its source available for as long as the binary
-is.** The archive is an asset of the same GitHub release as the binaries it
+is.** For desktop releases the archive is an asset of the same GitHub release as the binaries it
 corresponds to, uploaded by the same `gh release create` call (stable releases
 in `release.yml`, nightlies in `nightly.yml`). The GitHub CLI publishes the
 release only after every asset has uploaded, so a published release never has
