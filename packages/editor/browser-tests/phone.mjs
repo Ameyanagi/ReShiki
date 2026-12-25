@@ -321,12 +321,13 @@ try {
         }, height);
         await nextFrames(page);
 
-        // Fit changes only the camera. Compare the drawing area without the toolbars.
+        // Keep Chromium's temporary touch tint out of the camera comparison.
+        await page.locator("#editor canvas").evaluate((canvas) => {
+          canvas.style.webkitTapHighlightColor = "transparent";
+        });
         await page.touchscreen.tap(width / 10, height - 26); // Select
         const paper = async () => {
-          // Chromium briefly tints the canvas on touch. Leave four pixels
-          // beside each toolbar for the focused button's outline.
-          await page.waitForTimeout(250);
+          // Leave four pixels beside each toolbar for the focused button's outline.
           await nextFrames(page);
           return page.screenshot({ clip: { x: 0, y: 52, width, height: height - 156 } });
         };
