@@ -19,7 +19,7 @@ const packages = nightly ? allPackages.filter((pkg) => pkg.suffix !== "macos-x64
 ---
 
 <section class:list={["packages", "not-content", { nightly }]} data-desktop-downloads data-channel={channel} aria-label={nightly ? "Nightly desktop packages" : "Stable desktop packages"}>
-  <p class="status" data-status>
+  <p class="status" data-status aria-live="polite">
     {nightly ? "Download the newest Nightly builds from GitHub." : "Download the file ending shown for your computer from the latest stable release."}
   </p>
   <p class="meta">
