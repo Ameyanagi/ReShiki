@@ -31,6 +31,7 @@ const listed = async (directory) => {
   const source = await readFile(resolve(directory, "demo-sw.js"), "utf8");
   return [...source.matchAll(/^ {2}"\.\/(.+)",?$/gm)].map(([, name]) => url + name).sort();
 };
+const oldFiles = await listed(root);
 const isTool = (file) => /\/demo\/(dist\/worker\/|src\/worker[.-])/.test(file);
 const types = {
   ".html": "text/html",
@@ -89,7 +90,9 @@ try {
     const headers = isWorkerWasm(request) ? { "cache-control": "no-store" } : undefined;
     const body = await readFile(path).catch(() => null);
     // An older release's repair also fails on the new page or a file that is gone.
-    if (!body || pathname === "/demo/index.html") await beforeCoreFailure;
+    if (oldFiles.includes(request) && (!body || pathname === "/demo/index.html")) {
+      await beforeCoreFailure;
+    }
     if (!body) return route.fulfill({ status: 404 });
     return route.fulfill({
       body,
@@ -393,6 +396,7 @@ try {
         .waitFor();
       assert.equal(failCoreOnce, false, "Expected the old release's repair to fail");
     } finally {
+      failRepair();
       await stranded.close();
     }
     assert.equal(await page.evaluate(() => window.editor.save("rsk")), unsaved);

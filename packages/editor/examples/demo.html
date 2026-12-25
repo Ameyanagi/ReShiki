@@ -693,7 +693,19 @@
           const worker = registration.waiting;
           if (!worker) return;
           const held = await askWorker(worker, request);
-          if (worker === registration.waiting) return { worker, held };
+          // It takes over early if the other demo tabs close while it answers.
+          if (worker === registration.waiting || worker === registration.active) {
+            return { worker, held };
+          }
+        }
+      }
+
+      // Ask the worker in charge, and its replacement if one takes over.
+      async function askActive(registration, request) {
+        for (;;) {
+          const worker = registration.active;
+          const held = await askWorker(worker, request);
+          if (worker === registration.active) return { worker, held };
         }
       }
 
@@ -729,28 +741,33 @@
               throw new Error("The offline copy did not install.");
             }
           }
-          let worker = registration.active;
-          let held;
+          let worker, held;
           if (all) {
             // Save the newest release's tools. Those of an older one may be
             // gone from the server, and an update would replace them anyway.
             await updating;
             await registration.update().catch(console.error);
-            const update = await askUpdate(registration, "save-all");
-            if (update) ({ worker, held } = update);
-            else held = await askWorker(worker, "save-all");
+            ({ worker, held } =
+              (await askUpdate(registration, "save-all")) ??
+              (await askActive(registration, "save-all")));
           } else {
-            held = await askWorker(worker, "ensure-offline");
+            ({ worker, held } = await askActive(registration, "ensure-offline"));
           }
           // An update may hold what the active release does not: the chosen
           // tools, or even the editor once an evicted release has left the
           // server. It takes over only when every demo tab is closed.
-          const lacksTools = held === "drawing" || held === "tools-failed";
-          if (worker === registration.active && (!held || (lacksTools && registration.waiting))) {
+          const incomplete = !held || held === "tools-failed";
+          if (
+            worker === registration.active &&
+            (incomplete || (held === "drawing" && registration.waiting))
+          ) {
             // Registering can replace the update that waits now.
             await updating;
             const update = await askUpdate(registration, "ensure-offline");
-            if (update?.held === "ready") {
+            if (
+              update?.held === "ready" ||
+              (update?.held && update.worker === registration.active)
+            ) {
               ({ worker, held } = update);
             } else if (!held && update?.held) {
               showOffline(
