@@ -3,8 +3,14 @@
 // two lines in front of it: `const BUILD = "<release>";` and
 // `const ASSETS = [...]`, the page's files as URLs relative to this script.
 //
+// Every visitor keeps DRAWING, the files that start the editor. TOOLS, the
+// large worker behind naming, exports and other heavy jobs, is saved only once
+// the visitor asks ("save-all"). Until then it comes from the network on use.
+//
 // Each release keeps its files in its own cache, filled completely or not at
-// all, so a failed update leaves the previous release working. Without
+// all, so a failed update leaves the previous release working. A tool file in
+// a release's cache records the choice, and updates install the tools too.
+// Releases from before the choice saved everything, so they count. Without
 // skipWaiting a new release activates only once no tab uses the old one, so
 // deleting the old cache then cannot break a live tab.
 //
@@ -16,6 +22,10 @@ const CACHE = PREFIX + BUILD;
 const SCOPE = new URL("./", self.location).href;
 const PAGE = new URL("./index.html", self.location).href;
 const KNOWN = new Set(ASSETS.map((asset) => new URL(asset, self.location).href));
+const isTool = (url) =>
+  url.startsWith(SCOPE) && /^(?:dist\/worker\/|src\/worker[.-])/.test(url.slice(SCOPE.length));
+const DRAWING = [...KNOWN].filter((url) => !isTool(url));
+const TOOLS = [...KNOWN].filter(isTool);
 
 async function asset(url) {
   // The build's modules have immutable names. On a first visit most are
@@ -27,50 +37,76 @@ async function asset(url) {
   if (url !== PAGE && response.headers.get("content-type")?.startsWith("text/html")) {
     throw new Error(`Expected an application file at ${url}`);
   }
-  if (url === PAGE) {
-    // The host may still serve the previous index.html or already have the
-    // next one. Neither can open offline with this release's modules.
-    const page = await response.clone().text();
-    const names = new Set([...KNOWN].map((file) => file.slice(file.lastIndexOf("/") + 1)));
-    for (const name of page.match(/[\w-]+\.[0-9a-f]{12}\.(?:js|wasm)/g) ?? []) {
-      if (!names.has(name)) throw new Error(`index.html loads ${name}, not in this release`);
-    }
-    for (const name of names) {
-      if (/^(editor|reshiki_bg|demo-examples)\./.test(name) && !page.includes(name)) {
-        throw new Error(`index.html does not load ${name}`);
-      }
-    }
+  // The host may still serve the previous index.html or already have the next
+  // one, even with the same modules. Only this release's page belongs here.
+  if (url === PAGE && !(await response.clone().text()).includes(`data-demo-build="${BUILD}"`)) {
+    throw new Error("index.html is from another release");
   }
   return response;
 }
 
 // Cache Storage can be evicted independently of the worker registration.
 // Check the URLs without reading the WebAssembly bodies on every visit.
-async function ensureOffline() {
+async function save(files) {
   const cache = await self.caches.open(CACHE);
   const saved = new Set((await cache.keys()).map((request) => request.url));
-  const missing = [...KNOWN].filter((url) => !saved.has(url));
+  const missing = files.filter((url) => !saved.has(url));
   const responses = await Promise.all(missing.map((url) => asset(url)));
-  await Promise.all(missing.map((url, i) => cache.put(url, responses[i])));
+  const stored = await Promise.allSettled(missing.map((url, i) => cache.put(url, responses[i])));
+  const failed = stored.find(({ status }) => status === "rejected");
+  if (failed) {
+    // Storage may be full. Free what this attempt took and keep earlier files.
+    await Promise.all(missing.map((url) => cache.delete(url)));
+    throw failed.reason;
+  }
+}
+
+async function keepsTools(name) {
+  const cache = await self.caches.open(name);
+  return (await cache.keys()).some((request) => isTool(request.url));
+}
+
+// "ready" once all tools are saved, "drawing" when only the editor is, or
+// "tools-failed" when the editor is saved but the chosen tools are not.
+async function ensureOffline(all) {
+  await save(DRAWING);
+  if (!all && !(await keepsTools(CACHE))) return "drawing";
+  try {
+    await save(TOOLS);
+    return "ready";
+  } catch {
+    return "tools-failed";
+  }
 }
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    ensureOffline().catch(async (error) => {
-      await self.caches.delete(CACHE);
-      throw error;
-    }),
+    (async () => {
+      try {
+        await save(DRAWING);
+        // Look after the download, in case the visitor chose meanwhile.
+        for (const name of await self.caches.keys()) {
+          if (name.startsWith(PREFIX) && (await keepsTools(name))) {
+            await save(TOOLS);
+            break;
+          }
+        }
+      } catch (error) {
+        await self.caches.delete(CACHE);
+        throw error;
+      }
+    })(),
   );
 });
 
 self.addEventListener("message", (event) => {
-  if (event.data !== "ensure-offline") return;
+  if (event.data !== "ensure-offline" && event.data !== "save-all") return;
   const [reply] = event.ports;
   // Preserve existing files if a repair fails. Retry can fill the remaining gaps.
   event.waitUntil(
-    ensureOffline().then(
+    ensureOffline(event.data === "save-all").then(
       // The pre-gallery worker replies true without saving the examples.
-      () => reply.postMessage("ready"),
+      (held) => reply.postMessage(held),
       () => reply.postMessage(false),
     ),
   );
@@ -82,7 +118,7 @@ self.addEventListener("activate", (event) => {
       for (const name of await self.caches.keys()) {
         if (name.startsWith(PREFIX) && name !== CACHE) await self.caches.delete(name);
       }
-      // The first visit's tab can then cache the naming worker when needed.
+      // The first visit's tab can then save the tools and use them offline.
       await self.clients.claim();
     })(),
   );
@@ -122,6 +158,8 @@ self.addEventListener("fetch", (event) => {
         return page;
       }
       if (hit) return hit;
+      // Saving one here would record a choice the visitor has not made.
+      if (isTool(url.href)) return asset(url.href);
       const response = await asset(url.href);
       await cache.put(url.href, response.clone()).catch(() => {});
       return response;

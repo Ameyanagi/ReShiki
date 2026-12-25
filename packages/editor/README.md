@@ -576,8 +576,38 @@ two editors in iframes. `PORT` picks another port.
 
 The [public demo](https://reshiki.com/demo/) uses the same editor.
 `scripts/package_web_demo.sh` adds seven editable examples and offline support.
-Wait for **Ready offline** before disconnecting. Save your drawing separately
-to keep your edits.
+Save your drawing separately to keep your edits. The offline copy holds only the
+demo's own files.
+
+#### Use the demo offline
+
+Offline support belongs to the packaged demo. The npm package and your own
+embedded editors do not install a service worker.
+
+- **First visit:** wait for **2D ready offline. Tools download as needed.** The
+  editor and examples then open without a connection.
+- **Tools on demand:** naming and other larger jobs download one shared worker
+  when they need it. On desktop, opening a drawing can start such a job
+  automatically. These downloads are not kept for offline use.
+- **All tools:** choose **Keep all tools offline**, which shows the download
+  size. On a phone, open **Examples & tools** first. Wait for **All tools ready
+  offline** before you disconnect.
+- **Updates:** a new version takes over after you close every demo tab. If you
+  kept all tools, or an earlier demo version saved them, the update installs
+  only after it has saved all of them too.
+- **Failed saves:** reconnect and choose **Retry**. If the bar asks you to close
+  all demo tabs, save your work first.
+
+Limits:
+
+- Without the saved tools, naming needs a connection. You can still save .rsk
+  files.
+- A cached editor can ask for tools that a newer release has removed from the
+  server. Save your work, close all demo tabs and reopen the demo to update.
+- Fonts for Chinese, Japanese and Korean text can need a connection even after
+  you save all tools.
+- To remove the offline copy, clear the site's data in your browser. Save your
+  drawings first.
 
 ### Phone layout
 

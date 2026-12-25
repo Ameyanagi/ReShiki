@@ -7,8 +7,9 @@ const ORIGIN = "https://reshiki.com";
 const WASM = "./dist/editor/reshiki_bg.0123456789ab.wasm";
 const WORKER_WASM = "./dist/worker/reshiki_web_worker_bg.0123456789ab.wasm";
 const EXAMPLES = "./src/demo-examples.123456abcdef.js";
-const OLD_PAGE = `<link href="${WASM}"><script src="./src/editor.abcdef012345.js"></script>`;
-const PAGE = OLD_PAGE + `<script>import("${EXAMPLES}")</script>`;
+// Releases can load the same modules, so only the marker tells their pages apart.
+const pageOf = (build: string) =>
+  `<html data-demo-build="${build}"><link href="${WASM}"><script>import("${EXAMPLES}")</script>`;
 const ASSETS = [
   "./index.html",
   "./demo.webmanifest",
@@ -22,9 +23,13 @@ const ASSETS = [
   "./src/editor.abcdef012345.js",
   EXAMPLES,
 ];
+// The files kept only once the visitor asks for every tool.
+const TOOLS = ASSETS.filter((asset) => /worker/.test(asset));
+const DRAWING = ASSETS.filter((asset) => !TOOLS.includes(asset));
+const urls = (assets: string[]) => assets.map((asset) => `${ORIGIN}/demo/${asset.slice(2)}`).sort();
 
 type Files = Record<string, string | number | Response>;
-const files = (build: string, page = PAGE): Files =>
+const files = (build: string, page = pageOf(build)): Files =>
   Object.fromEntries(
     ASSETS.map((asset) => [
       `${ORIGIN}/demo/${asset.slice(2)}`,
@@ -48,6 +53,7 @@ function origin() {
           store.set(url, response);
         },
         match: async (url: string) => store.get(url)?.clone(),
+        delete: async (url: string) => store.delete(url),
       };
     },
   };
@@ -90,18 +96,20 @@ function worker(world: ReturnType<typeof origin>, build: string) {
     listeners[type]({ ...fields, waitUntil: (promise: Promise<unknown>) => (done = promise) });
     await done;
   };
+  const ask = async (data: string) => {
+    let held: unknown;
+    await lifecycle("message", {
+      data,
+      ports: [{ postMessage: (saved: unknown) => (held = saved) }],
+    });
+    return held;
+  };
   return {
     install: () => lifecycle("install"),
     activate: () => lifecycle("activate"),
     claimed: () => claimed,
-    ensureOffline: async () => {
-      let ready: unknown;
-      await lifecycle("message", {
-        data: "ensure-offline",
-        ports: [{ postMessage: (saved: unknown) => (ready = saved) }],
-      });
-      return ready;
-    },
+    ensureOffline: () => ask("ensure-offline"),
+    saveAll: () => ask("save-all"),
     // The response the worker gives, or null when the browser goes to the network.
     fetch: async (url: string, init: { method?: string; mode?: string } = {}) => {
       let answer: Promise<Response> | null = null;
@@ -115,14 +123,71 @@ function worker(world: ReturnType<typeof origin>, build: string) {
   };
 }
 
-async function installed(build: string) {
+// With every tool saved, as releases from before the choice did for everyone.
+async function installed(build: string, { tools = true } = {}) {
   const world = origin();
   world.serve(files(build));
   const sw = worker(world, build);
   await sw.install();
   await sw.activate();
-  return { world, sw };
+  if (tools) expect(await sw.saveAll()).toBe("ready");
+  const saved = (name = build) =>
+    [...(world.caches.stores.get(`reshiki-demo:${name}`)?.keys() ?? [])].sort();
+  return { world, sw, saved };
 }
+
+test("a first visit saves the editor and loads the tools only on use", async () => {
+  const { world, sw, saved } = await installed("v1", { tools: false });
+  expect(saved()).toEqual(urls(DRAWING));
+  expect(await sw.ensureOffline()).toBe("drawing");
+  const tool = new URL(WORKER_WASM, `${ORIGIN}/demo/`).href;
+  expect(await (await sw.fetch(tool))!.text()).toBe("v1");
+  expect(saved()).toEqual(urls(DRAWING));
+
+  world.serve(null);
+  const page = await sw.fetch(`${ORIGIN}/demo/`, { mode: "navigate" });
+  expect(await page!.text()).toBe(pageOf("v1"));
+  await expect(sw.fetch(tool)).rejects.toThrow();
+});
+
+test("a failed tools download keeps the editor and can be retried", async () => {
+  const { world, sw, saved } = await installed("v1", { tools: false });
+  world.serve({ ...files("v1"), [new URL(WORKER_WASM, `${ORIGIN}/demo/`).href]: 503 });
+  expect(await sw.saveAll()).toBe("tools-failed");
+  expect(saved()).toEqual(urls(DRAWING));
+
+  // Storage can also run out partway through writing the tools.
+  world.serve(files("v1"));
+  const open = world.caches.open;
+  world.caches.open = async (name) => {
+    const cache = await open(name);
+    return {
+      ...cache,
+      put: async (url, response) => {
+        if (url.endsWith(".wasm")) throw new Error("quota exceeded");
+        await cache.put(url, response);
+      },
+    };
+  };
+  expect(await sw.saveAll()).toBe("tools-failed");
+  expect(saved()).toEqual(urls(DRAWING));
+
+  world.caches.open = open;
+  expect(await sw.saveAll()).toBe("ready");
+  expect(saved()).toEqual(urls(ASSETS));
+});
+
+test("an update keeps the tools only for visitors who already have them", async () => {
+  for (const tools of [false, true]) {
+    const { world, saved } = await installed("v1", { tools });
+    world.serve(files("v2"));
+    const v2 = worker(world, "v2");
+    await v2.install();
+    await v2.activate();
+    expect(saved("v2")).toEqual(urls(tools ? ASSETS : DRAWING));
+    expect(await v2.ensureOffline()).toBe(tools ? "ready" : "drawing");
+  }
+});
 
 test("a repeat visit opens offline from the cache", async () => {
   const { world, sw } = await installed("v1");
@@ -135,7 +200,7 @@ test("a repeat visit opens offline from the cache", async () => {
     `${ORIGIN}/demo/open.html?example=aspirin`,
   ]) {
     const page = await sw.fetch(url, { mode: "navigate" });
-    expect(await page!.text()).toBe(PAGE);
+    expect(await page!.text()).toBe(pageOf("v1"));
   }
   // A visitor can go offline before the first edit starts a chemistry worker.
   for (const file of ASSETS.slice(1)) {
@@ -146,11 +211,11 @@ test("a repeat visit opens offline from the cache", async () => {
 test("a second tab uses the active release until the update takes over", async () => {
   const { world, sw: v1 } = await installed("v1");
   const url = `${ORIGIN}/demo/`;
-  const next = `${PAGE}<!-- updated -->`;
-  world.serve({ ...files("v2", next), [url]: next });
+  const next = pageOf("v2");
+  world.serve({ ...files("v2"), [url]: next });
   const v2 = worker(world, "v2");
   await v2.install();
-  expect(await (await v1.fetch(url, { mode: "navigate" }))!.text()).toBe(PAGE);
+  expect(await (await v1.fetch(url, { mode: "navigate" }))!.text()).toBe(pageOf("v1"));
   world.serve(null);
   expect(await (await v1.fetch(new URL(WORKER_WASM, url).href))!.text()).toBe("v1");
   await v2.activate();
@@ -187,21 +252,26 @@ test("a registered worker repairs its own missing files before reporting ready o
   expect(await sw.ensureOffline()).toBe("ready");
 
   await world.caches.delete(key);
-  world.serve(files("v2", PAGE.replace("0123456789ab", "ba9876543210")));
+  world.serve(files("v2"));
   expect(await sw.ensureOffline()).toBe(false);
   expect(world.caches.stores.get(key)!.has(`${ORIGIN}/demo/index.html`)).toBe(false);
   world.serve(files("v1"));
+  // The lost cache also held the choice to keep the tools.
+  expect(await sw.ensureOffline()).toBe("drawing");
+  expect(await sw.saveAll()).toBe("ready");
+  // Losing one tool does not lose that choice.
+  world.caches.stores.get(key)!.delete(new URL(WORKER_WASM, `${ORIGIN}/demo/`).href);
   expect(await sw.ensureOffline()).toBe("ready");
   expect(world.caches.stores.get(key)?.size).toBe(ASSETS.length);
   world.serve(null);
   const page = await sw.fetch(`${ORIGIN}/demo/`, { mode: "navigate" });
-  expect(await page!.text()).toBe(PAGE);
+  expect(await page!.text()).toBe(pageOf("v1"));
 });
 
 test("a redirected cached page is copied so a navigation may use it", async () => {
   const { world, sw } = await installed("v1");
   const store = world.caches.stores.get("reshiki-demo:v1")!;
-  const redirected = new Response(PAGE, {
+  const redirected = new Response(pageOf("v1"), {
     headers: {
       "Content-Security-Policy": "default-src 'self'",
       "Content-Encoding": "gzip",
@@ -218,7 +288,7 @@ test("a redirected cached page is copied so a navigation may use it", async () =
   expect(page!.headers.get("Content-Security-Policy")).toBe("default-src 'self'");
   expect(page!.headers.has("Content-Encoding")).toBe(false);
   expect(page!.headers.has("Content-Length")).toBe(false);
-  expect(await page!.text()).toBe(PAGE);
+  expect(await page!.text()).toBe(pageOf("v1"));
 });
 
 test("requests that are not the demo's own files are left to the network", async () => {
@@ -249,11 +319,9 @@ test("a failed update keeps the old release and leaves no partial cache", async 
 
 test("an install that sees the previous release's page waits for the next check", async () => {
   const { world } = await installed("v1");
-  // A gallery-only release can have exactly the same editor and Wasm hashes.
-  world.serve(files("v2", OLD_PAGE));
-  await expect(worker(world, "v2").install()).rejects.toThrow("demo-examples.123456abcdef.js");
-  world.serve(files("v2", PAGE.replace("0123456789ab", "ba9876543210")));
-  await expect(worker(world, "v2").install()).rejects.toThrow("reshiki_bg.ba9876543210.wasm");
+  // Every module is already the new release's. Only the page is stale.
+  world.serve(files("v2", pageOf("v1")));
+  await expect(worker(world, "v2").install()).rejects.toThrow("index.html");
   expect([...world.caches.stores.keys()]).toEqual(["reshiki-demo:v1"]);
 });
 
@@ -298,7 +366,9 @@ test("install revalidates mutable assets and reuses cached content-hashed module
   };
   const sw = worker(world, "v1");
   await sw.install();
-  expect(seen.size).toBe(ASSETS.length);
+  expect([...seen.keys()].sort()).toEqual(urls(DRAWING));
+  await sw.saveAll();
+  expect([...seen.keys()].sort()).toEqual(urls(ASSETS));
   for (const [url, init] of seen) {
     expect(init).toEqual({ cache: /\.(?:js|wasm)$/.test(url) ? "force-cache" : "no-cache" });
   }

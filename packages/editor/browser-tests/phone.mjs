@@ -2,7 +2,8 @@
 // node packages/editor/browser-tests/phone.mjs path/to/demo
 // Verifies phone opt-in gating (portrait & coarse landscape), desktop/tablet
 // auto-start, unclipped controls, phone Examples flow, and real coarse-touch
-// Bond/two-finger/rotation/Undo canvas interactions at 360, 390 and 430 px.
+// Bond/two-finger/rotation/Undo canvas interactions at 360, 390 and 430 px,
+// all without downloading the worker's WebAssembly.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
@@ -12,6 +13,7 @@ const [demoDir] = process.argv.slice(2);
 assert(demoDir, "Pass the path to the unpacked demo directory");
 const root = resolve(demoDir);
 const url = "https://packaged.reshiki.test/demo/";
+const DRAWING_READY = "2D ready offline. Tools download as needed.";
 const types = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -24,6 +26,8 @@ const types = {
 const isHeavyAsset = (requestUrl) =>
   requestUrl.startsWith(url) &&
   /^\/demo\/(src\/|dist\/|samples\/|demo-sw\.js)/.test(new URL(requestUrl).pathname);
+
+const isWorkerWasm = (requestUrl) => /\/demo\/dist\/worker\/.+\.wasm$/.test(requestUrl);
 
 async function openContext(browser, options) {
   const requests = [];
@@ -297,8 +301,9 @@ try {
         });
         assert.equal(await page.locator("#demo-notice").isVisible(), true);
 
-        await page.locator("#demo-menu-toggle").tap();
+        await page.getByRole("button", { name: /examples.*offline/i }).tap();
         await page.locator("#demo-open-example:enabled").waitFor({ timeout: 10_000 });
+        await page.locator("#demo-offline-tools").waitFor({ state: "visible" });
         await assertUnclipped(page, "#demo-notice");
         const selectFont = await page.evaluate(() =>
           parseFloat(getComputedStyle(document.getElementById("demo-example")).fontSize),
@@ -347,6 +352,23 @@ try {
         assert.ok((await paper()).equals(fitted), "Properties must leave the drawing in place");
         assert.deepEqual(await counts(page), { atoms: 13, bonds: 13 });
         assert.equal(await page.evaluate(() => window.editor.isDirty()), false);
+      }
+      // Once the automatic offline copy is complete, neither it nor drawing and
+      // Properties may have downloaded the large worker module.
+      await page.waitForFunction(
+        (text) => document.getElementById("demo-offline").textContent === text,
+        DRAWING_READY,
+      );
+      assert.deepEqual(requests.filter(isWorkerWasm), []);
+      if (width === 430) {
+        // The menu also offers the remaining tools.
+        await page.setViewportSize({ width, height });
+        await page.getByRole("button", { name: /examples.*offline/i }).tap();
+        await page.locator("#demo-offline-tools").tap();
+        await page.waitForFunction(
+          () => document.getElementById("demo-offline").textContent === "All tools ready offline",
+        );
+        assert.equal(requests.filter(isWorkerWasm).length, 1);
       }
       assert.deepEqual(errors, []);
     } finally {

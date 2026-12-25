@@ -4,8 +4,9 @@
      on phones. demo-examples.js opens the examples, including
      open.html?example=aspirin links. scripts/package_web_demo.sh publishes it
      as demo/index.html, with demo.webmanifest and demo-sw.js beside it for
-     installing and offline use. -->
-<html lang="en">
+     installing and offline use. Every visit keeps the editor offline. The
+     larger tools download as needed, or all at once from #demo-offline-tools. -->
+<html lang="en" data-demo-build="">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -150,6 +151,7 @@
         #demo-menu-toggle,
         #demo-example,
         #demo-open-example,
+        #demo-offline-tools,
         #demo-offline-retry,
         #demo-example-retry
       ) {
@@ -166,6 +168,7 @@
       :is(
           #demo-menu-toggle,
           #demo-open-example,
+          #demo-offline-tools,
           #demo-offline-retry,
           #demo-example-retry
         ):enabled:hover {
@@ -225,6 +228,9 @@
           align-items: center;
           justify-content: center;
           flex-shrink: 0;
+          /* Two short lines leave the offline status room beside the button. */
+          width: min-content;
+          line-height: 1.2;
         }
         #demo-notice:has(#demo-preview[hidden]) #demo-menu-toggle {
           display: none;
@@ -292,6 +298,9 @@
         :is(#demo-notice, #demo-example-message) :is(select, button) {
           min-width: 36px;
           min-height: 36px;
+        }
+        #demo-menu-toggle {
+          width: auto;
         }
         #demo-examples label {
           flex-basis: auto;
@@ -406,8 +415,9 @@
         type="button"
         aria-expanded="false"
         aria-controls="demo-preview"
+        aria-label="Examples & tools, including offline tools"
       >
-        Examples
+        Examples &amp;&nbsp;tools
       </button>
       <div id="demo-preview" role="group" aria-label="Get started">
         <fieldset id="demo-examples" disabled>
@@ -434,6 +444,10 @@
               >Download the desktop app</a
             >
           </span>
+          <!-- Shown once drawing works offline and the tools are not saved. -->
+          <button id="demo-offline-tools" type="button" data-tools-gzip-bytes="0" hidden>
+            Keep all tools offline
+          </button>
         </div>
       </div>
       <span id="demo-offline" role="status"></span>
@@ -482,8 +496,8 @@
             <p class="demo-small">Loading the editor…</p>
           </div>
           <p id="demo-estimate" class="demo-small">
-            Your first visit downloads the editor. The remaining files then download in the
-            background so you can draw offline.
+            Your first visit downloads the editor and keeps 2D drawing available offline. Larger
+            tools download as needed.
           </p>
           <div id="demo-failed" hidden>
             <p class="demo-error" role="alert"></p>
@@ -515,10 +529,13 @@
       const failed = document.getElementById("demo-failed");
       const offline = document.getElementById("demo-offline");
       const retry = document.getElementById("demo-offline-retry");
+      const toolsButton = document.getElementById("demo-offline-tools");
       const estimatedBytes = Number(wasm.dataset.gzipBytes);
       if (estimatedBytes > 0) {
+        const toolsSize = `${Math.round(Number(toolsButton.dataset.toolsGzipBytes) / 1e6)} MB`;
         document.getElementById("demo-estimate").textContent =
-          `Your first visit downloads about ${Math.round(estimatedBytes / 1e6)} MB (compressed). The remaining files then download in the background so you can draw offline.`;
+          `Your first visit downloads about ${Math.round(estimatedBytes / 1e6)} MB (compressed) and keeps 2D drawing available offline. Larger tools (${toolsSize}) download as needed.`;
+        toolsButton.textContent = `Keep all tools offline (${toolsSize})`;
       }
 
       const requestedSlug = new URLSearchParams(location.search).get("example");
@@ -535,9 +552,11 @@
       function setMenu(open, focusEditor = false) {
         notice.toggleAttribute("data-menu-open", open);
         menuToggle.setAttribute("aria-expanded", String(open));
-        menuToggle.textContent = open ? "Done" : "Examples";
-        if (open) menuToggle.setAttribute("aria-label", "Back to drawing");
-        else menuToggle.removeAttribute("aria-label");
+        menuToggle.textContent = open ? "Done" : "Examples &\u00a0tools";
+        menuToggle.setAttribute(
+          "aria-label",
+          open ? "Back to drawing" : "Examples & tools, including offline tools",
+        );
         if (!open && focusEditor) void activeEditor?.focus({ preventScroll: true });
       }
 
@@ -611,15 +630,31 @@
         return new Response(counted, { headers: { "Content-Type": "application/wasm" } });
       }
 
-      function showOffline(text) {
-        notice.hidden = false;
-        offline.textContent = text;
+      // A tool that failed to load stays on show over routine offline progress.
+      let offlineStatus = "";
+      let toolHint = "";
+      function setStatus(text) {
+        offlineStatus = text;
+        offline.textContent = toolHint || offlineStatus;
+      }
+      function setToolHint(text) {
+        toolHint = text;
+        if (text) notice.hidden = false;
+        setStatus(offlineStatus);
       }
 
-      // Ask a worker to save any of its files the browser has evicted. Resolves
-      // to "ready" once it holds them all, or false. Workers from before the
-      // examples send true instead.
-      function ensureOffline(worker) {
+      // For a message that needs attention, even if the row was closed.
+      function showOffline(text) {
+        notice.hidden = false;
+        toolHint = "";
+        setStatus(text);
+      }
+
+      // Ask a worker to save any of its files the browser has evicted, or with
+      // "save-all" every tool too. Resolves to "ready" (all tools), "drawing"
+      // (the editor), "tools-failed" (the editor, but not the chosen tools) or
+      // false. Workers from before the examples send true instead.
+      function askWorker(worker, request) {
         return new Promise((resolve) => {
           const { port1, port2 } = new MessageChannel();
           const finish = (saved) => {
@@ -628,58 +663,142 @@
             resolve(saved);
           };
           // A stopped worker, or one from before this message, never replies.
-          // Five minutes leaves room for a slow download of the whole demo.
+          // Five minutes leaves room for a slow download.
           const timer = setTimeout(finish, 5 * 60_000, false);
           port1.onmessage = ({ data }) => finish(data);
-          worker.postMessage("ensure-offline", [port2]);
+          worker.postMessage(request, [port2]);
         });
       }
 
-      // Keep the packaged demo for offline visits. A first install fills the
-      // release's whole cache; later visits check that it is still there.
-      async function saveOffline() {
-        if (document.activeElement === retry) document.getElementById("demo-close").focus();
-        retry.hidden = true;
+      function reached(worker, states) {
+        return new Promise((resolve) => {
+          const check = () => {
+            if (states.includes(worker.state) || worker.state === "redundant")
+              resolve(worker.state);
+          };
+          worker.addEventListener("statechange", check);
+          check();
+        });
+      }
+
+      // Keep the packaged editor for offline visits, and with `all` every tool.
+      // A first install fills the release's cache; later visits check that it
+      // is still there. A release keeps the tools if the one before it did.
+      let retryAll = false;
+      async function saveOffline(all) {
+        if (document.activeElement === retry || document.activeElement === toolsButton) {
+          document.getElementById("demo-close").focus();
+        }
+        retry.hidden = toolsButton.hidden = true;
+        retryAll = all;
+        const saving = all ? "Saving all tools for offline use…" : "Saving for offline use…";
         try {
           const workers = navigator.serviceWorker;
           const found = await workers.getRegistration("./");
           // A worker for the whole site also matches, but holds no demo files.
           const saved = found && found.scope === new URL("./", location.href).href && found.active;
-          if (!saved) showOffline("Saving for offline use…");
+          // A closed row stays closed on later visits unless this fails.
+          if (saved && !all) setStatus(saving);
+          else showOffline(saving);
           const registering = workers.register("./demo-sw.js", { scope: "./" });
+          let registration = found;
           if (saved) {
             // The saved release keeps working whether or not an update does.
             registering.catch(console.error);
-            // A closed row stays closed unless this fails.
-            offline.textContent = "Saving for offline use…";
-            const held = await ensureOffline(saved);
-            if (!held) throw new Error("The offline copy is incomplete.");
-            // An older worker stays in charge until every demo tab closes.
-            offline.textContent =
-              held === "ready"
-                ? "Ready offline"
-                : "Save your work and close all demo tabs to update offline examples.";
-            return;
+          } else {
+            registration = await registering;
+            const first = registration.active ?? registration.waiting ?? registration.installing;
+            if (!first || (await reached(first, ["activated"])) !== "activated") {
+              throw new Error("The offline copy did not install.");
+            }
           }
-          const { active, waiting, installing } = await registering;
-          const worker = active ?? waiting ?? installing;
-          await new Promise((resolve, reject) => {
-            const check = () => {
-              if (worker?.state === "activated") resolve();
-              else if (!worker || worker.state === "redundant") {
-                reject(new Error("The offline copy did not install."));
-              }
-            };
-            worker?.addEventListener("statechange", check);
-            check();
-          });
-          // Success does not reopen a closed row. Only a failure does.
-          offline.textContent = "Ready offline";
+          let worker = registration.active;
+          if (all) {
+            // Save the newest release's tools. Those of an older one may be
+            // gone from the server, and an update would replace them anyway.
+            await registration.update().catch(console.error);
+            if (registration.installing) {
+              await reached(registration.installing, ["installed", "activating", "activated"]);
+            }
+            worker = registration.waiting ?? registration.active;
+          }
+          let held = await askWorker(worker, all ? "save-all" : "ensure-offline");
+          // An update may hold what the active release does not: the chosen
+          // tools, or even the editor once an evicted release has left the
+          // server. It takes over only when every demo tab is closed.
+          if (!held && registration.installing) {
+            await reached(registration.installing, ["installed", "activating", "activated"]);
+          }
+          const { waiting } = registration;
+          if (waiting && worker !== waiting && held !== "ready" && held !== true) {
+            const next = await askWorker(waiting, "ensure-offline");
+            if (next === "ready") {
+              held = next;
+              worker = waiting;
+            } else if (!held && next) {
+              showOffline(
+                "Update saved. Save your work, then close all demo tabs to use it offline.",
+              );
+              return;
+            }
+          }
+          if (!held) throw new Error("The offline copy is incomplete.");
+          if (held === "tools-failed") {
+            retryAll = true;
+            showOffline("2D ready offline. Other tools not saved.");
+            retry.hidden = false;
+          } else if (held === "drawing") {
+            setStatus("2D ready offline. Tools download as needed.");
+            toolsButton.hidden = false;
+          } else if (held !== "ready") {
+            // An older worker stays in charge until every demo tab closes.
+            setStatus("Save your work and close all demo tabs to update offline examples.");
+          } else if (worker === registration.waiting) {
+            setStatus("Tools saved. Save your work, then close all demo tabs to use them offline.");
+          } else {
+            setStatus("All tools ready offline");
+          }
         } catch (error) {
           console.error(error);
-          showOffline("Could not save for offline use");
+          showOffline(all ? "Could not save all tools offline" : "Could not save for offline use");
           retry.hidden = false;
         }
+      }
+
+      // Each tool runs in a worker that downloads as needed. If one cannot load,
+      // say so until one does or the connection returns.
+      async function toolStarted(ready) {
+        if (ready) return setToolHint("");
+        if (!navigator.onLine) {
+          return setToolHint("Some tools are not saved offline. Reconnect to use them.");
+        }
+        const failed =
+          "A tool could not load. Try again, or save your work and close all demo tabs.";
+        setToolHint(failed);
+        // An older release's tools may be gone from the server. Say when the
+        // update that replaces them is ready.
+        try {
+          const registration = await navigator.serviceWorker.getRegistration("./");
+          await registration?.update().catch(console.error);
+          if (registration?.installing) {
+            await reached(registration.installing, ["installed", "activating", "activated"]);
+          }
+          if (registration?.waiting && toolHint === failed) {
+            setToolHint("ReShiki was updated. Save your work, close all demo tabs, then reopen.");
+          }
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      // editor.js's own worker, watched until it starts. worker-handler.js
+      // first sends null when ready, or its error.
+      function toolWorker() {
+        const worker = new Worker(new URL("../src/worker.js", import.meta.url), { type: "module" });
+        new Promise((resolve) => {
+          worker.addEventListener("message", ({ data }) => resolve(data === null), { once: true });
+          worker.addEventListener("error", () => resolve(false), { once: true });
+        }).then(toolStarted);
+        return worker;
       }
 
       async function loadExamples() {
@@ -710,7 +829,7 @@
               "This browser has neither WebGPU nor WebGL 2, which the editor draws with. Try a current Chrome, Edge, Firefox or Safari.",
             );
           }
-          const [{ mount }, { default: load }, module] = await Promise.all([
+          const [{ initEditor, mount }, { default: load, setWorker }, module] = await Promise.all([
             import("../src/editor.js"),
             // The same module editor.js imports, so it holds the instance this
             // starts. mount() without a module then finds it already loaded and
@@ -719,19 +838,23 @@
             download(wasm.href),
           ]);
           await load({ module_or_path: module });
+          // The unpackaged example has no offline file list or service worker.
+          const packaged =
+            "serviceWorker" in navigator &&
+            /\/demo\/(index\.html|open\.html)?$/.test(location.pathname);
+          if (packaged) {
+            // Setting the worker stops running jobs, so do it before mount().
+            // That does not set it again once initEditor() has run.
+            await initEditor();
+            setWorker(toolWorker, true);
+          }
           // The page's title follows the drawing's, as the desktop window's does.
           window.editor = activeEditor = await mount(editorHost, { title: true });
           loading.remove();
           void loadExamples();
           // Registering after the editor starts keeps the worker's downloads
-          // from competing with it. The unpackaged example has no file list,
-          // so it registers nothing.
-          if (
-            "serviceWorker" in navigator &&
-            /\/demo\/(index\.html|open\.html)?$/.test(location.pathname)
-          ) {
-            saveOffline();
-          }
+          // from competing with it.
+          if (packaged) saveOffline(false);
         } catch (error) {
           console.error(error);
           progress.hidden = true;
@@ -741,7 +864,9 @@
         }
       }
 
-      retry.addEventListener("click", saveOffline);
+      window.addEventListener("online", () => setToolHint(""));
+      retry.addEventListener("click", () => saveOffline(retryAll));
+      toolsButton.addEventListener("click", () => saveOffline(true));
       failed.querySelector("button").addEventListener("click", () => location.reload());
       if (autoStartMedia.matches) {
         start();

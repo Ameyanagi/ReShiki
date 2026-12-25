@@ -205,16 +205,26 @@ class WebDemoPackagingTests(unittest.TestCase):
             )
         ]
         self.assertEqual(len(first_load), 6)
-        estimate = sum(
-            len(
-                subprocess.run(["gzip", "-9nc"], input=data, capture_output=True, check=True).stdout
-            )
-            for data in first_load
-        )
+        # The larger tools download on use, or all at once on request.
+        tools = [
+            data
+            for name, data in files.items()
+            if re.match(r"demo/(dist/worker/|src/worker[.-])", name)
+        ]
+        self.assertEqual(len(tools), 4)
         page = files["demo/index.html"].decode()
-        match = re.search(r'data-gzip-bytes="(\d+)"', page)
-        assert match is not None
-        self.assertEqual(int(match[1]), estimate)
+        for attribute, group in [("gzip-bytes", first_load), ("tools-gzip-bytes", tools)]:
+            estimate = sum(
+                len(
+                    subprocess.run(
+                        ["gzip", "-9nc"], input=data, capture_output=True, check=True
+                    ).stdout
+                )
+                for data in group
+            )
+            match = re.search(rf'data-{attribute}="(\d+)"', page)
+            assert match is not None
+            self.assertEqual(int(match[1]), estimate)
         self.assertEqual(files["demo/licenses/LICENSE"], b"Fixture\n")
 
     def test_packages_manifest_icons_and_classic_service_worker(self):
@@ -243,6 +253,7 @@ class WebDemoPackagingTests(unittest.TestCase):
         sw_source = files["demo/demo-sw.js"].decode()
         build_id, assets, body = parse_service_worker_header(sw_source)
         self.assertTrue(build_id)
+        self.assertIn(f'data-demo-build="{build_id}"', page)
         self.assertEqual(body, (self.package / "examples/demo-sw.js").read_text())
 
         examples = set(re.findall(r'<option value="([a-z0-9-]+)"', page))
@@ -292,6 +303,11 @@ class WebDemoPackagingTests(unittest.TestCase):
             ("fonts.js", self.package / "src/fonts.js", b"\n// changed\n"),
             ("xtb.js", self.package / "src/xtb.js", b"\n// changed\n"),
             ("reshiki_bg.wasm", self.package / "dist/editor/reshiki_bg.wasm", b"\x00"),
+            (
+                "reshiki_web_worker_bg.wasm",
+                self.package / "dist/worker/reshiki_web_worker_bg.wasm",
+                b"\x00",
+            ),
             ("demo-sw.js", self.package / "examples/demo-sw.js", b"\n// changed\n"),
         ]
         for label, path, suffix in mutations:
@@ -521,7 +537,7 @@ const offline = {
   get textContent() { return this._text; },
   set textContent(v) {
     this._text = v;
-    if (v === "Ready offline") queueMicrotask(finish);
+    if (v === "2D ready offline. Tools download as needed.") queueMicrotask(finish);
   },
 };
 const retry = {
@@ -533,6 +549,7 @@ const retry = {
   },
   addEventListener() {},
 };
+const tools = { hidden: true, textContent: "", dataset: { toolsGzipBytes: "9400000" }, addEventListener() {} };
 const loading = {
   removed: false,
   remove() {
@@ -572,11 +589,13 @@ const elements = {
   "demo-close": closeButton,
   "demo-offline": offline,
   "demo-offline-retry": retry,
+  "demo-offline-tools": tools,
   editor: editorEl,
 };
 
 globalThis.window = globalThis;
 globalThis.location = { pathname: "/demo/", href: "https://reshiki.com/demo/", reload() {} };
+globalThis.addEventListener = () => {};
 globalThis.Worker = class Worker {};
 globalThis.matchMedia = (query) => ({ matches: query === wasmMedia, addEventListener() {} });
 globalThis.document = {
@@ -599,7 +618,14 @@ Object.defineProperty(globalThis, "navigator", {
         events.push("sw.register");
         swRegistrations.push([url, options]);
         return Promise.resolve({
-          active: { state: "activated", addEventListener() {} },
+          active: {
+            state: "activated",
+            addEventListener() {},
+            postMessage(message, [port]) {
+              events.push(`sw:${message}`);
+              port.postMessage("drawing");
+            },
+          },
         });
       },
     },
@@ -649,6 +675,8 @@ console.log(
     estimateText: estimate.textContent,
     offlineText: offline.textContent,
     offlineRetryHidden: retry.hidden,
+    toolsHidden: tools.hidden,
+    toolsText: tools.textContent,
     noticeHidden: notice.hidden,
     state: reshikiMod.state,
   }),
@@ -688,14 +716,17 @@ console.log(
         self.assertIn("compressed", report["estimateText"])
         self.assertEqual(report["state"]["loads"], ["response", "default"])
         self.assertEqual(report["state"]["fallbackFetches"], 0)
+        # The page's own factory replaces the editor's before the first job can start.
         self.assertEqual(
-            report["state"]["workerConfigs"], [{"hasFactory": True, "renderBundled": True}]
+            report["state"]["workerConfigs"], [{"hasFactory": True, "renderBundled": True}] * 2
         )
         self.assertEqual(report["state"]["mountArgs"], [{"hasElement": True, "title": True}])
         self.assertTrue(report["loadingRemoved"])
         self.assertTrue(report["hasEditor"])
-        self.assertEqual(report["offlineText"], "Ready offline")
+        self.assertEqual(report["offlineText"], "2D ready offline. Tools download as needed.")
         self.assertTrue(report["offlineRetryHidden"])
+        self.assertFalse(report["toolsHidden"])
+        self.assertEqual(report["toolsText"], "Keep all tools offline (9 MB)")
         self.assertFalse(report["noticeHidden"])
         self.assertEqual(report["swRegistrations"], [["./demo-sw.js", {"scope": "./"}]])
         self.assertEqual(
@@ -705,9 +736,11 @@ console.log(
                 "load:preinit",
                 "load:default",
                 "setWorker:true",
+                "setWorker:true",
                 "mount",
                 "loading.remove",
                 "sw.register",
+                "sw:ensure-offline",
             ],
         )
 
