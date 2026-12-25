@@ -539,3 +539,144 @@ async fn a_swipe_from_a_button_scrolls_the_sheet_and_a_tap_presses_it() {
         assert!(chosen(&ui.event(&app, release, at)));
     }
 }
+
+#[tokio::test]
+async fn select_row_properties_shortcut_tracks_scope_state_and_bounds() {
+    use crate::app::drawing_polish_qa::Ui as HeadlessUi;
+
+    let shortcut = |ui: &mut HeadlessUi, app: &App| {
+        let snap = ui.semantics(app);
+        assert!(snap.duplicate_ids.is_empty());
+        snap.nodes
+            .into_iter()
+            .find(|node| node.id == "phone-select-properties")
+    };
+    for size in [Size::new(360., 640.), Size::new(600., 360.)] {
+        let mut ui = HeadlessUi::with_backend(size, false, Some("tiny-skia")).await;
+        let mut app = app(true, false);
+        resize(&mut app, size);
+        app.tool = Tool::Select;
+
+        let empty = shortcut(&mut ui, &app).expect("shortcut on empty drawing");
+        assert!(!empty.enabled);
+        let shown = empty.visible_bounds.expect("visible on empty drawing");
+        assert!(shown.x >= 0. && shown.x + shown.width <= size.width + 0.5);
+        assert!(shown.width >= 40. && shown.height >= 44.);
+
+        aspirin(&mut app);
+        app.tool = Tool::Select;
+        let atom = app.tab.doc.atoms[0].id;
+        for (selection, scope) in [(vec![], "Whole drawing"), (vec![atom], "Selection")] {
+            app.set_selection(selection);
+            let node = shortcut(&mut ui, &app).expect("shortcut in Select");
+            assert!(node.enabled);
+            assert_eq!(node.role, reshiki::accessibility::Role::Button);
+            let shown = node.visible_bounds.expect("visible in Select");
+            assert!(shown.x >= 0. && shown.x + shown.width <= size.width + 0.5);
+            assert!(shown.width >= 40. && shown.height >= 44.);
+            ui.activate(&mut app, "phone-select-properties");
+            assert_eq!(app.phone.sheet, Some(Sheet::Properties));
+            assert_eq!(app.phone.properties.as_ref().unwrap().scope, scope);
+            let _ = app.update(Message::Phone(Action::Show(None)));
+        }
+
+        let (a, b) = (app.tab.doc.bonds[0].a, app.tab.doc.bonds[0].b);
+        let _ = app.update(Message::Canvas(Edit::SelectBond(
+            a,
+            b,
+            reshiki::document::Point::default(),
+        )));
+        assert!(app.selected_bond().is_some());
+        assert!(shortcut(&mut ui, &app).is_none());
+
+        app.tool = Tool::Text;
+        for selection in [vec![], vec![atom]] {
+            app.set_selection(selection);
+            assert!(shortcut(&mut ui, &app).is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn fit_is_in_the_menu_and_brings_a_lost_drawing_back() {
+    use crate::app::drawing_polish_qa::Ui as HeadlessUi;
+
+    let mut ui = HeadlessUi::with_backend(PORTRAIT, false, Some("tiny-skia")).await;
+    let mut app = app(true, false);
+    resize(&mut app, PORTRAIT);
+    aspirin(&mut app);
+    let atom = app.tab.doc.atoms[0].id;
+    app.set_selection(vec![atom]);
+    let doc = app.tab.doc.clone();
+    let _ = app.update(Message::Fit);
+    let fitted = app.tab.camera;
+
+    let ids = |ui: &mut HeadlessUi, app: &App| -> Vec<String> {
+        let nodes = ui.semantics(app).nodes.into_iter();
+        nodes.map(|node| node.id).collect()
+    };
+    // A connected keyboard can choose Text, which has no shortcut to Properties.
+    for tool in [Tool::Select, Tool::Text] {
+        app.tool = tool;
+        let shown = ids(&mut ui, &app);
+        for id in ["phone-menu", "phone-undo", "phone-redo"] {
+            assert!(shown.iter().any(|shown| shown == id), "{id}");
+        }
+        assert!(!shown.iter().any(|id| id == "phone-fit"));
+        let shortcut = shown.iter().any(|id| id == "phone-select-properties");
+        assert_eq!(shortcut, tool == Tool::Select);
+    }
+
+    // From the menu, and as the drawing sends it after a double tap.
+    for menu in [true, false] {
+        app.tab.camera.center = reshiki::document::Point::new(9000., 9000.);
+        app.tab.camera.zoom = 4.;
+        if menu {
+            let _ = app.update(Message::Phone(Action::Show(Some(Sheet::Menu))));
+            let shown = ids(&mut ui, &app);
+            let at = |id| shown.iter().position(|shown| shown == id).unwrap();
+            assert_eq!(at("phone-fit"), at("phone-properties") + 1);
+            ui.activate(&mut app, "phone-fit");
+        } else {
+            let _ = app.update(Message::Canvas(Edit::Fit));
+        }
+        assert_eq!(app.phone.sheet, None);
+        assert_eq!(app.tab.camera.center, fitted.center);
+        assert_eq!(app.tab.camera.zoom, fitted.zoom);
+        assert!(crate::app::same_drawing(&app.tab.doc, &doc));
+        assert_eq!(app.tab.selected, [atom]);
+    }
+}
+
+#[test]
+fn a_tap_on_empty_phone_paper_leaves_no_keyboard_crosshair() {
+    use reshiki::{document::Point, keyboard_drawing::Target};
+
+    for phone in [true, false] {
+        let mut app = app(phone, false);
+        resize(&mut app, PORTRAIT);
+        aspirin(&mut app);
+        app.tool = Tool::Select;
+        let (id, position) = (app.tab.doc.atoms[0].id, app.tab.doc.atoms[0].position);
+        let blank = Point::new(9000., 9000.);
+
+        // The crosshair on an atom stays, and so does the desktop's on paper.
+        let _ = app.update(Message::Canvas(Edit::SelectAt(vec![id], position)));
+        assert!(app.keyboard_marker_visible());
+        let _ = app.update(Message::Canvas(Edit::SelectAt(vec![], blank)));
+        assert_eq!(app.keyboard_marker_visible(), !phone);
+        // As a pinch after the tap does, which also ends pointer ownership.
+        let _ = app.update(Message::Canvas(Edit::Hover(None)));
+        assert_eq!(app.keyboard_marker_visible(), !phone);
+        assert_eq!(app.tab.keyboard_drawing.target(), Target::Blank(blank));
+
+        // A connected keyboard still draws there, and its use shows the point.
+        let _ = app.update(Message::ContextKey("[".into()));
+        assert!(app.keyboard_marker_visible());
+        assert_eq!(app.tab.keyboard_drawing.target(), Target::Blank(blank));
+        let atoms = app.tab.doc.atoms.len();
+        let _ = app.update(Message::ContextKey("1".into()));
+        assert!(app.tab.doc.atoms.len() > atoms);
+        assert!(app.keyboard_marker_visible());
+    }
+}

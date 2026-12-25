@@ -4841,7 +4841,7 @@ fn tip(theme: &Theme) -> container::Style {
     }
 }
 /// The context row's tool name and the short form a short row uses.
-fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
+pub(super) fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     let name = match tool {
         Tool::Select => return ("Select / move".into(), "Select".into()),
         Tool::Lasso => return ("Lasso select".into(), "Lasso".into()),

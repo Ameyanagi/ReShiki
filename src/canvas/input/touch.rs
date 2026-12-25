@@ -2,8 +2,8 @@
 
 use crate::canvas::pick::{DRAG_SLOP_PX, PICK_RADIUS_PX};
 use crate::canvas::{
-    Edit, Gesture, MoleculeCanvas, Navigation, State, Tool, hit_object, nearest_atom, nearest_bond,
-    optimization,
+    DOUBLE_CLICK_INTERVAL, Edit, Gesture, MoleculeCanvas, Navigation, State, Tool, hit_object,
+    nearest_atom, nearest_bond, optimization,
 };
 use iced::time::{Duration, Instant};
 use iced::widget::canvas::Action;
@@ -15,6 +15,7 @@ const LONG_PRESS: Duration = Duration::from_millis(500);
 const FINGER_ATOM_PX: f32 = 22.;
 const FINGER_BOND_PX: f32 = 14.;
 const FINGER_SLOP_PX: f32 = 10.;
+const BLANK_DOUBLE_TAP_PX: f32 = 24.;
 
 #[derive(Default)]
 pub(in crate::canvas) struct Touch {
@@ -51,6 +52,7 @@ impl MoleculeCanvas<'_> {
         match event {
             touch::Event::FingerPressed { id, position } => {
                 if !paper.contains(position) {
+                    state.blank_tap = None;
                     return None;
                 }
                 state.touch.fingers.push((id, position));
@@ -108,6 +110,7 @@ impl MoleculeCanvas<'_> {
                         );
                     }
                     state.touch.pending = None;
+                    state.blank_tap = None;
                     // A measurement commits on a tap. A dragged first finger
                     // may become a pinch, so it must not record a point yet.
                     // Erasing commits as it moves, so a phone erases by taps.
@@ -158,7 +161,6 @@ impl MoleculeCanvas<'_> {
                     .fingers
                     .iter()
                     .position(|(finger, _)| *finger == id)?;
-                let mut events = Vec::new();
                 let mut position = position;
                 if matches!(event, touch::Event::FingerLost { .. })
                     && (self.phone
@@ -174,37 +176,65 @@ impl MoleculeCanvas<'_> {
                     }
                     return Some(action);
                 }
-                if !state.touch.navigating && index == 0 {
+                let previous = state.blank_tap.take();
+                let mut blank_tap = None;
+                let mut edits = Vec::new();
+                let active = !state.touch.navigating && index == 0;
+                state.touch.fingers.remove(index);
+                if active {
                     // A browser can join the last move to the lift. On a phone a
                     // finger that ends far from its press did not tap there.
                     if let Some((start, _)) = state.touch.pending.take()
                         && matches!(event, touch::Event::FingerLifted { .. })
                         && !(self.phone && start.distance(position) > FINGER_SLOP_PX)
                     {
-                        let start = self.aim(start, paper, false);
+                        let aimed = self.aim(start, paper, false);
                         if self.phone {
-                            position = start;
+                            position = aimed;
                         }
-                        events.extend([
-                            mouse::Event::CursorMoved { position: start },
+                        let press = [
+                            mouse::Event::CursorMoved { position: aimed },
                             mouse::Event::ButtonPressed(mouse::Button::Left),
-                        ]);
+                        ];
                         state.touch.mouse_down = true;
+                        edits.extend(self.touch_mouse_edits(state, press, bounds));
+                        if matches!(state.gesture, Some(Gesture::Select { .. }))
+                            && state.selection_press.is_none()
+                        {
+                            state.last_click = None;
+                            blank_tap = Some((start, aimed));
+                        }
                     }
                     if state.touch.mouse_down {
-                        events.extend([
+                        let release = [
                             mouse::Event::CursorMoved { position },
                             mouse::Event::ButtonReleased(mouse::Button::Left),
-                        ]);
+                        ];
+                        edits.extend(self.touch_mouse_edits(state, release, bounds));
                     }
                 }
-                state.touch.fingers.remove(index);
-                let action = self.touch_mouse(state, events, bounds);
                 if state.touch.fingers.is_empty() {
                     state.touch = Touch::default();
                     state.cursor = None;
                 }
-                Some(action)
+                if let Some((start, aimed)) = blank_tap
+                    && self.phone
+                    && self.tool == Tool::Select
+                    && state.modifiers.is_empty()
+                    && aimed == start
+                    && self.doc.object_ids().next().is_some()
+                    && is_empty_select_tap(&edits)
+                {
+                    let now = Instant::now();
+                    if previous.is_some_and(|(at, time)| {
+                        at.distance(start) <= BLANK_DOUBLE_TAP_PX
+                            && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
+                    }) {
+                        return Some(Action::publish(Edit::Fit).and_capture());
+                    }
+                    state.blank_tap = Some((start, now));
+                }
+                Some(touch_action(edits))
             }
         }
     }
@@ -239,6 +269,7 @@ impl MoleculeCanvas<'_> {
         bounds: Rectangle,
     ) -> Option<Action<Edit>> {
         let (position, _) = state.touch.pending.take()?;
+        state.blank_tap = None;
         state.shift_click = None;
         let paper = self.guides.paper(bounds);
         let position = self.aim(position, paper, false);
@@ -311,6 +342,7 @@ impl MoleculeCanvas<'_> {
             .map(|capture| capture.cancelled());
         let erasing = matches!(state.end_gesture(), Some(Gesture::Erase { .. }));
         state.last_click = None;
+        state.blank_tap = None;
         state.selection_press = None;
         state.shift_click = None;
         state.last_transform_click = None;
@@ -324,13 +356,13 @@ impl MoleculeCanvas<'_> {
         }
     }
 
-    fn touch_mouse(
+    fn touch_mouse_edits(
         &self,
         state: &mut State,
         events: impl IntoIterator<Item = mouse::Event>,
         bounds: Rectangle,
-    ) -> Action<Edit> {
-        let edits: Vec<_> = events
+    ) -> Vec<Edit> {
+        events
             .into_iter()
             .filter_map(|event| {
                 self.handle_event(
@@ -341,13 +373,37 @@ impl MoleculeCanvas<'_> {
                 )
                 .and_then(|action| action.into_inner().0)
             })
-            .collect();
-        if edits.is_empty() {
-            Action::request_redraw().and_capture()
-        } else {
-            Action::publish(Edit::Touch(edits)).and_capture()
+            .collect()
+    }
+
+    fn touch_mouse(
+        &self,
+        state: &mut State,
+        events: impl IntoIterator<Item = mouse::Event>,
+        bounds: Rectangle,
+    ) -> Action<Edit> {
+        touch_action(self.touch_mouse_edits(state, events, bounds))
+    }
+}
+
+fn touch_action(edits: Vec<Edit>) -> Action<Edit> {
+    if edits.is_empty() {
+        Action::request_redraw().and_capture()
+    } else {
+        Action::publish(Edit::Touch(edits)).and_capture()
+    }
+}
+
+fn is_empty_select_tap(edits: &[Edit]) -> bool {
+    let mut cleared = false;
+    for edit in edits {
+        match edit {
+            edit if edit.is_hover() => {}
+            Edit::Select(ids) | Edit::SelectAt(ids, _) if ids.is_empty() => cleared = true,
+            _ => return false,
         }
     }
+    cleared
 }
 
 /// Zoom about the old midpoint, then translate it to the new midpoint. Keep

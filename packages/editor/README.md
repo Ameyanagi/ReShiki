@@ -584,8 +584,17 @@ to keep your edits.
 On a phone, tap **Open editor** in the demo to start the download. Try
 [aspirin](https://reshiki.com/demo/open.html?example=aspirin). Choose **Atom**,
 pick an element and tap an atom to replace it. **Undo** reverses the edit.
-Use two fingers to move or zoom the drawing and **Fit** to see it all.
-Open the top-left menu to switch drawings, save a ReShiki file or export PNG.
+Use two fingers to move or zoom the drawing. In **Select**, double-tap empty
+space to fit the whole drawing on screen. With any tool, you can also
+choose **Fit drawing** from the top-left menu.
+
+Choose **Select** and tap **Properties** to see the formula, molecular weight
+and exact mass. Clear the selection to check the whole drawing, or select
+atoms to check just that fragment. ReShiki recalculates implicit hydrogens
+at cut bonds. The drawing stays unchanged.
+
+Use the top-left menu to open **Properties** from any drawing tool, switch
+drawings, save a ReShiki file or export PNG.
 Use the [desktop app](https://reshiki.com/guide/install/) for the full set
 of tools.
 

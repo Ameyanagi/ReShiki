@@ -1433,6 +1433,10 @@ impl App {
     // the widget tree has been reconciled with the new drawing.
     fn resolve_canvas_input(&self, message: Message) -> Option<Message> {
         match message {
+            Message::CanvasInput(scope, Edit::Fit) => {
+                (scope == self.canvas_scope()).then_some(Message::Fit)
+            }
+            Message::Canvas(Edit::Fit) => Some(Message::Fit),
             Message::CanvasInput(scope, edit) => {
                 (scope == self.canvas_scope()).then_some(Message::Canvas(edit))
             }

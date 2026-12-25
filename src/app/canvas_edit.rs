@@ -305,7 +305,8 @@ impl App {
             | Edit::EraseEnd
             | Edit::Pan(..)
             | Edit::Navigate(..)
-            | Edit::Zoom(..) => return,
+            | Edit::Zoom(..)
+            | Edit::Fit => return,
             Edit::ArrowClick(id) => self.apply_arrow_tool(id),
             Edit::Chain {
                 points,

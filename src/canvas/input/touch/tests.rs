@@ -1460,3 +1460,91 @@ fn a_phone_lift_far_from_its_press_is_not_a_tap() {
         }
     }
 }
+
+/// Sends the events and counts the Fits among their edits.
+fn fits(
+    canvas: &MoleculeCanvas<'_>,
+    state: &mut State,
+    events: impl IntoIterator<Item = touch::Event>,
+) -> usize {
+    events
+        .into_iter()
+        .flat_map(|event| send(canvas, state, PHONE, event))
+        .filter(|edit| matches!(edit, Edit::Fit))
+        .count()
+}
+
+fn tap(at: Point) -> [touch::Event; 2] {
+    [pressed(1, at), lifted(1, at)]
+}
+
+#[test]
+fn a_double_tap_on_empty_phone_paper_fits_once_and_only_in_select() {
+    let doc = bonded();
+    for (phone, tool) in [
+        (true, Tool::Select),
+        (true, Tool::Bond(1)),
+        (true, Tool::Atom),
+        (true, Tool::Ring),
+        (true, Tool::Text),
+        (true, Tool::Erase),
+        (false, Tool::Select),
+    ] {
+        let mut canvas = phone_canvas(&doc, tool);
+        canvas.phone = phone;
+        let at = screen(&canvas, PHONE, World::new(0., 100.));
+        let mut state = State::default();
+        // Fingers rarely land twice on one point. A third tap starts over.
+        let taps = [at, at + Vector::new(6., 4.), at];
+        let fits = taps.map(|at| fits(&canvas, &mut state, tap(at)));
+        let fit = usize::from(phone && tool == Tool::Select);
+        assert_eq!(fits, [0, fit, 0], "{phone} {tool:?}");
+    }
+}
+
+#[test]
+fn other_touches_between_two_taps_do_not_fit() {
+    let doc = bonded();
+    let canvas = phone_canvas(&doc, Tool::Select);
+    let at = |x, y| screen(&canvas, PHONE, World::new(x, y));
+    let (blank, atom, bond) = (at(0., 100.), at(-30., 0.), at(0., 0.));
+    let far = blank + Vector::new(60., 0.);
+    let drag = vec![pressed(1, blank), moved(1, far), lifted(1, far)];
+    let pinch = vec![
+        pressed(1, blank),
+        pressed(2, far),
+        moved(2, far + Vector::new(20., 0.)),
+        lifted(2, far),
+        lifted(1, blank),
+    ];
+    for (name, between) in [
+        ("atom", tap(atom).to_vec()),
+        ("bond", tap(bond).to_vec()),
+        ("drag", drag),
+        ("pinch", pinch),
+        ("lost", vec![pressed(1, blank), lost(1, blank)]),
+    ] {
+        let mut state = State::default();
+        let events = tap(blank).into_iter().chain(between).chain(tap(blank));
+        assert_eq!(fits(&canvas, &mut state, events), 0, "{name}");
+    }
+    // Two taps on the molecule, or on paper but far apart.
+    for (first, second) in [(atom, atom), (bond, bond), (blank, far)] {
+        let events = tap(first).into_iter().chain(tap(second));
+        assert_eq!(fits(&canvas, &mut State::default(), events), 0);
+    }
+}
+
+#[test]
+fn a_double_tap_fits_after_a_tap_on_the_molecule() {
+    let doc = bonded();
+    let canvas = phone_canvas(&doc, Tool::Select);
+    let at = |x, y| screen(&canvas, PHONE, World::new(x, y));
+    for picked in [at(-30., 0.), at(0., 0.)] {
+        let mut state = State::default();
+        let blank = at(0., 100.);
+        // The tap on the atom or bond is not the first of the pair.
+        let fits = [picked, blank, blank].map(|at| fits(&canvas, &mut state, tap(at)));
+        assert_eq!(fits, [0, 0, 1]);
+    }
+}

@@ -7,7 +7,7 @@ use super::{
     icons::{Glyph, Icon},
     inspector::{deferred_generic_properties, molecular_weight},
     palettes,
-    workspace::{control, error_text, muted_text, panel},
+    workspace::{control, error_text, muted_text, panel, tool_name},
 };
 use crate::canvas::Tool;
 use iced::widget::{Space, canvas, column, container, row, text};
@@ -246,14 +246,6 @@ impl App {
                     Icon::Redo,
                     history(true).then_some(Message::Redo),
                 ),
-                labelled(
-                    "phone-fit",
-                    "Fit drawing",
-                    "Fit",
-                    false,
-                    (!self.active_is_studio3d()).then_some(Message::Fit),
-                )
-                .width(TARGET),
             ]
             .align_y(Alignment::Center),
         )
@@ -341,13 +333,13 @@ impl App {
                     .width(Length::Fill),
             )
         };
-        let hint = |hint: &'static str| -> Vec<Element<'_, Message>> {
+        fn hint<'a>(hint: impl text::IntoFragment<'a>) -> Vec<Element<'a, Message>> {
             vec![
-                container(text(hint).size(13).style(muted_text))
+                container(text(hint).size(13).center().style(muted_text))
                     .center_x(Length::Fill)
                     .into(),
             ]
-        };
+        }
         let bonds = [
             ("single", "Single bond", "Single", BondPreset::Single),
             ("double", "Double bond", "Double", BondPreset::Double),
@@ -358,7 +350,7 @@ impl App {
                 "delete",
                 "Delete selection",
                 "Delete",
-                false,
+                None,
                 Message::Delete,
             )
         };
@@ -367,8 +359,21 @@ impl App {
                 "duplicate",
                 "Duplicate selection",
                 "Duplicate",
-                false,
+                None,
                 Message::Duplicate,
+            )
+        };
+        let properties = |name, width: Length| {
+            Element::from(
+                labelled(
+                    "phone-select-properties",
+                    name,
+                    "Properties",
+                    None,
+                    (!self.tab.doc.atoms.is_empty())
+                        .then_some(Message::Phone(Action::Show(Some(Sheet::Properties)))),
+                )
+                .width(width),
             )
         };
         let options: Vec<Element<'_, Message>> = match self.tool {
@@ -379,7 +384,7 @@ impl App {
                         &format!("element-{symbol}"),
                         symbol,
                         symbol,
-                        self.element == symbol,
+                        Some(self.element == symbol),
                         Message::Element(symbol.into()),
                     )
                 })
@@ -391,7 +396,7 @@ impl App {
                     } else {
                         self.element.as_str()
                     },
-                    !ELEMENTS.contains(&self.element.as_str()),
+                    Some(!ELEMENTS.contains(&self.element.as_str())),
                     Message::Phone(Action::Show(Some(Sheet::Elements))),
                 )])
                 .collect(),
@@ -410,14 +415,20 @@ impl App {
             ]
             .into_iter()
             .map(|((id, name, label, preset), tool)| {
-                option(id, name, label, current == preset, Message::Tool(tool))
+                option(
+                    id,
+                    name,
+                    label,
+                    Some(current == preset),
+                    Message::Tool(tool),
+                )
             })
             .collect(),
             Tool::Ring | Tool::RingPreset(_) => std::iter::once(option(
                 "benzene",
                 "Benzene ring",
                 "Benzene",
-                matches!(self.tool, Tool::RingPreset(_)),
+                Some(matches!(self.tool, Tool::RingPreset(_))),
                 Message::Tool(Tool::RingPreset(rings::Preset::Benzene)),
             ))
             .chain(
@@ -432,17 +443,28 @@ impl App {
                         &format!("ring-{size}"),
                         name,
                         label,
-                        self.tool == Tool::Ring && self.ring_size == size,
+                        Some(self.tool == Tool::Ring && self.ring_size == size),
                         Message::Palette(palettes::Action::Ring(size, false)),
                     )
                 }),
             )
             .collect(),
             Tool::Erase => hint("Tap an atom or bond to erase it"),
-            _ if self.tab.selected.is_empty() => hint("Tap an atom or bond to select it"),
+            Tool::Select if self.tab.selected.is_empty() => {
+                hint(if self.tab.doc.object_ids().next().is_none() {
+                    "Choose Bond, Atom or Ring to draw"
+                } else {
+                    "Tap to select\nDouble-tap empty space to fit"
+                })
+                .into_iter()
+                .chain([properties("Drawing properties", Length::Fixed(2. * TARGET))])
+                .collect()
+            }
+            // A connected keyboard also chooses tools the phone has no button for.
+            _ if self.tab.selected.is_empty() => hint(tool_name(self.tool).0),
             _ if self.selected_bond().is_some() => bonds
                 .map(|(id, name, label, preset)| {
-                    option(id, name, label, false, Message::ApplyBondPreset(preset))
+                    option(id, name, label, None, Message::ApplyBondPreset(preset))
                 })
                 .into_iter()
                 .chain([delete()])
@@ -458,19 +480,25 @@ impl App {
                         "charge-minus",
                         "Decrease charge",
                         "Charge −",
-                        false,
+                        None,
                         Message::Charge(-1),
                     ),
                     option(
                         "charge-plus",
                         "Increase charge",
                         "Charge +",
-                        false,
+                        None,
                         Message::Charge(1),
                     ),
                     duplicate(),
                     delete(),
                 ]
+                .into_iter()
+                .chain(
+                    (self.tool == Tool::Select)
+                        .then(|| properties("Selection properties", Length::Fill)),
+                )
+                .collect()
             }
             _ => vec![duplicate(), delete()],
         };
@@ -505,6 +533,22 @@ impl App {
                 (!self.active_is_studio3d())
                     .then_some(Message::Phone(Action::Show(Some(Sheet::Properties)))),
             ),
+            button(
+                "phone-fit",
+                "Fit drawing",
+                container(column![
+                    text("Fit drawing").size(15),
+                    text("In Select, double-tap empty space")
+                        .size(12)
+                        .style(muted_text),
+                ],)
+                .center_y(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(TARGET)
+            .padding([0, 12])
+            .style(control(false))
+            .on_press_maybe((!self.active_is_studio3d()).then(|| choose(Message::Fit))),
             container(text("Open drawings").size(12).style(muted_text))
                 .height(28)
                 .padding([6, 12]),
@@ -544,7 +588,7 @@ impl App {
                         format!("phone-element-{symbol}"),
                         symbol,
                         symbol,
-                        self.element == symbol,
+                        Some(self.element == symbol),
                         Some(choose(Message::Element(symbol.into()))),
                     )
                     .width(Length::Fill),
@@ -670,11 +714,12 @@ fn icon_target<'a>(
     .on_press_maybe(message)
 }
 
+/// A choice says whether it is `active`; an action has no such state.
 fn labelled<'a>(
     id: impl Into<String>,
     name: &str,
     label: &str,
-    active: bool,
+    active: Option<bool>,
     message: Option<Message>,
 ) -> reshiki::accessibility::Button<'a, Message> {
     let label = text(label.to_owned())
@@ -682,12 +727,15 @@ fn labelled<'a>(
         .center()
         .width(Length::Fill)
         .height(Length::Fill);
-    button(id, name, label)
+    let button = button(id, name, label)
         .height(TARGET)
         .padding(0)
-        .checked(active)
-        .style(control(active))
-        .on_press_maybe(message)
+        .style(control(active == Some(true)))
+        .on_press_maybe(message);
+    match active {
+        Some(active) => button.checked(active),
+        None => button,
+    }
 }
 
 fn menu_row<'a>(

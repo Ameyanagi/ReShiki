@@ -86,7 +86,7 @@ async function phonePoints(page) {
       touchAction: getComputedStyle(canvas).touchAction,
       height: r.height,
       bond: { x: portrait ? r.left + r.width * 0.3 : r.left + 72, y: r.bottom - 26 },
-      undo: { x: r.right - 120, y: r.top + 24 },
+      undo: { x: r.right - 72, y: r.top + 24 },
       paper: { x: r.left + r.width / 2, y: r.top + 48 + (r.height - 48 - bottom) / 2 },
     };
   });
@@ -312,7 +312,40 @@ try {
 
         await page.locator("#demo-close").tap();
         assert.equal(await page.locator("#demo-notice").isVisible(), false);
-        assert.ok((await phonePoints(page)).height >= height - 2);
+        await page.waitForFunction((h) => {
+          const canvas = document.querySelector("#editor canvas");
+          return (
+            canvas.getBoundingClientRect().height >= h - 2 &&
+            canvas.height >= Math.round((h - 2) * devicePixelRatio)
+          );
+        }, height);
+        await nextFrames(page);
+
+        // Fit changes only the camera. Compare the drawing area without the toolbars.
+        await page.touchscreen.tap(width / 10, height - 26); // Select
+        const paper = async () => {
+          // Chromium briefly tints the canvas on touch. Leave four pixels
+          // beside each toolbar for the focused button's outline.
+          await page.waitForTimeout(250);
+          await nextFrames(page);
+          return page.screenshot({ clip: { x: 0, y: 52, width, height: height - 156 } });
+        };
+        const fitted = await paper();
+        await twoFingerPinch(context, page, (await phonePoints(page)).paper);
+        assert.ok(!(await paper()).equals(fitted), "Pinching must zoom in");
+        await page.touchscreen.tap(79, 146);
+        await page.touchscreen.tap(82, 148);
+        assert.ok((await paper()).equals(fitted), "Double-tapping blank paper must restore Fit");
+        await page.touchscreen.tap(width - 48, height - 76); // Select → Properties
+        await page.waitForFunction(() =>
+          document
+            .getElementById("reshiki-editor-status")
+            ?.textContent.includes("Whole drawing · C₉H₈O₄ · 180.159 g/mol"),
+        );
+        await page.touchscreen.tap(width - 70, 70); // Close Properties
+        assert.ok((await paper()).equals(fitted), "Properties must leave the drawing in place");
+        assert.deepEqual(await counts(page), { atoms: 13, bonds: 13 });
+        assert.equal(await page.evaluate(() => window.editor.isDirty()), false);
       }
       assert.deepEqual(errors, []);
     } finally {

@@ -390,6 +390,8 @@ pub enum Edit {
     /// Wheel packets retain screen pixels across an Iced event batch. The
     /// pointer is an offset from the canvas center, independent of its camera.
     Navigate(Navigation, Vector),
+    /// Double-tapping empty paper on a phone fits the drawing.
+    Fit,
 }
 
 impl Edit {
@@ -509,6 +511,7 @@ pub struct State {
     /// Only caption transitions during a bond drag need an application hint.
     bond_text_hover: Option<u64>,
     last_click: Option<(iced::time::Instant, u64)>,
+    blank_tap: Option<(Point, iced::time::Instant)>,
     selection_reveal: Option<SelectionReveal>,
     /// The raw hit and pointer position that started the current selection move.
     selection_press: Option<(hit::SelectionTarget, Point)>,
@@ -555,6 +558,7 @@ impl State {
         self.tube_bend_capture = None;
         self.cursor = None;
         self.last_click = None;
+        self.blank_tap = None;
         self.selection_reveal = None;
         self.shift_click = None;
         self.last_transform_click = None;
@@ -1039,6 +1043,9 @@ impl<'a> MoleculeCanvas<'a> {
     pub(crate) fn sync_pointer(&self, state: &mut State) {
         if self.tool != Tool::MsScissors || state.pointer_scope != self.selection_scope {
             state.scissors = Default::default();
+        }
+        if self.tool != Tool::Select {
+            state.blank_tap = None;
         }
         if state.pointer_scope != self.selection_scope {
             state.reset_pointer();
