@@ -13,6 +13,8 @@ Select the molecule, open **Predict → Calculations** and choose **Conformers**
 
 Under **Sampling**, choose **ETKDG** (the default) to generate structures from the drawing or **Metadynamics** to explore a 3D model. Both use **Starting structures** to set the number of attempts, with a default of 100, a maximum of 300 and a fixed random seed.
 
+**New in Nightly:** Metadynamics isn’t in ReShiki 0.18.0. [Download Nightly](/guide/install/#nightly-builds) to try it.
+
 With **ETKDG**, select one connected molecule.
 
 - **Minimize starts with** selects MMFF94s by default. You can also choose MMFF94, UFF, GFN-FF or GFN2-xTB.
@@ -30,6 +32,8 @@ Check **Level** for the method used to re-rank the representatives. If you choos
 Click **Run · Conformers**. The status shows the progress, for example `Embedding 100 · minimizing 64/100 (MMFF94s)`. During re-ranking, **Cancel** keeps completed conformers. The selected minimizer must support the molecule. Generating ETKDG starts also depends on the geometry worker’s memory and input limits.
 
 ## Search a 3D model or metal complex
+
+This search uses metadynamics, which is [new in Nightly](/guide/install/#nightly-builds).
 
 1. Select an atom in the drawing or open an XYZ containing the entire complex and its hydrogens. For a flat drawing, use a fixed multi-centre attachment for each η⁵ ring and draw both contacts of each bridging atom. ReShiki builds a starting model from this connectivity.
 2. Under **Conformers → Sampling**, choose **Metadynamics**. The search uses the whole model, including ligands that appear disconnected in the drawing. An existing model bypasses ETKDG and MMFF.

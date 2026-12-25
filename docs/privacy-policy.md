@@ -1,7 +1,7 @@
 # Privacy policy
 
 This page describes ReShiki's application and project website. Updated
-2026-12-12. ReShiki is maintained by
+2026-12-25. ReShiki is maintained by
 [@Ameyanagi](https://github.com/Ameyanagi); its source and documentation are
 available in the [project repository](https://github.com/Ameyanagi/ReShiki).
 
@@ -87,8 +87,8 @@ do not send drawings, clipboard contents, assistant prompts, or signing
 credentials. Choosing a download or **Update and restart** also contacts GitHub
 and its release-download infrastructure.
 
-To disable automatic checks, open **ReShiki → Check for updates** and turn off
-**Check automatically**. Manual checks remain available. Automatic checks never
+To disable automatic checks, open **Settings → Updates** and turn off
+**Check for updates automatically**. Manual checks remain available. Automatic checks never
 install an update without your action. The current Windows installer does not
 offer this preference during installation; it is available in the application.
 
@@ -184,9 +184,10 @@ that optional integration.
 ## Website and external links
 
 The project website is published through GitHub Pages and served through
-Cloudflare. The installation guide requests the public GitHub releases API to show the
-latest stable version and link to its desktop packages. GitHub's hosting and API privacy practices apply to these
-requests.
+Cloudflare. The installation guide makes two requests to the public GitHub
+releases API: one for the latest stable release and one for recent releases to
+find the newest Nightly. It uses the results to link to the desktop packages.
+GitHub's hosting and API privacy practices apply to these requests.
 
 Cloudflare adds [Cloudflare Web Analytics](https://www.cloudflare.com/web-analytics/)
 to the website's pages, including the browser preview: each page loads a script

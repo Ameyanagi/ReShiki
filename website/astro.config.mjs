@@ -97,6 +97,8 @@ export default defineConfig({
   site: "https://reshiki.com",
   base: "/",
   redirects: {
+    "/download": "/guide/install/",
+    "/nightly": "/guide/install/#nightly-builds",
     "/reference/abbreviations": "/guide/labels/",
     "/reference/architecture": "/developer/architecture/",
     "/reference/arrows": "/guide/reactions/",
