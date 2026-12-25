@@ -127,6 +127,9 @@ message_from!(Action, |action| Message::Settings(
 
 impl App {
     pub(super) fn mlip_probe_hardware_if_needed(&mut self) -> Task<Message> {
+        if crate::branding::LITE {
+            return Task::none();
+        }
         #[cfg(target_arch = "wasm32")]
         {
             Task::none()
@@ -149,6 +152,9 @@ impl App {
     }
 
     pub(super) fn mlip_settings_action(&mut self, action: Action) -> Task<Message> {
+        if crate::branding::LITE {
+            return Task::none();
+        }
         match action {
             Action::HardwareDetected(summary) => {
                 self.settings.mlip.probing_hardware = false;

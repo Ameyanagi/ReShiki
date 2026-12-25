@@ -528,6 +528,9 @@ pub(super) fn is_progress(message: &Message) -> bool {
     matches!(message, Message::Xtb(Action::Event(..)))
 }
 
+/// Lite leaves the calculation code out. Its tests still feed runs stand-in results.
+const CAN_RUN: bool = !crate::branding::LITE || cfg!(test);
+
 /// Why this build lacks the desktop's calculation engines, if it does.
 pub(super) fn unavailable() -> Option<&'static str> {
     #[cfg(target_arch = "wasm32")]
@@ -1064,6 +1067,12 @@ impl App {
     }
 
     fn xtb_begin_from(&mut self, mut request: Request, launch: Option<Launch>) -> Task<Message> {
+        if !CAN_RUN {
+            self.xtb_fail(state::Failure::Other(
+                unavailable().unwrap_or_default().into(),
+            ));
+            return Task::none();
+        }
         self.tab.xtb.editing_setup = None;
         // A saved result may ask for more threads than this build has.
         request.config.threads = state::build_threads(request.config.threads);
@@ -1152,6 +1161,9 @@ impl App {
 
     /// Start the worker, or make the 3D model first.
     fn xtb_launch(&mut self) -> Task<Message> {
+        if !CAN_RUN {
+            return Task::none();
+        }
         let Some(run) = &self.tab.xtb.run else {
             return Task::none();
         };
@@ -1410,6 +1422,9 @@ impl App {
     }
 
     fn xtb_start(&mut self, mut launch: Launch) -> Task<Message> {
+        if !CAN_RUN {
+            return Task::none();
+        }
         let (epoch, revision) = (self.tab.file_epoch, self.tab.revision);
         let Some(run) = &mut self.tab.xtb.run else {
             return Task::none();

@@ -89,6 +89,9 @@ impl App {
         source: Option<&std::path::Path>,
         original: reshiki::recovery::Source,
     ) -> bool {
+        if crate::branding::LITE {
+            return false;
+        }
         let Ok(doc) = StudioDocument::from_json(json) else {
             return false;
         };
@@ -187,6 +190,9 @@ impl App {
     /// A native document owns its save path, draft and history, including
     /// when opened through the Studio import picker.
     pub(in crate::app) fn open_studio3d_from_file(&mut self, path: PathBuf, text: String) {
+        if crate::branding::LITE {
+            return;
+        }
         // Browser filenames alone cannot establish file identity.
         #[cfg(not(target_arch = "wasm32"))]
         let open = self.strip().position(|tab| {
@@ -233,6 +239,9 @@ impl App {
     }
 
     pub(super) fn add_imported_studio(&mut self, studio: Studio) {
+        if crate::branding::LITE {
+            return;
+        }
         let mut tab = self.fresh_tab();
         tab.studio3d = Some(Box::new(studio));
         tab.edited = tab.dirty();

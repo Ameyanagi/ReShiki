@@ -109,6 +109,11 @@ fn main() -> anyhow::Result<()> {
         );
         println!("cargo:rustc-link-arg-bin={bin}={}", resource.display());
     }
+    // macOS keeps the name of every library function in an executable. Nothing
+    // loads Lite as a library, so export its entry point alone (12 MB smaller).
+    if bin == "reshiki-lite" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rustc-link-arg-bin={bin}=-Wl,-exported_symbol,_main");
+    }
     // The icon library is stored deflated; the Icons tool inflates it on first use.
     let icons = format!("{root}assets/icons/tabler-outline.tsv");
     println!("cargo:rerun-if-changed={icons}");

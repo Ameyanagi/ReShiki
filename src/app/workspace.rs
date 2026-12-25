@@ -819,12 +819,6 @@ impl App {
         let updates = !browser && !LITE;
         let drawing = !self.active_is_studio3d();
         let focus = self.drawing_focus();
-        // The Studio tab used last, or else any open one.
-        let open_3d = self
-            .strip()
-            .filter(|tab| tab.studio3d.is_some())
-            .max_by_key(|tab| Some(tab.id) == self.tabs.last_3d_tab)
-            .map(|tab| tab.id);
         let name = crate::branding::NAME;
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
@@ -919,10 +913,9 @@ impl App {
             ),
             drawing.then(|| self.check_button()),
             drawing.then(|| self.cleanup_button()),
-            if LITE && open_3d.is_none() {
-                // ReShiki Lite only goes to a Studio tab that is already open.
+            if LITE {
                 None
-            } else if focus && !LITE {
+            } else if focus {
                 Some(hover_hint(
                     reshiki::accessibility::button(
                         "header-full-workspace",
@@ -939,9 +932,10 @@ impl App {
                 ))
             } else {
                 let in_3d = self.active_is_studio3d();
+                let has_3d = self.strip().any(|tab| tab.studio3d.is_some());
                 let (label, tip) = if in_3d {
                     ("Return to 2D drawing", "Return to 2D drawing")
-                } else if open_3d.is_some() {
+                } else if has_3d {
                     ("Switch to 3D Studio", "Switch to 3D Studio")
                 } else {
                     (
@@ -964,13 +958,7 @@ impl App {
                     .height(36)
                     .padding(7)
                     .style(control(in_3d))
-                    .on_press(match open_3d {
-                        // Toggling would turn an empty drawing into a new Studio.
-                        Some(id) if LITE && !in_3d => {
-                            Message::Tabs(super::tabs::Action::Select(id))
-                        }
-                        _ => Message::Studio3d(super::studio3d::Action::ToggleStudio),
-                    }),
+                    .on_press(Message::Studio3d(super::studio3d::Action::ToggleStudio)),
                     tip,
                     tooltip::Position::Bottom,
                 ))

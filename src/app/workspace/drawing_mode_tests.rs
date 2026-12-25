@@ -257,23 +257,6 @@ mod lite {
         assert_eq!(app.tab.doc.models[0].display, Display::ThreeD);
     }
 
-    #[tokio::test]
-    async fn a_recovered_studio_tab_stays_reachable() {
-        let mut app = ready();
-        let mut ui = window(&mut app).await;
-        let drawing = app.tab.id;
-        app.tab.doc.add_atom("C", Default::default());
-        app.add_tab();
-        // Recovery adds the tab without going through the menus.
-        let _ = app.studio3d_action(crate::app::studio3d::Action::ToggleStudio);
-        assert!(app.active_is_studio3d());
-        let studio = app.tab.id;
-        let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(drawing)));
-        assert!(app.drawing_focus());
-        ui.activate(&mut app, "header-studio-3d");
-        assert_eq!(app.tab.id, studio);
-    }
-
     #[test]
     fn specialist_commands_stay_out_of_the_row() {
         let mut app = ready();

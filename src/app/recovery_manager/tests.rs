@@ -800,3 +800,28 @@ async fn startup_prunes_blank_untitled_drafts_and_keeps_every_drawing() {
     assert!(app.recovered.iter().all(|draft| draft.path.exists()));
     assert!(!app.error, "{}", app.status);
 }
+
+#[cfg(feature = "desktop-lite")]
+#[tokio::test]
+async fn desktop_lite_restores_drawings_and_keeps_studio_drafts_for_full_reshiki() {
+    let (directory, store, mut app) = seeded();
+    let studio = directory.path().join("4294967294-cell.json");
+    let snapshot = untitled(
+        Document::default(),
+        Some(r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[{}]}}"#),
+    );
+    std::fs::write(&studio, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    app.recovered = store.discover().drafts;
+    assert_eq!(app.recovered.len(), 3);
+    let _ = act(&mut app, Action::Show);
+    let task = act(&mut app, Action::RestoreAll);
+    finish_test_task(&mut app, task).await;
+    assert_eq!(app.strip().count(), 2);
+    assert_eq!(app.recovered.len(), 1);
+    assert_eq!(app.recovered[0].path, studio);
+    assert!(
+        app.status
+            .contains("Full ReShiki restores 3D Studio drafts")
+    );
+    assert!(studio.exists());
+}

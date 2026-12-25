@@ -686,6 +686,9 @@ impl App {
     }
 
     pub(super) fn optimization_action(&mut self, action: Action) -> Task<Message> {
+        if crate::branding::LITE {
+            return Task::none();
+        }
         if matches!(action, Action::Begin) {
             if self.tab.busy || self.tab.drawing_edit_active() {
                 return Task::none();

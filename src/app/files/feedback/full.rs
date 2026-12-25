@@ -328,8 +328,15 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("cell.rsk3d");
         let (mut app, _) = App::new();
-        let _ = app.studio3d_action(crate::app::studio3d::Action::ToggleStudio);
-        let contents = app.tab.studio3d.take().unwrap().to_recovery_json().unwrap();
+        let contents = serde_json::json!({
+            "format": "reshiki.studio3d.v1",
+            "structure": {"name": "Cell", "atoms": [], "bonds": [], "notes": []},
+            "repeat": [1, 1, 1],
+            "copy_opacity": 0.5,
+            "show_cell": true,
+            "show_polyhedra": false,
+        })
+        .to_string();
         std::fs::write(&path, &contents).unwrap();
         let (tabs, doc) = (app.strip().count(), app.tab.doc.clone());
         let opened =

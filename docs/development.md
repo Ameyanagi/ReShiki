@@ -61,6 +61,10 @@ archive's dependency notices list only the packages Cargo compiled.
 cargo build --locked -p reshiki-lite --bin reshiki-lite --profile lite --no-default-features --features desktop-lite
 ```
 
+The `lite` profile leaves link-time optimization off because of its memory
+use. With fat LTO, one compiler process peaked at 11 to 18 GB on an Apple M4
+Mac. Without it, compiling the app itself peaked at about 3 GB.
+
 Build this package alone. Cargo merges features across the packages in one
 command, so a build together with full ReShiki can bring its features into
 Lite. `--workspace` commands skip the Lite executable because it requires
