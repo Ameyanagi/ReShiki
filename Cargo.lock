@@ -4889,6 +4889,7 @@ dependencies = [
  "cfb",
  "chrono",
  "directories-next",
+ "futures",
  "gif 0.14.2",
  "iced",
  "iced_runtime",

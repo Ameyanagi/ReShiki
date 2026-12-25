@@ -99,6 +99,9 @@ reshiki-macos = { path = "../../native/macos" }
 [target.'cfg(target_os = "linux")'.dependencies]
 reshiki-linux = { path = "../../native/linux" }
 ashpd = { workspace = true }
+# The Save As dialog waits for its parent window through `iced::futures::executor`,
+# which only Full's GPU renderer would otherwise enable.
+futures = { version = "0.3", default-features = false, features = ["executor"] }
 
 [target.'cfg(windows)'.dependencies]
 reshiki-windows = { path = "../../native/windows" }
