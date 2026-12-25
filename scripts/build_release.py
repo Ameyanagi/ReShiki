@@ -663,7 +663,7 @@ def cargo_metadata(features=(), *, target=None):
     return json.loads(run(command, cwd=ROOT, capture_output=True, text=True).stdout)
 
 
-def notices(destination, features=(), *, target=None):
+def notices(destination, features=(), *, target=None, packages=None):
     from geometry_source import verify as verify_geometry_source
 
     metadata = cargo_metadata()
@@ -673,6 +673,13 @@ def notices(destination, features=(), *, target=None):
         # The unfiltered feature graph includes dependencies outside the target's cfg.
         metadata = cargo_metadata(features, target=target or host_target())
         metadata = dependency_metadata(metadata)
+    if packages is not None:
+        # Cargo metadata merges the features of all workspace members, so a
+        # separately built edition passes the package IDs Cargo compiled.
+        compiled = [package for package in metadata["packages"] if package["id"] in packages]
+        if len(compiled) != len(packages):
+            raise ValueError("Cargo metadata does not list every compiled package")
+        metadata = {**metadata, "packages": compiled}
     # Keep the default workspace-wide notices path unchanged; feature packages
     # carry only the application's normal/build dependency closure.
     write_notices(ROOT, destination, metadata)

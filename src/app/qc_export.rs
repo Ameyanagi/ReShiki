@@ -9,6 +9,7 @@ use super::{
     workspace::{accessible_command, control, muted_text},
     xtb::Source,
 };
+use crate::branding::LITE;
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::{
     Space, checkbox, column, container, rich_text, row, scrollable, span, text, tooltip,
@@ -1571,7 +1572,7 @@ impl App {
                 })]
                 .spacing(2);
                 if *stale {
-                    lines = lines.push(
+                    lines = lines.push((!LITE).then(|| {
                         reshiki::accessibility::button(
                             "qc-export-update",
                             "Update 3D model",
@@ -1579,10 +1580,14 @@ impl App {
                         )
                         .padding([5, 9])
                         .style(control(false))
-                        .on_press(send(Action::Update)),
-                    );
+                        .on_press(send(Action::Update))
+                    }));
                     lines = lines.push(
-                        text("The drawing changed after this model was made; update the 3D model first.")
+                        text(if LITE {
+                            "The drawing changed after this model was made. Update the model in full ReShiki."
+                        } else {
+                            "The drawing changed after this model was made; update the 3D model first."
+                        })
                             .size(11)
                             .style(crate::appearance::text_color(WARNING)),
                     );
@@ -1591,15 +1596,25 @@ impl App {
             }
             Model::Generating => text("Making the 3D model…").size(12).into(),
             Model::Missing => row![
-                (!choosing_geometry).then(|| text("No 3D model yet.").size(12).width(Length::Fill)),
-                reshiki::accessibility::button(
-                    "qc-export-generate",
-                    "Generate 3D model",
-                    text("Generate 3D model").size(12)
-                )
-                .padding([5, 9])
-                .style(control(false))
-                .on_press(send(Action::Generate)),
+                (!choosing_geometry).then(|| {
+                    text(if LITE {
+                        "No 3D model yet. Make one in full ReShiki."
+                    } else {
+                        "No 3D model yet."
+                    })
+                    .size(12)
+                    .width(Length::Fill)
+                }),
+                (!LITE).then(|| {
+                    reshiki::accessibility::button(
+                        "qc-export-generate",
+                        "Generate 3D model",
+                        text("Generate 3D model").size(12),
+                    )
+                    .padding([5, 9])
+                    .style(control(false))
+                    .on_press(send(Action::Generate))
+                }),
             ]
             .align_y(Alignment::Center)
             .into(),

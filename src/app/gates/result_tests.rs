@@ -196,6 +196,57 @@ async fn pending_message(app: &mut App, row: ResultRow, directory: &tempfile::Te
     }
 }
 
+/// The assistant completions that ReShiki Lite leaves out, with the columns of
+/// [`predicate_cases`].
+#[cfg(not(feature = "desktop-lite"))]
+fn assistant_cases() -> Vec<(&'static str, Message, [bool; 5])> {
+    vec![
+        (
+            "Assistant Done",
+            Message::Assistant(assistant::Action::Done {
+                serial: 0,
+                epoch: 0,
+                revision: 0,
+                replace: vec![],
+                result: Box::new(Err(FAILURE.into())),
+            }),
+            [true, true, true, false, true],
+        ),
+        (
+            "Assistant Connected",
+            Message::Assistant(assistant::Action::Connected(
+                0,
+                Err(reshiki::assistant::codex::ConnectionError::Cancelled),
+            )),
+            [false, true, true, false, true],
+        ),
+        (
+            "Assistant PreferencesSaved",
+            Message::Assistant(assistant::Action::PreferencesSaved(Err(FAILURE.into()))),
+            [false, true, true, false, true],
+        ),
+        (
+            "Assistant ImageRead",
+            Message::Assistant(assistant::Action::ImageRead {
+                serial: 0,
+                epoch: 0,
+                image_only: false,
+                result: Err(FAILURE.into()),
+            }),
+            [false, true, true, false, true],
+        ),
+        (
+            "Assistant TextPasted",
+            Message::Assistant(assistant::Action::TextPasted {
+                serial: 0,
+                epoch: 0,
+                text: None,
+            }),
+            [false, true, true, false, true],
+        ),
+    ]
+}
+
 /// Columns: document result, updates background, atom-text background, preview, 3D admission.
 async fn predicate_cases(key: optimization::Key) -> Vec<(&'static str, Message, [bool; 5])> {
     let mut app = drawing();
@@ -270,49 +321,6 @@ async fn predicate_cases(key: optimization::Key) -> Vec<(&'static str, Message, 
             "Assistant Poll",
             Message::Assistant(assistant::Action::Poll),
             [true, true, true, false, true],
-        ),
-        (
-            "Assistant Done",
-            Message::Assistant(assistant::Action::Done {
-                serial: 0,
-                epoch: 0,
-                revision: 0,
-                replace: vec![],
-                result: Box::new(Err(FAILURE.into())),
-            }),
-            [true, true, true, false, true],
-        ),
-        (
-            "Assistant Connected",
-            Message::Assistant(assistant::Action::Connected(
-                0,
-                Err(reshiki::assistant::codex::ConnectionError::Cancelled),
-            )),
-            [false, true, true, false, true],
-        ),
-        (
-            "Assistant PreferencesSaved",
-            Message::Assistant(assistant::Action::PreferencesSaved(Err(FAILURE.into()))),
-            [false, true, true, false, true],
-        ),
-        (
-            "Assistant ImageRead",
-            Message::Assistant(assistant::Action::ImageRead {
-                serial: 0,
-                epoch: 0,
-                image_only: false,
-                result: Err(FAILURE.into()),
-            }),
-            [false, true, true, false, true],
-        ),
-        (
-            "Assistant TextPasted",
-            Message::Assistant(assistant::Action::TextPasted {
-                serial: 0,
-                epoch: 0,
-                text: None,
-            }),
-            [false, true, true, false, true],
         ),
         ("LabelsReady", labels, [true, true, false, false, true]),
         (
@@ -452,22 +460,26 @@ async fn predicate_cases(key: optimization::Key) -> Vec<(&'static str, Message, 
 async fn every_constructible_completion_pins_all_five_admission_predicates() {
     let (mut app, key) = previewing(drawing());
     let mut cases = predicate_cases(key).await;
+    #[cfg(not(feature = "desktop-lite"))]
+    cases.extend(assistant_cases());
     assert_eq!(
         cases.len(),
         if reshiki::printing::available() {
             35
         } else {
             33
-        },
+        } - if crate::branding::LITE { 5 } else { 0 },
         "All constructible completion variants must be represented"
     );
     // SetupHelpOpened (the setup-help browser receipt) joins the matrix after the count
     // above, which pins the completion variants that existed before it.
+    #[cfg(not(feature = "desktop-lite"))]
     cases.push((
         "Assistant LocalConnected",
         Message::Assistant(assistant::Action::LocalConnected(0, Err(FAILURE.into()))),
         [false, true, true, false, true],
     ));
+    #[cfg(not(feature = "desktop-lite"))]
     cases.push((
         "Assistant SetupHelpOpened",
         Message::Assistant(assistant::Action::SetupHelpOpened(

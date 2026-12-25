@@ -1463,7 +1463,7 @@ impl canvas::Program<crate::app::Message> for DrawingPreview<'_> {
 /// How a compare marks one kind of change, readable by its pattern as well
 /// as its colour: chemistry is painted under the atoms and bonds, a move is a
 /// dashed blue outline, style a dotted purple one, text a soft ochre fill.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComparePaint {
     Chemical,
@@ -1475,7 +1475,7 @@ pub enum ComparePaint {
     Unverified,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 impl ComparePaint {
     /// The stroke colour; fills use it lighter.
     pub fn color(self) -> Color {
@@ -1508,7 +1508,7 @@ impl ComparePaint {
 }
 
 /// Where a compare mark goes, in drawing coordinates.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ComparePlace {
     /// Around objects, padded.
@@ -1517,7 +1517,7 @@ pub enum ComparePlace {
     Bond(World, World),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompareMark {
     pub paint: ComparePaint,
@@ -1527,7 +1527,7 @@ pub struct CompareMark {
 }
 
 /// How large a compare pane of `size` draws `frame`.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub fn compare_zoom(size: iced::Size, (lo, hi): (World, World)) -> f32 {
     ((size.width - 24.) / (hi.x - lo.x).max(1.))
         .min((size.height - 24.) / (hi.y - lo.y).max(1.))
@@ -1538,7 +1538,7 @@ pub fn compare_zoom(size: iced::Size, (lo, hi): (World, World)) -> f32 {
 /// so they line up, with the marks of the changes shown drawn over and under
 /// it. The marks are a layer of their own: the drawing, and its own
 /// highlights, are drawn as they are.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub struct ComparePreview<'a> {
     pub doc: &'a Document,
     pub marks: &'a [CompareMark],
@@ -1548,7 +1548,7 @@ pub struct ComparePreview<'a> {
     pub selected: Option<(World, World)>,
     pub frame: (World, World),
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 impl canvas::Program<crate::app::Message> for ComparePreview<'_> {
     type State = ();
     fn draw(
@@ -1633,12 +1633,12 @@ impl canvas::Program<crate::app::Message> for ComparePreview<'_> {
 
 /// A compare pane's frame, drawn over it: its colour on light and dark
 /// themes, dashed or solid.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub struct CompareFrame {
     pub colors: [Color; 2],
     pub dashed: bool,
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 impl canvas::Program<crate::app::Message> for CompareFrame {
     type State = ();
     fn draw(
@@ -1682,9 +1682,9 @@ impl canvas::Program<crate::app::Message> for CompareFrame {
 }
 
 /// A legend swatch: the mark of `0` on a small patch.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub struct CompareSwatch(pub ComparePaint);
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 impl canvas::Program<crate::app::Message> for CompareSwatch {
     type State = ();
     fn draw(

@@ -351,7 +351,12 @@ fn help(topic: Option<&'static commands::CommandSpec>) -> String {
         None => commands::overview(),
         Some(spec) => (spec.body)(),
     };
-    format!("{NOTICE}\n{body}")
+    let text = format!("{NOTICE}\n{body}");
+    if cfg!(feature = "desktop-lite") {
+        text.replace("reshiki --mcp", "full ReShiki's --mcp")
+    } else {
+        text
+    }
 }
 
 /// `{info value, cli: {input_formats, output_formats}, experimental, api}`.

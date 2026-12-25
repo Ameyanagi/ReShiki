@@ -373,6 +373,21 @@ impl App {
                 ),
                 Tone::Muted,
             ));
+            // Full recomputes levels of xTB results, not of imported files.
+            #[cfg(feature = "desktop-lite")]
+            if self.xtb_orbital_stored().is_some_and(|(_, stored)| {
+                matches!(stored.result.settings, reshiki::qcdata::Settings::Xtb(_))
+            }) {
+                use crate::app::files::feedback;
+                controls = controls.push(
+                    accessible_command(
+                        "xtb-orbital-open-full",
+                        feedback::full::OPEN,
+                        feedback::full::OPEN,
+                    )
+                    .on_press(Message::FileFeedback(feedback::Action::OpenInFull)),
+                );
+            }
         }
         let frontier = place_button(
             "xtb-orbital-place-frontier",

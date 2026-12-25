@@ -1573,6 +1573,13 @@ fn format_cell_inputs(cell: Option<&Lattice>) -> [String; 6] {
     ]
 }
 
+/// The command that edits a drawing's 3D model: here, or for ReShiki Lite in
+/// the full app.
+#[cfg(not(feature = "desktop-lite"))]
+pub(super) const EDIT_MODEL: &str = "Edit in 3D";
+#[cfg(feature = "desktop-lite")]
+pub(super) use super::files::feedback::full::OPEN as EDIT_MODEL;
+
 /// Returns true when `path` uses a ReShiki 3D Studio document suffix (`.rsk3d` or `.rsk3d.json`).
 pub(super) fn is_studio3d_path(path: &std::path::Path) -> bool {
     let name = path

@@ -412,7 +412,7 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     list.extend(analysis(app));
     list.extend(files());
     // GitHub rows only where they apply now, such as Send for unsent drawings.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     list.extend(
         app.github_palette()
             .into_iter()
@@ -497,7 +497,7 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
         list.retain(|command| !switches.contains(&command.name.as_str()));
         hidden.extend(switches.map(String::from));
     }
-    if cfg!(target_arch = "wasm32") {
+    if cfg!(target_arch = "wasm32") || LITE {
         list.retain(|command| match &command.run {
             Run::Send(messages) => !messages.iter().any(browser_unavailable),
             _ => true,
@@ -508,9 +508,9 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
 
 /// A row that opens a drawing or repository known here, or a link.
 pub(crate) fn github_place(name: &str) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     return name.starts_with(crate::app::github::OPEN_FROM_ROW);
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
     {
         let _ = name;
         false
@@ -521,10 +521,10 @@ pub(crate) fn github_place(name: &str) -> bool {
 /// `history`, `versions`, `send` or `repo`: that row ranks first. Rows of
 /// drawings and repositories known here go by their own names.
 pub(crate) fn github_word(command: &Command, query: &str) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     let github = matches!(&command.run, Run::Send(messages)
         if messages.iter().any(|message| matches!(message, Message::GitHub(_))));
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
     let github = false;
     github
         && !github_place(&command.name)
@@ -535,8 +535,8 @@ pub(crate) fn github_word(command: &Command, query: &str) -> bool {
             .any(|word| word.eq_ignore_ascii_case(query))
 }
 
-/// Commands the browser build cannot run: the assistant needs a local Codex
-/// process.
+/// Commands the browser build and ReShiki Lite cannot run: the assistant needs
+/// a local Codex process.
 pub(super) fn browser_unavailable(message: &Message) -> bool {
     matches!(
         message,
@@ -2196,6 +2196,17 @@ fn files() -> Vec<Command> {
         )
         .keys(keys(command | alt, "O")),
     ];
+    #[cfg(feature = "desktop-lite")]
+    {
+        use super::super::files::feedback;
+        list.push(send(
+            feedback::full::OPEN,
+            File,
+            "Open this saved .rsk file in the full app, for calculations and 3D",
+            "handoff desktop edition xtb orbitals calculate switch",
+            Message::FileFeedback(feedback::Action::OpenInFull),
+        ));
+    }
     for format in reshiki::clipboard::CopyFormat::ALL {
         list.push(send(
             format!("Copy as {}", format.label()),
@@ -2731,7 +2742,7 @@ fn starts(typed: &[&str], words: &[&str]) -> bool {
 /// "ch -1", "el Pd", "font 12", "bond len 14", "ri 7", "chain 5".
 pub(crate) fn parameterised(app: &App, query: &str) -> Option<Command> {
     // A github.com link: one row that opens what it names.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     if let Some((name, detail, action)) = app.github_link_row(query) {
         return Some(Command::new(
             name,

@@ -1,3 +1,5 @@
+// The reshiki-lite package has no library until its edition feature is selected.
+#![cfg(any(not(software_renderer), feature = "desktop-lite"))]
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -45,7 +47,7 @@ pub use reshiki_io::{
 };
 
 pub mod accessibility;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub mod assistant;
 #[doc(hidden)]
 pub mod browser_render;
@@ -62,7 +64,7 @@ pub mod calculation_stereo;
 #[doc(hidden)]
 pub mod cli;
 pub mod clipboard;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub mod github;
 pub mod hotkeys;
 #[cfg(not(target_arch = "wasm32"))]

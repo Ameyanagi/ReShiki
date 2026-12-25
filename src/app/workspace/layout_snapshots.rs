@@ -540,7 +540,7 @@ async fn manual_ui_layout_snapshots() {
         } else {
             &[("", crate::appearance::Mode::Light)]
         };
-        for (name, scene) in features::STATES {
+        for &(name, scene) in features::STATES {
             for &(suffix, mode) in modes {
                 let (mut app, _) = App::new();
                 app.appearance.mode = mode;

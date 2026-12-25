@@ -103,6 +103,7 @@ explains how the crates and modules fit together.
 - `src/app/file_shortcuts.rs`
 - `src/app/files.rs`
 - `src/app/files/feedback.rs`: File results close to the drawing, with an action when the result can be used or retried.
+- `src/app/files/feedback/full.rs`: ReShiki Lite's handoff
 - `src/app/files/orca.rs`: Convert ORCA checkpoints privately, then open the existing Molden reader.
 - `src/app/files/performance.rs`
 - `src/app/files/watch.rs`: Follow the front native drawing on disk.
@@ -626,6 +627,7 @@ explains how the crates and modules fit together.
 - `src/reaction_profile/run/output.rs`: Place a linked figure and describe the same calculation in host-neutral JSON.
 - `src/reaction_profile/source.rs`: Resolve the current drawing sources of saved energy profiles.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.
+- `src/rendering/software.rs`: ReShiki Lite on Windows always draws with Tiny Skia and never probes adapters.
 - `src/session.rs`: GUI-free startup arguments and host edit-session ownership.
 - `src/ts_search.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
 - `src/ts_search/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.

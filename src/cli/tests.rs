@@ -1,7 +1,7 @@
 use super::{
     args::{
         Calc, CalcTask, Calculate, Compose, Convert, CubeRequest, Export, Input, Labels, Name,
-        Output, PredictNmr, Preview, ReadOutput, Render, Schema, Skill, Source, SvgText, Ts, parse,
+        Output, PredictNmr, Preview, ReadOutput, Render, Schema, Source, SvgText, Ts, parse,
     },
     *,
 };
@@ -93,6 +93,7 @@ async fn help_describes_one_command() {
         ("info", "Usage: reshiki --cli info"),
         ("tools", "Usage: reshiki --cli tools"),
         ("schema", "Usage: reshiki --cli schema NAME"),
+        #[cfg(not(feature = "desktop-lite"))]
         ("skill", "Usage: reshiki --cli skill -o FOLDER"),
         ("help", "Usage: reshiki --cli <command> [options]"),
     ] {
@@ -240,6 +241,26 @@ async fn mechanism_schema_extends_only_the_sketch_of_a_proposal() {
 async fn discovery_outputs_match_the_contract_goldens() {
     let tools_golden = include_str!("../../tests/fixtures/agent-contract/cli-tools.json");
     let help_golden = JSON_HELP_GOLDEN;
+    #[cfg(feature = "desktop-lite")]
+    let help_golden: &str = &{
+        let mut help: Value = serde_json::from_str(help_golden).unwrap();
+        let commands = help["commands"].as_array_mut().unwrap();
+        commands.retain(|command| command["name"] != "skill");
+        let orbital = commands
+            .iter_mut()
+            .find(|command| command["name"] == "render-orbital")
+            .unwrap();
+        orbital["usage"] = json!(
+            "reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force] \
+             [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N] \
+             [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]"
+        );
+        orbital["operand"]["help"] = json!("Read a ReShiki .rsk with saved orbital coefficients.");
+        orbital["options"].as_array_mut().unwrap().retain(|option| {
+            !["--method", "--charge", "--uhf", "--alpb"].contains(&option["flag"].as_str().unwrap())
+        });
+        format!("{help}\n")
+    };
     let schema_golden = include_str!("../../tests/fixtures/agent-contract/proposal-schema.json");
     for (tokens, golden) in [
         (&["tools"][..], tools_golden),
@@ -338,13 +359,15 @@ async fn conformers_without_xtb_reports_unavailability() {
     assert_eq!(err, "reshiki: xTB is not included in this build\n");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "desktop-lite")))]
 const SKILL_EXECUTABLE: &str = "/opt/reshiki/reshiki";
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "desktop-lite")))]
 const SKILL_EXECUTABLE: &str = r"C:\ReShiki\reshiki.exe";
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn skill_command_lines_parse_without_resolving_the_executable() {
+    use super::args::Skill;
     assert_eq!(
         parsed(&["skill", "-o", "FOLDER"]),
         Ok(Command::Skill(Skill {
@@ -381,6 +404,7 @@ fn skill_command_lines_parse_without_resolving_the_executable() {
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_usage_errors_exit_2_before_writing() {
     for (tokens, message) in [
@@ -481,7 +505,7 @@ async fn skill_usage_errors_exit_2_before_writing() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "desktop-lite")))]
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_name_and_executable_require_utf8() {
     use std::os::unix::ffi::OsStrExt;
@@ -500,6 +524,48 @@ async fn skill_name_and_executable_require_utf8() {
         assert_eq!(code, USAGE);
         assert!(out.is_empty());
         assert_eq!(err, format!("reshiki: {message}\n"));
+    }
+}
+
+/// ReShiki Lite has no MCP server, so it neither lists nor writes the skill
+/// and names full ReShiki where help mentions the server.
+#[cfg(feature = "desktop-lite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_lite_refuses_the_agent_skill_without_writing() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap();
+    for tokens in [
+        &["skill", "-o", path][..],
+        &["skill", "-o", path, "--force", "--receipt"],
+        &["skill"],
+        &["help", "skill"],
+        &["help", "--json", "skill"],
+    ] {
+        let (code, out, err) = call(tokens).await;
+        assert_eq!(code, USAGE, "{tokens:?}");
+        assert!(out.is_empty(), "{tokens:?}: {out}");
+        assert!(
+            err.contains("skill needs full ReShiki"),
+            "{tokens:?}: {err}"
+        );
+    }
+    assert_eq!(folder.path().read_dir().unwrap().count(), 0);
+    for tokens in [&["help"][..], &["help", "info"], &["help", "tools"]] {
+        let (_, out, _) = call(tokens).await;
+        assert!(!out.contains("Agent Skill"), "{out}");
+        assert!(!out.contains("reshiki --mcp"), "{out}");
+    }
+}
+
+#[cfg(feature = "desktop-lite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_lite_render_orbital_help_offers_only_saved_coefficients() {
+    let (_, out, _) = call(&["help", "render-orbital"]).await;
+    assert!(out.contains("from the coefficients saved"), "{out}");
+    assert!(out.contains("Appearance → Pin to model"), "{out}");
+    assert!(!out.contains("Keep full results"), "{out}");
+    for absent in ["--method", "--charge", "--uhf", "--alpb", "xTB"] {
+        assert!(!out.contains(absent), "{absent}: {out}");
     }
 }
 
@@ -660,6 +726,7 @@ fn render_orbital_parses_defaults_and_frontier_names() {
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn render_orbital_reuses_calc_options_for_xyz() {
     let settings = [
@@ -716,6 +783,7 @@ fn render_orbital_refuses_bad_options_at_parse_time() {
         .concat();
         assert!(parsed(&tokens).is_err(), "{tokens:?}");
     }
+    #[cfg(not(feature = "desktop-lite"))]
     for (flag, value) in [
         ("--method", "gfn2"),
         ("--charge", "0"),
@@ -951,7 +1019,7 @@ async fn render_orbital_reports_when_xtb_is_needed() {
     std::fs::write(&light, doc.file_json().unwrap()).unwrap();
     let output = dir.path().join("orbital.svg");
     for (file, expected) in [
-        (light.to_str().unwrap(), "save it with Keep full results"),
+        (light.to_str().unwrap(), "Appearance → Pin to model"),
         ("unread.xyz", "requires xTB"),
     ] {
         let (code, out, err) =
@@ -4129,6 +4197,7 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         "render",
         include_str!("../../tests/fixtures/cli-help/render.txt"),
     ),
+    #[cfg(not(feature = "desktop-lite"))]
     (
         "render-orbital",
         include_str!("../../tests/fixtures/cli-help/render-orbital.txt"),
@@ -4195,6 +4264,7 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         "schema",
         include_str!("../../tests/fixtures/cli-help/schema.txt"),
     ),
+    #[cfg(not(feature = "desktop-lite"))]
     (
         "skill",
         include_str!("../../tests/fixtures/cli-help/skill.txt"),
@@ -4203,7 +4273,15 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
 
 fn assert_help_golden(actual: &str, golden: &str, case: &str) {
     // The goldens use LF; normalize a CRLF checkout without changing CLI output.
-    assert_eq!(actual, golden.replace("\r\n", "\n"), "{case}");
+    let mut golden = golden.replace("\r\n", "\n");
+    if cfg!(feature = "desktop-lite") {
+        golden = golden
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("  skill "))
+            .collect::<String>()
+            .replace("reshiki --mcp", "full ReShiki's --mcp");
+    }
+    assert_eq!(actual, golden, "{case}");
 }
 
 #[test]

@@ -28,7 +28,7 @@ impl App {
         if !self.recovery_banner_shown() {
             return None;
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if self.agent.prompt().is_some() {
             return None;
         }

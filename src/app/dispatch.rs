@@ -59,6 +59,19 @@ impl App {
             self.error = false;
             return Some(Task::none());
         }
+        // ReShiki Lite shows saved models. Editing them in Studio needs the full app.
+        #[cfg(feature = "desktop-lite")]
+        {
+            use super::studio3d::Action::{OpenLinkedFromSelection, OpenLinkedModel, ToggleStudio};
+            if matches!(
+                message,
+                Message::Studio3d(OpenLinkedFromSelection | OpenLinkedModel(_))
+            ) || (matches!(message, Message::Studio3d(ToggleStudio))
+                && !self.active_is_studio3d())
+            {
+                return Some(self.file_feedback_action(files::feedback::Action::OpenInFull));
+            }
+        }
         match message {
             // Routed by the gates or update_front before dispatch.
             // Autosaved: handled before editor/modal guards.
@@ -88,8 +101,10 @@ impl App {
             | Message::DownloadName(_) => {}
             #[cfg(any(windows, target_os = "linux"))]
             Message::Desktop(_) => {}
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+            Message::GitHub(_) | Message::Agent(_) => {}
             #[cfg(not(target_arch = "wasm32"))]
-            Message::GitHub(_) | Message::Agent(_) | Message::Disk(_) => {}
+            Message::Disk(_) => {}
             #[cfg(target_arch = "wasm32")]
             Message::Host(_) | Message::SaveDownload(_) | Message::Opening => {}
             #[cfg(not(target_arch = "wasm32"))]
@@ -265,7 +280,7 @@ impl App {
             Message::PastePicture => return Some(self.paste_native(true)),
             Message::Paste => {
                 // A github.com link on the clipboard opens instead.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if let Some(task) = self.github_paste() {
                     return Some(task);
                 }
@@ -376,7 +391,7 @@ impl App {
                 self.front_pending();
                 // An old version from GitHub is saved as a copy, and a close
                 // that asked waits for the user instead.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if self.github.old(self.tab.path.as_deref()).is_some() {
                     self.pending = None;
                     return Some(self.github_action(super::github::Action::SaveCopy));

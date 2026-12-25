@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn drawing_style_draft_survives_nested_inspector_pages() {
     use crate::app::{assistant, command_palette, inspector};

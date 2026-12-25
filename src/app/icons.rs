@@ -21,8 +21,8 @@ pub(super) enum Icon {
     New,
     /// An outlined folder with a plus: create a GitHub folder.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub picker")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub picker")
     )]
     NewFolder,
     Open,
@@ -53,44 +53,44 @@ pub(super) enum Icon {
     Lock(bool),
     /// A cloud with an arrow up: GitHub.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Cloud,
     /// An eye: a GitHub repository the user may only read.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Eye,
     Search,
     /// Four squares, a list with branches and a page: the GitHub picker's
     /// Tiles and Tree views, and a file in its tree.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Tiles,
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Tree,
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     File,
     /// A filled folder: a folder in the GitHub picker's tree.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Folder,
     /// A clock: a GitHub drawing's History.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     History,
     /// Shown under the molecule when inked; light when not.

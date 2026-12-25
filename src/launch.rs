@@ -4,10 +4,15 @@
 //! `reshiki --mcp ...` and `reshiki --cli ...` run without a window. Every
 //! other argv keeps the existing worker, Office, engine-check and GUI routing.
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    not(feature = "desktop-lite")
+))]
 pub(crate) mod attach;
+#[cfg(not(feature = "desktop-lite"))]
 mod mcp;
 
+#[cfg(not(feature = "desktop-lite"))]
 pub(crate) use mcp::mcp;
 use reshiki::cli::{
     FAILURE, USAGE,
@@ -142,6 +147,18 @@ pub(super) fn protect_standard_handles() -> reshiki_windows::Protected {
         }
     }
 }
+
+/// ReShiki Lite serves no agents: `--mcp`, whatever follows it, is a usage
+/// error and never opens the window.
+#[cfg(feature = "desktop-lite")]
+pub(crate) fn mcp(_: Vec<OsString>) -> ! {
+    let _ = writeln!(io::stderr(), "{MCP_NEEDS_FULL}");
+    process::exit(USAGE)
+}
+
+#[cfg(feature = "desktop-lite")]
+const MCP_NEEDS_FULL: &str = "reshiki-lite: --mcp needs full ReShiki. \
+     ReShiki Lite has no MCP server or agent connections.";
 
 /// `reshiki --cli`: runs one command and exits with its code.
 ///

@@ -324,6 +324,7 @@ fn the_color_picker_saves_a_palette_color_without_changing_the_drawing() {
 }
 
 /// Settings shows a failed save of the preferences that save on their own.
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn failed_update_and_assistant_saves_show_in_their_sections() {
     let mut app = app();
@@ -769,10 +770,12 @@ fn restore_defaults_resets_only_its_section_and_keeps_saved_colors() {
 /// Restore defaults in Assistant and Updates puts back their own preferences.
 #[test]
 fn restore_defaults_resets_the_assistant_and_update_preferences() {
-    use super::super::{assistant::Action as Assistant, updates::Action as Updates};
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+    use super::super::assistant::Action as Assistant;
+    use super::super::updates::Action as Updates;
     use reshiki::updates::{Channel, Preferences};
     let mut app = app();
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     {
         let _ = app.update(Message::Assistant(Assistant::Model(Some("gpt".into()))));
         let _ = app.update(Message::Assistant(Assistant::AutoApply(true)));
@@ -836,6 +839,7 @@ async fn settings_rows_show_failures_wait_for_naming_and_reach_the_picker() {
     let _ = app.update(Message::Updates(super::super::updates::Action::Saved(Err(
         "disk full".into(),
     ))));
+    #[cfg(not(feature = "desktop-lite"))]
     let _ = app.update(Message::Assistant(
         super::super::assistant::Action::PreferencesSaved(Err("read-only".into())),
     ));
@@ -851,7 +855,7 @@ async fn settings_rows_show_failures_wait_for_naming_and_reach_the_picker() {
         let (texts, _) = rendered(&app, &mut renderer);
         assert_eq!(
             texts.iter().any(|text| text == shown),
-            query != "channel" || Section::Updates.shown(),
+            !LITE,
             "{query}: {texts:?}"
         );
     }
@@ -2043,10 +2047,13 @@ fn agents_section_is_platform_gated_searchable_clear_and_never_persisted() {
     let mut app = app();
     assert_eq!(
         Section::Agents.shown(),
-        cfg!(any(windows, target_os = "macos", target_os = "linux"))
+        !LITE && cfg!(any(windows, target_os = "macos", target_os = "linux"))
     );
 
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(any(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        feature = "desktop-lite"
+    ))]
     {
         assert!(app.settings_groups(Section::Agents).is_empty());
         let _ = app.update(Message::Settings(Action::Open(Some(Section::Agents))));
@@ -2055,7 +2062,10 @@ fn agents_section_is_platform_gated_searchable_clear_and_never_persisted() {
         assert_ne!(app.settings.section, Section::Agents);
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     {
         // Reachable without Codex or any named model loaded.
         assert!(app.assistant_choices().models.is_empty());
@@ -2125,6 +2135,7 @@ fn agents_section_is_platform_gated_searchable_clear_and_never_persisted() {
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn agents_switch_is_accessible_toggles_allow_connections_and_fits_narrow_widths() {
@@ -2237,6 +2248,7 @@ fn settings_footer_distinguishes_saved_agents_only_and_mixed_search_results() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn agents_search_and_section_never_claim_saved_automatically() {
@@ -2295,7 +2307,7 @@ async fn agents_search_and_section_never_claim_saved_automatically() {
 
 /// Codex stays the default; Local shows its address and Test connection,
 /// hides Codex-only rows, and typing an address connects to nothing.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[tokio::test]
 async fn assistant_provider_switches_rows_without_connecting_while_typing() {
     use super::super::assistant::Action as Assistant;
@@ -2338,7 +2350,7 @@ async fn assistant_provider_switches_rows_without_connecting_while_typing() {
 
 /// Test connection reports failure and success inside Settings, as visible
 /// text and as the button's accessible value.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[tokio::test]
 async fn local_test_connection_shows_its_result_in_settings() {
     use super::super::assistant::Action as Assistant;

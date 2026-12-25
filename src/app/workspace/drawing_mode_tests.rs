@@ -153,13 +153,36 @@ mod lite {
         let _ = app.update(Message::Settings(settings_page::Action::Open(Some(
             settings_page::Section::Calculations,
         ))));
-        assert!(shows(&mut ui, &app, "settings-model-3d-method-auto"));
-        assert!(!shows(&mut ui, &app, "settings-mlip-low-memory"));
+        for id in ["settings-model-3d-method-auto", "settings-mlip-low-memory"] {
+            assert!(!shows(&mut ui, &app, id), "{id}");
+        }
         assert!(!app.settings.mlip.probing_hardware);
     }
 
     #[tokio::test]
-    async fn a_model_in_the_file_keeps_tilt_and_studio() {
+    async fn nothing_offers_the_assistant_agents_or_github() {
+        let mut app = ready();
+        let mut ui = window(&mut app).await;
+        for id in ["header-assistant", "status-github"] {
+            assert!(!shows(&mut ui, &app, id), "{id}");
+        }
+        let _ = app.update(Message::Commands(crate::app::command_palette::Action::Open));
+        for name in ["Assistant", "Assistant panel"] {
+            let listed = app.commands.catalog().iter().any(|c| c.name == name);
+            assert!(!listed, "{name}");
+        }
+        let _ = app.update(Message::Commands(
+            crate::app::command_palette::Action::Close,
+        ));
+        let _ = app.update(Message::Settings(settings_page::Action::Open(None)));
+        assert!(shows(&mut ui, &app, "settings-section-names"));
+        for id in ["settings-section-assistant", "settings-section-agents"] {
+            assert!(!shows(&mut ui, &app, id), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_in_the_file_keeps_tilt() {
         let mut app = ready();
         let mut ui = window(&mut app).await;
         let (doc, modeled, _) = crate::canvas::tilt::shown(reshiki::models3d::Display::Both);
@@ -174,28 +197,81 @@ mod lite {
         assert_eq!(cutting, shown, "MS Scissors moved the tools or the atoms");
         let _ = app.update(Message::Tool(Tool::Select));
 
-        let drawing = app.tab.id;
         app.set_selection(modeled.to_vec());
-        assert!(app.main_context_menu_action("Edit in 3D").is_some());
-        let _ = app.update(Message::Studio3d(
-            crate::app::studio3d::Action::OpenLinkedFromSelection,
-        ));
+        let _ = app.update(Message::Tool(Tool::Tilt));
+        assert_eq!(app.tool, Tool::Tilt);
+        assert_eq!(app.tab.doc, doc);
+    }
+
+    #[test]
+    fn a_saved_model_is_edited_in_full_reshiki() {
+        use crate::app::{files::feedback::full, studio3d::Action as Studio};
+        let mut app = ready();
+        let (doc, modeled, _) = crate::canvas::tilt::shown(reshiki::models3d::Display::Both);
+        app.tab.doc = doc.clone();
+        app.set_selection(modeled.to_vec());
+        assert!(app.main_context_menu_action("Edit in 3D").is_none());
+        assert!(app.main_context_menu_action(full::OPEN).is_some());
+        for action in [
+            Studio::OpenLinkedFromSelection,
+            Studio::OpenLinkedModel(modeled[0]),
+            Studio::ToggleStudio,
+        ] {
+            app.file_feedback = None;
+            let _ = app.update(Message::Studio3d(action));
+            assert!(app.file_feedback.is_some());
+            assert!(app.strip().all(|tab| tab.studio3d.is_none()));
+        }
+        assert_eq!(app.tab.doc, doc);
+        assert!(!app.tab.history.can_undo());
+    }
+
+    #[test]
+    fn nothing_builds_or_rebuilds_a_3d_model() {
+        use crate::app::models3d::Action;
+        use reshiki::models3d::Display;
+        let mut app = ready();
+        let (saved, modeled, plain) = crate::canvas::tilt::shown(Display::Both);
+        // Only a model that no longer matches its drawing can be updated.
+        let mut doc = saved.clone();
+        doc.atom_mut(modeled[1]).unwrap().element = "N".into();
+        assert!(doc.models[0].is_stale(&doc));
+        app.tab.doc = doc.clone();
+        for (atoms, action) in [
+            (modeled, Action::Update),
+            (modeled, Action::Regenerate),
+            (plain, Action::Show(Display::ThreeD)),
+            (plain, Action::Show(Display::Both)),
+        ] {
+            app.status.clear();
+            app.set_selection(atoms.to_vec());
+            let _ = app.update(Message::Models3d(action.clone()));
+            assert!(app.tab.model_job.is_none());
+            assert_eq!(app.status, "New 3D models need full ReShiki", "{action:?}");
+            assert_eq!(app.tab.doc, doc);
+        }
+        // A saved model still switches views.
+        app.tab.doc = saved;
+        app.set_selection(modeled.to_vec());
+        let _ = app.update(Message::Models3d(Action::Show(Display::ThreeD)));
+        assert_eq!(app.tab.doc.models[0].display, Display::ThreeD);
+    }
+
+    #[tokio::test]
+    async fn a_recovered_studio_tab_stays_reachable() {
+        let mut app = ready();
+        let mut ui = window(&mut app).await;
+        let drawing = app.tab.id;
+        app.tab.doc.add_atom("C", Default::default());
+        app.add_tab();
+        // Recovery adds the tab without going through the menus.
+        let _ = app.studio3d_action(crate::app::studio3d::Action::ToggleStudio);
         assert!(app.active_is_studio3d());
-        assert!(app.title().ends_with("— ReShiki Lite 3D"));
-        assert!(shows(&mut ui, &app, "header-studio-3d"));
+        let studio = app.tab.id;
         let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(drawing)));
         assert!(app.drawing_focus());
         ui.activate(&mut app, "header-studio-3d");
-        assert!(app.active_is_studio3d());
-        // From an empty drawing it goes back to that tab, not to a new Studio.
-        let studio = app.tab.id;
-        app.add_tab();
-        assert!(!app.active_is_studio3d());
-        ui.activate(&mut app, "header-studio-3d");
         assert_eq!(app.tab.id, studio);
-        let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(drawing)));
-        assert_eq!(app.tab.doc, doc);
-        assert!(!app.tab.history.can_undo());
     }
 
     #[test]

@@ -63,9 +63,18 @@ fn version_header(version: &str) -> anyhow::Result<String> {
 }
 
 fn main() -> anyhow::Result<()> {
-    println!("cargo:rerun-if-changed=packaging/windows/reshiki.rc");
-    println!("cargo:rerun-if-changed=assets/branding/reshiki.ico");
-    println!("cargo:rerun-if-changed=Cargo.toml");
+    // crates/lite builds the same sources without the GPU renderer.
+    let bin = env::var("CARGO_PKG_NAME").context("Missing Cargo package name")?;
+    println!("cargo:rustc-check-cfg=cfg(software_renderer)");
+    let root = if bin == "reshiki-lite" {
+        println!("cargo:rustc-cfg=software_renderer");
+        "../../"
+    } else {
+        ""
+    };
+    println!("cargo:rerun-if-changed={root}packaging/windows/reshiki.rc");
+    println!("cargo:rerun-if-changed={root}assets/branding/reshiki.ico");
+    println!("cargo:rerun-if-changed={root}Cargo.toml");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     if env::var("CARGO_CFG_TARGET_OS").context("Missing Cargo target OS")? == "windows"
         && env::var("CARGO_CFG_TARGET_ENV").context("Missing Cargo target environment")? == "msvc"
@@ -85,26 +94,28 @@ fn main() -> anyhow::Result<()> {
             compiler.args(["/d", "RESHIKI_LITE"]);
         }
         let status = compiler
-            .args(["/I", "assets/branding", "/I"])
+            .arg("/I")
+            .arg(format!("{root}assets/branding"))
+            .arg("/I")
             .arg(&output_dir)
             .arg("/fo")
             .arg(&resource)
-            .arg("packaging/windows/reshiki.rc")
+            .arg(format!("{root}packaging/windows/reshiki.rc"))
             .status()
             .context("Could not run the Windows resource compiler; select the MSVC developer environment")?;
         anyhow::ensure!(
             status.success(),
             "Could not compile the ReShiki Windows resources"
         );
-        println!("cargo:rustc-link-arg-bin=reshiki={}", resource.display());
+        println!("cargo:rustc-link-arg-bin={bin}={}", resource.display());
     }
     // The icon library is stored deflated; the Icons tool inflates it on first use.
-    let icons = "assets/icons/tabler-outline.tsv";
+    let icons = format!("{root}assets/icons/tabler-outline.tsv");
     println!("cargo:rerun-if-changed={icons}");
     let out = PathBuf::from(env::var_os("OUT_DIR").context("Missing build output directory")?);
     fs::write(
         out.join("tabler-outline.tsv.deflate"),
-        miniz_oxide::deflate::compress_to_vec(&fs::read(icons)?, 10),
+        miniz_oxide::deflate::compress_to_vec(&fs::read(&icons)?, 10),
     )?;
     // The browser editor runs InChI on the page's thread; give it the desktop
     // InChI worker's 32 MiB stack rather than wasm's default 1 MiB.

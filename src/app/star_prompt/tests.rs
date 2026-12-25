@@ -517,12 +517,13 @@ fn menus_and_panels_keep_the_toast_away() {
     type Open = fn(&mut App);
     let cases: &[(&str, Open)] = &[
         ("Tabs ▾ menu", |app| app.tabs.menu = true),
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         ("GitHub menu", |app| app.github.menu = true),
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         ("GitHub sign-in", |app| {
             app.github.dialog = Some(crate::app::github::Dialog::SignIn);
         }),
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         ("Assistant menu", |app| {
             app.assistant.menu = Some(crate::app::assistant::Menu::Models);
         }),
@@ -573,7 +574,7 @@ fn the_second_ask_or_a_star_ends_the_asks() {
 }
 
 #[tokio::test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 async fn the_first_github_sign_in_asks_once_more_even_after_not_now() {
     use crate::app::github::{Account, Action as GitHubAction, Dialog};
     use iced::futures::StreamExt;
@@ -631,7 +632,7 @@ async fn the_first_github_sign_in_asks_once_more_even_after_not_now() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 fn someone_who_starred_on_github_is_never_asked() {
     let (mut app, _dir) = app_with(asking(day("2026-01-01")));
     sign_in(&mut app);
@@ -652,7 +653,7 @@ fn someone_who_starred_on_github_is_never_asked() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 fn a_sign_in_ask_waits_for_the_dialog_and_covers_a_due_usage_ask() {
     let (mut app, _dir) = app_with(asking(today() - Days::new(1)));
     sign_in(&mut app);
@@ -676,7 +677,7 @@ fn a_sign_in_ask_waits_for_the_dialog_and_covers_a_due_usage_ask() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 fn a_one_click_star_thanks_and_records_the_confirmed_star() {
     let (mut app, _dir) = app_with(asking(day("2026-01-01")));
     assert_eq!(app.star_link(), ("★ Star on GitHub ↗".to_owned(), None));
@@ -700,7 +701,7 @@ fn a_one_click_star_thanks_and_records_the_confirmed_star() {
 }
 
 /// Signed in as @octo, to a GitHub that nothing reaches.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 fn sign_in(app: &mut App) {
     use reshiki::github::{client::Client, config::Endpoints};
     let closed = "http://127.0.0.1:9".to_owned();
@@ -717,7 +718,7 @@ fn sign_in(app: &mut App) {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 fn a_denied_star_can_be_retried_and_other_errors_can_fall_back() {
     use reshiki::github::Error;
     assert_eq!(
@@ -752,7 +753,7 @@ fn a_denied_star_can_be_retried_and_other_errors_can_fall_back() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 fn about_asks_github_once_per_sign_in_whether_it_is_starred() {
     use crate::app::updates::Action::Show;
     use reshiki::github::Error;
@@ -794,7 +795,7 @@ fn about_asks_github_once_per_sign_in_whether_it_is_starred() {
 }
 
 #[test]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 fn the_palette_stars_as_about_does_until_it_is_starred() {
     let row = |app: &App| {
         let found = crate::app::command_palette::catalog::build(app)

@@ -84,19 +84,25 @@ change to the drawing. An empty drawing shows a sample structure instead. See
 ## ReShiki Lite
 
 [ReShiki Lite](development.md#build-reshiki-lite) is a separate desktop app
-for 2D drawing. It opens with a short palette of drawing tools. If you pick
-another tool through Search or a shortcut, its button appears while you use
-it. Lite keeps its own settings and recovery drafts.
+for 2D drawing, built from the same drawing and chemistry code as full
+ReShiki. It opens with a short palette of drawing tools. If you pick another
+tool through Search or a shortcut, its button appears while you use it. Lite
+keeps its own settings and recovery drafts.
 
 To draw a molecule from a name, open **Add**, type `ethanol` in the search
 box and choose **Insert ethanol · from name**. For a preview, press **Ctrl+I**
 (**Command+I** on Mac) and choose **Name**. [Name lookup](chemical-naming-rust.md#insert-a-structure-from-a-name)
-works offline for names the local parser recognizes.
+works offline for names the local parser recognizes. Select a molecule and
+open **Properties → Identity** for its name, formula and molecular weight,
+also offline.
+
+### Saved models and results
 
 You can open a full ReShiki `.rsk` file in Lite. Existing 3D models and saved
-results stay available. Editing a separate drawing on the same page preserves
-those results when you save. Changing the structure used in a calculation can
-make its results out of date.
+results stay available, and you can switch a saved model between its 2D and 3D
+views. Editing a separate drawing on the same page preserves those results
+when you save. Changing the structure used in a calculation can make its
+results out of date.
 
 Lite can draw molecular orbitals from saved coefficients. In full ReShiki,
 open **Orbitals** for the xTB result and choose **Appearance → Pin to model**
@@ -106,9 +112,30 @@ level alone doesn't save its shape. For a reaction path, turn on
 **Make lighter** keeps orbitals placed on the drawing and can discard
 intermediate steps and path orbital data.
 
-Open the file in full ReShiki to run xTB or MLIP, start a new 3D model or use
-the full palette. Lite has no switch to the full workspace or automatic
-updates. The **2D drawing mode** setting above belongs to full ReShiki.
+### Continue in full ReShiki
+
+Use full ReShiki to run xTB or MLIP, make or update a 3D model, edit in 3D
+Studio, connect to GitHub or use the assistant. The **2D drawing mode** setting
+above belongs to full ReShiki, and Lite has no switch to the full workspace.
+
+1. Save the drawing as an `.rsk` file.
+2. Search for **Open in Full ReShiki**. The command is also on the menu when
+   you right-click a saved 3D model.
+
+Full ReShiki opens the saved file and Lite keeps its tab open. If the drawing
+has unsaved edits, Lite doesn't send it and offers **Save as…** instead. If
+full ReShiki is not found, Lite links to the install guide. You can also open
+the file from full ReShiki yourself.
+
+### Command line and updates
+
+`reshiki-lite --cli` runs the [command line](agent-cli.md) without a window.
+Its `calculate` command and other work that needs xTB or MLIP require full
+ReShiki. So do `--cli skill` and `--mcp`, which stop with an error because Lite
+has no MCP server or agent connections.
+
+Lite does not check for updates or install them. To update it, replace the app
+with a newer build. **Releases** in About opens the downloads for full ReShiki.
 
 ## Limits
 

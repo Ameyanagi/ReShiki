@@ -2,6 +2,7 @@ use super::*;
 use crate::canvas::Edit;
 use reshiki::document::Point;
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in real widget focus and hover-delete check"]
 async fn focused_text_field_keeps_delete_keys_away_from_hovered_bonds() {

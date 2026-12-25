@@ -288,10 +288,16 @@ const RENDER: CommandSpec = CommandSpec {
 const RENDER_ORBITAL: CommandSpec = CommandSpec {
     name: "render-orbital",
     summary: "Render a molecular orbital surface to SVG or PNG",
+    #[cfg(not(feature = "desktop-lite"))]
     usage: "reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
     [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
     [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
     [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]",
+    // ReShiki Lite has no xTB, so it takes neither XYZ input nor its options.
+    #[cfg(feature = "desktop-lite")]
+    usage: "reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]",
     options: &[
         OptionSpec {
             flag: "-o",
@@ -356,6 +362,7 @@ const RENDER_ORBITAL: CommandSpec = CommandSpec {
             default: Some(|| json!(super::args::DEFAULT_ORBITAL_PNG_SIZE)),
             ..QC_OPTION
         },
+        #[cfg(not(feature = "desktop-lite"))]
         OptionSpec {
             flag: "--method",
             value: Some("METHOD"),
@@ -363,14 +370,20 @@ const RENDER_ORBITAL: CommandSpec = CommandSpec {
             default: Some(|| json!("gfn2")),
             ..QC_OPTION
         },
+        #[cfg(not(feature = "desktop-lite"))]
         CHARGE_OPTION,
+        #[cfg(not(feature = "desktop-lite"))]
         UHF_OPTION,
+        #[cfg(not(feature = "desktop-lite"))]
         ALPB_OPTION,
     ],
     tools: &[],
     operand: Some(Operand {
         name: "FILE",
+        #[cfg(not(feature = "desktop-lite"))]
         help: "Read a ReShiki .rsk with orbital results or the first frame of a .xyz structure.",
+        #[cfg(feature = "desktop-lite")]
+        help: "Read a ReShiki .rsk with saved orbital coefficients.",
         sets: None,
     }),
     body: render_orbital_help,
@@ -1475,6 +1488,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     INFO,
     TOOLS,
     SCHEMA,
+    #[cfg(not(feature = "desktop-lite"))]
     SKILL,
     HELP,
 ];
@@ -1756,12 +1770,21 @@ Options:
 }
 
 fn render_orbital_help() -> String {
-    format!(
-        "Usage: {}\n\n\
+    let input = if cfg!(feature = "desktop-lite") {
+        "\
+Draw one orbital from the coefficients saved with a single-geometry .rsk\n\
+result. ReShiki Lite cannot calculate missing coefficients or read XYZ\n\
+files. If full ReShiki can show the orbital, select it there and choose\n\
+Appearance → Pin to model, or place it on the drawing. Then save the .rsk.\n"
+    } else {
+        "\
 Draw one orbital from a single-geometry .rsk result or calculate the first\n\
 frame of an XYZ file with xTB. The calculation options --method, --charge,\n\
 --uhf and --alpb apply only to XYZ input. When a saved xTB result has no\n\
-coefficient rows, xTB recomputes them. Stored rows render in any build.\n\n\
+coefficient rows, xTB recomputes them. Stored rows render in any build.\n"
+    };
+    format!(
+        "Usage: {}\n\n{input}\n\
 After writing the image, print one JSON line with file, orbital, spin,\n\
 energy_ev, iso and recomputed.\n\n{}",
         RENDER_ORBITAL.usage,

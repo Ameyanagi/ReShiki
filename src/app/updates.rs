@@ -268,7 +268,7 @@ impl App {
                     // About replaces either filter of the unified palette.
                     self.help_open &= !open;
                     self.commands.open &= !open;
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     if open {
                         return self.star_about_opened();
                     }

@@ -117,7 +117,7 @@ pub(super) struct DocumentTab {
     /// mapping thumbnail and an agent edit's snapshot.
     pub(super) label_generation: u64,
     /// Receipts of agent edits to this drawing, for retries.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     pub(super) agent_receipts: super::agent::Receipts,
     pub(super) chemistry_notice: Option<String>,
     pub(super) stereo_notes: Vec<reshiki::chemistry::stereo_lint::Note>,
@@ -301,7 +301,7 @@ impl DocumentTab {
             labels_dirty: false,
             label_refresh: Default::default(),
             label_generation: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             agent_receipts: Default::default(),
             chemistry_notice: None,
             stereo_notes: vec![],

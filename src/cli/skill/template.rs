@@ -473,5 +473,5 @@ fn longest_backtick_run(text: &str) -> usize {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "desktop-lite")))]
 mod tests;

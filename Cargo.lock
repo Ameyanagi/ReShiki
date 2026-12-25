@@ -4879,6 +4879,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "reshiki-lite"
+version = "0.18.0"
+dependencies = [
+ "accesskit",
+ "anyhow",
+ "ashpd 0.11.1",
+ "base64 0.22.1",
+ "cfb",
+ "chrono",
+ "directories-next",
+ "gif 0.14.2",
+ "iced",
+ "iced_runtime",
+ "image",
+ "miniz_oxide 0.8.9",
+ "nazuchem-ir",
+ "nazuchem-kernel",
+ "nazuchem-n2s",
+ "nazuchem-s2n",
+ "notify",
+ "open",
+ "png 0.17.16",
+ "reqwest",
+ "reshiki-agent",
+ "reshiki-chemistry",
+ "reshiki-geometry",
+ "reshiki-io",
+ "reshiki-linux",
+ "reshiki-macos",
+ "reshiki-mlip",
+ "reshiki-model",
+ "reshiki-optimize",
+ "reshiki-process",
+ "reshiki-process-heap",
+ "reshiki-windows",
+ "reshiki-xtb-jobs",
+ "reshiki-xtb-worker",
+ "resvg",
+ "rfd",
+ "roxmltree 0.20.0",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "swash",
+ "sys-locale",
+ "tempfile",
+ "thiserror 2.0.20",
+ "time",
+ "tokio",
+ "ttf-parser",
+ "unicode-segmentation",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "reshiki-macos"
 version = "0.1.0"
 dependencies = [

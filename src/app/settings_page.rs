@@ -63,13 +63,13 @@ impl Section {
     ];
 
     /// The browser editor has no local assistant and updates with its page;
-    /// ReShiki Lite has no updater;
-    /// live agent connections are available on macOS and Linux.
+    /// ReShiki Lite has no assistant, agent connections or updater;
+    /// live agent connections need a desktop platform.
     fn shown(self) -> bool {
         match self {
-            Self::Assistant => !cfg!(target_arch = "wasm32"),
+            Self::Assistant => !cfg!(target_arch = "wasm32") && !LITE,
             Self::Updates => !cfg!(target_arch = "wasm32") && !LITE,
-            Self::Agents => cfg!(any(windows, target_os = "macos", target_os = "linux")),
+            Self::Agents => !LITE && cfg!(any(windows, target_os = "macos", target_os = "linux")),
             _ => true,
         }
     }
@@ -392,7 +392,11 @@ pub(super) struct State {
     pub(super) mlip: super::mlip::State,
     /// Overrides [`crate::attach::enabled`] in settings tests so they never
     /// open a real attach socket.
-    #[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(all(
+        test,
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     agent_connections_override: Option<bool>,
 }
 
@@ -649,7 +653,7 @@ impl App {
     /// Whether the section's preferences are the built-in ones.
     fn at_defaults(&self, section: Section) -> bool {
         match section {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.assistant_at_defaults(),
             Section::Agents => true,
             Section::Updates => self.update_preferences() == Default::default(),
@@ -670,7 +674,7 @@ impl App {
         };
         self.error = false;
         match section {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.restore_assistant_defaults(),
             Section::Updates => return self.restore_update_defaults(),
             _ => {
@@ -790,9 +794,12 @@ impl App {
     fn section_error(&self, section: Section) -> Option<&str> {
         match section {
             Section::Updates => self.updates.error(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.assistant_choices().save_error,
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            #[cfg(all(
+                any(windows, target_os = "macos", target_os = "linux"),
+                not(feature = "desktop-lite")
+            ))]
             Section::Agents => (self.error && self.status.starts_with("Agents cannot connect"))
                 .then_some(self.status.as_str()),
             _ => None,
@@ -1144,33 +1151,30 @@ impl App {
                 vec![(None, items)]
             }
             Section::Calculations => {
-                #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-                let mut groups = vec![(
-                    None,
-                    vec![
-                        Item::choice(
-                            "Energy unit",
-                            "Relative energies in calculation results and exports.",
-                            choices(
-                                "settings-energy-unit",
-                                &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
-                                a.energy_unit,
-                                |unit| Message::Settings(Action::EnergyUnit(unit)),
-                            ),
-                        ),
-                        Item::choice(
-                            "3D model method",
-                            "For new models shown as 3D or Both. Auto starts with MMFF94s and falls back to UFF when needed.",
-                            choices(
-                                "settings-model-3d-method",
-                                &Model3dMethod::ALL
-                                    .map(|method| (method, method.label().to_owned())),
-                                a.model_3d_method,
-                                |method| Message::Settings(Action::Model3dMethod(method)),
-                            ),
-                        ),
-                    ],
+                let mut items = vec![Item::choice(
+                    "Energy unit",
+                    "Relative energies in calculation results and exports.",
+                    choices(
+                        "settings-energy-unit",
+                        &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
+                        a.energy_unit,
+                        |unit| Message::Settings(Action::EnergyUnit(unit)),
+                    ),
                 )];
+                if !LITE {
+                    items.push(Item::choice(
+                        "3D model method",
+                        "For new models shown as 3D or Both. Auto starts with MMFF94s and falls back to UFF when needed.",
+                        choices(
+                            "settings-model-3d-method",
+                            &Model3dMethod::ALL.map(|method| (method, method.label().to_owned())),
+                            a.model_3d_method,
+                            |method| Message::Settings(Action::Model3dMethod(method)),
+                        ),
+                    ));
+                }
+                #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+                let mut groups = vec![(None, items)];
                 // ReShiki Lite has no engine for these to set up.
                 #[cfg(not(target_arch = "wasm32"))]
                 if !LITE {
@@ -1619,7 +1623,7 @@ impl App {
         column![strip, note].spacing(6).into()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     fn assistant_items(&self) -> Vec<Item<'_>> {
         use super::assistant::Action;
         /// A model choice; `None` is the default model.
@@ -1761,12 +1765,15 @@ impl App {
         ]
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
     fn assistant_items(&self) -> Vec<Item<'_>> {
         Vec::new()
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     fn agent_connections_enabled(&self) -> bool {
         #[cfg(test)]
         if let Some(enabled) = self.settings.agent_connections_override {
@@ -1775,7 +1782,10 @@ impl App {
         crate::attach::enabled()
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     fn agent_groups(&self) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
         let enabled = self.agent_connections_enabled();
         vec![(
@@ -1790,7 +1800,10 @@ impl App {
         )]
     }
 
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(any(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        feature = "desktop-lite"
+    ))]
     fn agent_groups(&self) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
         Vec::new()
     }

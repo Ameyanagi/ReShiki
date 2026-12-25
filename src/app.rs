@@ -26,13 +26,16 @@ macro_rules! message_from {
 
 mod abbreviations;
 mod accessibility;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub(crate) mod agent;
 pub(crate) mod animation;
 mod arcs;
 mod arrow_labels;
 mod arrows;
-#[cfg_attr(target_arch = "wasm32", path = "app/assistant_browser.rs")]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "desktop-lite"),
+    path = "app/assistant_browser.rs"
+)]
 mod assistant;
 mod atom_edits;
 mod atom_labels;
@@ -83,7 +86,7 @@ mod gates;
 mod generic;
 #[cfg(not(target_arch = "wasm32"))]
 mod gif_export;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 mod github;
 mod graphics;
 mod help;
@@ -224,8 +227,8 @@ pub enum InspectorTab {
     Export,
     /// A GitHub drawing's saves and commits.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", all(feature = "desktop-lite", not(test))),
+        expect(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Versions,
 }
@@ -238,7 +241,7 @@ pub enum Message {
     LinuxClipboardWindow(iced::window::Id),
     Accessibility(accessibility::Action),
     /// A request from an attached agent, or the user's answer about its access.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     Agent(agent::Action),
     ContextMenu(context_menu::Action),
     StyleMenu(color_popover::Action),
@@ -248,7 +251,7 @@ pub enum Message {
     Nmr(nmr::Action),
     Updates(updates::Action),
     Star(star_prompt::Action),
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     GitHub(github::Action),
     Reaction(reactions::Action),
     Mapping(reaction_mapping::Action),
@@ -569,7 +572,7 @@ enum Pending {
 
 pub struct App {
     accessibility: accessibility::State,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     agent: agent::State,
     /// A pointer gesture on the drawing, which agent edits wait for.
     canvas_pointer: canvas::Pointer,
@@ -580,7 +583,7 @@ pub struct App {
     style_menu: Option<color_popover::Menu>,
     updates: updates::State,
     star: star_prompt::State,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     github: github::State,
     theme_library: theme_files::State,
     palette: Option<palettes::Family>,
@@ -752,7 +755,7 @@ impl App {
         // A file import has no engine job, and its result for the old epoch is ignored.
         self.tab.busy = false;
         self.tab.reading_files = 0;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
         #[cfg(not(target_arch = "wasm32"))]
@@ -803,11 +806,14 @@ impl App {
         let recovery_root = recovery
             .as_ref()
             .and_then(|r| r.session.parent().map(PathBuf::from));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         agent::install();
         // RESHIKI_ATTACH=1 opts in at startup; Settings › Agents turns the
-        // listener on and off at runtime.
-        #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), not(test)))]
+        // listener on and off at runtime. ReShiki Lite has no listener.
+        #[cfg(all(
+            any(windows, target_os = "macos", target_os = "linux"),
+            not(any(test, feature = "desktop-lite"))
+        ))]
         if std::env::var_os(crate::attach::ENABLE_VARIABLE).is_some_and(|value| value == "1")
             && let Err(error) = crate::attach::start("ReShiki")
         {
@@ -815,14 +821,14 @@ impl App {
         }
         let mut app = Self {
             accessibility: accessibility::State::default(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             agent: agent::State::default(),
             canvas_pointer: canvas::Pointer::default(),
             tab: DocumentTab::new(recovery, appearance.canvas_theme),
             tabs: tabs::State::new(recovery_root),
             updates: updates::State::new(),
             star: star_prompt::State::load(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             github: github::State::new(),
             theme_library,
             palette: None,
@@ -942,7 +948,7 @@ impl App {
         #[cfg(any(windows, target_os = "linux"))]
         let task = task.chain(Task::done(Message::Desktop(desktop::Action::Ready)));
         let update_check = app.update_action(updates::Action::Check(false));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let update_check = Task::batch([update_check, app.github_start()]);
         app.sync_keyboard_drawing();
         let libraries = app.load_piece_libraries();
@@ -958,9 +964,9 @@ impl App {
                 crate::branding::NAME
             );
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let repo = self.github_title();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let repo = None;
         window_title(&self.document_name(), repo, self.tab.shown_dirty())
     }
@@ -990,7 +996,7 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             accessibility::subscription(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             agent::subscription(),
             self.pdf_copy_subscription(),
             #[cfg(any(windows, target_os = "linux"))]
@@ -1040,7 +1046,7 @@ impl App {
                         return Some(message);
                     }
                     // Back in the window: may read-only repositories be sent to now?
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     if matches!(event, iced::window::Event::Focused) {
                         return Some(Message::GitHub(github::Action::Focused));
                     }
@@ -1159,7 +1165,7 @@ impl App {
     /// Shows a stored drawing, such as a version from GitHub, in place of this
     /// one as one undoable edit. It comes back exactly as stored: an edit's
     /// repairs would place its captions against the drawing it replaces.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     fn replace_with_stored(&mut self, stored: Document) {
         self.tab.selected.clear();
         self.tab
@@ -1475,7 +1481,7 @@ impl App {
             return self.star_action(action);
         }
         // GitHub's messages change no drawing directly; see github.rs.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if let Message::GitHub(action) = message {
             let task = self.github_action(action);
             // Resolving a conflict can bring another drawing forward. The
@@ -1546,7 +1552,7 @@ impl App {
         self.xtb_finish_pending_scheme();
         self.xtb_clear_selection_hint();
         let document_changed = document != (self.tab.id, self.tab.file_epoch);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if document_changed {
             task = Task::batch([task, self.agent_follow_front()]);
         }
@@ -1621,7 +1627,7 @@ impl App {
             ]);
         }
         // Versions follows the drawing in front.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let task = Task::batch([task, self.github_follow()]);
         task
     }
@@ -1728,7 +1734,7 @@ impl App {
         }
         // Agent requests check the app's state themselves (see agent.rs), so
         // no gate may drop their tickets. `update` still runs its tail.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if let Message::Agent(action) = message {
             // The user's own actions change the banner or the access list, so
             // the native tree follows; requests refresh it where they do.
@@ -2075,11 +2081,11 @@ impl App {
                 if self.prompt.is_some() {
                     Some(prompt::modal_key)
                 } else if github {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     {
                         Some(self.github_keys())
                     }
-                    #[cfg(target_arch = "wasm32")]
+                    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
                     None
                 } else if self.recovery_manager.open() {
                     Some(recovery_manager::modal_key)
@@ -2122,11 +2128,11 @@ impl App {
                     None
                 },
                 if github {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     {
                         Some(github::leftover_key)
                     }
-                    #[cfg(target_arch = "wasm32")]
+                    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
                     None
                 } else if self.tab.equipment_authoring.is_some() {
                     Some(equipment_authoring::leftover_key)
@@ -2159,16 +2165,16 @@ impl App {
 impl App {
     /// Whether a GitHub dialog owns input.
     fn github_dialog(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.github.dialog_open();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         false
     }
     /// The GitHub dialog, on the desktop.
     fn with_github_dialog<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.with_github(content);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         content
     }
 }

@@ -588,7 +588,7 @@ impl App {
                     state.hovered.clear();
                     let paths = std::mem::take(&mut state.dropped);
                     // A dropped github.com link opens.
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     if let Some(task) = self.github_dropped(&paths) {
                         return task;
                     }

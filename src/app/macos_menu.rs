@@ -231,6 +231,7 @@ define_commands! {
     PanelPredict = 312,
     PanelDrawingStyle = 313,
     PanelPages = 314,
+    #[cfg(not(feature = "desktop-lite"))]
     PanelAssistant = 315,
     ToggleGrid = 316,
     ToggleRulers = 317,
@@ -497,6 +498,7 @@ pub(crate) fn menu_spec() -> Vec<MenuSection> {
                         cmd(Command::PanelPredict, "Predict", None),
                         cmd(Command::PanelDrawingStyle, "Drawing Style", None),
                         cmd(Command::PanelPages, "Pages", None),
+                        #[cfg(not(feature = "desktop-lite"))]
                         cmd(Command::PanelAssistant, "Assistant", None),
                     ],
                 },
@@ -808,6 +810,7 @@ pub(super) fn resolve(app: &App, command: Command) -> Dispatch {
         Command::PanelPredict => one(Message::Inspector(InspectorTab::Predict)),
         Command::PanelDrawingStyle => one(Message::Inspector(InspectorTab::DrawingStyle)),
         Command::PanelPages => one(Message::Inspector(InspectorTab::Pages)),
+        #[cfg(not(feature = "desktop-lite"))]
         Command::PanelAssistant => one(Message::Inspector(InspectorTab::Assistant)),
         Command::ToggleGrid => one(Message::View(view_settings::Action::Grid)),
         Command::ToggleRulers => one(Message::Shortcut(shortcuts::Action::Rulers)),

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -10,55 +11,60 @@ from pathlib import Path
 import build_release as release
 from build_inchi_helper import INCHI_VERSION
 
+COMMAND = ("-p", "reshiki-lite", "--bin", "reshiki-lite", "--locked", "--no-default-features")
+COMMAND += ("--features", "desktop-lite", "--message-format=json-render-diagnostics")
+# Only Full uses these packages: its GPU renderer, MCP server and xTB engine.
+FULL_ONLY = re.compile(r"reshiki|reshiki-mcp|rmcp|iced_wgpu|cryoglyph|naga|wgpu(-.+)?|axtb(-.+)?")
+ENGINE_FEATURES = {"reshiki-xtb-worker": {"engine", "mlip"}, "reshiki-mlip": {"engine"}}
 
-def lite_executable(messages: str) -> Path:
-    """Use the artifact Cargo just built, including its resolved dependency features."""
-    binary = None
+
+def package_name(package_id: str) -> str:
+    """Cargo leaves the name out of an ID whose source already ends with it."""
+    source, _, fragment = package_id.partition("#")
+    name, separator, _ = fragment.rpartition("@")
+    return name if separator else source.partition("?")[0].rpartition("/")[2]
+
+
+def lite_build(messages: str) -> tuple[str | None, set[str]]:
+    """Return the executable (None after a check) and the IDs of all compiled packages."""
+    packages = set()
+    lite = None
     for message in map(json.loads, messages.splitlines()):
         if message["reason"] != "compiler-artifact":
             continue
-        name = message["target"]["name"]
+        name = package_name(message["package_id"])
         features = set(message["features"])
-        if (
-            name == "axtb_driver"
-            or (name == "reshiki_xtb_worker" and features & {"engine", "mlip"})
-            or (name == "reshiki_mlip" and "engine" in features)
-        ):
-            raise ValueError(f"ReShiki Lite cannot include the {name} calculation engine")
-        if name == "reshiki" and message["executable"] and "desktop-lite" in features:
-            binary = Path(message["executable"])
-    if binary is None:
+        if FULL_ONLY.fullmatch(name) or features & ENGINE_FEATURES.get(name, set()):
+            raise ValueError(f"ReShiki Lite cannot include {name} (features: {sorted(features)})")
+        packages.add(message["package_id"])
+        if name == message["target"]["name"] == "reshiki-lite" and "desktop-lite" in features:
+            lite = message
+    if lite is None:
         raise ValueError("Cargo did not produce the ReShiki Lite executable")
-    return binary
+    return lite["executable"], packages
+
+
+def cargo(*command):
+    result = release.run(["cargo", *command], cwd=release.ROOT, stdout=subprocess.PIPE, text=True)
+    return lite_build(result.stdout)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=release.ROOT / "dist")
-    args = parser.parse_args()
-    target = release.host_target()
-    system, arch = release.release_platform(target)
-    build = release.run(
-        [
-            "cargo",
-            "build",
-            "--locked",
-            "-p",
-            "reshiki",
-            "--bin",
-            "reshiki",
-            "--profile",
-            "lite",
-            "--no-default-features",
-            "--features",
-            "desktop-lite",
-            "--message-format=json-render-diagnostics",
-        ],
-        cwd=release.ROOT,
-        stdout=subprocess.PIPE,
-        text=True,
+    parser.add_argument(
+        "--check", action="store_true", help="Lint the isolated package without building an archive"
     )
-    source = lite_executable(build.stdout)
+    args = parser.parse_args()
+    if args.check:
+        _, packages = cargo("clippy", *COMMAND, "--", "-D", "warnings")
+        print(f"ReShiki Lite passed with {len(packages)} packages and no Full-only components.")
+        return
+    system, arch = release.release_platform(release.host_target())
+    executable, packages = cargo("build", *COMMAND, "--profile", "lite")
+    if executable is None:
+        raise ValueError("Cargo did not link the ReShiki Lite executable")
+    source = Path(executable)
     release.verify_binary(source, system, arch)
     name = f"reshiki-lite-{release.version()}-{system}-{arch}"
     with tempfile.TemporaryDirectory(prefix="ReShiki Lite ") as staging:
@@ -73,7 +79,7 @@ def main():
             resources = folder
             binary = folder / ("reshiki-lite.exe" if system == "windows" else "reshiki-lite")
         shutil.copy2(source, binary)
-        release.notices(resources / "Licenses", ("desktop-lite",), target=target)
+        release.notices(resources / "Licenses", packages=packages)
         if system == "macos":
             release.run(["codesign", "--force", "--sign", "-", app])
             release.run(["codesign", "--verify", "--strict", app])

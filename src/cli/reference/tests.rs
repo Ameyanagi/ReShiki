@@ -17,6 +17,7 @@ fn documented_app_version_strips_only_the_nightly_suffix() {
     assert_eq!(documented_app_version("0.15.0-rc.1"), "0.15.0-rc.1");
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn the_agent_reference_is_current() {
     assert_eq!(
@@ -38,6 +39,7 @@ fn documented_and_compiled_commands_match_the_build() {
                 )
         })
         .map(|spec| spec.name)
+        .filter(|name| cfg!(not(feature = "desktop-lite")) || *name != "skill")
         .collect();
     let compiled: Vec<_> = COMMANDS.iter().map(|spec| spec.name).collect();
     assert_eq!(compiled, documented);

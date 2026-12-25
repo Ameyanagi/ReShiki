@@ -458,7 +458,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "tools" if rest.is_empty() => Ok(Command::Tools),
         "tools" => Err("tools takes no arguments".into()),
         "schema" => schema(&options(spec, rest)?),
-        "skill" => skill(&options(spec, rest)?),
+        "skill" if cfg!(not(feature = "desktop-lite")) => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
         "ts" if has_ts_option(spec, rest, "--animate") => {
@@ -1713,6 +1713,10 @@ fn pieces_check(files: &[OsString]) -> Result<Command, String> {
 
 /// The usage message for a command name that is not in the table.
 fn unknown_command(name: &str) -> String {
+    if cfg!(feature = "desktop-lite") && name == "skill" {
+        return "skill needs full ReShiki. ReShiki Lite has no MCP server for agents to use."
+            .into();
+    }
     format!("unknown command `{name}`; run `reshiki --cli help`")
 }
 

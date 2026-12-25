@@ -127,6 +127,7 @@ async fn search_header_fits_and_opens_a_focused_palette() {
                 "header-check",
                 "header-cleanup",
                 "header-cleanup-options",
+                #[cfg(not(feature = "desktop-lite"))]
                 "header-assistant",
                 "header-settings",
                 "header-inspector",

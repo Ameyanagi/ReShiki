@@ -6,8 +6,9 @@
 //! so is each turn or resize of a model on the canvas.
 use super::icons::{Glyph, Icon};
 use super::workspace::{accessible_command, control, error_text, muted_text};
-use super::{App, Message, document_tab::TabId, inspector::Section};
+use super::{App, Message, document_tab::TabId, inspector::Section, studio3d::EDIT_MODEL};
 use crate::appearance::Model3dMethod;
+use crate::branding::LITE;
 use crate::canvas::Edit;
 use iced::widget::{Space, canvas, column, row, slider, text};
 use iced::{Alignment, Element, Length, Task};
@@ -702,6 +703,12 @@ impl App {
         reaction: Option<u64>,
         method: Model3dMethod,
     ) -> Task<Message> {
+        // Every new or rebuilt model starts here. ReShiki Lite only shows saved ones.
+        if LITE {
+            self.status = "New 3D models need full ReShiki".into();
+            self.error = false;
+            return Task::none();
+        }
         let (atoms, display) = match stages::source(&self.tab.doc, atoms, display, generation) {
             Ok(Some(source)) => source,
             Ok(None) => return Task::none(),
@@ -1250,6 +1257,12 @@ impl App {
                     super::xtb::palette::Action::RecalculateMolecule,
                 )),
             )
+        } else if LITE {
+            (
+                EDIT_MODEL,
+                EDIT_MODEL,
+                Message::Studio3d(super::studio3d::Action::OpenLinkedFromSelection),
+            )
         } else {
             (
                 "Update the model from the current structure",
@@ -1287,6 +1300,8 @@ impl App {
         };
         let label = if recalculate {
             "Recalculate (rebuilds the 3D model)"
+        } else if LITE {
+            EDIT_MODEL
         } else {
             "Update model"
         };
@@ -1435,7 +1450,7 @@ impl App {
             });
             if chemical.count() == selected.len() {
                 body = body.push(
-                    accessible_command("structure-open-studio-3d", "Edit in 3D", "Edit in 3D")
+                    accessible_command("structure-open-studio-3d", EDIT_MODEL, EDIT_MODEL)
                         .on_press_maybe(self.can_open_model_in_studio().then_some(
                             Message::Studio3d(super::studio3d::Action::OpenLinkedFromSelection),
                         )),
@@ -1829,7 +1844,7 @@ impl App {
             ]
             .spacing(10);
         }
-        if !model.is_file_derived() {
+        if !LITE && !model.is_file_derived() {
             body = body.push(
                 accessible_command(
                     "model-regenerate",
@@ -1856,13 +1871,16 @@ impl App {
                 ),
             );
         }
-        body = body.push(
-            accessible_command(
-                "model-open-studio-3d",
+        let (name_3d, label_3d) = if LITE {
+            (EDIT_MODEL, EDIT_MODEL)
+        } else {
+            (
                 "Edit this 3D structure, unit cell, supercell, or MLIP calculation in a linked 3D Studio tab",
                 "Open in ReShiki 3D…",
             )
-            .on_press_maybe(
+        };
+        body = body.push(
+            accessible_command("model-open-studio-3d", name_3d, label_3d).on_press_maybe(
                 self.can_open_model_in_studio().then_some(Message::Studio3d(
                     super::studio3d::Action::OpenLinkedFromSelection,
                 )),

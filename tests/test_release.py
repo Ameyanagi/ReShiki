@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_lite import lite_executable
+from build_lite import lite_build
 from build_release import (
     archive,
     bundle_metadata,
@@ -43,33 +43,75 @@ AXTB_DRIVER = dict(name="axtb-driver", version="0.2.0", source=axtb_locked_sourc
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_lite_package_requires_the_drawing_build_and_excludes_both_engines(self):
-        def artifact(name, features, executable=None):
+    def test_lite_package_requires_its_own_binary_and_excludes_full_components(self):
+        workspace = "path+file:///work/ReShiki"
+        registry = "registry+https://github.com/rust-lang/crates.io-index"
+
+        def artifact(package_id, target, features=(), executable=None):
             return json.dumps(
                 dict(
                     reason="compiler-artifact",
-                    target=dict(name=name),
+                    package_id=package_id,
+                    target=dict(name=target),
                     features=features,
                     executable=executable,
                 )
             )
 
-        lite = artifact("reshiki", ["desktop-lite"], "target/lite/reshiki")
-        worker = artifact("reshiki_xtb_worker", [])
-        self.assertEqual(lite_executable(worker + "\n" + lite), Path("target/lite/reshiki"))
-        with self.assertRaisesRegex(ValueError, "Lite executable"):
-            lite_executable(artifact("reshiki", [], "target/release/reshiki"))
-        for name, features in [
-            ("axtb_driver", []),
-            ("reshiki_xtb_worker", ["engine"]),
-            ("reshiki_xtb_worker", ["mlip"]),
-            ("reshiki_mlip", ["engine"]),
+        lite_id = f"{workspace}/crates/lite#reshiki-lite@1.2.3"
+        worker_id = f"{workspace}/crates/xtb-worker#reshiki-xtb-worker@1.2.3"
+        mlip_id = f"{workspace}/crates/mlip#reshiki-mlip@1.2.3"
+        library = artifact(lite_id, "reshiki", ["desktop-lite"])
+        stubs = [artifact(worker_id, "reshiki_xtb_worker"), artifact(mlip_id, "reshiki_mlip")]
+        binary = artifact(lite_id, "reshiki-lite", ["desktop-lite"], "target/lite/reshiki-lite")
+        finished = json.dumps(dict(reason="build-finished", success=True))
+        self.assertEqual(
+            lite_build("\n".join([*stubs, library, binary, finished])),
+            ("target/lite/reshiki-lite", {lite_id, worker_id, mlip_id}),
+        )
+        checked = artifact(lite_id, "reshiki-lite", ["desktop-lite"])
+        self.assertEqual(lite_build(checked), (None, {lite_id}))
+        for messages in (library, artifact(lite_id, "reshiki-lite", [], "target/lite/x")):
+            with self.assertRaisesRegex(ValueError, "Lite executable"):
+                lite_build(messages)
+        axtb = "git+https://github.com/Ameyanagi/axtb?rev=1"
+        for package_id, features in [
+            # The root package's Lite test configuration must never ship.
+            (f"{workspace}#reshiki@1.2.3", ["desktop-lite"]),
+            ("path+file:///work/reshiki#1.2.3", ["desktop-lite"]),
+            (f"{workspace}/crates/mcp#reshiki-mcp@0.1.0", []),
+            (f"{workspace}/vendor/iced_wgpu#0.14.0", []),
+            (f"{registry}#wgpu@27.0.1", []),
+            (f"{registry}#wgpu-hal@27.0.4", []),
+            (f"{axtb}#0.2.0", []),
+            (f"{axtb}#axtb-driver@0.2.0", []),
+            (worker_id, ["engine"]),
+            (worker_id, ["mlip"]),
+            (mlip_id, ["engine"]),
         ]:
             with (
-                self.subTest(name=name, features=features),
-                self.assertRaisesRegex(ValueError, "calculation engine"),
+                self.subTest(package=package_id, features=features),
+                self.assertRaisesRegex(ValueError, "cannot include"),
             ):
-                lite_executable(lite + "\n" + artifact(name, features))
+                lite_build(binary + "\n" + artifact(package_id, "library", features))
+
+    def test_lite_notices_cover_exactly_the_compiled_packages(self):
+        skia, wgpu = dict(id="skia", name="tiny-skia"), dict(id="wgpu", name="wgpu")
+        metadata = {"packages": [skia, wgpu], "workspace_members": ["lite"]}
+        root = Path(__file__).resolve().parents[1]
+        with (
+            patch("build_release.cargo_metadata", return_value=metadata),
+            patch("build_release.verify_agent_dependencies") as dependencies,
+            patch("geometry_source.verify") as geometry,
+            patch("build_release.write_notices") as write,
+        ):
+            notices(Path("Licenses"), packages={"skia"})
+            write.assert_called_once_with(root, Path("Licenses"), {**metadata, "packages": [skia]})
+            dependencies.assert_called_once_with(root, metadata)
+            geometry.assert_called_once_with(root, cargo_metadata=metadata)
+            with self.assertRaisesRegex(ValueError, "every compiled package"):
+                notices(Path("Licenses"), packages={"skia", "missing"})
+            write.assert_called_once()
 
     def test_lite_bundle_is_an_alternate_editor_for_full_reshiki_files(self):
         with tempfile.TemporaryDirectory() as temporary:

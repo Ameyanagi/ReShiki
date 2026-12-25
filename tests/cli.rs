@@ -6,6 +6,7 @@
 //! (.github/workflows/checks.yml).
 use crate::headless;
 
+#[cfg(not(feature = "desktop-lite"))]
 use reshiki::assistant::Proposal;
 use std::{fs, path::Path, process::Output, time::Duration};
 use tempfile::TempDir;
@@ -397,6 +398,7 @@ fn compose_writes_the_scheme_as_convert_does() {
     assert_eq!(files(&dir), ["proposal.json", "scheme.pdf"]);
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn compose_rejects_an_invalid_proposal_as_the_assistant_does() {
     let dir = tempfile::tempdir().expect("working folder");

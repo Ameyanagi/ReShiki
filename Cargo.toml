@@ -11,7 +11,8 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = []
-# Build the separate drawing edition with scripts/build_lite.py.
+# Lite's behavior with the full dependency set, for tests. The shipped edition is
+# the reshiki-lite package in crates/lite, built with scripts/build_lite.py.
 desktop-lite = ["reshiki-io/desktop-lite"]
 # Optional Python/RDKit development oracles, never part of release builds.
 rdkit-reference = [
@@ -42,6 +43,7 @@ members = [
   "crates/chemistry",
   "crates/depict-math",
   "crates/io",
+  "crates/lite",
   "crates/mcp",
   "crates/model",
   "crates/metafile",
@@ -76,69 +78,7 @@ nazuchem-ir = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c88103
 nazuchem-kernel = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
 nazuchem-n2s = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
 nazuchem-s2n = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-reshiki-macos = { path = "native/macos" }
-# The GitHub sign-in is kept in the Keychain.
-security-framework = "3.7"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-reshiki-linux = { path = "native/linux" }
-# Save As reads the portal's selected file type with its returned path.
-ashpd = { version = "0.11", default-features = false, features = [
-  "async-std",
-  "raw_handle",
-  "wayland",
-] }
-# The GitHub sign-in is kept in the Secret Service keyring.
-oo7 = { version = "0.6", default-features = false, features = ["tokio", "native_crypto"] }
-
-[target.'cfg(windows)'.dependencies]
-reshiki-windows = { path = "native/windows" }
-# Blend antialiased edges in display sRGB, as in the browser editor. Linear-light
-# blending makes partially covered pixels on thin bonds and glyphs too pale.
-iced = { version = "0.14", default-features = false, features = [
-  "wgpu",
-  "tiny-skia",
-  "web-colors",
-] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-# Exercise the same software canvas in headless tests on all desktop platforms.
-iced = { version = "0.14", default-features = false, features = ["tiny-skia"] }
-reshiki-xtb-jobs = { path = "crates/xtb-jobs", features = ["test-fixtures"] }
-
-[target.'cfg(windows)'.dev-dependencies]
-# The partial-redraw regression tests exercise the software fallback directly.
-iced_tiny_skia = { version = "0.14", default-features = false }
-windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_HiDpi"] }
-
-[target.'cfg(all(not(windows), not(target_arch = "wasm32")))'.dependencies]
-iced = { version = "0.14", default-features = false, features = ["wgpu"] }
-
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-url = "2.5"
-# Live attach: file locks, user IDs and Linux peer credentials, without unsafe.
-rustix = { version = "1.1.4", features = ["event", "fs", "net", "process"] }
-
-[dependencies]
-nazuchem-ir = { workspace = true }
-nazuchem-kernel = { workspace = true }
-nazuchem-s2n = { workspace = true }
-nazuchem-n2s = { workspace = true }
-reshiki-geometry = { path = "native/geometry" }
-accesskit = "=0.24.1"
-reshiki-process-heap = { path = "crates/process-heap" }
-cosmolkit-inchi = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "c753835e5bef582bb737c7a19819633df32dff76", default-features = false }
-reshiki-depict-math = { path = "crates/depict-math" }
-reshiki-chemistry = { path = "crates/chemistry" }
-reshiki-model = { path = "crates/model" }
-reshiki-io = { path = "crates/io" }
-reshiki-xtb-jobs = { path = "crates/xtb-jobs" }
-reshiki-xtb-worker = { path = "crates/xtb-worker" }
-reshiki-optimize = { path = "crates/optimize" }
-# Explicitly request the acknowledgment frame before preparing clipboard PDFs.
-iced_runtime = "0.14"
+# Shared by the full app and crates/lite. Each edition adds its own renderer.
 iced = { version = "0.14", default-features = false, features = [
   "canvas",
   "tokio",
@@ -148,6 +88,8 @@ iced = { version = "0.14", default-features = false, features = [
   "x11",
   "wayland",
 ] }
+accesskit = "=0.24.1"
+iced_runtime = "0.14"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 base64 = "0.22"
@@ -164,34 +106,21 @@ image = { version = "0.25", default-features = false, features = [
   "gif",
   "bmp",
 ] }
-pdf-writer = "0.12.1"
 ttf-parser = "0.25"
 unicode-segmentation = "1.13"
 swash = "0.2.10"
 sys-locale = "0.3"
-svg2pdf = { version = "0.13", default-features = false, features = ["text", "image"] }
 semver = "1"
 time = "0.3"
-# Local calendar days for the GitHub star prompt.
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 roxmltree = "0.20"
-tiff = "0.11.3"
 thiserror = "2"
 sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
-# The icon library is stored deflated (build.rs) and inflated on first use.
 miniz_oxide = "0.8"
-
-# The CLI, MCP server, assistant, updater and helper processes are desktop-only.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# Reload clean native drawings on external writes without polling idle tabs.
 notify = "8.2"
 cfb = "0.17.0"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 gif = "0.14.2"
-reshiki-process = { path = "native/process" }
-reshiki-agent = { path = "crates/agent" }
-reshiki-mcp = { path = "crates/mcp" }
-reshiki-mlip = { path = "crates/mlip" }
 tokio = { version = "1", features = [
   "process",
   "fs",
@@ -201,12 +130,116 @@ tokio = { version = "1", features = [
   "rt-multi-thread",
   "macros",
 ] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+open = "5"
+url = "2.5"
+ashpd = { version = "0.11", default-features = false, features = [
+  "async-std",
+  "raw_handle",
+  "wayland",
+] }
+anyhow = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+reshiki-macos = { path = "native/macos" }
+# The GitHub sign-in is kept in the Keychain.
+security-framework = "3.7"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+reshiki-linux = { path = "native/linux" }
+# Save As reads the portal's selected file type with its returned path.
+ashpd = { workspace = true }
+# The GitHub sign-in is kept in the Secret Service keyring.
+oo7 = { version = "0.6", default-features = false, features = ["tokio", "native_crypto"] }
+
+[target.'cfg(windows)'.dependencies]
+reshiki-windows = { path = "native/windows" }
+# Blend antialiased edges in display sRGB, as in the browser editor. Linear-light
+# blending makes partially covered pixels on thin bonds and glyphs too pale.
+iced = { workspace = true, features = ["wgpu", "tiny-skia", "web-colors"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# Exercise the same software canvas in headless tests on all desktop platforms.
+iced = { workspace = true, features = ["tiny-skia"] }
+reshiki-xtb-jobs = { path = "crates/xtb-jobs", features = ["test-fixtures"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The partial-redraw regression tests exercise the software fallback directly.
+iced_tiny_skia = { version = "0.14", default-features = false }
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_HiDpi"] }
+
+[target.'cfg(all(not(windows), not(target_arch = "wasm32")))'.dependencies]
+iced = { workspace = true, features = ["wgpu"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+url = { workspace = true }
+# Live attach: file locks, user IDs and Linux peer credentials, without unsafe.
+rustix = { version = "1.1.4", features = ["event", "fs", "net", "process"] }
+
+[dependencies]
+nazuchem-ir = { workspace = true }
+nazuchem-kernel = { workspace = true }
+nazuchem-s2n = { workspace = true }
+nazuchem-n2s = { workspace = true }
+reshiki-geometry = { path = "native/geometry" }
+accesskit = { workspace = true }
+reshiki-process-heap = { path = "crates/process-heap" }
+cosmolkit-inchi = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "c753835e5bef582bb737c7a19819633df32dff76", default-features = false }
+reshiki-depict-math = { path = "crates/depict-math" }
+reshiki-chemistry = { path = "crates/chemistry" }
+reshiki-model = { path = "crates/model" }
+reshiki-io = { path = "crates/io" }
+reshiki-xtb-jobs = { path = "crates/xtb-jobs" }
+reshiki-xtb-worker = { path = "crates/xtb-worker" }
+reshiki-optimize = { path = "crates/optimize" }
+# Explicitly request the acknowledgment frame before preparing clipboard PDFs.
+iced_runtime = { workspace = true }
+iced = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+rfd = { workspace = true }
+tempfile = { workspace = true }
+directories-next = { workspace = true }
+resvg = { workspace = true }
+png = { workspace = true }
+image = { workspace = true }
+pdf-writer = "0.12.1"
+ttf-parser = { workspace = true }
+unicode-segmentation = { workspace = true }
+swash = { workspace = true }
+sys-locale = { workspace = true }
+svg2pdf = { version = "0.13", default-features = false, features = ["text", "image"] }
+semver = { workspace = true }
+time = { workspace = true }
+# Local calendar days for the GitHub star prompt.
+chrono = { workspace = true }
+roxmltree = { workspace = true }
+tiff = "0.11.3"
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+# The icon library is stored deflated (build.rs) and inflated on first use.
+miniz_oxide = { workspace = true }
+
+# The CLI, MCP server, assistant, updater and helper processes are desktop-only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Reload clean native drawings on external writes without polling idle tabs.
+notify = { workspace = true }
+cfb = { workspace = true }
+zip = { workspace = true }
+gif = { workspace = true }
+reshiki-process = { path = "native/process" }
+reshiki-agent = { path = "crates/agent" }
+reshiki-mcp = { path = "crates/mcp" }
+reshiki-mlip = { path = "crates/mlip" }
+tokio = { workspace = true }
 # TLS through ring: reqwest's default aws-lc provider adds almost 2 MB and a
 # C build for the update check and online name lookup. src/http.rs installs ring.
 # HTTP/2 lets GitHub's previews, dates and uploads share one connection.
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-open = "5"
+reqwest = { workspace = true, features = ["http2"] }
+rustls = { workspace = true }
+open = { workspace = true }
 
 # The browser editor: one thread, no processes, and the page's own APIs.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -215,7 +248,7 @@ reshiki-browser-worker = { path = "crates/browser-worker" }
 uuid = { version = "1", features = ["js"] }
 reshiki-io = { path = "crates/io", features = ["browser"] }
 # Browser canvases have no sRGB surface format, so pack sRGB colours as-is.
-iced = { version = "0.14", default-features = false, features = ["wgpu", "webgl", "web-colors"] }
+iced = { workspace = true, features = ["wgpu", "webgl", "web-colors"] }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 # scripts/build_wasm.sh installs the wasm-bindgen CLI of exactly this version.
 wasm-bindgen = "=0.2.128"
@@ -316,6 +349,16 @@ inherits = "release"
 opt-level = "s"
 debug = 0
 
+# Lite draws every frame on the CPU, so keep its rasterizer fast.
+[profile.lite.package.iced_tiny_skia]
+opt-level = 3
+
+[profile.lite.package.tiny-skia]
+opt-level = 3
+
+[profile.lite.package.tiny-skia-path]
+opt-level = 3
+
 # Keep interactive geometry within its worker deadline in development builds,
 # using the same optimized solver crates (ETKDG, MMFF/UFF, model) as numerical tests.
 [profile.dev.package.cosmolkit]
@@ -407,7 +450,7 @@ nazuchem-ir = { workspace = true, features = ["test-support"] }
 reshiki-process-heap = { path = "crates/process-heap", features = ["allocation-metrics"] }
 reshiki-qcdata = { path = "crates/qcdata" }
 accesskit_consumer = "=0.38.0"
-anyhow = "1"
+anyhow = { workspace = true }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 # Exercise both CPU dispatch paths of the patched JPEG dependency.
 zune-jpeg = "0.5.15"
@@ -416,8 +459,8 @@ zune-core = "0.5.3"
 rmcp = { version = "=3.5.1", default-features = false, features = ["client", "transport-async-rw"] }
 
 [build-dependencies]
-anyhow = "1"
-miniz_oxide = "0.8"
+anyhow = { workspace = true }
+miniz_oxide = { workspace = true }
 
 [patch.crates-io]
 # Repeat the fork's registry patches here so the worker uses the same

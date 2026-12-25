@@ -773,6 +773,10 @@ pub struct Saved {
     #[cfg(not(target_arch = "wasm32"))]
     fingerprint: Option<watch::Fingerprint>,
     #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        feature = "desktop-lite",
+        expect(dead_code, reason = "ReShiki Lite has no GitHub versions")
+    )]
     history: Option<Result<Vec<u8>, String>>,
     #[cfg(not(target_arch = "wasm32"))]
     warnings: Vec<String>,
@@ -1699,9 +1703,9 @@ impl super::App {
         snapshot: Box<reshiki::document::Document>,
         result: Result<Option<Saved>, String>,
     ) -> iced::Task<super::Message> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let mut result = result;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let written = match &mut result {
             Ok(Some(saved)) if epoch == self.tab.file_epoch => {
                 // Before a close, count the write as unsent so it asks whether to send it.
@@ -1713,10 +1717,10 @@ impl super::App {
             }
             _ => None,
         };
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let saved = matches!(&result, Ok(Some(_))) && epoch == self.tab.file_epoch;
         let task = self.drawing_saved(epoch, snapshot, result);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let task = iced::Task::batch([task, self.github_saved(saved, written)]);
         task
     }
@@ -1952,7 +1956,7 @@ impl super::App {
                         self.status.push_str(&warning);
                     }
                 }
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if placed < total {
                     self.github.amber = Some(self.status.clone());
                 }
@@ -1970,7 +1974,13 @@ impl super::App {
                 }
             }
             Ok(Prepared::Studio3d(text)) => {
+                #[cfg(not(feature = "desktop-lite"))]
                 self.open_studio3d_from_file(path, text);
+                #[cfg(feature = "desktop-lite")]
+                {
+                    drop(text);
+                    self.studio_file_needs_full(path);
+                }
                 return Task::none();
             }
             Ok(Prepared::Import {
@@ -1998,9 +2008,9 @@ impl super::App {
                 return task;
             }
             Ok(Prepared::Native(doc, source)) => {
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 let kept = self.github_opened(&path);
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
                 let kept = iced::Task::none();
                 if self.open_target(Some(&path)) {
                     self.file_opened(&path);
@@ -2379,7 +2389,7 @@ impl super::App {
         let save_snapshot = self.tab.xtb.orbitals.save_snapshot((*snapshot).clone());
         #[cfg(not(target_arch = "wasm32"))]
         let export_snapshot = std::sync::Arc::clone(&snapshot);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let github_root = self.github.root.clone();
         let view = Some(reshiki::document::View {
             center: self.tab.camera.center,
@@ -2469,9 +2479,12 @@ impl super::App {
                         .map_or(path.clone(), |binding| binding.path.clone());
                     // A drawing kept in a GitHub repository is shared: each
                     // person's view stays out of its commits and versions.
+                    #[cfg(not(feature = "desktop-lite"))]
                     let github = github_root.as_deref().is_some_and(|root| {
                         reshiki::github::workcopy::locate(root, &path).is_some()
                     });
+                    #[cfg(feature = "desktop-lite")]
+                    let github = false;
                     let view = view.filter(|_| !github);
                     // A ChemDraw or MOL file is written by the chemistry engine.
                     let (exported, export_history, warnings) = match kept_format(&path) {

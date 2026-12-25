@@ -31,6 +31,7 @@ fn updates_modal_rejects_drawing_and_file_messages_before_they_change_state() {
         .doc
         .add_atom("C", reshiki::document::Point::default());
     app.tab.selected = vec![atom];
+    #[cfg(not(feature = "desktop-lite"))]
     let _ = app.update(Message::Assistant(super::super::assistant::Action::Input(
         iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
             "Unsent draft".to_owned().into(),
@@ -52,6 +53,7 @@ fn updates_modal_rejects_drawing_and_file_messages_before_they_change_state() {
         Message::SaveAs,
         Message::Tabs(super::super::tabs::Action::Close(None)),
         Message::Paste,
+        #[cfg(not(feature = "desktop-lite"))]
         Message::Assistant(super::super::assistant::Action::Send),
     ] {
         let _ = app.update(message);
@@ -60,6 +62,7 @@ fn updates_modal_rejects_drawing_and_file_messages_before_they_change_state() {
         assert_eq!(app.tab.id, tab);
         assert_eq!(app.tab.selected, [atom]);
         assert_eq!(app.tool, tool);
+        #[cfg(not(feature = "desktop-lite"))]
         assert_eq!(app.assistant.input_text(), "Unsent draft");
         assert!(!app.assistant.busy);
         assert!(app.updates.open);

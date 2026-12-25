@@ -1119,6 +1119,7 @@ fn rerunning_relinks_only_linked_mo_diagrams_in_the_calculation_edit() {
     assert_eq!(app.tab.doc, after);
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 async fn saving_relinked_pictures_keeps_cached_rows_and_preserves_history() {
     use iced::futures::StreamExt;
