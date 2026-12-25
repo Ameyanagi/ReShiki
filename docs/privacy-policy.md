@@ -201,10 +201,11 @@ applies.
 runs in your browser, and the files you open or save stay on your computer. To
 support offline use after the first visit, the preview registers a service
 worker scoped to `/demo/` and stores its own application files (the page,
-manifest, icons, JavaScript and WebAssembly) in your browser's Cache Storage.
+manifest, icons, JavaScript, WebAssembly and the seven supplied example drawings)
+in your browser's Cache Storage.
 After the editor opens, it downloads the files needed for offline use in the
 background, including the worker for chemistry and image export.
-That cache only covers `/demo/` and never stores your drawings. You can clear it
+That cache only covers `/demo/` and never stores your own drawings. You can clear it
 at any time in your browser's site data settings. The first time a drawing or
 file name needs Japanese, Korean or Chinese characters, and the page cannot read
 a font installed on your computer, the editor downloads a Noto Sans subset from

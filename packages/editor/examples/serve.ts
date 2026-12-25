@@ -12,6 +12,14 @@ Bun.serve({
   port,
   async fetch(request) {
     let path = decodeURIComponent(new URL(request.url).pathname);
+    // Match the packaged demo without copying the website's examples into npm.
+    const sample = /^\/examples\/samples\/([a-z0-9-]+\.rsk)$/.exec(path);
+    if (sample) {
+      const file = Bun.file(resolve(root, "../../website/public/examples", sample[1]));
+      return (await file.exists())
+        ? new Response(file)
+        : new Response("Not found", { status: 404 });
+    }
     if (path === "/") return Response.redirect(new URL("/examples/", request.url), 302);
     if (path.endsWith("/")) path += "index.html";
     const file = resolve(root, normalize(`.${path}`));

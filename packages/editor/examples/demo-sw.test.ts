@@ -6,7 +6,9 @@ const source = await Bun.file(new URL("./demo-sw.js", import.meta.url)).text();
 const ORIGIN = "https://reshiki.com";
 const WASM = "./dist/editor/reshiki_bg.0123456789ab.wasm";
 const WORKER_WASM = "./dist/worker/reshiki_web_worker_bg.0123456789ab.wasm";
-const PAGE = `<link href="${WASM}"><script src="./src/editor.abcdef012345.js"></script>`;
+const EXAMPLES = "./src/demo-examples.123456abcdef.js";
+const OLD_PAGE = `<link href="${WASM}"><script src="./src/editor.abcdef012345.js"></script>`;
+const PAGE = OLD_PAGE + `<script>import("${EXAMPLES}")</script>`;
 const ASSETS = [
   "./index.html",
   "./demo.webmanifest",
@@ -18,6 +20,7 @@ const ASSETS = [
   "./src/worker.abcdef012345.js",
   "./src/worker-handler.0123456789ab.js",
   "./src/editor.abcdef012345.js",
+  EXAMPLES,
 ];
 
 type Files = Record<string, string | number | Response>;
@@ -92,10 +95,10 @@ function worker(world: ReturnType<typeof origin>, build: string) {
     activate: () => lifecycle("activate"),
     claimed: () => claimed,
     ensureOffline: async () => {
-      let ready: boolean | undefined;
+      let ready: unknown;
       await lifecycle("message", {
         data: "ensure-offline",
-        ports: [{ postMessage: (saved: boolean) => (ready = saved) }],
+        ports: [{ postMessage: (saved: unknown) => (ready = saved) }],
       });
       return ready;
     },
@@ -125,7 +128,12 @@ test("a repeat visit opens offline from the cache", async () => {
   const { world, sw } = await installed("v1");
   expect(sw.claimed()).toBe(true);
   world.serve(null);
-  for (const url of [`${ORIGIN}/demo/`, `${ORIGIN}/demo/index.html`, `${ORIGIN}/demo/?from=app`]) {
+  for (const url of [
+    `${ORIGIN}/demo/`,
+    `${ORIGIN}/demo/index.html`,
+    `${ORIGIN}/demo/?from=app`,
+    `${ORIGIN}/demo/open.html?example=aspirin`,
+  ]) {
     const page = await sw.fetch(url, { mode: "navigate" });
     expect(await page!.text()).toBe(PAGE);
   }
@@ -174,16 +182,16 @@ test("a registered worker repairs its own missing files before reporting ready o
   expect(world.caches.stores.get(key)?.size).toBe(ASSETS.length - 1);
   // Repair only the missing icon. Even a completely offline visit can then succeed.
   world.serve({ [icon]: "icon" });
-  expect(await sw.ensureOffline()).toBe(true);
+  expect(await sw.ensureOffline()).toBe("ready");
   world.serve(null);
-  expect(await sw.ensureOffline()).toBe(true);
+  expect(await sw.ensureOffline()).toBe("ready");
 
   await world.caches.delete(key);
   world.serve(files("v2", PAGE.replace("0123456789ab", "ba9876543210")));
   expect(await sw.ensureOffline()).toBe(false);
   expect(world.caches.stores.get(key)!.has(`${ORIGIN}/demo/index.html`)).toBe(false);
   world.serve(files("v1"));
-  expect(await sw.ensureOffline()).toBe(true);
+  expect(await sw.ensureOffline()).toBe("ready");
   expect(world.caches.stores.get(key)?.size).toBe(ASSETS.length);
   world.serve(null);
   const page = await sw.fetch(`${ORIGIN}/demo/`, { mode: "navigate" });
@@ -241,6 +249,9 @@ test("a failed update keeps the old release and leaves no partial cache", async 
 
 test("an install that sees the previous release's page waits for the next check", async () => {
   const { world } = await installed("v1");
+  // A gallery-only release can have exactly the same editor and Wasm hashes.
+  world.serve(files("v2", OLD_PAGE));
+  await expect(worker(world, "v2").install()).rejects.toThrow("demo-examples.123456abcdef.js");
   world.serve(files("v2", PAGE.replace("0123456789ab", "ba9876543210")));
   await expect(worker(world, "v2").install()).rejects.toThrow("reshiki_bg.ba9876543210.wasm");
   expect([...world.caches.stores.keys()]).toEqual(["reshiki-demo:v1"]);

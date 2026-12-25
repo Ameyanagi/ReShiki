@@ -36,7 +36,7 @@ async function asset(url) {
       if (!names.has(name)) throw new Error(`index.html loads ${name}, not in this release`);
     }
     for (const name of names) {
-      if (/^(editor|reshiki_bg)\./.test(name) && !page.includes(name)) {
+      if (/^(editor|reshiki_bg|demo-examples)\./.test(name) && !page.includes(name)) {
         throw new Error(`index.html does not load ${name}`);
       }
     }
@@ -69,7 +69,8 @@ self.addEventListener("message", (event) => {
   // Preserve existing files if a repair fails. Retry can fill the remaining gaps.
   event.waitUntil(
     ensureOffline().then(
-      () => reply.postMessage(true),
+      // The pre-gallery worker replies true without saving the examples.
+      () => reply.postMessage("ready"),
       () => reply.postMessage(false),
     ),
   );
@@ -96,7 +97,7 @@ self.addEventListener("fetch", (event) => {
     // A newer page can name worker files that only the waiting release has.
     // Keep every tab on this release's page until the update activates.
     const path = url.origin + url.pathname;
-    if (path !== SCOPE && path !== PAGE) return;
+    if (path !== SCOPE && path !== PAGE && path !== SCOPE + "open.html") return;
   } else if (url.search || !KNOWN.has(url.href)) {
     return;
   }

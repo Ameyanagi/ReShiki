@@ -105,22 +105,9 @@ jobs:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - run: bun run docs:check
-      - run: bun run docs:build
-      # Keep the movie and editable examples out of Git. Only Pages needs the bundle.
-      - name: Add the English ibuprofen tutorial
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          sha=dfa7403bd9554060fde19d716521c9a2d9d9faebbb1791dcdab0a926b95aab4f
-          bundle="ibuprofen-en-${sha:0:12}.tar.gz"
-          gh release download web-demo -R Ameyanagi/ReShiki -p "$bundle" -D "$RUNNER_TEMP"
-          echo "$sha  $RUNNER_TEMP/$bundle" | sha256sum --check
-          mkdir -p website/dist/media/ibuprofen
-          tar -xzf "$RUNNER_TEMP/$bundle" -C website/dist/media/ibuprofen
       # The browser editor demo is built by release.yml, not here: it needs the
       # Rust toolchain. Without a web-demo release the site has no /demo/.
-      - name: Add the browser editor demo
+      - name: Fetch the published browser editor demo
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -138,8 +125,34 @@ jobs:
             exit 0
           fi
           gh release download web-demo -p reshiki-web-demo.tar.gz -D "$RUNNER_TEMP"
-          tar -xzf "$RUNNER_TEMP/reshiki-web-demo.tar.gz" -C website/dist
-          test -f website/dist/demo/index.html
+          tar -xzf "$RUNNER_TEMP/reshiki-web-demo.tar.gz" -C "$RUNNER_TEMP" demo
+          test -f "$RUNNER_TEMP/demo/index.html"
+      - name: Build the site with links supported by this demo
+        run: |
+          set -euo pipefail
+          # The website can ship before release.yml publishes a new editor.
+          for file in open.html samples/{aspirin,l-tryptophan,caffeine,beta-d-glucose,estradiol,18-crown-6,diels-alder}.rsk; do
+            if [[ ! -s "$RUNNER_TEMP/demo/$file" ]]; then
+              export RESHIKI_DEMO_EXAMPLES=0
+              break
+            fi
+          done
+          bun run docs:build
+          if [[ -d "$RUNNER_TEMP/demo" ]]; then
+            mv "$RUNNER_TEMP/demo" website/dist/
+          fi
+      # Keep the movie and editable examples out of Git. Only Pages needs the bundle.
+      - name: Add the English ibuprofen tutorial
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=dfa7403bd9554060fde19d716521c9a2d9d9faebbb1791dcdab0a926b95aab4f
+          bundle="ibuprofen-en-${sha:0:12}.tar.gz"
+          gh release download web-demo -R Ameyanagi/ReShiki -p "$bundle" -D "$RUNNER_TEMP"
+          echo "$sha  $RUNNER_TEMP/$bundle" | sha256sum --check
+          mkdir -p website/dist/media/ibuprofen
+          tar -xzf "$RUNNER_TEMP/$bundle" -C website/dist/media/ibuprofen
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: website/dist

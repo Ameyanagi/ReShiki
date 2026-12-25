@@ -13,6 +13,7 @@ let root = resolve(original);
 let offline = false;
 let failRegisterOnce = true;
 let failInstallOnce = true;
+let failExamplesOnce = !update;
 const url = "https://packaged.reshiki.test/demo/";
 const rootUrl = new URL("/", url).href;
 const rootWorkerUrl = new URL("/host.js", url).href;
@@ -27,6 +28,7 @@ const types = {
   ".wasm": "application/wasm",
   ".webmanifest": "application/manifest+json",
   ".png": "image/png",
+  ".rsk": "application/octet-stream",
 };
 const browser = await chromium.launch({
   channel: "chromium",
@@ -52,6 +54,10 @@ try {
       return route.abort("failed");
     }
     const pathname = new URL(request).pathname;
+    if (failExamplesOnce && pathname.startsWith("/demo/src/demo-examples.")) {
+      failExamplesOnce = false;
+      return route.abort("failed");
+    }
     // Fail the service worker's initial install or cache repair via a worker-only
     // asset so the editor itself mounts cleanly and keeps working until retry.
     if (failInstallOnce && isWorkerWasm(request)) {
@@ -110,6 +116,11 @@ try {
   assert.equal(failRegisterOnce, false, "Expected initial demo-sw.js registration to abort once");
   assert.equal(failInstallOnce, true);
   await assertOfflineFailed();
+  if (!update) {
+    // Retrying the picker should leave the running editor intact.
+    await page.locator("#demo-example-retry").click();
+    await page.locator("#demo-open-example:enabled").waitFor({ timeout: 10_000 });
+  }
   // Edit a text-only drawing so the chemistry worker stays unused until offline.
   await page.evaluate(async () => {
     window.__beforeRetry = {
@@ -198,8 +209,33 @@ try {
   assert.equal(repaired.sameEditor, true);
   assert.deepEqual(repaired.names, [first.name]);
   assert.deepEqual(repaired.urls, first.urls);
+  const countAtoms = (tab) =>
+    tab.evaluate(async () => JSON.parse(await window.editor.save("rsk")).atoms.length);
+  const nudgeDrawing = async () => {
+    await page.evaluate(() => window.editor.focus());
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.waitForFunction(() => window.editor.isDirty());
+    return page.evaluate(() => window.editor.save("rsk"));
+  };
   if (update) {
     root = resolve(update);
+    const example = await readFile(resolve(root, "samples/aspirin.rsk"), "utf8");
+    await page.evaluate((text) => window.editor.load(text, "rsk"), example);
+    const unsaved = await nudgeDrawing();
+    if (!first.urls.includes(url + "samples/aspirin.rsk")) {
+      // Open a gallery link with an old tab still in use. Let this page register
+      // the normal script before the test requests its separate update URL.
+      const gallery = await context.newPage();
+      try {
+        await gallery.goto(url + "open.html?example=aspirin");
+        await gallery.waitForFunction(() => document.title.includes("aspirin.rsk"));
+        assert.equal(await countAtoms(gallery), 13);
+        await gallery.getByText(/close all demo tabs/).waitFor();
+      } finally {
+        await gallery.close();
+      }
+    }
     // Chromium bypasses route interception on registration.update(). Give
     // the packaged script a fresh URL while keeping its scope unchanged.
     await page.evaluate(async () => {
@@ -235,6 +271,8 @@ try {
     }
     // The old tab is still controlled by the previous release.
     assert.ok(await page.evaluate(async (key) => caches.has(key), first.name));
+    assert.equal(await page.evaluate(() => window.editor.save("rsk")), unsaved);
+    assert.equal(await page.evaluate(() => window.editor.isDirty()), true);
   }
   // Visiting a page outside the scope releases the old worker before reload.
   await page.goto(new URL("/", url).href);
@@ -253,7 +291,7 @@ try {
   }
   offline = true;
   await context.setOffline(true);
-  await page.goto(url + "?offline");
+  await page.goto(url + "open.html?offline&example=aspirin");
   await page.waitForFunction(() => {
     const status = document.getElementById("demo-offline");
     return (
@@ -263,6 +301,20 @@ try {
   });
   assert.equal(await offlineStatus.isVisible(), true);
   assert.equal(await retryButton.isHidden(), true);
+  // Both the gallery link and the picker must work from the installed cache.
+  await page.waitForFunction(() => document.title.includes("aspirin.rsk"));
+  assert.equal(await countAtoms(page), 13);
+  await page.selectOption("#demo-example", "caffeine");
+  await page.click("#demo-open-example");
+  await page.waitForFunction(() => document.title.includes("caffeine.rsk"));
+  assert.equal(await countAtoms(page), 14);
+  const edited = await nudgeDrawing();
+  await page.selectOption("#demo-example", "aspirin");
+  await page.click("#demo-open-example");
+  await page.getByText(/This tab has unsaved changes/).waitFor();
+  assert.equal(await page.evaluate(() => window.editor.save("rsk")), edited);
+  await page.evaluate(() => window.editor.undo());
+  await page.waitForFunction(() => !window.editor.isDirty());
   const result = await page.evaluate(async () => {
     const editor = window.editor;
     await editor.load("CCO", "smiles");

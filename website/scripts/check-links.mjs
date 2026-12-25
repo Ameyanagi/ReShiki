@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 const output = fileURLToPath(new URL("../dist/", import.meta.url));
 // docs.yml adds the browser editor demo to dist/ after this check.
 const addedAfterBuild = new Set(["/demo/"]);
+if (process.env.RESHIKI_DEMO_EXAMPLES !== "0") addedAfterBuild.add("/demo/open.html");
 const files = new Set();
 const ids = new Map();
 const links = [];

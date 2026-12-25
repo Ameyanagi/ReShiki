@@ -31,7 +31,7 @@ for file in dist/editor/reshiki.js dist/editor/reshiki_bg.wasm dist/worker/reshi
     exit 1
   fi
 done
-for file in examples/demo.html examples/demo.webmanifest examples/demo-sw.js; do
+for file in examples/demo.html examples/demo.webmanifest examples/demo-sw.js examples/demo-examples.js; do
   if [[ ! -f $package/$file ]]; then
     echo "Missing packages/editor/$file" >&2
     exit 1
@@ -50,13 +50,13 @@ done
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 demo=$stage/demo
-mkdir -p "$demo/src" "$demo/dist/editor" "$demo/dist/worker"
+mkdir -p "$demo/src" "$demo/dist/editor" "$demo/dist/worker" "$demo/samples"
 
 # The demo page sits one folder below src/ and dist/ in the package and beside
 # them in the demo. It shows a download progress bar, so it is told the
 # WebAssembly's size; a compressed response's Content-Length is smaller.
 size=$(wc -c < "$package/dist/editor/reshiki_bg.wasm" | tr -d ' ')
-SIZE=$size perl -pe 's#"\.\./(src|dist)/#"./$1/#g; s/data-bytes="0"/data-bytes="$ENV{SIZE}"/' \
+SIZE=$size perl -pe 's#"\.\./(src|dist)/#"./$1/#g; s#"\./demo-examples\.js"#"./src/demo-examples.js"#; s/data-bytes="0"/data-bytes="$ENV{SIZE}"/' \
   "$package/examples/demo.html" > "$demo/index.html"
 if grep -q '"\.\./' "$demo/index.html" || ! grep -q "data-bytes=\"$size\"" "$demo/index.html"; then
   echo "packages/editor/examples/demo.html no longer links ../src/ and ../dist/ as expected" >&2
@@ -68,6 +68,11 @@ if ! grep -qF 'href="./demo.webmanifest"' "$demo/index.html" \
   exit 1
 fi
 cp "$package/examples/demo.webmanifest" "$demo/demo.webmanifest"
+cp "$package/examples/demo-examples.js" "$demo/src/"
+# Ship the gallery's original drawings, including their layout and stereochemistry.
+for sample in aspirin l-tryptophan caffeine beta-d-glucose estradiol 18-crown-6 diels-alder; do
+  cp "$root/website/public/examples/$sample.rsk" "$demo/samples/"
+done
 cp "$icon_192" "$demo/icon-192.png"
 cp "$icon_512" "$demo/icon-512.png"
 # release.yml compares this with the published demo's.
@@ -107,6 +112,7 @@ hashed src/fonts.js
 hashed src/initialization.js
 hashed src/xtb.js
 hashed src/editor.js
+hashed src/demo-examples.js
 
 # These files start the editor. The worker downloads in the background
 # and the editor requests CJK fonts on demand.
@@ -136,7 +142,7 @@ sw_assets=(
 )
 while IFS= read -r asset; do
   sw_assets+=("./$asset")
-done < <(cd "$demo" && find src dist -type f \( -name '*.js' -o -name '*.wasm' \) | LC_ALL=C sort)
+done < <(cd "$demo" && find src dist samples -type f \( -name '*.js' -o -name '*.wasm' -o -name '*.rsk' \) | LC_ALL=C sort)
 
 build_id=$(
   (
@@ -222,6 +228,10 @@ for (const file of queue) {
 
 new Function(readFileSync(swPath, "utf8"));
 JS
+
+# Older offline workers always answer /demo/?example=… with their blank editor.
+# Use a path they pass through to the network. New workers cache the page once.
+cp "$demo/index.html" "$demo/open.html"
 
 # index.html can stay cached for 10 minutes after a deploy, and that page asks
 # for the previous release's names. Keep the files it loads, following its
