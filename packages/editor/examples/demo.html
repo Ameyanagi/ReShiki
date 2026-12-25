@@ -702,11 +702,12 @@
 
       // Ask the worker in charge, and its replacement if one takes over.
       async function askActive(registration, request) {
-        for (;;) {
+        while (registration.active) {
           const worker = registration.active;
           const held = await askWorker(worker, request);
           if (worker === registration.active) return { worker, held };
         }
+        return { held: false };
       }
 
       // Keep the packaged editor for offline visits, and with `all` every tool.
@@ -764,11 +765,10 @@
             // Registering can replace the update that waits now.
             await updating;
             const update = await askUpdate(registration, "ensure-offline");
-            if (
-              update?.held === "ready" ||
-              (update?.held && update.worker === registration.active)
-            ) {
+            if (update && (update.held === "ready" || update.worker === registration.active)) {
               ({ worker, held } = update);
+            } else if (worker !== registration.active) {
+              ({ worker, held } = await askActive(registration, "ensure-offline"));
             } else if (!held && update?.held) {
               showOffline(
                 "Update saved. Save your work, then close all demo tabs to use it offline.",
