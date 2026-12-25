@@ -301,9 +301,22 @@ pub(super) fn modal<'a>(
     placement: Placement,
     dismiss: Message,
 ) -> Element<'a, Message> {
+    modal_padded(base, content, width, height, placement, 24., dismiss)
+}
+
+/// [`modal`] with this space around and inside the dialog, for a small phone.
+pub(super) fn modal_padded<'a>(
+    base: Element<'a, Message>,
+    content: Element<'a, Message>,
+    width: f32,
+    height: f32,
+    placement: Placement,
+    padding: f32,
+    dismiss: Message,
+) -> Element<'a, Message> {
     let base = reshiki::accessibility::inert(base);
     let popup = container(content)
-        .padding(24)
+        .padding(padding)
         .width(width)
         .height(match placement {
             Placement::Center => Length::Fixed(height),
@@ -322,7 +335,7 @@ pub(super) fn modal<'a>(
             )
         });
     let popup = container(opaque(popup))
-        .padding(24)
+        .padding(padding)
         .center_x(Length::Fill)
         .height(Length::Fill);
     let popup = match placement {

@@ -127,6 +127,7 @@ mod pages;
 mod palettes;
 #[cfg(test)]
 mod performance;
+mod phone;
 mod pictures;
 mod piece_libraries;
 mod popover;
@@ -248,6 +249,7 @@ pub enum Message {
     Nmr(nmr::Action),
     Updates(updates::Action),
     Star(star_prompt::Action),
+    Phone(phone::Action),
     #[cfg(not(target_arch = "wasm32"))]
     GitHub(github::Action),
     Reaction(reactions::Action),
@@ -684,6 +686,7 @@ pub struct App {
     /// The hosting page's interface brightness until the user chooses one,
     /// never saved with the user's own Appearance setting.
     host_dark: Option<bool>,
+    phone: phone::State,
 }
 /// How often drafts catch up with their drawings. A browser page can be
 /// reloaded or closed at any moment, and cannot write when it unloads, so it
@@ -905,7 +908,12 @@ impl App {
             xtb: xtb::Window::default(),
             help: help::State::default(),
             commands: command_palette::State::default(),
-            window_size: iced::Size::new(1280.0, 820.0),
+            // Replaced by the real size, which can arrive after the first drawing.
+            window_size: if startup.phone {
+                iced::Size::new(390.0, 720.0)
+            } else {
+                iced::Size::new(1280.0, 820.0)
+            },
             viewport: iced::Size::new(850.0, 600.0),
             template_index: 0,
             templates: template_library::State::load(),
@@ -917,6 +925,7 @@ impl App {
             shift_held: false,
             read_only: startup.read_only,
             host_dark: startup.host_dark,
+            phone: phone::State::new(startup.phone),
         };
         if let Some(message) = abbreviations::load_user_catalog() {
             if app.recovered.is_empty() {
@@ -1304,10 +1313,13 @@ impl App {
         self.tab.pages.fit = None;
         self.tab.camera.center = Point::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0);
         let viewport = self.guides.paper(iced::Rectangle::with_size(self.viewport));
-        let across =
-            (viewport.width - FIT_MARGIN).max(MIN_VIEWPORT) / (hi.x - lo.x).max(MIN_FIT_WIDTH);
-        let down =
-            (viewport.height - FIT_MARGIN).max(MIN_VIEWPORT) / (hi.y - lo.y).max(MIN_FIT_HEIGHT);
+        let margin = if self.phone_layout() {
+            phone::FIT_MARGIN
+        } else {
+            FIT_MARGIN
+        };
+        let across = (viewport.width - margin).max(MIN_VIEWPORT) / (hi.x - lo.x).max(MIN_FIT_WIDTH);
+        let down = (viewport.height - margin).max(MIN_VIEWPORT) / (hi.y - lo.y).max(MIN_FIT_HEIGHT);
         self.tab.camera.zoom = across.min(down).clamp(MIN_ZOOM, MAX_FIT_ZOOM);
         self.tab.fit_to_view = true;
     }
@@ -1469,6 +1481,9 @@ impl App {
         if let Message::Star(action) = message {
             return self.star_action(action);
         }
+        if let Message::Phone(action) = message {
+            return self.phone_action(action);
+        }
         // GitHub's messages change no drawing directly; see github.rs.
         #[cfg(not(target_arch = "wasm32"))]
         if let Message::GitHub(action) = message {
@@ -1522,6 +1537,7 @@ impl App {
         let dock_result = self.xtb_dock_result();
         let inspector_was_open = self.inspector_open;
         let mut task = self.handle(message);
+        self.phone_settle();
         if inspector_was_open && !self.inspector_open && self.dismiss_studio_inspector_pickers() {
             // Compact resize bypasses the normal accessibility refresh.
             task = Task::batch([
@@ -1691,8 +1707,17 @@ impl App {
         let message = match message {
             Message::WindowSize(size) => {
                 let compact = self.compact_inspector();
+                let phone = self.phone_layout();
+                let resized = self.window_size != size;
                 self.xtb_palette_resized(size);
                 self.window_size = size;
+                // A press in the old layout means another point in the new one.
+                if resized && (phone || self.phone_layout()) {
+                    self.cancel_canvas_gesture();
+                }
+                if phone != self.phone_layout() {
+                    self.phone.sheet = None;
+                }
                 if !compact && self.compact_inspector() {
                     self.inspector_open = false;
                 }
@@ -2018,6 +2043,7 @@ impl App {
             || self.assistant.viewed_image.is_some()
             || self.help_open
             || self.commands.open
+            || self.phone.sheet.is_some()
             || self.settings.open
             || self.qc_export.is_some()
             || self.numbering_open()
@@ -2048,9 +2074,13 @@ impl App {
                 || self.updates.open
                 || self.assistant.viewed_image.is_some());
         let workspace = self.with_ts_review(self.with_scheme_sheet(self.with_frames_import(
-            self.with_commands(
-                self.with_nmr(self.with_atom_text(self.with_palette(self.workspace()))),
-            ),
+            self.with_commands(self.with_nmr(self.with_atom_text(self.with_palette(
+                if self.phone_layout() {
+                    self.phone_workspace()
+                } else {
+                    self.workspace()
+                },
+            )))),
         )));
         #[cfg(not(target_arch = "wasm32"))]
         let workspace = self.with_gif_export(workspace);
@@ -2111,6 +2141,8 @@ impl App {
                     Some(help::modal_key)
                 } else if self.commands.open {
                     Some(command_palette::modal_key)
+                } else if self.phone.sheet.is_some() {
+                    Some(phone::modal_key)
                 } else if self.tab.equipment_authoring.is_some() {
                     Some(equipment_authoring::modal_key)
                 } else {

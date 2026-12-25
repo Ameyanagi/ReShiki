@@ -1,13 +1,14 @@
 <!doctype html>
 <!-- The reshiki.com/demo/ page: the editor with a loading screen, a row to
-     get started (examples, guide and desktop app), and a notice on phones.
-     demo-examples.js opens the examples, including open.html?example=aspirin links.
-     scripts/package_web_demo.sh publishes it as demo/index.html, with
-     demo.webmanifest and demo-sw.js beside it for installing and offline use. -->
+     get started (examples, guide and desktop app), and an opt-in start screen
+     on phones. demo-examples.js opens the examples, including
+     open.html?example=aspirin links. scripts/package_web_demo.sh publishes it
+     as demo/index.html, with demo.webmanifest and demo-sw.js beside it for
+     installing and offline use. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>ReShiki editor</title>
     <meta
       name="description"
@@ -30,17 +31,29 @@
     <link rel="icon" href="/favicon.png" type="image/png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="./demo.webmanifest" />
-    <!-- Fetch the modules and the WebAssembly at once instead of one after the
-         other. Phones wait for "Continue anyway" before downloading any of them. -->
-    <link rel="modulepreload" media="(min-width: 601px)" href="../src/editor.js" />
-    <link rel="modulepreload" media="(min-width: 601px)" href="../src/fonts.js" />
-    <link rel="modulepreload" media="(min-width: 601px)" href="../dist/editor/reshiki.js" />
+    <!-- Fetch the modules and the WebAssembly at once on larger screens.
+         Narrow screens and coarse landscape phones wait for a tap first. -->
+    <link
+      rel="modulepreload"
+      media="(min-width: 601px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 601px) and (pointer: fine)"
+      href="../src/editor.js"
+    />
+    <link
+      rel="modulepreload"
+      media="(min-width: 601px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 601px) and (pointer: fine)"
+      href="../src/fonts.js"
+    />
+    <link
+      rel="modulepreload"
+      media="(min-width: 601px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 601px) and (pointer: fine)"
+      href="../dist/editor/reshiki.js"
+    />
     <link
       id="demo-wasm"
       rel="preload"
       as="fetch"
       crossorigin
-      media="(min-width: 601px)"
+      media="(min-width: 601px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 601px) and (pointer: fine)"
       href="../dist/editor/reshiki_bg.wasm"
       data-bytes="0"
       data-gzip-bytes="0"
@@ -50,7 +63,9 @@
       body {
         margin: 0;
         height: 100%;
+        height: var(--demo-vh, 100dvh);
         overflow: hidden;
+        overscroll-behavior: none;
         background: #fff;
         color: #202124;
         font:
@@ -60,6 +75,8 @@
       body {
         display: flex;
         flex-direction: column;
+        box-sizing: border-box;
+        padding-top: env(safe-area-inset-top);
       }
       a {
         color: #c2410c;
@@ -79,10 +96,13 @@
         align-items: center;
         justify-content: flex-end;
         gap: 8px;
-        padding: 6px 8px 6px 16px;
+        padding: 6px max(8px, env(safe-area-inset-right)) 6px max(16px, env(safe-area-inset-left));
         background: #fff4ed;
         border-bottom: 1px solid #f3d3c2;
         font-size: 13px;
+      }
+      #demo-menu-toggle {
+        display: none;
       }
       #demo-preview {
         display: flex;
@@ -91,7 +111,10 @@
         align-items: center;
         gap: 4px 20px;
       }
-      /* The phone screen has its own links until "Continue anyway". */
+      .demo-preview-links {
+        display: contents;
+      }
+      /* The phone screen has its own links until the user taps to open. */
       body:has(#demo-phone:not([hidden])) #demo-notice,
       #demo-notice[hidden],
       #demo-preview[hidden] {
@@ -123,7 +146,13 @@
         min-height: 30px;
         padding: 2px 6px;
       }
-      :is(#demo-example, #demo-open-example, #demo-offline-retry, #demo-example-retry) {
+      :is(
+        #demo-menu-toggle,
+        #demo-example,
+        #demo-open-example,
+        #demo-offline-retry,
+        #demo-example-retry
+      ) {
         box-sizing: border-box;
         min-height: 30px;
         padding: 3px 10px;
@@ -134,19 +163,37 @@
         font-size: 13px;
         line-height: 1.45;
       }
-      :is(#demo-open-example, #demo-offline-retry, #demo-example-retry):enabled:hover {
+      :is(
+          #demo-menu-toggle,
+          #demo-open-example,
+          #demo-offline-retry,
+          #demo-example-retry
+        ):enabled:hover {
         background: #f8f9fa;
       }
       /* Its own row, so a message shows even after the row above is closed.
          Empty, it has no height but stays a live region. */
       #demo-example-message {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
+        gap: 6px 8px;
+        padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
         background: #fff4ed;
         font-size: 13px;
       }
+      #demo-example-message:has(#demo-example-status:not(:empty)) {
+        border-bottom: 1px solid #f3d3c2;
+      }
+      #demo-example-status {
+        flex: 1;
+        min-width: 0;
+      }
       #demo-example-status:not(:empty) {
         padding: 8px 16px;
+      }
+      #demo-example-retry {
+        margin-inline-end: 8px;
       }
       @media (pointer: coarse), (max-width: 600px) {
         :is(#demo-notice, #demo-example-message) :is(select, button) {
@@ -154,19 +201,119 @@
           min-height: 44px;
         }
       }
-      /* Phones keep the short row; ?example= links still work there. */
-      @media (max-width: 600px) {
+      /* Narrow viewports and coarse phones (matching src/web.rs phone()) keep a
+         compact top bar after starting, folding examples and links until tapped
+         so the canvas and bottom toolbar stay unobstructed. */
+      @media (max-width: 600px),
+        (pointer: coarse) and (max-device-width: 599px),
+        (pointer: coarse) and (max-device-height: 599px) {
+        body:has(#demo-loading) #demo-notice {
+          display: none;
+        }
+        body[data-keyboard-open]
+          #demo-notice:not([data-menu-open]):not(:has(#demo-offline-retry:not([hidden]))) {
+          display: none;
+        }
         #demo-notice {
-          padding-block: 0;
+          flex-wrap: wrap;
+          justify-content: flex-start;
+          gap: 6px 8px;
+          padding: 4px max(8px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left));
+        }
+        #demo-menu-toggle {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        #demo-notice:has(#demo-preview[hidden]) #demo-menu-toggle {
+          display: none;
+        }
+        #demo-offline {
+          flex: 1 1 120px;
+          min-width: 0;
+          line-height: 1.3;
+          color: #5f6368;
+        }
+        #demo-offline-retry,
+        #demo-close {
+          flex-shrink: 0;
+        }
+        #demo-notice:not([data-menu-open]) #demo-preview {
+          display: none;
+        }
+        #demo-preview {
+          order: 10;
+          flex: 0 0 100%;
+          flex-direction: column;
+          align-items: stretch;
+          gap: 8px;
+          padding: 8px 0 4px;
+          border-top: 1px solid #f3d3c2;
+          max-height: calc(var(--demo-vh, 100dvh) - 104px);
+          overflow-y: auto;
         }
         #demo-examples {
-          display: none;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        #demo-examples label {
+          flex-basis: 100%;
+        }
+        #demo-example {
+          flex: 1 1 160px;
+          min-width: 0;
+          font-size: 16px;
+        }
+        #demo-open-example {
+          flex-shrink: 0;
+        }
+        .demo-preview-links {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 4px 16px;
+        }
+        .demo-preview-links a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+        #demo-example-status:not(:empty) {
+          padding: 6px 12px;
+        }
+      }
+      @media (pointer: coarse) and (max-device-width: 599px) and (max-height: 500px),
+        (pointer: coarse) and (max-device-height: 599px) and (max-height: 500px) {
+        #demo-notice {
+          padding-top: 2px;
+          padding-bottom: 2px;
+        }
+        :is(#demo-notice, #demo-example-message) :is(select, button) {
+          min-width: 36px;
+          min-height: 36px;
+        }
+        #demo-examples label {
+          flex-basis: auto;
+        }
+        .demo-preview-links a,
+        #demo-links a {
+          min-height: 36px;
+        }
+        #demo-loading h1 {
+          margin-bottom: 6px;
+          font-size: 18px;
+        }
+        #demo-loading p {
+          margin: 6px 0;
         }
       }
       main {
         position: relative;
         flex: 1;
         min-height: 0;
+        box-sizing: border-box;
+        padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
       }
       #editor {
         width: 100%;
@@ -177,9 +324,10 @@
         position: absolute;
         inset: 0;
         display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 16px;
+        overflow-y: auto;
+        box-sizing: border-box;
+        padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom))
+          max(16px, env(safe-area-inset-left));
         background: #fff;
         text-align: center;
       }
@@ -187,6 +335,8 @@
         display: none;
       }
       #demo-loading > div {
+        margin: auto;
+        width: 100%;
         max-width: 360px;
       }
       #demo-loading h1 {
@@ -210,10 +360,21 @@
       }
       #demo-loading .demo-actions button {
         min-height: 44px;
-        padding: 6px 18px;
+        padding: 8px 20px;
         border: 1px solid #dadce0;
         border-radius: 6px;
         background: #fff;
+        color: inherit;
+      }
+      #demo-loading .demo-actions #demo-start {
+        border-color: #c2410c;
+        background: #c2410c;
+        color: #fff;
+        font-weight: 600;
+      }
+      #demo-loading .demo-actions #demo-start:hover {
+        border-color: #9a3412;
+        background: #9a3412;
       }
       #demo-links {
         display: flex;
@@ -240,6 +401,14 @@
   </head>
   <body>
     <div id="demo-notice" hidden>
+      <button
+        id="demo-menu-toggle"
+        type="button"
+        aria-expanded="false"
+        aria-controls="demo-preview"
+      >
+        Examples
+      </button>
       <div id="demo-preview" role="group" aria-label="Get started">
         <fieldset id="demo-examples" disabled>
           <label for="demo-example">Try an example</label>
@@ -255,15 +424,17 @@
           </select>
           <button id="demo-open-example" type="button">Open example</button>
         </fieldset>
-        <a href="https://reshiki.com/guide/first-molecule/" target="_blank" rel="noopener"
-          >Drawing guide</a
-        >
-        <span>
-          Browser preview.
-          <a href="https://reshiki.com/guide/install/" target="_blank" rel="noopener"
-            >Download the desktop app</a
+        <div class="demo-preview-links">
+          <a href="https://reshiki.com/guide/first-molecule/" target="_blank" rel="noopener"
+            >Drawing guide</a
           >
-        </span>
+          <span>
+            Browser preview.
+            <a href="https://reshiki.com/guide/install/" target="_blank" rel="noopener"
+              >Download the desktop app</a
+            >
+          </span>
+        </div>
       </div>
       <span id="demo-offline" role="status"></span>
       <button
@@ -298,8 +469,13 @@
             </p></noscript
           >
           <div id="demo-phone" hidden>
-            <p>ReShiki is made for a computer: on a phone its panels leave no room to draw.</p>
-            <p class="demo-actions"><button type="button">Continue anyway</button></p>
+            <p>
+              Open a drawing or try an example. On phones, use the bottom toolbar for quick 2D
+              edits. Files stay on your device, and wider screens show the full editor.
+            </p>
+            <p class="demo-actions">
+              <button id="demo-start" type="button">Open editor</button>
+            </p>
           </div>
           <div id="demo-progress" hidden>
             <progress aria-label="Loading the editor"></progress>
@@ -322,22 +498,17 @@
       </div>
     </main>
     <script>
-      {
-        const notice = document.getElementById("demo-notice");
-        notice.hidden = false;
-        // Closing lasts until the page reloads, so each visit offers the examples.
-        document.getElementById("demo-close").addEventListener("click", () => {
-          // Offline progress can open the row again, without the examples and links.
-          notice.hidden = document.getElementById("demo-preview").hidden = true;
-          document.getElementById("demo-example-status").textContent = "";
-          document.getElementById("demo-example-retry").hidden = true;
-        });
-      }
+      document.getElementById("demo-notice").hidden = false;
     </script>
     <script type="module">
       const wasm = document.getElementById("demo-wasm");
+      const notice = document.getElementById("demo-notice");
+      const preview = document.getElementById("demo-preview");
+      const menuToggle = document.getElementById("demo-menu-toggle");
+      const editorHost = document.getElementById("editor");
       const loading = document.getElementById("demo-loading");
       const phone = document.getElementById("demo-phone");
+      const startButton = document.getElementById("demo-start");
       const progress = document.getElementById("demo-progress");
       const bar = progress.querySelector("progress");
       const label = progress.querySelector("p");
@@ -349,6 +520,69 @@
         document.getElementById("demo-estimate").textContent =
           `Your first visit downloads about ${Math.round(estimatedBytes / 1e6)} MB (compressed). The remaining files then download in the background so you can draw offline.`;
       }
+
+      const requestedSlug = new URLSearchParams(location.search).get("example");
+      const requestedOption = requestedSlug
+        ? [...document.getElementById("demo-example").options].find(
+            (option) => option.value === requestedSlug,
+          )
+        : undefined;
+      if (requestedOption) {
+        startButton.textContent = `Open ${requestedOption.textContent.trim()}`;
+      }
+
+      let activeEditor;
+      function setMenu(open, focusEditor = false) {
+        notice.toggleAttribute("data-menu-open", open);
+        menuToggle.setAttribute("aria-expanded", String(open));
+        menuToggle.textContent = open ? "Done" : "Examples";
+        if (open) menuToggle.setAttribute("aria-label", "Back to drawing");
+        else menuToggle.removeAttribute("aria-label");
+        if (!open && focusEditor) void activeEditor?.focus({ preventScroll: true });
+      }
+
+      menuToggle.addEventListener("click", () => {
+        const open = !notice.hasAttribute("data-menu-open");
+        setMenu(open, !open);
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && notice.hasAttribute("data-menu-open")) {
+          setMenu(false, true);
+        }
+      });
+      editorHost.addEventListener("pointerdown", () => {
+        if (notice.hasAttribute("data-menu-open")) setMenu(false);
+      });
+      // Closing lasts until the page reloads, so each visit offers the examples.
+      document.getElementById("demo-close").addEventListener("click", () => {
+        // Offline progress can open the row again, without the examples and links.
+        notice.hidden = preview.hidden = true;
+        document.getElementById("demo-example-status").textContent = "";
+        document.getElementById("demo-example-retry").hidden = true;
+        setMenu(false, true);
+      });
+
+      const autoStartMedia = matchMedia(wasm.media);
+      function syncViewport() {
+        const vv = window.visualViewport;
+        if (autoStartMedia.matches || !vv) {
+          document.documentElement.style.removeProperty("--demo-vh");
+          document.body.removeAttribute("data-keyboard-open");
+          return;
+        }
+        const scale = vv.scale > 0 ? vv.scale : 1;
+        const layoutHeight = vv.height * scale;
+        const keyboard = layoutHeight < window.innerHeight * 0.78;
+        if (keyboard) {
+          document.documentElement.style.setProperty("--demo-vh", `${Math.round(layoutHeight)}px`);
+        } else {
+          document.documentElement.style.removeProperty("--demo-vh");
+        }
+        document.body.toggleAttribute("data-keyboard-open", keyboard);
+      }
+      window.visualViewport?.addEventListener("resize", syncViewport);
+      autoStartMedia.addEventListener("change", syncViewport);
+      syncViewport();
 
       // The WebAssembly as a Response that reports its progress as it streams.
       // The packaged page knows the file's size; a compressed response's
@@ -378,7 +612,7 @@
       }
 
       function showOffline(text) {
-        document.getElementById("demo-notice").hidden = false;
+        notice.hidden = false;
         offline.textContent = text;
       }
 
@@ -455,7 +689,7 @@
         status.textContent = "";
         try {
           const { setupExamples } = await import("./demo-examples.js");
-          const opening = setupExamples(window.editor);
+          const opening = setupExamples(window.editor, { onOpen: () => setMenu(false) });
           document.getElementById("demo-examples").disabled = false;
           await opening;
         } catch (error) {
@@ -486,7 +720,7 @@
           ]);
           await load({ module_or_path: module });
           // The page's title follows the drawing's, as the desktop window's does.
-          window.editor = await mount(document.getElementById("editor"), { title: true });
+          window.editor = activeEditor = await mount(editorHost, { title: true });
           loading.remove();
           void loadExamples();
           // Registering after the editor starts keeps the worker's downloads
@@ -509,11 +743,11 @@
 
       retry.addEventListener("click", saveOffline);
       failed.querySelector("button").addEventListener("click", () => location.reload());
-      if (matchMedia(wasm.media).matches) {
+      if (autoStartMedia.matches) {
         start();
       } else {
         phone.hidden = false;
-        phone.querySelector("button").addEventListener("click", start);
+        startButton.addEventListener("click", start, { once: true });
       }
     </script>
   </body>

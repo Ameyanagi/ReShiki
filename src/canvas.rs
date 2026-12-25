@@ -529,12 +529,15 @@ impl State {
     /// A gesture the canvas started at a press and has not yet ended, or a
     /// finger still on the drawing.
     fn pressed(&self) -> bool {
+        self.dragging() || self.touch.down()
+    }
+
+    fn dragging(&self) -> bool {
         self.gesture.is_some()
             || self.scissors.dragging()
             || self.relaxation.is_some()
             || self.tube_bend_capture.is_some()
             || self.equipment_trial.is_some()
-            || self.touch.down()
     }
 
     /// Ends a gesture without its release: Escape or a lost focus. The press
@@ -959,6 +962,8 @@ pub struct MoleculeCanvas<'a> {
     pub(crate) selection_scope: (u64, u64),
     /// Width to keep clear when opening a compact inspector, including its reveal margin.
     pub(crate) selection_inspector_inset: f32,
+    /// The phone editor: taps reach further and a finger drag never erases.
+    pub(crate) phone: bool,
     /// Paper currently hidden under the compact inspector on the right.
     pub(crate) inspector_overlay_width: f32,
     pub(crate) nmr: Option<nmr::Context<'a>>,
@@ -1064,6 +1069,7 @@ impl<'a> MoleculeCanvas<'a> {
             pointer: None,
             selection_scope: (0, 0),
             selection_inspector_inset: 0.,
+            phone: false,
             inspector_overlay_width: 0.,
             nmr: None,
             locant_highlight: &[],

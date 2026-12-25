@@ -365,22 +365,7 @@ impl App {
             }
         };
         let mut content = column![background(self.command_bar())];
-        let scope = self.canvas_scope();
-        let drawing = self
-            .drawing_canvas()
-            .map(move |edit| Message::CanvasInput(scope, edit));
-        let canvas = self.with_star_prompt(self.with_model_notice(drawing));
-        #[cfg(not(target_arch = "wasm32"))]
-        let canvas = self.with_agent_banner(canvas);
-        let paper = self.with_drop_overlay(
-            sensor(super::atom_text::canvas_anchor(
-                self.with_context_menu(self.with_inline_text(canvas)),
-            ))
-            .on_show(Message::Viewport)
-            .on_resize(Message::Viewport)
-            .into(),
-        );
-        let paper = iced::widget::Stack::with_children([paper])
+        let paper = iced::widget::Stack::with_children([self.drawing_paper()])
             .extend(self.file_feedback_view().map(background));
         let overlay = self.inspector_overlay_width() > 0.;
         // Cover only the paper, leaving the context bar and bottom dock interactive.
@@ -417,6 +402,25 @@ impl App {
         content.height(Length::Fill).into()
     }
 
+    /// The drawing with what floats over it, reporting its size.
+    pub(super) fn drawing_paper(&self) -> Element<'_, Message> {
+        let scope = self.canvas_scope();
+        let drawing = self
+            .drawing_canvas()
+            .map(move |edit| Message::CanvasInput(scope, edit));
+        let canvas = self.with_star_prompt(self.with_model_notice(drawing));
+        #[cfg(not(target_arch = "wasm32"))]
+        let canvas = self.with_agent_banner(canvas);
+        self.with_drop_overlay(
+            sensor(super::atom_text::canvas_anchor(
+                self.with_context_menu(self.with_inline_text(canvas)),
+            ))
+            .on_show(Message::Viewport)
+            .on_resize(Message::Viewport)
+            .into(),
+        )
+    }
+
     fn drawing_canvas(&self) -> Element<'_, Edit> {
         canvas(self.molecule_canvas())
             .sync_state(MoleculeCanvas::sync_pointer)
@@ -434,7 +438,11 @@ impl App {
             pointer: Some(&self.canvas_pointer),
             selection_scope: self.canvas_scope(),
             inspector_overlay_width: self.inspector_overlay_width(),
-            selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
+            phone: self.phone_layout(),
+            selection_inspector_inset: if self.compact_inspector()
+                && !self.inspector_open
+                && !self.phone_layout()
+            {
                 self.inspector_preferred_width
                     .min(self.max_inspector_width())
                     + INSPECTOR_REVEAL_MARGIN

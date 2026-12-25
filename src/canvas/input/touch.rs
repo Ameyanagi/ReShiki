@@ -1,12 +1,20 @@
 //! Touch ownership and gestures, using the ordinary mouse paths for editing.
 
-use crate::canvas::pick::DRAG_SLOP_PX;
-use crate::canvas::{Edit, Gesture, MoleculeCanvas, Navigation, State, optimization};
+use crate::canvas::pick::{DRAG_SLOP_PX, PICK_RADIUS_PX};
+use crate::canvas::{
+    Edit, Gesture, MoleculeCanvas, Navigation, State, Tool, hit_object, nearest_atom, nearest_bond,
+    optimization,
+};
 use iced::time::{Duration, Instant};
 use iced::widget::canvas::Action;
 use iced::{Event, Point, Rectangle, Vector, mouse, touch};
 
 const LONG_PRESS: Duration = Duration::from_millis(500);
+/// On a phone, how far a tap may land from the atom or bond it means, and how
+/// far a fingertip rolls before it is a drag.
+const FINGER_ATOM_PX: f32 = 22.;
+const FINGER_BOND_PX: f32 = 14.;
+const FINGER_SLOP_PX: f32 = 10.;
 
 #[derive(Default)]
 pub(in crate::canvas) struct Touch {
@@ -88,7 +96,12 @@ impl MoleculeCanvas<'_> {
                     return Some(Action::capture());
                 }
                 if let Some((start, _)) = state.touch.pending {
-                    if start.distance(position) <= DRAG_SLOP_PX {
+                    let slop = if self.phone {
+                        FINGER_SLOP_PX
+                    } else {
+                        DRAG_SLOP_PX
+                    };
+                    if start.distance(position) <= slop {
                         state.cursor = Some(position);
                         return Some(
                             Action::request_redraw_at(state.touch.deadline()?).and_capture(),
@@ -97,20 +110,40 @@ impl MoleculeCanvas<'_> {
                     state.touch.pending = None;
                     // A measurement commits on a tap. A dragged first finger
                     // may become a pinch, so it must not record a point yet.
-                    if self.equipment_authoring.is_some_and(|c| c.trial.is_none()) {
+                    // Erasing commits as it moves, so a phone erases by taps.
+                    if self.equipment_authoring.is_some_and(|c| c.trial.is_none())
+                        || (self.phone && self.tool == Tool::Erase)
+                    {
                         state.touch.navigating = true;
                         return Some(Action::capture());
                     }
                     state.touch.mouse_down = true;
-                    return Some(self.touch_mouse(
-                        state,
-                        [
-                            mouse::Event::CursorMoved { position: start },
-                            mouse::Event::ButtonPressed(mouse::Button::Left),
-                            mouse::Event::CursorMoved { position },
-                        ],
-                        bounds,
-                    ));
+                    let start = self.aim(start, paper, true);
+                    let press = [
+                        mouse::Event::CursorMoved { position: start },
+                        mouse::Event::ButtonPressed(mouse::Button::Left),
+                    ];
+                    if self.phone {
+                        let action = self.touch_mouse(state, press, bounds);
+                        if state.dragging() {
+                            // The next move or the lift carries the drag on.
+                            return Some(action);
+                        }
+                        // This press edits at once, as placing an atom does.
+                        // Only a tap may do that: this finger may yet pinch.
+                        state.touch.mouse_down = false;
+                        state.touch.navigating = true;
+                        return Some(Action::capture());
+                    }
+                    return Some(
+                        self.touch_mouse(
+                            state,
+                            press
+                                .into_iter()
+                                .chain([mouse::Event::CursorMoved { position }]),
+                            bounds,
+                        ),
+                    );
                 }
                 Some(if state.touch.mouse_down {
                     self.touch_mouse(state, [mouse::Event::CursorMoved { position }], bounds)
@@ -126,8 +159,10 @@ impl MoleculeCanvas<'_> {
                     .iter()
                     .position(|(finger, _)| *finger == id)?;
                 let mut events = Vec::new();
+                let mut position = position;
                 if matches!(event, touch::Event::FingerLost { .. })
-                    && (state.equipment_trial.is_some()
+                    && (self.phone
+                        || state.equipment_trial.is_some()
                         || state.tube_bend_capture.is_some()
                         || state.scissors.dragging())
                 {
@@ -140,9 +175,16 @@ impl MoleculeCanvas<'_> {
                     return Some(action);
                 }
                 if !state.touch.navigating && index == 0 {
+                    // A browser can join the last move to the lift. On a phone a
+                    // finger that ends far from its press did not tap there.
                     if let Some((start, _)) = state.touch.pending.take()
                         && matches!(event, touch::Event::FingerLifted { .. })
+                        && !(self.phone && start.distance(position) > FINGER_SLOP_PX)
                     {
+                        let start = self.aim(start, paper, false);
+                        if self.phone {
+                            position = start;
+                        }
                         events.extend([
                             mouse::Event::CursorMoved { position: start },
                             mouse::Event::ButtonPressed(mouse::Button::Left),
@@ -199,6 +241,7 @@ impl MoleculeCanvas<'_> {
         let (position, _) = state.touch.pending.take()?;
         state.shift_click = None;
         let paper = self.guides.paper(bounds);
+        let position = self.aim(position, paper, false);
         state.cursor = Some(position);
         self.right_press(
             state,
@@ -206,6 +249,52 @@ impl MoleculeCanvas<'_> {
             paper,
             bounds,
         )
+    }
+
+    /// The point a fingertip at `position` means on a phone: the atom or bond
+    /// near it, or else the point itself. A drag moves only onto the atom a
+    /// bond starts from, so nothing jumps under the finger.
+    fn aim(&self, position: Point, paper: Rectangle, drag: bool) -> Point {
+        if !self.phone {
+            return position;
+        }
+        let origin = Vector::new(paper.x, paper.y);
+        let p = self.camera.world(position - origin, paper);
+        let radius = |px| self.camera.world_len(px);
+        let atom = |px| {
+            let id = nearest_atom(self.doc, p, radius(px))?;
+            self.doc.atom(id).map(|atom| atom.position)
+        };
+        let bond = || {
+            let bond = self
+                .doc
+                .bonds
+                .get(nearest_bond(self.doc, p, radius(FINGER_BOND_PX))?)?;
+            let a = self.doc.atom(bond.a)?.position;
+            let b = self.doc.atom(bond.b)?.position;
+            let along = (p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y);
+            Some(a.lerp(
+                b,
+                (along / a.distance(b).powi(2).max(f32::EPSILON)).clamp(0., 1.),
+            ))
+        };
+        let target = if drag {
+            (self.tool == Tool::Atom || self.tool.bond_preset().is_some())
+                .then(|| atom(FINGER_ATOM_PX))
+                .flatten()
+        } else if self.tool == Tool::Atom {
+            atom(FINGER_ATOM_PX)
+        } else if hit_object(self.doc, p, radius(PICK_RADIUS_PX))
+            .is_some_and(|id| self.doc.atom(id).is_none())
+        {
+            // Text, an arrow or another object right under the finger.
+            None
+        } else {
+            atom(PICK_RADIUS_PX)
+                .or_else(bond)
+                .or_else(|| atom(FINGER_ATOM_PX))
+        };
+        target.map_or(position, |p| self.camera.screen(p, paper) + origin)
     }
 
     fn cancel_touch_edit(state: &mut State) -> Action<Edit> {

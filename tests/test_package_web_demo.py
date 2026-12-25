@@ -515,7 +515,7 @@ const failed = {
 };
 const estimate = { textContent: "" };
 const notice = { hidden: true };
-const closeButton = { focus() {} };
+const closeButton = { focus() {}, addEventListener() {} };
 const offline = {
   _text: "",
   get textContent() { return this._text; },
@@ -547,7 +547,7 @@ const progress = {
     return selector === "progress" ? bar : label;
   },
 };
-const editorEl = { id: "editor", replaceChildren() {} };
+const editorEl = { id: "editor", replaceChildren() {}, addEventListener() {} };
 const wasmEl = {
   href: new URL(wasmHref, "https://reshiki.com/demo/").href,
   media: wasmMedia,
@@ -557,6 +557,9 @@ const elements = {
   "demo-wasm": wasmEl,
   "demo-loading": loading,
   "demo-phone": phone,
+  "demo-start": new EventTarget(),
+  "demo-preview": { hidden: false },
+  "demo-menu-toggle": new EventTarget(),
   "demo-progress": progress,
   "demo-failed": failed,
   "demo-estimate": estimate,
@@ -575,9 +578,12 @@ const elements = {
 globalThis.window = globalThis;
 globalThis.location = { pathname: "/demo/", href: "https://reshiki.com/demo/", reload() {} };
 globalThis.Worker = class Worker {};
-globalThis.matchMedia = (query) => ({ matches: query === wasmMedia });
+globalThis.matchMedia = (query) => ({ matches: query === wasmMedia, addEventListener() {} });
 globalThis.document = {
   activeElement: null,
+  addEventListener() {},
+  documentElement: { style: { removeProperty() {} } },
+  body: { removeAttribute() {} },
   getElementById: (id) => elements[id],
   createElement: () => ({ getContext: () => ({}) }),
 };

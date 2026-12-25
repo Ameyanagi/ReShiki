@@ -172,6 +172,7 @@ impl App {
             || self.numbering_open()
             || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
+            || self.phone.sheet.is_some()
             || self.commands.open
             || self.updates.open
             || self.github_dialog()

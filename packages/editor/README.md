@@ -39,11 +39,10 @@ writes the editor to `dist/editor`, its workers for [heavy jobs](#workers) to
 
 ## Editor
 
-The editor is the desktop app's window, drawn into a page element with
-WebGPU, or WebGL2 where the browser has no WebGPU. It fills the element, so
-give the element a size of at least 1040 × 680 CSS pixels, the desktop window
-minimum. At narrower widths, the tool palette and 300 px inspector leave
-little or no room to draw. The bare imports below work with a bundler or the
+The editor fills a page element using WebGPU or WebGL2. Give the full editor
+at least 1040 × 680 CSS pixels so the palette and inspector leave room for
+the drawing. An editable canvas on a [phone](#phone-layout) gets a compact
+layout. The bare imports below work with a bundler or the
 [import map in the plain HTML recipe](#plain-html-page).
 
 ```js
@@ -575,11 +574,27 @@ window. <http://localhost:8080/examples/api.html> calls the JavaScript API from
 the page's own buttons, and <http://localhost:8080/examples/iframe.html> shows
 two editors in iframes. `PORT` picks another port.
 
-The same editor-only page runs at <https://reshiki.com/demo/>, packaged by
-`scripts/package_web_demo.sh` with a dismissible note that it is a browser
-preview, not the full app. The list below is what it leaves out; point people
-to the [desktop app](https://reshiki.com/guide/install/) whenever they can use
-it.
+The [public demo](https://reshiki.com/demo/) uses the same editor.
+`scripts/package_web_demo.sh` adds seven editable examples and offline support.
+Wait for **Ready offline** before disconnecting. Save your drawing separately
+to keep your edits.
+
+### Phone layout
+
+On a phone, tap **Open editor** in the demo to start the download. Try
+[aspirin](https://reshiki.com/demo/open.html?example=aspirin). Choose **Atom**,
+pick an element and tap an atom to replace it. **Undo** reverses the edit.
+Use two fingers to move or zoom the drawing and **Fit** to see it all.
+Open the top-left menu to switch drawings, save a ReShiki file or export PNG.
+Use the [desktop app](https://reshiki.com/guide/install/) for the full set
+of tools.
+
+For embedded editors, the compact layout requires a coarse primary pointer
+and a screen with a short side under 600 CSS pixels. It applies when the
+editor's shorter side is also under 600 CSS pixels. A narrow iframe on a
+desktop or tablet keeps the full layout. Read-only views keep their own
+controls. The demo's download prompt belongs to the page. Calling `mount()`
+still starts the editor immediately.
 
 ### What the browser editor leaves out
 
@@ -623,6 +638,11 @@ cd packages/editor
 bun test
 ```
 
-Pull request CI runs these tests, after Clippy for wasm32, in the **Browser
-build (wasm32)** job of the Checks workflow; see
+Pull request CI runs these tests after Clippy for wasm32 in the **Browser
+build (wasm32)** job of the Checks workflow. See
 [Development](../../docs/development.md#ci).
+
+To check the packaged demo with Playwright and Chromium, run
+`node browser-tests/phone.mjs /path/to/unpacked/demo` from this package.
+The test simulates touch input, rotation and narrow screens. For startup time
+and gesture performance, measure on the target device.

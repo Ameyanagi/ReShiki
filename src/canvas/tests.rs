@@ -1232,6 +1232,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         pointer: None,
         selection_scope: (0, 0),
         selection_inspector_inset: 0.,
+        phone: false,
         inspector_overlay_width: 0.,
         nmr: None,
         color_pick: false,

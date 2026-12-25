@@ -213,6 +213,8 @@ explains how the crates and modules fit together.
 - `src/app/performance/equipment.rs`: Opt-in comparison of repeated equipment views with cold and retained tile drawings.
 - `src/app/performance/hover.rs`: Hover profiling through the application update and the real widget renderer.
 - `src/app/performance/redraw.rs`: Redraw and memory workloads
+- `src/app/phone.rs`: The browser editor on a phone
+- `src/app/phone/swipe.rs`: A list of buttons one finger can scroll.
 - `src/app/pictures.rs`: Asynchronous picture replacement and selection-aware size controls.
 - `src/app/piece_libraries.rs`: Equipment libraries in the Equipment browser
 - `src/app/piece_libraries/loading.rs`: One scan per folder at a time, with at most the newest refresh waiting.

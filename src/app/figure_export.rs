@@ -292,7 +292,7 @@ impl App {
                     export,
                 },
             });
-            return iced::widget::operation::focus("download-name");
+            return self.focus_download_name();
         }
         export.save(name)
     }

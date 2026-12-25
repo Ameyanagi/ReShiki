@@ -1173,3 +1173,290 @@ fn equipment_trial_touch_drag_cancels_for_pinch_or_lost_finger_without_resuming(
         assert!(!state.touch.mouse_down);
     }
 }
+
+fn phone_canvas(doc: &Document, tool: Tool) -> MoleculeCanvas<'_> {
+    MoleculeCanvas {
+        tool,
+        phone: true,
+        ..chain_canvas(doc, ChainMode::Straight)
+    }
+}
+
+/// Two atoms 60 px apart and the bond between them.
+fn bonded() -> Document {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-30., 0.));
+    let b = doc.add_atom("C", World::new(30., 0.));
+    doc.add_bond(a, b, 1, "");
+    doc
+}
+
+#[test]
+fn a_phone_tap_reaches_the_atom_or_bond_it_means() {
+    let doc = bonded();
+    let bounds = Rectangle::new(Point::new(20., 50.), iced::Size::new(390., 500.));
+    for (tool, tap, target) in [
+        // Beside an atom, on either side of its bond.
+        (Tool::Atom, (-30., 18.), (-30., 0.)),
+        (Tool::Select, (-46., 0.), (-30., 0.)),
+        // Near the middle of the bond.
+        (Tool::Select, (4., 12.), (4., 0.)),
+        (Tool::Bond(1), (4., 12.), (4., 0.)),
+        // On empty paper.
+        (Tool::Atom, (0., 60.), (0., 60.)),
+        (Tool::Bond(1), (0., 60.), (0., 60.)),
+    ] {
+        let mut canvas = phone_canvas(&doc, tool);
+        let at = |(x, y)| screen(&canvas, bounds, World::new(x, y));
+        let (tap, target) = (at(tap), at(target));
+        let paper = canvas.guides.paper(bounds);
+        assert!(
+            canvas.aim(tap, paper, false).distance(target) < 0.1,
+            "{tool:?}"
+        );
+        // Other layouts keep the exact point.
+        canvas.phone = false;
+        assert_eq!(canvas.aim(tap, paper, false), tap);
+    }
+}
+
+#[test]
+fn a_phone_bond_drag_starts_at_the_atom_and_other_drags_do_not_jump() {
+    let doc = bonded();
+    let bounds = Rectangle::new(Point::new(20., 50.), iced::Size::new(390., 500.));
+    for (tool, snaps) in [(Tool::Bond(1), true), (Tool::Select, false)] {
+        let canvas = phone_canvas(&doc, tool);
+        let finger = screen(&canvas, bounds, World::new(-30., 15.));
+        let start = canvas.aim(finger, canvas.guides.paper(bounds), true);
+        if snaps {
+            let atom = screen(&canvas, bounds, World::new(-30., 0.));
+            assert!(start.distance(atom) < 0.1);
+        } else {
+            assert_eq!(start, finger);
+        }
+    }
+}
+
+#[test]
+fn a_phone_erases_by_taps_and_never_while_a_finger_moves() {
+    let doc = bonded();
+    let canvas = phone_canvas(&doc, Tool::Erase);
+    let bounds = Rectangle::new(Point::new(20., 50.), iced::Size::new(390., 500.));
+    let id = touch::Finger(1);
+    let start = screen(&canvas, bounds, World::new(-60., 0.));
+    let end = screen(&canvas, bounds, World::new(60., 0.));
+    let mut state = State::default();
+    // A drag right across the molecule.
+    for event in [
+        touch::Event::FingerPressed {
+            id,
+            position: start,
+        },
+        touch::Event::FingerMoved { id, position: end },
+        touch::Event::FingerLifted { id, position: end },
+    ] {
+        assert!(send(&canvas, &mut state, bounds, event).is_empty());
+    }
+    let atom = screen(&canvas, bounds, World::new(-30., 0.));
+    let pressed = touch::Event::FingerPressed { id, position: atom };
+    assert!(send(&canvas, &mut state, bounds, pressed).is_empty());
+    let tapped = send(
+        &canvas,
+        &mut state,
+        bounds,
+        touch::Event::FingerLifted { id, position: atom },
+    );
+    assert!(!tapped.is_empty());
+}
+
+const PHONE: Rectangle = Rectangle {
+    x: 20.,
+    y: 50.,
+    width: 390.,
+    height: 500.,
+};
+
+fn pressed(id: u64, position: Point) -> touch::Event {
+    let id = touch::Finger(id);
+    touch::Event::FingerPressed { id, position }
+}
+fn moved(id: u64, position: Point) -> touch::Event {
+    let id = touch::Finger(id);
+    touch::Event::FingerMoved { id, position }
+}
+fn lifted(id: u64, position: Point) -> touch::Event {
+    let id = touch::Finger(id);
+    touch::Event::FingerLifted { id, position }
+}
+fn lost(id: u64, position: Point) -> touch::Event {
+    let id = touch::Finger(id);
+    touch::Event::FingerLost { id, position }
+}
+
+/// No edit beyond hover feedback and moving the view.
+fn harmless(edits: &[Edit]) -> bool {
+    edits
+        .iter()
+        .all(|edit| edit.is_hover() || matches!(edit, Edit::Navigate(..)))
+}
+
+#[test]
+fn a_phone_pinch_whose_second_finger_is_late_never_edits() {
+    let doc = bonded();
+    for tool in [
+        Tool::Atom,
+        Tool::Text,
+        Tool::Bond(1),
+        Tool::Ring,
+        Tool::Select,
+        Tool::Erase,
+    ] {
+        let canvas = phone_canvas(&doc, tool);
+        // From empty paper, where Atom and Text act on the press, and from an atom.
+        for start in [World::new(0., 100.), World::new(-30., 0.)] {
+            let start = screen(&canvas, PHONE, start);
+            let end = start + Vector::new(30., 0.);
+            let second = start + Vector::new(80., 40.);
+            let mut state = State::default();
+            for event in [
+                pressed(1, start),
+                moved(1, start + Vector::new(15., 0.)),
+                moved(1, end),
+                pressed(2, second),
+                moved(2, second + Vector::new(20., 20.)),
+                lifted(2, second),
+                moved(1, start),
+                lifted(1, start),
+            ] {
+                let edits = send(&canvas, &mut state, PHONE, event);
+                assert!(harmless(&edits), "{tool:?} {event:?}: {edits:?}");
+            }
+            assert!(!state.pressed(), "{tool:?}");
+        }
+    }
+}
+
+#[test]
+fn a_phone_tap_still_places_an_atom_after_an_ignored_drag() {
+    let doc = Document::default();
+    let canvas = phone_canvas(&doc, Tool::Atom);
+    let at = screen(&canvas, PHONE, World::new(0., 60.));
+    let far = at + Vector::new(40., 0.);
+    let mut state = State::default();
+    for event in [
+        pressed(1, at),
+        moved(1, far),
+        lifted(1, far),
+        pressed(2, at),
+    ] {
+        assert!(harmless(&send(&canvas, &mut state, PHONE, event)));
+    }
+    let edits = send(&canvas, &mut state, PHONE, lifted(2, at));
+    let clicks = edits.iter().filter(|edit| matches!(edit, Edit::Click(_)));
+    assert_eq!(clicks.count(), 1, "{edits:?}");
+}
+
+#[test]
+fn a_finger_lost_on_a_phone_cancels_its_drag() {
+    let doc = bonded();
+    for tool in [Tool::Bond(1), Tool::Ring, Tool::Select] {
+        let canvas = phone_canvas(&doc, tool);
+        let start = screen(&canvas, PHONE, World::new(-30., 0.));
+        let end = start + Vector::new(0., 60.);
+        for cancel in [true, false] {
+            let mut state = State::default();
+            for event in [
+                pressed(1, start),
+                moved(1, start + Vector::new(0., 20.)),
+                moved(1, end),
+            ] {
+                assert!(harmless(&send(&canvas, &mut state, PHONE, event)));
+            }
+            assert!(state.gesture.is_some(), "{tool:?}");
+            let last = if cancel { lost(1, end) } else { lifted(1, end) };
+            let edits = send(&canvas, &mut state, PHONE, last);
+            // The same drag edits when the finger lifts.
+            assert_eq!(harmless(&edits), cancel, "{tool:?}: {edits:?}");
+            assert!(!state.pressed());
+        }
+    }
+}
+
+#[test]
+fn a_new_canvas_scope_drops_a_phone_press_and_its_late_lift() {
+    let doc = bonded();
+    for drag in [false, true] {
+        let mut canvas = phone_canvas(&doc, Tool::Bond(1));
+        let start = screen(&canvas, PHONE, World::new(-30., 0.));
+        let end = start + Vector::new(0., 60.);
+        let mut state = State::default();
+        canvas.sync_pointer(&mut state);
+        send(&canvas, &mut state, PHONE, pressed(1, start));
+        if drag {
+            send(&canvas, &mut state, PHONE, moved(1, end));
+            assert!(state.gesture.is_some());
+        }
+        // What the app does when the phone turns or a sheet opens.
+        canvas.selection_scope.0 += 1;
+        canvas.sync_pointer(&mut state);
+        assert!(!state.pressed());
+        assert!(state.touch.deadline().is_none());
+        for event in [moved(1, end), lifted(1, end)] {
+            assert!(send(&canvas, &mut state, PHONE, event).is_empty());
+        }
+        // The next tap is an ordinary one, not the rest of a pinch.
+        send(&canvas, &mut state, PHONE, pressed(2, start));
+        assert!(!harmless(&send(
+            &canvas,
+            &mut state,
+            PHONE,
+            lifted(2, start)
+        )));
+    }
+}
+
+#[test]
+fn a_phone_lift_far_from_its_press_is_not_a_tap() {
+    let doc = bonded();
+    for tool in [
+        Tool::Erase,
+        Tool::Atom,
+        Tool::Text,
+        Tool::Ring,
+        Tool::Select,
+        Tool::Bond(1),
+    ] {
+        let mut canvas = phone_canvas(&doc, tool);
+        let start = screen(&canvas, PHONE, World::new(-30., 0.));
+        let near = start + Vector::new(0., 3.);
+        let far = start + Vector::new(0., 50.);
+        let mut state = State::default();
+        // The browser joins the last move to the lift, after a small move or none.
+        for event in [
+            pressed(1, start),
+            moved(1, near),
+            lifted(1, far),
+            pressed(2, start),
+            lifted(2, far),
+        ] {
+            let edits = send(&canvas, &mut state, PHONE, event);
+            assert!(harmless(&edits), "{tool:?} {event:?}: {edits:?}");
+        }
+        assert!(!state.pressed(), "{tool:?}");
+        assert!(state.touch.deadline().is_none());
+
+        // A finger that only trembles still taps.
+        send(&canvas, &mut state, PHONE, pressed(3, start));
+        let edits = send(&canvas, &mut state, PHONE, lifted(3, near));
+        assert!(!harmless(&edits), "{tool:?}");
+
+        // Elsewhere such a lift still ends a drag.
+        if tool == Tool::Bond(1) {
+            canvas.phone = false;
+            let mut state = State::default();
+            send(&canvas, &mut state, PHONE, pressed(1, start));
+            let edits = send(&canvas, &mut state, PHONE, lifted(1, far));
+            assert!(!harmless(&edits));
+        }
+    }
+}

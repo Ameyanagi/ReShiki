@@ -205,7 +205,8 @@ impl App {
                 menu.model_hit = model_hit;
                 menu.hit = Some(hit);
                 menu.at = Some(at);
-                self.context_menu = Some(menu);
+                // A phone acts on the selection from its options row instead.
+                self.context_menu = (!self.phone_layout()).then_some(menu);
                 return;
             }
             _ => {}
@@ -668,7 +669,7 @@ impl App {
     }
 
     fn reveal_canvas_selection(&mut self, point: Option<Point>) {
-        if self.tab.selected.is_empty() {
+        if self.tab.selected.is_empty() || self.phone_layout() {
             return;
         }
         if !self.inspector_open {
