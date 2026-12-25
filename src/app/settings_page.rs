@@ -1090,7 +1090,7 @@ impl App {
                     Item::check(
                         "settings-drawing-focus",
                         "2D drawing mode",
-                        "Hide 3D and prediction tools while drawing. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
+                        "Hide specialist, 3D and prediction tools. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
                         a.drawing_focus,
                         Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
                     ),

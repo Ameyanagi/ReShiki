@@ -2681,6 +2681,7 @@ async fn view_menu_stays_above_its_anchor_without_resizing_the_canvas() {
         "view-crosshair",
         "view-smart-guides",
         "view-arrange-controls",
+        "view-drawing-focus",
         "view-page-setup",
     ];
     for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {

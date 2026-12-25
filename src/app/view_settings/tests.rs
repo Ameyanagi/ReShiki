@@ -28,6 +28,8 @@ fn view_menu_choices_keep_the_drawing_camera_and_history() {
         Item::Crosshair,
         Item::SmartGuides,
         Item::ArrangeControls,
+        #[cfg(not(target_arch = "wasm32"))]
+        Item::DrawingFocus,
     ] {
         let before = item.checked(&app).unwrap();
         let _ = app.update(Message::View(Action::Choose(item)));
@@ -202,4 +204,44 @@ fn view_and_styles_choosers_keep_independent_foreground_lifecycles() {
     app.begin_file_epoch();
     assert!(!app.status_style_open);
     assert!(!app.view_open);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn view_menu_toggles_desktop_2d_drawing_mode_without_affecting_studio() {
+    use super::super::studio3d;
+
+    assert!(matches!(Item::ALL.first(), Some(Item::Grid)));
+    assert!(matches!(Item::ALL.last(), Some(Item::PageSetup)));
+    assert_eq!(Item::DrawingFocus.id(), "view-drawing-focus");
+    assert_eq!(Item::DrawingFocus.label(), "2D drawing mode");
+
+    let mut app = ready();
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    assert_eq!(Item::DrawingFocus.checked(&app), Some(false));
+    assert!(!app.drawing_focus());
+
+    let _ = app.update(Message::View(Action::Toggle));
+    let _ = app.update(Message::View(Action::Choose(Item::DrawingFocus)));
+    assert!(!app.view_open);
+    assert!(app.appearance.drawing_focus);
+    assert!(app.drawing_focus());
+    assert_eq!(Item::DrawingFocus.checked(&app), Some(true));
+
+    // Studio 3D tabs keep their own workspace even when 2D drawing mode is on.
+    app.set_selection(vec![a, b]);
+    let _ = app.update(Message::Studio3d(studio3d::Action::OpenLinkedFromSelection));
+    assert!(app.active_is_studio3d());
+    assert!(!app.drawing_focus());
+    let _ = app.update(Message::Tabs(super::super::tabs::Action::Select(drawing)));
+    assert!(app.drawing_focus());
+
+    let _ = app.update(Message::View(Action::Toggle));
+    let _ = app.update(Message::View(Action::Choose(Item::DrawingFocus)));
+    assert!(!app.appearance.drawing_focus);
+    assert!(!app.drawing_focus());
+    assert_eq!(Item::DrawingFocus.checked(&app), Some(false));
 }

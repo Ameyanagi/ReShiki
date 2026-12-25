@@ -1049,16 +1049,14 @@ impl App {
         ]
         .spacing(4);
         let eraser = self.tool_palette_button(Tool::Erase, "Eraser");
-        let scissors =
-            self.tool_palette_button(Tool::MsScissors, "MS Scissors · Drag across bonds");
-        let mut grid = column![selection].spacing(TOOL_GAP);
-        if self.show_tilt() {
-            grid = grid
-                .push(row![eraser, self.tool_palette_button(Tool::Tilt, "3D tilt")].spacing(4))
-                .push(scissors);
-        } else {
-            grid = grid.push(row![eraser, scissors].spacing(4));
-        }
+        let focus = self.drawing_focus();
+        let cut = (Tool::MsScissors, "MS Scissors · Drag across bonds");
+        let scissors = (!focus).then(|| self.tool_palette_button(cut.0, cut.1));
+        let tilt = self
+            .show_tilt()
+            .then(|| self.tool_palette_button(Tool::Tilt, "3D tilt"));
+        let mut grid =
+            column![selection, row![eraser, tilt].spacing(4), scissors].spacing(TOOL_GAP);
         let tools = [
             (Tool::Bond(1), single.as_str()),
             (Tool::Bond(2), double.as_str()),
@@ -1089,7 +1087,17 @@ impl App {
             (Tool::Equipment, super::equipment::INSERT),
             (Tool::Icons, "Icons"),
         ];
-        let mut tools = tools.into_iter();
+        let listed = |tool| !focus || super::palettes::core(tool);
+        // 2D drawing mode lists the core tools, then the tool in hand if it is
+        // another one. It takes the free place in the last row, so choosing it
+        // by key or Search moves neither the tools nor the atoms.
+        let in_hand = std::iter::once(cut)
+            .chain(tools)
+            .find(|&(tool, _)| tool == self.tool && !listed(tool));
+        let mut tools = tools
+            .into_iter()
+            .filter(|&(tool, _)| listed(tool))
+            .chain(in_hand);
         while let Some((tool, hint)) = tools.next() {
             let mut line = row![self.tool_palette_button(tool, hint)].spacing(4);
             if let Some((tool, hint)) = tools.next() {
@@ -1139,6 +1147,22 @@ impl App {
         ];
         let palette = column![
             iced::widget::stack![tools, fade].height(Length::Fill),
+            focus.then(|| {
+                hover_hint(
+                    reshiki::accessibility::button(
+                        "palette-all-tools",
+                        "Show all tools",
+                        text("All tools").size(12),
+                    )
+                    .padding([7, 10])
+                    .style(control(false))
+                    .on_press(Message::Settings(
+                        super::settings_page::Action::DrawingFocus(false),
+                    )),
+                    "Leave 2D drawing mode",
+                    tooltip::Position::Right,
+                )
+            }),
             self.help_palette_button()
         ]
         .spacing(10)
@@ -1449,7 +1473,8 @@ impl App {
             return commands;
         }
         if !self.tab.selected.is_empty() && self.selected_model_view().is_none() {
-            if self.can_define_equipment() {
+            // 2D drawing mode leaves this and Keyboard drawing to Search.
+            if !self.drawing_focus() && self.can_define_equipment() {
                 commands.push(RowCommand {
                     label: super::equipment_authoring::DEFINE,
                     menu: super::equipment_authoring::DEFINE,
@@ -1527,7 +1552,7 @@ impl App {
                 enabled: self.xtb_can_calculate_reaction(arrow.id),
             });
         }
-        if !keyboard {
+        if !keyboard && !self.drawing_focus() {
             commands.push(RowCommand {
                 label: "Keyboard drawing",
                 menu: "Keyboard drawing",
@@ -4864,6 +4889,8 @@ fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     (name.into(), name.into())
 }
 
+#[cfg(test)]
+mod drawing_mode_tests;
 #[cfg(test)]
 mod inspector_motion_qa;
 #[cfg(test)]

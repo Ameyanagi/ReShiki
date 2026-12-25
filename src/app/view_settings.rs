@@ -35,16 +35,20 @@ pub enum Item {
     Crosshair,
     SmartGuides,
     ArrangeControls,
+    #[cfg(not(target_arch = "wasm32"))]
+    DrawingFocus,
     PageSetup,
 }
 
 impl Item {
-    const ALL: [Self; 6] = [
+    const ALL: &[Self] = &[
         Self::Grid,
         Self::Rulers,
         Self::Crosshair,
         Self::SmartGuides,
         Self::ArrangeControls,
+        #[cfg(not(target_arch = "wasm32"))]
+        Self::DrawingFocus,
         Self::PageSetup,
     ];
 
@@ -55,6 +59,8 @@ impl Item {
             Self::Crosshair => "view-crosshair",
             Self::SmartGuides => "view-smart-guides",
             Self::ArrangeControls => "view-arrange-controls",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::DrawingFocus => "view-drawing-focus",
             Self::PageSetup => "view-page-setup",
         }
     }
@@ -66,6 +72,8 @@ impl Item {
             Self::Crosshair => "Crosshair",
             Self::SmartGuides => "Smart guides",
             Self::ArrangeControls => "Arrange controls",
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::DrawingFocus => "2D drawing mode",
             Self::PageSetup => "Page setup…",
         }
     }
@@ -77,6 +85,8 @@ impl Item {
             Self::Crosshair => app.guides.crosshair,
             Self::SmartGuides => app.appearance.smart_guides,
             Self::ArrangeControls => app.appearance.arrange_controls,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::DrawingFocus => app.appearance.drawing_focus,
             Self::PageSetup => return None,
         })
     }
@@ -90,6 +100,10 @@ impl Item {
             Self::ArrangeControls => Message::ObjectToolbar(
                 super::object_toolbar::Action::Visible(!app.appearance.arrange_controls),
             ),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::DrawingFocus => Message::Settings(super::settings_page::Action::DrawingFocus(
+                !app.appearance.drawing_focus,
+            )),
             Self::PageSetup => Message::Pages(super::pages::Action::Show),
         }
     }
@@ -270,7 +284,7 @@ impl App {
             .style(control(self.view_open));
         let popup = self.view_open.then(|| {
             let mut items = column![].spacing(1);
-            for item in Item::ALL {
+            for &item in Item::ALL {
                 if matches!(item, Item::PageSetup) {
                     items = items.push(horizontal_line());
                 }

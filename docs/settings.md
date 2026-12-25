@@ -30,20 +30,25 @@ they are and change the same preference.
 | Assistant      | **Model**, **Reasoning** and **Edit mode** (**Review first** or **Apply automatically**). The model and reasoning lists fill in once the assistant connects.                                                                                                                                                                                                                                                                                                                        |
 | Updates        | **Check for updates automatically** and **Channel** (**Stable** or **Nightly**). Changing the channel checks for that channel's latest release.                                                                                                                                                                                                                                                                                                                                     |
 
-For a simpler workspace, turn on **Drawing → 2D drawing mode** or run
-**Use 2D drawing mode** from the command palette. This hides the tools for
-starting a 3D model or prediction while you draw. Existing models, Studio tabs,
-active calculations and saved results stay accessible. The Properties panel
-requests molecular analysis when it can show the result. You can also request
-molecular properties directly.
+On the desktop, choose **View → 2D drawing mode** to shorten the tool palette.
+You can also turn it on in **Settings → Drawing** or run **Use 2D drawing mode**
+from the command palette. The palette keeps selection, the eraser, bonds, atoms,
+rings, straight chains, arrows, text, brackets and symbols. If you choose another tool
+through Search or a shortcut, its button appears while you use it.
+
+The mode hides the controls for starting a 3D model or prediction. Existing
+models, Studio tabs, active calculations and saved results stay accessible.
+The Properties panel requests molecular analysis when it can show the result.
+You can also request molecular properties directly.
 
 In drawings without models, the tilt tool, commands and shortcuts are hidden
 or inactive. A tilt value you already typed stays available in **Transform**
 until you finish the edit. Regular 2D rotation stays available.
 
-Click **2D** in the toolbar or run **Show all tools** to restore the full
-workspace. Switching modes leaves the drawing, its 3D coordinates and its
-undo history intact. The full workspace remains the default.
+Click **All tools** below the palette, click **2D** in the toolbar or run
+**Show all tools** to restore the full workspace. Switching modes leaves the
+drawing, its 3D coordinates and its undo history intact. The full workspace
+remains the default.
 
 Under **Calculations**, choose **Download** for a catalog model or **+ Add local .safetensors…** for a conservative OrbMol or Orb-v3 checkpoint. A completed download becomes the default. Use the star to change the default. **Remove** deletes downloaded weights after confirmation and leaves locally supplied files on disk. [Model downloads and privacy](privacy-policy.md#optional-name-lookup-and-model-downloads).
 

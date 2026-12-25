@@ -172,6 +172,29 @@ pub fn family(tool: Tool) -> Option<Family> {
         _ => None,
     }
 }
+/// The tools 2D drawing mode keeps in the palette; All tools shows the rest.
+pub(super) fn core(tool: Tool) -> bool {
+    use reshiki::chains::ChainMode;
+    matches!(
+        tool,
+        Tool::Select
+            | Tool::Lasso
+            | Tool::Erase
+            | Tool::Bond(_)
+            | Tool::Chain(ChainMode::Straight)
+            | Tool::Text
+    ) || matches!(
+        family(tool),
+        Some(
+            Family::Atoms
+                | Family::Bonds
+                | Family::Rings
+                | Family::Arrows
+                | Family::Brackets
+                | Family::Symbols
+        )
+    )
+}
 pub(super) fn bond_tool(preset: BondPreset) -> Tool {
     match preset {
         BondPreset::Single => Tool::Bond(1),

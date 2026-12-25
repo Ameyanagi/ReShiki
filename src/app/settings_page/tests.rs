@@ -1859,6 +1859,111 @@ fn drawing_mode_is_opt_in_persistent_and_reversible_without_editing_the_document
     assert!(!app.tab.history.can_undo());
 }
 
+#[test]
+fn drawing_mode_preserves_models_and_stored_data_across_2d_edit_undo_and_save() {
+    use reshiki::qcdata::{
+        CalcResult, Provenance, Settings as QcSettings, Source, Status, Task, XtbMethod,
+        XtbSettings,
+    };
+    use reshiki::science::{self, Freshness};
+
+    let (mut doc, modeled, plain) = crate::canvas::tilt::shown(reshiki::models3d::Display::Both);
+    let launch = science::launch(&doc, modeled[0], 0, 1).unwrap();
+    let result = CalcResult {
+        frame: launch.frame.hash(),
+        input_frame: None,
+        task: Task::Energy,
+        endpoints: None,
+        settings: QcSettings::Xtb(XtbSettings {
+            method: XtbMethod::Gfn2Xtb,
+            conventions: Default::default(),
+            solvent: None,
+            electronic_temperature_k: None,
+            accuracy: None,
+            max_iterations: None,
+            scf_retries: vec![],
+            gfnff: None,
+            threads: None,
+            convergence: Default::default(),
+            fixed_atoms: vec![],
+            mlip: None,
+        }),
+        provenance: Provenance {
+            program: "axtb".into(),
+            program_version: Some("test".into()),
+            method: Some("GFN2-xTB".into()),
+            basis: None,
+            source: Source::Calculated {
+                engine_revision: "test".into(),
+            },
+        },
+        status: Status::Converged,
+        energy_hartree: Some(-5.25),
+        energy_terms: Default::default(),
+        gradient_hartree_per_bohr: vec![],
+        hessian_hartree_per_bohr2: vec![],
+        charges: vec![],
+        dipole_e_bohr: None,
+        bond_orders: vec![],
+        orbitals: None,
+        excited_states: vec![],
+        vibrations: None,
+        thermo: None,
+        trajectory: None,
+        keep_full: false,
+        omitted_bytes: None,
+        run: None,
+    };
+    let attached = science::attach(&mut doc, &launch, vec![], result).unwrap();
+    assert_eq!(attached.freshness, Freshness::Current);
+    let models = doc.models.clone();
+    let science_before = doc.science.clone();
+
+    let mut app = app();
+    app.show_opened(doc, None);
+    app.tab.busy = false;
+    let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+    assert!(app.drawing_focus());
+
+    // Edit the separate 2D molecule while 2D drawing mode is active.
+    let before = app.tab.doc.clone();
+    let added = app
+        .tab
+        .doc
+        .add_atom("F", reshiki::document::Point::new(280., 0.));
+    app.tab.doc.add_bond(plain[1], added, 1, "plain");
+    app.changed(before);
+    assert!(app.tab.doc.atom(added).is_some());
+    assert_eq!(app.tab.doc.models, models);
+    assert_eq!(app.tab.doc.science, science_before);
+
+    // Undo restores the 2D part without touching the model or stored data.
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.atom(added).is_none());
+    assert_eq!(app.tab.doc.models, models);
+    assert_eq!(app.tab.doc.science, science_before);
+
+    // Native .rsk save and reopen keeps the model and stored result current.
+    let saved = app.tab.doc.file_json().unwrap();
+    let reopened = Document::from_native_file(&saved).unwrap();
+    app.show_opened(reopened, None);
+    app.tab.busy = false;
+    assert_eq!(app.tab.doc.models, models);
+    assert_eq!(app.tab.doc.science, science_before);
+    assert!(
+        science::results_for(&app.tab.doc, modeled[0])
+            .iter()
+            .any(|view| view.freshness == Freshness::Current),
+        "stored result stays current for the modeled molecule"
+    );
+
+    // Leaving 2D drawing mode restores full tools with everything intact.
+    let _ = app.update(Message::Settings(Action::DrawingFocus(false)));
+    assert!(!app.drawing_focus());
+    assert_eq!(app.tab.doc.models, models);
+    assert_eq!(app.tab.doc.science, science_before);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
