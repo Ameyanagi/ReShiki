@@ -8,8 +8,10 @@ use super::{
 use crate::typography::ScriptRun;
 use std::collections::HashMap;
 
+#[derive(Default)]
 pub(crate) struct Variable {
     text: String,
+    isotope: u16,
     scripts: Vec<ScriptRun>,
     attachment: crate::atom_labels::LabelAttachment,
 }
@@ -106,8 +108,7 @@ pub(crate) fn drawing_variables(xml: &str) -> Result<(String, Variables)> {
                         id,
                         Variable {
                             text: label,
-                            scripts: Vec::new(),
-                            attachment: Default::default(),
+                            ..Default::default()
                         },
                     );
                     if missing_element {
@@ -159,8 +160,7 @@ pub(crate) fn drawing_variables(xml: &str) -> Result<(String, Variables)> {
             id,
             Variable {
                 text: label,
-                scripts: Vec::new(),
-                attachment: Default::default(),
+                ..Default::default()
             },
         );
     }
@@ -185,6 +185,14 @@ pub(crate) fn drawing_variables(xml: &str) -> Result<(String, Variables)> {
                     .map(crate::atom_labels::LabelAttachment::from_cdxml)
                     .unwrap_or_default();
                 label.scripts = scripts(node, &reader, &label.text)?;
+                // The molecular reader interprets R numbers as isotopes. A
+                // drawing keeps only the isotope specified on the node.
+                if let Some(value) = node.attribute("Isotope") {
+                    label.isotope = value
+                        .trim()
+                        .parse()
+                        .map_err(|_| super::Error::Invalid("Invalid isotope".into()))?;
+                }
             }
         }
     }
@@ -230,9 +238,7 @@ impl Variables {
                 // not a side for hydrogens this label does not have.
                 atom.display.hydrogen_position = crate::atom_labels::HydrogenPosition::Auto;
                 atom.element = "*".into();
-                // The molecular reader puts an R number in the isotope field.
-                // In the drawing the number belongs to the variable label.
-                atom.isotope = 0;
+                atom.isotope = u32::from(label.isotope);
                 atom.no_implicit = true;
                 atom.label_h = 0;
             }

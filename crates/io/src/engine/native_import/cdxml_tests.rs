@@ -171,6 +171,34 @@ async fn cdxml_query_labels_do_not_replace_link_nodes() {
 }
 
 #[tokio::test]
+async fn cdxml_unspecified_labels_keep_the_authored_isotope_through_copy() {
+    let engine = LocalEngine::in_process();
+    for label in ["Foo", "R2"] {
+        let xml = format!(
+            r#"<CDXML><page><fragment id="1">
+            <n id="2" p="0 0" NodeType="Unspecified" Element="0" Isotope="13">
+              <t><s>{label}</s></t>
+            </n></fragment></page></CDXML>"#
+        );
+        let response = engine
+            .request(Request::import("cdxml", &xml))
+            .await
+            .unwrap();
+        let doc = response.document.unwrap();
+        assert_eq!(doc.atoms[0].isotope, 13, "{label}");
+        let saved = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+        let (clipboard, _) = crate::exchange::drawing::write_clipboard(&saved).unwrap();
+        let copy = engine
+            .request(Request::import("cdxml", &clipboard))
+            .await
+            .unwrap();
+        let drawing = copy.document.unwrap();
+        assert_eq!(drawing.atoms[0].display.variable.as_deref(), Some(label));
+        assert_eq!(drawing.atoms[0].isotope, 13, "{label}");
+    }
+}
+
+#[tokio::test]
 async fn chemdraw_numbered_query_labels_survive_open_save_and_copy_as_text() {
     use crate::atom_labels::LabelAttachment;
     use crate::typography::{Script, ScriptRun};
