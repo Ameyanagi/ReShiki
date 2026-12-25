@@ -584,9 +584,14 @@ async fn version_prints_the_app_version_and_exits() {
     let (code, out, err) = call(&["--version"]).await;
     assert_eq!(code, SUCCESS);
     let mut lines = out.lines();
+    let command = if cfg!(feature = "desktop-lite") {
+        "reshiki-lite"
+    } else {
+        "reshiki"
+    };
     assert_eq!(
         lines.next(),
-        Some(format!("reshiki {}", crate::updates::CURRENT_VERSION).as_str())
+        Some(format!("{command} {}", crate::updates::CURRENT_VERSION).as_str())
     );
     #[cfg(feature = "xtb")]
     {

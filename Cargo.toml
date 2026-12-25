@@ -11,6 +11,8 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = []
+# Build the separate drawing edition with scripts/build_lite.py.
+desktop-lite = ["reshiki-io/desktop-lite"]
 # Optional Python/RDKit development oracles, never part of release builds.
 rdkit-reference = [
   "reshiki-chemistry/rdkit-reference",
@@ -307,6 +309,12 @@ strip = "symbols"
 inherits = "release"
 lto = "fat"
 codegen-units = 1
+
+# Keep Lite out of both the full release and installer output directories.
+[profile.lite]
+inherits = "release"
+opt-level = "s"
+debug = 0
 
 # Keep interactive geometry within its worker deadline in development builds,
 # using the same optimized solver crates (ETKDG, MMFF/UFF, model) as numerical tests.

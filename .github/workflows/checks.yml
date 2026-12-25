@@ -484,6 +484,15 @@ jobs:
       - name: Test the shared naming corpus in one libtest process
         # Preserve the shared LazyLock baseline.
         run: "cargo test --locked --no-default-features -p reshiki --lib naming::s2n_harness::"
+      - name: Test Lite drawing, chemical names and saved orbitals
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test --locked --no-default-features --features reshiki/desktop-lite
+          -p reshiki -p reshiki-io --lib --bin reshiki --
+          drawing_mode_tests:: desktop_lite_ lite_opens_predict compatibility::
+          version_prints_the_app_version_and_exits a_2d_edit_preserves_full_models_orbitals_and_reaction_paths_on_save
+          worker_parse_round_trip_keeps_parent_locants_in_smiles_order
+          one_insert_resolves_and_commits_structure_and_verified_caption_together cli::tests::render_orbital_
       - name: Test the custom metafile worker harness
         run: cargo test --locked --no-default-features --test metafile_worker
       - name: Test the custom native print harness

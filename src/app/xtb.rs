@@ -537,8 +537,13 @@ pub(super) fn unavailable() -> Option<&'static str> {
         "xTB and ML potential calculations run in the desktop app."
     });
     #[cfg(not(target_arch = "wasm32"))]
-    (!(reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED))
-        .then_some("This build does not include a calculation engine.")
+    (!(reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED)).then_some(
+        if crate::branding::LITE {
+            "Use full ReShiki to run xTB and MLIP. You can still view saved results."
+        } else {
+            "This build does not include a calculation engine."
+        },
+    )
 }
 
 impl App {

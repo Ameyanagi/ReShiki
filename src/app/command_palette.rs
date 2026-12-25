@@ -55,8 +55,11 @@ pub(super) const START_HERE: [&str; 8] = [
 /// A whole word of a command's name scores 60; weaker best matches also
 /// offer to insert the query as a chemical name or SMILES.
 const STRONG: u32 = 60;
-const HIDDEN_COMMAND: &str =
-    "This command is hidden in 2D drawing mode. Search for “Show all tools” to enable it.";
+const HIDDEN_COMMAND: &str = if crate::branding::LITE {
+    "ReShiki Lite does not offer this command for this drawing."
+} else {
+    "This command is hidden in 2D drawing mode. Search for “Show all tools” to enable it."
+};
 
 #[derive(Debug, Clone)]
 pub enum Action {

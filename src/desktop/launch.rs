@@ -113,9 +113,15 @@ pub(crate) fn launch(args: &[std::ffi::OsString], startup: &Arguments) -> Launch
     if !forwardable(args) {
         return LaunchOutcome::Continue(None);
     }
-    let endpoint = native::Endpoint::current().and_then(|endpoint| match private_nonce(args)? {
-        Some(token) => endpoint.private(token),
-        None => Ok(endpoint),
+    let endpoint = native::Endpoint::current().and_then(|endpoint| {
+        // Route launches to the same edition. Private endpoints keep the
+        // shared path claims that protect open Office documents.
+        #[cfg(feature = "desktop-lite")]
+        let endpoint = endpoint.private(*b"reshiki-lite-v01")?;
+        match private_nonce(args)? {
+            Some(token) => endpoint.private(token),
+            None => Ok(endpoint),
+        }
     });
     let endpoint = match endpoint {
         Ok(endpoint) => endpoint,

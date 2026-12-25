@@ -79,8 +79,13 @@ fn main() -> anyhow::Result<()> {
         )
         .context("Could not write the Windows version resource header")?;
         let resource = output_dir.join("reshiki.res");
-        let status = Command::new("rc.exe")
-            .args(["/nologo", "/I", "assets/branding", "/I"])
+        let mut compiler = Command::new("rc.exe");
+        compiler.arg("/nologo");
+        if cfg!(feature = "desktop-lite") {
+            compiler.args(["/d", "RESHIKI_LITE"]);
+        }
+        let status = compiler
+            .args(["/I", "assets/branding", "/I"])
             .arg(&output_dir)
             .arg("/fo")
             .arg(&resource)

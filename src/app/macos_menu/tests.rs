@@ -56,7 +56,7 @@ fn top_level_menu_titles_and_roles_match_macos_conventions() {
     assert_eq!(
         titles,
         vec![
-            "ReShiki",
+            crate::branding::NAME,
             "File",
             "Edit",
             "View",
@@ -306,4 +306,25 @@ async fn ms_scissors_protects_the_hidden_selection_and_drawing_history_until_don
     assert_eq!(app.tab.doc.atoms.len(), 1);
     edit(&mut app, Command::Delete);
     assert!(app.tab.doc.atoms.is_empty());
+}
+
+#[cfg(feature = "desktop-lite")]
+#[test]
+fn lite_opens_predict_only_for_results_or_work_the_drawing_has() {
+    use reshiki::document::Point;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("C", Point::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+    let predict = || Message::MacMenu(Some(Command::PanelPredict));
+    assert_eq!(app.update(predict()).units(), 0);
+    assert!(!app.tab.nmr.is_pending());
+    assert!(app.status.contains("no saved results"), "{}", app.status);
+
+    let _ = app.update(Message::Nmr(crate::app::nmr::Action::Open));
+    assert!(app.show_predict_tab());
+    assert!(app.update(predict()).units() > 0);
 }

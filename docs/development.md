@@ -36,6 +36,34 @@ builds, populate the Cargo cache first and set `CARGO_NET_OFFLINE=true`.
 Measure performance with `cargo run --release --locked`; debug builds do much
 more work when drawing.
 
+## Build ReShiki Lite
+
+Use the desktop toolchain above to build [ReShiki Lite](settings.md#reshiki-lite)
+for the current computer.
+
+```sh
+uv run --no-project python scripts/build_lite.py
+```
+
+The script writes a portable archive and its SHA-256 checksum to `dist/`.
+Use `--output DIR` to choose a different folder. Extract the archive and open
+**ReShiki Lite.app** on macOS or run `reshiki-lite` (`reshiki-lite.exe` on
+Windows). The Mac app has a local ad hoc signature.
+
+The script builds the desktop entry point with the size-optimized `lite`
+profile, default features off and only `desktop-lite` enabled. It checks
+the resolved features, version, InChI helper and absence of calculation
+engines before packaging. Use this command to run the same edition in debug
+mode.
+
+```sh
+cargo run --locked -p reshiki --bin reshiki --no-default-features --features desktop-lite
+```
+
+Lite uses `~/.reshiki-lite` on macOS and Linux and a separate ReShiki Lite
+data folder on Windows. If you set `RESHIKI_DATA_DIR`, choose a different
+folder for each edition.
+
 ## Test environment
 
 Tests that start helper processes need these variables. Set them in each shell

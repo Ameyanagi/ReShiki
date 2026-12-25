@@ -8,6 +8,8 @@ description = "Exchange formats, chemistry engine, export and recovery for ReShi
 
 [features]
 default = []
+# Keep Lite settings, drafts and caches separate from the full desktop app.
+desktop-lite = []
 # Opt into JavaScript-backed operational clocks in wasm-bindgen hosts.
 browser = ["dep:reshiki-browser-worker", "reshiki-process-heap/browser", "reshiki-model/browser"]
 # Optional Python/RDKit development oracles, never part of release builds.

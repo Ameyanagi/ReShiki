@@ -22,8 +22,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from build_lite import lite_executable
 from build_release import (
     archive,
+    bundle_metadata,
     check_tag,
     mac_bundle,
     main,
@@ -41,6 +43,47 @@ AXTB_DRIVER = dict(name="axtb-driver", version="0.2.0", source=axtb_locked_sourc
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_lite_package_requires_the_drawing_build_and_excludes_both_engines(self):
+        def artifact(name, features, executable=None):
+            return json.dumps(
+                dict(
+                    reason="compiler-artifact",
+                    target=dict(name=name),
+                    features=features,
+                    executable=executable,
+                )
+            )
+
+        lite = artifact("reshiki", ["desktop-lite"], "target/lite/reshiki")
+        worker = artifact("reshiki_xtb_worker", [])
+        self.assertEqual(lite_executable(worker + "\n" + lite), Path("target/lite/reshiki"))
+        with self.assertRaisesRegex(ValueError, "Lite executable"):
+            lite_executable(artifact("reshiki", [], "target/release/reshiki"))
+        for name, features in [
+            ("axtb_driver", []),
+            ("reshiki_xtb_worker", ["engine"]),
+            ("reshiki_xtb_worker", ["mlip"]),
+            ("reshiki_mlip", ["engine"]),
+        ]:
+            with (
+                self.subTest(name=name, features=features),
+                self.assertRaisesRegex(ValueError, "calculation engine"),
+            ):
+                lite_executable(lite + "\n" + artifact(name, features))
+
+    def test_lite_bundle_is_an_alternate_editor_for_full_reshiki_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "ReShiki Lite.app"
+            bundle_metadata(folder, lite=True)
+            info = plistlib.loads((folder / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "dev.reshiki.editor.lite")
+        self.assertEqual(info["CFBundleExecutable"], "reshiki-lite")
+        self.assertEqual(info["CFBundleDocumentTypes"][0]["LSHandlerRank"], "Alternate")
+        self.assertEqual(
+            info["UTImportedTypeDeclarations"][0]["UTTypeIdentifier"], "dev.reshiki.drawing"
+        )
+        self.assertNotIn("UTExportedTypeDeclarations", info)
+
     def test_nightly_native_versions_preserve_full_identity_outside_numeric_fields(self):
         nightly = "0.9.1-nightly.20260929.36501221724.1"
         self.assertEqual(numeric_version(nightly), "0.9.1")

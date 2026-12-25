@@ -42,10 +42,14 @@ fn xtb_credit() -> Element<'static, Message> {
         .into()
     }
     #[cfg(not(feature = "xtb"))]
-    text("xTB calculations are not included in this build.")
-        .size(11)
-        .style(super::workspace::muted_text)
-        .into()
+    text(if crate::branding::LITE {
+        "Use full ReShiki to run xTB and MLIP. You can still view saved results."
+    } else {
+        "xTB calculations are not included in this build."
+    })
+    .size(11)
+    .style(super::workspace::muted_text)
+    .into()
 }
 
 #[derive(Debug, Clone)]
@@ -124,14 +128,14 @@ impl State {
         })
     }
     pub fn new() -> Self {
-        let preferences = if cfg!(test) {
+        let preferences = if cfg!(test) || crate::branding::LITE {
             Preferences::default()
         } else {
             updates::preferences()
         };
         Self {
             open: false,
-            automatic: !cfg!(test) && preferences.automatic,
+            automatic: !cfg!(test) && !crate::branding::LITE && preferences.automatic,
             channel: preferences.channel,
             check_id: 0,
             checking: false,
@@ -151,10 +155,11 @@ impl State {
         }
     }
     pub fn available(&self) -> bool {
-        self.latest.as_ref().is_some_and(|release| {
-            release.channel() == Some(self.channel)
-                && release.available_for(updates::CURRENT_VERSION)
-        })
+        !crate::branding::LITE
+            && self.latest.as_ref().is_some_and(|release| {
+                release.channel() == Some(self.channel)
+                    && release.available_for(updates::CURRENT_VERSION)
+            })
     }
     fn card_action(&self) -> (&'static str, &'static str, Action) {
         if matches!(self.error, Some(Failure::Check(_))) {
@@ -183,9 +188,23 @@ impl State {
         .channel()
         .unwrap_or(Channel::Stable)
     }
+    fn version_tag() -> String {
+        if crate::branding::LITE {
+            "Lite".into()
+        } else {
+            Self::installed_channel().to_string()
+        }
+    }
+    fn version_label() -> String {
+        format!(
+            "Version {} · {}",
+            updates::CURRENT_VERSION,
+            Self::version_tag()
+        )
+    }
     fn version_report() -> String {
         let version = updates::CURRENT_VERSION;
-        let installed = Self::installed_channel();
+        let tag = Self::version_tag();
         let platform = match std::env::consts::OS {
             "macos" => "macOS",
             "windows" => "Windows",
@@ -196,9 +215,15 @@ impl State {
             "aarch64" => "arm64",
             architecture => architecture,
         };
-        format!("ReShiki {version} ({installed}, {platform} {architecture})")
+        format!(
+            "{} {version} ({tag}, {platform} {architecture})",
+            crate::branding::NAME
+        )
     }
     pub fn subscription(&self) -> Subscription<Message> {
+        if crate::branding::LITE {
+            return Subscription::none();
+        }
         Subscription::batch([
             if self.automatic {
                 iced::time::every(updates::CHECK_INTERVAL)
@@ -218,11 +243,28 @@ impl State {
 
 impl App {
     pub(super) fn update_action(&mut self, action: Action) -> Task<Message> {
+        if crate::branding::LITE
+            && !matches!(
+                action,
+                Action::Show(_)
+                    | Action::CopyVersion
+                    | Action::OpenAboutLink(_)
+                    | Action::OpenDataFolder
+                    | Action::OpenSettings
+                    | Action::Download
+                    | Action::Opened(_)
+            )
+        {
+            return Task::none();
+        }
         match action {
             Action::Show(open) => {
                 if !self.updates.restarting {
                     self.updates.open = open;
                     self.updates.version_copied = false;
+                    if crate::branding::LITE && open {
+                        self.updates.error = None;
+                    }
                     // About replaces either filter of the unified palette.
                     self.help_open &= !open;
                     self.commands.open &= !open;
@@ -378,22 +420,24 @@ impl App {
                 }
             }
             Action::Download => {
-                return Task::perform(
-                    updates::open_release(self.updates.latest.clone()),
-                    |result| Message::Updates(Action::Opened(result)),
-                );
+                let release = (!crate::branding::LITE)
+                    .then(|| self.updates.latest.clone())
+                    .flatten();
+                return Task::perform(updates::open_release(release), |result| {
+                    Message::Updates(Action::Opened(result))
+                });
             }
-            Action::Opened(result) => {
-                if let Err(error) = result {
-                    self.updates.error = Some(Failure::Other(error));
-                }
-            }
+            Action::Opened(result) => match result {
+                Ok(()) if crate::branding::LITE => self.updates.error = None,
+                Ok(()) => {}
+                Err(error) => self.updates.error = Some(Failure::Other(error)),
+            },
             Action::OpenSettings => {
                 if !cfg!(target_arch = "wasm32") && !self.updates.restarting {
                     self.updates.open = false;
-                    return self.settings_action(super::settings_page::Action::Open(Some(
-                        super::settings_page::Section::Updates,
-                    )));
+                    let section =
+                        (!crate::branding::LITE).then_some(super::settings_page::Section::Updates);
+                    return self.settings_action(super::settings_page::Action::Open(section));
                 }
             }
             Action::CopyVersion => {
@@ -444,6 +488,9 @@ impl App {
 
     /// Automatic checks on the Stable channel, as at first launch.
     pub(super) fn restore_update_defaults(&mut self) -> Task<Message> {
+        if crate::branding::LITE {
+            return Task::none();
+        }
         let defaults = Preferences::default();
         self.updates.automatic = defaults.automatic;
         if self.updates.channel == defaults.channel {
@@ -575,11 +622,7 @@ impl App {
                     text(if state.version_copied {
                         "Copied".into()
                     } else {
-                        format!(
-                            "Version {} · {}",
-                            updates::CURRENT_VERSION,
-                            State::installed_channel()
-                        )
+                        State::version_label()
                     })
                     .size(12),
                 )
@@ -623,23 +666,32 @@ impl App {
                 .spacing(4),
             ]
         } else {
-            let pending = state.checking || state.installing || state.restarting;
-            let status = text(status).size(14).width(Length::Fill);
-            let mut summary = row![status].spacing(10).align_y(Alignment::Center);
-            if !pending {
-                let (id, label, action) = state.card_action();
-                let installs = matches!(action, Action::Install | Action::Portable);
-                summary = summary.push(
-                    reshiki::accessibility::button(id, label, text(label).size(13))
-                        .on_press(msg(action))
-                        .padding([7, 10])
-                        .style(if installs {
-                            crate::appearance::primary
-                        } else {
-                            crate::appearance::secondary
-                        }),
-                );
-            }
+            let summary: Element<'_, Message> = if crate::branding::LITE {
+                text(state.error().unwrap_or(
+                    "ReShiki Lite updates manually. Releases lists downloads for full ReShiki.",
+                ))
+                .size(14)
+                .into()
+            } else {
+                let pending = state.checking || state.installing || state.restarting;
+                let status = text(status).size(14).width(Length::Fill);
+                let mut summary = row![status].spacing(10).align_y(Alignment::Center);
+                if !pending {
+                    let (id, label, action) = state.card_action();
+                    let installs = matches!(action, Action::Install | Action::Portable);
+                    summary = summary.push(
+                        reshiki::accessibility::button(id, label, text(label).size(13))
+                            .on_press(msg(action))
+                            .padding([7, 10])
+                            .style(if installs {
+                                crate::appearance::primary
+                            } else {
+                                crate::appearance::secondary
+                            }),
+                    );
+                }
+                summary.into()
+            };
             let (label, hint) = self.star_link();
             let star =
                 reshiki::accessibility::button("updates-star", label.clone(), text(label).size(13))
@@ -655,12 +707,22 @@ impl App {
                 }
                 None => star.into(),
             };
+            let notes_label = if crate::branding::LITE {
+                "Releases ↗"
+            } else {
+                "Release notes ↗"
+            };
+            let settings_label = if crate::branding::LITE {
+                "Settings…"
+            } else {
+                "Update settings…"
+            };
             column![
                 header,
                 summary,
                 super::workspace::horizontal_line(),
                 row![
-                    link("updates-notes", "Release notes ↗", Action::Download),
+                    link("updates-notes", notes_label, Action::Download),
                     star,
                     website,
                     license
@@ -668,10 +730,11 @@ impl App {
                 .spacing(4)
                 .align_y(Alignment::Center),
                 row![
-                    link("updates-settings", "Update settings…", Action::OpenSettings),
-                    state
-                        .card_refresh_action()
-                        .map(|action| { link("updates-check-again", "Check again", action) }),
+                    link("updates-settings", settings_label, Action::OpenSettings),
+                    (!crate::branding::LITE)
+                        .then(|| state.card_refresh_action())
+                        .flatten()
+                        .map(|action| link("updates-check-again", "Check again", action)),
                 ]
                 .spacing(8),
             ]

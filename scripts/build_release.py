@@ -758,13 +758,14 @@ def mac_bundle(destination, profile, *, target=None, features=()):
     return destination
 
 
-def bundle_metadata(destination):
+def bundle_metadata(destination, *, lite=False):
     """Write ReShiki.app's Info.plist and icon; the Nix flake reuses this."""
+    name = "ReShiki Lite" if lite else "ReShiki"
     info = dict(
-        CFBundleName="ReShiki",
-        CFBundleDisplayName="ReShiki",
-        CFBundleIdentifier="dev.reshiki.editor",
-        CFBundleExecutable="reshiki",
+        CFBundleName=name,
+        CFBundleDisplayName=name,
+        CFBundleIdentifier="dev.reshiki.editor.lite" if lite else "dev.reshiki.editor",
+        CFBundleExecutable="reshiki-lite" if lite else "reshiki",
         CFBundlePackageType="APPL",
         CFBundleShortVersionString=numeric_version(version()),
         CFBundleVersion=numeric_version(version()),
@@ -777,7 +778,7 @@ def bundle_metadata(destination):
             dict(
                 CFBundleTypeName="ReShiki drawing",
                 CFBundleTypeRole="Editor",
-                LSHandlerRank="Owner",
+                LSHandlerRank="Alternate" if lite else "Owner",
                 CFBundleTypeExtensions=["rsk", "reshiki", "moruno"],
                 LSItemContentTypes=["dev.reshiki.drawing"],
                 CFBundleTypeIconFile="ReShiki.icns",
@@ -792,6 +793,9 @@ def bundle_metadata(destination):
             )
         ],
     )
+    if lite:
+        # Open the same files without claiming the full app's document type.
+        info["UTImportedTypeDeclarations"] = info.pop("UTExportedTypeDeclarations")
     resources = destination / "Contents/Resources"
     resources.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "assets/branding/reshiki.icns", resources / "ReShiki.icns")

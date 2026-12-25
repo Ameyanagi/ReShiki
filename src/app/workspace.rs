@@ -3,6 +3,7 @@ use super::{
     icons::{Glyph, Icon},
     shortcuts::keys,
 };
+use crate::branding::LITE;
 use crate::canvas::layered::canvas;
 use crate::canvas::{ArrowOptions, Edit, GraphicOptions, MoleculeCanvas, Tool};
 use iced::widget::{
@@ -814,28 +815,36 @@ impl App {
     fn command_bar_at(&self, width: f32, search_keys: &str) -> Element<'_, Message> {
         // The browser build updates with its page and has no local assistant.
         let browser = cfg!(target_arch = "wasm32");
+        let updates = !browser && !LITE;
         let drawing = !self.active_is_studio3d();
         let focus = self.drawing_focus();
+        // The Studio tab used last, or else any open one.
+        let open_3d = self
+            .strip()
+            .filter(|tab| tab.studio3d.is_some())
+            .max_by_key(|tab| Some(tab.id) == self.tabs.last_3d_tab)
+            .map(|tab| tab.id);
+        let name = crate::branding::NAME;
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
         let bar = row![
             hover_hint(
                 reshiki::accessibility::button(
                     "header-about",
-                    if browser {
-                        "About ReShiki"
+                    if updates {
+                        format!("About {name}; check for updates")
                     } else {
-                        "About ReShiki; check for updates"
+                        format!("About {name}")
                     },
                     crate::branding::wordmark(21.0)
                 )
                 .padding(0)
                 .style(button::text)
                 .on_press(Message::Updates(super::updates::Action::Show(true))),
-                if browser {
-                    "About ReShiki"
+                if updates {
+                    format!("About {name} · Check for updates")
                 } else {
-                    "About ReShiki · Check for updates"
+                    format!("About {name}")
                 },
                 tooltip::Position::Bottom
             ),
@@ -909,8 +918,11 @@ impl App {
             ),
             drawing.then(|| self.check_button()),
             drawing.then(|| self.cleanup_button()),
-            if focus {
-                hover_hint(
+            if LITE && open_3d.is_none() {
+                // ReShiki Lite only goes to a Studio tab that is already open.
+                None
+            } else if focus && !LITE {
+                Some(hover_hint(
                     reshiki::accessibility::button(
                         "header-full-workspace",
                         "Leave 2D drawing mode and show all tools",
@@ -923,13 +935,12 @@ impl App {
                     .on_press(Message::Settings(super::settings_page::Action::DrawingFocus(false))),
                     "2D drawing mode · Show all tools",
                     tooltip::Position::Bottom,
-                )
+                ))
             } else {
                 let in_3d = self.active_is_studio3d();
-                let has_3d = self.strip().any(|tab| tab.studio3d.is_some());
                 let (label, tip) = if in_3d {
                     ("Return to 2D drawing", "Return to 2D drawing")
-                } else if has_3d {
+                } else if open_3d.is_some() {
                     ("Switch to 3D Studio", "Switch to 3D Studio")
                 } else {
                     (
@@ -937,7 +948,7 @@ impl App {
                         "Open 3D Studio (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
                     )
                 };
-                hover_hint(
+                Some(hover_hint(
                     reshiki::accessibility::button(
                         "header-studio-3d",
                         label,
@@ -952,10 +963,16 @@ impl App {
                     .height(36)
                     .padding(7)
                     .style(control(in_3d))
-                    .on_press(Message::Studio3d(super::studio3d::Action::ToggleStudio)),
+                    .on_press(match open_3d {
+                        // Toggling would turn an empty drawing into a new Studio.
+                        Some(id) if LITE && !in_3d => {
+                            Message::Tabs(super::tabs::Action::Select(id))
+                        }
+                        _ => Message::Studio3d(super::studio3d::Action::ToggleStudio),
+                    }),
                     tip,
                     tooltip::Position::Bottom,
-                )
+                ))
             },
             divider(),
             (drawing && !browser).then(|| icon_button(
@@ -1049,14 +1066,16 @@ impl App {
         ]
         .spacing(4);
         let eraser = self.tool_palette_button(Tool::Erase, "Eraser");
-        let focus = self.drawing_focus();
         let cut = (Tool::MsScissors, "MS Scissors · Drag across bonds");
-        let scissors = (!focus).then(|| self.tool_palette_button(cut.0, cut.1));
-        let tilt = self
-            .show_tilt()
-            .then(|| self.tool_palette_button(Tool::Tilt, "3D tilt"));
-        let mut grid =
-            column![selection, row![eraser, tilt].spacing(4), scissors].spacing(TOOL_GAP);
+        let scissors = (!LITE).then(|| self.tool_palette_button(cut.0, cut.1));
+        let mut grid = column![selection].spacing(TOOL_GAP);
+        if self.show_tilt() {
+            grid = grid
+                .push(row![eraser, self.tool_palette_button(Tool::Tilt, "3D tilt")].spacing(4))
+                .push(scissors);
+        } else {
+            grid = grid.push(row![eraser, scissors].spacing(4));
+        }
         let tools = [
             (Tool::Bond(1), single.as_str()),
             (Tool::Bond(2), double.as_str()),
@@ -1087,8 +1106,8 @@ impl App {
             (Tool::Equipment, super::equipment::INSERT),
             (Tool::Icons, "Icons"),
         ];
-        let listed = |tool| !focus || super::palettes::core(tool);
-        // 2D drawing mode lists the core tools, then the tool in hand if it is
+        let listed = |tool| !LITE || super::palettes::core(tool);
+        // ReShiki Lite lists the core tools, then the tool in hand if it is
         // another one. It takes the free place in the last row, so choosing it
         // by key or Search moves neither the tools nor the atoms.
         let in_hand = std::iter::once(cut)
@@ -1147,22 +1166,6 @@ impl App {
         ];
         let palette = column![
             iced::widget::stack![tools, fade].height(Length::Fill),
-            focus.then(|| {
-                hover_hint(
-                    reshiki::accessibility::button(
-                        "palette-all-tools",
-                        "Show all tools",
-                        text("All tools").size(12),
-                    )
-                    .padding([7, 10])
-                    .style(control(false))
-                    .on_press(Message::Settings(
-                        super::settings_page::Action::DrawingFocus(false),
-                    )),
-                    "Leave 2D drawing mode",
-                    tooltip::Position::Right,
-                )
-            }),
             self.help_palette_button()
         ]
         .spacing(10)
@@ -1473,8 +1476,8 @@ impl App {
             return commands;
         }
         if !self.tab.selected.is_empty() && self.selected_model_view().is_none() {
-            // 2D drawing mode leaves this and Keyboard drawing to Search.
-            if !self.drawing_focus() && self.can_define_equipment() {
+            // ReShiki Lite leaves this and Keyboard drawing to Search.
+            if !LITE && self.can_define_equipment() {
                 commands.push(RowCommand {
                     label: super::equipment_authoring::DEFINE,
                     menu: super::equipment_authoring::DEFINE,
@@ -1552,7 +1555,7 @@ impl App {
                 enabled: self.xtb_can_calculate_reaction(arrow.id),
             });
         }
-        if !keyboard && !self.drawing_focus() {
+        if !keyboard && !LITE {
             commands.push(RowCommand {
                 label: "Keyboard drawing",
                 menu: "Keyboard drawing",

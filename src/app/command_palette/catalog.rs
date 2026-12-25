@@ -11,6 +11,7 @@ use super::super::{
     shortcuts::{self, TabKey, keys, tab_keys},
     tabs, template_library, view_settings, xtb,
 };
+use crate::branding::LITE;
 use crate::canvas::Tool;
 use iced::keyboard::Modifiers;
 use reshiki::{
@@ -489,6 +490,12 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
             }
             !hide
         });
+    }
+    if LITE {
+        // Only one is listed at a time, but typing either must run nothing.
+        let switches = ["Show all tools", "Use 2D drawing mode"];
+        list.retain(|command| !switches.contains(&command.name.as_str()));
+        hidden.extend(switches.map(String::from));
     }
     if cfg!(target_arch = "wasm32") {
         list.retain(|command| match &command.run {
@@ -2418,7 +2425,11 @@ fn view(app: &App) -> Vec<Command> {
         send(
             "Settings",
             View,
-            "App-wide preferences: appearance, drawing, copy and export backgrounds, names, updates",
+            if LITE {
+                "App-wide preferences: appearance, drawing, copy and export backgrounds, names"
+            } else {
+                "App-wide preferences: appearance, drawing, copy and export backgrounds, names, updates"
+            },
             "preferences options background transparent export copy picture editable",
             Message::Settings(super::super::settings_page::Action::Open(None)),
         )

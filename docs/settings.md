@@ -30,25 +30,20 @@ they are and change the same preference.
 | Assistant      | **Model**, **Reasoning** and **Edit mode** (**Review first** or **Apply automatically**). The model and reasoning lists fill in once the assistant connects.                                                                                                                                                                                                                                                                                                                        |
 | Updates        | **Check for updates automatically** and **Channel** (**Stable** or **Nightly**). Changing the channel checks for that channel's latest release.                                                                                                                                                                                                                                                                                                                                     |
 
-On the desktop, choose **View → 2D drawing mode** to shorten the tool palette.
-You can also turn it on in **Settings → Drawing** or run **Use 2D drawing mode**
-from the command palette. The palette keeps selection, the eraser, bonds, atoms,
-rings, straight chains, arrows, text, brackets and symbols. If you choose another tool
-through Search or a shortcut, its button appears while you use it.
-
-The mode hides the controls for starting a 3D model or prediction. Existing
-models, Studio tabs, active calculations and saved results stay accessible.
-The Properties panel requests molecular analysis when it can show the result.
-You can also request molecular properties directly.
+For a simpler workspace, turn on **Drawing → 2D drawing mode** or run
+**Use 2D drawing mode** from the command palette. This hides the tools for
+starting a 3D model or prediction while you draw. Existing models, Studio tabs,
+active calculations and saved results stay accessible. The Properties panel
+requests molecular analysis when it can show the result. You can also request
+molecular properties directly.
 
 In drawings without models, the tilt tool, commands and shortcuts are hidden
 or inactive. A tilt value you already typed stays available in **Transform**
 until you finish the edit. Regular 2D rotation stays available.
 
-Click **All tools** below the palette, click **2D** in the toolbar or run
-**Show all tools** to restore the full workspace. Switching modes leaves the
-drawing, its 3D coordinates and its undo history intact. The full workspace
-remains the default.
+Click **2D** in the toolbar or run **Show all tools** to restore the full
+workspace. Switching modes leaves the drawing, its 3D coordinates and its
+undo history intact. The full workspace remains the default.
 
 Under **Calculations**, choose **Download** for a catalog model or **+ Add local .safetensors…** for a conservative OrbMol or Orb-v3 checkpoint. A completed download becomes the default. Use the star to change the default. **Remove** deletes downloaded weights after confirmation and leaves locally supplied files on disk. [Model downloads and privacy](privacy-policy.md#optional-name-lookup-and-model-downloads).
 
@@ -85,6 +80,35 @@ the same at every setting. **Copy** and **Export** tags mark
 the resolutions in use. The close-ups are made in the background after each
 change to the drawing. An empty drawing shows a sample structure instead. See
 [PNG resolution](figure-export.md#png-resolution).
+
+## ReShiki Lite
+
+[ReShiki Lite](development.md#build-reshiki-lite) is a separate desktop app
+for 2D drawing. It opens with a short palette of drawing tools. If you pick
+another tool through Search or a shortcut, its button appears while you use
+it. Lite keeps its own settings and recovery drafts.
+
+To draw a molecule from a name, open **Add**, type `ethanol` in the search
+box and choose **Insert ethanol · from name**. For a preview, press **Ctrl+I**
+(**Command+I** on Mac) and choose **Name**. [Name lookup](chemical-naming-rust.md#insert-a-structure-from-a-name)
+works offline for names the local parser recognizes.
+
+You can open a full ReShiki `.rsk` file in Lite. Existing 3D models and saved
+results stay available. Editing a separate drawing on the same page preserves
+those results when you save. Changing the structure used in a calculation can
+make its results out of date.
+
+Lite can draw molecular orbitals from saved coefficients. In full ReShiki,
+open **Orbitals** for the xTB result and choose **Appearance → Pin to model**
+or place the orbitals you want on the canvas before saving. Previewing a
+level alone doesn't save its shape. For a reaction path, turn on
+**Keep full results in this file** and choose **Save all** if prompted.
+**Make lighter** keeps orbitals placed on the drawing and can discard
+intermediate steps and path orbital data.
+
+Open the file in full ReShiki to run xTB or MLIP, start a new 3D model or use
+the full palette. Lite has no switch to the full workspace or automatic
+updates. The **2D drawing mode** setting above belongs to full ReShiki.
 
 ## Limits
 

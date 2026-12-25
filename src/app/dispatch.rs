@@ -1,5 +1,6 @@
 //! The message dispatch table: one handler per Message variant after the modal gates.
 use super::{App, InspectorTab, Message, files};
+use crate::branding::LITE;
 use crate::canvas::{Edit, Tool};
 use iced::Task;
 
@@ -31,7 +32,12 @@ impl App {
                 | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_))
         ) && !self.show_tilt()
         {
-            self.status = "Click 2D in the toolbar to show all tools before tilting".into();
+            self.status = if LITE {
+                "Tilt works on drawings with a 3D model"
+            } else {
+                "Click 2D in the toolbar to show all tools before tilting"
+            }
+            .into();
             self.error = false;
             return Some(Task::none());
         }
@@ -44,7 +50,12 @@ impl App {
                 Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::Rerun))
             ) && !self.xtb_has_work_or_results()))
         {
-            self.status = "Click 2D in the toolbar to enable calculations".into();
+            self.status = if LITE {
+                "This calculation is not available in ReShiki Lite"
+            } else {
+                "Click 2D in the toolbar to enable calculations"
+            }
+            .into();
             self.error = false;
             return Some(Task::none());
         }

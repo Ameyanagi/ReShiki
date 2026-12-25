@@ -7,6 +7,7 @@ use super::{
     workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment},
 };
 use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Model3dMethod, Settings};
+use crate::branding::LITE;
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{
     Space, canvas, column, container, image, row, scrollable, stack, text, tooltip,
@@ -62,10 +63,12 @@ impl Section {
     ];
 
     /// The browser editor has no local assistant and updates with its page;
+    /// ReShiki Lite has no updater;
     /// live agent connections are available on macOS and Linux.
     fn shown(self) -> bool {
         match self {
-            Self::Assistant | Self::Updates => !cfg!(target_arch = "wasm32"),
+            Self::Assistant => !cfg!(target_arch = "wasm32"),
+            Self::Updates => !cfg!(target_arch = "wasm32") && !LITE,
             Self::Agents => cfg!(any(windows, target_os = "macos", target_os = "linux")),
             _ => true,
         }
@@ -92,6 +95,7 @@ impl Section {
                 "Pictures and ChemDraw files that Copy, Copy image, Copy as and file export write."
             }
             Self::Names => "Chemical names, molecular weight and Check drawing.",
+            Self::Calculations if LITE => "Units and the method for 3D models.",
             Self::Calculations => "Units and machine learning potentials.",
             Self::Assistant => "The provider, model, and how its edits reach the drawing.",
             Self::Agents => "Let local MCP agents request access to this window for this session.",
@@ -422,7 +426,7 @@ impl App {
                 self.palette = None;
                 self.context_menu = None;
                 let focus = iced::widget::operation::focus(SEARCH);
-                if settings.section == Section::Calculations {
+                if settings.section == Section::Calculations && !LITE {
                     return Task::batch([focus, self.mlip_probe_hardware_if_needed()]);
                 }
                 return focus;
@@ -443,7 +447,7 @@ impl App {
                     PANE,
                     iced::widget::operation::RelativeOffset::START,
                 );
-                if section == Section::Calculations {
+                if section == Section::Calculations && !LITE {
                     return Task::batch([snap, self.mlip_probe_hardware_if_needed()]);
                 }
                 return snap;
@@ -452,7 +456,7 @@ impl App {
             Action::Query(query) => {
                 settings.query = query;
                 #[cfg(not(target_arch = "wasm32"))]
-                if settings.mlip.hardware.is_none() && !settings.mlip.probing_hardware {
+                if !LITE && settings.mlip.hardware.is_none() && !settings.mlip.probing_hardware {
                     let words: Vec<_> = settings
                         .query
                         .split_whitespace()
@@ -486,6 +490,8 @@ impl App {
                 self.appearance.canvas_theme = theme;
                 self.save_preference(Section::Appearance, "canvas");
             }
+            // ReShiki Lite has no full workspace to switch to.
+            Action::DrawingFocus(_) if LITE => {}
             Action::DrawingFocus(enabled) => {
                 self.appearance.drawing_focus = enabled;
                 self.sync_drawing_focus();
@@ -657,7 +663,7 @@ impl App {
         if section == Section::Agents {
             return Task::none();
         }
-        self.status = if section == Section::Calculations {
+        self.status = if section == Section::Calculations && !LITE {
             "Calculations restored to defaults (downloaded models kept)".into()
         } else {
             format!("{} restored to defaults", section.label())
@@ -1084,16 +1090,8 @@ impl App {
                     ],
                 )]
             }
-            Section::Drawing => vec![(
-                None,
-                vec![
-                    Item::check(
-                        "settings-drawing-focus",
-                        "2D drawing mode",
-                        "Hide specialist, 3D and prediction tools. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
-                        a.drawing_focus,
-                        Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
-                    ),
+            Section::Drawing => {
+                let mut items = vec![
                     Item::check(
                         "settings-smart-guides",
                         "Smart guides",
@@ -1130,8 +1128,21 @@ impl App {
                             |unit| Message::View(View::RulerUnit(unit)),
                         ),
                     ),
-                ],
-            )],
+                ];
+                if !LITE {
+                    items.insert(
+                        0,
+                        Item::check(
+                            "settings-drawing-focus",
+                            "2D drawing mode",
+                            "Hide 3D and prediction tools while drawing. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
+                            a.drawing_focus,
+                            Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
+                        ),
+                    );
+                }
+                vec![(None, items)]
+            }
             Section::Calculations => {
                 #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
                 let mut groups = vec![(
@@ -1160,8 +1171,9 @@ impl App {
                         ),
                     ],
                 )];
+                // ReShiki Lite has no engine for these to set up.
                 #[cfg(not(target_arch = "wasm32"))]
-                {
+                if !LITE {
                     use super::mlip::Action as MlipAction;
                     use crate::appearance::MlipElectronicMethod;
                     let mlip_msg = |act| Message::Settings(Action::Mlip(act));

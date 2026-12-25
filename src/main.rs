@@ -167,8 +167,9 @@ fn main() -> iced::Result {
         Err(message) => startup.data_warning = Some(message),
     }
     // Off the main thread: an interrupted download can be hundreds of megabytes.
+    #[cfg(not(feature = "desktop-lite"))]
     std::thread::spawn(reshiki::updates::install::clean);
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "desktop-lite")))]
     reshiki_windows::enable_office_embedding();
     #[cfg(windows)]
     rendering::configure();
@@ -203,7 +204,12 @@ fn main() -> iced::Result {
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
                 // Match reshiki.desktop for Wayland and X11 launcher grouping.
-                application_id: "reshiki".into(),
+                application_id: if branding::LITE {
+                    "reshiki-lite"
+                } else {
+                    "reshiki"
+                }
+                .into(),
                 ..Default::default()
             },
             ..Default::default()

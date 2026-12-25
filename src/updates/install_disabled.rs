@@ -1,4 +1,4 @@
-//! The browser build has no installer; the host page serves new releases.
+//! The browser and Lite builds cannot install full desktop releases.
 use super::Release;
 use std::{path::PathBuf, sync::Arc};
 
@@ -7,7 +7,11 @@ pub struct Prepared;
 #[derive(Debug, Clone)]
 pub struct Progress(pub String);
 
-const UNAVAILABLE: &str = "The browser editor updates with the page that hosts it.";
+const UNAVAILABLE: &str = if cfg!(target_arch = "wasm32") {
+    "The browser editor updates with the page that hosts it."
+} else {
+    "ReShiki Lite does not install full desktop releases."
+};
 
 pub async fn prepare(
     _release: Release,

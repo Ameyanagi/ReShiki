@@ -2840,3 +2840,101 @@ async fn orbital_panel_labels_render_visible_pixels_on_dark_canvas_and_custom_co
         ui.capture(&app, Some(&dir.join("dark-mo-diagram-custom-label.png")));
     }
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop-lite"))]
+#[tokio::test]
+async fn desktop_lite_partial_orbitals_preview_saved_rows_and_explain_missing_levels() {
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::widget::{Id, Operation};
+
+    let ui_texts = |ui: &mut Ui, app: &App| {
+        struct Texts(Vec<String>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text(&mut self, _: Option<&Id>, _: iced::Rectangle, text: &str) {
+                self.0.push(text.into());
+            }
+        }
+        let mut texts = Texts(Vec::new());
+        ui.operate(app, &mut texts);
+        texts.0
+    };
+    let enabled = |ui: &mut Ui, app: &App, id: &str| {
+        ui.semantics(app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .enabled
+    };
+
+    let size = iced::Size::new(1280., 820.);
+    let mut app = tab_with_orbitals(worker_rows(&[3, 4]));
+    let _ = app.update(Message::WindowSize(size));
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+
+    // 1. Saved HOMO (3) previews with a mesh, Pin to model enabled, and no missing-level note.
+    let doc = app.display_document().clone();
+    let model = &doc.models[0];
+    let figure = model.surface.as_ref().expect("previewed HOMO");
+    assert_eq!(figure.orbital.index, 3);
+    let (basis, row) = stored_row(&app.tab.doc.science.results[0], figure.orbital.spin, 3).unwrap();
+    let meshes = compute::meshes(basis, row, &model.frame_positions(), figure.iso);
+    act(
+        &mut app,
+        Action::Built(surface::draw::key(&doc, model).unwrap(), meshes),
+    );
+    assert!(has_surface(app.display_document()));
+
+    ui.activate(&mut app, "xtb-orbital-appearance");
+    assert!(
+        !ui_texts(&mut ui, &app)
+            .iter()
+            .any(|t| t.contains("is not saved in this file"))
+    );
+    assert!(enabled(&mut ui, &app, "xtb-orbital-place"));
+
+    // 2. Absent HOMO−1 (2) shows the notice above Pin to model without disabling the tab.
+    let before = app.tab.doc.clone();
+    let frames = app.tab.history.frames();
+    ui.activate(&mut app, "xtb-orbital-0-2");
+    assert_eq!(app.xtb_orbital_target().unwrap().problem, None);
+    let texts = ui_texts(&mut ui, &app);
+    let notice = texts
+        .iter()
+        .position(|t| t.starts_with("HOMO\u{2212}1 is not saved"))
+        .unwrap_or_else(|| panic!("expected missing-level notice, got: {texts:?}"));
+    let pin = texts
+        .iter()
+        .position(|t| t == "Pin to model")
+        .expect("Pin to model label");
+    assert!(notice < pin, "notice should appear before Pin to model");
+    assert!(!enabled(&mut ui, &app, "xtb-orbital-place"));
+    assert!(enabled(&mut ui, &app, "xtb-orbital-0-4"));
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.history.frames(), frames);
+
+    // 3. Saved LUMO (4) clears the notice and restores normal controls.
+    ui.activate(&mut app, "xtb-orbital-0-4");
+    assert_eq!(
+        app.display_document().models[0]
+            .surface
+            .as_ref()
+            .expect("previewed LUMO")
+            .orbital
+            .index,
+        4
+    );
+    assert!(
+        !ui_texts(&mut ui, &app)
+            .iter()
+            .any(|t| t.contains("is not saved in this file"))
+    );
+    assert!(enabled(&mut ui, &app, "xtb-orbital-place"));
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.history.frames(), frames);
+}

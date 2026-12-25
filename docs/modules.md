@@ -640,7 +640,7 @@ explains how the crates and modules fit together.
 - `src/updates.rs`: Channel-aware release checks and verified, staged stable updates.
 - `src/updates/browser.rs`: Release checks and links in the browser, where the host page ships updates.
 - `src/updates/install.rs`: Download only official stable artifacts; stage before touching the running app.
-- `src/updates/install_browser.rs`: The browser build has no installer; the host page serves new releases.
+- `src/updates/install_disabled.rs`: The browser and Lite builds cannot install full desktop releases.
 - `src/web.rs`: The editor in the browser.
 - `src/web/ime.rs`: Typing with an input method in the browser editor
 - `src/web/lifecycle.rs`: A WebAssembly instance can run one winit loop at a time.

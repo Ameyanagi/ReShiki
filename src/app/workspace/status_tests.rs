@@ -87,7 +87,7 @@ async fn long_status_keeps_its_full_message_cue_outside_the_clipped_text() {
                             version: "99.0.0".into(),
                         }),
                     ));
-                    assert!(app.updates.available());
+                    assert_eq!(app.updates.available(), !crate::branding::LITE);
                 }
                 for status in [
                     "Ready",
@@ -149,7 +149,7 @@ async fn long_status_keeps_its_full_message_cue_outside_the_clipped_text() {
                         "status-zoom-in",
                         "status-fit",
                     ];
-                    if update {
+                    if app.updates.available() {
                         ids.push("status-update");
                     }
                     for id in ids {

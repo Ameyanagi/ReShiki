@@ -172,7 +172,7 @@ pub fn family(tool: Tool) -> Option<Family> {
         _ => None,
     }
 }
-/// The tools 2D drawing mode keeps in the palette; All tools shows the rest.
+/// The tools ReShiki Lite lists in the palette. Search and keys reach the rest.
 pub(super) fn core(tool: Tool) -> bool {
     use reshiki::chains::ChainMode;
     matches!(

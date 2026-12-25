@@ -710,8 +710,9 @@ fn window_size_event(event: &iced::window::Event) -> Option<Message> {
 }
 
 impl App {
+    /// 2D drawing mode, which ReShiki Lite never leaves on drawing tabs.
     fn drawing_focus(&self) -> bool {
-        self.appearance.drawing_focus && !self.active_is_studio3d()
+        (crate::branding::LITE || self.appearance.drawing_focus) && !self.active_is_studio3d()
     }
 
     fn show_tilt(&self) -> bool {
@@ -951,7 +952,11 @@ impl App {
     pub fn title(&self) -> String {
         if self.tab.studio3d.is_some() {
             let dot = if self.tab.shown_dirty() { " •" } else { "" };
-            return format!("{}{dot} — ReShiki 3D", self.document_name());
+            return format!(
+                "{}{dot} — {} 3D",
+                self.document_name(),
+                crate::branding::NAME
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         let repo = self.github_title();
@@ -2172,9 +2177,10 @@ impl App {
 /// changes, then its GitHub repository, if any.
 fn window_title(name: &str, repo: Option<String>, dirty: bool) -> String {
     let dirty = if dirty { " •" } else { "" };
+    let app = crate::branding::NAME;
     match repo {
-        Some(repo) => format!("{name}{dirty} — {repo} — ReShiki"),
-        None => format!("{name}{dirty} — ReShiki"),
+        Some(repo) => format!("{name}{dirty} — {repo} — {app}"),
+        None => format!("{name}{dirty} — {app}"),
     }
 }
 

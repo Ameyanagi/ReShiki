@@ -1,8 +1,8 @@
 //! Native macOS menu bar specification, action dispatch, and event subscription.
 use super::{
-    App, InspectorTab, Message, cleanup, command_palette, import, keyboard_drawing, naming, nmr,
-    optimization, pages, printing, qc_export, reaction_mapping, reactions, settings_page,
-    shortcuts, stereo, tabs, updates, view_settings,
+    App, InspectorTab, Message, cleanup, command_palette, import, keyboard_drawing, naming, pages,
+    printing, qc_export, reaction_mapping, reactions, settings_page, shortcuts, stereo, tabs,
+    updates, view_settings,
 };
 use crate::appearance::Mode;
 use iced::Task;
@@ -137,17 +137,19 @@ pub(crate) struct MenuSection {
 }
 
 macro_rules! define_commands {
-    ($($variant:ident = $id:expr),* $(,)?) => {
+    ($($(#[$meta:meta])* $variant:ident = $id:expr),* $(,)?) => {
         /// Every ReShiki command exposed in the macOS menu bar.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(u32)]
         pub enum Command {
-            $($variant = $id,)*
+            $($(#[$meta])* $variant = $id,)*
         }
 
         impl Command {
             #[cfg(test)]
-            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant,)*];
+            pub(crate) const ALL: &'static [Self] = &[
+                $($(#[$meta])* Self::$variant,)*
+            ];
 
             pub(crate) const fn id(self) -> u32 {
                 self as u32
@@ -155,7 +157,7 @@ macro_rules! define_commands {
 
             pub(crate) const fn from_id(id: u32) -> Option<Self> {
                 match id {
-                    $($id => Some(Self::$variant),)*
+                    $($(#[$meta])* $id => Some(Self::$variant),)*
                     _ => None,
                 }
             }
@@ -166,6 +168,7 @@ macro_rules! define_commands {
 define_commands! {
     // Application menu
     About = 1,
+    #[cfg(not(feature = "desktop-lite"))]
     CheckForUpdates = 2,
     Settings = 3,
     Quit = 4,
@@ -237,7 +240,9 @@ define_commands! {
     AppearanceMatchCanvas = 321,
     AppearanceLight = 322,
     AppearanceDark = 323,
+    #[cfg(not(feature = "desktop-lite"))]
     Mode2dDrawing = 324,
+    #[cfg(not(feature = "desktop-lite"))]
     ModeShowAllTools = 325,
 
     // Structure menu
@@ -248,8 +253,10 @@ define_commands! {
     RedrawStereoBonds = 404,
     ConvertToFischer = 405,
     ConvertToWedge = 406,
+    #[cfg(not(feature = "desktop-lite"))]
     Optimize3dGeometry = 407,
     NameMolecule = 408,
+    #[cfg(not(feature = "desktop-lite"))]
     PredictNmr = 409,
     ReactionRoles = 410,
     AtomMaps = 411,
@@ -303,13 +310,23 @@ fn sys(title: &'static str, action: SystemAction, shortcut: Option<Shortcut>) ->
 
 /// Complete specification of ReShiki's native macOS menu bar.
 pub(crate) fn menu_spec() -> Vec<MenuSection> {
+    let [about, hide, quit] = if crate::branding::LITE {
+        [
+            "About ReShiki Lite",
+            "Hide ReShiki Lite",
+            "Quit ReShiki Lite",
+        ]
+    } else {
+        ["About ReShiki", "Hide ReShiki", "Quit ReShiki"]
+    };
     vec![
         MenuSection {
-            title: "ReShiki",
+            title: crate::branding::NAME,
             role: MenuRole::Application,
             passthrough_keys: false,
             items: vec![
-                cmd(Command::About, "About ReShiki", None),
+                cmd(Command::About, about, None),
+                #[cfg(not(feature = "desktop-lite"))]
                 cmd(Command::CheckForUpdates, "Check for Updates…", None),
                 MenuItem::Separator,
                 cmd(
@@ -320,11 +337,7 @@ pub(crate) fn menu_spec() -> Vec<MenuSection> {
                 MenuItem::Separator,
                 MenuItem::Services { title: "Services" },
                 MenuItem::Separator,
-                sys(
-                    "Hide ReShiki",
-                    SystemAction::Hide,
-                    shortcut("h", Modifiers::CMD),
-                ),
+                sys(hide, SystemAction::Hide, shortcut("h", Modifiers::CMD)),
                 sys(
                     "Hide Others",
                     SystemAction::HideOthers,
@@ -332,7 +345,7 @@ pub(crate) fn menu_spec() -> Vec<MenuSection> {
                 ),
                 sys("Show All", SystemAction::ShowAll, None),
                 MenuItem::Separator,
-                cmd(Command::Quit, "Quit ReShiki", shortcut("q", Modifiers::CMD)),
+                cmd(Command::Quit, quit, shortcut("q", Modifiers::CMD)),
             ],
         },
         MenuSection {
@@ -510,6 +523,7 @@ pub(crate) fn menu_spec() -> Vec<MenuSection> {
                         cmd(Command::AppearanceDark, "Dark", None),
                     ],
                 },
+                #[cfg(not(feature = "desktop-lite"))]
                 MenuItem::Submenu {
                     title: "Workspace Mode",
                     items: vec![
@@ -554,6 +568,7 @@ pub(crate) fn menu_spec() -> Vec<MenuSection> {
                     None,
                 ),
                 cmd(Command::ConvertToWedge, "Convert to Wedge Drawing", None),
+                #[cfg(not(feature = "desktop-lite"))]
                 cmd(
                     Command::Optimize3dGeometry,
                     "Optimize 3D Geometry",
@@ -561,6 +576,7 @@ pub(crate) fn menu_spec() -> Vec<MenuSection> {
                 ),
                 MenuItem::Separator,
                 cmd(Command::NameMolecule, "Name Molecule", None),
+                #[cfg(not(feature = "desktop-lite"))]
                 cmd(Command::PredictNmr, "Predict NMR", None),
                 cmd(Command::ReactionRoles, "Reaction Roles", None),
                 cmd(Command::AtomMaps, "Atom Maps", None),
@@ -719,6 +735,7 @@ pub(super) fn resolve(app: &App, command: Command) -> Dispatch {
     let one = |message| Dispatch::Messages(vec![message]);
     match command {
         Command::About => one(Message::Updates(updates::Action::Show(true))),
+        #[cfg(not(feature = "desktop-lite"))]
         Command::CheckForUpdates => Dispatch::Messages(vec![
             Message::Updates(updates::Action::Show(true)),
             Message::Updates(updates::Action::Check(true)),
@@ -804,7 +821,9 @@ pub(super) fn resolve(app: &App, command: Command) -> Dispatch {
         Command::AppearanceMatchCanvas => one(Message::Appearance(Mode::MatchCanvas)),
         Command::AppearanceLight => one(Message::Appearance(Mode::Light)),
         Command::AppearanceDark => one(Message::Appearance(Mode::Dark)),
+        #[cfg(not(feature = "desktop-lite"))]
         Command::Mode2dDrawing => one(Message::Settings(settings_page::Action::DrawingFocus(true))),
+        #[cfg(not(feature = "desktop-lite"))]
         Command::ModeShowAllTools => one(Message::Settings(settings_page::Action::DrawingFocus(
             false,
         ))),
@@ -816,12 +835,16 @@ pub(super) fn resolve(app: &App, command: Command) -> Dispatch {
         Command::RedrawStereoBonds => one(Message::Stereo(stereo::Action::Redraw)),
         Command::ConvertToFischer => one(Message::Cleanup(cleanup::Action::ToFischer)),
         Command::ConvertToWedge => one(Message::Cleanup(cleanup::Action::ToWedge)),
-        Command::Optimize3dGeometry => one(Message::Optimization(optimization::Action::Begin)),
+        #[cfg(not(feature = "desktop-lite"))]
+        Command::Optimize3dGeometry => {
+            one(Message::Optimization(super::optimization::Action::Begin))
+        }
         Command::NameMolecule => Dispatch::Messages(vec![
             Message::Inspector(InspectorTab::Names),
             Message::Naming(naming::Action::Generate),
         ]),
-        Command::PredictNmr => one(Message::Nmr(nmr::Action::Open)),
+        #[cfg(not(feature = "desktop-lite"))]
+        Command::PredictNmr => one(Message::Nmr(super::nmr::Action::Open)),
         Command::ReactionRoles => one(Message::Reaction(reactions::Action::Open)),
         Command::AtomMaps => one(Message::Mapping(reaction_mapping::Action::Open)),
         Command::JoinFragments => one(Message::Shortcut(shortcuts::Action::Join)),
@@ -1082,6 +1105,13 @@ impl App {
         let Some(command) = command else {
             return Task::none();
         };
+        // Opening Predict starts a prediction, so ReShiki Lite opens it only
+        // for results or work the drawing already has.
+        if crate::branding::LITE && command == Command::PanelPredict && !self.show_predict_tab() {
+            self.status = "This drawing has no saved results to show in Predict".into();
+            self.error = false;
+            return Task::none();
+        }
         if matches!(
             command,
             Command::Cut | Command::Copy | Command::Paste | Command::Delete | Command::SelectAll

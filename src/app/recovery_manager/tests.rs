@@ -427,10 +427,7 @@ fn a_recovery_dialog_keeps_background_update_receipts_and_save_questions_working
             version: "999.0.0".into(),
         }),
     )));
-    assert!(
-        app.updates.available(),
-        "The already-started update receipt is applied while draft review is open"
-    );
+    assert_eq!(app.updates.available(), !crate::branding::LITE);
     app.prompt = Some(crate::app::prompt::Prompt::Save("Untitled".into()));
     let _ = app.update(Message::Prompt(crate::app::prompt::Answer::Cancel));
     assert!(app.prompt.is_none());

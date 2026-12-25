@@ -327,7 +327,12 @@ async fn run_command(
 }
 
 fn version(out: &mut dyn Write) -> std::io::Result<()> {
-    writeln!(out, "reshiki {}", crate::updates::CURRENT_VERSION)?;
+    let command = if cfg!(feature = "desktop-lite") {
+        "reshiki-lite"
+    } else {
+        "reshiki"
+    };
+    writeln!(out, "{command} {}", crate::updates::CURRENT_VERSION)?;
     #[cfg(feature = "xtb")]
     {
         use reshiki_xtb_worker::{AXTB_LICENSE, AXTB_REV, AXTB_SOURCE, AXTB_VERSION};
