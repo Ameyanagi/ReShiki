@@ -223,6 +223,19 @@ try {
     const example = await readFile(resolve(root, "samples/aspirin.rsk"), "utf8");
     await page.evaluate((text) => window.editor.load(text, "rsk"), example);
     const unsaved = await nudgeDrawing();
+    if (!first.urls.includes(url + "samples/aspirin.rsk")) {
+      // Open a gallery link with an old tab still in use. Let this page register
+      // the normal script before the test requests its separate update URL.
+      const gallery = await context.newPage();
+      try {
+        await gallery.goto(url + "open.html?example=aspirin");
+        await gallery.waitForFunction(() => document.title.includes("aspirin.rsk"));
+        assert.equal(await countAtoms(gallery), 13);
+        await gallery.getByText(/close all demo tabs/).waitFor();
+      } finally {
+        await gallery.close();
+      }
+    }
     // Chromium bypasses route interception on registration.update(). Give
     // the packaged script a fresh URL while keeping its scope unchanged.
     await page.evaluate(async () => {
@@ -253,14 +266,6 @@ try {
         secondHtml === cachedHtml,
         "Expected online navigation while an update waits to serve the active cached page",
       );
-      if (!first.urls.includes(url + "samples/aspirin.rsk")) {
-        // A pre-gallery tab must keep its drawing. Gallery links can still open online.
-        await second.setViewportSize({ width: 1280, height: 800 });
-        await second.goto(url + "open.html?example=aspirin");
-        await second.waitForFunction(() => document.title.includes("aspirin.rsk"));
-        assert.equal(await countAtoms(second), 13);
-        await second.getByText(/close all demo tabs/).waitFor();
-      }
     } finally {
       await second.close();
     }

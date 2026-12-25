@@ -45,10 +45,9 @@ const drawingGuides = [
 ];
 ---
 
-{!canEdit && <style is:inline>.reaction-example .reaction-edit { display: none; }</style>}
 <div class="reshiki-home not-content">
   <div class="home-choice">
-    <p>Start drawing in the browser. For xTB, OrbMol, printing or Office integration, <a href="/guide/install/">install the desktop app</a>.</p>
+    <p>Start drawing in the browser{canEdit && <>, or <a href="/demo/open.html?example=diels-alder">edit the Diels–Alder reaction</a></>}. For xTB, OrbMol, printing or Office integration, <a href="/guide/install/">install the desktop app</a>.</p>
     <a href="/developer/changes-0.18/">What’s new in 0.18.0 <span aria-hidden="true">→</span></a>
   </div>
   <section class="home-examples" aria-labelledby="examples-title">

@@ -36,7 +36,7 @@ async function asset(url) {
       if (!names.has(name)) throw new Error(`index.html loads ${name}, not in this release`);
     }
     for (const name of names) {
-      if (/^(editor|reshiki_bg)\./.test(name) && !page.includes(name)) {
+      if (/^(editor|reshiki_bg|demo-examples)\./.test(name) && !page.includes(name)) {
         throw new Error(`index.html does not load ${name}`);
       }
     }
