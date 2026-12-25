@@ -117,6 +117,16 @@
   font-size: 0.9rem;
 }
 
+.reaction-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+
+.reaction-edit {
+  font-weight: 600;
+}
+
 .reaction-example figcaption a {
   display: inline-flex;
   align-items: center;
@@ -367,16 +377,36 @@
   border-radius: 0.65rem;
 }
 
+.structure-sheet li {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(0.5rem, 1.2vw, 0.9rem);
+  font-size: 0.875rem;
+}
+
+/* The sheet stays white in dark mode, so its colors are fixed too. */
 .structure-sheet a {
+  color: #027070;
+  border-radius: 0.5rem;
+}
+
+.structure-open {
   display: grid;
+  flex: 1;
   justify-items: center;
   align-content: space-between;
-  height: 100%;
-  gap: 1rem;
-  padding: clamp(0.75rem, 2vw, 1.5rem);
+  gap: 0.35rem;
+  padding: 0.6rem 0.5rem;
+}
+
+.structure-open strong {
   color: #1d2623;
-  font-size: clamp(0.8rem, 1.6vw, 1rem);
-  font-weight: 550;
+  font-size: clamp(0.9rem, 1.6vw, 1rem);
+  font-weight: 600;
+}
+
+.structure-open > span {
+  font-weight: 600;
 }
 
 .structure-sheet img {
@@ -387,20 +417,21 @@
   object-fit: contain;
 }
 
-.structure-sheet a > span {
+.structure-download {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-}
-
-.structure-sheet svg {
-  color: #027070;
+  align-self: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding-inline: 0.5rem;
 }
 
 .structure-sheet a:is(:hover, :focus-visible) {
   background: #f1f8f6;
   color: #025c5c;
-  border-radius: 0.6rem;
+}
+
+.structure-sheet a:focus-visible {
   outline-color: #027070;
   outline-offset: -3px;
 }
@@ -408,11 +439,6 @@
 @media (max-width: 40rem) {
   .structure-sheet {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .structure-sheet a {
-    padding-inline: 0.5rem;
-    gap: 0.5rem;
   }
 }
 

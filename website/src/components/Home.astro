@@ -1,6 +1,9 @@
 ---
 import { Icon } from "@astrojs/starlight/components";
 
+// docs.yml sets this to "0" when the published demo predates ?example= links.
+const canEdit = process.env.RESHIKI_DEMO_EXAMPLES !== "0";
+
 const examples = [
   ["aspirin", "Aspirin", "Benzene ring with adjacent carboxylic acid and acetoxy groups."],
   ["l-tryptophan", "L-Tryptophan", "Indole side chain and a hashed wedge to the amino group."],
@@ -42,6 +45,7 @@ const drawingGuides = [
 ];
 ---
 
+{!canEdit && <style is:inline>.reaction-example .reaction-edit { display: none; }</style>}
 <div class="reshiki-home not-content">
   <div class="home-choice">
     <p>Start drawing in the browser. For xTB, OrbMol, printing or Office integration, <a href="/guide/install/">install the desktop app</a>.</p>
@@ -49,16 +53,20 @@ const drawingGuides = [
   </div>
   <section class="home-examples" aria-labelledby="examples-title">
     <div class="home-section-heading">
-      <h2 id="examples-title">Editable 2D structures</h2>
-      <p>Choose a drawing to download it, then open the .rsk file in ReShiki.</p>
+      <h2 id="examples-title">Start from an example</h2>
+      <p>{canEdit ? "Edit a drawing in your browser, or download the .rsk file for the desktop app." : "Download a drawing, then open the .rsk file in ReShiki."}</p>
     </div>
     <ul class="structure-sheet">
       {examples.map(([slug, name, description]) => (
         <li>
-          <a href={`/examples/${slug}.rsk`} download>
+          <a class="structure-open" href={canEdit ? `/demo/open.html?example=${slug}` : `/examples/${slug}.rsk`} download={canEdit ? undefined : ""}>
             <img src={`/examples/${slug}.svg`} alt={description} />
-            <span><span class="sr-only">Download </span>{name}<span class="sr-only"> (.rsk)</span><Icon name="download" size="1rem" /></span>
+            <strong>{name}</strong>
+            <span>{canEdit ? <>Edit in browser <span aria-hidden="true">→</span></> : "Download .rsk"}</span>
           </a>
+          {canEdit && <a class="structure-download" href={`/examples/${slug}.rsk`} download aria-label={`Download .rsk: ${name}`}>
+            <Icon name="download" size="1rem" />Download .rsk
+          </a>}
         </li>
       ))}
     </ul>

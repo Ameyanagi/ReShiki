@@ -138,7 +138,11 @@ class WebDemoPackagingTests(unittest.TestCase):
         self.package = self.root / "packages/editor"
         shutil.copytree(ROOT / "packages/editor/src", self.package / "src")
         (self.package / "examples").mkdir()
-        for example in ("demo.html", "demo.webmanifest", "demo-sw.js"):
+        samples = Path("website/public/examples")
+        (self.root / samples).mkdir(parents=True)
+        for drawing in (ROOT / samples).glob("*.rsk"):
+            shutil.copy(drawing, self.root / samples)
+        for example in ("demo.html", "demo.webmanifest", "demo-sw.js", "demo-examples.js"):
             shutil.copy(ROOT / "packages/editor/examples" / example, self.package / "examples")
         for folder, name in [("editor", "reshiki"), ("worker", "reshiki_web_worker")]:
             dist = self.package / "dist" / folder
@@ -215,8 +219,10 @@ class WebDemoPackagingTests(unittest.TestCase):
 
     def test_packages_manifest_icons_and_classic_service_worker(self):
         _, files = self.package_demo()
+        self.assertEqual(files["demo/open.html"], files["demo/index.html"])
         page = files["demo/index.html"].decode()
         self.assertIn('href="./demo.webmanifest"', page)
+        self.assertRegex(page, r'import\("\./src/demo-examples\.[0-9a-f]{12}\.js"\)')
         self.assertRegex(
             page,
             r"""register\(["']\./demo-sw\.js["'],\s*\{\s*scope:\s*["']\./["']\s*\}\)""",
@@ -239,13 +245,22 @@ class WebDemoPackagingTests(unittest.TestCase):
         self.assertTrue(build_id)
         self.assertEqual(body, (self.package / "examples/demo-sw.js").read_text())
 
+        examples = set(re.findall(r'<option value="([a-z0-9-]+)"', page))
+        self.assertIn("diels-alder", examples)
+        drawings = {f"demo/samples/{slug}.rsk" for slug in examples}
+        self.assertEqual(drawings, {name for name in files if name.endswith(".rsk")})
+        for name in drawings:
+            original = ROOT / "website/public/examples" / Path(name).name
+            self.assertEqual(files[name], original.read_bytes())
         expected_assets = [
             "./index.html",
             "./demo.webmanifest",
             "./icon-192.png",
             "./icon-512.png",
             *sorted(
-                f"./{name.removeprefix('demo/')}" for name in files if is_hashed_bundle_file(name)
+                f"./{name.removeprefix('demo/')}"
+                for name in files
+                if is_hashed_bundle_file(name) or name in drawings
             ),
         ]
         self.assertEqual(assets, expected_assets)
@@ -269,6 +284,8 @@ class WebDemoPackagingTests(unittest.TestCase):
 
         mutations = [
             ("demo.html", self.package / "examples/demo.html", b"\n<!-- changed -->\n"),
+            ("demo-examples.js", self.package / "examples/demo-examples.js", b"\n// changed\n"),
+            ("aspirin.rsk", self.root / "website/public/examples/aspirin.rsk", b"\n"),
             ("demo.webmanifest", self.package / "examples/demo.webmanifest", b"\n"),
             ("icon-192.png", self.branding / "icon-192.png", b"\x00"),
             ("icon-512.png", self.branding / "icon-512.png", b"\x00"),
@@ -543,6 +560,11 @@ const elements = {
   "demo-progress": progress,
   "demo-failed": failed,
   "demo-estimate": estimate,
+  "demo-examples": { disabled: true },
+  "demo-example": { options: [], addEventListener() {} },
+  "demo-open-example": { addEventListener() {} },
+  "demo-example-status": { textContent: "" },
+  "demo-example-retry": { hidden: true },
   "demo-notice": notice,
   "demo-close": closeButton,
   "demo-offline": offline,

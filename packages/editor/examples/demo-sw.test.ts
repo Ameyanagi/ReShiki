@@ -92,10 +92,10 @@ function worker(world: ReturnType<typeof origin>, build: string) {
     activate: () => lifecycle("activate"),
     claimed: () => claimed,
     ensureOffline: async () => {
-      let ready: boolean | undefined;
+      let ready: unknown;
       await lifecycle("message", {
         data: "ensure-offline",
-        ports: [{ postMessage: (saved: boolean) => (ready = saved) }],
+        ports: [{ postMessage: (saved: unknown) => (ready = saved) }],
       });
       return ready;
     },
@@ -125,7 +125,12 @@ test("a repeat visit opens offline from the cache", async () => {
   const { world, sw } = await installed("v1");
   expect(sw.claimed()).toBe(true);
   world.serve(null);
-  for (const url of [`${ORIGIN}/demo/`, `${ORIGIN}/demo/index.html`, `${ORIGIN}/demo/?from=app`]) {
+  for (const url of [
+    `${ORIGIN}/demo/`,
+    `${ORIGIN}/demo/index.html`,
+    `${ORIGIN}/demo/?from=app`,
+    `${ORIGIN}/demo/open.html?example=aspirin`,
+  ]) {
     const page = await sw.fetch(url, { mode: "navigate" });
     expect(await page!.text()).toBe(PAGE);
   }
@@ -174,16 +179,16 @@ test("a registered worker repairs its own missing files before reporting ready o
   expect(world.caches.stores.get(key)?.size).toBe(ASSETS.length - 1);
   // Repair only the missing icon. Even a completely offline visit can then succeed.
   world.serve({ [icon]: "icon" });
-  expect(await sw.ensureOffline()).toBe(true);
+  expect(await sw.ensureOffline()).toBe("ready");
   world.serve(null);
-  expect(await sw.ensureOffline()).toBe(true);
+  expect(await sw.ensureOffline()).toBe("ready");
 
   await world.caches.delete(key);
   world.serve(files("v2", PAGE.replace("0123456789ab", "ba9876543210")));
   expect(await sw.ensureOffline()).toBe(false);
   expect(world.caches.stores.get(key)!.has(`${ORIGIN}/demo/index.html`)).toBe(false);
   world.serve(files("v1"));
-  expect(await sw.ensureOffline()).toBe(true);
+  expect(await sw.ensureOffline()).toBe("ready");
   expect(world.caches.stores.get(key)?.size).toBe(ASSETS.length);
   world.serve(null);
   const page = await sw.fetch(`${ORIGIN}/demo/`, { mode: "navigate" });

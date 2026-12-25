@@ -1,6 +1,7 @@
 <!doctype html>
-<!-- The reshiki.com/demo/ page: the editor with a loading screen, a note that
-     it is a preview of the desktop app, and a notice on phones.
+<!-- The reshiki.com/demo/ page: the editor with a loading screen, a row to
+     get started (examples, guide and desktop app), and a notice on phones.
+     demo-examples.js opens the examples, including open.html?example=aspirin links.
      scripts/package_web_demo.sh publishes it as demo/index.html, with
      demo.webmanifest and demo-sw.js beside it for installing and offline use. -->
 <html lang="en">
@@ -30,10 +31,10 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="./demo.webmanifest" />
     <!-- Fetch the modules and the WebAssembly at once instead of one after the
-         other. Phones wait for "Continue anyway" before downloading WebAssembly. -->
-    <link rel="modulepreload" href="../src/editor.js" />
-    <link rel="modulepreload" href="../src/fonts.js" />
-    <link rel="modulepreload" href="../dist/editor/reshiki.js" />
+         other. Phones wait for "Continue anyway" before downloading any of them. -->
+    <link rel="modulepreload" media="(min-width: 601px)" href="../src/editor.js" />
+    <link rel="modulepreload" media="(min-width: 601px)" href="../src/fonts.js" />
+    <link rel="modulepreload" media="(min-width: 601px)" href="../dist/editor/reshiki.js" />
     <link
       id="demo-wasm"
       rel="preload"
@@ -63,38 +64,104 @@
       a {
         color: #c2410c;
       }
-      button {
+      button,
+      select {
         font: inherit;
         cursor: pointer;
+      }
+      :is(a, button, select):focus-visible {
+        outline: 2px solid #c2410c;
+        outline-offset: 2px;
       }
       /* A banner that takes its own row, so it never covers the editor. */
       #demo-notice {
         display: flex;
         align-items: center;
-        justify-content: center;
+        justify-content: flex-end;
         gap: 8px;
-        padding: 3px 8px 3px 16px;
+        padding: 6px 8px 6px 16px;
         background: #fff4ed;
         border-bottom: 1px solid #f3d3c2;
         font-size: 13px;
       }
-      #demo-notice[hidden] {
+      #demo-preview {
+        display: flex;
+        flex: 1;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 20px;
+      }
+      /* The phone screen has its own links until "Continue anyway". */
+      body:has(#demo-phone:not([hidden])) #demo-notice,
+      #demo-notice[hidden],
+      #demo-preview[hidden] {
         display: none;
       }
-      #demo-notice button {
+      /* Disabled until demo-examples.js is ready. */
+      #demo-examples {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        margin: 0;
+        padding: 0;
+        border: 0;
+      }
+      #demo-examples:disabled {
+        opacity: 0.6;
+      }
+      #demo-examples label {
+        font-weight: 600;
+      }
+      #demo-close {
         border: 0;
         background: none;
         color: inherit;
         font-size: 16px;
         line-height: 1;
+        min-width: 30px;
+        min-height: 30px;
         padding: 2px 6px;
       }
-      #demo-notice #demo-offline-retry {
-        padding: 3px 8px;
-        border: 1px solid #dadce0;
+      :is(#demo-example, #demo-open-example, #demo-offline-retry, #demo-example-retry) {
+        box-sizing: border-box;
+        min-height: 30px;
+        padding: 3px 10px;
+        border: 1px solid #80868b;
         border-radius: 6px;
         background: #fff;
+        color: inherit;
         font-size: 13px;
+        line-height: 1.45;
+      }
+      :is(#demo-open-example, #demo-offline-retry, #demo-example-retry):enabled:hover {
+        background: #f8f9fa;
+      }
+      /* Its own row, so a message shows even after the row above is closed.
+         Empty, it has no height but stays a live region. */
+      #demo-example-message {
+        display: flex;
+        align-items: center;
+        background: #fff4ed;
+        font-size: 13px;
+      }
+      #demo-example-status:not(:empty) {
+        padding: 8px 16px;
+      }
+      @media (pointer: coarse), (max-width: 600px) {
+        :is(#demo-notice, #demo-example-message) :is(select, button) {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
+      /* Phones keep the short row; ?example= links still work there. */
+      @media (max-width: 600px) {
+        #demo-notice {
+          padding-block: 0;
+        }
+        #demo-examples {
+          display: none;
+        }
       }
       main {
         position: relative;
@@ -142,21 +209,62 @@
         color: #b3261e;
       }
       #demo-loading .demo-actions button {
-        padding: 6px 14px;
+        min-height: 44px;
+        padding: 6px 18px;
         border: 1px solid #dadce0;
         border-radius: 6px;
         background: #fff;
       }
+      #demo-links {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 0 20px;
+      }
+      #demo-links a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+      }
+      #demo-progress:not([hidden]) ~ #demo-links {
+        display: none;
+      }
     </style>
+    <noscript
+      ><style>
+        #demo-estimate {
+          display: none;
+        }
+      </style></noscript
+    >
   </head>
   <body>
     <div id="demo-notice" hidden>
-      <span id="demo-preview" role="note">
-        Browser preview, not the full app. For the complete ReShiki,
-        <a href="https://reshiki.com/guide/install/" target="_blank" rel="noopener"
-          >download the desktop app</a
-        >.
-      </span>
+      <div id="demo-preview" role="group" aria-label="Get started">
+        <fieldset id="demo-examples" disabled>
+          <label for="demo-example">Try an example</label>
+          <select id="demo-example" autocomplete="off">
+            <option value="">Choose a drawing</option>
+            <option value="aspirin">Aspirin</option>
+            <option value="l-tryptophan">L-Tryptophan</option>
+            <option value="caffeine">Caffeine</option>
+            <option value="beta-d-glucose">β-D-Glucose</option>
+            <option value="estradiol">Estradiol</option>
+            <option value="18-crown-6">18-Crown-6</option>
+            <option value="diels-alder">Diels–Alder reaction</option>
+          </select>
+          <button id="demo-open-example" type="button">Open example</button>
+        </fieldset>
+        <a href="https://reshiki.com/guide/first-molecule/" target="_blank" rel="noopener"
+          >Drawing guide</a
+        >
+        <span>
+          Browser preview.
+          <a href="https://reshiki.com/guide/install/" target="_blank" rel="noopener"
+            >Download the desktop app</a
+          >
+        </span>
+      </div>
       <span id="demo-offline" role="status"></span>
       <button
         id="demo-offline-retry"
@@ -166,53 +274,63 @@
       >
         Retry
       </button>
-      <button id="demo-close" type="button" aria-label="Close">×</button>
+      <button
+        id="demo-close"
+        type="button"
+        aria-label="Close until you reload"
+        title="Close until you reload"
+      >
+        ×
+      </button>
+    </div>
+    <div id="demo-example-message">
+      <div id="demo-example-status" role="status"></div>
+      <button id="demo-example-retry" type="button" hidden>Try again</button>
     </div>
     <main>
       <div id="editor"></div>
-      <div id="demo-loading" role="status">
+      <div id="demo-loading">
         <div>
           <h1>ReShiki</h1>
-          <noscript><p>The editor needs JavaScript.</p></noscript>
+          <noscript
+            ><p>
+              The editor needs JavaScript. Turn it on in your browser and reload this page.
+            </p></noscript
+          >
           <div id="demo-phone" hidden>
             <p>ReShiki is made for a computer: on a phone its panels leave no room to draw.</p>
             <p class="demo-actions"><button type="button">Continue anyway</button></p>
           </div>
           <div id="demo-progress" hidden>
-            <progress></progress>
+            <progress aria-label="Loading the editor"></progress>
             <p class="demo-small">Loading the editor…</p>
           </div>
           <p id="demo-estimate" class="demo-small">
-            The editor's JavaScript and WebAssembly load first. Once it starts, the rest downloads
-            in the background so the demo also opens offline. CJK fonts load on demand.
+            Your first visit downloads the editor. The remaining files then download in the
+            background so you can draw offline.
           </p>
           <div id="demo-failed" hidden>
-            <p class="demo-error"></p>
+            <p class="demo-error" role="alert"></p>
             <p class="demo-actions"><button type="button">Reload</button></p>
-            <p class="demo-small">
-              Or
-              <a href="https://reshiki.com/guide/install/">download the desktop app</a>.
-            </p>
           </div>
+          <nav id="demo-links" aria-label="ReShiki website">
+            <a href="https://reshiki.com/">ReShiki home</a>
+            <a href="https://reshiki.com/guide/first-molecule/">Drawing guide</a>
+            <a href="https://reshiki.com/guide/install/">Desktop app</a>
+          </nav>
         </div>
       </div>
     </main>
     <script>
       {
-        const key = "reshiki-demo-notice-closed";
         const notice = document.getElementById("demo-notice");
-        const preview = document.getElementById("demo-preview");
-        let closed = false;
-        try {
-          closed = localStorage.getItem(key) === "1";
-        } catch {}
-        notice.hidden = preview.hidden = closed;
+        notice.hidden = false;
+        // Closing lasts until the page reloads, so each visit offers the examples.
         document.getElementById("demo-close").addEventListener("click", () => {
-          // Offline progress can open the row again, without the preview note.
-          notice.hidden = preview.hidden = true;
-          try {
-            localStorage.setItem(key, "1");
-          } catch {}
+          // Offline progress can open the row again, without the examples and links.
+          notice.hidden = document.getElementById("demo-preview").hidden = true;
+          document.getElementById("demo-example-status").textContent = "";
+          document.getElementById("demo-example-retry").hidden = true;
         });
       }
     </script>
@@ -229,7 +347,7 @@
       const estimatedBytes = Number(wasm.dataset.gzipBytes);
       if (estimatedBytes > 0) {
         document.getElementById("demo-estimate").textContent =
-          `Estimated first download: ${Math.round(estimatedBytes / 1e6)} MB compressed for the editor's JavaScript and WebAssembly. Once it starts, the rest downloads in the background so the demo also opens offline. CJK fonts load on demand.`;
+          `Your first visit downloads about ${Math.round(estimatedBytes / 1e6)} MB (compressed). The remaining files then download in the background so you can draw offline.`;
       }
 
       // The WebAssembly as a Response that reports its progress as it streams.
@@ -265,7 +383,8 @@
       }
 
       // Ask a worker to save any of its files the browser has evicted. Resolves
-      // to true only once it holds them all.
+      // to "ready" once it holds them all, or false. Workers from before the
+      // examples send true instead.
       function ensureOffline(worker) {
         return new Promise((resolve) => {
           const { port1, port2 } = new MessageChannel();
@@ -277,7 +396,7 @@
           // A stopped worker, or one from before this message, never replies.
           // Five minutes leaves room for a slow download of the whole demo.
           const timer = setTimeout(finish, 5 * 60_000, false);
-          port1.onmessage = ({ data }) => finish(data === true);
+          port1.onmessage = ({ data }) => finish(data);
           worker.postMessage("ensure-offline", [port2]);
         });
       }
@@ -297,10 +416,15 @@
           if (saved) {
             // The saved release keeps working whether or not an update does.
             registering.catch(console.error);
-            // A row closed on an earlier visit stays closed unless this fails.
+            // A closed row stays closed unless this fails.
             offline.textContent = "Saving for offline use…";
-            if (!(await ensureOffline(saved))) throw new Error("The offline copy is incomplete.");
-            offline.textContent = "Ready offline";
+            const held = await ensureOffline(saved);
+            if (!held) throw new Error("The offline copy is incomplete.");
+            // An older worker stays in charge until every demo tab closes.
+            offline.textContent =
+              held === "ready"
+                ? "Ready offline"
+                : "Save your work and close all demo tabs to update offline examples.";
             return;
           }
           const { active, waiting, installing } = await registering;
@@ -315,11 +439,31 @@
             worker?.addEventListener("statechange", check);
             check();
           });
-          showOffline("Ready offline");
+          // Success does not reopen a closed row. Only a failure does.
+          offline.textContent = "Ready offline";
         } catch (error) {
           console.error(error);
           showOffline("Could not save for offline use");
           retry.hidden = false;
+        }
+      }
+
+      async function loadExamples() {
+        const status = document.getElementById("demo-example-status");
+        const again = document.getElementById("demo-example-retry");
+        again.hidden = true;
+        status.textContent = "";
+        try {
+          const { setupExamples } = await import("./demo-examples.js");
+          const opening = setupExamples(window.editor);
+          document.getElementById("demo-examples").disabled = false;
+          await opening;
+        } catch (error) {
+          console.error(error);
+          status.textContent =
+            "The examples could not load. Try again, or keep drawing and save as usual.";
+          again.onclick = loadExamples;
+          again.hidden = false;
         }
       }
 
@@ -344,10 +488,14 @@
           // The page's title follows the drawing's, as the desktop window's does.
           window.editor = await mount(document.getElementById("editor"), { title: true });
           loading.remove();
+          void loadExamples();
           // Registering after the editor starts keeps the worker's downloads
           // from competing with it. The unpackaged example has no file list,
           // so it registers nothing.
-          if ("serviceWorker" in navigator && /\/demo\/(index\.html)?$/.test(location.pathname)) {
+          if (
+            "serviceWorker" in navigator &&
+            /\/demo\/(index\.html|open\.html)?$/.test(location.pathname)
+          ) {
             saveOffline();
           }
         } catch (error) {
