@@ -666,6 +666,8 @@
           // Five minutes leaves room for a slow download.
           const timer = setTimeout(finish, 5 * 60_000, false);
           port1.onmessage = ({ data }) => finish(data);
+          // A replaced worker may never reply either.
+          reached(worker, []).then(() => finish(false));
           worker.postMessage(request, [port2]);
         });
       }
@@ -679,6 +681,20 @@
           worker.addEventListener("statechange", check);
           check();
         });
+      }
+
+      // Ask the update that waits for every demo tab to close, if there is one.
+      // A newer update can replace it meanwhile, so ask again until one stays.
+      async function askUpdate(registration, request) {
+        for (;;) {
+          if (registration.installing) {
+            await reached(registration.installing, ["installed", "activating", "activated"]);
+          }
+          const worker = registration.waiting;
+          if (!worker) return;
+          const held = await askWorker(worker, request);
+          if (worker === registration.waiting) return { worker, held };
+        }
       }
 
       // Keep the packaged editor for offline visits, and with `all` every tool.
@@ -702,9 +718,10 @@
           else showOffline(saving);
           const registering = workers.register("./demo-sw.js", { scope: "./" });
           let registration = found;
+          let updating;
           if (saved) {
             // The saved release keeps working whether or not an update does.
-            registering.catch(console.error);
+            updating = registering.catch(console.error);
           } else {
             registration = await registering;
             const first = registration.active ?? registration.waiting ?? registration.installing;
@@ -713,29 +730,29 @@
             }
           }
           let worker = registration.active;
+          let held;
           if (all) {
             // Save the newest release's tools. Those of an older one may be
             // gone from the server, and an update would replace them anyway.
+            await updating;
             await registration.update().catch(console.error);
-            if (registration.installing) {
-              await reached(registration.installing, ["installed", "activating", "activated"]);
-            }
-            worker = registration.waiting ?? registration.active;
+            const update = await askUpdate(registration, "save-all");
+            if (update) ({ worker, held } = update);
+            else held = await askWorker(worker, "save-all");
+          } else {
+            held = await askWorker(worker, "ensure-offline");
           }
-          let held = await askWorker(worker, all ? "save-all" : "ensure-offline");
           // An update may hold what the active release does not: the chosen
           // tools, or even the editor once an evicted release has left the
           // server. It takes over only when every demo tab is closed.
-          if (!held && registration.installing) {
-            await reached(registration.installing, ["installed", "activating", "activated"]);
-          }
-          const { waiting } = registration;
-          if (waiting && worker !== waiting && held !== "ready" && held !== true) {
-            const next = await askWorker(waiting, "ensure-offline");
-            if (next === "ready") {
-              held = next;
-              worker = waiting;
-            } else if (!held && next) {
+          const lacksTools = held === "drawing" || held === "tools-failed";
+          if (worker === registration.active && (!held || (lacksTools && registration.waiting))) {
+            // Registering can replace the update that waits now.
+            await updating;
+            const update = await askUpdate(registration, "ensure-offline");
+            if (update?.held === "ready") {
+              ({ worker, held } = update);
+            } else if (!held && update?.held) {
               showOffline(
                 "Update saved. Save your work, then close all demo tabs to use it offline.",
               );
@@ -753,8 +770,10 @@
           } else if (held !== "ready") {
             // An older worker stays in charge until every demo tab closes.
             setStatus("Save your work and close all demo tabs to update offline examples.");
-          } else if (worker === registration.waiting) {
-            setStatus("Tools saved. Save your work, then close all demo tabs to use them offline.");
+          } else if (worker !== registration.active) {
+            showOffline(
+              "Tools saved. Save your work, then close all demo tabs to use them offline.",
+            );
           } else {
             setStatus("All tools ready offline");
           }

@@ -13,6 +13,7 @@ let root = resolve(original);
 let offline = false;
 let failRegisterOnce = true;
 let failCoreOnce = true;
+let beforeCoreFailure; // A promise that holds failing requests until it resolves.
 let failToolsOnce = true;
 let toolDownloads = 0;
 let failExamplesOnce = !update;
@@ -71,6 +72,7 @@ try {
     // cleanly and keeps working when the install or a cache repair fails.
     if (failCoreOnce && request === url + "icon-512.png") {
       failCoreOnce = false;
+      await beforeCoreFailure;
       return route.abort("failed");
     }
     if (isWorkerWasm(request)) {
@@ -86,6 +88,8 @@ try {
     // repair fetch hits this route even when the worker uses force-cache.
     const headers = isWorkerWasm(request) ? { "cache-control": "no-store" } : undefined;
     const body = await readFile(path).catch(() => null);
+    // An older release's repair also fails on the new page or a file that is gone.
+    if (!body || pathname === "/demo/index.html") await beforeCoreFailure;
     if (!body) return route.fulfill({ status: 404 });
     return route.fulfill({
       body,
@@ -368,14 +372,31 @@ try {
     // name, so fail one download rather than rely on the old files being gone.
     await page.evaluate((key) => caches.delete(key), firstName);
     failCoreOnce = true;
+    let failRepair;
+    beforeCoreFailure = new Promise((resolve) => (failRepair = resolve));
     const stranded = await context.newPage();
     try {
-      await stranded.goto(url);
-      await stranded.getByText(/save your work.*close all demo tabs/i).waitFor();
+      await Promise.all([
+        context.waitForEvent("request", {
+          predicate: (request) => request.url() === url + "icon-512.png",
+          timeout: 60_000,
+        }),
+        stranded.goto(url),
+      ]);
+      // The advice must show even if the notice was closed during the repair.
+      await stranded.locator("#demo-close").click();
+      await stranded.locator("#demo-notice").waitFor({ state: "hidden" });
+      failRepair();
+      await stranded
+        .locator("#demo-offline")
+        .filter({ hasText: "Tools saved. Save your work, then close all demo tabs" })
+        .waitFor();
       assert.equal(failCoreOnce, false, "Expected the old release's repair to fail");
     } finally {
       await stranded.close();
     }
+    assert.equal(await page.evaluate(() => window.editor.save("rsk")), unsaved);
+    assert.equal(await page.evaluate(() => window.editor.isDirty()), true);
   }
   // Visiting a page outside the scope releases the old worker before reload.
   await page.goto(new URL("/", url).href);
