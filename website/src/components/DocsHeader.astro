@@ -4,6 +4,7 @@ import ThemeSelect from "@astrojs/starlight/components/ThemeSelect.astro";
 import SocialIcons from "@astrojs/starlight/components/SocialIcons.astro";
 const current = Astro.url.pathname;
 const isHome = current === "/";
+const { hasSidebar } = Astro.locals.starlightRoute;
 const links = [
   ["/guide/first-molecule/", "User guide", ""],
   ["/guide/calculations/", "Calculations", ""],
@@ -13,16 +14,17 @@ const links = [
 ];
 ---
 
-<div class:list={["docs-header", { "home-header": isHome }]}>
+<div class:list={["docs-header", { "home-header": isHome, "has-menu": !hasSidebar }]}>
   <a class="wordmark" href="/" aria-label="ReShiki home"><span class="brand-mark" aria-hidden="true"></span>ReShiki{current.startsWith("/guide/") && <span class="guide-label"> / guide</span>}</a>
   <nav aria-label="Main navigation">
     {links.map(([href, name, group]) => (
       <a class={group} href={href} aria-current={current === href ? "page" : undefined}>{name}</a>
     ))}
-    {isHome && <details class="compact">
+    {!hasSidebar && <details class="compact">
       <summary><span class="more">More</span><span class="guides">Guides</span></summary>
       <div>
         <a class="download-copy" href="/guide/install/">Download ReShiki</a>
+        <a href="/guide/install/#nightly-builds">Download Nightly</a>
         <a class="primary-copy" href="/guide/first-molecule/">Draw a molecule</a>
         <a href="/guide/reactions/">Draw a reaction</a>
         <a class="primary-copy" href="/guide/calculations/">Calculate with xTB</a>
@@ -37,7 +39,7 @@ const links = [
 </div>
 
 <script>
-  const guides = document.querySelector<HTMLDetailsElement>(".home-header details");
+  const guides = document.querySelector<HTMLDetailsElement>(".docs-header details");
   if (guides) {
     document.addEventListener("keydown", (event) => {
       if (guides.open && event.key === "Escape") {
@@ -77,7 +79,7 @@ const links = [
   @media (max-width: 67rem) { .social { display: none; } .docs-header { gap: 1rem; } }
   @media (max-width: 50rem) { .docs-header { gap: .8rem; } .tools { gap: .3rem; } .social { display: none; } nav { gap: .8rem; } }
   @media (max-width: 42rem) { .compact .more { display: none; } .compact .guides, .compact .primary-copy { display: inline-flex; } nav .download { color: var(--sl-color-text-accent); text-decoration: underline; text-underline-offset: .2em; padding-inline: .4rem; } nav > a:not(.download) { display: none; } .wordmark { font-size: 1.25rem; } }
-  @media (max-width: 32rem) { .compact .download-copy { display: inline-flex; } .home-header .download { display: none; } .compact div { right: auto; left: -3rem; } }
+  @media (max-width: 32rem) { .compact .download-copy { display: inline-flex; } .has-menu .download { display: none; } .compact div { right: auto; left: -3rem; } }
   @media (max-width: 26rem) { .brand-mark { display: none; } .docs-header { gap: .5rem; } }
   /* The mobile drawer already includes a theme selector on guide pages. */
   @media (width < 50rem) {

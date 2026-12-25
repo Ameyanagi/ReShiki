@@ -209,6 +209,22 @@
   border-color: var(--sl-color-gray-3);
 }
 
+/* Nightly stays a text link so Stable is the only filled button. */
+[data-has-hero] .hero .sl-link-button.minimal {
+  align-self: flex-start;
+  min-height: 2.75rem;
+  padding: 0;
+  color: var(--sl-color-text-accent);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+
+[data-has-hero] .hero .sl-link-button.minimal:hover {
+  text-decoration-thickness: 2px;
+}
+
 .reshiki-home {
   color: var(--sl-color-text);
 }

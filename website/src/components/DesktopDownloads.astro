@@ -1,101 +1,185 @@
 ---
-const packages = [
-  ["Apple Silicon Mac", "macos-arm64.dmg", "Drag ReShiki to Applications."],
-  ["Intel Mac", "macos-x64.dmg", "Drag ReShiki to Applications."],
-  ["Windows x64", "windows-x64-setup.exe", "Run setup and open ReShiki from Start."],
-  ["Windows ARM64", "windows-arm64-setup.exe", "Run setup and open ReShiki from Start."],
-  ["Linux x64", "linux-x64.tar.gz", "Extract the archive and run reshiki."],
-  ["Linux ARM64", "linux-arm64.tar.gz", "Extract the archive and run reshiki."],
-];
+import { releasePages, type Channel } from "../lib/desktop-releases";
+
+interface Props { channel?: Channel; }
+const { channel = "stable" } = Astro.props;
+const nightly = channel === "nightly";
+const fallback = releasePages[channel];
+
+const allPackages = [
+  { os: "macos", platform: "Apple Silicon Mac", suffix: "macos-arm64.dmg", installer: "DMG", zip: "macos-arm64.zip", instruction: "Drag ReShiki to Applications." },
+  { os: "macos", platform: "Intel Mac", suffix: "macos-x64.dmg", instruction: "Drag ReShiki to Applications." },
+  { os: "windows", platform: "Windows x64", suffix: "windows-x64-setup.exe", installer: "Setup", zip: "windows-x64.zip", instruction: "Run setup and open ReShiki from Start." },
+  { os: "windows", platform: "Windows ARM64", suffix: "windows-arm64-setup.exe", installer: "Setup", zip: "windows-arm64.zip", instruction: "Run setup and open ReShiki from Start." },
+  { os: "linux", platform: "Linux x64", suffix: "linux-x64.tar.gz", instruction: "Extract the archive and run reshiki." },
+  { os: "linux", platform: "Linux ARM64", suffix: "linux-arm64.tar.gz", instruction: "Extract the archive and run reshiki." },
+] as const;
+
+const packages = nightly ? allPackages.filter((pkg) => pkg.suffix !== "macos-x64.dmg") : allPackages;
 ---
 
-<section class="packages not-content" aria-label="Stable desktop packages">
-  <p id="package-status" aria-live="polite">Find the file ending shown for your computer in the <a href="https://github.com/Ameyanagi/ReShiki/releases/latest">latest stable release</a>.</p>
-  <div class="headings" aria-hidden="true"><span>Computer</span><span>File ending</span><span>After downloading</span></div>
+<section class:list={["packages", "not-content", { nightly }]} data-desktop-downloads data-channel={channel} aria-label={nightly ? "Nightly desktop packages" : "Stable desktop packages"}>
+  <p class="status" data-status>
+    {nightly ? "Download the newest Nightly builds from GitHub." : "Download the file ending shown for your computer from the latest stable release."}
+  </p>
+  <p class="meta">
+    <time data-published hidden></time>
+    {nightly && <code data-version hidden></code>}
+    <a data-release href={fallback}>{nightly ? "Nightly releases on GitHub" : "Latest stable release"}</a>
+    <a data-sums href={fallback} hidden>SHA256SUMS</a>
+    <span data-order>{nightly ? "" : "Check your processor before downloading."}</span>
+  </p>
+
+  <div class="headings" aria-hidden="true">
+    <span>Computer</span>
+    <span>{nightly ? "Installer" : "File ending"}</span>
+    <span>{nightly ? "Portable archive" : "After downloading"}</span>
+  </div>
   <ul>
-    {packages.map(([platform, suffix, instruction]) => (
-      <li>
-        <a data-package={suffix} href="https://github.com/Ameyanagi/ReShiki/releases/latest" data-platform={platform}>
-          <span>{platform} <small>(release page)</small></span>
-        </a>
-        <span class="filename">{suffix}</span>
-        <span>{instruction}</span>
-      </li>
-    ))}
+    {packages.map((pkg) => {
+      if (!nightly) {
+        return (
+          <li data-os={pkg.os}>
+            <a href={fallback} data-package={pkg.suffix} data-platform={pkg.platform} title={pkg.suffix} aria-label={`Open latest stable release on GitHub for ${pkg.platform}`}>
+              <span>{pkg.platform} <small>(release page)</small></span>
+            </a>
+            <span class="filename">{pkg.suffix}</span>
+            <span>{pkg.instruction}</span>
+          </li>
+        );
+      }
+      const portable = "zip" in pkg
+        ? { label: "Portable ZIP", suffix: pkg.zip }
+        : { label: ".tar.gz", suffix: pkg.suffix };
+      return (
+        <li data-os={pkg.os}>
+          <span class="platform">{pkg.platform}</span>
+          <div class="actions">
+            {"installer" in pkg ? (
+              <a href={fallback} data-package={pkg.suffix} data-platform={pkg.platform} data-format={pkg.installer} title={pkg.suffix} aria-label={`Open nightly releases on GitHub for ${pkg.platform} ${pkg.installer}`}>
+                <span>{pkg.installer}</span><small>(release page)</small>
+              </a>
+            ) : (
+              <span class="empty" aria-hidden="true">—</span>
+            )}
+            <a href={fallback} data-package={portable.suffix} data-platform={pkg.platform} data-format={portable.label} title={portable.suffix} aria-label={`Open nightly releases on GitHub for ${pkg.platform} ${portable.label}`}>
+              <span>{portable.label}</span><small>(release page)</small>
+            </a>
+          </div>
+        </li>
+      );
+    })}
   </ul>
 </section>
 
 <script>
-  async function connectDownloads() {
-    const status = document.querySelector("#package-status");
-    if (!status) return;
-    const links = [...document.querySelectorAll<HTMLAnchorElement>("a[data-package]")];
-    // Put both processor options first. All six downloads stay available.
-    const ua = navigator.userAgent;
-    const mobile = /Android|iPhone|iPad|CrOS/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-    const os = mobile ? null : /Windows/.test(ua) ? "windows" : /Macintosh/.test(ua) ? "macos" : /Linux/.test(ua) ? "linux" : null;
-    if (os) {
-      const label = { macos: "macOS", windows: "Windows", linux: "Linux" }[os];
-      status.after(Object.assign(document.createElement("p"), { textContent: `Both ${label} options are listed first. Check your processor before downloading.` }));
-      const matches = links.filter(link => link.dataset.package?.startsWith(os + "-"));
-      document.querySelector(".packages ul")?.prepend(...matches.map(link => link.closest("li")!));
-    }
-    try {
-      const response = await fetch("https://api.github.com/repos/Ameyanagi/ReShiki/releases/latest", {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) return;
-      const release = await response.json();
-      const tag = release.tag_name;
-      if (release.draft !== false || release.prerelease !== false ||
-          typeof tag !== "string" || !/^v\d+\.\d+\.\d+$/.test(tag) || !Array.isArray(release.assets)) return;
+  import { getDesktopRelease, type Channel, type DesktopRelease } from "../lib/desktop-releases";
 
-      const names = new Set(release.assets.map((asset: { name: string }) => asset.name));
+  const labels = { macos: "macOS", windows: "Windows", linux: "Linux" } as const;
+  const dateFmt = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+  const dateTimeFmt = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+
+  const ua = navigator.userAgent;
+  const mobile = /Android|iPhone|iPad|CrOS/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  const os = mobile ? null : /Windows/.test(ua) ? "windows" : /Macintosh/.test(ua) ? "macos" : /Linux/.test(ua) ? "linux" : null;
+
+  const requests = new Map<Channel, Promise<DesktopRelease | undefined>>();
+
+  for (const section of document.querySelectorAll<HTMLElement>("[data-desktop-downloads]")) {
+    const channel = section.dataset.channel as Channel;
+    const nightly = channel === "nightly";
+    const status = section.querySelector<HTMLElement>("[data-status]")!;
+    const order = section.querySelector<HTMLElement>("[data-order]")!;
+    const published = section.querySelector<HTMLTimeElement>("[data-published]")!;
+    const versionEl = section.querySelector<HTMLElement>("[data-version]");
+    const releaseLink = section.querySelector<HTMLAnchorElement>("[data-release]")!;
+    const sumsLink = section.querySelector<HTMLAnchorElement>("[data-sums]")!;
+    const links = [...section.querySelectorAll<HTMLAnchorElement>("a[data-package]")];
+
+    if (os) {
+      const matches = [...section.querySelectorAll<HTMLLIElement>(`li[data-os="${os}"]`)];
+      section.querySelector("ul")?.prepend(...matches);
+      order.textContent = matches.length === 1
+        ? "Apple Silicon Mac listed first."
+        : `Both ${labels[os]} options listed first.`;
+    }
+
+    const req = requests.get(channel) ?? getDesktopRelease(channel);
+    requests.set(channel, req);
+
+    void req.then((release) => {
+      if (!release) {
+        status.textContent = nightly
+          ? "Could not load the latest nightly from GitHub. Open GitHub Releases for the newest Nightly."
+          : "Could not load direct links from GitHub. Match the file ending below on the release page.";
+        return;
+      }
+
       let available = 0;
       for (const link of links) {
-        const filename = `reshiki-${tag.slice(1)}-${link.dataset.package}`;
-        if (!names.has(filename)) continue;
-        available++;
-        link.href = `https://github.com/Ameyanagi/ReShiki/releases/download/${tag}/${filename}`;
-        link.querySelector("small")?.remove();
-        link.setAttribute("aria-label", `Download ReShiki ${tag.slice(1)} for ${link.dataset.platform}`);
+        const suffix = link.dataset.package!;
+        const platform = link.dataset.platform!;
+        const format = link.dataset.format;
+        const url = release.asset(suffix);
+        if (url) {
+          available++;
+          link.href = url;
+          link.title = `reshiki-${release.version}-${suffix}`;
+          link.querySelector("small")?.remove();
+          link.setAttribute("aria-label", format
+            ? `Download ReShiki ${release.version} for ${platform} (${format})`
+            : `Download ReShiki ${release.version} for ${platform}`);
+        } else {
+          link.href = release.page;
+          link.setAttribute("aria-label", format
+            ? `Check ReShiki ${release.version} for ${platform} (${format}) on GitHub`
+            : `Check ReShiki ${release.version} for ${platform} on GitHub`);
+        }
       }
-      if (available === links.length) {
-        status.textContent = `Download ReShiki ${tag.slice(1)} for your computer.`;
-      } else if (available) {
-        status.textContent = `Download ReShiki ${tag.slice(1)}. Links marked “release page” open GitHub to check availability.`;
-      }
-    } catch {
-      // Offline, rate-limited or unavailable. The release page and suffixes still work.
-    }
+
+      const when = `${(nightly ? dateTimeFmt : dateFmt).format(new Date(release.publishedAt))} UTC`;
+      published.dateTime = release.publishedAt;
+      published.textContent = `Published ${when}`;
+      published.hidden = false;
+      if (versionEl) { versionEl.textContent = release.version; versionEl.hidden = false; }
+      releaseLink.href = release.page;
+      releaseLink.textContent = "Release page";
+      const sums = release.asset("SHA256SUMS");
+      if (sums) { sumsLink.href = sums; sumsLink.hidden = false; }
+
+      const label = nightly ? "Latest nightly" : `ReShiki ${release.version}`;
+      status.textContent = available === links.length
+        ? (nightly ? "Download the latest nightly build." : `Download ReShiki ${release.version} for your computer.`)
+        : available
+          ? `${label}. Links marked “release page” open GitHub.`
+          : `${label} has no matching direct links here. Open the release page on GitHub.`;
+    });
   }
-  void connectDownloads();
 </script>
 
 <style>
-  .packages ul { padding: 0; list-style: none; }
-  .headings { font-weight: 600; }
-  .headings, .packages li {
-    display: grid;
-    align-items: center;
-    grid-template-columns: 1.2fr 1.45fr 1.6fr;
-    gap: .5rem;
-    padding: .4rem 0;
-    border-bottom: 1px solid var(--sl-color-hairline);
-    font-size: .9rem;
-  }
+  .packages { margin-block: 1rem 1.25rem; }
+  .packages [hidden] { display: none; }
+  .status { margin: 0; font-size: .95rem; }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .75rem; margin: .25rem 0 .75rem; font-size: .84rem; color: var(--sl-color-gray-2); }
+  .meta code { font-family: var(--sl-font-mono); font-size: .78rem; padding: .05rem .35rem; border: 1px solid var(--sl-color-hairline); border-radius: .3rem; background: var(--reshiki-surface); color: var(--sl-color-text); overflow-wrap: anywhere; }
+  .packages ul { margin: 0; padding: 0; list-style: none; }
+  .headings { font-weight: 600; color: var(--sl-color-white); }
+  .headings, .packages li { display: grid; align-items: center; grid-template-columns: 1.2fr 1.45fr 1.6fr; gap: .5rem; padding: .4rem 0; border-bottom: 1px solid var(--sl-color-hairline); font-size: .9rem; }
+  .nightly .headings, .nightly li { grid-template-columns: 1.25fr 1fr 1fr; }
+  .platform { font-weight: 550; color: var(--sl-color-white); }
+  .actions { display: contents; }
+  .empty { color: var(--sl-color-gray-3); }
   .filename { overflow-wrap: anywhere; }
   .packages small { display: block; color: var(--sl-color-gray-2); }
-  .packages a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
-    color: var(--sl-color-text-accent);
-    text-underline-offset: .2em;
-    overflow-wrap: anywhere;
-  }
-  @media(max-width: 42rem) {
-    .headings { display: none; }
+  .nightly small { display: inline; margin-left: .25rem; }
+  .packages a { color: var(--sl-color-text-accent); text-underline-offset: .2em; overflow-wrap: anywhere; }
+  .packages li a { display: inline-flex; align-items: center; flex-wrap: wrap; min-height: 2.75rem; }
+  @media (max-width: 42rem) {
+    .headings, .nightly .empty { display: none; }
     .packages li { grid-template-columns: 1fr; gap: 0; padding: .85rem 0; }
+    .nightly li { gap: .15rem; padding: .75rem 0; }
+    .nightly .actions { display: flex; flex-wrap: wrap; gap: 0 1.25rem; }
+    .meta a { display: inline-flex; align-items: center; min-height: 2.75rem; }
   }
 </style>
