@@ -2342,6 +2342,20 @@ async fn read_output_prints_the_labelled_tool_value_and_selected_job_errors() {
 }
 
 #[tokio::test]
+async fn read_output_returns_turbomole_geometry_and_reports_the_assumed_charge() {
+    let (code, out, err) = call(&["read-output", "tests/fixtures/qc/reshiki/water.coord"]).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    assert!(
+        err.contains("neutral charge and the lowest spin state"),
+        "{err}"
+    );
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["value"]["format"], "Turbomole coord");
+    assert_eq!(result["value"]["jobs"][0]["atoms"], 3);
+    assert_eq!(result["value"]["job"]["kind"], "geometry");
+}
+
+#[tokio::test]
 async fn read_output_bounds_file_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("large.out");

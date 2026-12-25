@@ -1016,7 +1016,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/qcread/excited.rs`: Shared conventions for reading electronic excitations.
 - `crates/io/src/qcread/fchk.rs`: Gaussian formatted checkpoints, read from the documented record layout.
 - `crates/io/src/qcread/gaussian.rs`: Gaussian log jobs, coordinate steps, and results.
-- `crates/io/src/qcread/input.rs`: Geometry sections of Gaussian, ORCA and GAMESS input files.
+- `crates/io/src/qcread/input.rs`: Geometry sections of Gaussian, ORCA, GAMESS and Turbomole input files.
 - `crates/io/src/qcread/molden.rs`: Molden records, converted at the boundary to the canonical AO convention.
 - `crates/io/src/qcread/orca.rs`: ORCA output read job by job into geometries, energies, orbital levels and vibrations.
 - `crates/io/src/qcread/orca_excited.rs`: ORCA's TD-DFT/TDA state, one-photon spectrum and NTO output sections.

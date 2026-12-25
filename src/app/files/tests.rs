@@ -1890,8 +1890,27 @@ fn emf_open_recovers_the_drawing_even_without_a_metafile_renderer() -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn turbomole_coord_opens_as_a_model_with_the_original_frame() {
+    let water = include_bytes!("../../../tests/fixtures/qc/reshiki/water.coord");
+    for name in ["coord", "water.coord", "water.TMOL"] {
+        let bytes = [b"\xef\xbb\xbf".as_slice(), water].concat();
+        let (_, opened) = prepare_contents(name.into(), Ok(bytes)).await.unwrap();
+        let Ok(Prepared::Records(batch)) = opened else {
+            panic!("expected a Turbomole geometry for {name}");
+        };
+        assert!(batch.warnings[0].contains("Turbomole coord"));
+        assert!(batch.warnings.iter().any(|w| w.contains("neutral charge")));
+        let doc = &batch.drawings[0];
+        assert_keeps_frame(doc, 0, 1);
+        let frame = &doc.science.frames[0];
+        assert_eq!(frame.numbers, [8, 1, 1]);
+        assert!((frame.positions_angstrom[1][0] - 0.757).abs() < 0.001);
+    }
+}
+
 #[test]
-fn periodic_and_qchem_names_open_as_calculations_only_when_the_text_is_one() {
+fn shared_calculation_names_open_only_when_the_text_is_recognized() {
     use std::path::Path;
     for name in [
         "job.in",
@@ -1913,6 +1932,7 @@ fn periodic_and_qchem_names_open_as_calculations_only_when_the_text_is_one() {
     }
     // Names another reader owns keep it.
     for (name, extension) in [
+        ("coord.xyz", "xyz"),
         ("OUTCAR.xyz", "xyz"),
         ("OUTCAR.sdf", "sdf"),
         ("OUTCAR.smi", "smi"),
@@ -1927,6 +1947,10 @@ fn periodic_and_qchem_names_open_as_calculations_only_when_the_text_is_one() {
         panic!("a Makefile.in is not a calculation");
     };
     assert_eq!(error, "Can't import .in");
+    let Err(error) = prepare(Path::new("map.coord"), b"10,20".to_vec()) else {
+        panic!("a coordinate pair is not a calculation");
+    };
+    assert_eq!(error, "Can't import .coord");
 }
 
 #[test]

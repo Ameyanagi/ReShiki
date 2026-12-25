@@ -908,7 +908,7 @@ const QC_EXTENSIONS: &[&str] = &[
 
 /// Q-Chem, Quantum ESPRESSO and other inputs share these with unrelated
 /// tools: they open as calculations only when the text is one.
-const SNIFFED_QC_EXTENSIONS: &[&str] = &["in", "pw", "pwi", "pwo"];
+const SNIFFED_QC_EXTENSIONS: &[&str] = &["in", "pw", "pwi", "pwo", "coord", "tmol"];
 
 /// Whether Open reads this name as a quantum chemistry program output or input.
 pub(super) fn is_qc_file(path: &std::path::Path, extension: &str) -> bool {
@@ -920,12 +920,12 @@ pub(super) fn is_qc_file(path: &std::path::Path, extension: &str) -> bool {
         || sniffed_qc_file(path, extension)
 }
 
-/// A name that may be a calculation, confirmed by its text: `.in` and the
-/// ESPRESSO extensions, `OUTCAR` (also `OUTCAR.1`) and `vasprun*.xml`. A
-/// name that already has a structure format, such as `OUTCAR.xyz`, keeps it.
+/// Confirm shared extensions and program names such as Turbomole's `coord`
+/// by content. Existing structure formats such as `OUTCAR.xyz` keep priority.
 fn sniffed_qc_file(path: &std::path::Path, extension: &str) -> bool {
     let name = super::import::name(path).to_ascii_lowercase();
     SNIFFED_QC_EXTENSIONS.contains(&extension)
+        || name == "coord"
         || name.starts_with("vasprun") && extension == "xml"
         || name.starts_with("outcar")
             && !matches!(extension, "sdf" | "smi" | "smiles")
