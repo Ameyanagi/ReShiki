@@ -676,6 +676,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(lite["lto"], "thin")
         self.assertEqual(lite["codegen-units"], 4)
         self.assertEqual(lite["opt-level"], "s")
+        self.assertEqual(lite["debug"], 0)
+        self.assertNotIn("strip", lite)
+        self.assertNotIn("panic", lite)
         self.assertEqual(
             {name: settings["opt-level"] for name, settings in lite["package"].items()},
             {
