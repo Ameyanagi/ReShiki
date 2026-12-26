@@ -221,13 +221,17 @@ Right-click an atom or bond in a drawing, or a 3D frame, and choose
 drawing, Studio adds the implicit and fixed-count hydrogens to their parent
 atoms. Hydrogens already drawn as atoms keep their identities and isotope
 labels. Check the approximate starting geometry before calculating.
-The inspector also offers **Open in ReShiki 3D…**.
+In Properties, **Edit in 3D** stays below the tabs as you scroll, whether
+the molecule is shown in 2D, 3D or both.
 
 Choose **Edit in 3D** again to return to the same linked tab with its
 constraints, calculations and Undo history intact. Selecting one atom
 in the drawing also selects it in Studio if it still exists. A changed
 source opens separately so you can keep working on either version.
 Studio starts in Select mode when you return through the drawing.
+The header switch takes you between a drawing and its linked Studio tab.
+If several Studio tabs link to the drawing, it prefers the last Studio tab
+you used when that tab belongs to the drawing.
 A standalone Studio document stays independent of tabs opened from
 the drawing.
 

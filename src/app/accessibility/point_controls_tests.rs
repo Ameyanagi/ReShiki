@@ -1445,6 +1445,58 @@ async fn flat_studio_action_stays_visible_while_properties_scroll() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
+#[tokio::test]
+async fn returning_from_studio_keeps_the_same_visible_edit_action() {
+    use crate::app::studio3d::Action;
+    use reshiki::models3d::Display;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.resize_inspector(260.);
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(36., -21.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+    let tree = ui.snapshot(&app);
+    let edit = tree
+        .nodes
+        .iter()
+        .find(|n| n.id == "structure-open-studio-3d")
+        .unwrap();
+    let target = edit.visible_bounds.unwrap();
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    for display in [Display::Both, Display::ThreeD] {
+        app.tab.doc.models[0].display = display;
+        app.set_selection(vec![a, b]);
+        let tree = ui.snapshot(&app);
+        let button = tree
+            .nodes
+            .iter()
+            .find(|n| n.id == "model-open-studio-3d")
+            .unwrap();
+        assert_eq!(button.visible_bounds, Some(target), "{display:?}");
+        assert_eq!(button.name, edit.name);
+        assert!(!tree.nodes.iter().any(|n| n.id == edit.id));
+        let message = ui
+            .click_at(&app, target.center())
+            .into_iter()
+            .find(|m| matches!(m, Message::Studio3d(Action::OpenLinkedFromSelection)))
+            .unwrap();
+        let _ = app.update(message);
+        assert_eq!(app.tab.id, studio);
+        assert_eq!(app.strip().count(), 2);
+        app.select_tab(app.tab_index(drawing).unwrap());
+    }
+}
+
 #[tokio::test]
 #[ignore = "Opt-in real Structure inspector and linked Studio keyboard regression"]
 async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_keyboard() {

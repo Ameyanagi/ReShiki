@@ -144,6 +144,43 @@ pub struct Atom {
     #[serde(default, skip_serializing_if = "crate::purpose::Purpose::is_chemistry")]
     pub purpose: crate::purpose::Purpose,
 }
+
+impl Atom {
+    /// A drawing atom with default styling and an ID allocated by the caller.
+    pub fn new(id: u64, element: &str, position: Point) -> Self {
+        Self {
+            display: Default::default(),
+            cip_label: None,
+            steroid_label: None,
+            undefined_stereo: false,
+            undefined_pseudoasymmetric: false,
+            purpose: Default::default(),
+            stereo_group: None,
+            id,
+            element: element.into(),
+            position,
+            depth: 0.,
+            centroid: vec![],
+            attachment: None,
+            charge: 0,
+            radical_electrons: 0,
+            singlet: false,
+            marks: vec![],
+            mark_serial: 0,
+            isotope: 0,
+            explicit_h: 0,
+            no_implicit: element == "*",
+            aromatic: false,
+            stereo: None,
+            map_num: 0,
+            map_origin: Default::default(),
+            label_h: 0,
+            resting_state: false,
+            text_style: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bond {
     /// Part of an imported crystal distance graph whose chemical bond
@@ -1342,36 +1379,7 @@ impl Document {
     }
     pub fn add_atom(&mut self, element: &str, position: Point) -> u64 {
         let id = self.next_id();
-        self.atoms.push(Atom {
-            display: Default::default(),
-            cip_label: None,
-            steroid_label: None,
-            undefined_stereo: false,
-            undefined_pseudoasymmetric: false,
-            purpose: Default::default(),
-            stereo_group: None,
-            id,
-            element: element.into(),
-            position,
-            depth: 0.,
-            centroid: vec![],
-            attachment: None,
-            charge: 0,
-            radical_electrons: 0,
-            singlet: false,
-            marks: vec![],
-            mark_serial: 0,
-            isotope: 0,
-            explicit_h: 0,
-            no_implicit: element == "*",
-            aromatic: false,
-            stereo: None,
-            map_num: 0,
-            map_origin: Default::default(),
-            label_h: 0,
-            resting_state: false,
-            text_style: None,
-        });
+        self.atoms.push(Atom::new(id, element, position));
         id
     }
     pub fn atom(&self, id: u64) -> Option<&Atom> {

@@ -7,7 +7,8 @@ issues: []
 - Studio prevents duplicate SSH submissions while a job or batch is being sent. Changing tabs clears focus from the remote submission controls. Checking the queue preserves the submission receipt.
 - 3D Studio distinguishes a trajectory preview from the working structure. Measurements follow the preview, and applying a frame supports Undo and Redo.
 - Studio documents keep calculation input settings. Replacing a structure clears results from the previous molecule, and Undo restores its charge and spin settings.
-- **Edit in 3D** stays visible below the Properties tabs while you scroll through a selected molecule’s details.
+- **Edit in 3D** stays visible below the Properties tabs while you scroll in 2D, 3D and Both views.
+- The header switch returns to the linked drawing or Studio tab even after you visit another molecule.
 - Undoing a deletion in 2D restores the link to the original Studio tab. A newly drawn molecule stays separate even if it looks identical.
 - **Send to 2D** keeps crystal site labels when you save and reopen the drawing.
 - **Cut** tells you when it removes calculation results and how to restore them with Undo.

@@ -15,7 +15,7 @@ mod selection_transform;
 pub(super) use cluster::SurfaceCluster;
 pub(super) use copied_group::{CopiedGroup, CopiedGroupPlan};
 pub(super) use fragments::{ElementPreview, FragmentAttachOption, FragmentPlan};
-use reshiki::document::{Bond, Document, Point as World};
+use reshiki::document::{Atom, Bond, Document, Point as World};
 use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed};
 use reshiki::qcdata::Frame;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1669,9 +1669,26 @@ impl Structure {
         };
         let graph = reshiki::chemistry::document::drawing_graph(&physical).ok()?;
         let graph = reshiki::chemistry::normalize::functional_groups(&graph).ok()?;
+        // Each new hydrogen only changes its parent's neighborhood. Keep
+        // drawing bond order so the directions match repeated +H placement.
+        let mut neighbors: Vec<Vec<_>> = (0..s.atoms.len()).map(|_| Vec::new()).collect();
+        for bond in &s.bonds {
+            for (from, to, second) in [(bond.a, bond.b, false), (bond.b, bond.a, true)] {
+                let delta = sub3(s.atoms.get(to)?.xyz, s.atoms.get(from)?.xyz);
+                neighbors
+                    .get_mut(from)?
+                    .push(images::BondedNeighbor::direct(
+                        to, delta, bond.order, second,
+                    ));
+            }
+        }
         for (parent, fact) in graph.atom_facts().ok()?.into_iter().enumerate() {
             let first_h = s.atoms.len();
-            s.append_hydrogens(parent, usize::from(fact.hydrogens));
+            s.append_hydrogens(
+                parent,
+                usize::from(fact.hydrogens),
+                neighbors.get_mut(parent),
+            );
             // AtomFacts combines typed and inferred H. Only an inferred P–H
             // can become redundant when a metal contact changes to dative.
             // label_h is a display cache and includes inferred hydrogens.
@@ -1909,7 +1926,16 @@ impl Structure {
         if let Some(parent) = bond_to
             && parent < idx
         {
-            self.set_bond_order(parent, idx, 1);
+            if self.cell.is_some() {
+                self.set_bond_order(parent, idx, 1);
+            } else {
+                // A new nonperiodic site cannot already have a bond.
+                self.bonds.push(Bond3 {
+                    a: parent,
+                    b: idx,
+                    order: 1,
+                });
+            }
         }
         idx
     }
@@ -2261,10 +2287,11 @@ impl Structure {
                 ((xyz[0] - center[0]) as f32) * scale_2d,
                 -((xyz[1] - center[1]) as f32) * scale_2d,
             );
-            let id = doc.add_atom(&atom.element, p2d);
-            if let Some(a) = doc.atoms.last_mut() {
-                a.charge = i32::from(atom.charge);
-            }
+            // This scene starts empty and uses one drawing ID per Studio site.
+            let id = i as u64 + 1;
+            let mut site = Atom::new(id, &atom.element, p2d);
+            site.charge = i32::from(atom.charge);
+            doc.atoms.push(site);
             placed.push(Placed {
                 id,
                 xyz: xyz.map(|v| v as f32),

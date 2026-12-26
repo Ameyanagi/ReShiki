@@ -36,6 +36,14 @@ pub(super) fn is_zero(value: &i32) -> bool {
     *value == 0
 }
 
+fn multi_center_ids(doc: &Document) -> HashSet<u64> {
+    doc.atoms
+        .iter()
+        .filter(|a| a.attachment == Some(crate::attachments::Kind::MultiCenter))
+        .map(|a| a.id)
+        .collect()
+}
+
 impl Model3d {
     /// Imported crystal and XYZ geometry has no generated-conformer lifecycle.
     pub fn is_file_derived(&self) -> bool {
@@ -79,16 +87,13 @@ impl Model3d {
         };
         let ids = self.chemistry_ids(doc);
         let sources = self.geometry_sources();
+        let anchors = multi_center_ids(doc);
         sources.iter().any(Option::is_none)
             || sources.iter().copied().flatten().collect::<HashSet<_>>()
                 != ids
                     .iter()
                     .copied()
-                    .filter(|id| {
-                        doc.atom(*id).is_none_or(|atom| {
-                            atom.attachment != Some(crate::attachments::Kind::MultiCenter)
-                        })
-                    })
+                    .filter(|id| !anchors.contains(id))
                     .collect()
             || baseline != &generated_fingerprint(doc, &ids)
     }
@@ -150,11 +155,18 @@ impl Model3d {
             .enumerate()
             .filter_map(|(i, source)| Some((source?, i)))
             .collect();
-        doc.bonds
-            .iter()
-            .flat_map(|b| crate::attachments::bond_pairs(doc, b))
-            .filter_map(|(a, b)| Some([*index.get(&a)?, *index.get(&b)?]))
-            .collect()
+        // Only fixed attachment endpoints need a drawing atom lookup.
+        let anchors = multi_center_ids(doc);
+        let pair = |(a, b)| Some([*index.get(&a)?, *index.get(&b)?]);
+        let mut bonds = Vec::new();
+        for b in &doc.bonds {
+            if anchors.contains(&b.a) || anchors.contains(&b.b) {
+                bonds.extend(crate::attachments::bond_pairs(doc, b).filter_map(pair));
+            } else if let Some(edge) = pair((b.a, b.b)) {
+                bonds.push(edge);
+            }
+        }
+        bonds
     }
 
     /// Commit a linked Studio edit to the generated conformer after updating
@@ -214,10 +226,11 @@ impl Model3d {
             self.fingerprint = Some(self.source_chemistry(doc));
             return;
         }
+        let symbols: HashMap<_, _> = doc.atoms.iter().map(|a| (a.id, &a.element)).collect();
         let elements = self
             .atoms
             .iter()
-            .map(|a| doc.atom(a.id).map(|a| a.element.clone()))
+            .map(|a| symbols.get(&a.id).copied().cloned())
             .collect::<Option<Vec<_>>>();
         if let Some(elements) = elements {
             let bonds = self.geometry_bonds(doc);

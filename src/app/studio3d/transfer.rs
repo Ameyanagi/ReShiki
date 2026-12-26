@@ -5,7 +5,7 @@ mod layout;
 
 use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
 use reshiki::bonds::{BondPreset, DATIVE};
-use reshiki::document::{Document, SnapshotId};
+use reshiki::document::{Atom, Bond, Document, SnapshotId};
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 use reshiki::science::stereo_changes_strict;
 use std::collections::{HashMap, HashSet};
@@ -234,21 +234,8 @@ impl Studio {
     }
 }
 
-/// Studio stores chemical order only. Give new partial bonds the drawing's
-/// solid/dashed appearance. Unchanged linked bonds retain their own styling.
-fn write_drawing_bond(doc: &mut Document, a: u64, b: u64, order: u8) {
-    if doc
-        .bond_between(a, b)
-        .is_some_and(|(_, old)| old.order == order && (order != DATIVE || old.a == a))
-    {
-        return;
-    }
-    doc.add_bond(a, b, order, if order == DATIVE { "solid" } else { "plain" });
-    if order == 7
-        && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
-    {
-        BondPreset::DashedDouble.apply(bond);
-    }
+fn drawing_bond_display(order: u8) -> &'static str {
+    if order == DATIVE { "solid" } else { "plain" }
 }
 
 fn sync_drawing_bonds(
@@ -258,13 +245,33 @@ fn sync_drawing_bonds(
     id: impl Fn(usize) -> Option<u64>,
     members: impl Fn(u64) -> bool,
 ) {
-    let mut desired = HashSet::new();
+    // Most linked bonds are unchanged. Index them once, retaining their
+    // drawing styles unless the order or dative donor changed.
+    let current: HashMap<_, _> = doc
+        .bonds
+        .iter()
+        .filter(|b| members(b.a) && members(b.b))
+        .map(|b| ((b.a.min(b.b), b.a.max(b.b)), (b.a, b.order)))
+        .collect();
+    let mut desired = HashSet::with_capacity(bonds.len());
     for bond in bonds {
         let (Some(a), Some(b)) = (id(bond.a), id(bond.b)) else {
             continue;
         };
-        desired.insert((a.min(b), a.max(b)));
-        write_drawing_bond(doc, a, b, bond.order);
+        let key = (a.min(b), a.max(b));
+        desired.insert(key);
+        if current
+            .get(&key)
+            .is_some_and(|&(donor, order)| order == bond.order && (order != DATIVE || donor == a))
+        {
+            continue;
+        }
+        doc.add_bond(a, b, bond.order, drawing_bond_display(bond.order));
+        if bond.order == 7
+            && let Some(edge) = doc.bonds.iter_mut().find(|edge| edge.connects(a, b))
+        {
+            BondPreset::DashedDouble.apply(edge);
+        }
     }
     // Order zero is a drawing-only hydrogen interaction.
     doc.bonds.retain(|b| {
@@ -323,17 +330,34 @@ fn sync_drawing_bonds(
 }
 
 /// Closest projected atom centers in Å. Implicit hydrogens have no drawing sites.
-fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
-    let mut min_squared = f64::INFINITY;
+pub(super) fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
+    // Sites are centered. Sweep along the wider axis so an upright chain
+    // doesn't require comparing every pair. Once the gap along that axis
+    // reaches the best distance, no earlier point can improve it.
+    let mut extent = [0.0_f64; 2];
     let mut projected = Vec::with_capacity(sites.len());
     for &site in sites {
         let [x, y, _] = view.rotate_vec(site);
-        for &(qx, qy) in &projected {
-            let dx: f64 = x - qx;
-            let dy: f64 = y - qy;
+        extent[0] = extent[0].max(x.abs());
+        extent[1] = extent[1].max(y.abs());
+        projected.push((x, y));
+    }
+    if extent[1] > extent[0] {
+        for (x, y) in &mut projected {
+            std::mem::swap(x, y);
+        }
+    }
+    projected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut min_squared = f64::INFINITY;
+    for (i, &(x, y)) in projected.iter().enumerate() {
+        for &(qx, qy) in projected.iter().take(i).rev() {
+            let dx = x - qx;
+            if dx * dx >= min_squared {
+                break;
+            }
+            let dy = y - qy;
             min_squared = min_squared.min(dx * dx + dy * dy);
         }
-        projected.push((x, y));
     }
     min_squared.sqrt() as f32
 }
@@ -373,8 +397,7 @@ impl App {
             let Some(origin) = tab.studio3d.as_mut().and_then(|s| s.origin.as_mut()) else {
                 continue;
             };
-            if origin.tab == self.tab.id
-                && origin.file_epoch == self.tab.file_epoch
+            if origin.matches_drawing(&self.tab)
                 && let Some(link) = &mut origin.model
                 && link.index.is_none()
             {
@@ -414,9 +437,7 @@ impl App {
     }
 
     pub(super) fn studio_drawing_index(&self, origin: &Origin) -> Option<usize> {
-        self.strip().position(|tab| {
-            tab.id == origin.tab && tab.file_epoch == origin.file_epoch && tab.studio3d.is_none()
-        })
+        self.strip().position(|tab| origin.matches_drawing(tab))
     }
 
     /// A frame click targets that model even when the selection spans several.
@@ -441,10 +462,7 @@ impl App {
             let Some(origin) = tab.studio3d.as_ref().and_then(|s| s.origin.as_ref()) else {
                 return false;
             };
-            if !origin.opened_from_drawing
-                || origin.tab != self.tab.id
-                || origin.file_epoch != self.tab.file_epoch
-            {
+            if !origin.opened_from_drawing || !origin.matches_drawing(&self.tab) {
                 return false;
             }
             let Some(link) = &origin.model else {
@@ -1203,6 +1221,17 @@ impl App {
         let mut new_ids = Vec::with_capacity(structure.atoms.len());
         let mut idx_to_doc_id: Vec<Option<u64>> = vec![None; structure.atoms.len()];
 
+        // Until the removal pass below, existing atoms stay in their slots.
+        // Allocate new IDs after all drawing objects and groups in one scan.
+        let mut next_id = self.tab.doc.next_id();
+        let slots = std::cell::LazyCell::new(|| {
+            before
+                .atoms
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.id, i))
+                .collect::<HashMap<_, _>>()
+        });
         for (i, (atom, parent)) in structure.atoms.iter().zip(&implicit_parents).enumerate() {
             if parent.is_some() {
                 continue;
@@ -1221,19 +1250,26 @@ impl App {
                         if z_world.abs() < 1e-4 { 0.0 } else { z_world },
                     )
                 };
-            let existing_id = atom.source.filter(|id| existing.contains(id));
-            let id = existing_id.unwrap_or_else(|| self.tab.doc.add_atom(&atom.element, p2d));
-            if before.atom(id).is_some_and(|a| {
-                a.element != atom.element
-                    || a.charge != i32::from(atom.charge)
-                    || a.isotope != u32::from(atom.isotope.unwrap_or(0))
-            }) {
-                self.tab.doc.invalidate_chemistry(&[id]);
-            }
-            if let Some(a) = self.tab.doc.atom_mut(id) {
-                if existing_id.is_none() {
-                    a.depth = depth;
+            let (id, site) = if let Some(id) = atom.source.filter(|id| existing.contains(id))
+                && let Some(&slot) = slots.get(&id)
+            {
+                if before.atoms.get(slot).is_some_and(|a| {
+                    a.element != atom.element
+                        || a.charge != i32::from(atom.charge)
+                        || a.isotope != u32::from(atom.isotope.unwrap_or(0))
+                }) {
+                    self.tab.doc.invalidate_chemistry(&[id]);
                 }
+                (id, self.tab.doc.atoms.get_mut(slot))
+            } else {
+                let id = next_id;
+                next_id = next_id.saturating_add(1);
+                let mut site = Atom::new(id, &atom.element, p2d);
+                site.depth = depth;
+                self.tab.doc.atoms.push(site);
+                (id, self.tab.doc.atoms.last_mut())
+            };
+            if let Some(a) = site {
                 if a.element != atom.element {
                     // Fixed H counts and radical states belong to the old element.
                     if a.no_implicit || a.explicit_h > 0 {
@@ -1289,10 +1325,21 @@ impl App {
                     .delete(&removed.iter().copied().collect::<Vec<_>>());
                 fixed_h.retain(|id, _| !removed.contains(id));
             }
+            sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
+                existing.contains(&id)
+            });
+        } else {
+            // A disconnected insertion has no existing bonds or stereo to
+            // invalidate. The edit commit clears computed labels once.
+            self.tab.doc.bonds.extend(direct.iter().filter_map(|edge| {
+                let (a, b) = (id(edge.a)?, id(edge.b)?);
+                let mut bond = Bond::plain(a, b, edge.order, drawing_bond_display(edge.order));
+                if edge.order == 7 {
+                    BondPreset::DashedDouble.apply(&mut bond);
+                }
+                Some(bond)
+            }));
         }
-        sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
-            existing.contains(&id)
-        });
         let mut copied_sites = HashMap::new();
         let mut spatial_copies = HashSet::new();
         for (atom, &drawing_id) in structure.atoms.iter().zip(&idx_to_doc_id) {
@@ -1572,7 +1619,7 @@ impl App {
                 plural(structure.atoms.len(), "atom", "atoms")
             )
         } else if origin.is_some() && target_index.is_none() {
-            "Source drawing no longer open. Sent to a new drawing.".into()
+            "Source drawing changed or closed. Sent to a new drawing.".into()
         } else if let Some(reason) = copy_reason {
             format!("{reason}. Inserted a separate 2D model.")
         } else if origin.as_ref().is_some_and(|o| o.model.is_some()) {

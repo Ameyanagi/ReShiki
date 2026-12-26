@@ -355,6 +355,79 @@ fn periodic_bond_edits_keep_the_original_and_send_a_new_crystal() {
 }
 
 #[test]
+fn projected_spacing_matches_all_pairs_for_flat_and_rotated_views() {
+    use super::super::{Camera3d, transfer::projected_spacing};
+    let flat = Camera3d {
+        rotation: [1., 0., 0., 0.],
+        ..Camera3d::default()
+    };
+    let chain: Vec<_> = (-50..=50).map(|i| [0., f64::from(i), 0.]).collect();
+    let cloud: Vec<_> = (-50..=50)
+        .map(|i| {
+            let t = f64::from(i);
+            [t.cos() * 5., t.sin(), t / 7.]
+        })
+        .collect();
+    let stacked = [[-1., 0., 1.], [1., 0., 0.], [-1., 0., -1.]];
+    for view in [flat, Camera3d::default()] {
+        for sites in [&[][..], &stacked[..1], &stacked, &chain, &cloud] {
+            let mut expected = f64::INFINITY;
+            for (i, &site) in sites.iter().enumerate() {
+                let [x, y, _] = view.rotate_vec(site);
+                for &other in &sites[..i] {
+                    let [u, v, _] = view.rotate_vec(other);
+                    expected = expected.min((x - u).hypot(y - v));
+                }
+            }
+            assert_eq!(projected_spacing(view, sites), expected as f32);
+        }
+    }
+}
+
+#[test]
+fn studio_insert_allocates_after_groups_and_preserves_unrelated_objects() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let a = doc.add_atom("O", Point::default());
+    let b = doc.add_atom("N", Point::new(90., 0.));
+    doc.group_selection(&[a, b]).unwrap();
+    let first = doc.next_id();
+    let before = doc.clone();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let count = 512usize;
+    for i in 0..count {
+        s.add_atom("C", [1.5 * i as f64, 0., 0.], i.checked_sub(1));
+    }
+    s.atoms[1].isotope = Some(13);
+    s.cell = Some(Lattice::from_parameters(800., 10., 10., 90., 90., 90.).unwrap());
+    s.crossings = Some(Vec::new());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.groups, before.groups);
+    assert_eq!(doc.atoms.len(), count + 2);
+    assert_eq!(doc.bonds.len(), count - 1);
+    assert_eq!(doc.atom(first + 1).unwrap().isotope, 13);
+    assert!(
+        doc.models[0]
+            .atoms
+            .iter()
+            .enumerate()
+            .all(|(i, atom)| atom.id == first + i as u64)
+    );
+    assert!(
+        doc.bonds
+            .iter()
+            .enumerate()
+            .all(|(i, bond)| bond.connects(first + i as u64, first + i as u64 + 1))
+    );
+    app.step_history(false);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
 fn large_crystal_keeps_explicit_images_across_frame_reordering_and_atom_deletion() {
     use reshiki::models3d::{Crossing, ForceField, Model3d, Placed};
     let (mut app, _) = App::new();
@@ -914,6 +987,44 @@ fn trajectory_retains_explicit_isotopes_through_studio_save() {
 }
 
 #[test]
+fn header_switch_follows_the_linked_pair_even_after_visiting_another_pair() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let pair = |app: &mut App| {
+        let drawing = app.tab.id;
+        let atom = app.tab.doc.add_atom("O", Point::default());
+        app.set_selection(vec![atom]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert!(app.active_is_studio3d());
+        (drawing, app.tab.id)
+    };
+    let (drawing_a, studio_a) = pair(&mut app);
+    app.add_tab();
+    let (drawing_b, studio_b) = pair(&mut app);
+    for (previous, from, expected) in [
+        (studio_b, drawing_a, studio_a),
+        (drawing_b, studio_a, drawing_a),
+        (studio_a, drawing_b, studio_b),
+        (drawing_a, studio_b, drawing_b),
+    ] {
+        app.select_tab(app.tab_index(previous).unwrap());
+        app.select_tab(app.tab_index(from).unwrap());
+        let _ = app.studio3d_action(Action::ToggleStudio);
+        assert_eq!(app.tab.id, expected);
+        assert_eq!(app.strip().count(), 4);
+    }
+    app.select_tab(app.tab_index(drawing_a).unwrap());
+    app.tab.file_epoch += 1;
+    app.select_tab(app.tab_index(studio_b).unwrap());
+    app.select_tab(app.tab_index(drawing_a).unwrap());
+    let _ = app.studio3d_action(Action::ToggleStudio);
+    assert_eq!(
+        app.tab.id, studio_b,
+        "a replaced drawing has no matching Studio"
+    );
+}
+
+#[test]
 fn missing_source_never_inserts_into_an_unrelated_drawing() {
     for closed in [true, false] {
         let (mut app, _) = App::new();
@@ -939,6 +1050,10 @@ fn missing_source_never_inserts_into_an_unrelated_drawing() {
             tab.file_epoch += 1;
         }
         let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(app.status.contains("new drawing"), "{}", app.status);
+        if !closed {
+            assert!(!app.status.contains("no longer open"), "{}", app.status);
+        }
         assert_ne!(app.tab.id, other);
         assert_ne!(app.tab.id, source);
         assert_eq!(app.tab.doc.models.len(), 1);
@@ -2788,6 +2903,27 @@ fn linked_rebuild_places_sibling_fragments_in_separate_directions() {
         tips.push(root.position);
     }
     assert!(tips[0].distance(tips[1]) > length);
+}
+
+#[test]
+fn lifting_a_chain_places_hydrogens_exactly_like_manual_completion() {
+    let mut doc = Document::default();
+    let mut previous = None;
+    for i in 0..64 {
+        let element = if i == 63 { "O" } else { "C" };
+        let id = doc.add_atom(element, Point::new(i as f32 * 26., (i % 2) as f32 * 15.));
+        if let Some(other) = previous {
+            doc.add_bond(other, id, if i == 3 { 2 } else { 1 }, "plain");
+        }
+        previous = Some(id);
+    }
+    let lifted = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+    let mut manual = lifted.clone();
+    manual.atoms.truncate(doc.atoms.len());
+    manual.bonds.truncate(doc.bonds.len());
+    assert_eq!(manual.add_hydrogens(), 126);
+    assert_eq!(lifted.bonds, manual.bonds);
+    assert_eq!(lifted.atoms, manual.atoms);
 }
 
 #[test]

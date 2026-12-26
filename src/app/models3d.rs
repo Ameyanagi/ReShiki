@@ -1422,22 +1422,25 @@ impl App {
             == selected.len()
     }
 
-    /// Keep the drawing's Studio action reachable while Properties scrolls.
-    /// Visible models have their own command in the model controls.
-    pub(super) fn flat_studio_action(&self) -> Option<Element<'_, Message>> {
+    /// Keep one Studio action in the same place as the drawing changes display.
+    pub(super) fn inspector_studio_action(&self) -> Option<Element<'_, Message>> {
         let (atoms, index) = self.structure_controls()?;
-        if self.tab.optimization.is_some()
-            || index
-                .and_then(|i| self.tab.doc.models.get(i))
-                .is_some_and(|model| model.display != Display::TwoD)
-            || self.pending(&atoms).is_some()
-            || !self.only_chemical_atoms_selected()
-        {
+        if self.tab.optimization.is_some() || self.pending(&atoms).is_some() {
             return None;
         }
+        let visible = index
+            .and_then(|i| self.tab.doc.models.get(i))
+            .is_some_and(|model| model.display != Display::TwoD);
+        let id = if visible {
+            "model-open-studio-3d"
+        } else if self.only_chemical_atoms_selected() {
+            "structure-open-studio-3d"
+        } else {
+            return None;
+        };
         Some(
             reshiki::accessibility::button(
-                "structure-open-studio-3d",
+                id,
                 EDIT_MODEL,
                 text(EDIT_MODEL).size(12).width(Length::Fill).center(),
             )
@@ -1923,21 +1926,6 @@ impl App {
                 ),
             );
         }
-        let (name_3d, label_3d) = if LITE {
-            (EDIT_MODEL, EDIT_MODEL)
-        } else {
-            (
-                "Edit this 3D structure, unit cell, supercell, or MLIP calculation in a linked 3D Studio tab",
-                "Open in ReShiki 3D…",
-            )
-        };
-        body = body.push(
-            accessible_command("model-open-studio-3d", name_3d, label_3d).on_press_maybe(
-                self.can_open_model_in_studio().then_some(Message::Studio3d(
-                    super::studio3d::Action::OpenLinkedFromSelection,
-                )),
-            ),
-        );
         Some(self.inspector_section(Section::Model3d, "3D model", name(model.style), true, body))
     }
 }

@@ -710,6 +710,36 @@ fn chemical_edits_and_joined_components_preserve_stale_geometry() {
 }
 
 #[test]
+fn generated_bonds_follow_geometry_order_and_expand_only_fixed_anchors() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("N", Point::new(20., 0.));
+    let metal = doc.add_atom("Ru", Point::new(10., 20.));
+    let other = doc.add_atom("O", Point::new(100., 0.));
+    let h = doc.add_atom("H", Point::new(120., 0.));
+    doc.add_bond(b, a, 1, "plain");
+    doc.add_bond(other, h, 1, "plain");
+    let sites = [metal, a, b]
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| Placed {
+            id,
+            xyz: [i as f32, 0., 0.],
+        })
+        .collect();
+    let mut model = Model3d::unfitted(sites, vec![], ForceField::default());
+    model.freeze_generated(&doc);
+    let generated = model.generated.as_ref().unwrap();
+    assert_eq!(generated.elements, ["Ru", "C", "N"]);
+    assert_eq!(generated.bonds, [[2, 1]]);
+    let anchor =
+        crate::attachments::add(&mut doc, &[a, b], crate::attachments::Kind::MultiCenter).unwrap();
+    doc.add_bond(metal, anchor, 1, "plain");
+    model.sync_generated_chemistry(&doc);
+    assert_eq!(model.geometry_bonds(&doc), [[2, 1], [0, 1], [0, 2]]);
+}
+
+#[test]
 fn generated_haptic_models_keep_drawing_anchors_out_of_geometry_sources() {
     let mut doc = Document::default();
     let metal = doc.add_atom("Ru", Point::default());

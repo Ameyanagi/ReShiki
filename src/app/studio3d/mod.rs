@@ -22,7 +22,7 @@ mod zmatrix;
 #[cfg(not(target_arch = "wasm32"))]
 mod orbital;
 
-use super::document_tab::TabId;
+use super::document_tab::{DocumentTab, TabId};
 use super::{App, Message};
 pub use analyze::TrajectoryPlotMode;
 use cluster::PendingCluster;
@@ -650,6 +650,10 @@ struct Origin {
 }
 
 impl Origin {
+    fn matches_drawing(&self, tab: &DocumentTab) -> bool {
+        tab.studio3d.is_none() && self.tab == tab.id && self.file_epoch == tab.file_epoch
+    }
+
     // Capture all periodic connections, including multiple images of one pair.
     fn bonds(structure: &Structure) -> Vec<(structure::Bond3, [i8; 3])> {
         structure
@@ -2089,21 +2093,29 @@ impl App {
         } else {
             self.tabs.last_2d_tab
         };
-        preferred
-            .and_then(|id| {
-                self.strip()
-                    .enumerate()
-                    .find(|(_, tab)| tab.id == id && tab.studio3d.is_some() == want_studio)
-                    .map(|(i, _)| i)
+        // Prefer the other half of this linked pair. A document reload
+        // invalidates the link even though the tab itself remains open.
+        self.strip()
+            .enumerate()
+            .filter(|(_, tab)| tab.studio3d.is_some() == want_studio)
+            .min_by_key(|(i, tab)| {
+                let (studio, drawing) = if want_studio {
+                    (*tab, &self.tab)
+                } else {
+                    (&self.tab, *tab)
+                };
+                let linked = studio
+                    .studio3d
+                    .as_ref()
+                    .and_then(|s| s.origin.as_ref())
+                    .is_some_and(|origin| origin.matches_drawing(drawing));
+                (
+                    !linked,
+                    Some(tab.id) != preferred,
+                    i.abs_diff(self.tabs.active),
+                )
             })
-            .or_else(|| {
-                let active = self.tabs.active;
-                self.strip()
-                    .enumerate()
-                    .filter(|(_, tab)| tab.studio3d.is_some() == want_studio)
-                    .min_by_key(|(i, _)| i.abs_diff(active))
-                    .map(|(i, _)| i)
-            })
+            .map(|(i, _)| i)
     }
 
     fn start_blank_studio(&mut self) {
