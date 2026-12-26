@@ -1110,7 +1110,6 @@ struct LiveKey {
 struct LiveEntry {
     meshes: Meshes,
     key: LiveKey,
-    origin: Point,
     prepared: Rc<Prepared>,
     primitive: Option<Primitive>,
 }
@@ -1160,7 +1159,7 @@ pub(in crate::models3d) fn live(
         })
     {
         let (prepared, primitive) = prepare(meshes, model, view, look, &paint);
-        return Some((Rc::new(prepared), primitive));
+        return Some((Rc::new(prepared), placed(primitive, view.origin)));
     }
     // Only an outline or empty fill paints the page colour: other looks
     // share their picture across page colours.
@@ -1179,27 +1178,15 @@ pub(in crate::models3d) fn live(
         shown: view.shown.clone(),
         bonds: view.bonds.clone(),
     };
-    LIVE.with_borrow_mut(|entries| {
+    let (prepared, primitive) = LIVE.with_borrow_mut(|entries| {
         if let Some(index) = entries
             .iter()
             .position(|entry| Arc::ptr_eq(&entry.meshes, meshes) && entry.key == key)
         {
             let entry = entries.remove(index);
-            let origin = entry.origin;
-            let result = if origin == view.origin {
-                (entry.prepared.clone(), entry.primitive.clone())
-            } else {
-                let (dx, dy) = (view.origin.x - origin.x, view.origin.y - origin.y);
-                let mut prepared = (*entry.prepared).clone();
-                for [x, y, _] in &mut prepared.positions {
-                    *x += dx;
-                    *y += dy;
-                }
-                let primitive = entry.primitive.as_ref().map(|p| translated(p, dx, dy));
-                (Rc::new(prepared), primitive)
-            };
+            let result = (entry.prepared.clone(), entry.primitive.clone());
             entries.push(entry);
-            return Some(result);
+            return result;
         }
         let (prepared, primitive) = prepare(meshes, model, view, look, &key.paint);
         let prepared = Rc::new(prepared);
@@ -1209,12 +1196,12 @@ pub(in crate::models3d) fn live(
         entries.push(LiveEntry {
             meshes: meshes.clone(),
             key,
-            origin: view.origin,
             prepared: prepared.clone(),
             primitive: primitive.clone(),
         });
-        Some((prepared, primitive))
-    })
+        (prepared, primitive)
+    });
+    Some((prepared, placed(primitive, view.origin)))
 }
 
 fn prepare(
@@ -1237,18 +1224,22 @@ fn prepare(
     (prepared, primitive)
 }
 
-fn translated(primitive: &Primitive, dx: f32, dy: f32) -> Primitive {
-    let mut moved = primitive.clone();
-    if let Primitive::Surface { groups } = &mut moved {
+// Fit and cache contours around the model centre. Moving the frame or
+// rebuilding a mesh must not change visibility or curve fitting.
+fn placed(mut primitive: Option<Primitive>, origin: Point) -> Option<Primitive> {
+    if let Some(Primitive::Surface { groups }) = &mut primitive {
+        // Frame and panel centres sum several offsets. Round the anchor
+        // once to two contour-grid steps, before adding any path points.
+        let snap = |v: f32| (v * 4096.).round_ties_even() / 4096.;
+        let origin = Point::new(snap(origin.x), snap(origin.y));
         for group in groups {
-            group.map_points(|p| p.offset(dx, dy));
+            group.map_points(|p| origin.offset(p.x, p.y));
         }
     }
-    moved
+    primitive
 }
 
-/// The surface cut and merged for `view`, ready to draw after the molecule.
-#[derive(Clone)]
+/// Model-relative surface geometry shared by all placements of this view.
 pub(in crate::models3d) struct Prepared {
     positions: Vec<[f32; 3]>,
     triangles: Rc<[[u32; 3]]>,
@@ -1564,7 +1555,7 @@ fn polygon_path(contours: &[Vec<[f32; 2]>]) -> Vec<PathCommand> {
 /// A rotated point in screen-depth space: drawing units across, and a depth
 /// that keeps planes flat under perspective (design §0).
 fn screen(view: &View, q: [f32; 3]) -> [f32; 3] {
-    let (p, f) = view.project(q);
+    let (p, f) = view.project_offset(q);
     [p.x, p.y, view.scale * f * q[2]]
 }
 
@@ -1574,11 +1565,11 @@ fn occluders(view: &View, model: &Model3d, rim: f32) -> Vec<Occluder> {
     let depth = |q: [f32; 3], r: f32| screen(view, [q[0], q[1], q[2] + r])[2] - screen(view, q)[2];
     let mut out: Vec<Occluder> = view
         .balls()
-        .filter_map(|(i, q, radius)| {
+        .filter_map(|(i, _, radius)| {
             let p = *view.rotated.get(i)?;
             let r = model.style.atom_radius(view.symbols.get(i)?);
             Some(Occluder::Ball {
-                center: [q.x, q.y, screen(view, p)[2]],
+                center: screen(view, p),
                 radius: radius + rim,
                 depth: depth(p, r),
             })
@@ -1592,7 +1583,7 @@ fn occluders(view: &View, model: &Model3d, rim: f32) -> Vec<Occluder> {
         let middle = [0, 1, 2].map(|k| (pa[k] + pb[k]) / 2.);
         for start in [pa, pb] {
             let [s, m] = [start, middle].map(|q| screen(view, q));
-            let width = |q: [f32; 3]| r * view.scale * view.project(q).1;
+            let width = |q: [f32; 3]| r * view.scale * view.project_offset(q).1;
             // A half seen nearly end-on is not painted (`View::joints`, the
             // BallStick length check); its atom's ball covers it.
             if (m[0] - s[0]).hypot(m[1] - s[1]) < crate::models3d::END_ON * width(start) {

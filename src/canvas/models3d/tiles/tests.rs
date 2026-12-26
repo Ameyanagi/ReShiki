@@ -300,6 +300,10 @@ fn moving_a_mapped_cube_across_a_tile_boundary_preserves_every_sample() {
             let mut moved = doc.clone();
             reshiki::models3d::translate(&mut moved, &ids, World::new(dx, 8.));
             assert!(original == samples(&moved), "dx={dx}, zoom={zoom}");
+            // Fitted contours are cached per thread. A fresh renderer must
+            // reproduce the moved field and both panels without that cache.
+            let fresh = std::thread::scope(|scope| scope.spawn(|| samples(&moved)).join().unwrap());
+            assert!(original == fresh, "fresh fit, dx={dx}, zoom={zoom}");
         }
     }
 }

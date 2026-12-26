@@ -1627,18 +1627,17 @@ impl View<'_> {
     }
     /// Drawing point and perspective factor of a rotated point.
     fn project(&self, p: [f32; 3]) -> (Point, f32) {
+        let (offset, f) = self.project_offset(p);
+        (self.origin.offset(offset.x, offset.y), f)
+    }
+
+    fn project_offset(&self, p: [f32; 3]) -> (Point, f32) {
         let f = if self.perspective > 0. {
             self.camera / (self.camera - p[2])
         } else {
             1.
         };
-        (
-            Point::new(
-                self.origin.x + p[0] * self.scale * f,
-                self.origin.y - p[1] * self.scale * f,
-            ),
-            f,
-        )
+        (Point::new(p[0] * self.scale * f, -p[1] * self.scale * f), f)
     }
     /// Add the conformers for painting after the model's own view is set up.
     fn append_overlays(
