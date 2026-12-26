@@ -10,9 +10,10 @@ issues: []
 - Studio recovers calculation settings, lighting and model style even on an empty canvas. Undo and Redo keep each calculation program paired with its method when switching periodic mode.
 - In supported browsers, **Import…** opens a native Studio document with the same Save and duplicate-file protections as **Open…**. Retrying while the file is loading leaves one writable tab.
 - Studio documents keep calculation input settings. Replacing a structure clears results from the previous molecule, and Undo restores its charge and spin settings. This also works when loading a batch entry or rebuilding from a Z-matrix.
+- Rebuilding a molecule from a Z-matrix keeps its custom name and suggested export filenames.
 - A generated Z-matrix follows geometry edits and Undo. **Copy draft** keeps manually entered text separate. Switching calculation programs removes incompatible built-in keywords and restores the original basis after an automatic GAMESS substitution.
-- Switching between **2D**, **3D** and **Both** keeps the display buttons in keyboard reach. Hovering over a selected 3D model reuses its frame and the last pointer hit.
-- **Edit in 3D** stays visible below the Properties tabs while you scroll in 2D, 3D and Both views.
+- **Edit in 3D** stays visible while you scroll through Properties. For a linked model, **2D**, **3D** and **Both** stay just below it and keep keyboard focus through Undo and Redo.
+- Hovering over a selected 3D model reuses its frame and the last pointer hit.
 - **Edit in 3D** follows a picked atom or bond into Studio and reveals hidden hydrogens in that selection. If a picked atom was deleted there, Studio clears the old selection before you can edit the wrong atom.
 - The Properties panel reuses molecule and crystal information across rows while drawing the inspector.
 - **Update 2D model** keeps the selected atom, bond or 3D frame when you add or remove atoms in Studio. It brings an offscreen selection back into view and preserves a visible close-up.
@@ -44,6 +45,10 @@ issues: []
 ![The second water frame shows the preview distance of 1.250 Å](images/studio-release/measure-after.png)
 
 [Previous import showing one frame and a distance of 0.960 Å](images/studio-release/measure-before.png)
+
+![The 2D, 3D and Both buttons remain visible while editing a model’s appearance](images/studio-release/display-after.png)
+
+[Previously the display buttons scrolled out of view](images/studio-release/display-before.png)
 
 ![After Update 2D model, carbon 3 stays selected and both views are visible at 200% zoom](images/studio-release/return-after.png)
 

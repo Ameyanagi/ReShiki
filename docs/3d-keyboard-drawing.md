@@ -15,13 +15,21 @@ starting with the last ones.
 
 ## Show a molecule as a 3D model
 
-Select one molecule, right-click it and choose **Show as → 2D drawing**,
-**3D model** or **2D and 3D**, or choose **2D**, **3D** or **Both** in
-**Properties → Structure** (also **Show as 3D model** in the command palette). The **Show as**
-chooser stays in those controls. **3D** draws the molecule as a
-model (ball & stick unless **Properties → 3D model controls…** picks another style) in
-place of its drawing, **Both** puts the model one bond length to its right, and
-**2D** shows the drawing again.
+Select one molecule. For a first model, choose **3D** or **Both** in
+**Properties → Structure**. Once the molecule has a model, **2D**, **3D**
+and **Both** stay at the top of **Properties** while you scroll. These
+buttons also work in [2D drawing mode](settings.md), where you can switch
+between saved views. Choose **Show all tools** to build a new model in
+full ReShiki.
+
+You can also right-click the molecule and choose **Show as**, or find
+**Show as 3D model** in the command palette.
+
+- **2D** shows the drawing using the [selected layout](#2d-layout).
+- **3D** shows the model in its place. Change the default ball and stick
+  style in **Properties → 3D model controls…**.
+- **Both** places the model one bond length to the right of the drawing.
+  If something is in the way, ReShiki finds space below the drawing.
 
 Choose **Settings → Calculations → 3D model method** to set how the first
 switch to **3D** or **Both** builds a model. **Auto** starts with ETKDG and

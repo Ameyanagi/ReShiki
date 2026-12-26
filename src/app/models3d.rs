@@ -5,6 +5,7 @@
 //! Each switch, including the one that adds the model, is one Undo step, and
 //! so is each turn or resize of a model on the canvas.
 use super::icons::{Glyph, Icon};
+use super::widgets::{Fit, Segment, segmented};
 use super::workspace::{accessible_command, control, error_text, muted_text};
 use super::{App, Message, document_tab::TabId, inspector::Section, studio3d::EDIT_MODEL};
 use crate::appearance::Model3dMethod;
@@ -73,7 +74,7 @@ pub(crate) enum Action {
     Regenerate,
     /// Show as 2D, the drawing flattened from the model as it is turned now.
     Flatten,
-    /// The 2D layout that the Structure section's 2D button uses.
+    /// The layout used when switching back to 2D.
     Layout(Layout),
     Generated(Key, Result<Arc<Optimized>, String>),
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -581,7 +582,7 @@ impl App {
         self.idle() && self.tab.model_job.is_none()
     }
 
-    /// A button of the Structure section: 2D follows the model's 2D layout.
+    /// Switching to 2D follows the model's layout choice.
     pub(super) fn show_as(&self, display: Display) -> Action {
         if display == Display::TwoD
             && self
@@ -1434,40 +1435,89 @@ impl App {
             == selected.len()
     }
 
-    /// Keep one Studio action in the same place as the drawing changes display.
-    pub(super) fn inspector_studio_action(&self) -> Option<Element<'_, Message>> {
+    /// Linked models keep their display switch just below Edit in 3D, even
+    /// when the user scrolls to the appearance controls or changes pages.
+    pub(super) fn inspector_structure_actions(&self) -> Option<Element<'_, Message>> {
+        if self.tab.optimization.is_some() {
+            return None;
+        }
         let (atoms, index) = self.structure_controls()?;
-        if self.tab.optimization.is_some() || self.pending(&atoms).is_some() {
-            return None;
-        }
-        let visible = index
-            .and_then(|i| self.tab.doc.models.get(i))
-            .is_some_and(|model| model.display != Display::TwoD);
-        if !visible && !self.only_chemical_atoms_selected() {
-            return None;
-        }
-        Some(
-            reshiki::accessibility::button(
-                "structure-open-studio-3d",
-                EDIT_MODEL,
-                text(EDIT_MODEL).size(12).width(Length::Fill).center(),
-            )
-            .padding([6, 8])
-            .width(Length::Fill)
-            .style(crate::appearance::secondary)
-            .on_press_maybe(self.can_open_model_in_studio().then_some(Message::Studio3d(
-                super::studio3d::Action::OpenLinkedFromSelection,
-            )))
-            .into(),
+        let pending = self.pending(&atoms);
+        let model = index.and_then(|i| self.tab.doc.models.get(i));
+        let visible = model.is_some_and(|m| m.display != Display::TwoD);
+        let edit =
+            (pending.is_none() && (visible || self.only_chemical_atoms_selected())).then(|| {
+                reshiki::accessibility::button(
+                    "structure-open-studio-3d",
+                    EDIT_MODEL,
+                    text(EDIT_MODEL).size(12).width(Length::Fill).center(),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(crate::appearance::secondary)
+                .on_press_maybe(self.can_open_model_in_studio().then_some(Message::Studio3d(
+                    super::studio3d::Action::OpenLinkedFromSelection,
+                )))
+            });
+        let switch = model.map(|model| {
+            let stale_view =
+                model.layout == Layout::View && index.is_some_and(|i| self.model_stale(i));
+            self.structure_display_switch(Some(model), pending, stale_view)
+        });
+        (edit.is_some() || switch.is_some()).then(|| column![edit, switch].spacing(4).into())
+    }
+
+    fn structure_display_switch(
+        &self,
+        model: Option<&models3d::Model3d>,
+        pending: Option<Display>,
+        stale_view: bool,
+    ) -> Element<'_, Message> {
+        let current = pending
+            .or_else(|| model.map(|m| m.display))
+            .unwrap_or(Display::TwoD);
+        let enabled = !self.tab.busy && self.tab.optimization.is_none();
+        let refocus = model.is_some_and(|m| m.cell.is_some())
+            || self.tab.inspector_ui.model_controls
+            || self.selected_model_view().is_some();
+        segmented(
+            [
+                (Display::TwoD, "2D", "Show the 2D drawing"),
+                (Display::ThreeD, "3D", "Show the 3D model in place"),
+                (
+                    Display::Both,
+                    "Both",
+                    "Show the 2D drawing and the 3D model",
+                ),
+            ]
+            .map(|(display, label, name)| {
+                let active = current == display;
+                let needs_update = stale_view && display == Display::TwoD;
+                let message = (enabled && !needs_update).then(|| {
+                    Message::Models3d(if active {
+                        Action::Unchanged
+                    } else if refocus {
+                        Action::ShowAndFocus(display, label)
+                    } else {
+                        self.show_as(display)
+                    })
+                });
+                let segment =
+                    Segment::new(format!("structure-show-{label}"), label, active, message)
+                        .name(name);
+                if needs_update {
+                    segment.hint("Update the model before flattening its 3D view")
+                } else {
+                    segment
+                }
+            }),
+            Fit::Fill,
         )
     }
 
-    /// Show as 2D / 3D / Both for one selected molecule.
+    /// Keep the first build and its progress together in Structure.
     pub(super) fn structure_section(&self) -> Option<Element<'_, Message>> {
         let (atoms, index) = self.structure_controls()?;
-        let current = index
-            .and_then(|i| self.tab.doc.models.get(i))
-            .map_or(Display::TwoD, |m| m.display);
         let pending = self.pending(&atoms);
         let pending_job = self.tab.model_job.as_ref().filter(|_| pending.is_some());
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -1486,42 +1536,9 @@ impl App {
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
         let subtitle_text = subtitle(pending_job, model);
         let mut body = column![
-            row([
-                (Display::TwoD, "2D", "Show the 2D drawing"),
-                (Display::ThreeD, "3D", "Show the 3D model in place"),
-                (
-                    Display::Both,
-                    "Both",
-                    "Show the 2D drawing and the 3D model"
-                ),
-            ]
-            .map(|(display, label, name)| {
-                let active = pending.unwrap_or(current) == display;
-                accessible_command(format!("structure-show-{label}"), name, label)
-                    .checked(active)
-                    .style(control(active))
-                    .width(Length::Fill)
-                    .on_press_maybe(
-                        (enabled
-                            && !(stale
-                                && display == Display::TwoD
-                                && model.is_some_and(|m| m.layout == Layout::View)))
-                        .then(|| {
-                            Message::Models3d(if active {
-                                Action::Unchanged
-                            } else if model.is_some_and(|m| m.cell.is_some())
-                                || self.tab.inspector_ui.model_controls
-                                || self.selected_model_view().is_some()
-                            {
-                                Action::ShowAndFocus(display, label)
-                            } else {
-                                self.show_as(display)
-                            })
-                        }),
-                    )
-                    .into()
-            }),)
-            .spacing(4),
+            model
+                .is_none()
+                .then(|| self.structure_display_switch(None, pending, false)),
             text(subtitle_text).size(11).style(muted_text),
         ]
         .spacing(6);

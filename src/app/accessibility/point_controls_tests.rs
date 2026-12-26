@@ -1494,6 +1494,104 @@ async fn returning_from_studio_keeps_the_same_visible_edit_action() {
 }
 
 #[tokio::test]
+async fn linked_display_buttons_stay_clickable_while_properties_scroll() {
+    use reshiki::models3d::Display;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.appearance.drawing_focus = true;
+    app.resize_inspector(260.);
+    app.tab.busy = false;
+    let (doc, atoms, _) = crate::canvas::tilt::shown(Display::ThreeD);
+    app.tab.doc = doc;
+    app.set_selection(atoms.to_vec());
+
+    let buttons = |tree: &Snapshot| {
+        [
+            "structure-show-2D",
+            "structure-show-3D",
+            "structure-show-Both",
+        ]
+        .map(|id| {
+            let node = tree.nodes.iter().find(|node| node.id == id).unwrap();
+            let visible = node
+                .visible_bounds
+                .unwrap_or_else(|| panic!("{id} is offscreen"));
+            assert!(visible.height >= node.bounds.height - 0.01, "{id}");
+            assert!(visible.width >= node.bounds.width - 0.01, "{id}");
+            node.bounds.center()
+        })
+    };
+    let tree = ui.snapshot(&app);
+    let targets = buttons(&tree);
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "selection-delete" && n.visible_bounds.is_none())
+    );
+    for (target, display) in
+        targets
+            .into_iter()
+            .zip([Display::TwoD, Display::ThreeD, Display::Both])
+    {
+        ui.focus(&app, "selection-delete");
+        assert_eq!(buttons(&ui.snapshot(&app)), targets);
+        let message = ui
+            .click_at(&app, target)
+            .into_iter()
+            .find(|m| matches!(m, Message::Models3d(_)))
+            .unwrap();
+        let task = app.update(message);
+        ui.run_task(&mut app, task).await;
+        assert_eq!(app.tab.doc.models[0].display, display);
+    }
+    assert_eq!(buttons(&ui.snapshot(&app)), targets);
+}
+
+#[tokio::test]
+async fn linked_display_buttons_respect_stale_layouts_and_busy_drawings() {
+    use reshiki::models3d::{Display, Layout};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.tab.busy = false;
+    let (mut doc, atoms, _) = crate::canvas::tilt::shown(Display::ThreeD);
+    doc.models[0].layout = Layout::View;
+    doc.atom_mut(atoms[0]).unwrap().element = "N".into();
+    app.tab.doc = doc;
+    app.set_selection(atoms.to_vec());
+    assert!(app.model_stale(0));
+
+    let enabled = |tree: &Snapshot| {
+        [
+            "structure-show-2D",
+            "structure-show-3D",
+            "structure-show-Both",
+        ]
+        .map(|id| {
+            tree.nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap()
+                .enabled
+        })
+    };
+    assert_eq!(enabled(&ui.snapshot(&app)), [false, true, true]);
+    assert!(matches!(
+        ui.activate(&app, "structure-show-2D"),
+        operation::Outcome::None
+    ));
+    app.tab.doc.models[0].layout = Layout::Original;
+    assert_eq!(enabled(&ui.snapshot(&app)), [true; 3]);
+    app.tab.busy = true;
+    assert_eq!(enabled(&ui.snapshot(&app)), [false; 3]);
+}
+
+#[tokio::test]
 async fn structure_display_switch_keeps_focus_through_history() {
     use reshiki::models3d::Display;
     let size = crate::MIN_DESKTOP_SIZE;

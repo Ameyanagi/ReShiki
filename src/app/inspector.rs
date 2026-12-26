@@ -1471,8 +1471,6 @@ impl App {
         {
             body = body.push(section);
         }
-        // Leave the display buttons in place and in view through switches,
-        // including Undo and Redo, when the 3D shortcut appears or disappears.
         if model.is_some_and(|model| model.display == reshiki::models3d::Display::ThreeD) {
             body = body.push(
                 super::workspace::accessible_command(

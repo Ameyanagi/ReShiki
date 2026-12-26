@@ -65,9 +65,9 @@ and distances in the 3D model stay unchanged.
 it, double-click to come back to the opening view, and use **Properties → 3D
 model** for **Ball & stick**, **Stick**, **Wireframe** or **Space-filling**, plus
 **Ellipsoids** when displacement parameters are present.
-**Show as 2D** brings back the opening drawing, or **From the 3D view**
-flattens the model as it is turned; **Both** puts the model beside the
-drawing.
+**Show as 2D** brings back the opening drawing. **From the 3D view**
+flattens the model at its current angle. **Both** places the model beside
+the drawing or below it if the space on the right is occupied.
 
 New imports keep their file geometry, including plain XYZ models without
 a cell or site labels. Models from these files do not show the
@@ -228,8 +228,8 @@ Right-click an atom or bond in a drawing, or a 3D frame, and choose
 drawing, Studio adds the implicit and fixed-count hydrogens to their parent
 atoms. Hydrogens already drawn as atoms keep their identities and isotope
 labels. Check the approximate starting geometry before calculating.
-In Properties, **Edit in 3D** stays below the tabs as you scroll, whether
-the molecule is shown in 2D, 3D or both.
+In **Properties**, **Edit in 3D** stays below the tabs as you scroll.
+When the molecule has a model, **2D**, **3D** and **Both** stay there too.
 
 Choose **Edit in 3D** again to return to the same linked tab with its
 constraints, calculations and Undo history intact. Picking an atom, a

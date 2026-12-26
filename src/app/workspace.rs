@@ -2721,8 +2721,8 @@ impl App {
             InspectorTab::ThemeGenerator => self.theme_generator_panel(),
             InspectorTab::Properties if self.tab.joining.is_some() => self.join_panel(),
             InspectorTab::Properties => {
-                if let Some(action) = self.inspector_studio_action() {
-                    header = header.push(container(action).padding([2, 16]));
+                if let Some(actions) = self.inspector_structure_actions() {
+                    header = header.push(container(actions).padding([2, 16]));
                 }
                 self.properties_panel()
             }
