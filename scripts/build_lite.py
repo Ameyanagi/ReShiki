@@ -63,8 +63,12 @@ def lite_archive(folder: Path, output_dir: Path, archive_format: str) -> Path:
         from installers import create_disk_image
 
         output = output_dir / f"{folder.name}.dmg"
-        (folder / "Applications").symlink_to("/Applications")
-        create_disk_image(folder, output, volume_name="ReShiki Lite")
+        applications = folder / "Applications"
+        applications.symlink_to("/Applications")
+        try:
+            create_disk_image(folder, output, volume_name="ReShiki Lite")
+        finally:
+            applications.unlink()
         release.run(["hdiutil", "verify", "-quiet", output])
         return output
     if archive_format == "tar.xz":
@@ -80,9 +84,9 @@ def main():
     parser.add_argument("--output", type=Path, default=release.ROOT / "dist")
     parser.add_argument(
         "--format",
+        action="append",
         choices=("portable", "tar.xz", "dmg"),
-        default="portable",
-        help="Use the standard platform archive, a smaller tar.xz or a macOS disk image",
+        help="Choose an archive format (default: portable). Repeat to package a build several ways.",
     )
     parser.add_argument(
         "--check", action="store_true", help="Lint the isolated package without building an archive"
@@ -97,7 +101,8 @@ def main():
         print(f"ReShiki Lite passed with {len(packages)} packages and no Full-only components.")
         return
     system, arch = release.release_platform(release.host_target())
-    if args.format == "dmg" and system != "macos":
+    formats = dict.fromkeys(args.format or ["portable"])
+    if "dmg" in formats and system != "macos":
         parser.error("--format dmg requires macOS")
     executable, packages = cargo("build", *COMMAND, "--profile", "lite")
     if executable is None:
@@ -126,11 +131,11 @@ def main():
             raise ValueError("Expected the Lite edition and the current package version")
         release.verify_xtb_worker(binary, {"xtb": {"included": False}})
         release.verify_inchi_worker(binary, INCHI_VERSION)
-        size = binary.stat().st_size
-        output = lite_archive(folder, args.output, args.format)
-    release.checksum(output)
-    print(f"ReShiki Lite executable {size:,} bytes")
-    print(f"{output} ({output.stat().st_size:,} bytes)")
+        print(f"ReShiki Lite executable {binary.stat().st_size:,} bytes")
+        for archive_format in formats:
+            output = lite_archive(folder, args.output, archive_format)
+            release.checksum(output)
+            print(f"{output} ({output.stat().st_size:,} bytes)")
 
 
 if __name__ == "__main__":

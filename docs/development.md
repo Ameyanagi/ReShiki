@@ -54,6 +54,9 @@ The default format is ZIP on macOS and Windows, and tar.gz on Linux.
 For a smaller download, pass `--format tar.xz` on any platform or
 `--format dmg` on macOS. The disk image includes an Applications shortcut.
 Both options compress the same verified build and take extra packaging time.
+Repeat the flag to package several formats in one run. For example,
+`--format portable --format dmg --format tar.xz` builds and verifies the Mac
+app once, then writes all three downloads with separate checksums.
 
 Lite is its own package, `reshiki-lite` in `crates/lite/`. It compiles the
 same `src/` files and chemistry crates as full ReShiki, with a software

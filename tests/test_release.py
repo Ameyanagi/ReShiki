@@ -65,10 +65,16 @@ class ReleaseTests(unittest.TestCase):
             root = Path(temporary)
             folder = root / "reshiki-lite-1.2.3-macos-arm64"
             (folder / "ReShiki Lite.app").mkdir(parents=True)
+
+            def check_staging(staging, destination, *, volume_name):
+                self.assertEqual(os.readlink(staging / "Applications"), "/Applications")
+                self.assertEqual(volume_name, "ReShiki Lite")
+
             with patch("installers.create_disk_image") as create, patch("build_release.run") as run:
+                create.side_effect = check_staging
                 output = lite_archive(folder, root / "dist", "dmg")
             self.assertEqual(output.name, f"{folder.name}.dmg")
-            self.assertEqual(os.readlink(folder / "Applications"), "/Applications")
+            self.assertFalse((folder / "Applications").is_symlink())
             create.assert_called_once_with(folder, output, volume_name="ReShiki Lite")
             run.assert_called_once_with(["hdiutil", "verify", "-quiet", output])
 
