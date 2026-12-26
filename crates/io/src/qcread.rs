@@ -1,7 +1,7 @@
 //! Readers for quantum chemistry files, from geometries to calculated results.
 //!
-//! Geometries come from multi-frame XYZ, SDF and Gaussian, ORCA and GAMESS inputs; results from
-//! Molden, Gaussian fchk, Gaussian logs and ORCA outputs.
+//! Geometries come from multi-frame XYZ, SDF, Turbomole coord and program inputs.
+//! Results come from Molden, Gaussian fchk, Gaussian logs and ORCA outputs.
 //!
 //! A file becomes jobs, and each job a list of steps (geometries) and at most one result
 //! bound by hash to the step it describes, so a value is never paired with the geometry of
@@ -77,6 +77,7 @@ pub enum Format {
     GaussianInput,
     OrcaInput,
     GamessInput,
+    TurbomoleCoord,
     QchemInput,
     QchemOutput,
     VaspOutcar,
@@ -99,6 +100,7 @@ impl Format {
             Self::GaussianInput => "Gaussian input",
             Self::OrcaInput => "ORCA input",
             Self::GamessInput => "GAMESS input",
+            Self::TurbomoleCoord => "Turbomole coord",
             Self::QchemInput => "Q-Chem input",
             Self::QchemOutput => "Q-Chem output",
             Self::VaspOutcar => "VASP OUTCAR",
@@ -144,6 +146,13 @@ fn sniff(text: &str) -> Option<Format> {
         .is_some_and(|line| line.eq_ignore_ascii_case("[Molden Format]"))
     {
         return Some(Format::Molden);
+    }
+    if input::coord_lines(head)
+        .next()
+        .and_then(|(_, row)| row.split_ascii_whitespace().next())
+        .is_some_and(|key| key.eq_ignore_ascii_case("$coord"))
+    {
+        return Some(Format::TurbomoleCoord);
     }
     if lines().any(|line| {
         line == "Entering Gaussian System"
@@ -464,6 +473,7 @@ fn read_with_order(
         Format::GaussianInput => input::gaussian(text)?,
         Format::OrcaInput => input::orca(text)?,
         Format::GamessInput => input::gamess(text)?,
+        Format::TurbomoleCoord => input::turbomole_coord(text)?,
         Format::QchemInput | Format::QchemOutput => qchem::read(format, text)?,
         Format::VaspOutcar
         | Format::VaspXml
