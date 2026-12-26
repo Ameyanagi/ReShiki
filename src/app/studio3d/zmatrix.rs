@@ -3,6 +3,9 @@
 
 use super::structure::{Structure, add3, cross3, dot3, len3, scale3, sub3};
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
+
+pub(super) const PREVIEW_ROWS: usize = 18;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ZMatrixRow {
@@ -39,8 +42,15 @@ fn dihedral_deg(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
 
 /// Converts a 3D `Structure` into a chemically ordered Z-Matrix via BFS over the bond graph.
 pub(super) fn structure_to_zmatrix(structure: &Structure) -> Vec<ZMatrixRow> {
+    structure_to_zmatrix_prefix(structure, structure.atoms.len())
+}
+
+// References always point to earlier rows, so a preview only needs the
+// prefix of the same breadth-first order used by Copy and Sync from 3D.
+pub(super) fn structure_to_zmatrix_prefix(structure: &Structure, limit: usize) -> Vec<ZMatrixRow> {
     let n = structure.atoms.len();
-    if n == 0 {
+    let limit = limit.min(n);
+    if limit == 0 {
         return Vec::new();
     }
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -54,10 +64,10 @@ pub(super) fn structure_to_zmatrix(structure: &Structure) -> Vec<ZMatrixRow> {
     }
 
     // Order atoms by BFS from heavy atoms first so internal coordinates follow covalent connectivity.
-    let mut order = Vec::with_capacity(n);
+    let mut order = Vec::with_capacity(limit);
     let mut visited = vec![false; n];
     let mut parent = vec![None; n];
-    for seed in 0..n {
+    'components: for seed in 0..n {
         if visited.get(seed).copied().unwrap_or(true) {
             continue;
         }
@@ -68,6 +78,9 @@ pub(super) fn structure_to_zmatrix(structure: &Structure) -> Vec<ZMatrixRow> {
         q.push_back(seed);
         while let Some(u) = q.pop_front() {
             order.push(u);
+            if order.len() == limit {
+                break 'components;
+            }
             if let Some(nbs) = adj.get(u) {
                 for &v in nbs {
                     if let Some(seen) = visited.get_mut(v)
@@ -85,14 +98,14 @@ pub(super) fn structure_to_zmatrix(structure: &Structure) -> Vec<ZMatrixRow> {
     }
 
     // Map original atom index -> 0-based Z-Matrix row index.
-    let mut pos_in_zm = vec![0_usize; n];
+    let mut pos_in_zm = vec![n; n];
     for (zm_idx, &orig) in order.iter().enumerate() {
         if let Some(slot) = pos_in_zm.get_mut(orig) {
             *slot = zm_idx;
         }
     }
 
-    let mut rows = Vec::with_capacity(n);
+    let mut rows = Vec::with_capacity(limit);
     for (zm_idx, &orig) in order.iter().enumerate() {
         let Some(atom) = structure.atoms.get(orig) else {
             continue;
@@ -249,23 +262,26 @@ pub(super) fn format_zmatrix(rows: &[ZMatrixRow]) -> String {
             row.ref_d,
             row.dihedral_deg,
         ) {
-            (None, ..) => out.push_str(&format!("{}\n", row.element)),
             (Some(i), Some(r), None, ..) => {
-                out.push_str(&format!("{:<2} {:>3} {:>9.4}\n", row.element, i, r));
+                let _ = writeln!(out, "{:<2} {:>3} {:>9.4}", row.element, i, r);
             }
             (Some(i), Some(r), Some(j), Some(a), None, _) => {
-                out.push_str(&format!(
-                    "{:<2} {:>3} {:>9.4} {:>3} {:>8.3}\n",
+                let _ = writeln!(
+                    out,
+                    "{:<2} {:>3} {:>9.4} {:>3} {:>8.3}",
                     row.element, i, r, j, a
-                ));
+                );
             }
             (Some(i), Some(r), Some(j), Some(a), Some(k), Some(d)) => {
-                out.push_str(&format!(
-                    "{:<2} {:>3} {:>9.4} {:>3} {:>8.3} {:>3} {:>9.3}\n",
+                let _ = writeln!(
+                    out,
+                    "{:<2} {:>3} {:>9.4} {:>3} {:>8.3} {:>3} {:>9.3}",
                     row.element, i, r, j, a, k, d
-                ));
+                );
             }
-            _ => out.push_str(&format!("{}\n", row.element)),
+            _ => {
+                let _ = writeln!(out, "{}", row.element);
+            }
         }
     }
     out
@@ -463,6 +479,24 @@ pub(super) fn parse_zmatrix(text: &str) -> Result<Structure, String> {
 mod tests {
     use super::*;
     use crate::app::studio3d::structure::Preset;
+
+    #[test]
+    fn preview_references_match_the_full_matrix_for_bonded_and_disconnected_atoms() {
+        let mut molecule = Structure::preset(Preset::Caffeine);
+        for disconnected in [false, true] {
+            if disconnected {
+                molecule.bonds.clear();
+            }
+            let full = structure_to_zmatrix(&molecule);
+            assert!(full.len() > PREVIEW_ROWS);
+            for count in [0, 1, 4, PREVIEW_ROWS, full.len() + 1] {
+                assert_eq!(
+                    structure_to_zmatrix_prefix(&molecule, count),
+                    &full[..count.min(full.len())]
+                );
+            }
+        }
+    }
 
     #[test]
     fn zmatrix_round_trip_preserves_ethanol_3d_geometry() {

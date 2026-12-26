@@ -480,18 +480,24 @@ fn zmatrix_card(studio: &Studio) -> Element<'_, Action> {
     } else {
         &studio.zmatrix_input
     };
-    let lines = column(preview_text.lines().take(18).enumerate().map(|(i, l)| {
-        row![
-            text(format!("{:>2}│", i + 1))
-                .size(9.5)
-                .font(Font::MONOSPACE)
-                .style(muted_text)
-                .width(24),
-            text(l.to_owned()).size(9.8).font(Font::MONOSPACE),
-        ]
-        .spacing(4)
-        .into()
-    }))
+    let lines = column(
+        preview_text
+            .lines()
+            .take(super::super::zmatrix::PREVIEW_ROWS)
+            .enumerate()
+            .map(|(i, l)| {
+                row![
+                    text(format!("{:>2}│", i + 1))
+                        .size(9.5)
+                        .font(Font::MONOSPACE)
+                        .style(muted_text)
+                        .width(24),
+                    text(l.to_owned()).size(9.8).font(Font::MONOSPACE),
+                ]
+                .spacing(4)
+                .into()
+            }),
+    )
     .spacing(1);
 
     column![
@@ -738,11 +744,15 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
 
 fn preview(studio: &Studio) -> Element<'_, Action> {
     let inp = &studio.input;
-    match studio.generated_input_files() {
+    match studio.input_preview() {
         Ok(files) => {
             let active_idx = studio.active_input_file.min(files.len().saturating_sub(1));
             let mut prev_col = column![].spacing(7);
-            for (i, warning) in files.iter().flat_map(|file| &file.warnings).enumerate() {
+            for (i, warning) in files
+                .iter()
+                .flat_map(|item| &item.file.warnings)
+                .enumerate()
+            {
                 prev_col = prev_col.push(static_text(
                     format!("studio3d-export-warning-{i}"),
                     warning,
@@ -752,20 +762,55 @@ fn preview(studio: &Studio) -> Element<'_, Action> {
             if files.len() > 1 {
                 prev_col = prev_col.push(tab_row(
                     files.iter().enumerate().map(|(i, f)| {
-                        (f.name.clone(), i == active_idx, Action::SelectInputFile(i))
+                        (
+                            f.file.name.clone(),
+                            i == active_idx,
+                            Action::SelectInputFile(i),
+                        )
                     }),
                     11.0,
                     [4, 4],
                 ));
             }
-            if let Some(active) = files.get(active_idx) {
-                let code_lines = column(active.text.lines().enumerate().map(|(i, line)| {
+            if let Some(preview) = files.get(active_idx) {
+                let active = &preview.file;
+                let pages = preview.pages.len();
+                let page = studio.input_preview_page.min(pages - 1);
+                if pages > 1 {
+                    prev_col = prev_col.push(
+                        row![
+                            button(
+                                "studio3d-input-prev-page",
+                                "Previous preview page",
+                                text("Previous").size(11)
+                            )
+                            .style(secondary)
+                            .on_press_maybe(page.checked_sub(1).map(Action::SelectInputPage)),
+                            text(format!("{} / {pages}", page + 1))
+                                .size(11)
+                                .width(Length::Fill)
+                                .center(),
+                            button(
+                                "studio3d-input-next-page",
+                                "Next preview page",
+                                text("Next").size(11)
+                            )
+                            .style(secondary)
+                            .on_press_maybe(
+                                (page + 1 < pages).then_some(Action::SelectInputPage(page + 1))
+                            ),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                let code_lines = column(preview.lines(page).map(|(number, line)| {
                     row![
-                        text(format!("{:>2}│", i + 1))
+                        text(format!("{number:>2}│"))
                             .size(9.5)
                             .font(Font::MONOSPACE)
                             .style(muted_text)
-                            .width(24),
+                            .width(if pages > 1 { 42 } else { 28 }),
                         text(if line.is_empty() {
                             " ".to_owned()
                         } else {
@@ -782,18 +827,23 @@ fn preview(studio: &Studio) -> Element<'_, Action> {
                 .spacing(1)
                 .width(Length::Fill);
                 prev_col = prev_col.push(
-                    container(
-                        scrollable(code_lines)
-                            .direction(scrollable::Direction::Vertical(
-                                scrollable::Scrollbar::new().width(6).scroller_width(4),
-                            ))
-                            .style(slim_scrollbar)
-                            .width(Length::Fill)
-                            .height(204),
-                    )
-                    .width(Length::Fill)
-                    .padding([7, 6])
-                    .style(code_surface),
+                    iced::widget::keyed_column([(
+                        (active_idx, page),
+                        container(
+                            scrollable(code_lines)
+                                .direction(scrollable::Direction::Vertical(
+                                    scrollable::Scrollbar::new().width(6).scroller_width(4),
+                                ))
+                                .style(slim_scrollbar)
+                                .width(Length::Fill)
+                                .height(204),
+                        )
+                        .width(Length::Fill)
+                        .padding([7, 6])
+                        .style(code_surface)
+                        .into(),
+                    )])
+                    .width(Length::Fill),
                 );
 
                 if inp.format == InputFormat::Vasp {

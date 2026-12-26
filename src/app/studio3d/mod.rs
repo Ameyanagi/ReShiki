@@ -413,6 +413,7 @@ pub enum Action {
     InputField(InputField, String),
     SetDirectCoords(bool),
     SelectInputFile(usize),
+    SelectInputPage(usize),
     CopyActiveInput,
     ExportTrajectory,
     SaveActiveInput,
@@ -677,6 +678,7 @@ pub(super) struct Studio {
     saved_setup: InputSetup,
     saving_setup: Option<InputSetup>,
     active_input_file: usize,
+    input_preview_page: usize,
     active_slider: Option<SliderKind>,
     page: InspectorPage,
     tool: Tool,
@@ -1017,6 +1019,11 @@ impl Studio {
         }
     }
 
+    fn select_input_file(&mut self, index: usize) {
+        self.active_input_file = index;
+        self.input_preview_page = 0;
+    }
+
     fn generated_input_files(&self) -> Result<Vec<input::GeneratedFile>, String> {
         if let Some((r, p)) = self.input_endpoints() {
             let ts_guess = self
@@ -1107,6 +1114,7 @@ impl Studio {
             saved_setup: InputSetup::capture(&input, &compute),
             saving_setup: None,
             active_input_file: 0,
+            input_preview_page: 0,
             active_slider: None,
             page: InspectorPage::Build,
             tool: Tool::Select,
@@ -1429,7 +1437,7 @@ impl Studio {
         if periodicity_changed || snap.replaced_input.is_some() {
             self.camera = snap.camera;
             self.atom_table_fractional = snap.atom_table_fractional;
-            self.active_input_file = 0;
+            self.select_input_file(0);
         }
         if let Some(input) = snap.replaced_input {
             self.input = *input;
@@ -1713,7 +1721,7 @@ impl Studio {
         };
         self.remember_input_format();
         self.input.format = next;
-        self.active_input_file = 0;
+        self.select_input_file(0);
     }
 
     // Replacing a structure resets its electronic overrides. Ordinary geometry
@@ -1729,7 +1737,7 @@ impl Studio {
         self.buried_center_atom = None;
         self.bond_anchor = None;
         self.hover = None;
-        self.active_input_file = 0;
+        self.select_input_file(0);
     }
 
     fn history_inverse(&self, target: &StudioSnapshot) -> StudioSnapshot {
@@ -2640,7 +2648,7 @@ impl App {
                         .set_format(fmt, &self.appearance.input_templates)
                     {
                         Ok(()) => {
-                            studio.active_input_file = 0;
+                            studio.select_input_file(0);
                             self.finish_studio_change(true);
                         }
                         Err(err) => studio.status = err,
@@ -4901,7 +4909,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::ApplyQcTemplate(tpl) => {
             let name = tpl.name.clone();
             studio.input.apply_template(&tpl);
-            studio.active_input_file = 0;
+            studio.select_input_file(0);
             studio.status = format!("Applied preset: {name}");
         }
         Action::SetQcJob(job) => {
@@ -4927,7 +4935,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             InputField::Kspacing => studio.input.kspacing = value,
         },
         Action::SetDirectCoords(direct) => studio.input.direct_coords = direct,
-        Action::SelectInputFile(idx) => studio.active_input_file = idx,
+        Action::SelectInputFile(idx) => studio.select_input_file(idx),
+        Action::SelectInputPage(page) => studio.input_preview_page = page,
         Action::SetSterimolFromSelection => {
             if let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
                 && a != b
@@ -5103,14 +5112,14 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::OpenNebInInput => {
             if studio.has_neb_endpoints() {
                 studio.neb_input_mode = true;
-                studio.active_input_file = 0;
+                studio.select_input_file(0);
                 studio.page = InspectorPage::Input;
                 studio.status = "Switched to Input tab in TS / NEB mode".into();
             }
         }
         Action::SetNebInputMode(enabled) => {
             studio.neb_input_mode = enabled && studio.has_neb_endpoints();
-            studio.active_input_file = 0;
+            studio.select_input_file(0);
         }
         Action::ConvertToPrimitiveCell => {
             let mut msg = None;

@@ -780,6 +780,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::InputField(..)
                 | Action::SetDirectCoords(..)
                 | Action::SelectInputFile(..)
+                | Action::SelectInputPage(..)
                 | Action::CopyActiveInput
                 | Action::ExportTrajectory
                 | Action::SaveActiveInput
