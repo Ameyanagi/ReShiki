@@ -2709,6 +2709,7 @@ impl App {
         let header = row![tabs, history]
             .spacing(HISTORY_GAP)
             .align_y(iced::Alignment::Center);
+        let mut header = column![container(header).padding([6., SEGMENT_MARGIN])];
         let mut pinned = None;
         let body = match self.inspector_tab {
             _ if self.tube_bend_active() => self.tube_bend_panel(),
@@ -2719,7 +2720,12 @@ impl App {
             InspectorTab::DrawingStyle => self.drawing_style_panel(),
             InspectorTab::ThemeGenerator => self.theme_generator_panel(),
             InspectorTab::Properties if self.tab.joining.is_some() => self.join_panel(),
-            InspectorTab::Properties => self.properties_panel(),
+            InspectorTab::Properties => {
+                if let Some(action) = self.flat_studio_action() {
+                    header = header.push(container(action).padding([2, 16]));
+                }
+                self.properties_panel()
+            }
             InspectorTab::IsotopeEnvelope => self.isotope_envelope_panel(),
             InspectorTab::Predict => {
                 let (body, transport) = self.predict_inspector_parts();
@@ -2745,7 +2751,7 @@ impl App {
             #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
             InspectorTab::Versions => Space::new().into(),
         };
-        let mut content = column![container(header).padding([6., SEGMENT_MARGIN])];
+        let mut content = column![header];
         // Keep each page's original header, scrolling body and composer below
         // the shared tabs; ordinary panels use the inspector scroll area.
         content = if matches!(

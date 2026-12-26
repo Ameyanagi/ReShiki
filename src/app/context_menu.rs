@@ -1003,12 +1003,7 @@ impl App {
                 .context_menu
                 .as_ref()
                 .is_none_or(|menu| menu.model_hit.is_none())
-                && self.tab.selected.iter().all(|id| {
-                    self.tab
-                        .doc
-                        .atom(*id)
-                        .is_some_and(|atom| atom.purpose.is_chemical() && atom.element != "*")
-                })
+                && self.only_chemical_atoms_selected()
             {
                 entries.push(self.edit_in_3d_entry(None));
             }

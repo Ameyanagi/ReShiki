@@ -1407,6 +1407,48 @@ impl App {
         }
     }
 
+    // The molecule lookup ignores non-atoms. A mixed selection must not
+    // silently leave objects behind when opening Studio.
+    pub(super) fn only_chemical_atoms_selected(&self) -> bool {
+        let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        self.tab
+            .doc
+            .atoms
+            .iter()
+            .filter(|atom| {
+                selected.contains(&atom.id) && atom.purpose.is_chemical() && atom.element != "*"
+            })
+            .count()
+            == selected.len()
+    }
+
+    /// Keep the drawing's Studio action reachable while Properties scrolls.
+    /// Visible models have their own command in the model controls.
+    pub(super) fn flat_studio_action(&self) -> Option<Element<'_, Message>> {
+        let (atoms, index) = self.structure_controls()?;
+        if self.tab.optimization.is_some()
+            || index.is_some_and(|i| self.tab.doc.models[i].display != Display::TwoD)
+            || self.pending(&atoms).is_some()
+            || !self.only_chemical_atoms_selected()
+        {
+            return None;
+        }
+        Some(
+            reshiki::accessibility::button(
+                "structure-open-studio-3d",
+                EDIT_MODEL,
+                text(EDIT_MODEL).size(12).width(Length::Fill).center(),
+            )
+            .padding([6, 8])
+            .width(Length::Fill)
+            .style(crate::appearance::secondary)
+            .on_press_maybe(self.can_open_model_in_studio().then_some(Message::Studio3d(
+                super::studio3d::Action::OpenLinkedFromSelection,
+            )))
+            .into(),
+        )
+    }
+
     /// Show as 2D / 3D / Both for one selected molecule.
     pub(super) fn structure_section(&self) -> Option<Element<'_, Message>> {
         let (atoms, index) = self.structure_controls()?;
@@ -1465,23 +1507,6 @@ impl App {
             text(subtitle_text).size(11).style(muted_text),
         ]
         .spacing(6);
-        // A visible model already has its own Studio command. The molecule
-        // lookup ignores non-atoms, so exclude mixed selections as in the menu.
-        if current == Display::TwoD && pending.is_none() {
-            let selected: std::collections::HashSet<_> =
-                self.tab.selected.iter().copied().collect();
-            let chemical = self.tab.doc.atoms.iter().filter(|atom| {
-                selected.contains(&atom.id) && atom.purpose.is_chemical() && atom.element != "*"
-            });
-            if chemical.count() == selected.len() {
-                body = body.push(
-                    accessible_command("structure-open-studio-3d", EDIT_MODEL, EDIT_MODEL)
-                        .on_press_maybe(self.can_open_model_in_studio().then_some(
-                            Message::Studio3d(super::studio3d::Action::OpenLinkedFromSelection),
-                        )),
-                );
-            }
-        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if pending_job.is_some_and(|job| job.refining.is_some()) || pending_seeded.is_some() {
             body = body.push(

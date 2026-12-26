@@ -1403,6 +1403,48 @@ async fn mechanism_attachment_92_native_detach_buttons_preserve_curve_and_one_un
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
+#[tokio::test]
+async fn flat_studio_action_stays_visible_while_properties_scroll() {
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.resize_inspector(260.);
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("C", Point::new(36., -21.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+
+    let edit = "structure-open-studio-3d";
+    let tree = ui.snapshot(&app);
+    let button = tree.nodes.iter().find(|n| n.id == edit).unwrap();
+    let target = button
+        .visible_bounds
+        .expect("visible without focusing or scrolling");
+    assert!(target.height >= button.bounds.height - 0.01);
+    assert!(target.width >= button.bounds.width - 0.01);
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "selection-delete" && n.visible_bounds.is_none())
+    );
+    ui.focus(&app, "selection-delete");
+    let scrolled = ui.snapshot(&app);
+    let pinned = scrolled.nodes.iter().find(|n| n.id == edit).unwrap();
+    assert_eq!(pinned.visible_bounds, Some(target));
+    assert!(
+        ui.click_at(&app, target.center())
+            .iter()
+            .any(|message| matches!(
+                message,
+                Message::Studio3d(crate::app::studio3d::Action::OpenLinkedFromSelection)
+            ))
+    );
+}
+
 #[tokio::test]
 #[ignore = "Opt-in real Structure inspector and linked Studio keyboard regression"]
 async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_keyboard() {
@@ -1438,7 +1480,7 @@ async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_key
         assert_eq!(button.role, Role::Button);
         assert!(button.enabled);
         assert!(!tree.nodes.iter().any(|n| n.id == shown));
-        ui.focus(&app, "structure-show-Both");
+        ui.focus(&app, "inspector-tab-Export");
         ui.tab(&app, false);
         ui.assert_focused(&app, edit);
         let open = ui.activate_focused(&app);
