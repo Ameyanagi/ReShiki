@@ -676,6 +676,147 @@ async function statusBarLuminance(page, locator) {
   );
 }
 
+async function studioFiles(page) {
+  await page.goto(origin);
+  const shortcut = await page.evaluate(async () => {
+    const { mount } = await import("/src/editor.js");
+    const source = JSON.stringify({
+      format: "reshiki.studio3d.v1",
+      structure: {
+        name: "Helium",
+        atoms: [{ element: "He", xyz: [0, 0, 0], charge: 0, label: "", frozen: false }],
+        bonds: [],
+        notes: [],
+      },
+      repeat: [1, 1, 1],
+      copy_opacity: 0.34,
+      show_cell: true,
+      show_polyhedra: false,
+    });
+    window.writes = [];
+    window.permission = "granted";
+    const handle = {
+      kind: "file",
+      name: "Helium.rsk3d",
+      async getFile() {
+        return new File([source], this.name);
+      },
+      async queryPermission() {
+        return window.permission;
+      },
+      async requestPermission() {
+        window.denied = true;
+        return window.permission;
+      },
+      async isSameEntry(other) {
+        return this === other;
+      },
+      async createWritable() {
+        const name = this.name;
+        let saved;
+        return {
+          async write(bytes) {
+            saved = JSON.parse(new TextDecoder().decode(bytes));
+          },
+          async close() {
+            window.writes.push({ name, saved });
+          },
+        };
+      },
+    };
+    window.showOpenFilePicker = async () => [handle];
+    window.showSaveFilePicker = async (options) => {
+      window.picker = options;
+      if (window.cancelPicker) throw new DOMException("Canceled", "AbortError");
+      return { ...handle, name: "Copy.rsk3d.json" };
+    };
+    window.editor = await mount(document.querySelector("main"), { cjkFont: false });
+    await window.editor.focus();
+    return navigator.platform.includes("Mac") ? "Meta" : "Control";
+  });
+  // The editor answers documents() asynchronously. Wait for the actual
+  // result, since a pending promise can itself satisfy waitForFunction.
+  const waitForTabs = async (count) => {
+    await page.evaluate(async (count) => {
+      const deadline = performance.now() + 30_000;
+      while ((await window.editor.documents()).length !== count) {
+        if (performance.now() > deadline) throw Error("Studio tab did not open");
+        await new Promise(requestAnimationFrame);
+      }
+    }, count);
+  };
+  await page.keyboard.press(shortcut + "+o");
+  await waitForTabs(2);
+  const refused = await page.evaluate(async () => {
+    const results = await Promise.allSettled([window.editor.save(), window.editor.markSaved()]);
+    return results.map((r) => r.reason?.message);
+  });
+  for (const message of refused) assert.match(message, /3D Studio/);
+  await page.keyboard.press(shortcut + "+s");
+  await page.waitForFunction(() => window.writes.length === 1);
+  const { name, saved } = await page.evaluate(() => window.writes[0]);
+  assert.equal(name, "Helium.rsk3d");
+  assert.equal(saved.format, "reshiki.studio3d.v1");
+  assert.equal(saved.structure.atoms[0].element, "He");
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Backspace");
+  const dirty = async () => (await window.editor.documents()).find((tab) => tab.active).dirty;
+  await page.waitForFunction(() => window.editor.isDirty());
+  await page.evaluate(() => {
+    window.permission = "denied";
+  });
+  await page.keyboard.press(shortcut + "+s");
+  await page.waitForFunction(() => window.denied);
+  assert.equal(await page.evaluate(dirty), true);
+  await page.evaluate(() => {
+    window.permission = "granted";
+    window.cancelPicker = true;
+  });
+  await page.keyboard.press(shortcut + "+Shift+s");
+  await page.waitForFunction(() => window.picker);
+  assert.equal(await page.evaluate(dirty), true);
+  assert.equal(await page.evaluate(() => window.writes.length), 1);
+  await page.evaluate(() => {
+    window.cancelPicker = false;
+  });
+  await page.keyboard.press(shortcut + "+Shift+s");
+  await page.waitForFunction(() => window.writes.length === 2);
+  await page.waitForFunction(() => !window.editor.isDirty());
+  await page.keyboard.press(shortcut + "+s");
+  await page.waitForFunction(() => window.writes.length === 3);
+  assert.deepEqual(await page.evaluate(() => window.writes.map((w) => w.name)), [
+    "Helium.rsk3d",
+    "Copy.rsk3d.json",
+    "Copy.rsk3d.json",
+  ]);
+  // A save picker can truncate a file before its handle is returned. With
+  // another bound tab, Save As must offer a download without opening it.
+  await page.evaluate(() => {
+    window.picker = null;
+  });
+  await page.keyboard.press(shortcut + "+o");
+  await waitForTabs(3);
+  await page.keyboard.press(shortcut + "+a");
+  await page.keyboard.press("Backspace");
+  await page.waitForFunction(() => window.editor.isDirty());
+  await page.keyboard.press(shortcut + "+Shift+s");
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  const downloading = page.waitForEvent("download");
+  await page.keyboard.press("Enter");
+  const download = await downloading;
+  assert.match(download.suggestedFilename(), /\.rsk3d(\.json)?$/i);
+  assert.equal(
+    JSON.parse(await readFile(await download.path(), "utf8")).format,
+    "reshiki.studio3d.v1",
+  );
+  assert.equal(await page.evaluate(dirty), true);
+  assert.equal(await page.evaluate(() => window.picker), null);
+  assert.equal(await page.evaluate(() => window.writes.length), 3);
+  await page.evaluate(() => window.editor.destroy());
+}
+
 async function hostControls(page) {
   await page.goto(origin);
   const shortcut = await page.evaluate(async () => {
@@ -994,6 +1135,7 @@ for (const name of names.length ? names : ["chromium", "webkit", "firefox"]) {
     if (name === "chromium") await printHandoff(page);
     else await page.evaluate(() => window.editor.destroy());
     await fileWorker(page, name === "chromium");
+    await studioFiles(page);
     await hostControls(page);
     if (withXtb) await molecularCalculations(page);
     assert.deepEqual(errors, []);

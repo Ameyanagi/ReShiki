@@ -120,7 +120,7 @@ impl Studio {
 
     // Keep analysis stable during a drag. The inspector and overlays refresh on release.
     fn analysis_source(&self) -> (u64, &Structure) {
-        match &self.dragging_snapshot {
+        match self.geometry_gesture_start() {
             Some(start) => (start.geometry_state_id, &start.structure),
             None => (self.geometry_state_id, &self.structure),
         }
@@ -188,8 +188,11 @@ impl Studio {
     // The HUD's point group and space group describe the working structure.
     // Never infer a match from a frame number, task or trajectory length.
     pub(super) fn show_working_symmetry(&self) -> bool {
-        if self.dragging_snapshot.is_some() {
+        if self.geometry_gesture_start().is_some() {
             return false;
+        }
+        if self.show_working {
+            return true;
         }
         let (super::InspectorPage::Compute, Some(result)) = (self.page, &self.compute_result)
         else {
@@ -205,6 +208,13 @@ impl Studio {
         {
             return false;
         }
+        self.frame_matches_working()
+    }
+
+    pub(in super::super) fn frame_matches_working(&self) -> bool {
+        let Some(result) = &self.compute_result else {
+            return true;
+        };
         let Some(frame) = result.current_frame() else {
             return true;
         };
@@ -355,6 +365,33 @@ mod tests {
     use super::*;
     use crate::app::studio3d::{Action, ViewportEvent, handle_studio_local_action, view};
     use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
+
+    #[test]
+    fn coordinate_slider_reuses_analysis_until_release() {
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Caffeine),
+            None,
+            None,
+            [1; 3],
+        );
+        studio.selection = vec![0, 1];
+        let before = studio.analysis();
+        let identity = studio.accessibility_context();
+        for value in [1.60, 1.73, 1.75] {
+            handle_studio_local_action(&mut studio, Action::SlideBondLength(value));
+            assert!(Arc::ptr_eq(&before, &studio.analysis()));
+            assert_eq!(identity, studio.accessibility_context());
+            assert!(!studio.show_working_symmetry());
+            assert!(
+                (studio.structure.measure_distance(0, 1).unwrap() - f64::from(value)).abs() < 1e-5
+            );
+        }
+        handle_studio_local_action(&mut studio, Action::EndSliderDrag);
+        assert!(!Arc::ptr_eq(&before, &studio.analysis()));
+        assert_ne!(identity, studio.accessibility_context());
+        assert_eq!(studio.undo_stack.len(), 1);
+    }
 
     #[test]
     fn analysis_survives_orbit_and_refreshes_after_atom_drag() {

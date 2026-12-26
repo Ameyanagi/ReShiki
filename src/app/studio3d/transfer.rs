@@ -296,6 +296,13 @@ impl App {
         }
     }
 
+    pub(super) fn studio_send_target(&self, origin: Option<&Origin>) -> Option<usize> {
+        match origin {
+            Some(origin) => self.studio_drawing_index(origin),
+            None => self.preferred_workspace_tab(false),
+        }
+    }
+
     pub(super) fn studio_drawing_index(&self, origin: &Origin) -> Option<usize> {
         self.strip().position(|tab| {
             tab.id == origin.tab && tab.file_epoch == origin.file_epoch && tab.studio3d.is_none()
@@ -363,6 +370,18 @@ impl App {
             copied_wedges: Vec::new(),
         };
         let mut studio = Studio::new(Some(origin), structure, None, rotation, repeat);
+        if let Some(model) = index.and_then(|i| doc.models.get(i)) {
+            studio.render_style = match model.style {
+                models3d::Style::Stick => super::RenderStyle::Stick,
+                models3d::Style::SpaceFilling => super::RenderStyle::SpaceFilling,
+                models3d::Style::Wireframe => super::RenderStyle::Wireframe,
+                models3d::Style::BallStick | models3d::Style::Ellipsoids => {
+                    super::RenderStyle::BallAndStick
+                }
+            };
+            studio.look = model.look;
+            studio.copy_opacity = model.copy_opacity;
+        }
         // A frame's representative ID is not a pick. Carry over an actual
         // single-atom selection when opening the molecule from its drawing.
         if clicked.is_none()
@@ -404,16 +423,14 @@ impl App {
         let camera = studio.camera;
         let rotation = camera.rotation;
         let render_style = studio.render_style;
+        let look = studio.look;
         let repeat = studio.repeat;
         let copy_opacity = studio.copy_opacity;
         let mut origin = studio.origin.clone();
         let bonds_changed = origin.as_ref().is_some_and(|o| o.original_bonds != bonds);
 
         // Only a standalone Studio can choose an arbitrary open drawing.
-        let target_index = match &origin {
-            Some(origin) => self.studio_drawing_index(origin),
-            None => self.strip().position(|tab| tab.studio3d.is_none()),
-        };
+        let target_index = self.studio_send_target(origin.as_ref());
 
         if let Some(idx) = target_index {
             self.select_tab(idx);
@@ -710,6 +727,41 @@ impl App {
         if let Some(Update::Geometry(model_idx)) = update
             && let Some(mut model) = before.models.get(model_idx).cloned()
         {
+            // Studio previews thermal ellipsoids as balls. Preserve the drawing's
+            // displacement style unless a different representation was chosen.
+            if model.style != models3d::Style::Ellipsoids
+                || render_style != super::RenderStyle::BallAndStick
+            {
+                model.style = render_style.to_model3d_style();
+            }
+            model.look = look;
+            model.rotation = rotation;
+            if structure.cell.is_some() {
+                model.repeat = repeat.map(|r| r.clamp(1, 4));
+                model.copy_opacity = copy_opacity;
+            }
+            // Returning to the drawing after inspecting a model must not
+            // regenerate its fields, metadata or inferred drawing labels.
+            if !bonds_changed
+                && let Some(mut source) = Structure::from_document_model(&before, model_idx)
+            {
+                source.store_periodic_bonds();
+                if source == structure
+                    && let Some(current) = self.tab.doc.models.get_mut(model_idx)
+                {
+                    self.error = false;
+                    if model == *current {
+                        self.status = "Linked 3D model is up to date".into();
+                    } else {
+                        *current = model;
+                        self.commit_model(before, false);
+                        if !self.error {
+                            self.status = "Updated linked 3D model appearance".into();
+                        }
+                    }
+                    return;
+                }
+            }
             let frame_order = origin.as_ref().map(|o| o.model_frame_order.as_slice());
             let positions: Vec<[f64; 3]> = if let Some(order) = frame_order
                 && order.len() == structure.atoms.len()
@@ -731,7 +783,6 @@ impl App {
                     .copied()
                     .ne(positions.iter().map(|p| p.map(|x| x as f32)));
             let _ = model.set_frame_positions(&positions);
-            model.style = render_style.to_model3d_style();
             model.notes.retain(|n| !n.starts_with("studio_name:"));
             if model.atoms.len() + model.hydrogens.len() == structure.atoms.len() {
                 // Use the verified drawing IDs directly in Studio order.
@@ -748,8 +799,6 @@ impl App {
                     } else {
                         model.cell = cell;
                     }
-                    model.repeat = repeat.map(|r| r.clamp(1, 4));
-                    model.copy_opacity = copy_opacity;
                     model.display = Display::ThreeD;
                 } else {
                     model.cell = None;
@@ -1162,6 +1211,7 @@ impl App {
         structure.record_slab(&mut model);
         model.rotation = rotation;
         model.style = render_style.to_model3d_style();
+        model.look = look;
         model.size = 190.0;
         let inserted_model_idx = replace.unwrap_or(self.tab.doc.models.len());
         if let Some(old) = replace.and_then(|i| before.models.get(i)) {
@@ -1179,7 +1229,6 @@ impl App {
                     }
                 }
             }
-            model.look = old.look;
             model.labels = old.labels;
             model.background = old.background;
             model.show_hydrogens = old.show_hydrogens;
@@ -1295,11 +1344,27 @@ impl App {
                 let mut contiguous = true;
                 for snapshot in stack.iter_mut().rev() {
                     contiguous = update_history(&mut snapshot.structure, contiguous);
+                    if let Some(saved) = snapshot
+                        .calculation
+                        .as_mut()
+                        .and_then(|saved| saved.original.as_mut())
+                    {
+                        update_history(saved, contiguous);
+                    }
                 }
             }
             if let Some(snapshot) = &mut src_studio.dragging_snapshot {
                 update_history(&mut snapshot.structure, true);
+                if let Some(saved) = snapshot
+                    .calculation
+                    .as_mut()
+                    .and_then(|saved| saved.original.as_mut())
+                {
+                    update_history(saved, true);
+                }
             }
+            src_studio.preview_structure.take();
+            src_studio.displaced_structure.take();
             if let Some(saved) = &mut src_studio.pre_apply_structure {
                 update_history(saved, true);
             }

@@ -37,7 +37,7 @@ fn changing_spin_tracks_occupied_and_virtual_offsets() {
 }
 
 #[test]
-fn orbital_target_numbers_neb_images_from_one_and_trajectory_frames_from_zero() {
+fn orbital_target_numbers_neb_images_and_trajectory_frames_from_one() {
     use crate::app::studio3d::{
         Preset, Structure,
         compute::{self, ComputeConfig, TrajectoryFrame},
@@ -54,9 +54,9 @@ fn orbital_target_numbers_neb_images_from_one_and_trajectory_frames_from_zero() 
     assert_eq!(target_label(Some(&result)), "Result geometry");
     result.frames.resize(9, TrajectoryFrame::default());
     for (index, image, frame) in [
-        (0, "Image 1 of 9", "Frame 0 / 8"),
-        (4, "Image 5 of 9", "Frame 4 / 8"),
-        (8, "Image 9 of 9", "Frame 8 / 8"),
+        (0, "Image 1 of 9", "Frame 1 of 9"),
+        (4, "Image 5 of 9", "Frame 5 of 9"),
+        (8, "Image 9 of 9", "Frame 9 of 9"),
     ] {
         result.active_frame = index;
         result.task = ComputeTask::Neb;

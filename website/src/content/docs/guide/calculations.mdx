@@ -72,7 +72,12 @@ Select atoms, turn on **Hold selected atoms fixed**, then **Run**. The optimizer
 
 ## Read the results
 
-Results open in the **Predict** inspector. **Edit setup** shows the calculation controls again. Choose **Back to results** to return without running, or **Rerun** to repeat the calculation. To give the results more width, click **Dock bottom** beside the result title. **Dock right** returns them to the inspector.
+Results open in the **Predict** inspector. **Edit setup** shows the calculation controls again. **Back to results** keeps your setup changes without starting a calculation.
+
+- **Repeat this result** uses the recorded task, charge, spin, method and fixed atoms on the molecule’s current geometry. It appears for supported molecular calculations.
+- **Run current setup** (⌘R or Ctrl+R) uses the current controls and selection, including changes you made in **Edit setup**.
+
+For more width, click **Dock bottom** beside the result title. **Dock right** returns results to the inspector.
 
 <Screenshot
   src="/manual/xtb-results.webp"
@@ -123,12 +128,9 @@ The `.rsk` file stores the method and SCF settings, the starting and final geome
 
 - Turn on **Keep full results in this file** before saving to include the intermediate geometries and gradients. If an optimization exceeds 1,000,000 atom positions across all steps, ReShiki keeps the step energies and final geometry and omits the intermediate coordinates.
 - The threads, optimizer convergence, held atoms and run summary (run time, SCF iterations) are saved with the result, so **Recalculate** after reopening uses the same calculation settings on the current geometry (a conformer search takes its search settings from the card). The Log's per-step energies and times are kept only while the app is open.
-- When the results in a document exceed 5 MB, choose **Save all** to keep everything. If full xTB data is present, **Make lighter** drops the extra data and keeps energies, final geometries and imported results. The button shows the new size.
-
-<Screenshot
-  src="/manual/xtb-save-warning.webp"
-  alt="The prompt asks whether to save 5.8 MB of results. Make lighter keeps energies and geometries in 168 KB."
-/>
+- Changing **Keep full results in this file** marks the drawing edited. Undo restores the previous choice.
+- When more than 5 MB of results can be reduced, **Save all** (Return) saves each result according to its storage setting. **Save lighter copy** writes a separate drawing and leaves the original open with its edits and Undo history intact. The size shown estimates the results in the copy. The browser downloads this copy as a separate `.rsk` file.
+- The lighter copy keeps energies, starting and final geometries and conformer coordinates. It omits intermediate optimization and reaction path coordinates, gradients, Hessians, vibrational modes, small bond orders and unpinned orbital coefficients. Imported results retain their usual storage settings.
 
 ## Platforms and licence
 

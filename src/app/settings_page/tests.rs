@@ -1210,6 +1210,55 @@ async fn manual_settings_snapshots() {
 }
 
 #[test]
+fn changing_and_resetting_energy_units_edit_two_drawings_only_on_request() {
+    let mut app = app();
+    app.tab.busy = false;
+    let original = crate::app::clipboard::energy_profile_scheme();
+    app.show_opened(original.clone(), Some("first.rsk".into()));
+    app.add_tab();
+    app.show_opened(original.clone(), Some("second.rsk".into()));
+    assert_eq!(app.strip().count(), 2);
+    let _ = app.settings_action(Action::EnergyUnit(EnergyUnit::KjPerMol));
+    assert!(app.strip().all(|tab| !tab.dirty() && tab.doc == original));
+    let groups = app.settings_groups(Section::Calculations);
+    let detail = &groups[0]
+        .1
+        .iter()
+        .find(|item| item.name == "Linked energy profile units")
+        .unwrap()
+        .detail;
+    assert!(detail.contains("first.rsk (1)") && detail.contains("second.rsk (1)"));
+    drop(groups);
+    let _ = app.settings_action(Action::UpdateProfileUnits);
+    assert!(app.strip().all(|tab| {
+        tab.dirty()
+            && tab
+                .doc
+                .graphics
+                .last()
+                .unwrap()
+                .energy_profile
+                .as_ref()
+                .unwrap()
+                .unit
+                == EnergyUnit::KjPerMol
+    }));
+    let _ = app.settings_action(Action::Restore(Section::Calculations));
+    assert_eq!(app.appearance.energy_unit, EnergyUnit::KcalPerMol);
+    assert!(app.strip().all(|tab| {
+        tab.profiles_for_energy_unit(app.appearance.energy_unit)
+            .len()
+            == 1
+    }));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, original);
+    app.select_tab(0);
+    assert!(app.dirty());
+    let _ = app.update(Message::Undo);
+    assert!(app.strip().all(|tab| !tab.dirty() && tab.doc == original));
+}
+
+#[test]
 fn energy_unit_defaults_persists_and_restores() {
     let legacy: Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(legacy.energy_unit, EnergyUnit::KcalPerMol);

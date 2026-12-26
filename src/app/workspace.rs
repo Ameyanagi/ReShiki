@@ -837,6 +837,11 @@ impl App {
         let name = crate::branding::NAME;
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
+        let search_label = if drawing {
+            "Search commands, structures and names"
+        } else {
+            "Search 3D Studio commands"
+        };
         let bar = row![
             hover_hint(
                 reshiki::accessibility::button(
@@ -873,13 +878,13 @@ impl App {
             ),
             icon_button(
                 Icon::Save,
-                keyed("Save", &Message::Save),
+                keyed(if drawing { "Save" } else { "Save structure and input setup" }, &Message::Save),
                 Some(Message::Save),
                 false
             ),
             icon_button(
                 Icon::SaveAs,
-                keyed(super::files::SAVE_AS, &Message::SaveAs),
+                keyed(if drawing { super::files::SAVE_AS } else { "Save structure and input setup as…" }, &Message::SaveAs),
                 Some(Message::SaveAs),
                 false
             ),
@@ -915,7 +920,7 @@ impl App {
             hover_hint(
                 reshiki::accessibility::button(
                     "header-search",
-                    format!("Search commands, structures and names; {search_keys}"),
+                    format!("{search_label}; {search_keys}"),
                     canvas(Glyph(Icon::Search, true)).width(24).height(24),
                 )
                 .width(36)
@@ -923,7 +928,7 @@ impl App {
                 .padding(6)
                 .style(control(self.commands.open))
                 .on_press(search.clone()),
-                keyed("Search commands, structures and names", &search),
+                keyed(search_label, &search),
                 tooltip::Position::Bottom,
             ),
             drawing.then(|| self.check_button()),

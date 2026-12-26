@@ -2377,3 +2377,95 @@ fn a_periodic_output_keeps_its_last_geometry_and_cell_through_save() {
     );
     assert_keeps_frame(&app.tab.doc, 0, 1);
 }
+
+#[test]
+fn download_names_reopen_as_native_drawings() {
+    let mut drawing = Document::default();
+    drawing.add_atom("O", Point::default());
+    for (input, expected) in [
+        ("scheme", "scheme.rsk"),
+        ("scheme.v2", "scheme.v2.rsk"),
+        ("scheme.mol", "scheme.mol.rsk"),
+        ("scheme.RSK", "scheme.RSK"),
+    ] {
+        let name = native_drawing_name(input);
+        assert_eq!(name, expected);
+        let Prepared::Native(opened, _) =
+            prepare(std::path::Path::new(&name), drawing.file_json().unwrap()).unwrap()
+        else {
+            panic!("wrong reader for {name}");
+        };
+        assert_eq!(opened.atoms[0].element, "O");
+    }
+}
+
+#[tokio::test]
+async fn browser_ownership_uses_entry_identity_and_propagates_comparison_failure() {
+    type Handle = (&'static str, usize);
+    async fn same_entry(a: &Handle, b: &Handle) -> Result<bool, String> {
+        Ok(a.1 == b.1)
+    }
+    let open = vec![(TabId(1), ("scheme.rsk", 1)), (TabId(2), ("scheme.rsk", 2))];
+    for (entry, owner) in [(2, Some(TabId(2))), (3, None)] {
+        assert_eq!(
+            browser_owner(&("scheme.rsk", entry), open.clone(), same_entry).await,
+            Ok(owner)
+        );
+    }
+    let failed = browser_owner(&("scheme.rsk", 3), open, async |_, _| Err("offline".into())).await;
+    assert_eq!(failed, Err("offline".into()));
+}
+
+#[tokio::test]
+async fn save_as_refuses_an_owned_file_and_offers_to_switch_without_writing() {
+    use crate::app::prompt::{Answer, Prompt};
+    use iced::futures::StreamExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("owner.rsk");
+    std::fs::write(&path, b"original bytes").unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let (mut app, _) = App::new();
+    app.tab.path = Some(path.clone());
+    let owner = app.tab.id;
+    app.add_tab();
+    let source = app.tab.id;
+    let before = app.tab.doc.clone();
+    app.tab.doc.add_atom("O", Point::default());
+    app.changed(before);
+
+    for (destination, answer) in [
+        (path.clone(), Answer::Cancel),
+        (sub.join("../owner.rsk"), Answer::Save),
+    ] {
+        let _ = app.update(Message::SaveAs);
+        let task = app.update(Message::SaveAsPicked(
+            source,
+            app.tab.file_epoch,
+            Ok(Some(destination)),
+        ));
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"original bytes");
+        assert_eq!(app.tab.id, source);
+        assert!(app.dirty() && app.tab.path.is_none());
+        assert!(!app.file_io.saving && app.pending.is_none());
+        assert!(
+            matches!(&app.prompt, Some(Prompt::SaveConflict { owner: id, name }) if *id == owner && name == "owner.rsk")
+        );
+        let _ = app.update(Message::Prompt(answer));
+        assert_eq!(
+            app.tab.id,
+            if answer == Answer::Save {
+                owner
+            } else {
+                source
+            }
+        );
+    }
+}

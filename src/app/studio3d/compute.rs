@@ -322,7 +322,7 @@ impl XtbMethod {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComputeTask {
     SinglePoint,
     GeometryOpt,
@@ -943,8 +943,26 @@ impl ComputeResult {
         if self.task == ComputeTask::Neb {
             format!("image {}", index + 1)
         } else {
-            format!("frame {index}")
+            format!("frame {}", index + 1)
         }
+    }
+
+    pub(super) fn frame_position(&self) -> String {
+        let kind = if self.task == ComputeTask::Neb {
+            "Image"
+        } else {
+            "Frame"
+        };
+        format!("{kind} {} of {}", self.active_frame + 1, self.frames.len())
+    }
+
+    pub(super) fn frame_status(&self) -> String {
+        let state = if self.applied_frame == Some(self.active_frame) {
+            "Applied"
+        } else {
+            "Preview"
+        };
+        format!("{} · {state}", self.frame_position())
     }
 
     pub(super) fn is_local_preview(&self) -> bool {

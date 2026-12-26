@@ -5,6 +5,7 @@ mod copied_groups;
 mod fragments;
 mod neb;
 mod periodic_frames;
+mod trajectory;
 mod transfer;
 
 use super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
@@ -560,7 +561,13 @@ fn applying_the_initial_frame_leaves_undo_empty_and_the_next_frame_usable() {
     handle_studio_local_action(&mut studio, Action::Undo);
     assert_eq!(studio.structure, original);
     assert!(!studio.is_dirty() && !studio.can_undo());
-    assert!(studio.compute_result.is_none());
+    let result = studio.compute_result.as_ref().unwrap();
+    assert_eq!(result.applied_frame, Some(0));
+    assert_eq!(result.active_frame, 1);
+    assert_eq!(
+        studio.compute_source_state_id,
+        Some(studio.geometry_state_id)
+    );
 }
 
 #[test]
@@ -918,6 +925,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         reshiki::canvas_theme::ColorTheme::default(),
         384.,
         false,
+        None,
         &mlip,
         None,
         None,
@@ -1040,7 +1048,7 @@ fn overlapping_save_clears_other_tabs_pending_close() {
     app.file_io.saving = true;
     app.file_io.saving_tab = Some(tab_a);
     app.pending = Some(crate::app::Pending::CloseTab(tab_b));
-    let _ = app.save_studio3d_document(false);
+    let _ = app.save_studio3d_document(false, None);
     assert!(
         app.pending.is_none(),
         "overlapping save from another tab must clear pending close"
@@ -2183,6 +2191,61 @@ fn check_water_frequencies(mut cfg: ComputeConfig) {
         assert_eq!(result.enthalpy_correction_ev.is_none(), frozen);
         assert_eq!(result.gibbs_correction_ev.is_none(), frozen);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ssh_submission_is_single_flight_per_tab_and_keeps_the_receipt_after_polling() {
+    use super::Action;
+    use crate::app::Message;
+    let (mut app, _) = crate::app::App::new();
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let id = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.structure = Structure::preset(Preset::Ethanol);
+    studio.input.format = InputFormat::Orca;
+    studio.hpc.ssh_host = "test.invalid".into();
+    studio.mark_saved();
+
+    // Count tasks without polling their futures. No remote command can run.
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    let reply = |action| Message::Tab(id, Box::new(Message::Studio3d(action)));
+    let _ = app.update(reply(Action::HpcQueuePolled(id, Ok("queue".into()))));
+    assert!(app.tab.studio3d.as_ref().unwrap().hpc_submitting);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.select_tab(app.tab_index(id).unwrap());
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 0);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(reply(Action::HpcSubmitted(
+        id,
+        Ok("Submitted job 42".into()),
+    )));
+    let _ = app.update(reply(Action::HpcQueuePolled(id, Ok("running".into()))));
+    assert_eq!(app.tab.id, drawing);
+    let studio = app.studio3d_for_tab_mut(id).unwrap();
+    assert!(!studio.hpc_submitting);
+    assert_eq!(studio.hpc_receipt, "Submitted job 42");
+    assert_eq!(studio.hpc_queue_output, "running");
+
+    app.select_tab(app.tab_index(id).unwrap());
+    let _ = app.studio3d_action(Action::BatchAddCurrent);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().batch_queue.len(), 1);
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 0);
+    let _ = app.update(reply(Action::HpcSubmitted(id, Err("Timeout".into()))));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.hpc_submitting);
+    assert!(studio.status.contains("Timeout"));
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    let _ = app.close_active_tab();
+    assert_eq!(app.tab.id, drawing);
+    let _ = app.update(reply(Action::HpcSubmitted(
+        id,
+        Ok("Submitted job 43".into()),
+    )));
+    assert!(app.status.contains("Submitted job 43"));
+    assert!(!app.error);
 }
 
 #[test]
@@ -3396,6 +3459,15 @@ fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
     assert_eq!(app.tab.id, second_tab);
     assert_eq!(app.strip().count(), 2);
 
+    // A blank tab must not intercept a switch to a workspace already open.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, first_tab);
+    assert!(!app.active_is_studio3d());
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, second_tab);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.strip().count(), 2);
+
     // Populate both tabs so neither is blank: toggling switches between them without duplicates.
     app.tab
         .studio3d
@@ -3408,6 +3480,12 @@ fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
     assert_eq!(app.tab.id, first_tab);
     assert_eq!(app.strip().count(), 2);
 
+    // Reopen the populated Studio from a blank drawing without replacing it.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().structure.atoms.len(), 1);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, first_tab);
     app.tab.doc.add_atom("N", Point::new(0., 0.));
     let _ = app.studio3d_action(super::Action::ToggleStudio);
     assert!(app.active_is_studio3d());

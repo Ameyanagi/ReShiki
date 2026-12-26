@@ -579,7 +579,7 @@ async fn studio_save_reuses_the_exact_opened_path_for_both_suffixes() {
         };
         app.open_studio3d_from_file(opened, text);
         assert_eq!(app.tab.display_path(), Some(path.as_path()));
-        let task = app.save_studio3d_document(false);
+        let task = app.save_studio3d_document(false, None);
         let mut stream = iced_runtime::task::into_stream(task).unwrap();
         while let Some(action) = stream.next().await {
             if let iced_runtime::Action::Output(message) = action {
@@ -3492,4 +3492,51 @@ fn a_detached_flat_drawing_keeps_its_site_for_unsent_branches_but_reprojects_mov
             }
         }
     }
+}
+
+#[test]
+fn unchanged_linked_update_preserves_appearance_and_clean_drawing() {
+    use reshiki::models3d::{Look, Style};
+    for preset in [Preset::Ethanol, Preset::NaCl] {
+        for style in Style::ALL {
+            let (mut app, _) = App::new();
+            let _ = app.studio3d_action(Action::OpenNewTab);
+            let _ = app.studio3d_action(Action::LoadPreset(preset));
+            let _ = app.studio3d_action(Action::SendTo2d);
+            let model = &mut app.tab.doc.models[0];
+            model.style = style;
+            model.look = Look::Glossy;
+            model.copy_opacity = 0.75;
+            let atom = model.linked_atoms[0];
+            app.tab.saved = app.tab.doc.clone();
+            app.tab.forget_unsaved();
+            assert!(!app.dirty());
+            let _ = app.studio3d_action(Action::OpenLinkedModel(atom));
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(studio.copy_opacity, 0.75);
+            assert_eq!(studio.look, Look::Glossy);
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_eq!(
+                app.tab.doc.file_json().unwrap(),
+                app.tab.saved.file_json().unwrap(),
+                "{preset:?} {style:?}"
+            );
+            assert!(!app.dirty());
+        }
+    }
+}
+
+#[test]
+fn standalone_studio_sends_to_last_drawing_and_keeps_the_other_one_clean() {
+    let (mut app, _) = App::new();
+    let first = app.tab.id;
+    app.add_tab();
+    let second = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    assert_eq!(app.studio_send_target(None), app.tab_index(second));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, second);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert!(!app.strip().find(|t| t.id == first).unwrap().dirty());
 }

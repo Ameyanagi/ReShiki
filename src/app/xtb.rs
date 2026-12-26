@@ -128,7 +128,7 @@ pub(crate) enum Entry {
     OptimizeGfn2,
     /// Calculate energy with a method that gives molecular orbitals.
     Orbitals,
-    /// ⌘R: the last calculation again, on the selected molecule.
+    /// ⌘R runs the current setup on the selection.
     Rerun,
 }
 

@@ -213,7 +213,7 @@ fn mlip_worker_cell_relaxation_holds_frozen_fractional_coordinates() {
     assert_eq!(res.frames[0].fmax_ev_a, Some(0.));
     for drift in [frame(sheared, s.atoms[0].xyz), frame(input, [1.1, 2., 3.])] {
         let err = parse_worker_output(&s, &cfg, &format!("{valid}\n{drift}")).unwrap_err();
-        assert!(err.contains("Frame 1: frozen atom drifted"), "{err}");
+        assert!(err.contains("Frame 2: frozen atom drifted"), "{err}");
     }
 }
 

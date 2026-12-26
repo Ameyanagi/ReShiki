@@ -1,8 +1,8 @@
 //! Camera, scene cache and pointer interaction for the Studio 3D viewport.
 //!
 //! Default ergonomics:
-//! - Arrow (`Select`): Left-drag orbits 3D view, Left-click selects atom(s)
-//! - `BoxSelect` (`S`/`V`) & `Lasso` (`L`): Square marquee or freehand EvenOdd lasso
+//! - `Select` (`V`): Left-drag orbits 3D view, Left-click selects atom(s)
+//! - `BoxSelect` (`S`) & `Lasso` (`L`): Square marquee or freehand EvenOdd lasso
 //! - Middle-drag (scroll wheel click): Pans the 3D view from any tool
 //! - Right-click: Opens native ReShiki context menu at cursor (never mutates atoms)
 mod draw;
@@ -633,6 +633,7 @@ pub(super) type GroupPreview = (
 
 pub(super) struct Viewport<'a> {
     pub structure: &'a Structure,
+    pub measurement_structure: &'a Structure,
     pub state_id: u64,
     pub image_owner: u64,
     pub scope: (u64, u64),

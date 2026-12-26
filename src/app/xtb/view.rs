@@ -22,7 +22,7 @@ pub(super) fn label<'a>(content: &'a str) -> Element<'a, Message> {
 }
 
 /// The molecule Setup, resolved once for its card, its Run footer and the
-/// Results bar's Rerun.
+/// Results bar's Run current setup.
 pub(super) struct Setup<'a> {
     /// The card's settings at the drawing's level; a search's xTB
     /// minimizer sets the method.
@@ -83,7 +83,13 @@ pub(super) fn run_footer<'a>(
         .spacing(10)
         .align_y(Alignment::Center),
     ]
-    .push(blocked.map(|reason| line(reason, Tone::Muted)))
+    .push(blocked.map(|reason| {
+        reshiki::accessibility::status(
+            format!("{id}-blocked"),
+            reason.clone(),
+            line(reason, Tone::Muted),
+        )
+    }))
     .spacing(4)
     .into()
 }
@@ -204,33 +210,68 @@ impl App {
             || self.xtb_can_show()
     }
 
-    /// Edit setup and Rerun above Results, whose headline names the level.
+    /// Repeating a result uses its recorded settings, independently of the
+    /// card and the current selection's fixed atoms.
     fn xtb_results_bar(&self) -> Element<'_, Message> {
-        let rerun = match self.xtb_selected_reaction() {
-            _ if self.xtb_scheme_selection() || self.xtb_scheme_selected() => None,
-            Some(arrow) => Some(self.xtb_can_calculate_reaction(arrow)),
-            None => Some(
-                self.tab.xtb.run.is_none() && !self.tab.busy && self.xtb_setup().blocked.is_none(),
-            ),
-        };
-        let keys = super::rerun_keys();
-        row![
+        let mut actions = row![
             accessible_command("xtb-edit-setup", "Edit the calculation setup", "Edit setup")
                 .on_press(Message::Xtb(Action::Setup(true))),
         ]
-        .push(rerun.map(|ready| {
-            hover_hint(
-                accessible_command("xtb-rerun", "Run again with this setup", "Rerun")
-                    .on_press_maybe(
-                        ready.then_some(Message::Xtb(Action::Entry(super::Entry::Rerun))),
-                    ),
-                format!("Rerun ({keys})"),
-                tooltip::Position::Top,
-            )
-        }))
         .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
+        .align_y(Alignment::Center);
+        let scheme = self.xtb_scheme_selection() || self.xtb_scheme_selected();
+        let reaction = self.xtb_selected_reaction();
+        let idle = !self.xtb_running()
+            && self.xtb_drawing_idle()
+            && !self.tab.xtb.energy_state.in_progress();
+        if !scheme
+            && reaction.is_none()
+            && self.xtb_failed().is_none()
+            && let Some(shown) = self.xtb_shown()
+            && !shown.stale
+            && shown.repeatable()
+            && !super::conformers::is_search(&shown.stored.result)
+            && let reshiki::qcdata::Settings::Xtb(settings) = &shown.stored.result.settings
+            && engine_missing(settings.method).is_none()
+        {
+            actions = actions.push(
+                accessible_command(
+                    "xtb-repeat-result",
+                    "Repeat this result with its saved settings on the current geometry",
+                    "Repeat this result",
+                )
+                .on_press_maybe(idle.then(|| super::palette::Action::Recalculate.into())),
+            );
+        }
+        let mut blocked = None;
+        if !scheme {
+            let ready = match reaction {
+                Some(arrow) => self.xtb_can_calculate_reaction(arrow),
+                None => {
+                    blocked = self.xtb_setup().blocked;
+                    idle && blocked.is_none()
+                }
+            };
+            let hint = format!("Run current setup ({})", super::rerun_keys());
+            actions = actions.push(hover_hint(
+                accessible_command("xtb-rerun", hint.clone(), "Run current setup").on_press_maybe(
+                    ready.then_some(Message::Xtb(Action::Entry(super::Entry::Rerun))),
+                ),
+                hint,
+                tooltip::Position::Top,
+            ));
+        }
+        column![actions.wrap().vertical_spacing(6)]
+            .push(blocked.map(|reason| {
+                let reason = format!("Current setup · {reason}");
+                reshiki::accessibility::status(
+                    "xtb-rerun-blocked",
+                    reason.clone(),
+                    line(reason, Tone::Muted),
+                )
+            }))
+            .spacing(4)
+            .into()
     }
 
     /// The molecule Setup, resolved once.
@@ -304,10 +345,11 @@ impl App {
             && let Some(reason) = super::unavailable()
         {
             // Stored results stay readable in builds that cannot calculate.
-            return container(text(reason).size(12))
-                .padding(10)
-                .width(WIDE)
-                .into();
+            return reshiki::accessibility::status(
+                "xtb-run-blocked",
+                reason,
+                container(text(reason).size(12)).padding(10).width(WIDE),
+            );
         }
         let idle = self.tab.xtb.run.is_none();
         let settings = &setup.settings;

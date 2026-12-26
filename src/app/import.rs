@@ -166,6 +166,7 @@ enum Kind {
     Drawing,
     /// A native drawing.
     Document,
+    StudioDocument,
     /// A calculation input or output, which opens in its own tab.
     Calculation,
     Unsupported,
@@ -184,7 +185,9 @@ pub(super) fn unsupported_file(path: &Path) -> String {
 }
 fn kind(path: &Path) -> Kind {
     let extension = extension(path);
-    if let Some((_, format)) = STRUCTURES.iter().find(|(e, _)| *e == extension) {
+    if super::studio3d::is_studio3d_path(path) {
+        Kind::StudioDocument
+    } else if let Some((_, format)) = STRUCTURES.iter().find(|(e, _)| *e == extension) {
         Kind::Structure(format)
     } else if let Some(format) =
         reshiki::compatibility::file_format(path).filter(|f| reshiki::crystal::is_crystal_format(f))
@@ -220,6 +223,10 @@ fn describe(paths: &[PathBuf]) -> String {
 enum Plan {
     /// The files this tab can import; any others are skipped.
     Insert(Vec<PathBuf>),
+    Studio {
+        path: PathBuf,
+        new_tab: bool,
+    },
     /// Drawings and calculations, each opened in a tab.
     Open(Vec<PathBuf>),
     Reject(String),
@@ -245,7 +252,7 @@ fn plan(paths: &[PathBuf], into_tab: bool) -> Plan {
         .cloned()
         .collect();
     let opens = |p: &PathBuf| match kind(p) {
-        Kind::Calculation => true,
+        Kind::Calculation | Kind::StudioDocument => true,
         Kind::Document => !into_tab,
         _ => false,
     };
@@ -254,6 +261,9 @@ fn plan(paths: &[PathBuf], into_tab: bool) -> Plan {
     match paths.iter().find(|p| kind(p) == Kind::Unsupported) {
         Some(path) if all_open => Plan::Reject(unsupported_file(path)),
         _ if all_open => Plan::Open(supported),
+        _ if supported.iter().any(|p| kind(p) == Kind::StudioDocument) => {
+            Plan::Reject("Open Studio files apart from files to insert".into())
+        }
         _ if calculations => {
             Plan::Reject("Open calculation files apart from structures and pictures".into())
         }
@@ -272,6 +282,14 @@ impl Plan {
     fn label(&self) -> String {
         match self {
             Plan::Insert(paths) => format!("Drop to insert · {}", describe(paths)),
+            Plan::Studio { path, new_tab } => {
+                let target = if *new_tab {
+                    "a new Studio tab"
+                } else {
+                    "this Studio tab"
+                };
+                format!("Drop to import into {target} · {}", name(path))
+            }
             Plan::Open(paths) => format!("Drop to open · {}", describe(paths)),
             Plan::Reject(reason) => reason.clone(),
         }
@@ -395,6 +413,7 @@ async fn read(
                 vec![],
             ))
         }
+        Kind::StudioDocument => Err("Open Studio files in their own tab".into()),
         Kind::Calculation => Err("Open calculation files in their own tab".into()),
         Kind::Unsupported => Err("Unsupported file type".into()),
     }
@@ -571,6 +590,52 @@ fn unread_summary(unread: &[String]) -> String {
 }
 
 impl App {
+    pub(super) fn drop_limit(&self) -> super::files::Limit {
+        if self.active_is_studio3d() {
+            |path| match kind(path) {
+                Kind::Structure("xyz") => reshiki::qcread::MAX_FILE_BYTES as u64,
+                _ => limit(path),
+            }
+        } else {
+            limit
+        }
+    }
+
+    fn drop_error(&mut self, reason: String) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.import_failed(&reason);
+        }
+        self.error = true;
+        self.status = reason;
+        Task::none()
+    }
+
+    fn drop_plan(&self, paths: &[PathBuf], into_tab: bool) -> Plan {
+        let plan = plan(paths, into_tab);
+        let (Some(studio), Plan::Insert(_)) = (&self.tab.studio3d, &plan) else {
+            return plan;
+        };
+        if paths.iter().all(|p| kind(p) == Kind::Structure("cif")) {
+            return Plan::Open(paths.to_vec());
+        }
+        if let [path] = paths
+            && matches!(kind(path), Kind::Structure("xyz" | "poscar" | "pdb"))
+        {
+            return Plan::Studio {
+                path: path.clone(),
+                new_tab: studio.has_destination(),
+            };
+        }
+        if paths
+            .iter()
+            .any(|p| matches!(kind(p), Kind::Structure("xyz" | "poscar" | "pdb" | "cif")))
+        {
+            Plan::Reject("Drop one coordinate file at a time in Studio".into())
+        } else {
+            Plan::Reject("Drop structures and pictures on a drawing tab to insert them".into())
+        }
+    }
+
     /// Drag feedback, which never changes the drawing. The drop itself passes
     /// the same checks as other imports.
     pub(super) fn import_drag(&mut self, action: Action) -> Task<Message> {
@@ -744,10 +809,14 @@ impl App {
                     Message::Imports(Action::Read(ticket, files))
                 });
             }
-            Action::Files(paths) => match plan(&paths, false) {
-                Plan::Reject(reason) => {
-                    self.error = true;
-                    self.status = reason;
+            Action::Files(paths) => match self.drop_plan(&paths, false) {
+                Plan::Reject(reason) => return self.drop_error(reason),
+                Plan::Studio { path, .. } => {
+                    let ticket = self.begin_read();
+                    let files = super::files::read_import_paths(vec![path], self.drop_limit());
+                    return Task::perform(files, move |files| {
+                        Message::Imports(Action::Read(ticket, files))
+                    });
                 }
                 Plan::Open(paths) => return super::files::open_paths(paths),
                 Plan::Insert(insert) => {
@@ -772,9 +841,13 @@ impl App {
                     });
                 }
             },
-            Action::Read(_, Err(error)) => {
-                self.error = true;
-                self.status = error;
+            Action::Read(_, Err(error)) => return self.drop_error(error),
+            Action::Read(ticket, Ok((_, unread)))
+                if self.active_is_studio3d() && !unread.is_empty() =>
+            {
+                if ticket.epoch == self.tab.file_epoch {
+                    return self.drop_error(unread_summary(&unread));
+                }
             }
             // Cancelled, or nothing could be read: say why, change nothing.
             Action::Read(ticket, Ok((files, unread))) if files.is_empty() => {
@@ -838,17 +911,44 @@ impl App {
                 }
                 // Unread files were part of a multi-file batch; keep native
                 // drawings on the insert path so unread errors stay reported.
-                match plan(&paths, ticket.into_tab || !unread.is_empty()) {
+                match self.drop_plan(&paths, ticket.into_tab || !unread.is_empty()) {
                     Plan::Reject(reason) => {
                         if ticket.epoch != self.tab.file_epoch {
                             return Task::none();
                         }
-                        self.error = true;
-                        self.status = if unread.is_empty() {
+                        return self.drop_error(if unread.is_empty() {
                             reason
                         } else {
                             format!("{reason} · {}", unread_summary(&unread))
+                        });
+                    }
+                    Plan::Studio { .. } => {
+                        if ticket.epoch != self.tab.file_epoch {
+                            return Task::none();
+                        }
+                        let tab = self.tab.id;
+                        let (Some(studio), Some(file)) = (self.tab.studio3d.as_mut(), files.pop())
+                        else {
+                            return self.drop_error(
+                                "Open a Studio tab and drop one structure file.".into(),
+                            );
                         };
+                        studio.begin_import();
+                        return Task::perform(
+                            async move {
+                                reshiki::task::spawn_blocking(move || {
+                                    super::studio3d::prepare_import(file.path, file.contents)
+                                })
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .map(Some)
+                            },
+                            move |result| {
+                                Message::Studio3d(super::studio3d::Action::ImportedFile(
+                                    tab, result,
+                                ))
+                            },
+                        );
                     }
                     Plan::Open(_) => {
                         let task = super::files::open_picked(
@@ -1325,7 +1425,14 @@ impl App {
             .first()
             .is_some_and(|path| path.as_os_str().is_empty())
         {
-            let label = if empty_drawing {
+            let label = if let Some(studio) = &self.tab.studio3d {
+                if studio.has_destination() {
+                    "Drop to open a document or import coordinates in a new Studio tab"
+                } else {
+                    "Drop to open a document or import coordinates in this Studio tab"
+                }
+                .into()
+            } else if empty_drawing {
                 "Drop to open".into()
             } else {
                 unnamed_label(hovered.len())
@@ -1339,7 +1446,13 @@ impl App {
                 "Drop to choose a crystal or an isolated molecule".into(),
             );
         }
-        let plan = plan(hovered, false);
+        if hovered.iter().all(|p| kind(p) == Kind::StudioDocument) {
+            return (
+                false,
+                format!("Drop to open in Studio · {}", describe(hovered)),
+            );
+        }
+        let plan = self.drop_plan(hovered, false);
         let label = match &plan {
             Plan::Reject(reason) => return (true, reason.clone()),
             // An empty drawing is replaced by what is dropped.

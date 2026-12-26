@@ -372,7 +372,7 @@ fn series_axis(images: bool, count: usize) -> String {
     if images {
         format!("Images 1..{count}")
     } else {
-        format!("Frames 0..{}", count.saturating_sub(1))
+        format!("Frames 1..{count}")
     }
 }
 
@@ -1004,7 +1004,7 @@ impl<Message> canvas::Program<Message> for RdfChart {
 }
 
 #[test]
-fn analyze_axes_number_neb_images_from_one_and_trajectory_frames_from_zero() {
+fn analyze_axes_number_neb_images_and_trajectory_frames_from_one() {
     assert_eq!(series_axis(true, 9), "Images 1..9");
-    assert_eq!(series_axis(false, 9), "Frames 0..8");
+    assert_eq!(series_axis(false, 9), "Frames 1..9");
 }

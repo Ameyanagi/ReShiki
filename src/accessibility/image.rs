@@ -1,4 +1,4 @@
-//! A picture that screen readers name. It takes no focus and no actions.
+//! Read-only content with a screen reader description. It takes no focus or actions.
 use super::{Node, Role};
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, renderer,
@@ -10,18 +10,50 @@ pub fn image<'a, Message: 'a>(
     name: impl Into<String>,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    Element::new(Image {
+    Element::new(Description {
+        role: Role::Image,
         id: id.into(),
         name: name.into(),
         content: content.into(),
     })
 }
-struct Image<'a, Message> {
+pub fn static_text<'a, Message: 'a>(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(Description {
+        role: Role::StaticText,
+        id: id.into(),
+        name: name.into(),
+        content: content.into(),
+    })
+}
+pub fn status<'a, Message: 'a>(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    // A cleared status has no announcement. An unnamed node would invalidate
+    // the entire native accessibility tree, including the focused input.
+    let name = name.into();
+    if name.trim().is_empty() {
+        return content.into();
+    }
+    Element::new(Description {
+        role: Role::Status,
+        id: id.into(),
+        name,
+        content: content.into(),
+    })
+}
+struct Description<'a, Message> {
+    role: Role,
     id: String,
     name: String,
     content: Element<'a, Message>,
 }
-impl<Message> Widget<Message, Theme, Renderer> for Image<'_, Message> {
+impl<Message> Widget<Message, Theme, Renderer> for Description<'_, Message> {
     fn tag(&self) -> tree::Tag {
         self.content.as_widget().tag()
     }
@@ -78,7 +110,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Image<'_, Message> {
             &mut Node {
                 id: self.id.clone(),
                 name: self.name.clone(),
-                role: Role::Image,
+                role: self.role,
                 enabled: true,
                 focused: false,
                 checked: None,

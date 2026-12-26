@@ -1,0 +1,24 @@
+---
+section: Fixes
+issues: []
+---
+
+- A new Studio tab offers a starter structure, direct carbon placement, the element picker and import.
+- Studio prevents duplicate SSH submissions while a job or batch is being sent. Changing tabs clears focus from the remote submission controls. Checking the queue preserves the submission receipt.
+- 3D Studio distinguishes a trajectory preview from the working structure. Measurements follow the preview, and applying a frame supports Undo and Redo.
+- Studio documents keep calculation input settings. Replacing a structure clears results from the previous molecule, and Undo restores its charge and spin settings.
+- Studio preserves linked drawing styles and identifies the drawing that will receive **Send to 2D**. The browser can import Studio structures and download calculation bundles as ZIP files.
+- Studio reuses calculations while you drag coordinate sliders.
+- Browser Save updates writable Studio files. If another tab has a file open through the browser picker, Save As offers a download to protect it. Downloads keep unsaved changes marked, and embedded drawing APIs reject Studio tabs to prevent blank saves.
+- Save As checks whether another tab owns the destination. For large calculations, Return chooses **Save all**. **Save lighter copy** leaves the open results intact.
+- **Repeat this result** uses the recorded setup. **Run current setup** uses your latest choices. Changing the energy unit leaves existing figures alone until you choose **Update linked figures**.
+- Studio search and keyboard help show commands for the active workspace. Measurement, frame navigation and input export are available to keyboard and accessibility users.
+- **Publication copy** copies pictures without embedded drawing data. The Export panel identifies whether copying includes a selection or the whole drawing.
+
+![Start a structure with a preset, carbon atom, another element or an imported file](images/studio-release/start-after.png)
+
+[Previous empty tab](images/studio-release/start-before.png) · [Studio keyboard commands](images/studio-release/keys.png)
+
+![The second water frame shows the preview distance of 1.250 Å](images/studio-release/measure-after.png)
+
+[Previous import showing one frame and a distance of 0.960 Å](images/studio-release/measure-before.png)

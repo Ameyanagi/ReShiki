@@ -9,20 +9,10 @@ use reshiki::models3d;
 impl Studio {
     pub(super) fn cancel_move(&mut self, before: StudioSnapshot) {
         self.restore_snapshot(before);
-        if let Some(held) = self.suspended_calculation.take() {
-            if let Some(result) = held.result {
-                self.compute_result = Some(result);
-                self.compute_source_state_id = held.source_state_id;
-                self.pre_apply_structure = held.pre_apply_structure;
-                self.active_mode = held.active_mode;
-                self.bump_compute_rev();
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(orbitals) = held.orbitals {
-                self.restore_move_orbitals(orbitals);
-            }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(held) = self.suspended_orbitals.take() {
+            self.restore_move_orbitals(*held);
         }
-        self.sync_selection_inputs();
     }
 
     pub(super) fn activate_element(&mut self, element: String) {
@@ -183,7 +173,9 @@ impl Studio {
         let Some(target) = slider.map(f64::from).or_else(|| input.trim().parse().ok()) else {
             return;
         };
-        let before = self.snapshot();
+        // The first effective tick already owns this gesture's undo snapshot.
+        let before =
+            (slider.is_none() || self.active_slider != Some(kind)).then(|| self.snapshot());
         let (left, right) = (self.coord_end1_mode, self.coord_end2_mode);
         let applied = match coordinate {
             Bond { a, b } => self
@@ -198,8 +190,12 @@ impl Studio {
             }
         };
         if let Some(value) = slider {
-            if applied && self.structure != before.structure {
-                self.record_slider(kind, Some(before));
+            if applied
+                && before
+                    .as_ref()
+                    .is_none_or(|s| self.structure != s.structure)
+            {
+                self.record_slider(kind, before);
                 self.pending_slider_constraint = Some(coordinate);
                 match coordinate {
                     Bond { .. } => self.bond_length_input = format!("{value:.3}"),
@@ -207,7 +203,9 @@ impl Studio {
                     Dihedral { .. } => self.dihedral_input = format!("{value:.1}"),
                 }
             }
-        } else if applied {
+        } else if let Some(before) = before
+            && applied
+        {
             self.record_undo(before, true, true);
             self.sync_selection_inputs();
             self.status = match coordinate {
@@ -304,7 +302,7 @@ impl Studio {
                 }
                 // The press picks the atom. A click or Escape keeps that pick
                 // when restoring the geometry and camera frame before motion.
-                self.dragging_snapshot = Some(self.snapshot());
+                self.dragging_snapshot = Some(self.geometry_snapshot());
                 self.interaction_frame = frame;
             }
             ViewportEvent::DragAtom { index, delta_world } => {
@@ -330,19 +328,16 @@ impl Studio {
                 }
                 if moved {
                     #[cfg(not(target_arch = "wasm32"))]
-                    let orbitals = self.suspend_move_orbitals();
-                    let has_results = self.compute_result.is_some();
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let has_results = has_results || orbitals.is_some();
-                    if has_results {
-                        self.suspended_calculation = Some(Box::new(super::SuspendedCalculation {
-                            result: self.compute_result.take(),
-                            #[cfg(not(target_arch = "wasm32"))]
-                            orbitals,
-                            source_state_id: self.compute_source_state_id,
-                            pre_apply_structure: self.pre_apply_structure.take(),
-                            active_mode: self.active_mode,
-                        }));
+                    if let Some(orbitals) = self.suspend_move_orbitals() {
+                        self.suspended_orbitals = Some(Box::new(orbitals));
+                    }
+                    // Move the completed trajectory only once, on the first motion.
+                    // Cancel can unwrap the Arc without copying any frames.
+                    if let Some(result) = self.compute_result.take() {
+                        let saved = self.calculation_snapshot(std::sync::Arc::new(result));
+                        if let Some(start) = &mut self.dragging_snapshot {
+                            start.calculation = Some(saved);
+                        }
                     }
                     self.allocate_state_id(true);
                     self.invalidate_compute();
@@ -364,7 +359,8 @@ impl Studio {
                             self.status = reason;
                             return;
                         }
-                        self.suspended_calculation = None;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        self.suspended_orbitals.take();
                         let frame = self.interaction_frame;
                         self.record_undo(before, true, false);
                         self.interaction_frame = frame;
@@ -399,10 +395,10 @@ impl Studio {
                     } else {
                         SmartSelectKind::Group
                     };
-                    let result = match self.structure.smart_select(&[index], kind) {
+                    let result = match self.displayed_structure().smart_select(&[index], kind) {
                         Err(_) if kind == SmartSelectKind::Ligand => {
                             kind = SmartSelectKind::Group;
-                            self.structure.smart_select(&[index], kind)
+                            self.displayed_structure().smart_select(&[index], kind)
                         }
                         other => other,
                     };
@@ -454,9 +450,9 @@ impl Studio {
                     self.sync_selection_inputs();
                     self.status = match self.selection.len() {
                         1 => format!("Picked atom #{} — pick 1–3 more", index + 1),
-                        2 => "Editing bond length".into(),
-                        3 => "Editing bond angle".into(),
-                        _ => "Editing dihedral angle".into(),
+                        2 => "Measuring bond length".into(),
+                        3 => "Measuring bond angle".into(),
+                        _ => "Measuring dihedral angle".into(),
                     };
                 }
                 Tool::AddValence => self.add_valence(index),

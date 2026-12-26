@@ -269,7 +269,7 @@ fn studio_orbital_move_never_revives_workers_or_reuses_ids_on_commit() {
             assert!(!studio.orbital_columns().is_empty());
         }
     }
-    assert!(studio.orbitals.spectrum.is_none() && studio.suspended_calculation.is_none());
+    assert!(studio.orbitals.spectrum.is_none() && studio.suspended_orbitals.is_none());
     assert!(studio.can_undo());
     let source = studio.orbital_source();
     let (next, _) = studio.orbitals.begin(source, None);

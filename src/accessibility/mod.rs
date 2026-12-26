@@ -17,7 +17,7 @@ pub mod tree;
 
 pub use button::{Button, button};
 pub use editor::editor;
-pub use image::image;
+pub use image::{image, static_text, status};
 pub use inert::inert;
 pub use operations::{Activate, Collect, SetValue, Snapshot};
 pub use scope::{FocusControl, focus_scope, focus_scope_with};
@@ -35,6 +35,9 @@ pub enum Role {
     TextArea,
     /// A dropdown whose value is its chosen option's name.
     ComboBox,
+    /// Read-only text. Status changes are announced politely.
+    StaticText,
+    Status,
     /// A picture, named for what it shows. It takes no focus or actions.
     Image,
     /// A picture that takes keyboard focus and its own keys, such as a 3D

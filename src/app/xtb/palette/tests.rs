@@ -1343,7 +1343,7 @@ pub(in crate::app) fn large_results() -> App {
 }
 
 #[test]
-fn save_asks_once_about_large_results_and_make_lighter_drops_the_steps() {
+fn enter_saves_all_large_results_without_an_edit() {
     let mut app = large_results();
     let bytes = app.tab.doc.science.file_bytes();
     assert!(bytes > reshiki::science::LIGHTER_BYTES, "{bytes}");
@@ -1367,15 +1367,185 @@ fn save_asks_once_about_large_results_and_make_lighter_drops_the_steps() {
     assert!(app.xtb_shown().is_some_and(|shown| shown.stored.keep_full));
     app.tab.file_epoch -= 1;
 
-    let _ = app.update(Message::Prompt(Answer::Save));
-    assert!(app.xtb_shown().is_some_and(|shown| !shown.stored.keep_full));
-    assert!(app.tab.doc.science.file_bytes() < reshiki::science::LIGHTER_BYTES);
+    let revision = app.tab.revision;
+    let enter = crate::app::prompt::modal_key(
+        &iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
+        iced::keyboard::Modifiers::empty(),
+    )
+    .unwrap();
+    let _ = app.update(enter);
+    assert!(app.file_io.saving);
+    assert!(app.xtb_shown().is_some_and(|shown| shown.stored.keep_full));
+    assert_eq!(app.tab.doc.science.file_bytes(), bytes);
+    assert_eq!(app.tab.revision, revision);
 
     // Asked once per document.
-    palette(&mut app, Action::KeepFull(true));
     app.file_io.saving = false;
     let _ = app.update(Message::Save);
     assert!(app.prompt.is_none());
+}
+
+#[tokio::test]
+async fn lighter_copy_reopens_without_steps_and_leaves_the_source_and_history_intact() {
+    use iced::futures::StreamExt;
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.rsk");
+    let destination = directory.path().join("light.rsk");
+    let mut app = large_results();
+    app.tab.path = Some(source.clone());
+    let doc = app.tab.doc.clone();
+    std::fs::write(&source, doc.file_json().unwrap()).unwrap();
+    app.tab.mark_saved(doc.clone());
+    let revision = app.tab.revision;
+    let history = app.tab.history.frames();
+    for path in [&destination, &source] {
+        assert!(app.xtb_size_question(Message::SaveAsPath(path.clone())));
+        app.pending = Some(crate::app::Pending::CloseTab(app.tab.id));
+        let prompt = app.prompt.take().unwrap();
+        let action = app.xtb_size_answer(prompt, Answer::DontSave).unwrap();
+        assert!(app.pending.is_none(), "a copy cannot finish a close");
+        let mut stream = iced_runtime::task::into_stream(app.update(action)).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+        assert_eq!(app.error, path == &source, "{}", app.status);
+        assert_eq!(app.tab.path.as_ref(), Some(&source));
+        assert_eq!(app.tab.doc, doc);
+        assert!(!app.dirty());
+        assert_eq!(
+            (app.tab.revision, app.tab.history.frames()),
+            (revision, history)
+        );
+    }
+    let full = Document::from_json(&std::fs::read(source).unwrap()).unwrap();
+    let light = Document::from_json(&std::fs::read(destination).unwrap()).unwrap();
+    let original = &full.science.results[0];
+    let copy = &light.science.results[0];
+    assert!(original.keep_full && !copy.keep_full);
+    let original_path = original.result.trajectory.as_ref().unwrap();
+    let copy_path = copy.result.trajectory.as_ref().unwrap();
+    assert_eq!(copy_path.energies_hartree, original_path.energies_hartree);
+    assert!(!original_path.positions_angstrom.is_empty());
+    assert!(copy_path.positions_angstrom.is_empty());
+    assert!(!original.result.gradient_hartree_per_bohr.is_empty());
+    assert!(copy.result.gradient_hartree_per_bohr.is_empty());
+}
+
+#[tokio::test]
+async fn keep_full_edits_prompt_on_close_recover_and_follow_undo_in_both_directions() {
+    use crate::app::{Pending, tabs};
+    use iced::futures::StreamExt;
+    for keep in [false, true] {
+        let (mut app, _) = water(CalcTask::Optimize);
+        event(&mut app, path(&[&START, &MIDDLE, &MOVED]));
+        palette(&mut app, Action::KeepFull(!keep));
+        app.tab.mark_saved(app.tab.doc.clone());
+        let directory = tempfile::tempdir().unwrap();
+        let recovery = reshiki::recovery::Recovery::in_directory(directory.path()).unwrap();
+        app.tab.recovery = Some(recovery.clone());
+        app.tab.doc.science.results[0].row += 1;
+        assert!(!app.dirty(), "session row identities are transient");
+        palette(&mut app, Action::KeepFull(keep));
+        assert!(app.dirty() && app.needs_draft(&app.tab));
+        assert!(app.title().contains('•'));
+        let reopened = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(reopened.science.results[0].keep_full, keep);
+        app.request_autosave();
+        let mut stream = iced_runtime::task::into_stream(app.start_autosave()).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+        let draft: reshiki::recovery::Snapshot =
+            serde_json::from_slice(&std::fs::read(recovery.session).unwrap()).unwrap();
+        assert_eq!(draft.document.science.results[0].keep_full, keep);
+        let _ = app.update(Message::Undo);
+        assert!(!app.dirty());
+        let _ = app.update(Message::Redo);
+        assert!(app.dirty());
+        let _ = app.update(Message::Tabs(tabs::Action::Close(None)));
+        assert!(matches!(app.pending, Some(Pending::CloseTab(id)) if id == app.tab.id));
+    }
+}
+
+#[test]
+fn repeat_result_uses_saved_task_charge_and_fixed_atoms_after_edit_setup() {
+    let (mut app, oxygen) = water(CalcTask::Energy);
+    app.xtb_test_finish_energy(&START);
+    send(&mut app, XtbAction::Setup(true));
+    send(&mut app, XtbAction::Task(CalcTask::Optimize));
+    send(&mut app, XtbAction::Charge("2".into()));
+    send(&mut app, XtbAction::HoldFixed(true));
+    send(&mut app, XtbAction::Setup(false));
+    palette(&mut app, Action::Recalculate);
+    let config = &app.tab.xtb.run.as_ref().unwrap().config;
+    assert_eq!((config.task, config.charge), (CalcTask::Energy, 0));
+    assert!(config.fixed.is_empty());
+    send(&mut app, XtbAction::Cancel);
+    send(&mut app, XtbAction::Run);
+    let config = &app.tab.xtb.run.as_ref().unwrap().config;
+    assert_eq!((config.task, config.charge), (CalcTask::Optimize, 2));
+    assert_eq!(config.fixed, [oxygen]);
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test]
+#[ignore = "Opt-in inspector controls with a real renderer"]
+async fn results_buttons_distinguish_recorded_and_current_setup_and_expose_summary() {
+    use crate::app::drawing_polish_qa::Ui;
+    use reshiki::accessibility::Role;
+
+    let size = iced::Size::new(1280., 852.);
+    let mut ui = Ui::new(size, false).await;
+    for repeat in [true, false] {
+        let (mut app, oxygen) = water(CalcTask::Energy);
+        let _ = app.update(Message::WindowSize(size));
+        app.inspector_open = true;
+        app.inspector_tab = crate::app::InspectorTab::Predict;
+        app.xtb.page = super::super::Page::Xtb;
+        app.xtb_test_finish_energy(&START);
+        let snapshot = ui.semantics(&app);
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .any(|node| node.role == Role::StaticText
+                    && node.name.contains("Total energy")
+                    && node.name.contains("Eh"))
+        );
+        ui.activate(&mut app, "xtb-edit-setup");
+        send(&mut app, XtbAction::Task(CalcTask::Optimize));
+        send(&mut app, XtbAction::Charge("invalid".into()));
+        let blocked = app.xtb_setup().blocked.unwrap();
+        assert!(
+            ui.semantics(&app)
+                .nodes
+                .iter()
+                .any(|node| node.role == Role::Status && node.name == blocked)
+        );
+        send(&mut app, XtbAction::Charge("2".into()));
+        send(&mut app, XtbAction::HoldFixed(true));
+        ui.activate(&mut app, "xtb-show-results");
+        ui.activate(
+            &mut app,
+            if repeat {
+                "xtb-repeat-result"
+            } else {
+                "xtb-rerun"
+            },
+        );
+        let config = &app.tab.xtb.run.as_ref().unwrap().config;
+        if repeat {
+            assert_eq!((config.task, config.charge), (CalcTask::Energy, 0));
+            assert!(config.fixed.is_empty());
+        } else {
+            assert_eq!((config.task, config.charge), (CalcTask::Optimize, 2));
+            assert_eq!(config.fixed, [oxygen]);
+        }
+    }
 }
 
 #[test]

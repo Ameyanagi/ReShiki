@@ -386,29 +386,21 @@ impl Viewport<'_> {
             && let Some(cur) = state.cursor_pos
         {
             draw_placement_ghost(&mut frame, self, state, None, cur, accent, dark);
-        } else {
-            // Blank 3D workspace prompt + origin placement hint.
+        } else if matches!(self.tool, Tool::Atom | Tool::Fragment) {
+            // The HUD already offers the starting actions for other tools.
             let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
             let muted = if dark {
                 Color::from_rgba8(186, 198, 214, 0.78)
             } else {
                 Color::from_rgba8(78, 92, 110, 0.78)
             };
-            let msg = match self.tool {
-                Tool::Atom => format!(
-                    "Click anywhere to place {} at origin (0, 0, 0) Å",
-                    self.active_geometry
-                        .fragment_preview(self.active_element, false)
-                ),
-                Tool::Fragment => format!(
-                    "Click anywhere to place {} at origin (0, 0, 0) Å",
-                    self.active_fragment.label()
-                ),
-                _ => {
-                    "Blank 3D workspace · Pick an element/fragment to build, or load a preset above"
-                        .into()
-                }
+            let target = if self.tool == Tool::Atom {
+                self.active_geometry
+                    .fragment_preview(self.active_element, false)
+            } else {
+                self.active_fragment.label().to_owned()
             };
+            let msg = format!("Click anywhere to place {target} at origin (0, 0, 0) Å");
             frame.fill_text(Text {
                 content: msg,
                 position: center,
@@ -614,19 +606,21 @@ fn draw_measurement_overlay(
     let [pa, pb, pc, _] = points;
     let (pos, label) = match rest {
         [] => {
-            let d = vp.structure.measure_distance(*a, *b)?;
+            let d = vp.measurement_structure.measure_distance(*a, *b)?;
             let mid = Point::new((pa.x + pb.x) * 0.5 + 8.0, (pa.y + pb.y) * 0.5 - 12.0);
             (mid, format!("{d:.3} Å"))
         }
         [c] => {
-            let ang = vp.structure.measure_angle_deg(*a, *b, *c)?;
+            let ang = vp.measurement_structure.measure_angle_deg(*a, *b, *c)?;
             (
                 Point::new(pb.x + 12.0, pb.y - 16.0),
                 format!("θ = {ang:.1}°"),
             )
         }
         [c, d, ..] => {
-            let dih = vp.structure.measure_dihedral_deg(*a, *b, *c, *d)?;
+            let dih = vp
+                .measurement_structure
+                .measure_dihedral_deg(*a, *b, *c, *d)?;
             // Offset the readout perpendicular to the central bond.
             let bx = pc.x - pb.x;
             let by = pc.y - pb.y;

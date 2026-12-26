@@ -1678,6 +1678,7 @@ async fn export_destinations_are_visible_without_opening_sections_and_keep_their
     let nodes = &collect.snapshot().nodes;
     for id in [
         "export-copy-office",
+        "export-publication-copy",
         "export-figure-format",
         "export-figure",
         "export-chemical-format",
@@ -1718,6 +1719,10 @@ async fn export_destinations_are_visible_without_opening_sections_and_keep_their
         assert!(matches!(
             activate(&mut ui, "export-copy-office"),
             Some(Message::CopyForOffice)
+        ));
+        assert!(matches!(
+            activate(&mut ui, "export-publication-copy"),
+            Some(Message::InspectorAction(Action::PublicationCopy))
         ));
     }
     assert!(matches!(

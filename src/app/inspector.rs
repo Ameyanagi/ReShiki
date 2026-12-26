@@ -305,6 +305,7 @@ pub enum Action {
     /// Include the editable drawing in exports from the Export tab; `None`
     /// follows the Settings default.
     ExportEditable(Option<bool>),
+    PublicationCopy,
     /// A panel-only choice shared by Office and picture file output.
     ExportBackground(Option<crate::appearance::Background>),
     ExportModel(reshiki::model_export::Format),
@@ -543,6 +544,7 @@ impl State {
             | Action::RenumberStereoGroups
             | Action::DepthBonds
             | Action::ExportEditable(_)
+            | Action::PublicationCopy
             | Action::CopyIdentity(_)
             | Action::Isotope(_)
             | Action::IdentityCopied(..)
@@ -1075,6 +1077,7 @@ impl App {
                 self.export_tab_background = background;
                 Task::none()
             }
+            Action::PublicationCopy => self.publication_copy(),
             Action::ExportEditable(editable) => {
                 self.export_tab_editable = editable;
                 Task::none()
@@ -2943,13 +2946,9 @@ impl App {
             .extend(self.export_notices())
             .push(self.export_destinations(figure, editable))
             .push(
-                text(if self.tab.selected.is_empty() {
-                    "Copy and the files above use the full drawing."
-                } else {
-                    "Copy uses the selection · Export… saves the full drawing."
-                })
-                .size(11)
-                .style(muted_text),
+                text("Export… saves the full drawing.")
+                    .size(11)
+                    .style(muted_text),
             )
             .extend(self.model_export_controls())
             .extend(self.export_calculation())
@@ -3093,6 +3092,9 @@ impl App {
             },
         );
         let no_selection = self.tab.selected.is_empty();
+        let can_copy = clipboard && self.tab.doc.object_ids().next().is_some();
+        let scope = self.copy_scope();
+        let state = if editable { "on" } else { "off" };
         let selection_hint = "Select objects to export a part";
         let selection_label = match (self.figure_exporting, no_selection) {
             (Some(Origin::Selection), _) => "Exporting selection".into(),
@@ -3106,15 +3108,37 @@ impl App {
                     .width(Length::Fill),
                 reshiki::accessibility::button(
                     "export-copy-office",
-                    "Copy for Word & PowerPoint",
+                    format!(
+                        "Copy {scope} for Word & PowerPoint, editable drawing in pictures {state}"
+                    ),
                     text(super::workspace::keyed("Copy", &Message::Copy(false))).size(12)
                 )
                 .padding([7, 9])
                 .style(crate::appearance::primary)
+                .on_press_maybe(can_copy.then_some(Message::CopyForOffice)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text(format!(
+                "Copy {scope} · Editable drawing in pictures {state}"
+            ))
+            .size(11)
+            .style(muted_text),
+            row![
+                reshiki::accessibility::button(
+                    "export-publication-copy",
+                    format!("Publication copy of {scope}, pictures only, no editable drawing"),
+                    text("Publication copy").size(12)
+                )
+                .padding([7, 9])
+                .style(crate::appearance::secondary)
                 .on_press_maybe(
-                    (clipboard && self.tab.doc.object_ids().next().is_some())
-                        .then_some(Message::CopyForOffice)
+                    can_copy.then_some(Message::InspectorAction(Action::PublicationCopy))
                 ),
+                text(format!("{scope} · Pictures only"))
+                    .size(11)
+                    .width(Length::Fill)
+                    .style(muted_text),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -3315,6 +3339,13 @@ impl App {
             .style(muted_text),
         ]
         .spacing(6);
+        if editable {
+            options = options.push(
+                text("Editable pictures can include equipment authors and licenses. Use Publication copy for pictures only.")
+                    .size(11)
+                    .style(muted_text),
+            );
+        }
         if figure == FigureFormat::Svg {
             options = options.push(
                 checkbox(self.appearance.export_svg_live_text)

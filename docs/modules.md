@@ -10,7 +10,7 @@ explains how the crates and modules fit together.
 
 - `src/accessibility/button.rs`
 - `src/accessibility/editor.rs`: Native semantics attached to an app-owned, editable Iced text editor.
-- `src/accessibility/image.rs`: A picture that screen readers name.
+- `src/accessibility/image.rs`: Read-only content with a screen reader description.
 - `src/accessibility/inert.rs`: A drawn modal background keeps its state but receives no input or operations.
 - `src/accessibility/mod.rs`: Semantics and keyboard behavior attached to the controls that are drawn.
 - `src/accessibility/operations.rs`

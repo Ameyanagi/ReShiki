@@ -86,6 +86,7 @@ pub enum Action {
 #[derive(Debug, Default)]
 pub(super) struct State {
     pub(super) open: bool,
+    studio: bool,
     pub(super) query: String,
     /// The catalog, then rows made from this query.
     items: Vec<Command>,
@@ -312,7 +313,7 @@ impl App {
         #[cfg(test)]
         TARGET_QUERIES.with(|count| count.set(count.get() + 1));
 
-        if self.selected_model_view().is_some() {
+        if self.active_is_studio3d() || self.selected_model_view().is_some() {
             return Target::default();
         }
         let doc = &self.tab.doc;
@@ -362,6 +363,9 @@ impl App {
     }
 
     fn command_target_hint(&self, target: &Target) -> String {
+        if self.active_is_studio3d() {
+            return "3D Studio commands".into();
+        }
         if self.selected_model_view().is_some() {
             return "Acts on the selected 3D view".into();
         }
@@ -383,6 +387,9 @@ impl App {
 
     /// Why a command cannot run now; the palette shows it greyed with this.
     pub(super) fn command_unavailable(&self, command: &Command) -> Option<&'static str> {
+        if self.commands.studio != self.active_is_studio3d() {
+            return Some("The active workspace changed. Reopen search.");
+        }
         if self.selected_model_view().is_some()
             && command.need == Need::Selection
             && !matches!(&command.run, Run::Send(messages) if messages.iter().all(|message| matches!(message,
@@ -438,6 +445,13 @@ impl App {
             Need::Nothing => None,
             Need::Blocked(reason) => Some(reason),
             Need::Selection => selection_unavailable(),
+            Need::StudioSource if !self.can_open_model_in_studio() => {
+                Some("Finish the current edit or calculation first")
+            }
+            Need::StudioSource => self
+                .selected_model()
+                .is_none()
+                .then_some("Select one molecule or model first"),
             Need::LastingLayout => {
                 (self.alignment_count() < 2).then_some("Select at least two objects")
             }
@@ -649,8 +663,10 @@ impl App {
                 self.palette = None;
                 self.context_menu = None;
                 let (items, hidden_names) = catalog::for_palette(self);
+                let studio = self.active_is_studio3d();
                 let state = &mut self.commands;
                 state.open = true;
+                state.studio = studio;
                 state.query.clear();
                 state.filter = None;
                 state.viewport_height = 0.;
@@ -789,6 +805,13 @@ impl App {
         // key matches, then the rest. With no recent commands yet, Start here
         // takes their place.
         let lead: Vec<&str> = match state.recent.as_slice() {
+            [] if state.studio => vec![
+                "Import structure…",
+                "Build",
+                "Measure",
+                "Compute",
+                "Save structure",
+            ],
             [] => START_HERE.to_vec(),
             recent => recent.iter().map(String::as_str).collect(),
         };
@@ -933,7 +956,7 @@ impl App {
         if let Some(command) = extra {
             rows.push((true, command));
         }
-        if !typed.is_empty() && best < STRONG && named {
+        if !state.studio && !typed.is_empty() && best < STRONG && named {
             if reshiki::chemistry::smiles::parse(&typed).is_ok() {
                 rows.push((
                     false,
@@ -1117,6 +1140,9 @@ impl App {
                 self.imports.set_text(&smiles);
                 self.update(Message::InsertInput)
             }
+            Run::SaveAs(name) if self.active_is_studio3d() => {
+                self.save_studio3d_document(true, Some(name))
+            }
             Run::SaveAs(name) => self.save_drawing_named(name),
             Run::OpenNamed(name) => self.open_drawing_named(name),
             Run::SaveAndClose => {
@@ -1259,7 +1285,12 @@ impl App {
         } else {
             &self.commands.query
         };
-        let keys = search::rank(super::help::entries(), query, self.help_contextual()).len();
+        let keys = search::rank(
+            super::help::workspace_entries(self.commands.studio),
+            query,
+            self.help_contextual(),
+        )
+        .len();
         let active = if self.help_open {
             Some(Category::Keys)
         } else {
@@ -1319,11 +1350,11 @@ impl App {
             .align_y(Alignment::Center),
             search,
             chips,
-            self.help_open.then(
-                || text("Single letters work when Keyboard drawing (F8) is off.")
-                    .size(12)
-                    .style(muted_text)
-            ),
+            (self.help_open && !self.active_is_studio3d()).then(|| text(
+                "Single letters work when Keyboard drawing (F8) is off."
+            )
+            .size(12)
+            .style(muted_text)),
             list,
             container(detail)
                 .id("command-palette-detail")
@@ -1340,18 +1371,18 @@ impl App {
                 )
                 .on_press(Message::Updates(super::updates::Action::Show(true)))
                 .style(control(false)),
-                reshiki::accessibility::button(
+                (!self.active_is_studio3d()).then(|| reshiki::accessibility::button(
                     "help-examples",
                     "Open shortcut examples",
                     text("Examples").size(12)
                 )
                 .on_press(Message::OpenShortcutExamples)
-                .style(control(false)),
+                .style(control(false))),
             ]
             .extend(
                 super::shortcut_examples::ScanExample::ALL
                     .into_iter()
-                    .filter(|_| super::xtb::available())
+                    .filter(|_| !self.active_is_studio3d() && super::xtb::available())
                     .map(|example| {
                         reshiki::accessibility::button(
                             example.id(),
@@ -1416,7 +1447,11 @@ impl App {
         let search = reshiki::accessibility::text_input(
             SEARCH,
             format!("{name}; {}", self.command_target_hint(&target)),
-            "Commands, structures, names",
+            if state.studio {
+                "Search 3D Studio commands"
+            } else {
+                "Commands, structures, names"
+            },
             &state.query,
         )
         .style(crate::appearance::input_style)
@@ -1472,6 +1507,8 @@ impl App {
             list = list.push(
                 text(if state.hidden_query {
                     HIDDEN_COMMAND
+                } else if state.studio {
+                    "No command matches. Try measure, fit or save."
                 } else {
                     "No command matches. Try benzene, wedge, nmr or save."
                 })
@@ -1480,7 +1517,7 @@ impl App {
             );
         }
         let entry = current.and_then(|command| {
-            super::help::entries()
+            super::help::workspace_entries(self.commands.studio)
                 .iter()
                 .find(|entry| entry.name.eq_ignore_ascii_case(&command.name))
         });

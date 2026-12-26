@@ -1771,7 +1771,7 @@ pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>
             frame.dispose = gif::DisposalMethod::Background;
             encoder
                 .write_frame(&frame)
-                .map_err(|e| format!("GIF frame {idx} failed: {e}"))?;
+                .map_err(|e| format!("GIF frame {} failed: {e}", idx + 1))?;
         }
     }
     Ok(out)

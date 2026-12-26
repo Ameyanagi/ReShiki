@@ -12,7 +12,7 @@ use reshiki::qc_input::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InputFormat {
     Gaussian,
     Orca,
@@ -115,7 +115,7 @@ impl GeneratedFile {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct InputConfig {
     pub format: InputFormat,
     pub preset_name: Option<String>,
@@ -135,7 +135,6 @@ pub(super) struct InputConfig {
     pub kspacing: String,
     pub encut_ev: String,
     pub direct_coords: bool,
-    pub active_file: usize,
 }
 
 impl Default for InputConfig {
@@ -159,7 +158,6 @@ impl Default for InputConfig {
             kspacing: "0.25".into(),
             encut_ev: "520".into(),
             direct_coords: true,
-            active_file: 0,
         };
         if let Some(first) = qc_input::recommended_templates(QcProgram::Gaussian)
             .into_iter()
@@ -184,7 +182,6 @@ impl InputConfig {
         self.memory_gb = template.memory_gb;
         self.extra = template.extra.clone();
         self.solvation = template.solvation;
-        self.active_file = 0;
         if let Some(program) = self.format.qc_program() {
             self.method_program = program;
         }
@@ -197,7 +194,6 @@ impl InputConfig {
     ) -> Result<(), String> {
         let Some(program) = fmt.qc_program() else {
             self.format = fmt;
-            self.active_file = 0;
             return Ok(());
         };
         if let Some(name) = self.preset_name.clone() {
@@ -215,7 +211,6 @@ impl InputConfig {
         let switched = qc_input::switch_method(self.method_program, program, &self.method)
             .map_err(|e| e.to_string())?;
         self.format = fmt;
-        self.active_file = 0;
         if program == QcProgram::Gamess
             && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
         {
@@ -261,10 +256,8 @@ impl InputConfig {
             && self.format != InputFormat::ExtXyz
         {
             self.format = InputFormat::Vasp;
-            self.active_file = 0;
         } else if structure.cell.is_none() && self.format.is_periodic_code() {
             self.format = InputFormat::Gaussian;
-            self.active_file = 0;
         }
     }
 
@@ -1646,12 +1639,52 @@ pub(super) fn write_extxyz(structure: &Structure) -> String {
     out
 }
 
-fn safe_stem(name: &str) -> String {
+/// Write the whole trajectory, retaining per-frame cells and measured data.
+pub(super) fn trajectory_xyz(
+    structure: &Structure,
+    frames: &[super::compute::TrajectoryFrame],
+) -> String {
+    let mut out = String::new();
+    for frame in frames {
+        let _ = writeln!(out, "{}", frame.coords.len());
+        if let Some(cell) = frame.cell.or(structure.cell) {
+            let [[a, b, c], [d, e, f], [g, h, i]] = cell.vectors;
+            let _ = write!(
+                out,
+                "Lattice=\"{a} {b} {c} {d} {e} {f} {g} {h} {i}\" pbc=\"T T T\" "
+            );
+        }
+        out.push_str("Properties=species:S:1:pos:R:3");
+        let forces = frame.forces.len() == frame.coords.len();
+        if forces {
+            out.push_str(":forces:R:3");
+        }
+        if let Some(energy) = frame.energy_ev {
+            let _ = write!(out, " energy={energy}");
+        }
+        out.push('\n');
+        for (i, (atom, [x, y, z])) in structure.atoms.iter().zip(&frame.coords).enumerate() {
+            if let Some(mass) = atom.isotope {
+                let _ = write!(out, "{mass}");
+            }
+            let _ = write!(out, "{} {x} {y} {z}", atom.element);
+            if forces && let Some([fx, fy, fz]) = frame.forces.get(i) {
+                let _ = write!(out, " {fx} {fy} {fz}");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+pub(super) fn safe_stem(name: &str) -> String {
     let stem: String = name
         .trim()
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            if ('₀'..='₉').contains(&c) {
+                char::from(b'0' + (c as u32 - '₀' as u32) as u8)
+            } else if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                 c.to_ascii_lowercase()
             } else {
                 '_'

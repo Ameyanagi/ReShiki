@@ -53,7 +53,11 @@ impl Ui {
         ui.operate(&self.renderer, &mut operation::black_box(&mut collect));
         let snapshot = collect.snapshot().clone();
         self.cache = ui.into_cache();
-        assert!(snapshot.duplicate_ids.is_empty());
+        assert!(
+            snapshot.duplicate_ids.is_empty(),
+            "duplicate accessibility IDs: {:?}",
+            snapshot.duplicate_ids
+        );
         NativeTree::default()
             .update(&snapshot, "ReShiki", Rectangle::with_size(self.size), 2.)
             .expect("selected graphics publish a valid native tree");
@@ -1920,6 +1924,55 @@ async fn studio_worker_setup_reveals_command_and_keeps_edit_keys_in_the_field() 
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
+async fn studio_ssh_controls_discard_focus_and_delayed_activation_on_tab_switch() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Benzene),
+            Action::SelectPage(InspectorPage::Input),
+            Action::SetHpcHost("cluster.invalid".into()),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    };
+    let first = open(&mut app);
+    let second = open(&mut app);
+    for id in [
+        "studio3d-action-Submit via SSH",
+        "studio3d-action-Poll queue",
+    ] {
+        app.select_tab(app.tab_index(first).unwrap());
+        ui.focus(&app, id);
+        let stale = ui.activate_focused(&app);
+        app.select_tab(app.tab_index(second).unwrap());
+        assert!(
+            !ui.snapshot(&app)
+                .nodes
+                .iter()
+                .any(|node| node.id == id && node.focused),
+            "focus leaked across tabs for {id}"
+        );
+        let (_, messages) = ui.event(&app, key(Named::Enter, Modifiers::empty(), false));
+        assert!(
+            matches!(messages.as_slice(), [Message::ContextKey(key)] if key == "Enter"),
+            "Enter must reach the workspace after switching tabs away from {id}"
+        );
+        // Never run the SSH future. Count only tasks queued by each action.
+        assert_eq!(app.update(stale).units(), 0, "late activation of {id}");
+        ui.focus(&app, id);
+        assert_eq!(app.update(ui.activate_focused(&app)).units(), 1);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
 #[ignore = "Opt-in retained Studio worker focus and tab ownership regression"]
 async fn studio_worker_tab_return_and_same_batch_input_stay_with_their_owner() {
     use crate::app::studio3d::{Action, InspectorPage, Preset, WORKER_COMMAND_ID};
@@ -2328,6 +2381,15 @@ async fn studio_periodic_table_focus(backend: &str) {
     let _ = app.studio3d_action(Action::OpenNewTab);
     let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Build));
 
+    // Choosing the first element replaces the empty-state opener with the
+    // placement action. Enter can now place the atom without a pointer.
+    ui.focus(&app, "studio3d-empty-element");
+    for target in ["studio3d-element-C", "studio3d-place-origin"] {
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, target);
+    }
+
     for opener in ["studio3d-periodic-table", "studio3d-build-table"] {
         let _ = app.studio3d_action(Action::SetActiveElement("C".into()));
         ui.focus(&app, opener);
@@ -2388,7 +2450,7 @@ async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
     let update = "studio3d-update-2d-model";
     let empty = ui.snapshot(&app);
     let button = empty.nodes.iter().find(|n| n.id == send).unwrap();
-    assert_eq!(button.name, "Send to 2D");
+    assert_eq!(button.name, "Send to 2D · Untitled");
     assert!(!button.enabled);
     assert!(matches!(ui.activate(&app, send), operation::Outcome::None));
 
@@ -2450,6 +2512,7 @@ async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
     assert_eq!(model.style, Style::Stick);
     let frame = model.frame_positions();
     let links = model.frame_sources();
+    let update_label = format!("Update 2D model · {}", app.tab.name());
 
     app.select_tab(studio);
     let linked = ui.snapshot(&app);
@@ -2458,7 +2521,7 @@ async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
         linked
             .nodes
             .iter()
-            .any(|n| n.id == update && n.name == "Update 2D model" && n.enabled)
+            .any(|n| n.id == update && n.name == update_label && n.enabled)
     );
     let operation::Outcome::Some(style) = ui.activate(&app, "studio3d-style-Wireframe") else {
         panic!("native Studio style activation");

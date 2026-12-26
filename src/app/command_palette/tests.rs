@@ -2782,6 +2782,130 @@ fn ring_presets_have_tools_and_loose_words_find_them() {
     }
 }
 
+#[cfg(feature = "desktop-lite")]
+#[test]
+fn desktop_lite_hides_unavailable_studio_and_calculation_commands() {
+    let mut app = app();
+    app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+    app.set_selection(app.tab.doc.all_ids());
+    let entries = crate::app::help::registry::entries();
+    for name in [
+        "New blank Studio",
+        "Edit selection in 3D Studio",
+        "Run current setup",
+    ] {
+        assert!(entries.iter().all(|entry| entry.name != name));
+    }
+    for query in ["studio", "New blank Studio", "Edit selection in 3D Studio"] {
+        search(&mut app, query);
+        assert!(app.commands.hidden_query && app.commands.current().is_none());
+    }
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn studio_search_offers_linked_and_blank_tabs() {
+    use crate::app::studio3d::Action as Studio;
+
+    let mut app = app();
+    search(&mut app, "studio");
+    assert_eq!(top(&app).name, "New blank Studio");
+    let _ = app.update(Message::Commands(Action::Close));
+    app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+    app.set_selection(app.tab.doc.all_ids());
+    let source = app.tab.doc.clone();
+    search(&mut app, "studio");
+    assert_eq!(app.commands.query, "studio");
+    assert!(matches!(&top(&app).run, Run::Send(messages)
+        if matches!(messages.as_slice(), [Message::Studio3d(Studio::OpenLinkedFromSelection)])));
+    assert_eq!(app.commands.ranked()[1].name, "New blank Studio");
+    let _ = app.update(Message::Commands(Action::Submit));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(
+        studio.has_destination(),
+        "the Studio is linked to the drawing"
+    );
+    assert_eq!(app.tabs.background[0].doc, source);
+    let saved = studio.to_recovery_json().unwrap();
+    let value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert!(value["structure"]["atoms"].as_array().unwrap().len() >= 6);
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn studio_search_excludes_drawing_catalog_and_dynamic_insertions() {
+    let mut app = app();
+    run(&mut app, "New blank Studio");
+    assert!(app.active_is_studio3d());
+    let before = app.tab.doc.clone();
+    open(&mut app);
+    for name in ["Benzene", "Clean up", "Export panel", "Use 2D drawing mode"] {
+        assert!(!app.commands.catalog().iter().any(|c| c.name == name));
+    }
+    for name in [
+        "Import structure…",
+        "Measure",
+        "Analyze",
+        "Copy XYZ",
+        "Copy atoms",
+        "Paste atoms",
+        "Save structure",
+    ] {
+        row(&app, name);
+    }
+    for query in [
+        "benzene",
+        "CCO",
+        "rot 30",
+        "e other",
+        "element Pd",
+        "charge -1",
+        "ring 7",
+    ] {
+        let _ = app.update(Message::Commands(Action::Query(query.into())));
+        assert_eq!(app.commands.items.len(), app.commands.catalog, "{query}");
+    }
+    assert_eq!(app.tab.doc, before);
+}
+
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+#[test]
+fn studio_file_aliases_capture_the_active_structure_and_setup() {
+    use crate::app::studio3d::{Action as Studio, InputField};
+
+    for alias in ["w", "sav", "saveas"] {
+        let mut app = app();
+        app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+        app.set_selection(app.tab.doc.all_ids());
+        run(&mut app, "studio");
+        let _ = app.update(Message::Studio3d(Studio::InputField(
+            InputField::Method,
+            "HF-test".into(),
+        )));
+        assert!(app.dirty());
+        search(&mut app, alias);
+        assert!(matches!(&top(&app).run, Run::Send(messages)
+            if matches!((alias, messages.as_slice()), ("w", [Message::Save]) | ("sav" | "saveas", [Message::SaveAs]))));
+        for name in ["Studio Audit", "Studio Audit.rsk3d"] {
+            let query = format!(":{alias} {name}");
+            let _ = app.update(Message::Commands(Action::Query(query)));
+            assert!(matches!(&top(&app).run, Run::SaveAs(name) if name == "Studio Audit.rsk3d"));
+        }
+        let task = app.update(Message::Commands(Action::Submit));
+        assert!(!app.commands.open);
+        assert!(task.units() > 0);
+        assert_eq!(app.file_io.saving_tab, Some(app.tab.id));
+        // Simulate the picker's reply for the initial geometry. Only the Studio
+        // save path captures the changed input setup before opening the picker.
+        let _ = app.update(Message::Studio3d(Studio::SavedStudioDoc(
+            app.tab.id,
+            1,
+            Ok(Some("Studio Audit.rsk3d".into())),
+        )));
+        assert!(!app.dirty(), "{alias} saved the Studio setup");
+    }
+}
+
 #[test]
 fn named_file_aliases_keep_the_complete_suggested_native_name() {
     let mut app = app();

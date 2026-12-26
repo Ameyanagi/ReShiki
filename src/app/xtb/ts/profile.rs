@@ -154,6 +154,25 @@ fn profile(doc: &Document, id: u64) -> Option<&EnergyProfile> {
         .as_deref()
 }
 
+impl crate::app::DocumentTab {
+    /// The same linked figures are listed in Settings and edited on request.
+    pub(in crate::app) fn profiles_for_energy_unit(&self, unit: EnergyUnit) -> Vec<u64> {
+        let mut cache = self.xtb.profile_sources.borrow_mut();
+        cache.at((self.file_epoch, self.revision));
+        self.doc
+            .graphics
+            .iter()
+            .filter_map(|graphic| {
+                let profile = graphic.energy_profile.as_deref()?;
+                (profile.linked
+                    && profile.unit != unit
+                    && cache.current(&self.doc, graphic.id, profile).is_some())
+                .then_some(graphic.id)
+            })
+            .collect()
+    }
+}
+
 impl App {
     pub(in crate::app::xtb) fn note_profile_zero_reset(&mut self) {
         if !self.status.is_empty() {
@@ -399,18 +418,7 @@ impl App {
 
     pub(in crate::app) fn update_energy_profile_units(&mut self, unit: EnergyUnit) {
         self.each_tab(|app| {
-            let doc = &app.tab.doc;
-            let ids: Vec<_> = doc
-                .graphics
-                .iter()
-                .filter_map(|g| {
-                    let p = g.energy_profile.as_deref()?;
-                    (p.linked
-                        && p.unit != unit
-                        && app.xtb_placed_profile_reactions(g.id, p).is_some())
-                    .then_some(g.id)
-                })
-                .collect();
+            let ids = app.tab.profiles_for_energy_unit(unit);
             if ids.is_empty() {
                 return;
             }

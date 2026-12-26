@@ -67,9 +67,21 @@ fn normalize_pasted_captions(doc: &mut Document) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum NativeCopyScope {
+enum CopyAction {
     Selection,
-    SelectionOrDrawing,
+    Cut,
+    Image,
+    Office,
+    Publication,
+}
+
+/// Capture the scope at dispatch. Selection and panel options may change
+/// before the clipboard acknowledges the write.
+#[derive(Debug, Clone)]
+pub struct CopyReceipt {
+    pub outcome: CopyOutcome,
+    pub scope: &'static str,
+    pub publication: bool,
 }
 
 impl App {
@@ -467,24 +479,30 @@ impl App {
         image_only: bool,
         once: Option<(reshiki::export::Background, bool)>,
     ) -> Task<Message> {
-        let scope = if image_only {
-            NativeCopyScope::SelectionOrDrawing
+        let action = if cut {
+            CopyAction::Cut
+        } else if image_only {
+            CopyAction::Image
         } else {
-            NativeCopyScope::Selection
+            CopyAction::Selection
         };
-        self.copy_native_in_scope(cut, image_only, once, scope)
+        self.copy_objects(action, self.copy_pictures(once))
     }
 
-    /// Preserve the ordinary rich Office bundle, including Windows' editable
-    /// Office preview, without changing the selection to copy an entire drawing.
+    pub(super) fn copy_scope(&self) -> &'static str {
+        if self.tab.selected.is_empty() {
+            "full drawing"
+        } else {
+            "selection"
+        }
+    }
+
     pub(super) fn copy_for_office(&mut self) -> Task<Message> {
-        let pictures = self.office_copy_pictures();
-        self.copy_native_in_scope(
-            false,
-            false,
-            Some((pictures.background, pictures.editable)),
-            NativeCopyScope::SelectionOrDrawing,
-        )
+        self.copy_objects(CopyAction::Office, self.office_copy_pictures())
+    }
+
+    pub(super) fn publication_copy(&mut self) -> Task<Message> {
+        self.copy_objects(CopyAction::Publication, self.office_copy_pictures())
     }
 
     pub(super) fn office_copy_pictures(&self) -> reshiki::clipboard::Pictures {
@@ -501,30 +519,28 @@ impl App {
         self.tab.xtb.orbitals.save_snapshot(snapshot)
     }
 
-    fn copy_native_in_scope(
+    fn copy_objects(
         &mut self,
-        cut: bool,
-        image_only: bool,
-        once: Option<(reshiki::export::Background, bool)>,
-        scope: NativeCopyScope,
+        action: CopyAction,
+        pictures: reshiki::clipboard::Pictures,
     ) -> Task<Message> {
         if self.clipboard_working() {
             self.status = "A clipboard operation is already in progress".into();
             return Task::none();
         }
-        if self.tab.selected.is_empty() && scope == NativeCopyScope::Selection {
+        if self.tab.selected.is_empty() && matches!(action, CopyAction::Selection | CopyAction::Cut)
+        {
             self.status = "Select objects to copy".into();
             return Task::none();
         }
-        if scope == NativeCopyScope::SelectionOrDrawing
-            && !image_only
+        if matches!(action, CopyAction::Office | CopyAction::Publication)
             && self.tab.doc.object_ids().next().is_none()
         {
             self.status = "There is nothing to copy".into();
             return Task::none();
         }
         let snapshot = self.native_copy_snapshot();
-        let cut_ids = if cut {
+        let cut_ids = if action == CopyAction::Cut {
             reshiki::shape_text::with_texts(
                 &self.tab.doc,
                 &reshiki::arrow_labels::with_labels(&self.tab.doc, &self.tab.selected),
@@ -536,19 +552,42 @@ impl App {
         self.native_copy_busy = true;
         self.tab.clipboard_busy = true;
         self.error = false;
-        self.status = "Preparing clipboard…".into();
+        let publication = action == CopyAction::Publication;
+        let scope = self.copy_scope();
+        let editable = if pictures.editable && !publication {
+            "on"
+        } else {
+            "off"
+        };
+        self.status = format!("Preparing {scope} · Editable drawing in pictures {editable}…");
+        let engine = self.engine.clone();
         Task::perform(
-            reshiki::clipboard::copy(
-                self.engine.clone(),
-                snapshot,
-                image_only,
-                self.copy_pictures(once),
-            ),
+            async move {
+                match action {
+                    CopyAction::Cut => reshiki::clipboard::cut(engine, snapshot, pictures).await,
+                    CopyAction::Publication => {
+                        reshiki::clipboard::publication_copy(engine, snapshot, pictures).await
+                    }
+                    _ => {
+                        reshiki::clipboard::copy(
+                            engine,
+                            snapshot,
+                            action == CopyAction::Image,
+                            pictures,
+                        )
+                        .await
+                    }
+                }
+            },
             move |result| Message::ClipboardWritten {
                 epoch,
                 revision,
                 cut_ids: cut_ids.clone(),
-                result,
+                result: result.map(|outcome| CopyReceipt {
+                    outcome,
+                    scope,
+                    publication,
+                }),
             },
         )
     }
@@ -577,15 +616,23 @@ impl App {
         epoch: u64,
         revision: u64,
         cut_ids: Vec<u64>,
-        result: Result<CopyOutcome, String>,
+        result: Result<CopyReceipt, String>,
     ) {
         self.native_copy_busy = false;
         self.tab.clipboard_busy = false;
-        let outcome = match result {
-            Ok(outcome) => outcome,
+        let CopyReceipt {
+            outcome,
+            scope,
+            publication,
+        } = match result {
+            Ok(receipt) => receipt,
             Err(error) => {
                 self.error = true;
-                self.status = format!("Could not copy: {error}");
+                self.status = if cut_ids.is_empty() {
+                    format!("Could not copy: {error}")
+                } else {
+                    format!("Cut canceled · Selection kept · {error}")
+                };
                 return;
             }
         };
@@ -602,29 +649,30 @@ impl App {
             self.sync_bonds();
         }
         let action = if stale_cut {
-            "Drawing changed · Cut canceled · Previous selection copied"
+            "Drawing changed · Cut canceled · Previous selection copied".to_owned()
         } else if cut {
-            if cfg!(windows) {
-                "Selection cut · editable drawing copied"
-            } else {
-                "Selection cut · editable drawing and images copied"
-            }
+            "Selection cut".to_owned()
+        } else if publication {
+            format!("Publication copy · {scope} · Pictures only")
         } else if outcome.image_only {
-            "Image copied"
-        } else if cfg!(windows) && outcome.external_editable {
-            "Copied editable drawing · use Copy Image for a picture"
-        } else if cfg!(windows) {
-            "Copied · editable in ReShiki; use Copy Image for other apps"
-        } else if outcome.external_editable {
-            "Editable drawing and images copied"
+            format!("Copied {scope} as image")
         } else {
-            "Copied · editable in ReShiki; picture in other apps"
+            format!("Copied {scope}")
         };
-        self.status = if outcome.notices.is_empty() {
-            action.to_owned()
-        } else {
-            format!("{action} · Review details\n{}", outcome.notices.join("\n"))
-        };
+        let embedded = if outcome.embedded { "include" } else { "omit" };
+        self.status = format!("{action} · Pictures {embedded} editable drawing");
+        if !cfg!(target_arch = "wasm32") && !outcome.embedded && !outcome.image_only && !publication
+        {
+            self.status.push_str(" · Editable in ReShiki");
+        }
+        if cfg!(target_arch = "wasm32") && cut && !stale_cut && !outcome.embedded {
+            self.status
+                .push_str(" · Paste in this page before reloading");
+        }
+        if !outcome.notices.is_empty() {
+            self.status.push_str(" · Review details\n");
+            self.status.push_str(&outcome.notices.join("\n"));
+        }
         // A successfully written clipboard may have format limitations. Keep
         // their details available without presenting a successful copy as failure.
         self.error = false;
@@ -862,6 +910,9 @@ impl App {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(in crate::app) use tests::energy_profile_scheme;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod latency_qa;

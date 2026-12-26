@@ -44,7 +44,7 @@ PNG files use 1200 dpi unless you choose 150, 300 or 600 dpi in **Settings → C
 
 After exporting the full drawing, hover over **↻ Again** in the **Picture** row to check the filename and format. Click it to replace that file using the previous settings. The browser starts another download with the same name. **Export selection…** leaves the repeat destination unchanged.
 
-**Include editable drawing** lets someone reopen a supported PNG, SVG or single-figure PDF in ReShiki. Turn it off before sharing a picture if you want to keep the editable data private. [Embedding options and limits](/developer/figure-export/#keep-the-drawing-editable-inside-a-picture)
+**Include editable drawing** lets someone reopen a supported PNG, SVG, single-figure PDF or Windows EMF in ReShiki. Editable drawings can include equipment authors and licenses. Turn the option off for a picture file without the drawing, or use **Export → Publication copy** for the clipboard. Provide any required attribution separately. [Embedding options and limits](/developer/figure-export/#keep-the-drawing-editable-inside-a-picture)
 
 The right-click menu also offers **Export selection…** with the current picture settings. **Pages & printing** opens page setup and printing.
 
@@ -67,7 +67,7 @@ ReShiki 0.18.0 opens older drawings. Drawings saved with new features such as ca
 
 The file contains readable JSON text. Existing `.reshiki` and `.moruno` drawings also open normally; **Save** keeps their current filenames. Use **Save as…** to save a copy with the shorter `.rsk` extension.
 
-**Save as…** opens the system file picker. It offers **ReShiki (.rsk)**, **ChemDraw (.cdxml)**, **ChemDraw (.cdx)** and **MOL**, with the ChemDraw format chosen in **Settings → Copy & export** first. ChemDraw keeps most of the drawing. MOL keeps the structure only. In the browser, **Save as .rsk…** saves `.rsk` only.
+**Save as…** opens the system file picker. It offers **ReShiki (.rsk)**, **ChemDraw (.cdxml)**, **ChemDraw (.cdx)** and **MOL**, with the ChemDraw format chosen in **Settings → Copy & export** first. ChemDraw keeps most of the drawing. MOL keeps the structure only. In the browser, **Save as .rsk…** downloads an editable drawing. If you type a name such as `scheme.mol`, the download is `scheme.mol.rsk`. Use **Structure** to export a MOL file.
 
 ### Exchange chemical structures
 
@@ -124,7 +124,7 @@ the import message lists what changed. Outline text in the drawing program first
 
 ## Copy and paste
 
-Select the objects, then **⌘/Ctrl+C** and **⌘/Ctrl+V**. **⌘/Ctrl+C** copies the drawing for ReShiki, ChemDraw, Office and image apps. On desktop it offers editable drawing data and image alternatives. Linux also offers SMILES as plain text for molecular selections. [Browser clipboard limits](/developer/clipboard/#in-the-browser) **Cut** and **Duplicate** are also available above the canvas.
+Select the objects, then **⌘/Ctrl+C** and **⌘/Ctrl+V**. While **Export** is visible, **⌘/Ctrl+C** uses the panel’s background and editable drawing choices and copies the full drawing when nothing is selected. Check the scope beside **Copy for Word & PowerPoint**. **⌘/Ctrl+C** copies the drawing for ReShiki, ChemDraw, Office and image apps. On desktop it offers editable drawing data and image alternatives. Linux also offers SMILES as plain text for molecular selections. [Browser clipboard limits](/developer/clipboard/#in-the-browser) **Cut** and **Duplicate** are also available above the canvas.
 
 To paste a structure into a text field such as SciFinder's, select it and use **⌘/Ctrl+Alt+C**. This copies molecular SMILES without a reaction arrow, or bounded ChemDoodle JSON for one clear reaction. Explicit reaction roles take precedence; a clear unassigned forward arrow can supply roles for this copy only. Review any warning or error before pasting. **⌘/Ctrl+Alt+O** copies MOL text. [SciFinder handoff and selection limits](/developer/scifinder-handoff/).
 
@@ -150,7 +150,7 @@ On Windows, drawings embedded in Office objects are tried first. If an editable 
 
 A pasted drawing lands near the middle of the view. One wider than a quarter of the view lands one bond length to the right of the drawing. Paste keeps the zoom. The view scrolls only if part of the pasted drawing would be off screen.
 
-In Windows desktop Office, normal Copy embeds a ReShiki drawing when **Put the editable drawing in pictures** is on (the default). Double-click it,
+In Windows desktop Office, normal Copy embeds a ReShiki drawing when **Include editable drawing** is on (the default). Double-click it,
 edit in ReShiki and use **Ctrl+S** to update the open Office document. Then save
 the Office document. **Copy Image** pastes a static figure. See the
 [Windows workflow](/guide/windows/). For editing across Windows and Mac, retain

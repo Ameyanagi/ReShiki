@@ -222,6 +222,9 @@ drawing, Studio adds the implicit and fixed-count hydrogens to their parent
 atoms. Hydrogens already drawn as atoms keep their identities and isotope
 labels. Check the approximate starting geometry before calculating.
 The inspector also offers **Open in ReShiki 3D…**.
+To start from scratch, press **⌘K** on Mac or **Ctrl+K** elsewhere,
+then choose **New blank Studio**. Use **Place carbon** for a quick start
+or **Choose element** to place a different atom at the origin.
 Each saved Studio document has its own tab, save path and Undo history.
 On desktop, reopening the same file takes you to its existing tab with
 your edits intact. **File → Open** brings the document to the front.
@@ -270,8 +273,9 @@ If you make a molecule with implicit hydrogens periodic, Studio inserts
 a separate model with explicit hydrogen sites.
 
 If you closed or replaced the source drawing, Studio sends the result to
-a new drawing. A standalone Studio uses the first open drawing tab, or
-creates one if none is open.
+a new drawing. A standalone Studio sends to the last drawing you used.
+If that drawing is unavailable, it uses the nearest drawing tab or creates
+one when none are open. Hover over **Send to 2D** to check the destination.
 
 When atoms overlap in a molecule’s XY projection, **Send to 2D** tries
 other viewing angles and can increase the drawing scale. The attached
@@ -454,6 +458,14 @@ Supercells, slabs and interfaces use the same 10,000-atom frame size.
 Keep the same atoms, isotopes and periodicity in each frame. Cell dimensions
 can change. Use finite values for coordinates and cell vectors.
 
+Step through the trajectory in **Compute**. Measurements follow the visible
+frame. **Save** and **Send to 2D** use the working structure. Choose
+**Apply this frame** (or **Apply this image** for NEB) to use the preview
+for editing, or **Return to working structure** to leave it unchanged.
+After aligning frames, apply the frame again to use the aligned coordinates.
+To keep the whole trajectory, use **Input → Export trajectory (.xyz)**.
+The export includes available cell vectors, isotope labels, energies and forces.
+
 Single structures and trajectories both retain isotope labels such as
 `D`, `T` and `13C`. The formula, Atoms table and Studio atom labels show
 the isotopes. Studio uses the labelled masses for density and the
@@ -532,7 +544,17 @@ Save a Studio document to remember which atoms you placed with the
 adsorbate tool. Desktop **Save As** suggests a `.rsk3d` filename and
 keeps the counts in formulas such as `C6H18LuO3P`. Studio also opens and
 saves `.rsk3d.json`, the default for browser downloads. Both extensions
-use the same JSON format.
+use the same JSON format. Studio saves the working structure and input
+settings, including the calculation task, force threshold, step count and
+temperature. Worker commands, device preferences and local paths stay on
+this machine. Export a trajectory separately to keep every frame.
+
+In a browser, **Save** updates a file opened with write access. With
+another file open through the browser picker, **Save As** offers a download
+to protect the other file. Downloads also work in browsers without write
+access. Check that you have the downloaded copy before discarding changes.
+The tab stays open and keeps its unsaved edits. If the page saves only
+drawings, use **Save As** to keep a local Studio copy.
 
 Smart Select, Auto-bond, placement and site markers
 use this information even when one adsorbate has more atoms than the
@@ -829,8 +851,9 @@ separate choices for molecules and periodic cells in each tab.
 
 ### Exporting a calculation
 
-In the desktop app, use **Input → Preview & Export → Save bundle**
-when a calculation produces several files. Choose a new folder for
+Use **Input → Preview & Export → Save bundle** when a calculation
+produces several files. The browser downloads a ZIP archive. On desktop,
+choose a new folder for
 each run. If a file would be replaced, Studio names it and leaves
 the folder untouched. For VASP, an existing `POSCAR` or a numbered
 endpoint such as `06_POSCAR` also blocks the export, even if the new
@@ -842,7 +865,9 @@ a singlet for an even electron count or a doublet for an odd count.
 Check the spin state before running the calculation. If you enter a
 charge, Auto uses that charge to suggest the multiplicity. Explicit
 values survive edits, Undo and Redo. Clear a field to restore Auto.
-Opening a file or loading a preset resets both fields to Auto.
+Studio documents restore saved overrides. Importing new coordinates or
+loading a preset starts with Auto. Undoing a replacement also restores
+the previous input format, charge and multiplicity.
 These overrides apply only to molecular input exports. Calculations
 started in **Compute** use the structure's formal charges.
 
@@ -890,6 +915,15 @@ run the calculation. Studio disables direct SSH submission for VASP and QE
 because the exported files omit these potentials. If an input is invalid,
 fix the reported error before copying a new script. The previous clipboard
 contents stay in place.
+
+In the browser you can copy the script. Exporting a batch project, submitting
+via SSH and polling the queue require the desktop app.
+
+For supported molecular inputs, **Submit via SSH** stays disabled in that
+tab until the scheduler responds or the request fails. **Poll queue** keeps
+the last submission response visible. Closing a tab does not cancel remote
+work. If the tab closes before the response arrives, check the status bar
+for the first line of the response.
 
 Both formats require an explicit unit cell for **Cell + ions**. For a
 relaxation, VASP uses the force limit in eV/Å. Studio converts that
