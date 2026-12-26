@@ -1119,7 +1119,7 @@ impl Model3d {
     }
 
     fn ids(&self) -> HashSet<u64> {
-        self.source_ids().into_iter().collect()
+        self.linked_atoms.iter().copied().collect()
     }
 
     /// Element and position (Å) of each atom, then each force-field hydrogen.
@@ -1289,6 +1289,11 @@ pub fn hides(doc: &Document, id: u64) -> bool {
         .any(|m| m.display == Display::ThreeD && m.contains(id))
 }
 
+// A short pick usually finishes in a few contiguous comparisons. Index
+// larger batches so a whole-model selection need not scan each link for
+// every atom.
+const INDEX_ATOMS: usize = 64;
+
 /// Index atoms hidden by 3D-only models for a batch of drawing queries.
 pub fn hidden_atom_ids(doc: &Document) -> HashSet<u64> {
     doc.models
@@ -1302,7 +1307,14 @@ pub fn hidden_atom_ids(doc: &Document) -> HashSet<u64> {
 /// drawing (rotate, flip, resize, clean up) keep those molecules' hidden 2D
 /// drawing; moving them is fine, since their models move with them.
 pub fn without_hidden(doc: &Document, ids: &[u64]) -> Vec<u64> {
-    ids.iter().copied().filter(|id| !hides(doc, *id)).collect()
+    if ids.len() < INDEX_ATOMS {
+        return ids.iter().copied().filter(|id| !hides(doc, *id)).collect();
+    }
+    let hidden = hidden_atom_ids(doc);
+    ids.iter()
+        .copied()
+        .filter(|id| !hidden.contains(id))
+        .collect()
 }
 
 /// The status for an edit that would only reach molecules shown as 3D models,
@@ -1921,17 +1933,30 @@ fn layout_center(doc: &Document, model: &Model3d) -> Option<Point> {
 }
 
 fn layout_bounds(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
-    let mut points = model
-        .source_ids()
-        .into_iter()
-        .filter_map(|id| doc.atom(id).map(|a| a.position));
-    let first = points.next()?;
-    Some(points.fold((first, first), |(lo, hi), p| {
-        (
-            Point::new(lo.x.min(p.x), lo.y.min(p.y)),
-            Point::new(hi.x.max(p.x), hi.y.max(p.y)),
-        )
-    }))
+    fn bounds(mut points: impl Iterator<Item = Point>) -> Option<(Point, Point)> {
+        let first = points.next()?;
+        Some(points.fold((first, first), |(lo, hi), p| {
+            (
+                Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+                Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+            )
+        }))
+    }
+    if model.linked_atoms.len() < INDEX_ATOMS {
+        return bounds(
+            model
+                .linked_atoms
+                .iter()
+                .filter_map(|&id| doc.atom(id).map(|a| a.position)),
+        );
+    }
+    let linked = model.ids();
+    bounds(
+        doc.atoms
+            .iter()
+            .filter(|a| linked.contains(&a.id))
+            .map(|a| a.position),
+    )
 }
 
 type InkBox = (Point, Point);
@@ -2283,23 +2308,43 @@ pub fn model_at(doc: &Document, p: Point, inset: f32) -> Option<&Model3d> {
         })
 }
 
+// A frame pick normally hits its first link. Only index a large
+// selection after a miss, then reuse the set across the remaining models.
+fn intersects_selection(ids: &[u64]) -> impl FnMut(&Model3d) -> bool + '_ {
+    let mut selected: Option<HashSet<u64>> = None;
+    move |model| {
+        if ids.len() < INDEX_ATOMS {
+            return ids.iter().any(|&id| model.contains(id));
+        }
+        if selected.is_none() && ids.first().is_some_and(|&id| model.contains(id)) {
+            return true;
+        }
+        let selected = selected.get_or_insert_with(|| ids.iter().copied().collect());
+        model.linked_atoms.iter().any(|id| selected.contains(id))
+    }
+}
+
 /// Whether the selection includes a molecule whose model is shown (3D or
 /// both), which the selection box must not scale as a drawing.
 pub fn shows_3d(doc: &Document, ids: &[u64]) -> bool {
     doc.models
         .iter()
-        .any(|m| m.display != Display::TwoD && ids.iter().any(|id| m.contains(*id)))
+        .filter(|m| m.display != Display::TwoD)
+        .any(intersects_selection(ids))
 }
 
 /// Whether every selected object is an atom of a shown model, so that corner
 /// handles resize the models' frames with [`resize`].
 pub fn only_shown(doc: &Document, ids: &[u64]) -> bool {
-    !ids.is_empty()
-        && ids.iter().all(|id| {
-            doc.models
-                .iter()
-                .any(|m| m.display != Display::TwoD && m.contains(*id))
-        })
+    if ids.is_empty() {
+        return false;
+    }
+    let shown = doc.models.iter().filter(|m| m.display != Display::TwoD);
+    if ids.len() < INDEX_ATOMS {
+        return ids.iter().all(|id| shown.clone().any(|m| m.contains(*id)));
+    }
+    let linked: HashSet<_> = shown.flat_map(|m| m.linked_atoms.iter().copied()).collect();
+    ids.iter().all(|id| linked.contains(id))
 }
 
 /// Move the frames shown beside the 2D drawings among `ids` by `delta`, in
@@ -2310,8 +2355,9 @@ pub fn translate(doc: &mut Document, ids: &[u64], delta: Point) {
     if !delta.is_finite() || delta == Point::default() {
         return;
     }
+    let mut intersects = intersects_selection(ids);
     for model in &mut doc.models {
-        if model.display == Display::Both && ids.iter().any(|id| model.contains(*id)) {
+        if model.display == Display::Both && intersects(model) {
             model.offset = model.offset.offset(delta.x, delta.y);
             model.manual_frame = true;
         }
@@ -2324,11 +2370,12 @@ pub fn resize(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32) {
     if !scale.is_finite() || scale <= 0. {
         return;
     }
+    let mut intersects = intersects_selection(ids);
     for index in 0..doc.models.len() {
         let Some(model) = doc.models.get(index) else {
             continue;
         };
-        if model.display == Display::TwoD || !ids.iter().any(|id| model.contains(*id)) {
+        if model.display == Display::TwoD || !intersects(model) {
             continue;
         }
         let Some(center) = layout_center(doc, model) else {

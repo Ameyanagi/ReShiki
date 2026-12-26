@@ -1579,8 +1579,8 @@ impl Document {
         let ids = crate::graphics::table::with_contents(self, ids);
         // Dragging the text in a shape drags the shape.
         let ids = crate::shape_text::with_holders(self, &ids);
-        let ids = self.expand_abbreviation_selection(&ids);
-        let ids = ids.as_slice();
+        // Reuse the expanded selection for the objects, anchors and labels.
+        let ids = self.abbreviation_selection_set(&ids);
         for graphic in &mut self.graphics {
             if ids.contains(&graphic.id) {
                 graphic.origin = graphic.origin.offset(dx, dy);
@@ -1602,8 +1602,9 @@ impl Document {
             }
         }
         crate::projection::sync_centroids(self);
-        crate::arrow_anchors::transformed(self, ids, |v| v);
-        crate::arrow_labels::translated(self, ids);
+        let moved = |id| ids.contains(&id).then_some(0);
+        crate::arrow_anchors::transformed_units(self, moved, |v| v);
+        crate::arrow_labels::translated_units(self, moved);
     }
     /// [`Self::translate`] for disjoint units that each move by their own
     /// offset, in one pass over the drawing instead of one pass per unit.

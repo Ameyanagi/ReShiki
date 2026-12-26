@@ -61,7 +61,7 @@ impl Model3d {
 
     /// The model's live selection links, in drawing order.
     pub fn linked_ids(&self, doc: &Document) -> Vec<u64> {
-        let linked: HashSet<_> = self.source_ids().into_iter().collect();
+        let linked = self.ids();
         doc.atoms
             .iter()
             .filter(|a| linked.contains(&a.id))
@@ -116,10 +116,6 @@ impl Model3d {
         added.sort_unstable();
         ids.extend(added);
         ids
-    }
-
-    pub(super) fn source_ids(&self) -> Vec<u64> {
-        self.linked_atoms.clone()
     }
 
     /// Live source identities in geometry order. Geometry-only atoms have no

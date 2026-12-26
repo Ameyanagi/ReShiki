@@ -531,6 +531,67 @@ fn mixed_displays_preserve_selection_order_and_hide_only_the_3d_sources() {
 }
 
 #[test]
+fn large_model_membership_preserves_drawing_order_and_excludes_unlinked_positions() {
+    let mut doc = Document::default();
+    let outside = doc.add_atom("O", Point::new(-500., -500.));
+    let sites: Vec<_> = (0..128)
+        .map(|i| {
+            let p = Point::new((i % 16) as f32 * 30., (i / 16) as f32 * 30.);
+            Placed {
+                id: doc.add_atom("C", p),
+                xyz: [p.x, p.y, 0.],
+            }
+        })
+        .collect();
+    let mut model = Model3d::unfitted(sites, vec![], ForceField::default());
+    model.display = Display::ThreeD;
+    let mut selection = model.linked_atoms.clone();
+    selection.reverse();
+    doc.models.push(model);
+    let last = doc.add_atom("N", Point::new(900., 900.));
+    assert_eq!(
+        layout_bounds(&doc, &doc.models[0]),
+        Some((Point::default(), Point::new(450., 210.)))
+    );
+    assert!(only_shown(&doc, &selection));
+    selection.extend([last, outside, last]);
+    assert!(!only_shown(&doc, &selection));
+    assert_eq!(without_hidden(&doc, &selection), [last, outside, last]);
+    doc.models[0].display = Display::Both;
+    assert_eq!(without_hidden(&doc, &selection), selection);
+}
+
+#[test]
+fn large_drawing_moves_and_frame_moves_reach_only_their_selected_objects() {
+    let (mut doc, atoms, _) = shown(Display::Both);
+    let start = doc.atom(atoms[0]).unwrap().position;
+    let mut picked: Vec<_> = (0..128)
+        .map(|i| doc.add_atom("O", Point::new(i as f32, 500.)))
+        .collect();
+    let frame = doc.models[0].clone();
+    assert!(!shows_3d(&doc, &picked));
+    translate(&mut doc, &picked, Point::new(15., 30.));
+    resize(&mut doc, &picked, Point::default(), 2.);
+    assert_eq!(doc.models[0], frame);
+    picked.push(picked[0]);
+    doc.translate(&picked, 15., 30.);
+    assert_eq!(doc.atom(atoms[0]).unwrap().position, start);
+    assert_eq!(doc.atom(picked[0]).unwrap().position, Point::new(15., 530.));
+    assert_eq!(
+        doc.atom(picked[127]).unwrap().position,
+        Point::new(142., 530.)
+    );
+
+    picked.push(atoms[0]);
+    assert!(shows_3d(&doc, &picked));
+    translate(&mut doc, &picked, Point::new(20., 30.));
+    assert_eq!(doc.models[0].offset, frame.offset.offset(20., 30.));
+    resize(&mut doc, &picked, Point::default(), 2.);
+    assert_eq!(doc.models[0].size, frame.size * 2.);
+    assert_eq!(doc.atom(atoms[0]).unwrap().position, start);
+}
+
+#[test]
 fn selected_molecule_preserves_document_order_groups_and_ignored_nonatoms() {
     let (mut doc, atoms, other) = drawing();
     let note = doc.next_id();

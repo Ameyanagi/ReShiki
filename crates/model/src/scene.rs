@@ -1773,6 +1773,7 @@ fn selections_bounds_with_indicators(
             }
         }
     };
+    let hidden = crate::models3d::hidden_atom_ids(doc);
     if indicators {
         for label in crate::atom_labels::indicators_with_geometry(doc, doc) {
             let id = match label.owner {
@@ -1783,7 +1784,7 @@ fn selections_bounds_with_indicators(
                 Owner::BondStereo(a, b) if owners.get(&a) == owners.get(&b) => a,
                 Owner::BondStereo(..) => continue,
             };
-            if crate::models3d::hides(doc, id) {
+            if hidden.contains(&id) {
                 continue;
             }
             let corner = label.origin.offset(label.width, label.height);
@@ -1866,7 +1867,7 @@ fn selections_bounds_with_indicators(
     let graph = graph::Graph::new(doc);
     let isotopes = HydrogenIsotopeLabels::indexed(doc, &graph);
     for atom in doc.atoms.iter().filter(|a| {
-        owners.contains_key(&a.id) && graph.atom_visible(a.id) && !crate::models3d::hides(doc, a.id)
+        owners.contains_key(&a.id) && graph.atom_visible(a.id) && !hidden.contains(&a.id)
     }) {
         grow(atom.id, &mut std::iter::once(atom.position));
         for part in crate::scientific::document_mark_parts(atom, doc) {
