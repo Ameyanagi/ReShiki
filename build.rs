@@ -62,6 +62,11 @@ fn version_header(version: &str) -> anyhow::Result<String> {
     ))
 }
 
+fn optimize_apple_link(target: &str, bin: &str, opt_level: &str) -> bool {
+    target == "aarch64-apple-darwin"
+        && (opt_level == "3" || (bin == "reshiki-lite" && opt_level == "s"))
+}
+
 fn main() -> anyhow::Result<()> {
     // crates/lite builds the same sources without the GPU renderer.
     let bin = env::var("CARGO_PKG_NAME").context("Missing Cargo package name")?;
@@ -114,11 +119,7 @@ fn main() -> anyhow::Result<()> {
     if bin == "reshiki-lite" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-exported_symbol,_main");
     }
-    // Apple ld has its own optimization switch. This shrinks the final
-    // executable while rustc still compiles the app at level 3.
-    if env::var("TARGET").as_deref() == Ok("aarch64-apple-darwin")
-        && env::var("OPT_LEVEL").as_deref() == Ok("3")
-    {
+    if optimize_apple_link(&env::var("TARGET")?, &bin, &env::var("OPT_LEVEL")?) {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-O1");
     }
     // These resources are read only when their tools open.
@@ -146,6 +147,23 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_link_optimization_covers_size_optimized_lite() {
+        let arm = "aarch64-apple-darwin";
+        assert!(optimize_apple_link(arm, "reshiki-lite", "s"));
+        assert!(!optimize_apple_link(arm, "reshiki", "s"));
+        for bin in ["reshiki", "reshiki-lite"] {
+            assert!(optimize_apple_link(arm, bin, "3"));
+            assert!(!optimize_apple_link(arm, bin, "0"));
+            assert!(!optimize_apple_link("x86_64-apple-darwin", bin, "3"));
+        }
+        assert!(!optimize_apple_link(
+            "aarch64-unknown-linux-gnu",
+            "reshiki-lite",
+            "s"
+        ));
+    }
 
     #[test]
     fn windows_numeric_versions_match_packaging_convention() {
