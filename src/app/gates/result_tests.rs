@@ -30,8 +30,12 @@ fn drawing() -> App {
 }
 
 /// Start a real session and install the same small conformer used by optimization tests.
-fn previewing(mut app: App) -> (App, optimization::Key) {
+fn previewing(mut app: App) -> (App, Option<optimization::Key>) {
     let _ = app.optimization_action(optimization::Action::Begin);
+    if crate::branding::LITE {
+        assert!(app.tab.optimization.is_none());
+        return (app, None);
+    }
     let key = app
         .optimization_key_for_test()
         .unwrap_or_else(|| panic!("A real optimization worker is pending: {}", app.status));
@@ -73,7 +77,7 @@ fn previewing(mut app: App) -> (App, optimization::Key) {
             .is_some_and(|context| context.interactive),
         "The installed conformer must make the 3D preview interactive"
     );
-    (app, key)
+    (app, Some(key))
 }
 
 /// Consume only headless worker tasks, retaining their private tickets for Err receipts.
@@ -196,81 +200,11 @@ async fn pending_message(app: &mut App, row: ResultRow, directory: &tempfile::Te
     }
 }
 
-/// Columns: document result, updates background, atom-text background, preview, 3D admission.
-async fn predicate_cases(key: optimization::Key) -> Vec<(&'static str, Message, [bool; 5])> {
-    let mut app = drawing();
-    let directory = tempfile::tempdir().unwrap();
-    let nmr = pending_message(&mut app, ResultRow::NmrFinished, &directory).await;
-    let naming = pending_message(&mut app, ResultRow::Naming, &directory).await;
-    let labels = pending_message(&mut app, ResultRow::Labels, &directory).await;
-    let Message::Imports(import::Action::Loaded(ticket, _)) =
-        output(app.import_action(import::Action::Files(vec![
-            directory.path().join("missing.smi"),
-        ])))
-        .await
-    else {
-        panic!("Headless file import returns Loaded");
-    };
-    app.tab.busy = false;
-    app.tab.recovery = Some(Recovery::in_directory(directory.path()).unwrap());
-    app.clear_recovery();
-    let Message::Autosaved(autosave_key, _) = output(app.start_autosave()).await else {
-        panic!("Recovery worker returns Autosaved");
-    };
-    let copy = clipboard::CopyAsKey {
-        epoch: app.tab.file_epoch,
-        revision: app.tab.revision,
-        format: reshiki::clipboard::CopyFormat::Smiles,
-        selected: vec![],
-        model: None,
-        what: None,
-    };
-    let mut cases = vec![
-        (
-            "EngineDone",
-            Message::EngineDone {
-                revision: 0,
-                kind: Job::Analyze,
-                result: Box::new(Err(FAILURE.into())),
-            },
-            [true, true, true, true, true],
-        ),
-        (
-            "Optimization WorkerDone",
-            Message::Optimization(optimization::Action::WorkerDone(key, Err(FAILURE.into()))),
-            [true, true, false, false, true],
-        ),
-        ("Nmr Finished", nmr, [true; 5]),
-        (
-            "Nmr Exported",
-            Message::Nmr(nmr::Action::Exported(Err(FAILURE.into()))),
-            [true; 5],
-        ),
-        (
-            "Exported",
-            Message::Exported(Err(FAILURE.into())),
-            [true, true, true, true, true],
-        ),
-        (
-            "FigureExported",
-            Message::FigureExported(Err(FAILURE.into())),
-            [true, true, true, true, true],
-        ),
-        (
-            "DrawingStyle Loaded",
-            Message::DrawingStyle(document_styles::Action::Loaded(0, 0, Err(FAILURE.into()))),
-            [true, true, false, false, true],
-        ),
-        (
-            "DrawingStyle Saved",
-            Message::DrawingStyle(document_styles::Action::Saved(Err(FAILURE.into()))),
-            [true, true, false, false, true],
-        ),
-        (
-            "Assistant Poll",
-            Message::Assistant(assistant::Action::Poll),
-            [true, true, true, false, true],
-        ),
+/// The assistant completions that ReShiki Lite leaves out, with the columns of
+/// [`predicate_cases`].
+#[cfg(not(feature = "desktop-lite"))]
+fn assistant_cases() -> Vec<(&'static str, Message, [bool; 5])> {
+    vec![
         (
             "Assistant Done",
             Message::Assistant(assistant::Action::Done {
@@ -313,6 +247,81 @@ async fn predicate_cases(key: optimization::Key) -> Vec<(&'static str, Message, 
                 text: None,
             }),
             [false, true, true, false, true],
+        ),
+    ]
+}
+
+/// Columns: document result, updates background, atom-text background, preview, 3D admission.
+async fn predicate_cases(
+    key: Option<optimization::Key>,
+) -> Vec<(&'static str, Message, [bool; 5])> {
+    let mut app = drawing();
+    let directory = tempfile::tempdir().unwrap();
+    let nmr = pending_message(&mut app, ResultRow::NmrFinished, &directory).await;
+    let naming = pending_message(&mut app, ResultRow::Naming, &directory).await;
+    let labels = pending_message(&mut app, ResultRow::Labels, &directory).await;
+    let Message::Imports(import::Action::Loaded(ticket, _)) =
+        output(app.import_action(import::Action::Files(vec![
+            directory.path().join("missing.smi"),
+        ])))
+        .await
+    else {
+        panic!("Headless file import returns Loaded");
+    };
+    app.tab.busy = false;
+    app.tab.recovery = Some(Recovery::in_directory(directory.path()).unwrap());
+    app.clear_recovery();
+    let Message::Autosaved(autosave_key, _) = output(app.start_autosave()).await else {
+        panic!("Recovery worker returns Autosaved");
+    };
+    let copy = clipboard::CopyAsKey {
+        epoch: app.tab.file_epoch,
+        revision: app.tab.revision,
+        format: reshiki::clipboard::CopyFormat::Smiles,
+        selected: vec![],
+        model: None,
+        what: None,
+    };
+    let mut cases = vec![
+        (
+            "EngineDone",
+            Message::EngineDone {
+                revision: 0,
+                kind: Job::Analyze,
+                result: Box::new(Err(FAILURE.into())),
+            },
+            [true, true, true, true, true],
+        ),
+        ("Nmr Finished", nmr, [true; 5]),
+        (
+            "Nmr Exported",
+            Message::Nmr(nmr::Action::Exported(Err(FAILURE.into()))),
+            [true; 5],
+        ),
+        (
+            "Exported",
+            Message::Exported(Err(FAILURE.into())),
+            [true, true, true, true, true],
+        ),
+        (
+            "FigureExported",
+            Message::FigureExported(Err(FAILURE.into())),
+            [true, true, true, true, true],
+        ),
+        (
+            "DrawingStyle Loaded",
+            Message::DrawingStyle(document_styles::Action::Loaded(0, 0, Err(FAILURE.into()))),
+            [true, true, false, false, true],
+        ),
+        (
+            "DrawingStyle Saved",
+            Message::DrawingStyle(document_styles::Action::Saved(Err(FAILURE.into()))),
+            [true, true, false, false, true],
+        ),
+        (
+            "Assistant Poll",
+            Message::Assistant(assistant::Action::Poll),
+            [true, true, true, false, true],
         ),
         ("LabelsReady", labels, [true, true, false, false, true]),
         (
@@ -423,6 +432,27 @@ async fn predicate_cases(key: optimization::Key) -> Vec<(&'static str, Message, 
             [false, true, false, false, true],
         ),
     ];
+    if let Some(key) = key {
+        cases.push((
+            "Optimization WorkerDone",
+            Message::Optimization(optimization::Action::WorkerDone(key, Err(FAILURE.into()))),
+            [true, true, false, false, true],
+        ));
+    }
+    #[cfg(feature = "desktop-lite")]
+    {
+        // Lite hands off to Full instead of starting an optimization. A missing
+        // file produces the real completion without starting another application.
+        use crate::app::files::feedback::Action;
+        let mut lite = drawing();
+        lite.tab.path = Some(directory.path().join("missing.rsk"));
+        let reply = output(lite.file_feedback_action(Action::OpenInFull)).await;
+        assert!(matches!(
+            reply,
+            Message::FileFeedback(Action::FullOpened(..))
+        ));
+        cases.push(("FullOpened", reply, [false; 5]));
+    }
     if reshiki::printing::available() {
         // Execute preparation only. Dispatching its Ok receipt would open a native dialog.
         let Message::Printing(printing::Action::Prepared(ticket, _)) =
@@ -452,22 +482,26 @@ async fn predicate_cases(key: optimization::Key) -> Vec<(&'static str, Message, 
 async fn every_constructible_completion_pins_all_five_admission_predicates() {
     let (mut app, key) = previewing(drawing());
     let mut cases = predicate_cases(key).await;
+    #[cfg(not(feature = "desktop-lite"))]
+    cases.extend(assistant_cases());
     assert_eq!(
         cases.len(),
         if reshiki::printing::available() {
             35
         } else {
             33
-        },
+        } - if crate::branding::LITE { 5 } else { 0 },
         "All constructible completion variants must be represented"
     );
     // SetupHelpOpened (the setup-help browser receipt) joins the matrix after the count
     // above, which pins the completion variants that existed before it.
+    #[cfg(not(feature = "desktop-lite"))]
     cases.push((
         "Assistant LocalConnected",
         Message::Assistant(assistant::Action::LocalConnected(0, Err(FAILURE.into()))),
         [false, true, true, false, true],
     ));
+    #[cfg(not(feature = "desktop-lite"))]
     cases.push((
         "Assistant SetupHelpOpened",
         Message::Assistant(assistant::Action::SetupHelpOpened(
@@ -490,7 +524,11 @@ async fn every_constructible_completion_pins_all_five_admission_predicates() {
         )),
         [true, true, true, false, true],
     ));
-    for (name, message, expected) in cases {
+    for (name, message, mut expected) in cases {
+        // Without a 3D preview, its gate passes every message through.
+        if key.is_none() {
+            expected[4] = true;
+        }
         let actual = [
             tabs::document_result(&message),
             updates::background(&message),
@@ -511,9 +549,10 @@ async fn every_constructible_completion_pins_all_five_admission_predicates() {
         {
             assert_eq!(actual, expected, "{name}: {column}, {message:?}");
         }
-        assert!(
+        assert_eq!(
             app.tab.optimization.is_some(),
-            "{name}: preview survives admission"
+            key.is_some(),
+            "{name}: admission leaves preview state unchanged"
         );
     }
 }
@@ -614,6 +653,9 @@ async fn pending_completions_pin_continue_handle_drop_and_defer_for_every_modal(
         .into_iter()
         .zip(expected)
         {
+            if crate::branding::LITE && matches!(modal, Modal::Optimization) {
+                continue;
+            }
             let directory = tempfile::tempdir().unwrap();
             let mut app = drawing();
             let message = pending_message(&mut app, row, &directory).await;

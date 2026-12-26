@@ -5,10 +5,10 @@
 //! changes in one place. Contextual keys come from the same tables the
 //! drawing uses (`reshiki::hotkeys`), and their previews run those edits.
 use super::super::{
-    Message, command_palette, optimization, printing, settings_page,
+    Message, command_palette, printing, settings_page,
     shortcuts::{self, TabKey, keys, tab_keys},
-    xtb,
 };
+use crate::branding::LITE;
 use iced::keyboard::Modifiers;
 use reshiki::{arrows::Preset as ArrowPreset, editing::Transform};
 
@@ -498,16 +498,19 @@ pub(crate) fn entries() -> Vec<Entry> {
             Selection,
             &["tidy", "scheme", "align", "arrow"],
         ),
+        #[cfg(not(feature = "desktop-lite"))]
         entry(
-            label(Message::Optimization(optimization::Action::Begin)),
-            if xtb::can_calculate() {
+            label(Message::Optimization(
+                super::super::optimization::Action::Begin,
+            )),
+            if super::super::xtb::can_calculate() {
                 "Force-field 3D model (MMFF94s)…"
             } else {
                 "3D optimize…"
             },
             "Generate an optimized 3D conformer and preview it before Apply",
             Selection,
-            if xtb::can_calculate() {
+            if super::super::xtb::can_calculate() {
                 &["conformer", "mmff", "uff", "geometry", "3d optimize"]
             } else {
                 &["conformer", "mmff", "uff", "geometry"]
@@ -687,7 +690,11 @@ pub(crate) fn entries() -> Vec<Entry> {
             &["isotopic distribution", "mass spec", "mass spectrum", "exact mass", "adduct", "m/z", "abundance", "insert peak table"],
         ),
         entry(
-            "Left toolbar → MS Scissors",
+            if LITE {
+                "Search → MS Scissors"
+            } else {
+                "Left toolbar → MS Scissors"
+            },
             "MS Scissors",
             "Drag the red dotted line across bonds to see each fragment’s formula, exact radical mass and isotope pattern. Shift-drag adds another cut. Match the colors and numbers to the cards. Choose an ion to see its m/z alongside each radical mass. Label peaks ≥ sets the minimum relative abundance for labels. Hover for precise masses. Click empty space to clear. After Done or Esc, open Isotope envelope to insert the last fragments below the molecule.",
             Anywhere,

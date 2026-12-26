@@ -6,6 +6,11 @@ use iced::{
 };
 use std::sync::OnceLock;
 
+/// ReShiki Lite, the smaller desktop build that always draws in 2D.
+pub const LITE: bool = cfg!(feature = "desktop-lite");
+/// The name this build shows its user.
+pub const NAME: &str = if LITE { "ReShiki Lite" } else { "ReShiki" };
+
 const MARK: &[u8] = include_bytes!("../assets/branding/runtime/mark.png");
 #[cfg(not(target_arch = "wasm32"))]
 const ICON: &[u8] = include_bytes!("../assets/branding/runtime/icon.png");
@@ -25,7 +30,7 @@ pub fn wordmark<'a, Message: 'a>(size: f32) -> Element<'a, Message> {
         brand = brand.push(image(handle.clone()).width(size * 1.5).height(size * 1.5));
     }
     brand
-        .push(text("ReShiki").size(size))
+        .push(text(NAME).size(size))
         .spacing(4)
         .align_y(Alignment::Center)
         .into()

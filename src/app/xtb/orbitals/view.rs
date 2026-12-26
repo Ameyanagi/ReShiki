@@ -354,6 +354,41 @@ impl App {
         if let Some(current) = &current {
             controls = controls.push(text(state::unbroken(&current.caption)).size(13));
         }
+        // Beside the level's name, above the controls it leaves disabled.
+        if crate::branding::LITE
+            && live
+            && !self.xtb_localized_shown(target)
+            // A pinned orbital's saved picture shows without its coefficients.
+            && !(target.placed.as_ref().zip(current.as_ref())).is_some_and(|(placed, current)| {
+                placed.snapshot.is_some() && placed.orbital == current.figure.orbital
+            })
+            && self.xtb_orbital_stored().is_some_and(|(_, stored)| {
+                self.xtb_orbital_row(stored, column.spin, choice.index).is_none()
+            })
+        {
+            controls = controls.push(line(
+                format!(
+                    "{} is not saved in this file, and ReShiki Lite cannot calculate it. Choose another level.",
+                    column.name(choice.index)
+                ),
+                Tone::Muted,
+            ));
+            // Full recomputes levels of xTB results, not of imported files.
+            #[cfg(feature = "desktop-lite")]
+            if self.xtb_orbital_stored().is_some_and(|(_, stored)| {
+                matches!(stored.result.settings, reshiki::qcdata::Settings::Xtb(_))
+            }) {
+                use crate::app::files::feedback;
+                controls = controls.push(
+                    accessible_command(
+                        "xtb-orbital-open-full",
+                        feedback::full::OPEN,
+                        feedback::full::OPEN,
+                    )
+                    .on_press(Message::FileFeedback(feedback::Action::OpenInFull)),
+                );
+            }
+        }
         let frontier = place_button(
             "xtb-orbital-place-frontier",
             "Place the HOMO and LUMO as panels under the molecule",

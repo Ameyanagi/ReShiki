@@ -345,7 +345,7 @@ fn chemical_names_entry_point_keeps_its_selected_structure_on_return() {
     assert_eq!(app.tab.selected, atoms);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[test]
 fn escape_dismisses_assistant_menu_before_its_page() {
     let mut app = drawing();

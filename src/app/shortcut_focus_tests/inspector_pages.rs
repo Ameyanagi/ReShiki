@@ -15,6 +15,7 @@ fn open(app: &mut App, page: InspectorTab) {
     let _ = app.update(Message::Inspector(page));
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in real inspector page navigation and semantic controls"]
 async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
@@ -214,6 +215,7 @@ async fn chemical_names_keeps_its_fixed_header_import_and_body_scroll() {
     assert_eq!(app.inspector_tab, InspectorTab::Import);
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in field-owned Esc before inspector page dismissal"]
 async fn inspector_page_escape_unfocuses_the_field_before_returning() {

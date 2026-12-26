@@ -686,6 +686,9 @@ impl App {
     }
 
     pub(super) fn optimization_action(&mut self, action: Action) -> Task<Message> {
+        if crate::branding::LITE {
+            return Task::none();
+        }
         if matches!(action, Action::Begin) {
             if self.tab.busy || self.tab.drawing_edit_active() {
                 return Task::none();
@@ -1139,6 +1142,10 @@ impl App {
                 | Edit::RelaxDragCancel { .. }
                 | Edit::RelaxRotate { .. }
         );
+        // ReShiki Lite never opens a session; the compiler drops the rest there.
+        if crate::branding::LITE {
+            return optimizer_edit.then(Task::none);
+        }
         let Some(session) = &mut self.tab.optimization else {
             return optimizer_edit.then(Task::none);
         };
@@ -1238,6 +1245,9 @@ impl App {
     }
 
     pub(super) fn optimization_panel(&self) -> Element<'_, Message> {
+        if crate::branding::LITE {
+            return Space::new().into();
+        }
         let Some(session) = &self.tab.optimization else {
             return Space::new().into();
         };
@@ -1440,6 +1450,9 @@ impl App {
     }
 
     pub(super) fn optimization_footer(&self) -> Element<'_, Message> {
+        if crate::branding::LITE {
+            return Space::new().into();
+        }
         let Some(session) = &self.tab.optimization else {
             return Space::new().into();
         };

@@ -6,6 +6,7 @@ use crate::app::workspace::{accessible_command, hover_hint, muted_text};
 use crate::app::xtb::results::{self, View};
 use crate::app::xtb::{self, ts};
 use crate::app::{App, Message};
+use crate::branding::LITE;
 use iced::widget::{button, checkbox, column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length, Theme};
 
@@ -92,6 +93,9 @@ impl App {
         let (saved, extra) = self.xtb_sizes(shown);
         let keep = shown.stored.keep_full;
         let storage = match view {
+            View::Vibrations if LITE => {
+                "Normal modes show only if the file has them. Frequencies, intensities and thermochemistry stay in the file."
+            }
             View::Vibrations => {
                 "Normal modes are recomputed when shown. Frequencies, intensities and thermochemistry stay in the file."
             }
@@ -99,6 +103,9 @@ impl App {
                 "Keep full results to save every step. Otherwise, the file keeps the first and last steps."
             }
             View::Orbitals => match shown.stored.result.settings {
+                reshiki::qcdata::Settings::Xtb(_) if LITE => {
+                    "Only orbitals saved in the file can be shown. Placed orbitals stay in the drawing."
+                }
                 reshiki::qcdata::Settings::Xtb(_) => {
                     "Orbitals are recomputed when shown. Placed orbitals stay in the drawing."
                 }

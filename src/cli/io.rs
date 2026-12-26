@@ -1,5 +1,5 @@
 //! The CLI's file and standard-input access: [`read_input`] and
-//! [`write_output`] and [`write_skill`] keep filesystem calls in `src/cli` here.
+//! [`write_output`] and Full's `write_skill` keep filesystem calls in `src/cli` here.
 //!
 //! Paths given on the command line carry the user's own authority: unlike
 //! the MCP file tools, there are no folder grants and no extension
@@ -8,7 +8,7 @@ use reshiki_agent::ops::budget::Budgets;
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 /// The most bytes read for an import `format`: [`Budgets::max_text_bytes`],
@@ -101,12 +101,13 @@ pub(crate) fn write_output(path: &Path, bytes: &[u8], force: bool) -> Result<(),
 /// symbolic link would redirect. Missing folders are made one level at a
 /// time and each file goes through [`write_output`], so a failure part-way
 /// leaves the files already written. Nothing is ever deleted.
+#[cfg(not(feature = "desktop-lite"))]
 pub(crate) fn write_skill(
     folder: &Path,
     name: &str,
     files: &[(&str, Vec<u8>)],
     force: bool,
-) -> Result<PathBuf, String> {
+) -> Result<std::path::PathBuf, String> {
     let metadata = fs::metadata(folder)
         .map_err(|error| format!("cannot open the folder {}: {error}", folder.display()))?;
     if !metadata.is_dir() {

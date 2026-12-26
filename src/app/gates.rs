@@ -111,7 +111,7 @@ impl App {
             }
         }
         let message = self.updates_dialog_gate(message)?;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let message = self.github_dialog_gate(message)?;
         let Some(message) = self.prepare_molecule_shortcut(message) else {
             return Break(Task::none());
@@ -167,7 +167,7 @@ impl App {
             || self.prompt.is_some()
             || self.recovery_manager.open()
             || self.updates.open
-            || self.github.dialog_open()
+            || self.github_dialog()
             || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
             || self.qc_export.is_some()
@@ -245,6 +245,13 @@ impl App {
         {
             self.discard_generic_expansion(*source, *epoch);
             return Break(Task::none());
+        }
+        // Only sets the file message, which stays inert behind an open modal.
+        #[cfg(feature = "desktop-lite")]
+        if let Message::FileFeedback(action @ super::files::feedback::Action::FullOpened(..)) =
+            message
+        {
+            return Break(self.file_feedback_action(action));
         }
         if let Message::Autosaved(key, result) = message {
             return Break(self.autosaved(key, result));
@@ -357,7 +364,7 @@ impl App {
 
     /// A GitHub dialog owns input like the Updates dialog; its own messages
     /// never reach the gates (see `App::update`).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     fn github_dialog_gate(&mut self, message: Message) -> Gate {
         if self.github.dialog_open() {
             match message {
@@ -479,7 +486,7 @@ impl App {
             self.tabs.menu = false;
             return Break(Task::none());
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if self.inspector_open
             && self.inspector_tab == InspectorTab::Assistant
             && self.assistant.menu.is_some()

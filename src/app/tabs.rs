@@ -196,9 +196,9 @@ impl App {
 
     /// What an attached agent may do with this tab, for its accessible name.
     fn agent_access(&self, id: TabId) -> Option<String> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.agent_tab_access(id);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         {
             let _ = id;
             None
@@ -207,9 +207,9 @@ impl App {
 
     /// Whether an attached agent may use this tab.
     fn shared_with_agent(&self, id: TabId) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.agent_shared(id).is_some();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         {
             let _ = id;
             false
@@ -370,7 +370,7 @@ impl App {
         self.nmr_leave_tab();
         self.xtb_clear_palette_status(None);
         self.retire_assistant(self.tab.id);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         self.agent_forget_tab(self.tab.id);
         let old = std::mem::replace(
             &mut self.tab,
@@ -501,7 +501,7 @@ impl App {
     /// Closes the front tab without asking and removes its draft.
     pub(super) fn close_active_tab(&mut self) -> Task<Message> {
         // A drawing saved here but not on GitHub asks Send or Later first.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if let Some(ask) = self.github_before_close(self.tab.id) {
             return ask;
         }
@@ -612,7 +612,7 @@ impl App {
                         .get(index)
                         .is_some_and(|tab| tab.edited)
                 {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     if let Some(ask) = self.github_before_close(id) {
                         return ask;
                     }
@@ -652,7 +652,7 @@ impl App {
             .strip()
             .position(|tab| !discarded.contains(&tab.id) && self.edited(tab));
         let Some(index) = unsaved else {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             if let Some(ask) = self.github_before_quit(window, &discarded) {
                 return ask;
             }
@@ -676,9 +676,9 @@ impl App {
                         self.error = true;
                     }
                     // A Send waiting for the save slot goes on.
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     return Task::done(Message::GitHub(super::github::Action::SaveNext));
-                    #[cfg(target_arch = "wasm32")]
+                    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
                     Task::none()
                 }
                 Message::EngineDone {
@@ -804,10 +804,10 @@ impl App {
         if let Some(index) = untouched.filter(|_| !self.tab.reusable()) {
             self.select_tab(index);
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let tabs = self.strip().count();
         self.target_tab();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if let Some(path) = path
             && self.strip().count() > tabs
         {
@@ -818,9 +818,9 @@ impl App {
 
     /// A GitHub tab's repository, on the desktop.
     fn repo_badge(&self, tab: &DocumentTab) -> Option<RepoBadge<'_>> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.github_tab(tab, self.tabs.color_menu == Some(tab.id));
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         {
             let _ = tab;
             None
@@ -903,9 +903,9 @@ impl App {
         } else {
             0.
         };
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let shared = self.agent_tab_mark(tab.id);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let shared: Option<(Element<'a, Message>, String)> = None;
         let room = width
             - 2. * TAB_PADDING

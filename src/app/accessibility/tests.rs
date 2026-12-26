@@ -397,6 +397,7 @@ fn queued_studio_attach_is_rejected_when_studio_selection_or_fragment_changes() 
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn the_github_menu_reaches_native_controls_when_it_opens() {

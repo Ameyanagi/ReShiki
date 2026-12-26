@@ -50,6 +50,13 @@ fn non_xtb_context_row_keeps_the_plain_3d_optimize_action() {
     for selected in [vec![], app.tab.doc.all_ids()] {
         app.tab.selected = selected;
         let commands = app.context_commands();
+        if LITE {
+            // ReShiki Lite starts no 3D model from the row.
+            assert!(commands.iter().any(|c| c.label == "Labels…"));
+            assert!(!commands.iter().any(|c| c.label.contains("3D")));
+            assert!(!commands.iter().any(RowCommand::model_menu));
+            continue;
+        }
         let last = commands.last().unwrap();
         assert_eq!((last.label, last.menu), ("3D optimize…", "3D optimize…"));
         assert!(matches!(
@@ -58,6 +65,9 @@ fn non_xtb_context_row_keeps_the_plain_3d_optimize_action() {
         ));
         assert!(!commands.iter().any(RowCommand::model_menu));
         assert!(last.enabled);
+    }
+    if LITE {
+        return;
     }
     app.tab.busy = true;
     assert!(!app.context_commands().last().unwrap().enabled);

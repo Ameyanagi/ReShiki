@@ -397,6 +397,7 @@ fn figure_document() -> reshiki::document::Document {
     document
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 #[ignore = "Pre-change figure bytes; set mode and baseline directory explicitly"]
 fn figure_output_matches_prechange_baseline() {

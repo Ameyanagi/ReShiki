@@ -663,7 +663,7 @@ def cargo_metadata(features=(), *, target=None):
     return json.loads(run(command, cwd=ROOT, capture_output=True, text=True).stdout)
 
 
-def notices(destination, features=(), *, target=None):
+def notices(destination, features=(), *, target=None, packages=None):
     from geometry_source import verify as verify_geometry_source
 
     metadata = cargo_metadata()
@@ -673,6 +673,13 @@ def notices(destination, features=(), *, target=None):
         # The unfiltered feature graph includes dependencies outside the target's cfg.
         metadata = cargo_metadata(features, target=target or host_target())
         metadata = dependency_metadata(metadata)
+    if packages is not None:
+        # Cargo metadata merges the features of all workspace members, so a
+        # separately built edition passes the package IDs Cargo compiled.
+        compiled = [package for package in metadata["packages"] if package["id"] in packages]
+        if len(compiled) != len(packages):
+            raise ValueError("Cargo metadata does not list every compiled package")
+        metadata = {**metadata, "packages": compiled}
     # Keep the default workspace-wide notices path unchanged; feature packages
     # carry only the application's normal/build dependency closure.
     write_notices(ROOT, destination, metadata)
@@ -758,13 +765,14 @@ def mac_bundle(destination, profile, *, target=None, features=()):
     return destination
 
 
-def bundle_metadata(destination):
+def bundle_metadata(destination, *, lite=False):
     """Write ReShiki.app's Info.plist and icon; the Nix flake reuses this."""
+    name = "ReShiki Lite" if lite else "ReShiki"
     info = dict(
-        CFBundleName="ReShiki",
-        CFBundleDisplayName="ReShiki",
-        CFBundleIdentifier="dev.reshiki.editor",
-        CFBundleExecutable="reshiki",
+        CFBundleName=name,
+        CFBundleDisplayName=name,
+        CFBundleIdentifier="dev.reshiki.editor.lite" if lite else "dev.reshiki.editor",
+        CFBundleExecutable="reshiki-lite" if lite else "reshiki",
         CFBundlePackageType="APPL",
         CFBundleShortVersionString=numeric_version(version()),
         CFBundleVersion=numeric_version(version()),
@@ -777,7 +785,7 @@ def bundle_metadata(destination):
             dict(
                 CFBundleTypeName="ReShiki drawing",
                 CFBundleTypeRole="Editor",
-                LSHandlerRank="Owner",
+                LSHandlerRank="Alternate" if lite else "Owner",
                 CFBundleTypeExtensions=["rsk", "reshiki", "moruno"],
                 LSItemContentTypes=["dev.reshiki.drawing"],
                 CFBundleTypeIconFile="ReShiki.icns",
@@ -792,6 +800,9 @@ def bundle_metadata(destination):
             )
         ],
     )
+    if lite:
+        # Open the same files without claiming the full app's document type.
+        info["UTImportedTypeDeclarations"] = info.pop("UTExportedTypeDeclarations")
     resources = destination / "Contents/Resources"
     resources.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "assets/branding/reshiki.icns", resources / "ReShiki.icns")

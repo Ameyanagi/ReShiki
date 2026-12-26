@@ -205,10 +205,10 @@ impl App {
             .map(|draft| draft.session.clone());
         // The GitHub menu, and the account, change which controls exist:
         // one bit each.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let github_menu =
             u8::from(self.github.menu) | u8::from(self.github.client().is_some()) << 1;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let github_menu = 0;
         let surface = (
             self.inspector_tab,

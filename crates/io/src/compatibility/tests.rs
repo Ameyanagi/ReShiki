@@ -223,27 +223,51 @@ fn idle(_: &Path) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn the_data_folder_is_dot_reshiki_in_home_on_macos_and_linux() {
+fn each_desktop_edition_has_its_own_home_directory() {
     let home = directories_next::BaseDirs::new()
         .unwrap()
         .home_dir()
         .to_path_buf();
-    assert_eq!(home_data_directory(), Some(home.join(".reshiki")));
+    let folder = if cfg!(feature = "desktop-lite") {
+        ".reshiki-lite"
+    } else {
+        ".reshiki"
+    };
+    assert_eq!(home_data_directory(HOME_FOLDER), Some(home.join(folder)));
     let known = known_data_directories();
-    assert_eq!(known.first(), Some(&home.join(".reshiki")));
-    assert!(
-        known.contains(&project_data_directory().unwrap()),
-        "{known:?}"
-    );
+    assert!(known.contains(&home.join(".reshiki")));
+    assert!(known.contains(&home.join(".reshiki-lite")));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn both_editions_protect_all_project_data_folders_from_agent_grants() {
+    let known = known_data_directories();
+    for (org, app) in [
+        ("reshiki", "ReShiki"),
+        ("reshiki", "ReShiki Lite"),
+        ("moruno", "Moruno"),
+    ] {
+        let dir = directories_next::ProjectDirs::from("dev", org, app).unwrap();
+        assert!(
+            known.contains(&dir.data_local_dir().to_path_buf()),
+            "{known:?}"
+        );
+    }
 }
 
 #[cfg(windows)]
 #[test]
-fn the_data_folder_is_unchanged_on_windows() {
-    assert_eq!(home_data_directory(), None);
-    let data = project_data_directory().unwrap();
+fn each_desktop_edition_has_its_own_data_folder_on_windows() {
+    assert_eq!(home_data_directory(HOME_FOLDER), None);
+    let app = if cfg!(feature = "desktop-lite") {
+        "ReShiki Lite"
+    } else {
+        "ReShiki"
+    };
+    let data = project_data_directory(PROJECT).unwrap();
     assert!(
-        data.ends_with(Path::new("reshiki").join("ReShiki").join("data")),
+        data.ends_with(Path::new("reshiki").join(app).join("data")),
         "{data:?}"
     );
     let cache = cache_in(
@@ -251,13 +275,19 @@ fn the_data_folder_is_unchanged_on_windows() {
             path: data,
             origin: DataLocationOrigin::Default,
         },
-        directories_next::ProjectDirs::from("dev", "reshiki", "ReShiki")
+        directories_next::ProjectDirs::from("dev", "reshiki", PROJECT)
             .map(|project| project.cache_dir().to_path_buf()),
     );
     assert!(
-        cache.ends_with(Path::new("reshiki").join("ReShiki").join("cache")),
+        cache.ends_with(Path::new("reshiki").join(app).join("cache")),
         "{cache:?}"
     );
+    assert_eq!(move_data_directory(), Ok(None));
+}
+
+#[test]
+#[cfg(feature = "desktop-lite")]
+fn lite_does_not_adopt_another_editions_drafts() {
     assert_eq!(move_data_directory(), Ok(None));
 }
 

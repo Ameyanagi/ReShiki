@@ -111,13 +111,25 @@ pub(super) fn load_bundled(db: &mut resvg::usvg::fontdb::Database) {
                 .unwrap_or_else(|| "Arial".into())
         })
     };
+    #[cfg(feature = "compressed-assets")]
+    static FACES: std::sync::LazyLock<[Vec<u8>; 4]> = std::sync::LazyLock::new(|| {
+        let packed: [&[u8]; 4] = [
+            include_bytes!(concat!(env!("OUT_DIR"), "/Regular.ttf.deflate")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/Bold.ttf.deflate")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/Italic.ttf.deflate")),
+            include_bytes!(concat!(env!("OUT_DIR"), "/BoldItalic.ttf.deflate")),
+        ];
+        packed.map(|face| miniz_oxide::inflate::decompress_to_vec(face).unwrap_or_default())
+    });
+    #[cfg(not(feature = "compressed-assets"))]
     const FACES: [&[u8]; 4] = [
         include_bytes!("../../fonts/LiberationSans-Regular.ttf"),
         include_bytes!("../../fonts/LiberationSans-Bold.ttf"),
         include_bytes!("../../fonts/LiberationSans-Italic.ttf"),
         include_bytes!("../../fonts/LiberationSans-BoldItalic.ttf"),
     ];
-    for bytes in FACES {
+    for bytes in FACES.iter() {
+        let bytes: &[u8] = bytes;
         for id in db.load_font_source(Source::Binary(std::sync::Arc::new(bytes))) {
             if let Some(mut face) = db.face(id).cloned() {
                 db.remove_face(id);

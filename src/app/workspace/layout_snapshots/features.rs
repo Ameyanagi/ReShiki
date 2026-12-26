@@ -10,9 +10,11 @@
 //! `RESHIKI_INCHI_HELPER`, as the naming tests do; set `RESHIKI_DATA_DIR` to
 //! an empty directory so saved templates and drafts do not appear.
 use super::*;
+#[cfg(not(feature = "desktop-lite"))]
+use crate::app::assistant;
 use crate::app::{
-    assistant, depth_appearance, generic, graphics, import, inspector, joining, models3d, naming,
-    nmr, reaction_mapping, shortcuts, template_library,
+    depth_appearance, generic, graphics, import, inspector, joining, models3d, naming, nmr,
+    reaction_mapping, shortcuts, template_library,
 };
 use reshiki::nmr::Nucleus;
 use std::cell::Cell;
@@ -817,6 +819,7 @@ fn export_office_svg(app: &mut App, _: &Driver<'_>) {
 // Assistant setup.
 
 /// Opens the Assistant and answers its connection check with `result`.
+#[cfg(not(feature = "desktop-lite"))]
 fn assistant_checked(
     app: &mut App,
     result: Result<reshiki::assistant::codex::Account, reshiki::assistant::codex::ConnectionError>,
@@ -827,6 +830,7 @@ fn assistant_checked(
 }
 
 /// Codex missing: the installation step of the setup guide.
+#[cfg(not(feature = "desktop-lite"))]
 fn assistant_install(app: &mut App, _: &Driver<'_>) {
     assistant_checked(
         app,
@@ -836,6 +840,7 @@ fn assistant_install(app: &mut App, _: &Driver<'_>) {
 
 /// Codex installed but signed out: the sign-in step, with the commands in
 /// a monospace font.
+#[cfg(not(feature = "desktop-lite"))]
 fn assistant_sign_in(app: &mut App, _: &Driver<'_>) {
     assistant_checked(
         app,
@@ -847,6 +852,7 @@ fn assistant_sign_in(app: &mut App, _: &Driver<'_>) {
 }
 
 /// Connected: the guided ethanol image exercise attached, before Send.
+#[cfg(not(feature = "desktop-lite"))]
 fn assistant_example(app: &mut App, d: &Driver<'_>) {
     d.scroll_inspector(-6.);
     assistant_checked(
@@ -976,7 +982,7 @@ fn bond_from_text(app: &mut App, _: &Driver<'_>) {
     }));
 }
 
-pub(in crate::app::workspace) const STATES: [(&str, Scene); 45] = [
+pub(in crate::app::workspace) const STATES: &[(&str, Scene)] = &[
     ("nmr-proton", nmr_proton),
     ("nmr-carbon-labels", nmr_carbon_labels),
     ("nmr-label-menu", nmr_label_menu),
@@ -1014,8 +1020,11 @@ pub(in crate::app::workspace) const STATES: [(&str, Scene); 45] = [
     ("model-stale", model_stale),
     ("porphine", porphine),
     ("export-office-svg", export_office_svg),
+    #[cfg(not(feature = "desktop-lite"))]
     ("assistant-install", assistant_install),
+    #[cfg(not(feature = "desktop-lite"))]
     ("assistant-sign-in", assistant_sign_in),
+    #[cfg(not(feature = "desktop-lite"))]
     ("assistant-example", assistant_example),
     ("atom-label-editor", atom_label_editor),
     ("atom-label-editor-formatted", atom_label_editor_formatted),

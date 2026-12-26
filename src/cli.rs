@@ -62,6 +62,7 @@ mod render;
 mod render_orbital;
 #[cfg(feature = "xtb")]
 mod scheme;
+#[cfg(not(feature = "desktop-lite"))]
 mod skill;
 #[cfg(any(feature = "xtb", test))]
 mod ts;
@@ -88,6 +89,12 @@ use std::{
 pub const SUCCESS: i32 = 0;
 pub const FAILURE: i32 = 1;
 pub const USAGE: i32 = 2;
+
+const PROGRAM: &str = if cfg!(feature = "desktop-lite") {
+    "reshiki-lite"
+} else {
+    "reshiki"
+};
 
 const WARNING_PREFIX: &str = "reshiki: warning: ";
 const ERROR_PREFIX: &str = "reshiki: error: ";
@@ -187,6 +194,7 @@ async fn run_command(
             writeln!(out, "{}", reshiki_agent::ops::schema::mechanism_proposal())
                 .map_err(CliError::Stdout)
         }
+        #[cfg(not(feature = "desktop-lite"))]
         Command::Skill(skill) => skill::run(skill, out),
         Command::Info => info(out, err).await,
         Command::Version => version(out).map_err(CliError::Stdout),
@@ -327,7 +335,7 @@ async fn run_command(
 }
 
 fn version(out: &mut dyn Write) -> std::io::Result<()> {
-    writeln!(out, "reshiki {}", crate::updates::CURRENT_VERSION)?;
+    writeln!(out, "{PROGRAM} {}", crate::updates::CURRENT_VERSION)?;
     #[cfg(feature = "xtb")]
     {
         use reshiki_xtb_worker::{AXTB_LICENSE, AXTB_REV, AXTB_SOURCE, AXTB_VERSION};
@@ -346,7 +354,19 @@ fn help(topic: Option<&'static commands::CommandSpec>) -> String {
         None => commands::overview(),
         Some(spec) => (spec.body)(),
     };
-    format!("{NOTICE}\n{body}")
+    format!("{NOTICE}\n{}", edition_help(&body))
+}
+
+/// The shared help examples use Full's executable. Adapt only help text,
+/// never command arguments, filenames or other user input.
+fn edition_help(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(feature = "desktop-lite") {
+        text.replace("reshiki --cli", "reshiki-lite --cli")
+            .replace("reshiki --mcp", "full ReShiki's --mcp")
+            .into()
+    } else {
+        text.into()
+    }
 }
 
 /// `{info value, cli: {input_formats, output_formats}, experimental, api}`.

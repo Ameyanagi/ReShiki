@@ -23,13 +23,22 @@ class NightlyVersionTests(unittest.TestCase):
         return tomllib.loads((self.root / name).read_text())
 
     def test_compiled_and_packaged_versions_match_without_dependency_changes(self):
+        source = Path(__file__).resolve().parents[1]
+        lite = Path("crates/lite/Cargo.toml")
+        (self.root / lite).parent.mkdir(parents=True)
+        (self.root / lite).write_bytes((source / lite).read_bytes())
+        workspace = self.read("Cargo.toml")["workspace"]
+        original_lite = self.read(lite)
         original_lock = self.read("Cargo.lock")
         package = self.read("Cargo.toml")["package"]
         version = stamp(self.root, identifier="20260928.12345.2")
         self.assertTrue(version.endswith("-nightly.20260928.12345.2"))
         self.assertEqual(self.read("Cargo.toml")["package"]["version"], version)
+        original_lite["package"]["version"] = version
+        self.assertEqual(original_lite, self.read(lite))
+        self.assertEqual(workspace, self.read("Cargo.toml")["workspace"])
         for entry in original_lock["package"]:
-            if entry["name"] == package["name"]:
+            if entry["name"] in {package["name"], "reshiki-lite"}:
                 entry["version"] = version
         self.assertEqual(original_lock, self.read("Cargo.lock"))
         # All build jobs stamp exactly the version selected by the validation job.

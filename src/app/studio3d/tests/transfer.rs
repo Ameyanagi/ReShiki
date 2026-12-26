@@ -609,7 +609,10 @@ fn reopening_a_studio_path_reuses_the_unsaved_tab() {
     app.open_studio3d_from_file(path.clone(), text.clone());
     assert_eq!(app.tab.name(), "salt.rsk3d.json");
     assert_eq!(app.tab.display_path(), Some(path.as_path()));
-    assert_eq!(app.title(), "salt.rsk3d.json — ReShiki 3D");
+    assert_eq!(
+        app.title(),
+        format!("salt.rsk3d.json — {} 3D", crate::branding::NAME)
+    );
     let original = app.tab.id;
     let _ = app.studio3d_action(Action::SelectAtomFromList(0));
     let _ = app.studio3d_action(Action::NudgeSelected([0.25, 0., 0.]));
@@ -632,7 +635,10 @@ fn reopening_a_studio_path_reuses_the_unsaved_tab() {
     let s = app.tab.studio3d.as_ref().unwrap();
     assert!(s.is_dirty() && s.can_undo());
     assert_eq!(s.structure, edited);
-    assert_eq!(app.title(), "salt.rsk3d.json • — ReShiki 3D");
+    assert_eq!(
+        app.title(),
+        format!("salt.rsk3d.json • — {} 3D", crate::branding::NAME)
+    );
 }
 
 #[test]

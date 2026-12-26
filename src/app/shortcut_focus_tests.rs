@@ -1,5 +1,7 @@
 //! Real widget dispatch, followed by the same ignored-key routing as the app.
-use super::{App, InspectorTab, Message, assistant, shortcuts, updates};
+#[cfg(not(feature = "desktop-lite"))]
+use super::assistant;
+use super::{App, InspectorTab, Message, shortcuts, updates};
 use crate::canvas::Tool;
 use iced::advanced::{
     Layout, Shell, layout, mouse,
@@ -339,6 +341,7 @@ fn press(key: Key, code: Code, modifiers: Modifiers, text: Option<&str>) -> Even
     })
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 fn assistant_app() -> App {
     let (mut app, _) = App::new();
     app.inspector_open = true;
@@ -1250,6 +1253,7 @@ async fn style_escape_keeps_context_menu_and_inline_caption_priority() {
     assert!(!app.tab.history.can_redo());
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn assistant_shortcuts_follow_actual_prompt_focus() {
@@ -1309,6 +1313,7 @@ async fn assistant_shortcuts_follow_actual_prompt_focus() {
     assert!(!app.tab.history.can_undo());
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn zoom_keys_stay_in_a_focused_editor_and_zoom_after_blur() {
@@ -1367,6 +1372,7 @@ async fn zoom_keys_stay_in_a_focused_editor_and_zoom_after_blur() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn updates_dialog_captures_keys_before_editors_file_commands_and_canvas() {
@@ -1478,6 +1484,7 @@ async fn updates_dialog_captures_keys_before_editors_file_commands_and_canvas() 
     assert!(!app.tab.history.can_undo());
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn about_keyboard_traversal_copies_version_and_opens_update_settings() {
@@ -1754,6 +1761,9 @@ async fn keyboard_drawing_mode_keeps_real_fields_in_charge_of_typing_arrows_and_
     use reshiki::{document::Point, keyboard_drawing::Target};
 
     for panel in ["numeric", "sidebar labels", "assistant", "atom label"] {
+        if crate::branding::LITE && panel == "assistant" {
+            continue;
+        }
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(Size::new(1280., 1800.));
         let (mut app, _) = App::new();
@@ -3390,6 +3400,7 @@ async fn add_name_and_smiles_return_focus_only_after_a_successful_insert() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn updates_automatic_check_supports_modal_keyboard_traversal_and_activation() {

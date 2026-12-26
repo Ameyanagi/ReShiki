@@ -11,7 +11,8 @@
 //! RESHIKI_INCHI_HELPER when it is set. release.yml also runs this file in
 //! the release profile, whose binary uses the GUI subsystem, on x64 and
 //! ARM64.
-#![cfg(windows)]
+// ReShiki Lite has no MCP server.
+#![cfg(all(windows, not(feature = "desktop-lite")))]
 
 #[path = "common/headless.rs"]
 mod headless;

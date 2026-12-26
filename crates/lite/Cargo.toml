@@ -1,0 +1,117 @@
+[package]
+name = "reshiki-lite"
+version.workspace = true
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "ReShiki Lite, the smaller 2D drawing edition of ReShiki"
+# The same sources as the `reshiki` package with fewer dependencies. A separate
+# package is needed because Cargo features cannot remove the GPU renderer.
+build = "../../build.rs"
+
+# Build this package alone, so that Cargo does not merge Full's features into it:
+#   cargo build --locked -p reshiki-lite --features desktop-lite --profile lite
+[features]
+# Required, and off by default: without it the library is empty and the binary is
+# skipped, so `--workspace` commands do not give Full the Lite data folder.
+desktop-lite = [
+  "dep:iced",
+  "reshiki-io/desktop-lite",
+  "reshiki-model/compressed-assets",
+  "nazuchem-n2s/compressed-tables",
+  "nazuchem-s2n/compressed-tables",
+]
+
+[lib]
+# Full owns the name `reshiki`; src/main.rs imports this library under that name.
+name = "reshiki_lite"
+path = "../../src/lib.rs"
+# `cargo test -p reshiki --features desktop-lite` tests these sources.
+test = false
+doctest = false
+bench = false
+
+[[bin]]
+name = "reshiki-lite"
+path = "../../src/main.rs"
+required-features = ["desktop-lite"]
+test = false
+bench = false
+
+[lints.rust]
+# Full's features do not exist here, so no command line can enable an engine.
+unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(feature, values("conformer-bench", "mlip", "rdkit-reference", "test-fixtures", "wayland-qa", "xtb"))',
+] }
+
+[dependencies]
+nazuchem-ir = { workspace = true }
+nazuchem-kernel = { workspace = true }
+nazuchem-s2n = { workspace = true }
+nazuchem-n2s = { workspace = true }
+accesskit = { workspace = true }
+reshiki-agent = { path = "../agent" }
+reshiki-chemistry = { path = "../chemistry" }
+reshiki-geometry = { path = "../../native/geometry" }
+reshiki-io = { path = "../io" }
+# Without the GPU backends that this crate enables by default.
+reshiki-mlip = { path = "../mlip", default-features = false }
+reshiki-model = { path = "../model" }
+reshiki-optimize = { path = "../optimize" }
+reshiki-process = { path = "../../native/process" }
+reshiki-process-heap = { path = "../process-heap" }
+# Saved results and job types only; the engines are optional features.
+reshiki-xtb-jobs = { path = "../xtb-jobs" }
+reshiki-xtb-worker = { path = "../xtb-worker" }
+iced_runtime = { workspace = true }
+# Software rendering only: no wgpu, shader compiler or GPU text renderer. Optional
+# so that `cargo build --workspace` does not add this renderer to Full.
+iced = { workspace = true, features = ["tiny-skia"], optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+rfd = { workspace = true }
+tempfile = { workspace = true }
+directories-next = { workspace = true }
+resvg = { workspace = true }
+png = { workspace = true }
+image = { workspace = true }
+ttf-parser = { workspace = true }
+unicode-segmentation = { workspace = true }
+swash = { workspace = true }
+sys-locale = { workspace = true }
+semver = { workspace = true }
+time = { workspace = true }
+chrono = { workspace = true }
+roxmltree = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+miniz_oxide = { workspace = true }
+notify = { workspace = true }
+cfb = { workspace = true }
+zip = { workspace = true }
+gif = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+open = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+url = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+reshiki-macos = { path = "../../native/macos" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+reshiki-linux = { path = "../../native/linux" }
+ashpd = { workspace = true }
+# The Save As dialog waits for its parent window through `iced::futures::executor`,
+# which only Full's GPU renderer would otherwise enable.
+futures = { version = "0.3", default-features = false, features = ["executor"] }
+
+[target.'cfg(windows)'.dependencies]
+reshiki-windows = { path = "../../native/windows" }
+
+[build-dependencies]
+anyhow = { workspace = true }
+miniz_oxide = { workspace = true }

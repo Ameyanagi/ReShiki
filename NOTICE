@@ -60,8 +60,8 @@ vertex scoring are retained in licenses/rust/texts/cosmolkit-LICENSE-d30a93209ec
 Sources: https://github.com/Ameyanagi/COSMolKit/tree/reshiki/v0.6.6
          https://github.com/schrodinger/coordgenlibs
 
-The naming engines come from the nazuchem git dependency, pinned at release
-v0.3.0 (bb56c8810369458b484f8f040a17b25d2209e3af). Its repository retains
+The naming engines come from the nazuchem git dependency, pinned at commit
+0e656c72e7bdb56e87e7dfae319bbfad83950062. Its repository retains
 the per-file provenance ledger and complete crate-local notices and license
 texts:
 name-to-structure is a Rust port of OPSIN by Daniel Lowe (MIT), tracking main

@@ -264,7 +264,7 @@ impl App {
     fn edit_in_3d_entry(&self, frame: Option<u64>) -> Entry {
         use super::studio3d::Action::{OpenLinkedFromSelection, OpenLinkedModel};
         Entry::command(
-            "Edit in 3D",
+            super::studio3d::EDIT_MODEL,
             Message::Studio3d(frame.map_or(OpenLinkedFromSelection, OpenLinkedModel)),
             self.can_open_model_in_studio(),
         )

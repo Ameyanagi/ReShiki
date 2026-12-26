@@ -13,9 +13,16 @@
     )
 )]
 
+// The Lite library has its own name, so both editions build in one workspace.
+#[cfg(software_renderer)]
+extern crate reshiki_lite as reshiki;
+
 mod app;
 mod appearance;
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    not(feature = "desktop-lite")
+))]
 mod attach;
 mod branding;
 mod canvas;
@@ -27,6 +34,7 @@ mod kept_fonts;
 mod launch;
 mod platform;
 #[cfg(windows)]
+#[cfg_attr(software_renderer, path = "rendering/software.rs")]
 mod rendering;
 mod session;
 #[cfg(target_arch = "wasm32")]
@@ -167,10 +175,11 @@ fn main() -> iced::Result {
         Err(message) => startup.data_warning = Some(message),
     }
     // Off the main thread: an interrupted download can be hundreds of megabytes.
+    #[cfg(not(feature = "desktop-lite"))]
     std::thread::spawn(reshiki::updates::install::clean);
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "desktop-lite")))]
     reshiki_windows::enable_office_embedding();
-    #[cfg(windows)]
+    #[cfg(all(windows, not(software_renderer)))]
     rendering::configure();
     #[cfg(target_os = "macos")]
     let _document_events = match reshiki_macos::install_document_events() {
@@ -203,14 +212,22 @@ fn main() -> iced::Result {
             #[cfg(target_os = "linux")]
             platform_specific: iced::window::settings::PlatformSpecific {
                 // Match reshiki.desktop for Wayland and X11 launcher grouping.
-                application_id: "reshiki".into(),
+                application_id: if branding::LITE {
+                    "reshiki-lite"
+                } else {
+                    "reshiki"
+                }
+                .into(),
                 ..Default::default()
             },
             ..Default::default()
         },
         true,
     );
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     attach::shutdown();
     #[cfg(target_os = "macos")]
     if let Err(error) = reshiki_macos::accessibility::shutdown() {

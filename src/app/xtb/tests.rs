@@ -27,17 +27,24 @@ pub(super) fn event(app: &mut App, event: Event) {
 }
 
 /// A selected oxygen; Run asks for its 3D model, answered here as water.
+/// ReShiki Lite makes no models, so there the drawing already has this one.
 pub(super) fn water(task: CalcTask) -> (App, u64) {
     let (mut app, _) = App::new();
     app.tab.busy = false;
     let o = app.tab.doc.add_atom("O", Point::default());
     app.tab.selected = vec![o];
     app.xtb.settings.task = task;
-    send(&mut app, Action::Run);
-    assert!(app.tab.model_job.is_some(), "Run makes the 3D model first");
-    assert!(app.xtb_running());
-    let positions = START.map(|[x, y, z]| Point3 { x, y, z }).to_vec();
-    let _ = app.finish_model(positions, vec![0, 0]);
+    if crate::branding::LITE {
+        save_water_model(&mut app.tab.doc, o);
+        send(&mut app, Action::Run);
+        assert!(app.tab.model_job.is_none(), "Run uses the saved model");
+    } else {
+        send(&mut app, Action::Run);
+        assert!(app.tab.model_job.is_some(), "Run makes the 3D model first");
+        assert!(app.xtb_running());
+        let positions = START.map(|[x, y, z]| Point3 { x, y, z }).to_vec();
+        let _ = app.finish_model(positions, vec![0, 0]);
+    }
     assert_eq!(app.tab.doc.models[0].display, Display::Both);
     assert!(
         app.tab
@@ -49,6 +56,20 @@ pub(super) fn water(task: CalcTask) -> (App, u64) {
         app.status
     );
     (app, o)
+}
+
+/// `START` as the oxygen's saved 3D model, beside its drawing.
+fn save_water_model(doc: &mut reshiki::document::Document, oxygen: u64) {
+    use reshiki::models3d::{self, ForceField, Hydrogen, Model3d, Placed};
+    let [xyz, hydrogens @ ..] = START.map(|position| position.map(|value| value as f32));
+    let hydrogens = hydrogens.map(|xyz| Hydrogen {
+        parent: oxygen,
+        xyz,
+    });
+    let placed = vec![Placed { id: oxygen, xyz }];
+    let model = Model3d::new(doc, placed, hydrogens.to_vec(), ForceField::Mmff94s);
+    doc.models.push(model);
+    assert!(models3d::set_display(doc, 0, Display::Both));
 }
 
 pub(super) fn metal_cluster_drawing() -> App {

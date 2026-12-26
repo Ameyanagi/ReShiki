@@ -3,6 +3,7 @@
 use super::*;
 use reshiki::document::Point;
 
+#[cfg(not(feature = "desktop-lite"))]
 mod assistant;
 mod proposals;
 mod search_header;

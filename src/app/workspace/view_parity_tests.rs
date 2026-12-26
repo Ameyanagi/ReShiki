@@ -450,7 +450,7 @@ fn cases() -> Vec<Case> {
 fn feature_cases() -> Vec<Case> {
     let naming_available = std::env::var_os("RESHIKI_NAMING_HELPER").is_some();
     let mut cases = Vec::new();
-    for (name, scene) in features::STATES {
+    for &(name, scene) in features::STATES {
         if features::needs_naming(name) && !naming_available {
             continue;
         }

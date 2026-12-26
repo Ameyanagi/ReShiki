@@ -1,5 +1,5 @@
 //! The assistant drives the Codex app-server, a desktop process. The browser
-//! build keeps its panel and explains that it needs the desktop app.
+//! build and ReShiki Lite keep its panel, which explains what it needs.
 use super::{App, InspectorTab, Message, document_tab::TabId};
 use iced::widget::{column, row, text};
 use iced::{Element, Length, Task};
@@ -80,7 +80,12 @@ impl App {
                 text("Assistant").size(16),
             ]
             .spacing(8),
-            text("The assistant needs the ReShiki desktop app.").size(13),
+            text(if crate::branding::LITE {
+                "The assistant needs full ReShiki."
+            } else {
+                "The assistant needs the ReShiki desktop app."
+            })
+            .size(13),
         ]
         .spacing(12)
         .padding(12)

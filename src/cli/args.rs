@@ -5,6 +5,7 @@
 //! options, and syntax errors are usage errors (exit 2) found before anything
 //! is read or run.
 use super::{
+    PROGRAM,
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
@@ -55,6 +56,7 @@ pub(crate) enum Command {
     },
     Tools,
     Schema(Schema),
+    #[cfg(not(feature = "desktop-lite"))]
     Skill(Skill),
     Convert(Convert),
     Render(Render),
@@ -428,6 +430,7 @@ pub(crate) struct Compose {
 }
 
 /// `skill`: an existing parent folder and the generated skill's identity.
+#[cfg(not(feature = "desktop-lite"))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Skill {
     pub(crate) folder: PathBuf,
@@ -458,6 +461,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "tools" if rest.is_empty() => Ok(Command::Tools),
         "tools" => Err("tools takes no arguments".into()),
         "schema" => schema(&options(spec, rest)?),
+        #[cfg(not(feature = "desktop-lite"))]
         "skill" => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
@@ -1713,7 +1717,11 @@ fn pieces_check(files: &[OsString]) -> Result<Command, String> {
 
 /// The usage message for a command name that is not in the table.
 fn unknown_command(name: &str) -> String {
-    format!("unknown command `{name}`; run `reshiki --cli help`")
+    if cfg!(feature = "desktop-lite") && name == "skill" {
+        return "skill needs full ReShiki. ReShiki Lite has no MCP server for agents to use."
+            .into();
+    }
+    format!("unknown command `{name}`; run `{PROGRAM} --cli help`")
 }
 
 /// The usage message for an option `command` does not take: a file command's
@@ -1809,7 +1817,9 @@ struct Options {
     theme: Option<OsString>,
     background: Option<OsString>,
     size: Option<OsString>,
+    #[cfg(not(feature = "desktop-lite"))]
     name: Option<OsString>,
+    #[cfg(not(feature = "desktop-lite"))]
     executable: Option<OsString>,
     isotope_style: Option<OsString>,
     nucleus: Option<OsString>,
@@ -1967,7 +1977,9 @@ fn parse_options(
                 "--theme" => options.theme = Some(value),
                 "--background" => options.background = Some(value),
                 "--size" => options.size = Some(value),
+                #[cfg(not(feature = "desktop-lite"))]
                 "--name" => options.name = Some(value),
+                #[cfg(not(feature = "desktop-lite"))]
                 "--executable" => options.executable = Some(value),
                 "--isotope-style" => options.isotope_style = Some(value),
                 "--nucleus" => options.nucleus = Some(value),
@@ -2071,6 +2083,7 @@ fn parse_options(
 }
 
 /// A portable Agent Skill name, also used as exactly one directory component.
+#[cfg(not(feature = "desktop-lite"))]
 pub(super) fn valid_skill_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
@@ -2084,6 +2097,7 @@ pub(super) fn valid_skill_name(name: &str) -> bool {
 }
 
 /// `skill`: the folder that receives NAME, the name and the executable path.
+#[cfg(not(feature = "desktop-lite"))]
 fn skill(options: &Options) -> Result<Command, String> {
     if let Some(input) = &options.input {
         return Err(format!(
@@ -2297,9 +2311,8 @@ fn export_input(options: &Options) -> Result<Command, String> {
         return Err(format!("{} is available only for ORCA", template.name));
     }
     let job = match option_text("--job", options.job.as_deref())? {
-        Some(text) => {
-            Job::parse(text).ok_or("Unknown --job. See reshiki --cli help export-input.")?
-        }
+        Some(text) => Job::parse(text)
+            .ok_or_else(|| format!("Unknown --job. See {PROGRAM} --cli help export-input."))?,
         None => template.job,
     };
     let path = |flag, value: Option<&OsStr>| {

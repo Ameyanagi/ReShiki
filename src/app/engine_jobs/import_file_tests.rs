@@ -4,6 +4,7 @@ use crate::app::{
     prompt::{Answer, Prompt},
     tabs,
 };
+use crate::branding::NAME;
 
 fn ready() -> App {
     let (mut app, _) = App::new();
@@ -57,7 +58,7 @@ fn imported_files_use_source_basenames_until_native_save_as() {
         let key = open(&mut app, name, format);
         let _ = app.update(imported(key));
         assert_eq!(app.tab.name(), name);
-        assert_eq!(app.title(), format!("{name} • — ReShiki"));
+        assert_eq!(app.title(), format!("{name} • — {NAME}"));
         assert!(app.dirty());
         assert_eq!(
             app.drawing_save_target(false),
@@ -89,14 +90,14 @@ fn imported_files_use_source_basenames_until_native_save_as() {
             Ok(Some("converted.rsk".into())),
         ));
         assert_eq!(app.tab.untitled_name, None);
-        assert_eq!(app.title(), "converted.rsk — ReShiki");
+        assert_eq!(app.title(), format!("converted.rsk — {NAME}"));
         assert_eq!(
             app.drawing_save_target(false),
             (Some("converted.rsk".into()), "converted.rsk".into())
         );
         let _ = app.update(Message::New);
         assert_eq!(app.tab.name(), "Untitled");
-        assert_eq!(app.title(), "Untitled — ReShiki");
+        assert_eq!(app.title(), format!("Untitled — {NAME}"));
     }
 }
 
@@ -112,7 +113,7 @@ fn chemdraw_and_mol_files_open_unchanged_and_ask_once_how_to_save() {
         let key = open(&mut app, name, format);
         let _ = app.update(imported(key));
         assert_eq!(app.tab.path.as_ref(), Some(&path));
-        assert_eq!(app.title(), format!("{name} — ReShiki"));
+        assert_eq!(app.title(), format!("{name} — {NAME}"));
         assert_eq!(app.tab.label(), label);
         assert!(!app.dirty() && !app.tab.history.can_undo());
 
@@ -329,11 +330,11 @@ fn separate_imports_keep_their_names_when_completed_in_the_background() {
         ["co2.cif", "rutile.vasp"]
     );
     assert!(app.strip().all(|tab| tab.path.is_none() && app.edited(tab)));
-    assert_eq!(app.title(), "rutile.vasp • — ReShiki");
+    assert_eq!(app.title(), format!("rutile.vasp • — {NAME}"));
     let _ = app.update(Message::Tabs(tabs::Action::Select(first.tab)));
-    assert_eq!(app.title(), "co2.cif • — ReShiki");
+    assert_eq!(app.title(), format!("co2.cif • — {NAME}"));
     let _ = app.update(Message::New);
-    assert_eq!(app.title(), "Untitled — ReShiki");
+    assert_eq!(app.title(), format!("Untitled — {NAME}"));
     assert_eq!(
         app.strip().map(|tab| tab.name()).collect::<Vec<_>>(),
         ["co2.cif", "rutile.vasp", "Untitled"]

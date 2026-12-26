@@ -1,7 +1,10 @@
 //! Channel-aware release checks and verified, staged stable updates.
 // The browser twins in browser.rs leave the GitHub client unused there.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
-#[cfg_attr(target_arch = "wasm32", path = "updates/install_browser.rs")]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "desktop-lite"),
+    path = "updates/install_disabled.rs"
+)]
 pub mod install;
 // The browser build updates with its page and opens links in a new tab.
 #[cfg(target_arch = "wasm32")]

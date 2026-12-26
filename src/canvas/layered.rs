@@ -328,11 +328,23 @@ impl<'a> Frame<'a> {
         self.current.fill_text(text);
     }
     pub(super) fn uses_tiny_skia(&self) -> bool {
-        #[cfg(all(not(target_arch = "wasm32"), any(windows, test)))]
+        // ReShiki Lite has no other renderer, so `Renderer` is not an enum there.
+        #[cfg(software_renderer)]
+        {
+            true
+        }
+        #[cfg(all(
+            not(software_renderer),
+            not(target_arch = "wasm32"),
+            any(windows, test)
+        ))]
         {
             matches!(self.renderer, Renderer::Secondary(_))
         }
-        #[cfg(not(all(not(target_arch = "wasm32"), any(windows, test))))]
+        #[cfg(not(any(
+            software_renderer,
+            all(not(target_arch = "wasm32"), any(windows, test))
+        )))]
         {
             false
         }

@@ -3,6 +3,7 @@ use super::{
     icons::{Glyph, Icon},
     shortcuts::keys,
 };
+use crate::branding::LITE;
 use crate::canvas::layered::canvas;
 use crate::canvas::{ArrowOptions, Edit, GraphicOptions, MoleculeCanvas, Tool};
 use iced::widget::{
@@ -365,7 +366,7 @@ impl App {
             .drawing_canvas()
             .map(move |edit| Message::CanvasInput(scope, edit));
         let canvas = self.with_star_prompt(self.with_model_notice(drawing));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let canvas = self.with_agent_banner(canvas);
         self.with_drop_overlay(
             sensor(super::atom_text::canvas_anchor(
@@ -827,30 +828,33 @@ impl App {
     }
 
     fn command_bar_at(&self, width: f32, search_keys: &str) -> Element<'_, Message> {
-        // The browser build updates with its page and has no local assistant.
+        // The browser build updates with its page, and neither it nor ReShiki
+        // Lite has an assistant.
         let browser = cfg!(target_arch = "wasm32");
+        let updates = !browser && !LITE;
         let drawing = !self.active_is_studio3d();
         let focus = self.drawing_focus();
+        let name = crate::branding::NAME;
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
         let bar = row![
             hover_hint(
                 reshiki::accessibility::button(
                     "header-about",
-                    if browser {
-                        "About ReShiki"
+                    if updates {
+                        format!("About {name}; check for updates")
                     } else {
-                        "About ReShiki; check for updates"
+                        format!("About {name}")
                     },
                     crate::branding::wordmark(21.0)
                 )
                 .padding(0)
                 .style(button::text)
                 .on_press(Message::Updates(super::updates::Action::Show(true))),
-                if browser {
-                    "About ReShiki"
+                if updates {
+                    format!("About {name} · Check for updates")
                 } else {
-                    "About ReShiki · Check for updates"
+                    format!("About {name}")
                 },
                 tooltip::Position::Bottom
             ),
@@ -924,8 +928,10 @@ impl App {
             ),
             drawing.then(|| self.check_button()),
             drawing.then(|| self.cleanup_button()),
-            if focus {
-                hover_hint(
+            if LITE {
+                None
+            } else if focus {
+                Some(hover_hint(
                     reshiki::accessibility::button(
                         "header-full-workspace",
                         "Leave 2D drawing mode and show all tools",
@@ -938,7 +944,7 @@ impl App {
                     .on_press(Message::Settings(super::settings_page::Action::DrawingFocus(false))),
                     "2D drawing mode · Show all tools",
                     tooltip::Position::Bottom,
-                )
+                ))
             } else {
                 let in_3d = self.active_is_studio3d();
                 let has_3d = self.strip().any(|tab| tab.studio3d.is_some());
@@ -952,7 +958,7 @@ impl App {
                         "Open 3D Studio (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
                     )
                 };
-                hover_hint(
+                Some(hover_hint(
                     reshiki::accessibility::button(
                         "header-studio-3d",
                         label,
@@ -970,10 +976,10 @@ impl App {
                     .on_press(Message::Studio3d(super::studio3d::Action::ToggleStudio)),
                     tip,
                     tooltip::Position::Bottom,
-                )
+                ))
             },
             divider(),
-            (drawing && !browser).then(|| icon_button(
+            (drawing && !browser && !LITE).then(|| icon_button(
                 Icon::Assistant(self.assistant.busy),
                 if self.assistant.busy {
                     "Assistant · Working"
@@ -1064,8 +1070,8 @@ impl App {
         ]
         .spacing(4);
         let eraser = self.tool_palette_button(Tool::Erase, "Eraser");
-        let scissors =
-            self.tool_palette_button(Tool::MsScissors, "MS Scissors · Drag across bonds");
+        let cut = (Tool::MsScissors, "MS Scissors · Drag across bonds");
+        let scissors = (!LITE).then(|| self.tool_palette_button(cut.0, cut.1));
         let mut grid = column![selection].spacing(TOOL_GAP);
         if self.show_tilt() {
             grid = grid
@@ -1104,7 +1110,17 @@ impl App {
             (Tool::Equipment, super::equipment::INSERT),
             (Tool::Icons, "Icons"),
         ];
-        let mut tools = tools.into_iter();
+        let listed = |tool| !LITE || super::palettes::core(tool);
+        // ReShiki Lite lists the core tools, then the tool in hand if it is
+        // another one. It takes the free place in the last row, so choosing it
+        // by key or Search moves neither the tools nor the atoms.
+        let in_hand = std::iter::once(cut)
+            .chain(tools)
+            .find(|&(tool, _)| tool == self.tool && !listed(tool));
+        let mut tools = tools
+            .into_iter()
+            .filter(|&(tool, _)| listed(tool))
+            .chain(in_hand);
         while let Some((tool, hint)) = tools.next() {
             let mut line = row![self.tool_palette_button(tool, hint)].spacing(4);
             if let Some((tool, hint)) = tools.next() {
@@ -1464,7 +1480,8 @@ impl App {
             return commands;
         }
         if !self.tab.selected.is_empty() && self.selected_model_view().is_none() {
-            if self.can_define_equipment() {
+            // ReShiki Lite leaves this and Keyboard drawing to Search.
+            if !LITE && self.can_define_equipment() {
                 commands.push(RowCommand {
                     label: super::equipment_authoring::DEFINE,
                     menu: super::equipment_authoring::DEFINE,
@@ -1542,7 +1559,7 @@ impl App {
                 enabled: self.xtb_can_calculate_reaction(arrow.id),
             });
         }
-        if !keyboard {
+        if !keyboard && !LITE {
             commands.push(RowCommand {
                 label: "Keyboard drawing",
                 menu: "Keyboard drawing",
@@ -2652,7 +2669,7 @@ impl App {
         );
         // A GitHub drawing's History: a clock just after the track, next in
         // focus order.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let history = self
             .github
             .locate(self.tab.path.as_deref())
@@ -2675,7 +2692,7 @@ impl App {
                     tooltip::Position::Bottom,
                 )
             });
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let history: Option<Element<'_, Message>> = None;
         let header = row![tabs, history]
             .spacing(HISTORY_GAP)
@@ -2710,10 +2727,10 @@ impl App {
             .into(),
             InspectorTab::Names => self.naming_inspector(),
             InspectorTab::Export => self.export_panel(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             InspectorTab::Versions => self.versions_panel(),
-            // The browser has no GitHub drawings.
-            #[cfg(target_arch = "wasm32")]
+            // The browser and ReShiki Lite have no GitHub drawings.
+            #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
             InspectorTab::Versions => Space::new().into(),
         };
         let mut content = column![container(header).padding([6., SEGMENT_MARGIN])];
@@ -3686,9 +3703,9 @@ impl App {
         let summary = self.status.lines().next().unwrap_or(&self.status);
         let error = self.error;
         // A GitHub question, such as a drawing changed there, is amber.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let amber = self.github.amber.as_deref() == Some(self.status.as_str());
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let amber = false;
         let style = move |theme: &Theme| {
             if error {
@@ -3753,7 +3770,7 @@ impl App {
         let mut status = row![].spacing(8).align_y(Alignment::Center);
         // GitHub first: its button (outside, so the controls never squeeze
         // it out), then the chip of the drawing in front.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         {
             status = status.push(self.github_chip());
         }
@@ -3840,16 +3857,16 @@ impl App {
             .push(divider())
             .push(self.view_menu())
             .extend(self.zoom_controls());
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let controls = match self.agent_pill() {
             Some(pill) => controls.push(pill),
             None => controls,
         };
         // One row at every width: the message shortens, its full text stays
         // in the tooltip, and the controls keep their place.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let content = row![self.github_button()];
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let content = row![];
         let content = content
             .push(status.width(Length::Fill).height(32))
@@ -3983,8 +4000,8 @@ const TRACK_INSET: f32 = 2.;
 /// A GitHub drawing's History clock after the track: a 14 px glyph in a
 /// 20 px button, 4 px from the track.
 #[cfg_attr(
-    target_arch = "wasm32",
-    expect(dead_code, reason = "The browser editor has no GitHub drawings")
+    any(target_arch = "wasm32", feature = "desktop-lite"),
+    allow(dead_code, reason = "This edition has no GitHub drawings")
 )]
 const HISTORY_BUTTON: f32 = 20.;
 const HISTORY_GAP: f32 = 4.;
@@ -4543,7 +4560,7 @@ pub(super) fn icon_button(
     icon_button_at(icon, hint, message, active, tooltip::Position::Bottom, 36.)
 }
 /// An `icon_button` for the status bar: as high as its row, the hint above.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub(super) fn status_icon_button(
     icon: Icon,
     hint: impl Into<std::borrow::Cow<'static, str>>,
@@ -4626,7 +4643,7 @@ pub(super) fn muted_text(theme: &Theme) -> iced::widget::text::Style {
 }
 
 /// Explicitly styled counts and details inside a segment keep their contrast on every state.
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(any(not(any(target_arch = "wasm32", feature = "desktop-lite")), test))]
 pub(super) fn segment_detail(theme: &Theme) -> iced::widget::text::Style {
     iced::widget::text::Style {
         color: Some(crate::appearance::panel_colors(theme).segment_muted_text),
@@ -4879,6 +4896,8 @@ pub(super) fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     (name.into(), name.into())
 }
 
+#[cfg(test)]
+mod drawing_mode_tests;
 #[cfg(test)]
 mod inspector_motion_qa;
 #[cfg(test)]

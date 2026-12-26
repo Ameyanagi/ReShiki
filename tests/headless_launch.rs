@@ -39,12 +39,25 @@ fn unknown_cli_commands_are_usage_errors() {
     assert!(text(&output.stderr).contains("unknown command `bogus`"));
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn unknown_mcp_options_are_usage_errors() {
     let output = run(&["--mcp", "--bogus"], Duration::from_secs(60));
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty(), "{}", text(&output.stdout));
     assert!(text(&output.stderr).contains("unknown option `--bogus`"));
+}
+
+/// ReShiki Lite has no MCP server, so every form of `--mcp` says so and stops.
+#[cfg(feature = "desktop-lite")]
+#[test]
+fn desktop_lite_refuses_mcp_and_names_full_reshiki() {
+    for args in [&["--mcp"][..], &["--mcp", "--attach"], &["--mcp", "--help"]] {
+        let output = run(args, Duration::from_secs(60));
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{}", text(&output.stdout));
+        assert!(text(&output.stderr).contains("needs full ReShiki"));
+    }
 }
 
 /// The same ethanol check as scripts/check_runtime_dependencies.py.

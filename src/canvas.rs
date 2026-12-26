@@ -101,7 +101,7 @@ use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, Vector, mouse};
 pub(crate) use paper::HINT_STRIP_HEIGHT_PX;
 pub(crate) use paper::{BondChangeKind, BondChangeMark, draw_bond_changes};
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(any(not(any(target_arch = "wasm32", feature = "desktop-lite")), test))]
 pub use previews::DrawingPreview;
 pub use previews::{
     ArrowPreview, DrawingThumbnail, EquipmentThumbnail, OwnedDrawingPreview, PalettePreview,
@@ -132,7 +132,7 @@ use hit::{bond_target, bond_target_with, hit_selection, region_selection};
 pub(crate) use previews::PREVIEWS_BUILT;
 #[cfg(test)]
 use previews::PreviewState;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub use previews::{
     CompareFrame, CompareMark, ComparePaint, ComparePlace, ComparePreview, CompareSwatch,
     compare_zoom,

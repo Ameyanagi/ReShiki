@@ -1130,6 +1130,7 @@ fn an_sd_file_with_a_record_that_does_not_fit_opens_the_rest_and_says_so() {
         "Opened 2 of 3 structures · The rest don't fit · Charge ignored"
     );
     assert!(!app.error);
+    #[cfg(not(feature = "desktop-lite"))]
     assert_eq!(app.github.amber.as_deref(), Some(app.status.as_str()));
 }
 

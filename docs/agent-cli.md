@@ -336,9 +336,10 @@ rows, it uses the first single-geometry result with orbitals. Any build can
 draw stored coefficient rows. A light save keeps only the rows of placed
 orbitals; for any other orbital of a single-geometry xTB result, builds with
 xTB recompute the coefficients from the calculation's stored settings, as the
-app does. Choose **Keep full results** when saving a file for use with a build
-without xTB, or for reaction-path orbitals: a light save drops those even when
-placed.
+app does. To draw such an orbital in a build without xTB, first select it in
+full ReShiki and choose **Appearance → Pin to model**, or place it on the
+drawing, then save. For reaction-path orbitals, choose **Keep full results**
+when saving: a light save drops those even when placed.
 
 With an XYZ file, an xTB build calculates the orbitals of the first frame.
 The calculation options follow [calc](xtb-worker.md#command-line). For g-xTB

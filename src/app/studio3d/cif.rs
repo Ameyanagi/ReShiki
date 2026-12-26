@@ -6,6 +6,7 @@ use crate::app::{
     import::{self, Batch, Ticket},
     workspace::{accessible_command, control, muted_text},
 };
+use crate::branding::LITE;
 use iced::keyboard::{Key, Modifiers};
 use iced::widget::{column, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task};
@@ -242,6 +243,8 @@ impl Dialog {
             .is_some_and(|block| block.partial_sites > 0)
         {
             "Partial occupancy. Check the imported composition and bonds before running calculations."
+        } else if LITE {
+            "To edit the crystal in 3D, open this file in full ReShiki."
         } else {
             "The isolated molecule is the largest finite group of bonded atoms by non-hydrogen count."
         };
@@ -258,11 +261,21 @@ impl Dialog {
             accessible_command("cif-cancel", "Cancel", "Cancel")
                 .on_press_maybe((!self.loading).then_some(send(Action::Cancel))),
             iced::widget::space::horizontal(),
-            open("cif-drawing", drawing, Choice::Drawing),
-            open("cif-crystal", "Open crystal", Choice::Crystal),
-            open("cif-molecule", "Isolate molecule", Choice::Molecule),
-            open("cif-both", "Open both in 3D", Choice::Both).style(crate::appearance::primary),
-        ]
+        ];
+        let actions = if LITE {
+            actions.push(
+                open("cif-drawing", drawing, Choice::Drawing).style(crate::appearance::primary),
+            )
+        } else {
+            actions
+                .push(open("cif-drawing", drawing, Choice::Drawing))
+                .push(open("cif-crystal", "Open crystal", Choice::Crystal))
+                .push(open("cif-molecule", "Isolate molecule", Choice::Molecule))
+                .push(
+                    open("cif-both", "Open both in 3D", Choice::Both)
+                        .style(crate::appearance::primary),
+                )
+        }
         .spacing(8)
         .align_y(Alignment::Center);
         let content = column![

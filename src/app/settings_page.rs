@@ -7,6 +7,7 @@ use super::{
     workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment},
 };
 use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Model3dMethod, Settings};
+use crate::branding::LITE;
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{
     Space, canvas, column, container, image, row, scrollable, stack, text, tooltip,
@@ -62,11 +63,13 @@ impl Section {
     ];
 
     /// The browser editor has no local assistant and updates with its page;
-    /// live agent connections are available on macOS and Linux.
+    /// ReShiki Lite has no assistant, agent connections or updater;
+    /// live agent connections need a desktop platform.
     fn shown(self) -> bool {
         match self {
-            Self::Assistant | Self::Updates => !cfg!(target_arch = "wasm32"),
-            Self::Agents => cfg!(any(windows, target_os = "macos", target_os = "linux")),
+            Self::Assistant => !cfg!(target_arch = "wasm32") && !LITE,
+            Self::Updates => !cfg!(target_arch = "wasm32") && !LITE,
+            Self::Agents => !LITE && cfg!(any(windows, target_os = "macos", target_os = "linux")),
             _ => true,
         }
     }
@@ -92,6 +95,7 @@ impl Section {
                 "Pictures and ChemDraw files that Copy, Copy image, Copy as and file export write."
             }
             Self::Names => "Chemical names, molecular weight and Check drawing.",
+            Self::Calculations if LITE => "Units and the method for 3D models.",
             Self::Calculations => "Units and machine learning potentials.",
             Self::Assistant => "The provider, model, and how its edits reach the drawing.",
             Self::Agents => "Let local MCP agents request access to this window for this session.",
@@ -388,7 +392,11 @@ pub(super) struct State {
     pub(super) mlip: super::mlip::State,
     /// Overrides [`crate::attach::enabled`] in settings tests so they never
     /// open a real attach socket.
-    #[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(all(
+        test,
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     agent_connections_override: Option<bool>,
 }
 
@@ -422,7 +430,7 @@ impl App {
                 self.palette = None;
                 self.context_menu = None;
                 let focus = iced::widget::operation::focus(SEARCH);
-                if settings.section == Section::Calculations {
+                if settings.section == Section::Calculations && !LITE {
                     return Task::batch([focus, self.mlip_probe_hardware_if_needed()]);
                 }
                 return focus;
@@ -443,7 +451,7 @@ impl App {
                     PANE,
                     iced::widget::operation::RelativeOffset::START,
                 );
-                if section == Section::Calculations {
+                if section == Section::Calculations && !LITE {
                     return Task::batch([snap, self.mlip_probe_hardware_if_needed()]);
                 }
                 return snap;
@@ -452,7 +460,7 @@ impl App {
             Action::Query(query) => {
                 settings.query = query;
                 #[cfg(not(target_arch = "wasm32"))]
-                if settings.mlip.hardware.is_none() && !settings.mlip.probing_hardware {
+                if !LITE && settings.mlip.hardware.is_none() && !settings.mlip.probing_hardware {
                     let words: Vec<_> = settings
                         .query
                         .split_whitespace()
@@ -486,6 +494,8 @@ impl App {
                 self.appearance.canvas_theme = theme;
                 self.save_preference(Section::Appearance, "canvas");
             }
+            // ReShiki Lite has no full workspace to switch to.
+            Action::DrawingFocus(_) if LITE => {}
             Action::DrawingFocus(enabled) => {
                 self.appearance.drawing_focus = enabled;
                 self.sync_drawing_focus();
@@ -643,7 +653,7 @@ impl App {
     /// Whether the section's preferences are the built-in ones.
     fn at_defaults(&self, section: Section) -> bool {
         match section {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.assistant_at_defaults(),
             Section::Agents => true,
             Section::Updates => self.update_preferences() == Default::default(),
@@ -657,14 +667,14 @@ impl App {
         if section == Section::Agents {
             return Task::none();
         }
-        self.status = if section == Section::Calculations {
+        self.status = if section == Section::Calculations && !LITE {
             "Calculations restored to defaults (downloaded models kept)".into()
         } else {
             format!("{} restored to defaults", section.label())
         };
         self.error = false;
         match section {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.restore_assistant_defaults(),
             Section::Updates => return self.restore_update_defaults(),
             _ => {
@@ -784,9 +794,12 @@ impl App {
     fn section_error(&self, section: Section) -> Option<&str> {
         match section {
             Section::Updates => self.updates.error(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.assistant_choices().save_error,
-            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            #[cfg(all(
+                any(windows, target_os = "macos", target_os = "linux"),
+                not(feature = "desktop-lite")
+            ))]
             Section::Agents => (self.error && self.status.starts_with("Agents cannot connect"))
                 .then_some(self.status.as_str()),
             _ => None,
@@ -1084,16 +1097,8 @@ impl App {
                     ],
                 )]
             }
-            Section::Drawing => vec![(
-                None,
-                vec![
-                    Item::check(
-                        "settings-drawing-focus",
-                        "2D drawing mode",
-                        "Hide 3D and prediction tools while drawing. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
-                        a.drawing_focus,
-                        Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
-                    ),
+            Section::Drawing => {
+                let mut items = vec![
                     Item::check(
                         "settings-smart-guides",
                         "Smart guides",
@@ -1130,38 +1135,49 @@ impl App {
                             |unit| Message::View(View::RulerUnit(unit)),
                         ),
                     ),
-                ],
-            )],
+                ];
+                if !LITE {
+                    items.insert(
+                        0,
+                        Item::check(
+                            "settings-drawing-focus",
+                            "2D drawing mode",
+                            "Hide 3D and prediction tools while drawing. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
+                            a.drawing_focus,
+                            Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
+                        ),
+                    );
+                }
+                vec![(None, items)]
+            }
             Section::Calculations => {
-                #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-                let mut groups = vec![(
-                    None,
-                    vec![
-                        Item::choice(
-                            "Energy unit",
-                            "Relative energies in calculation results and exports.",
-                            choices(
-                                "settings-energy-unit",
-                                &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
-                                a.energy_unit,
-                                |unit| Message::Settings(Action::EnergyUnit(unit)),
-                            ),
-                        ),
-                        Item::choice(
-                            "3D model method",
-                            "For new models shown as 3D or Both. Auto starts with MMFF94s and falls back to UFF when needed.",
-                            choices(
-                                "settings-model-3d-method",
-                                &Model3dMethod::ALL
-                                    .map(|method| (method, method.label().to_owned())),
-                                a.model_3d_method,
-                                |method| Message::Settings(Action::Model3dMethod(method)),
-                            ),
-                        ),
-                    ],
+                let mut items = vec![Item::choice(
+                    "Energy unit",
+                    "Relative energies in calculation results and exports.",
+                    choices(
+                        "settings-energy-unit",
+                        &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
+                        a.energy_unit,
+                        |unit| Message::Settings(Action::EnergyUnit(unit)),
+                    ),
                 )];
+                if !LITE {
+                    items.push(Item::choice(
+                        "3D model method",
+                        "For new models shown as 3D or Both. Auto starts with MMFF94s and falls back to UFF when needed.",
+                        choices(
+                            "settings-model-3d-method",
+                            &Model3dMethod::ALL.map(|method| (method, method.label().to_owned())),
+                            a.model_3d_method,
+                            |method| Message::Settings(Action::Model3dMethod(method)),
+                        ),
+                    ));
+                }
+                #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+                let mut groups = vec![(None, items)];
+                // ReShiki Lite has no engine for these to set up.
                 #[cfg(not(target_arch = "wasm32"))]
-                {
+                if !LITE {
                     use super::mlip::Action as MlipAction;
                     use crate::appearance::MlipElectronicMethod;
                     let mlip_msg = |act| Message::Settings(Action::Mlip(act));
@@ -1607,7 +1623,7 @@ impl App {
         column![strip, note].spacing(6).into()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     fn assistant_items(&self) -> Vec<Item<'_>> {
         use super::assistant::Action;
         /// A model choice; `None` is the default model.
@@ -1749,12 +1765,15 @@ impl App {
         ]
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
     fn assistant_items(&self) -> Vec<Item<'_>> {
         Vec::new()
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     fn agent_connections_enabled(&self) -> bool {
         #[cfg(test)]
         if let Some(enabled) = self.settings.agent_connections_override {
@@ -1763,7 +1782,10 @@ impl App {
         crate::attach::enabled()
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     fn agent_groups(&self) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
         let enabled = self.agent_connections_enabled();
         vec![(
@@ -1778,7 +1800,10 @@ impl App {
         )]
     }
 
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(any(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        feature = "desktop-lite"
+    ))]
     fn agent_groups(&self) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
         Vec::new()
     }

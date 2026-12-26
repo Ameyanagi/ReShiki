@@ -55,6 +55,7 @@ Leaf crates depend on no layer crate; only `reshiki-windows` uses another leaf, 
 
 The following packages wrap these layers for other hosts.
 
+- `reshiki-lite` (`crates/lite/`): [ReShiki Lite](development.md#build-reshiki-lite), the 2D desktop edition. It has only a manifest and compiles the sources of layers 6 and 7 with a software renderer, without `reshiki-mcp` or the calculation engines.
 - `reshiki-web` (`crates/web/`): headless import, export and rendering for the browser, built on `reshiki-io` and `reshiki-model` as a WebAssembly library.
 - `reshiki-web-worker` (`crates/web-worker/`): the browser editor's Web Worker for heavy jobs such as naming and structure conversion, built on the `reshiki` library.
 - `reshiki-xtb-web` (`crates/xtb-web/`) runs molecular calculations in a separate browser worker.

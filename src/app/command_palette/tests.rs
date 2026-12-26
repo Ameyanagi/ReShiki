@@ -1,4 +1,5 @@
 use super::*;
+use crate::branding::LITE;
 use crate::canvas::Tool;
 use reshiki::bonds::BondPreset;
 use reshiki::document::Document;
@@ -1222,6 +1223,7 @@ fn tool_and_menu_entries_send_their_messages() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn nmr_runs_the_predict_button_message() {
     let mut app = app();
@@ -1444,20 +1446,18 @@ fn quit_on_a_dirty_tab_asks_to_save_and_bang_discards() {
 fn start_here_leads_an_empty_palette_until_a_command_runs() {
     let mut app = app();
     open(&mut app);
+    // ReShiki Lite predicts nothing for a plain drawing.
+    let mut start = START_HERE.to_vec();
+    start.retain(|name| !LITE || *name != "Predict NMR");
     let state = &app.commands;
-    assert_eq!(
-        state.start_here(),
-        START_HERE.len(),
-        "every name is a command"
-    );
+    assert_eq!(state.start_here(), start.len(), "every name is a command");
     let mut lead: Vec<_> = (state.ranked().into_iter())
-        .take(START_HERE.len())
+        .take(start.len())
         .map(|command| command.name.as_str())
         .collect();
     // Commands that need a molecule follow the ones an empty drawing can run.
     assert_eq!(lead[..3], ["Import structure or name", "Benzene", "Open…"]);
     lead.sort_unstable();
-    let mut start = START_HERE;
     start.sort_unstable();
     assert_eq!(lead, start);
 
@@ -1468,18 +1468,15 @@ fn start_here_leads_an_empty_palette_until_a_command_runs() {
     let heading = HEADING_HEIGHT + ROW_SPACING;
     (state.selected, state.scroll_offset, state.viewport_height) = (0, 100., 4. * row);
     assert_eq!(row_scroll_offset(state), 0.);
-    state.selected = START_HERE.len();
+    state.selected = start.len();
     state.scroll_offset = 0.;
     assert_eq!(
         row_scroll_offset(state),
-        START_HERE.len() as f32 * row + 2. * heading + ROW_HEIGHT - 4. * row,
+        start.len() as f32 * row + 2. * heading + ROW_HEIGHT - 4. * row,
         "the row's bottom, below both headings"
     );
     state.scroll_offset = 1000.;
-    assert_eq!(
-        row_scroll_offset(state),
-        START_HERE.len() as f32 * row + heading
-    );
+    assert_eq!(row_scroll_offset(state), start.len() as f32 * row + heading);
     // A category chip shows plain rows.
     let _ = app.update(Message::Commands(Action::Filter(Some(Category::File))));
     assert_eq!(app.commands.start_here(), 0);
@@ -1501,6 +1498,7 @@ fn recent_commands_lead_an_empty_query() {
     assert_eq!(ranked[1].name, "Lasso tool");
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn available_recents_lead_blocked_recents_on_an_empty_query() {
     let mut app = app();
@@ -1995,6 +1993,12 @@ fn force_field_command_title_and_legacy_search_follow_xtb_availability() {
         "3D optimize…"
     };
     search(&mut app, "3d optimize");
+    if LITE {
+        assert!(app.commands.hidden_query && app.commands.current().is_none());
+        let entries = crate::app::help::registry::entries();
+        assert!(entries.iter().all(|entry| entry.name != expected));
+        return;
+    }
     assert_eq!(top(&app).name, expected);
     assert!(matches!(
         &top(&app).run,
@@ -2061,6 +2065,7 @@ fn xtb_commands_rank_first_for_calculation_intents() {
     assert!(position("Optimize with GFN2-xTB") < position("Force-field 3D model (MMFF94s)…"));
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn mo_diagram_command_from_command_k_dispatches_the_orbitals_action() {
     use crate::app::xtb::{self, orbitals};
@@ -2483,6 +2488,8 @@ fn ran_as(query: &str, message: Message) -> (Document, Document) {
 #[test]
 fn command_word_prefixes_take_a_value() {
     use reshiki::editing::Transform;
+    // ReShiki Lite tilts only drawings with a model.
+    let offered = |query: &str| !LITE || !query.starts_with("ti");
     for (query, message) in [
         ("rot 30", Message::Transform(Transform::Rotate(30.))),
         ("rotate ccw 30", Message::Transform(Transform::Rotate(-30.))),
@@ -2493,7 +2500,10 @@ fn command_word_prefixes_take_a_value() {
         ("ti ri 20", Message::Transform(Transform::TiltY(-20.))),
         ("tilt x -15", Message::Transform(Transform::TiltX(-15.))),
         ("tilt y 15", Message::Transform(Transform::TiltY(15.))),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(query, _)| offered(query))
+    {
         let (palette, direct) = ran_as(query, message);
         assert_eq!(palette, direct, "{query}");
     }
@@ -2512,7 +2522,10 @@ fn command_word_prefixes_take_a_value() {
     // With nothing selected, the row still ranks first, greyed, instead of a
     // chemical name.
     let mut app = app();
-    for query in ["rot 30", "tilt up 20", "scale 150"] {
+    for query in ["rot 30", "tilt up 20", "scale 150"]
+        .into_iter()
+        .filter(|query| offered(query))
+    {
         search(&mut app, query);
         assert!(app.command_unavailable(top(&app)).is_some(), "{query}");
         assert!(
@@ -3581,8 +3594,16 @@ fn drawing_mode_filters_fixed_and_typed_tilt_commands_only_in_plain_drawings() {
     let _ = app.update(shortcut.clone());
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
-    assert!(app.status.contains("before tilting"));
+    let reason = if LITE {
+        "with a 3D model"
+    } else {
+        "before tilting"
+    };
+    assert!(app.status.contains(reason), "{}", app.status);
     assert!(catalog::parameterised(&app, "rotate 15").is_some());
+    if LITE {
+        return;
+    }
     app.appearance.drawing_focus = false;
     let _ = app.update(shortcut);
     assert_ne!(app.tab.doc, before);
@@ -3592,7 +3613,9 @@ fn drawing_mode_filters_fixed_and_typed_tilt_commands_only_in_plain_drawings() {
 #[test]
 fn drawing_mode_enter_on_a_hidden_command_never_runs_a_fuzzy_match() {
     let mut app = app();
-    run(&mut app, "Use 2D drawing mode");
+    if !LITE {
+        run(&mut app, "Use 2D drawing mode");
+    }
     run(&mut app, "Benzene");
     assert_eq!(app.tab.doc.atoms.len(), 6);
     let before = app.tab.doc.clone();
@@ -3619,7 +3642,13 @@ fn drawing_mode_enter_on_a_hidden_command_never_runs_a_fuzzy_match() {
         } else {
             "3D optimize..."
         },
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        ["Show all tools", "Use 2D drawing mode"]
+            .into_iter()
+            .filter(|_| LITE),
+    ) {
         let _ = app.update(Message::Commands(Action::Query(query.into())));
         let _ = app.update(Message::Commands(Action::Submit));
         assert_eq!(app.tab.doc, before, "{query}");
@@ -3652,7 +3681,9 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
     app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
     app.set_selection(app.tab.doc.all_ids());
     let before = app.tab.doc.clone();
-    run(&mut app, "Use 2D drawing mode");
+    if !LITE {
+        run(&mut app, "Use 2D drawing mode");
+    }
     assert!(app.drawing_focus());
     assert!(
         app.context_commands()
@@ -3661,8 +3692,8 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
     );
     open(&mut app);
     let listed = |name: &str| app.commands.catalog().iter().any(|c| c.name == name);
+    assert_eq!(listed("Show all tools"), !LITE);
     for name in [
-        "Show all tools",
         "Molecular formula and properties",
         "Clean up",
         "Export panel",
@@ -3683,14 +3714,17 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
         shortcuts::key_message(&key, &key, Modifiers::COMMAND | Modifiers::SHIFT).unwrap();
     let _ = app.update(shortcut);
     assert!(app.tab.optimization.is_none());
-    assert!(app.status.contains("2D"), "{}", app.status);
-    run(&mut app, "Show all tools");
-    assert!(!app.drawing_focus());
-    assert!(
-        app.context_commands()
-            .iter()
-            .any(|c| c.label.contains("3D"))
-    );
+    let reason = if LITE { "ReShiki Lite" } else { "2D" };
+    assert!(app.status.contains(reason), "{}", app.status);
+    if !LITE {
+        run(&mut app, "Show all tools");
+        assert!(!app.drawing_focus());
+        assert!(
+            app.context_commands()
+                .iter()
+                .any(|c| c.label.contains("3D"))
+        );
+    }
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
 }

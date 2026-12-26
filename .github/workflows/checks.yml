@@ -484,6 +484,24 @@ jobs:
       - name: Test the shared naming corpus in one libtest process
         # Preserve the shared LazyLock baseline.
         run: "cargo test --locked --no-default-features -p reshiki --lib naming::s2n_harness::"
+      - name: Test Lite drawing, chemical names, saved orbitals and CLI help
+        if: runner.os == 'Linux'
+        # --test it also builds target/debug/reshiki as Lite. The metafile step
+        # below puts the full application back for the later steps.
+        run: >-
+          cargo test --locked --jobs 2 --no-default-features --features reshiki/desktop-lite
+          -p reshiki -p reshiki-io -p reshiki-model --lib --bin reshiki --test it --
+          packed_catalogue_preserves_every_source_byte packed_fallback_faces_match_the_original_fonts
+          every_built_in_piece_passes_its_check app::shortcut_examples::tests::
+          standalone_benzoheterocycles_preserve_retained_parents
+          drawing_mode_tests:: desktop_lite_ lite_opens_predict compatibility::
+          files::feedback::full:: only_lite_offers app::gates::result_tests::
+          cli::tests::help_ cli::tests::json_help_ discovery_outputs_match_the_contract_goldens
+          help_is_verbatim_and_commands_and_tools_keep_catalog_order
+          unknown_commands_point_to_help export_input_rejects_invalid_options_before_reading
+          version_prints_the_app_version_and_exits a_2d_edit_preserves_full_models_orbitals_and_reaction_paths_on_save
+          worker_parse_round_trip_keeps_parent_locants_in_smiles_order
+          one_insert_resolves_and_commits_structure_and_verified_caption_together cli::tests::render_orbital_
       - name: Test the custom metafile worker harness
         run: cargo test --locked --no-default-features --test metafile_worker
       - name: Test the custom native print harness
@@ -504,6 +522,7 @@ jobs:
         run: >-
           cargo clippy --workspace --all-targets --locked --no-default-features &&
           cargo clippy --workspace --all-targets --locked --features rdkit-reference &&
+          uv run --no-project python scripts/build_lite.py --check &&
           cargo test --locked --features rdkit-reference --no-run --test inchi_reader --test depict_geometry --test depict_rings --test depict_attachment --test depict_seeds --test depict_templates --test depict_collision --test depict_expansion --test depict_finalize --test native_aromatic
   rust:
     name: rust (${{ matrix.platform.os }}, ${{ matrix.platform.target }}, ${{ matrix.platform.python }}, ${{ matrix.partition }}/2)
@@ -616,6 +635,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings
       - name: Check all optional reference tests compile cleanly
         run: cargo clippy --workspace --all-targets --locked --features rdkit-reference -- -D warnings
+      - name: Check the separate Lite package and its compiled dependencies
+        # A workspace check skips the Lite binary and merges Full's features.
+        run: uv run --no-project python scripts/build_lite.py --check
       - name: Build the Rust helper and test executable
         run: uv run --no-project python scripts/build_inchi_helper.py
       - name: Select the helper for runtime integration tests

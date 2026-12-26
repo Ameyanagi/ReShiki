@@ -324,6 +324,7 @@ fn the_color_picker_saves_a_palette_color_without_changing_the_drawing() {
 }
 
 /// Settings shows a failed save of the preferences that save on their own.
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn failed_update_and_assistant_saves_show_in_their_sections() {
     let mut app = app();
@@ -337,7 +338,7 @@ fn failed_update_and_assistant_saves_show_in_their_sections() {
     ));
     assert_eq!(
         app.section_error(Section::Updates),
-        Some("Could not save update preferences: disk full")
+        (!LITE).then_some("Could not save update preferences: disk full")
     );
     assert_eq!(
         app.section_error(Section::Assistant),
@@ -769,10 +770,12 @@ fn restore_defaults_resets_only_its_section_and_keeps_saved_colors() {
 /// Restore defaults in Assistant and Updates puts back their own preferences.
 #[test]
 fn restore_defaults_resets_the_assistant_and_update_preferences() {
-    use super::super::{assistant::Action as Assistant, updates::Action as Updates};
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+    use super::super::assistant::Action as Assistant;
+    use super::super::updates::Action as Updates;
     use reshiki::updates::{Channel, Preferences};
     let mut app = app();
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     {
         let _ = app.update(Message::Assistant(Assistant::Model(Some("gpt".into()))));
         let _ = app.update(Message::Assistant(Assistant::AutoApply(true)));
@@ -782,9 +785,15 @@ fn restore_defaults_resets_the_assistant_and_update_preferences() {
         assert_eq!((choices.model, choices.auto_apply), (None, false));
         assert!(app.at_defaults(Section::Assistant));
     }
+    let before = app.update_preferences();
     let _ = app.update(Message::Updates(Updates::Channel(Channel::Nightly)));
     let _ = app.update(Message::Updates(Updates::Automatic(false)));
     let _ = app.update(Message::Updates(Updates::Saved(Ok(()))));
+    if LITE {
+        assert!(!Section::Updates.shown());
+        assert_eq!(app.update_preferences(), before);
+        return;
+    }
     assert!(!app.at_defaults(Section::Updates));
     let _ = app.update(Message::Settings(Action::Restore(Section::Updates)));
     assert_eq!(app.update_preferences(), Preferences::default());
@@ -830,6 +839,7 @@ async fn settings_rows_show_failures_wait_for_naming_and_reach_the_picker() {
     let _ = app.update(Message::Updates(super::super::updates::Action::Saved(Err(
         "disk full".into(),
     ))));
+    #[cfg(not(feature = "desktop-lite"))]
     let _ = app.update(Message::Assistant(
         super::super::assistant::Action::PreferencesSaved(Err("read-only".into())),
     ));
@@ -843,7 +853,11 @@ async fn settings_rows_show_failures_wait_for_naming_and_reach_the_picker() {
     ] {
         let _ = app.update(Message::Settings(Action::Query(query.into())));
         let (texts, _) = rendered(&app, &mut renderer);
-        assert!(texts.iter().any(|text| text == shown), "{query}: {texts:?}");
+        assert_eq!(
+            texts.iter().any(|text| text == shown),
+            !LITE,
+            "{query}: {texts:?}"
+        );
     }
 
     let unknown = |app: &App, renderer: &mut iced::Renderer| {
@@ -1369,7 +1383,7 @@ fn export_panel_overrides_reset_together_on_reopen_or_restored_defaults() {
     assert_eq!(app.export_tab_editable, None);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop-lite")))]
 #[test]
 fn mlip_settings_groups_are_searchable_confirm_default_removal_and_preserve_models_on_restore() {
     use crate::app::mlip::Action as MlipAction;
@@ -1810,6 +1824,7 @@ fn drawing_mode_tilt_follows_the_front_drawing_even_for_a_hidden_model() {
     assert_eq!(app.tool, Tool::Select);
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn drawing_mode_is_opt_in_persistent_and_reversible_without_editing_the_document() {
     use crate::app::{InspectorTab, studio3d};
@@ -1860,6 +1875,59 @@ fn drawing_mode_is_opt_in_persistent_and_reversible_without_editing_the_document
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_2d_edit_preserves_full_models_orbitals_and_reaction_paths_on_save() {
+    use reshiki::document::{Document, Point, View};
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/io/tests/fixtures/orbital-scene");
+    for name in ["butadiene.rsk", "diels-alder-ts.rsk", "claisen-path.rsk"] {
+        let bytes = std::fs::read(fixtures.join(name)).unwrap();
+        let original = Document::from_native_file(&bytes).unwrap();
+        assert!(!original.models.is_empty());
+        assert!(original.science.results.iter().any(|r| r.keep_full));
+        // OrbitalCache compares shared pointers. Compare the actual payload across loads.
+        let science = serde_json::to_value(&original.science).unwrap();
+        let mut app = app();
+        let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+        let opened = crate::app::files::prepare_contents(name.into(), Ok(bytes)).await;
+        let _ = app.file_prepared(opened);
+        app.tab.busy = false;
+        assert!(app.drawing_focus());
+        assert_eq!(app.tab.doc.models, original.models, "{name}");
+        assert!(
+            serde_json::to_value(&app.tab.doc.science).unwrap() == science,
+            "{name} changed on open"
+        );
+
+        // Changing an unrelated 2D molecule must not invalidate the stored calculation.
+        let before = app.tab.doc.clone();
+        let added = app.tab.doc.add_atom("F", Point::new(800., 0.));
+        app.changed(before);
+        let snapshot = app.tab.xtb.orbitals.save_snapshot(app.tab.doc.clone());
+        let saved = snapshot
+            .file_json_with_view(Some(View {
+                center: app.tab.camera.center,
+                zoom: app.tab.camera.zoom,
+            }))
+            .unwrap();
+        let reopened = Document::from_native_file(&saved).unwrap();
+        assert_eq!(reopened.atom(added).unwrap().element, "F");
+        assert_eq!(reopened.models, original.models, "{name}");
+        assert!(
+            serde_json::to_value(&reopened.science).unwrap() == science,
+            "{name} changed on save"
+        );
+
+        let _ = app.update(Message::Undo);
+        assert!(app.tab.doc.atom(added).is_none());
+        assert!(
+            serde_json::to_value(&app.tab.doc.science).unwrap() == science,
+            "{name} changed on undo"
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
     for action in [
@@ -1876,7 +1944,7 @@ fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
             assert!(!app.settings.mlip.probing_hardware);
         }
         let _ = app.settings_action(action);
-        assert!(app.settings.mlip.probing_hardware);
+        assert_eq!(app.settings.mlip.probing_hardware, !crate::branding::LITE);
     }
     let mut app = app();
     let _ = app.settings_action(Action::Open(Some(Section::Drawing)));
@@ -1885,6 +1953,19 @@ fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
         assert!(!app.settings.mlip.probing_hardware, "{query}");
     }
     let _ = app.settings_action(Action::Query("gpu".into()));
+    if LITE {
+        assert!(!app.settings.mlip.probing_hardware);
+        assert!(
+            app.settings_groups(Section::Calculations)
+                .into_iter()
+                .all(|(title, items)| {
+                    items
+                        .iter()
+                        .all(|item| !found(&["gpu".into()], Section::Calculations, title, item))
+                })
+        );
+        return;
+    }
     let _ = app.settings_action(Action::Mlip(crate::app::mlip::Action::HardwareDetected(
         "CPU (faer)".into(),
     )));
@@ -1966,10 +2047,13 @@ fn agents_section_is_platform_gated_searchable_clear_and_never_persisted() {
     let mut app = app();
     assert_eq!(
         Section::Agents.shown(),
-        cfg!(any(windows, target_os = "macos", target_os = "linux"))
+        !LITE && cfg!(any(windows, target_os = "macos", target_os = "linux"))
     );
 
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    #[cfg(any(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        feature = "desktop-lite"
+    ))]
     {
         assert!(app.settings_groups(Section::Agents).is_empty());
         let _ = app.update(Message::Settings(Action::Open(Some(Section::Agents))));
@@ -1978,7 +2062,10 @@ fn agents_section_is_platform_gated_searchable_clear_and_never_persisted() {
         assert_ne!(app.settings.section, Section::Agents);
     }
 
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
     {
         // Reachable without Codex or any named model loaded.
         assert!(app.assistant_choices().models.is_empty());
@@ -2048,6 +2135,7 @@ fn agents_section_is_platform_gated_searchable_clear_and_never_persisted() {
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn agents_switch_is_accessible_toggles_allow_connections_and_fits_narrow_widths() {
@@ -2160,6 +2248,7 @@ fn settings_footer_distinguishes_saved_agents_only_and_mixed_search_results() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn agents_search_and_section_never_claim_saved_automatically() {
@@ -2218,7 +2307,7 @@ async fn agents_search_and_section_never_claim_saved_automatically() {
 
 /// Codex stays the default; Local shows its address and Test connection,
 /// hides Codex-only rows, and typing an address connects to nothing.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[tokio::test]
 async fn assistant_provider_switches_rows_without_connecting_while_typing() {
     use super::super::assistant::Action as Assistant;
@@ -2261,7 +2350,7 @@ async fn assistant_provider_switches_rows_without_connecting_while_typing() {
 
 /// Test connection reports failure and success inside Settings, as visible
 /// text and as the button's accessible value.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[tokio::test]
 async fn local_test_connection_shows_its_result_in_settings() {
     use super::super::assistant::Action as Assistant;

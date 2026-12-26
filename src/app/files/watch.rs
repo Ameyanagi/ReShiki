@@ -270,9 +270,11 @@ impl App {
         let (Some(saved), Some(path)) = (hash, self.tab.path.as_deref()) else {
             return;
         };
+        #[cfg(not(feature = "desktop-lite"))]
+        if self.github.locate(Some(path)).is_some() || self.github.old(Some(path)).is_some() {
+            return;
+        }
         if self.tab.office.is_some()
-            || self.github.locate(Some(path)).is_some()
-            || self.github.old(Some(path)).is_some()
             || !path
                 .extension()
                 .and_then(|s| s.to_str())

@@ -117,17 +117,20 @@ fn idle_windows_stop_polling_and_pending_work_restarts_timers() -> Result<(), St
     // macOS adds Finder events and menu bar actions; macOS/Windows add the
     // native accessibility action receiver and window/input events; Linux adds
     // window-open events for clipboard initialization. Windows/Linux add
-    // desktop launch requests. Agent attach requests arrive on one
-    // app-lifetime receiver, which waits without polling. These streams do not
-    // poll.
-    let event_streams = 3
+    // desktop launch requests. Agent attach requests, which ReShiki Lite does
+    // not take, arrive on one app-lifetime receiver. These streams do not poll.
+    let event_streams = 2
+        + usize::from(!crate::branding::LITE)
         + 2 * usize::from(cfg!(target_os = "macos"))
         + 2 * usize::from(cfg!(any(target_os = "macos", windows)))
         + usize::from(cfg!(target_os = "linux"))
         + usize::from(cfg!(any(windows, target_os = "linux")));
     assert_eq!(idle, event_streams);
     app.assistant.busy = true;
-    assert_eq!(subscriptions(&app), idle + 1);
+    assert_eq!(
+        subscriptions(&app),
+        idle + usize::from(!crate::branding::LITE)
+    );
     app.assistant.busy = false;
     app.tab.labels_dirty = true;
     assert_eq!(subscriptions(&app), idle); // Labels use a task, not a polling timer.

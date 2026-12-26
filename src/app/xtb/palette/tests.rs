@@ -698,8 +698,14 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     .expect("storage details on the control");
                 assert!(detail.contains("Saved in file:") && detail.contains("Keep full adds +"));
                 let explanation = match view {
+                    View::Vibrations if crate::branding::LITE => {
+                        Some("Normal modes show only if the file has them")
+                    }
                     View::Vibrations => Some("Normal modes are recomputed"),
                     View::Steps => Some("the file keeps the first and last steps"),
+                    View::Orbitals if crate::branding::LITE => {
+                        Some("Only orbitals saved in the file can be shown")
+                    }
                     View::Orbitals => Some("Orbitals are recomputed"),
                     View::Conformers => Some("Up to 32 ranked conformers stay in the file"),
                     _ => None,
@@ -738,7 +744,16 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                 let mut texts = TextBounds::default();
                 ui.operate(&renderer, &mut texts);
                 for note in [
-                    "Normal modes are recomputed",
+                    if crate::branding::LITE {
+                        "Normal modes show only if"
+                    } else {
+                        "Normal modes are recomputed"
+                    },
+                    if crate::branding::LITE {
+                        "Only orbitals saved in the file"
+                    } else {
+                        "Orbitals are recomputed"
+                    },
                     "Saved in file:",
                     "The file keeps the first",
                 ] {

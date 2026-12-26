@@ -1573,6 +1573,13 @@ fn format_cell_inputs(cell: Option<&Lattice>) -> [String; 6] {
     ]
 }
 
+/// The command that edits a drawing's 3D model: here, or for ReShiki Lite in
+/// the full app.
+#[cfg(not(feature = "desktop-lite"))]
+pub(super) const EDIT_MODEL: &str = "Edit in 3D";
+#[cfg(feature = "desktop-lite")]
+pub(super) use super::files::feedback::full::OPEN as EDIT_MODEL;
+
 /// Returns true when `path` uses a ReShiki 3D Studio document suffix (`.rsk3d` or `.rsk3d.json`).
 pub(super) fn is_studio3d_path(path: &std::path::Path) -> bool {
     let name = path
@@ -1635,6 +1642,9 @@ impl App {
     }
 
     pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
+        if crate::branding::LITE {
+            return None;
+        }
         let studio = self.tab.studio3d.as_ref()?;
         let sources = if studio.choosing_neb_source() {
             self.neb_sources()
@@ -1662,6 +1672,9 @@ impl App {
     }
 
     pub(super) fn studio3d_animation_subscription(&self) -> Subscription<Message> {
+        if crate::branding::LITE {
+            return Subscription::none();
+        }
         if self
             .tab
             .studio3d
@@ -1681,6 +1694,9 @@ impl App {
     pub(super) fn studio3d_gate(&mut self, message: &Message) -> Option<Task<Message>> {
         if matches!(message, Message::Save) {
             self.front_pending();
+        }
+        if crate::branding::LITE {
+            return None;
         }
         self.tab.studio3d.as_ref()?;
         match message {
@@ -1837,6 +1853,11 @@ impl App {
     }
 
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
+        // Lite never opens a Studio tab. Returning here and at the other entry
+        // points also lets the compiler leave the Studio out of its executable.
+        if crate::branding::LITE {
+            return Task::none();
+        }
         // A tab shortcut can precede an edit or activation from the old
         // inspector in the same widget batch. Only accept the current visit.
         let action = match action {

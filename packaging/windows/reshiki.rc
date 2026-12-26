@@ -17,11 +17,18 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "ReShiki contributors\0"
+#ifdef RESHIKI_LITE
+            VALUE "FileDescription", "ReShiki Lite molecular drawing workspace\0"
+            VALUE "InternalName", "reshiki-lite\0"
+            VALUE "OriginalFilename", "reshiki-lite.exe\0"
+            VALUE "ProductName", "ReShiki Lite\0"
+#else
             VALUE "FileDescription", "ReShiki molecular drawing workspace\0"
-            VALUE "FileVersion", RESHIKI_VERSION_STRING
             VALUE "InternalName", "reshiki\0"
             VALUE "OriginalFilename", "reshiki.exe\0"
             VALUE "ProductName", "ReShiki\0"
+#endif
+            VALUE "FileVersion", RESHIKI_VERSION_STRING
             VALUE "ProductVersion", RESHIKI_VERSION_STRING
         END
     END

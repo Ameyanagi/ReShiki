@@ -285,7 +285,7 @@ impl App {
                 self.status = "Recovery postponed · Drafts kept · Try again".into();
                 return Task::none();
             }
-            let errors = loaded.errors;
+            let mut errors = loaded.errors;
             self.recovered
                 .retain(|draft| !loaded.protected.contains(&draft.path));
             let mut count = 0;
@@ -294,6 +294,10 @@ impl App {
             for candidate in loaded.candidates.into_iter().rev() {
                 if !candidate.available() {
                     self.recovered.retain(|draft| draft.path != candidate.path);
+                    continue;
+                }
+                if crate::branding::LITE && candidate.snapshot.studio3d_json.is_some() {
+                    errors.push("Full ReShiki restores 3D Studio drafts".into());
                     continue;
                 }
                 self.recovered.retain(|draft| draft.path != candidate.path);

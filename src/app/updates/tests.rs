@@ -10,8 +10,12 @@ fn about_copies_the_installed_version_and_switches_to_settings() {
     let _ = app.update(Message::Updates(Action::CopyVersion));
     assert!(app.updates.version_copied);
     let report = State::version_report();
-    assert!(report.starts_with(&format!("ReShiki {} (", updates::CURRENT_VERSION)));
-    assert!(report.contains(&State::installed_channel().to_string()));
+    assert!(report.starts_with(&format!(
+        "{} {} (",
+        crate::branding::NAME,
+        updates::CURRENT_VERSION
+    )));
+    assert!(report.contains(&State::version_tag()));
     let _ = app.update(Message::Updates(Action::OpenSettings));
     assert!(!app.updates.open);
     assert!(app.settings.open);
@@ -27,6 +31,7 @@ fn updates_modal_rejects_drawing_and_file_messages_before_they_change_state() {
         .doc
         .add_atom("C", reshiki::document::Point::default());
     app.tab.selected = vec![atom];
+    #[cfg(not(feature = "desktop-lite"))]
     let _ = app.update(Message::Assistant(super::super::assistant::Action::Input(
         iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
             "Unsent draft".to_owned().into(),
@@ -48,6 +53,7 @@ fn updates_modal_rejects_drawing_and_file_messages_before_they_change_state() {
         Message::SaveAs,
         Message::Tabs(super::super::tabs::Action::Close(None)),
         Message::Paste,
+        #[cfg(not(feature = "desktop-lite"))]
         Message::Assistant(super::super::assistant::Action::Send),
     ] {
         let _ = app.update(message);
@@ -56,6 +62,7 @@ fn updates_modal_rejects_drawing_and_file_messages_before_they_change_state() {
         assert_eq!(app.tab.id, tab);
         assert_eq!(app.tab.selected, [atom]);
         assert_eq!(app.tool, tool);
+        #[cfg(not(feature = "desktop-lite"))]
         assert_eq!(app.assistant.input_text(), "Unsent draft");
         assert!(!app.assistant.busy);
         assert!(app.updates.open);
@@ -94,7 +101,7 @@ fn updates_modal_keeps_async_results_and_save_completion_running() {
     assert!(!app.file_io.saving);
     assert!(app.status.contains("Save completed"));
     let _ = app.update(Message::Updates(Action::Check(true)));
-    assert!(app.updates.checking);
+    assert_eq!(app.updates.checking, !crate::branding::LITE);
     let _ = app.update(Message::Updates(Action::Checked(
         app.updates.check_id,
         Ok(Release {
@@ -102,7 +109,7 @@ fn updates_modal_keeps_async_results_and_save_completion_running() {
         }),
     )));
     assert!(!app.updates.checking);
-    assert!(app.updates.available());
+    assert_eq!(app.updates.available(), !crate::branding::LITE);
     assert!(app.updates.open);
     assert_eq!(app.tab.doc, drawing);
     assert!(!app.tab.history.can_undo());
@@ -248,6 +255,7 @@ fn clipboard_work_in_any_tab_prevents_update_restart() {
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn updates_cannot_discard_unsaved_drawing_or_assistant_work() {
     let (mut app, _) = App::new();
@@ -280,6 +288,7 @@ fn updates_cannot_discard_unsaved_drawing_or_assistant_work() {
     assert_eq!(app.tab.doc, original);
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn background_checks_respect_opt_out_and_do_not_change_a_drawing() {
     let (mut app, _) = App::new();
@@ -310,6 +319,7 @@ fn background_checks_respect_opt_out_and_do_not_change_a_drawing() {
     assert_eq!(app.tab.doc, original);
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn cached_release_can_be_refreshed_after_a_failed_download() {
     let (mut app, _) = App::new();
@@ -342,6 +352,7 @@ fn cached_release_can_be_refreshed_after_a_failed_download() {
     assert_eq!(app.updates.latest.unwrap().version, "99.0.0");
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn switching_channels_ignores_old_results_and_keeps_automatic_checks_disabled() {
     let (mut app, _) = App::new();
@@ -392,6 +403,7 @@ fn switching_channels_ignores_old_results_and_keeps_automatic_checks_disabled() 
     assert!(!app.tab.history.can_undo());
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn nightly_downloads_cannot_enter_the_stable_installer() {
     let (mut app, _) = App::new();
@@ -418,6 +430,73 @@ fn nightly_downloads_cannot_enter_the_stable_installer() {
     assert!(app.updates.latest.is_none());
     assert!(!app.updates.available());
     assert!(app.updates.error().unwrap().contains("channel"));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop-lite"))]
+#[test]
+fn desktop_lite_disables_full_updater_and_keeps_about_and_settings_reachable() {
+    let (mut app, _) = App::new();
+    assert!(!app.updates.automatic);
+    assert!(!app.updates.available());
+
+    for action in [
+        Action::Check(false),
+        Action::Check(true),
+        Action::Checked(
+            app.updates.check_id,
+            Ok(Release {
+                version: "99.0.0".into(),
+            }),
+        ),
+        Action::Channel(Channel::Nightly),
+        Action::Automatic(true),
+    ] {
+        assert_eq!(app.update_action(action).units(), 0);
+    }
+    assert!(!app.updates.checking);
+    assert!(app.updates.latest.is_none());
+    assert_eq!(app.updates.channel, Channel::Stable);
+    assert!(!app.updates.automatic);
+
+    app.updates.latest = Some(Release {
+        version: "99.0.0".into(),
+    });
+    assert!(!app.updates.available());
+    assert_eq!(app.update_action(Action::Install).units(), 0);
+    assert_eq!(app.update_action(Action::Portable).units(), 0);
+    assert_eq!(app.restore_update_defaults().units(), 0);
+    assert!(!app.updates.installing);
+    assert!(!app.updates.restarting);
+    assert!(!app.updates.saving);
+
+    // About, version copy, and settings stay reachable, and Lite link/folder errors recover.
+    let _ = app.update(Message::Updates(Action::Show(true)));
+    assert!(app.updates.open);
+    let _ = app.update_action(Action::Opened(Err("Browser unavailable".into())));
+    assert_eq!(app.updates.error(), Some("Browser unavailable"));
+    let _ = app.update_action(Action::Opened(Ok(())));
+    assert!(app.updates.error().is_none());
+    let _ = app.update_action(Action::Opened(Err("Folder unavailable".into())));
+    assert_eq!(app.updates.error(), Some("Folder unavailable"));
+    let _ = app.update(Message::Updates(Action::Show(false)));
+    let _ = app.update(Message::Updates(Action::Show(true)));
+    assert!(app.updates.error().is_none());
+    assert_eq!(
+        State::version_label(),
+        format!("Version {} · Lite", updates::CURRENT_VERSION)
+    );
+    assert!(State::version_report().contains("(Lite, "));
+    let _ = app.update(Message::Updates(Action::CopyVersion));
+    assert!(app.updates.version_copied);
+    let _ = app.update(Message::Updates(Action::OpenSettings));
+    assert!(!app.updates.open);
+    assert!(app.settings.open);
+
+    if !(reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED) {
+        let reason = super::super::xtb::unavailable().expect("Lite unavailable reason");
+        assert!(reason.contains("full ReShiki"), "{reason}");
+        assert!(reason.contains("saved results"), "{reason}");
+    }
 }
 
 #[tokio::test]

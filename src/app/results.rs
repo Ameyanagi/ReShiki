@@ -69,8 +69,8 @@ enum Completion {
     Pictures,
     /// Assistant(Connected | PreferencesSaved | ImageRead | TextPasted | SetupHelpOpened).
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser has no assistant connection")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        expect(dead_code, reason = "This edition has no assistant connection")
     )]
     AssistantApp,
     /// Templates(Finished | Imported | WarningAcknowledged).
@@ -106,8 +106,11 @@ enum Completion {
     #[cfg(target_os = "macos")]
     MacFiles,
     /// Agent(Request), answered before tab routing and modal gates.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     Agent,
+    /// FileFeedback(FullOpened), delivered before the modal gates.
+    #[cfg(feature = "desktop-lite")]
+    FullOpened,
 }
 
 impl Completion {
@@ -156,8 +159,10 @@ impl Completion {
             Self::Desktop => Owner::App,
             #[cfg(target_os = "macos")]
             Self::MacFiles => Owner::App,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Self::Agent => Owner::App,
+            #[cfg(feature = "desktop-lite")]
+            Self::FullOpened => Owner::App,
         }
     }
 }
@@ -276,8 +281,10 @@ fn admission(completion: Completion) -> Admission {
         Completion::Desktop => NOWHERE,
         #[cfg(target_os = "macos")]
         Completion::MacFiles => NOWHERE,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         Completion::Agent => NOWHERE,
+        #[cfg(feature = "desktop-lite")]
+        Completion::FullOpened => NOWHERE,
     }
 }
 
@@ -888,10 +895,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::RestoreAspect => None,
             }
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         Message::Assistant(action) => matches!(action, super::assistant::Action::Poll)
             .then_some(Completion::AssistantDocument),
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         Message::Assistant(action) => {
             use super::assistant::Action;
             match action {
@@ -1115,7 +1122,7 @@ fn completion(message: &Message) -> Option<Completion> {
         }
         #[cfg(any(target_os = "macos", test))]
         Message::MacMenu(_) => None,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         Message::Agent(action) => match action {
             super::agent::Action::Request(..) => Some(Completion::Agent),
             super::agent::Action::Answer { .. }
@@ -1314,6 +1321,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 },
             )
         }
+        #[cfg(feature = "desktop-lite")]
+        Message::FileFeedback(super::files::feedback::Action::FullOpened(..)) => {
+            Some(Completion::FullOpened)
+        }
         Message::ExportReady(export) | Message::SaveExport(_, export) => Some(match export.kind {
             super::figure_export::Kind::Figure => Completion::FigureExport,
             super::figure_export::Kind::Structure => Completion::Export,
@@ -1326,8 +1337,10 @@ fn completion(message: &Message) -> Option<Completion> {
         // Tab wraps a routed message; its inner message is classified where it is delivered.
         Message::Tab(..) => None,
         // Handled in App::update before tab routing and every gate.
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+        Message::GitHub(..) => None,
         #[cfg(not(target_arch = "wasm32"))]
-        Message::GitHub(..) | Message::Disk(..) => None,
+        Message::Disk(..) => None,
         #[cfg(target_os = "linux")]
         Message::LinuxClipboardWindow(_) => None,
         // Controls, view/window lifecycle and sub-enums without completion variants.

@@ -60,11 +60,30 @@ def stamp(
     updated_lock, lock_count = re.subn(lock_pattern, rf"\g<1>{version}\2", lock)
     if manifest_count != 1 or lock_count != 1:
         raise ValueError("Expected one matching root package in Cargo.toml and Cargo.lock")
+    # Lite inherits the workspace version, which stays unstamped because the engine
+    # crates share it. Replace the inheritance in this ephemeral checkout only.
+    lite_path = root / "crates/lite/Cargo.toml"
+    updated_lite = None
+    if lite_path.is_file():
+        updated_lite, manifest_count = re.subn(
+            r'(?m)^version(?:\.workspace = true| = "[^"]+")$',
+            f'version = "{version}"',
+            lite_path.read_text(encoding="utf-8"),
+        )
+        updated_lock, lock_count = re.subn(
+            r'(\[\[package\]\]\s*\nname = "reshiki-lite"\s*\nversion = ")[^"]+(")',
+            rf"\g<1>{version}\2",
+            updated_lock,
+        )
+        if manifest_count != 1 or lock_count != 1:
+            raise ValueError("Expected one ReShiki Lite version in its manifest and Cargo.lock")
     # Parse both before writing so a malformed/mismatched lockfile changes neither.
     tomllib.loads(updated_manifest)
     tomllib.loads(updated_lock)
     manifest_path.write_text(updated_manifest, encoding="utf-8", newline="\n")
     lock_path.write_text(updated_lock, encoding="utf-8", newline="\n")
+    if updated_lite is not None:
+        lite_path.write_text(updated_lite, encoding="utf-8", newline="\n")
     return version
 
 

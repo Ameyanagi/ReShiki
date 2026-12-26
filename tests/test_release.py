@@ -22,8 +22,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from build_lite import lite_archive, lite_build
 from build_release import (
     archive,
+    bundle_metadata,
     check_tag,
     mac_bundle,
     main,
@@ -41,6 +43,137 @@ AXTB_DRIVER = dict(name="axtb-driver", version="0.2.0", source=axtb_locked_sourc
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_lite_xz_keeps_the_portable_directory_and_executable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "reshiki-lite-1.2.3-linux-x64"
+            folder.mkdir()
+            binary = folder / "reshiki-lite"
+            binary.write_bytes(b"lite")
+            binary.chmod(0o755)
+            output = lite_archive(folder, root / "dist", "tar.xz")
+            self.assertEqual(output.name, f"{folder.name}.tar.xz")
+            with tarfile.open(output, "r:xz") as stream:
+                member = stream.getmember(f"{folder.name}/reshiki-lite")
+                if os.name != "nt":
+                    self.assertTrue(member.mode & 0o111)
+                self.assertEqual(member.size, 4)
+
+    @unittest.skipIf(os.name == "nt", "macOS staging uses a symlink")
+    def test_lite_disk_image_offers_applications_and_verifies_the_result(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "reshiki-lite-1.2.3-macos-arm64"
+            (folder / "ReShiki Lite.app").mkdir(parents=True)
+
+            def check_staging(staging, destination, *, volume_name):
+                self.assertEqual(os.readlink(staging / "Applications"), "/Applications")
+                self.assertEqual(volume_name, "ReShiki Lite")
+
+            with patch("installers.create_disk_image") as create, patch("build_release.run") as run:
+                create.side_effect = check_staging
+                output = lite_archive(folder, root / "dist", "dmg")
+            self.assertEqual(output.name, f"{folder.name}.dmg")
+            self.assertFalse((folder / "Applications").is_symlink())
+            create.assert_called_once_with(folder, output, volume_name="ReShiki Lite")
+            run.assert_called_once_with(["hdiutil", "verify", "-quiet", output])
+
+    def test_lite_package_requires_its_own_binary_and_excludes_full_components(self):
+        workspace = "path+file:///work/ReShiki"
+        registry = "registry+https://github.com/rust-lang/crates.io-index"
+
+        def artifact(package_id, target, features=(), executable=None):
+            return json.dumps(
+                dict(
+                    reason="compiler-artifact",
+                    package_id=package_id,
+                    target=dict(name=target),
+                    features=features,
+                    executable=executable,
+                )
+            )
+
+        lite_id = f"{workspace}/crates/lite#reshiki-lite@1.2.3"
+        worker_id = f"{workspace}/crates/xtb-worker#reshiki-xtb-worker@1.2.3"
+        mlip_id = f"{workspace}/crates/mlip#reshiki-mlip@1.2.3"
+        library = artifact(lite_id, "reshiki", ["desktop-lite"])
+        stubs = [artifact(worker_id, "reshiki_xtb_worker"), artifact(mlip_id, "reshiki_mlip")]
+        binary = artifact(lite_id, "reshiki-lite", ["desktop-lite"], "target/lite/reshiki-lite")
+        finished = json.dumps(dict(reason="build-finished", success=True))
+        self.assertEqual(
+            lite_build("\n".join([*stubs, library, binary, finished])),
+            ("target/lite/reshiki-lite", {lite_id, worker_id, mlip_id}),
+        )
+        checked = artifact(lite_id, "reshiki-lite", ["desktop-lite"])
+        self.assertEqual(lite_build(checked), (None, {lite_id}))
+        for messages in (library, artifact(lite_id, "reshiki-lite", [], "target/lite/x")):
+            with self.assertRaisesRegex(ValueError, "Lite executable"):
+                lite_build(messages)
+        for package, feature in (
+            ("nazuchem-n2s", "compressed-tables"),
+            ("nazuchem-s2n", "compressed-tables"),
+            ("reshiki-model", "compressed-assets"),
+        ):
+            package_id = f"{registry}#{package}@0.3.0"
+            with self.subTest(package=package):
+                with self.assertRaisesRegex(ValueError, f"{package}/{feature}"):
+                    lite_build(binary + "\n" + artifact(package_id, "library"))
+                self.assertIn(
+                    package_id,
+                    lite_build(binary + "\n" + artifact(package_id, "library", [feature]))[1],
+                )
+        axtb = "git+https://github.com/Ameyanagi/axtb?rev=1"
+        for package_id, features in [
+            # The root package's Lite test configuration must never ship.
+            (f"{workspace}#reshiki@1.2.3", ["desktop-lite"]),
+            ("path+file:///work/reshiki#1.2.3", ["desktop-lite"]),
+            (f"{workspace}/crates/mcp#reshiki-mcp@0.1.0", []),
+            (f"{workspace}/vendor/iced_wgpu#0.14.0", []),
+            (f"{registry}#wgpu@27.0.1", []),
+            (f"{registry}#wgpu-hal@27.0.4", []),
+            (f"{axtb}#0.2.0", []),
+            (f"{axtb}#axtb-driver@0.2.0", []),
+            (worker_id, ["engine"]),
+            (worker_id, ["mlip"]),
+            (mlip_id, ["engine"]),
+        ]:
+            with (
+                self.subTest(package=package_id, features=features),
+                self.assertRaisesRegex(ValueError, "cannot include"),
+            ):
+                lite_build(binary + "\n" + artifact(package_id, "library", features))
+
+    def test_lite_notices_cover_exactly_the_compiled_packages(self):
+        skia, wgpu = dict(id="skia", name="tiny-skia"), dict(id="wgpu", name="wgpu")
+        metadata = {"packages": [skia, wgpu], "workspace_members": ["lite"]}
+        root = Path(__file__).resolve().parents[1]
+        with (
+            patch("build_release.cargo_metadata", return_value=metadata),
+            patch("build_release.verify_agent_dependencies") as dependencies,
+            patch("geometry_source.verify") as geometry,
+            patch("build_release.write_notices") as write,
+        ):
+            notices(Path("Licenses"), packages={"skia"})
+            write.assert_called_once_with(root, Path("Licenses"), {**metadata, "packages": [skia]})
+            dependencies.assert_called_once_with(root, metadata)
+            geometry.assert_called_once_with(root, cargo_metadata=metadata)
+            with self.assertRaisesRegex(ValueError, "every compiled package"):
+                notices(Path("Licenses"), packages={"skia", "missing"})
+            write.assert_called_once()
+
+    def test_lite_bundle_is_an_alternate_editor_for_full_reshiki_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "ReShiki Lite.app"
+            bundle_metadata(folder, lite=True)
+            info = plistlib.loads((folder / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "dev.reshiki.editor.lite")
+        self.assertEqual(info["CFBundleExecutable"], "reshiki-lite")
+        self.assertEqual(info["CFBundleDocumentTypes"][0]["LSHandlerRank"], "Alternate")
+        self.assertEqual(
+            info["UTImportedTypeDeclarations"][0]["UTTypeIdentifier"], "dev.reshiki.drawing"
+        )
+        self.assertNotIn("UTExportedTypeDeclarations", info)
+
     def test_nightly_native_versions_preserve_full_identity_outside_numeric_fields(self):
         nightly = "0.9.1-nightly.20260929.36501221724.1"
         self.assertEqual(numeric_version(nightly), "0.9.1")

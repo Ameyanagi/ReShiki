@@ -276,6 +276,9 @@ impl App {
     }
 
     pub(super) fn assistant_action(&mut self, action: Action) -> Task<Message> {
+        if crate::branding::LITE {
+            return Task::none();
+        }
         if let Some(id) = self.assistant.tab.filter(|id| *id != self.tab.id) {
             match action {
                 Action::Poll | Action::Done { .. } => {

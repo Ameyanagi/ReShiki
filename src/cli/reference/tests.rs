@@ -17,6 +17,7 @@ fn documented_app_version_strips_only_the_nightly_suffix() {
     assert_eq!(documented_app_version("0.15.0-rc.1"), "0.15.0-rc.1");
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn the_agent_reference_is_current() {
     assert_eq!(
@@ -38,6 +39,7 @@ fn documented_and_compiled_commands_match_the_build() {
                 )
         })
         .map(|spec| spec.name)
+        .filter(|name| cfg!(not(feature = "desktop-lite")) || *name != "skill")
         .collect();
     let compiled: Vec<_> = COMMANDS.iter().map(|spec| spec.name).collect();
     assert_eq!(compiled, documented);
@@ -67,9 +69,10 @@ fn the_agent_api_versions_are_current() {
 #[test]
 fn help_is_verbatim_and_commands_and_tools_keep_catalog_order() {
     let reference = agent_reference();
+    let prefix = format!("### {PROGRAM} --cli ");
     let headings: Vec<_> = reference
         .lines()
-        .filter_map(|line| line.strip_prefix("### reshiki --cli "))
+        .filter_map(|line| line.strip_prefix(&prefix))
         .collect();
     assert_eq!(
         headings,
@@ -80,7 +83,7 @@ fn help_is_verbatim_and_commands_and_tools_keep_catalog_order() {
     let mut remaining = reference.as_str();
     for spec in COMMANDS {
         let (_, rest) = remaining
-            .split_once(&format!("### reshiki --cli {}\n\n", spec.name))
+            .split_once(&format!("{prefix}{}\n\n", spec.name))
             .expect("command in help order");
         let body = help(Some(spec));
         if body == help(None) {

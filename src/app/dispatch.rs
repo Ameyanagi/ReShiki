@@ -1,5 +1,6 @@
 //! The message dispatch table: one handler per Message variant after the modal gates.
 use super::{App, InspectorTab, Message, files};
+use crate::branding::LITE;
 use crate::canvas::{Edit, Tool};
 use iced::Task;
 
@@ -31,7 +32,12 @@ impl App {
                 | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_))
         ) && !self.show_tilt()
         {
-            self.status = "Click 2D in the toolbar to show all tools before tilting".into();
+            self.status = if LITE {
+                "Tilt works on drawings with a 3D model"
+            } else {
+                "Click 2D in the toolbar to show all tools before tilting"
+            }
+            .into();
             self.error = false;
             return Some(Task::none());
         }
@@ -44,9 +50,27 @@ impl App {
                 Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::Rerun))
             ) && !self.xtb_has_work_or_results()))
         {
-            self.status = "Click 2D in the toolbar to enable calculations".into();
+            self.status = if LITE {
+                "This calculation is not available in ReShiki Lite"
+            } else {
+                "Click 2D in the toolbar to enable calculations"
+            }
+            .into();
             self.error = false;
             return Some(Task::none());
+        }
+        // ReShiki Lite shows saved models. Editing them in Studio needs the full app.
+        #[cfg(feature = "desktop-lite")]
+        {
+            use super::studio3d::Action::{OpenLinkedFromSelection, OpenLinkedModel, ToggleStudio};
+            if matches!(
+                message,
+                Message::Studio3d(OpenLinkedFromSelection | OpenLinkedModel(_))
+            ) || (matches!(message, Message::Studio3d(ToggleStudio))
+                && !self.active_is_studio3d())
+            {
+                return Some(self.file_feedback_action(files::feedback::Action::OpenInFull));
+            }
         }
         match message {
             // Routed by the gates or update_front before dispatch.
@@ -78,8 +102,10 @@ impl App {
             | Message::DownloadName(_) => {}
             #[cfg(any(windows, target_os = "linux"))]
             Message::Desktop(_) => {}
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+            Message::GitHub(_) | Message::Agent(_) => {}
             #[cfg(not(target_arch = "wasm32"))]
-            Message::GitHub(_) | Message::Agent(_) | Message::Disk(_) => {}
+            Message::Disk(_) => {}
             #[cfg(target_arch = "wasm32")]
             Message::Host(_) | Message::SaveDownload(_) | Message::Opening => {}
             #[cfg(not(target_arch = "wasm32"))]
@@ -255,7 +281,7 @@ impl App {
             Message::PastePicture => return Some(self.paste_native(true)),
             Message::Paste => {
                 // A github.com link on the clipboard opens instead.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if let Some(task) = self.github_paste() {
                     return Some(task);
                 }
@@ -366,7 +392,7 @@ impl App {
                 self.front_pending();
                 // An old version from GitHub is saved as a copy, and a close
                 // that asked waits for the user instead.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if self.github.old(self.tab.path.as_deref()).is_some() {
                     self.pending = None;
                     return Some(self.github_action(super::github::Action::SaveCopy));

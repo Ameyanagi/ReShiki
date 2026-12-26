@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub(super) const REPOSITORY: &str = "https://github.com/Ameyanagi/ReShiki";
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 const OWNER: &str = "Ameyanagi";
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 const NAME: &str = "ReShiki";
 const THANKS: &str = "Opened GitHub in your browser. Thank you!";
 /// Exports and copies before the first ask.
@@ -179,7 +179,7 @@ pub enum Action {
         focused: bool,
     },
     /// Whether a control gained keyboard focus while GitHub was answering.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     CheckedUnstarred {
         focused: bool,
     },
@@ -192,13 +192,13 @@ pub enum Action {
     Opened(Result<(), String>),
     /// Whether GitHub says the user starred ReShiki; `None` when it could
     /// not tell.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     IsStarred(Option<bool>),
     /// The same answer, asked when About opened.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     AboutChecked(Result<bool, reshiki::github::Error>),
     /// The one-click star through GitHub, from the toast or not.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     Starred(Result<(), reshiki::github::Error>),
 }
 
@@ -212,7 +212,7 @@ pub(super) struct State {
     /// A mouse button held down, as in a drag.
     pressed: bool,
     /// Asking GitHub whether the user starred ReShiki.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     checking: bool,
 }
 
@@ -236,7 +236,7 @@ impl State {
             last_input: Instant::now(),
             focused: true,
             pressed: false,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             checking: false,
         }
     }
@@ -358,7 +358,7 @@ impl App {
                     return Task::none();
                 }
                 // Signed in: never ask someone who already starred.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if let Some(client) = self.github.client() {
                     if !std::mem::replace(&mut self.star.checking, true) {
                         return Task::perform(
@@ -370,7 +370,7 @@ impl App {
                 }
                 return self.star_show();
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Action::IsStarred(starred) => {
                 // GitHub could not tell: no ask in this run, as `checking`
                 // stays set; a later launch asks GitHub again.
@@ -389,14 +389,14 @@ impl App {
                 // About's link is named as it now shows.
                 return self.accessibility_refresh();
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Action::CheckedUnstarred { focused } => {
                 self.star.checking = false;
                 if !focused && self.star_ready() {
                     return self.star_show();
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Action::AboutChecked(starred) => match starred {
                 Ok(true) => return self.star_action(Action::IsStarred(Some(true))),
                 Ok(false) => {}
@@ -407,7 +407,7 @@ impl App {
                     self.github_failed(&error);
                 }
             },
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Action::Starred(result) => match result {
                 Ok(()) => {
                     self.github.starred = true;
@@ -438,7 +438,7 @@ impl App {
                 self.star.open = false;
                 // Signed in: one click stars it, with no browser. Already
                 // starred: the repository page, as when signed out.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if let Some(client) = self.github.client().filter(|_| !self.github.starred) {
                     let star = Task::perform(
                         async move { reshiki::github::api::star(&client, OWNER, NAME).await },
@@ -492,12 +492,12 @@ impl App {
     }
 
     fn star_sign_in_pending(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.github.client().is_some()
             && self.star.record.as_ref().is_some_and(|record| {
                 record.signed_in_ask == SignedInAsk::Due && record.state != Answer::Starred
             });
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         false
     }
 
@@ -524,7 +524,7 @@ impl App {
     }
 
     /// Check for the one-time card as soon as the first GitHub sign-in finishes.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     pub(super) fn star_github_signed_in(&mut self) -> Task<Message> {
         self.star.change(|record| {
             let first = record.signed_in_ask == SignedInAsk::NotYet;
@@ -541,7 +541,7 @@ impl App {
 
     /// About opened. Signed in, ask GitHub once per sign-in whether the user
     /// starred ReShiki, so that the link says so.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     pub(super) fn star_about_opened(&mut self) -> Task<Message> {
         let Some(client) = self.github.client() else {
             return Task::none();
@@ -557,9 +557,9 @@ impl App {
 
     /// The signed-in GitHub account, which a star is made with.
     fn star_login(&self) -> Option<String> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.github.login().map(str::to_owned);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         None
     }
 
@@ -567,7 +567,7 @@ impl App {
     /// tooltip: signed in, one click stars it with that account and no
     /// browser opens. Once starred, it opens the repository page.
     pub(super) fn star_link(&self) -> (String, Option<String>) {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if self.github.starred {
             return ("★ Starred on GitHub".into(), None);
         }
@@ -583,7 +583,7 @@ impl App {
     /// The command palette's Star row, which does what About's link does:
     /// its name and detail. Gone once starred.
     pub(super) fn star_row(&self) -> Option<(&'static str, String)> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if self.github.starred {
             return None;
         }
@@ -598,7 +598,7 @@ impl App {
 
     /// Anything the toast must not interrupt, besides a focused field.
     fn star_busy(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if self.github.menu {
             return true;
         }
@@ -655,7 +655,7 @@ fn check_focus(action: fn(bool) -> Action) -> Task<Message> {
 }
 
 /// The status after a one-click star.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub(super) fn starred(login: Option<&str>) -> String {
     match login {
         Some(login) => format!("Starred ReShiki on GitHub as @{login}. Thank you!"),
@@ -665,7 +665,7 @@ pub(super) fn starred(login: Option<&str>) -> String {
 
 /// The status when the one-click star failed and the browser was tried
 /// instead: why, and whether the page opened.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 fn fallback(reason: &str, opened: Result<(), String>) -> String {
     let reason = reason.trim_end_matches('.');
     match opened {

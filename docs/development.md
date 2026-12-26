@@ -36,6 +36,82 @@ builds, populate the Cargo cache first and set `CARGO_NET_OFFLINE=true`.
 Measure performance with `cargo run --release --locked`; debug builds do much
 more work when drawing.
 
+## Build ReShiki Lite
+
+Use the desktop toolchain above to build [ReShiki Lite](settings.md#reshiki-lite)
+for the current computer.
+
+```sh
+uv run --no-project python scripts/build_lite.py
+```
+
+The script writes a portable archive and its SHA-256 checksum to `dist/`.
+Use `--output DIR` to choose a different folder. Extract the archive and open
+**ReShiki Lite.app** on macOS or run `reshiki-lite` (`reshiki-lite.exe` on
+Windows). The Mac app has a local ad hoc signature.
+
+The default format is ZIP on macOS and Windows, and tar.gz on Linux.
+For a smaller download, pass `--format tar.xz` on any platform or
+`--format dmg` on macOS. The disk image includes an Applications shortcut.
+Both options compress the same verified build and take extra packaging time.
+Repeat the flag to package several formats in one run. For example,
+`--format portable --format dmg --format tar.xz` builds and verifies the Mac
+app once, then writes all three downloads with separate checksums.
+
+Lite is its own package, `reshiki-lite` in `crates/lite/`. It compiles the
+same `src/` files and chemistry crates as full ReShiki, with a software
+renderer and without the GPU renderer, MCP server or xTB and MLIP engines.
+The script runs this build, then checks the compiled packages, version, InChI
+helper and absence of calculation engines before packaging. The
+archive's dependency notices list only the packages Cargo compiled.
+
+The Lite package also enables compression for the two Nazuchem naming tables,
+the equipment catalogue, the shortcut examples and the fallback fonts. All
+remain available offline. A name-to-structure worker expands a 5.4 MB buffer
+once and releases it when the worker exits. Equipment data expands on first
+use, and the fallback fonts load only when Arial is unavailable. The packaging
+check verifies that Cargo enabled compression for the model and naming crates.
+
+```sh
+cargo build --locked -p reshiki-lite --bin reshiki-lite --profile lite --no-default-features --features desktop-lite
+```
+
+The `lite` profile favors smaller code in the app and faster code in the
+rasterizer, decompressor and name parser. It leaves cross-crate link-time
+optimization off. With fat LTO, one compiler process peaked at 11 to 18 GB
+on an Apple M4 Mac. Without it, compiling the app itself peaked at about
+3 GB. To limit concurrent compiler processes on a small runner, set
+`CARGO_BUILD_JOBS=2` before running the packaging script.
+
+Build this package alone. Cargo merges features across the packages in one
+command, so a build together with full ReShiki can bring its features into
+Lite. `--workspace` commands skip the Lite executable because it requires
+`desktop-lite`. To run Lite in debug mode, use the same package.
+
+```sh
+cargo run --locked -p reshiki-lite --bin reshiki-lite --no-default-features --features desktop-lite
+```
+
+To lint the package and check its dependencies without building an archive,
+run `uv run --no-project python scripts/build_lite.py --check`. CI runs this
+check on each native test platform.
+
+The tests belong to the root package. Its `desktop-lite` feature gives the
+`reshiki` executable Lite's behavior but keeps the GPU renderer and full
+dependencies. Use it only for tests, not for a build you share or measure.
+
+```sh
+cargo test --locked -p reshiki --no-default-features --features desktop-lite --bin reshiki -- drawing_mode_tests::
+```
+
+With `--test it`, this configuration also replaces `target/debug/reshiki`. Run
+`cargo build --locked --no-default-features --bin reshiki` before you use that
+file as a test helper for full ReShiki.
+
+Lite uses `~/.reshiki-lite` on macOS and Linux and a separate ReShiki Lite
+data folder on Windows. If you set `RESHIKI_DATA_DIR`, choose a different
+folder for each edition.
+
 ## Test environment
 
 Tests that start helper processes need these variables. Set them in each shell

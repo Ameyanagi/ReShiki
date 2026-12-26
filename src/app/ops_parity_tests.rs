@@ -211,7 +211,7 @@ mod apply {
         arrow_anchors::{Anchor, Target},
         arrows::{ArrowStyle, Preset},
         atom_labels::{HydrogenPosition, refresh::Refresh},
-        document::{Annotation, Arrow},
+        document::Arrow,
     };
     use reshiki_agent::ops::{
         budget::Budgets,
@@ -240,6 +240,7 @@ mod apply {
         Value::Object(result.value)
     }
 
+    #[cfg(not(feature = "desktop-lite"))]
     async fn import(host: &HeadlessHost, native: &str) -> DocHandle {
         let imported = call(host, "import", json!({"format": "reshiki", "text": native})).await;
         DocHandle::new(imported["value"]["document"].as_str().unwrap()).unwrap()
@@ -271,6 +272,7 @@ mod apply {
 
     /// The app applies a draft and refreshes its labels as the event loop
     /// would: the label task runs to completion before anything else.
+    #[cfg(not(feature = "desktop-lite"))]
     async fn app_apply(base: &Document, fragment: &Document, replace: Vec<u64>) -> App {
         let (mut app, _) = App::new();
         app.tab.busy = false;
@@ -439,10 +441,11 @@ mod apply {
         assert_history(&host, &document, &app, &before).await;
     }
 
+    #[cfg(not(feature = "desktop-lite"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ops_apply_insert_places_a_linked_caption_using_the_new_label() {
         let mut before = Document::default();
-        before.annotations.push(Annotation {
+        before.annotations.push(reshiki::document::Annotation {
             background: None,
             id: before.next_id(),
             position: Point::new(0., 30.),
@@ -575,6 +578,7 @@ mod apply {
         assert_history(&host, &document, &app, &before).await;
     }
 
+    #[cfg(not(feature = "desktop-lite"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ops_apply_inserts_as_the_app_applies_a_draft_with_its_label_refresh() {
         let (doc, [member, _, _, caption], ring, _) = analysis_drawing();

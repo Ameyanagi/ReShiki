@@ -163,6 +163,7 @@ fn receipts_outside_the_matrix_preserve_predicates_and_wrapper_routing() {
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn assistant_help_completion_belongs_to_the_app() {
     let message = Message::Assistant(crate::app::assistant::Action::SetupHelpOpened(
