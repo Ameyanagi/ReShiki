@@ -4364,11 +4364,18 @@ async fn pointer_hover_redraw_reuses_scene_geometry_at_fit() {
     }
     let selected = doc.all_ids();
     canvas.selected = &selected;
-    assert!(
-        tessellated(&canvas, &state, moved) > 0,
-        "changing the selection must rebuild its scene layer"
+    assert_eq!(
+        tessellated(&canvas, &state, moved),
+        0,
+        "selecting after a pan must reuse the drawing geometry"
     );
     assert_eq!(tessellated(&canvas, &state, moved), 0);
+    canvas.selected = &[];
+    assert_eq!(
+        tessellated(&canvas, &state, moved),
+        0,
+        "clearing the selection must reuse the drawing geometry"
+    );
 }
 
 mod hover_performance;
