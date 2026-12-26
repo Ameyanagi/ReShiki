@@ -77,6 +77,7 @@ impl Draft {
         struct Studio {
             #[serde(default)]
             format: String,
+            setup: Option<IgnoredAny>,
             structure: Structure,
         }
         #[derive(Deserialize)]
@@ -97,6 +98,7 @@ impl Draft {
                     (
                         structure.atoms.len(),
                         studio.format == "reshiki.studio3d.v1"
+                            && studio.setup.is_none()
                             && structure.atoms.is_empty()
                             && structure.cell.is_none()
                             && structure.bonds.is_empty()

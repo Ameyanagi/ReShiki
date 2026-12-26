@@ -613,7 +613,7 @@ struct StudioSnapshot {
     replaced_input: Option<Box<InputConfig>>,
     camera: Camera3d,
     atom_table_fractional: bool,
-    input_format: InputFormat,
+    mode_input: Option<Box<InputConfig>>,
     molecular_format: InputFormat,
     periodic_format: InputFormat,
     structure: Structure,
@@ -861,7 +861,19 @@ impl Studio {
 
     pub(super) fn to_recovery_json(&self) -> Option<String> {
         // Recovery must retain unwrapped edits even when a normal save is blocked.
-        serde_json::to_string(&StudioDocument::from_studio(self)).ok()
+        let mut doc = StudioDocument::from_studio(self);
+        // Discovery can recognize an untouched canvas without knowing the
+        // application's calculation defaults. Files always keep the setup.
+        if doc.structure.atoms.is_empty() && doc.structure.cell.is_none() {
+            static DEFAULT_SETUP: std::sync::LazyLock<InputSetup> =
+                std::sync::LazyLock::new(|| {
+                    InputSetup::capture(&InputConfig::default(), &ComputeConfig::default())
+                });
+            if DEFAULT_SETUP.matches(&self.input, &self.compute) {
+                doc.setup = None;
+            }
+        }
+        serde_json::to_string(&doc).ok()
     }
 
     pub(super) fn begin_import(&mut self) {
@@ -1344,7 +1356,7 @@ impl Studio {
             replaced_input: None,
             camera: self.camera,
             atom_table_fractional: self.atom_table_fractional,
-            input_format: self.input.format,
+            mode_input: None,
             molecular_format: self.molecular_format,
             periodic_format: self.periodic_format,
             structure: self.structure.clone(),
@@ -1462,11 +1474,22 @@ impl Studio {
             self.input = *input;
             self.molecular_format = snap.molecular_format;
             self.periodic_format = snap.periodic_format;
-        } else if periodicity_changed {
-            // The Input panel also allows a molecular program on a crystal.
-            // Restore the actual choice, even when it differs from the default.
+        } else if let Some(input) = snap.mode_input {
             self.remember_input_format();
-            self.input.format = snap.input_format;
+            // A crystal can use a molecular preset. Keep each program's
+            // method and keywords together, without undoing independent edits.
+            if self.input.method_program != input.method_program {
+                self.input = InputConfig {
+                    charge: std::mem::take(&mut self.input.charge),
+                    multiplicity: std::mem::take(&mut self.input.multiplicity),
+                    kspacing: std::mem::take(&mut self.input.kspacing),
+                    encut_ev: std::mem::take(&mut self.input.encut_ev),
+                    direct_coords: self.input.direct_coords,
+                    ..*input
+                };
+            } else {
+                self.input.format = input.format;
+            }
         }
         self.repeat = snap.repeat;
         self.copy_opacity = snap.copy_opacity;
@@ -1701,10 +1724,13 @@ impl Studio {
 
     fn record_undo(
         &mut self,
-        before: StudioSnapshot,
+        mut before: StudioSnapshot,
         structure_changed: bool,
         invalidate_compute: bool,
     ) {
+        if before.structure.cell.is_some() != self.structure.cell.is_some() {
+            before.mode_input = Some(Box::new(self.input.clone()));
+        }
         if !before.structure.same_atom_order(&self.structure) {
             self.sterimol_axis = None;
             self.buried_center_atom = None;
@@ -1736,7 +1762,16 @@ impl Studio {
         let next = if self.structure.cell.is_some() && InputFormat::MOLECULAR.contains(&format) {
             self.periodic_format
         } else if self.structure.cell.is_none() && format.is_periodic_code() {
-            self.molecular_format
+            // A molecular preset can also be chosen while the cell is active.
+            // Returning from VASP or QE must use the program that owns it.
+            if self.molecular_format.is_molecular_qc() {
+                InputFormat::MOLECULAR
+                    .into_iter()
+                    .find(|fmt| fmt.qc_program() == Some(self.input.method_program))
+                    .unwrap_or(self.molecular_format)
+            } else {
+                self.molecular_format
+            }
         } else {
             return;
         };
@@ -1769,6 +1804,8 @@ impl Studio {
         };
         if target.replaced_input.is_some() {
             inverse.replaced_input = Some(Box::new(self.input.clone()));
+        } else if target.mode_input.is_some() {
+            inverse.mode_input = Some(Box::new(self.input.clone()));
         }
         inverse
     }
@@ -4368,8 +4405,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 return;
             }
             if enabled {
-                studio.push_undo();
+                let before = studio.snapshot();
                 studio.structure.enable_default_cell();
+                studio.record_undo(before, true, true);
                 studio.show_polyhedra = studio.structure.has_polyhedra();
                 studio.camera.perspective = 0.0;
                 studio.status = "Enabled periodic unit cell".into();
@@ -4608,8 +4646,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 .build_interface_with(studio.interface_top_preset, gap)
             {
                 Ok((iface, strain, bot_rep, top_rep)) => {
-                    studio.push_undo();
+                    let before = studio.snapshot();
                     studio.structure = iface;
+                    studio.record_undo(before, true, true);
                     studio.repeat = [1, 1, 1];
                     studio.selection.clear();
                     studio.show_adsorption_sites = false;

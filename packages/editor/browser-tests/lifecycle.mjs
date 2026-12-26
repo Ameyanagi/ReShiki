@@ -709,6 +709,7 @@ async function studioFiles(page) {
         return window.permission;
       },
       async isSameEntry(other) {
+        if (this === other) window.matched = true;
         return this === other;
       },
       async createWritable() {
@@ -794,8 +795,20 @@ async function studioFiles(page) {
   await page.evaluate(() => {
     window.picker = null;
   });
-  await page.keyboard.press(shortcut + "+o");
+  // Use the Studio Import command. The native
+  // file must keep its handle and a second import must reuse the same tab.
+  const importStructure = async () => {
+    await page.keyboard.press(shortcut + "+k");
+    await page.keyboard.type("import structure");
+    await page.keyboard.press("Enter");
+  };
+  await importStructure();
   await waitForTabs(3);
+  await page.keyboard.press(shortcut + "+s");
+  await page.waitForFunction(() => window.writes.length === 4);
+  assert.equal(await page.evaluate(() => window.writes[3].name), "Helium.rsk3d");
+  await importStructure();
+  await page.waitForFunction(() => window.matched);
   await page.keyboard.press(shortcut + "+a");
   await page.keyboard.press("Backspace");
   await page.waitForFunction(() => window.editor.isDirty());
@@ -813,7 +826,8 @@ async function studioFiles(page) {
   );
   assert.equal(await page.evaluate(dirty), true);
   assert.equal(await page.evaluate(() => window.picker), null);
-  assert.equal(await page.evaluate(() => window.writes.length), 3);
+  assert.equal(await page.evaluate(() => window.writes.length), 4);
+  assert.equal(await page.evaluate(async () => (await window.editor.documents()).length), 3);
   await page.evaluate(() => window.editor.destroy());
 }
 

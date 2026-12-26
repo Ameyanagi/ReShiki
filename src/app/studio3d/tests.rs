@@ -3541,6 +3541,7 @@ async fn new_studio_opens_on_a_clear_black_canvas() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn studio_rejects_drawing_menu_actions_before_starting_io() {
     use super::Action;

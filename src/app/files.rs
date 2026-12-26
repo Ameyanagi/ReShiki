@@ -1903,14 +1903,16 @@ impl super::App {
                 if self.open_browser_duplicate(duplicate) {
                     return Task::none();
                 }
-                // Studio opens in a new tab only after successfully parsing
-                // the document. A rejected file must never own the current tab.
-                let studio = matches!(&*prepared, Prepared::Studio3d(_));
-                let previous = self.tab.id;
-                let task = self.file_prepared(Some((path, Ok(*prepared))));
-                if !studio || self.tab.id != previous {
-                    self.tab.file_handle = Some(handle);
+                // An import may complete in the background. Only the new
+                // tab owns the handle, and only after a successful parse.
+                if let Prepared::Studio3d(text) = *prepared {
+                    if let Some(tab) = self.open_studio3d_from_file(path, text) {
+                        tab.file_handle = Some(handle);
+                    }
+                    return Task::none();
                 }
+                let task = self.file_prepared(Some((path, Ok(*prepared))));
+                self.tab.file_handle = Some(handle);
                 return task;
             }
             Err(error) => {

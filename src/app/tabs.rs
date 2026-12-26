@@ -192,13 +192,17 @@ impl App {
             .collect()
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn open_browser_duplicate(&mut self, duplicate: Option<TabId>) -> bool {
         let Some(index) = duplicate.and_then(|id| self.tab_index(id)) else {
             return false;
         };
-        self.select_tab(index);
-        self.status = format!("{} is already open", self.document_name());
+        if self.tabs.temporary_depth == 0 {
+            self.select_tab(index);
+            self.status = format!("{} is already open", self.document_name());
+        } else {
+            self.status = "File is already open".into();
+        }
         true
     }
 

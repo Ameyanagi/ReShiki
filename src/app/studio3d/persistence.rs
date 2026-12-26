@@ -17,7 +17,12 @@ mod bundle_tests;
 
 #[derive(Debug, Clone)]
 pub(crate) enum StudioImport {
-    Native(PathBuf, String),
+    Native {
+        path: PathBuf,
+        text: String,
+        #[cfg(target_arch = "wasm32")]
+        browser: Option<(wasm_bindgen::JsValue, Option<TabId>)>,
+    },
     Cif(super::cif::File),
     Coordinates(Box<ImportedCoordinates>),
 }
@@ -58,7 +63,12 @@ pub(in crate::app) fn prepare_import(
     }
     let text = String::from_utf8(bytes).map_err(|e| format!("{name} is not UTF-8 text: {e}"))?;
     if is_studio3d_path(&path) {
-        return Ok(StudioImport::Native(path, text));
+        return Ok(StudioImport::Native {
+            path,
+            text,
+            #[cfg(target_arch = "wasm32")]
+            browser: None,
+        });
     }
     let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
     if format == "cif" {
@@ -278,9 +288,13 @@ impl App {
 
     /// A native document owns its save path, draft and history, including
     /// when opened through the Studio import picker.
-    pub(in crate::app) fn open_studio3d_from_file(&mut self, path: PathBuf, text: String) {
+    pub(in crate::app) fn open_studio3d_from_file(
+        &mut self,
+        path: PathBuf,
+        text: String,
+    ) -> Option<&mut super::DocumentTab> {
         if crate::branding::LITE {
-            return;
+            return None;
         }
         // Browser filenames alone cannot establish file identity.
         #[cfg(not(target_arch = "wasm32"))]
@@ -301,7 +315,7 @@ impl App {
             if let Some(studio) = &mut self.tab.studio3d {
                 studio.status.clone_from(&self.status);
             }
-            return;
+            return None;
         }
         let doc = match StudioDocument::from_json(&text) {
             Ok(doc) => doc,
@@ -314,7 +328,7 @@ impl App {
                     studio.status.clone_from(&self.status);
                 }
                 self.error = true;
-                return;
+                return None;
             }
         };
         let mut studio = doc.into_studio();
@@ -325,12 +339,15 @@ impl App {
         }
         studio.mark_saved();
         studio.status = format!("Opened {}", path.display());
-        self.add_imported_studio(studio);
+        self.add_imported_studio(studio)
     }
 
-    pub(super) fn add_imported_studio(&mut self, studio: Studio) {
+    pub(super) fn add_imported_studio(
+        &mut self,
+        studio: Studio,
+    ) -> Option<&mut super::DocumentTab> {
         if crate::branding::LITE {
-            return;
+            return None;
         }
         let mut tab = self.fresh_tab();
         tab.studio3d = Some(Box::new(studio));
@@ -343,11 +360,16 @@ impl App {
             self.select_tab(self.tabs.background.len());
             self.clear_file_open_error();
             self.error = false;
+            Some(&mut self.tab)
+        } else {
+            self.tabs.background.last_mut()
         }
     }
 
     pub(super) fn pick_studio3d_import(&mut self) -> Task<Message> {
         let tab_id = self.tab.id;
+        #[cfg(target_arch = "wasm32")]
+        let handles = self.browser_file_handles();
         if let Some(studio) = &mut self.tab.studio3d {
             studio.begin_import();
         }
@@ -369,10 +391,24 @@ impl App {
                 let Some(file) = files.pop() else {
                     return Ok(None);
                 };
-                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map(Some)
+                let imported =
+                    reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
+                        .await
+                        .map_err(|e| e.to_string())??;
+                #[cfg(target_arch = "wasm32")]
+                if let Some(handle) = file.handle
+                    && let StudioImport::Native { path, text, .. } = imported
+                {
+                    let duplicate =
+                        crate::app::files::browser_owner(&handle, handles, crate::web::same_entry)
+                            .await?;
+                    return Ok(Some(StudioImport::Native {
+                        path,
+                        text,
+                        browser: Some((handle, duplicate)),
+                    }));
+                }
+                Ok(Some(imported))
             },
             move |res| {
                 Message::Tab(
@@ -398,7 +434,25 @@ impl App {
                     let _ = app.choose_cif(file, None);
                     return;
                 }
-                Ok(Some(StudioImport::Native(path, text))) => {
+                Ok(Some(StudioImport::Native {
+                    path,
+                    text,
+                    #[cfg(target_arch = "wasm32")]
+                    browser,
+                })) => {
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some((handle, duplicate)) = browser {
+                        use crate::app::files::Prepared;
+                        let _ = app.file_prepared(Some((
+                            path,
+                            Ok(Prepared::Browser {
+                                handle,
+                                duplicate,
+                                prepared: Box::new(Prepared::Studio3d(text)),
+                            }),
+                        )));
+                        return;
+                    }
                     app.open_studio3d_from_file(path, text);
                     return;
                 }
@@ -861,7 +915,7 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
-                Ok(Some(StudioImport::Native(path, text))) => {
+                Ok(Some(StudioImport::Native {path, text, ..})) => {
                     let label = path
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -1072,7 +1126,7 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
-                Ok(Some(StudioImport::Native(_path, text))) => StudioDocument::from_json(&text)
+                Ok(Some(StudioImport::Native { text, .. })) => StudioDocument::from_json(&text)
                     .map(|doc| doc.structure)
                     .map_err(|e| format!("Invalid .rsk3d document: {e}")),
                 Ok(Some(StudioImport::Coordinates(coords))) => Ok(coords.structure),
@@ -1441,7 +1495,7 @@ fn loading_an_unsupported_studio_format_keeps_the_neb_product() {
     studio.neb_product = Some(original.clone());
     let mut doc = StudioDocument::from_studio(studio);
     doc.format = "unsupported".into();
-    let file = StudioImport::Native("product.rsk3d".into(), doc.to_json_pretty().unwrap());
+    let file = prepare_import("product.rsk3d".into(), doc.to_json_pretty().unwrap()).unwrap();
     app.handle_neb_product_import(app.tab.id, Ok(Some(file)));
     let studio = app.tab.studio3d.as_ref().unwrap();
     assert_eq!(studio.neb_product.as_ref(), Some(&original));
@@ -1521,6 +1575,92 @@ mod tests {
         assert!(app.dirty());
         let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
         assert!(!app.dirty());
+    }
+
+    #[test]
+    fn background_studio_open_returns_only_the_new_owner_and_keeps_focus() {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let source = app.tab.id;
+        let text = app
+            .tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .to_recovery_json()
+            .unwrap();
+        app.add_tab();
+        let front = app.tab.id;
+        let count = app.strip().count();
+        let owner = app
+            .in_tab(source, |app| {
+                assert!(
+                    app.open_studio3d_from_file("bad.rsk3d".into(), "bad".into())
+                        .is_none()
+                );
+                let opened = app
+                    .open_studio3d_from_file("new.rsk3d".into(), text)
+                    .unwrap()
+                    .id;
+                assert!(app.open_browser_duplicate(Some(opened)));
+                assert_eq!(app.tab.id, source);
+                opened
+            })
+            .unwrap();
+        assert_eq!(app.tab.id, front);
+        assert_eq!(app.strip().count(), count + 1);
+        assert_eq!(app.strip().last().unwrap().id, owner);
+        assert!(app.open_browser_duplicate(Some(owner)));
+        assert_eq!(app.tab.id, owner);
+        assert_eq!(app.tab.display_path(), Some(Path::new("new.rsk3d")));
+    }
+
+    #[test]
+    fn recovery_keeps_setup_only_edits_but_filters_an_empty_canvas() {
+        use crate::app::recovery_manager::test_draft;
+        let draft = |studio: &Studio| {
+            test_draft(reshiki::recovery::Snapshot {
+                document: Default::default(),
+                source: None,
+                saved_at: 300,
+                studio3d_json: studio.to_recovery_json(),
+            })
+        };
+        let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+        assert!(draft(&studio).1.blank);
+        studio.input.extra = "SCF=Tight".into();
+        assert!(studio.is_dirty());
+        let (_dir, offer) = draft(&studio);
+        assert!(!offer.blank);
+        let (mut app, _) = App::new();
+        app.restore_candidate(offer.load().unwrap());
+        assert_eq!(app.tab.studio3d.as_ref().unwrap().input, studio.input);
+        assert!(app.dirty());
+        studio.input.extra.clear();
+        studio.compute.steps_input = "92".into();
+        assert!(!draft(&studio).1.blank);
+    }
+
+    #[test]
+    fn periodic_history_restores_exportable_programs_after_a_preset_change() {
+        use super::super::{handle_studio_local_action as act, input};
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let gaussian = studio.input.clone();
+        act(&mut studio, Action::SetPeriodic(true));
+        act(&mut studio, Action::SetInputFormat(InputFormat::Orca));
+        let preset = input::templates_for(InputFormat::Orca, &[]).remove(0).0;
+        act(&mut studio, Action::ApplyQcTemplate(preset));
+        let orca = studio.input.clone();
+        assert_eq!(orca.method, "r2SCAN-3c");
+        for (action, expected) in [(Action::Undo, gaussian), (Action::Redo, orca)] {
+            act(&mut studio, action);
+            input::generate_files(&studio.structure, &studio.input, &studio.compute).unwrap();
+            assert_eq!(studio.input, expected);
+        }
+        act(&mut studio, Action::SetInputFormat(InputFormat::Vasp));
+        act(&mut studio, Action::SetPeriodic(false));
+        assert_eq!(studio.input.format, InputFormat::Orca);
+        input::generate_files(&studio.structure, &studio.input, &studio.compute).unwrap();
     }
 
     #[test]

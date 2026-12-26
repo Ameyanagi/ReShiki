@@ -1,7 +1,7 @@
 //! Studio-level coverage for the endpoint controls and background calculation lifecycle.
 use super::super::{
     Action, ComputeTask, InspectorPage, NebEndpoint, Preset, Studio, StudioDocument, Tool,
-    persistence::StudioImport,
+    persistence::prepare_import,
 };
 use crate::app::{App, Message};
 use iced::futures::StreamExt;
@@ -490,7 +490,7 @@ fn product_file_validation_preserves_a_previously_captured_endpoint() {
     let text = doc.to_json_pretty().unwrap();
     let _ = app.studio3d_action(Action::ImportedNebProduct(
         app.tab.id,
-        Ok(Some(StudioImport::Native("bad.rsk3d".into(), text))),
+        prepare_import("bad.rsk3d".into(), text).map(Some),
     ));
     assert_eq!(studio(&app).neb_product, before);
     assert!(studio(&app).status.contains("Unsupported"));

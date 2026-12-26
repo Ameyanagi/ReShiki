@@ -956,8 +956,9 @@ async fn studio_save_reuses_the_exact_opened_path_for_both_suffixes() {
         let text = StudioDocument::from_studio(&studio)
             .to_json_pretty()
             .unwrap();
-        let super::super::persistence::StudioImport::Native(opened, text) =
-            prepare_import(path.clone(), text).unwrap()
+        let super::super::persistence::StudioImport::Native {
+            path: opened, text, ..
+        } = prepare_import(path.clone(), text).unwrap()
         else {
             panic!("Expected a native Studio document");
         };
