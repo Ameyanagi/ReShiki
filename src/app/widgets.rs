@@ -28,6 +28,7 @@ struct PlotKey<K> {
     palette: iced::theme::Palette,
     dark: bool,
     font: &'static str,
+    font_generation: usize,
 }
 
 impl<K> Default for PlotCache<K> {
@@ -53,6 +54,7 @@ impl<K: PartialEq> PlotCache<K> {
             palette: theme.palette(),
             dark: crate::appearance::is_dark(theme),
             font: reshiki::style::ui_font_family(),
+            font_generation: reshiki::style::font_generation(),
         };
         if self.key.borrow().as_ref() != Some(&key) {
             self.key.replace(Some(key));
@@ -665,7 +667,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plot_cache_repaints_on_data_marker_theme_and_size_changes_only() {
+    async fn plot_cache_repaints_on_data_marker_theme_size_and_font_changes() {
         let renderer = renderer().await;
         let cache = PlotCache::default();
         let light = Theme::Light;
@@ -696,6 +698,11 @@ mod tests {
         assert_eq!(show(2, 1, &tinted, 260.), 4);
         assert_eq!(show(2, 1, &tinted, 320.), 5);
         assert_eq!(show(2, 1, &tinted, 320.), 5);
+        // Simulate a fallback font arriving without modifying the process-wide
+        // font registry used by other canvas tests.
+        cache.key.borrow_mut().as_mut().unwrap().font_generation = usize::MAX;
+        assert_eq!(show(2, 1, &tinted, 320.), 6);
+        assert_eq!(show(2, 1, &tinted, 320.), 6);
     }
 
     /// `view`'s accessible controls laid out `width` wide.
