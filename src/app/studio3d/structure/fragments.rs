@@ -443,7 +443,11 @@ impl Structure {
             let normal_raw = cross3(u0, u1);
             let n_len = len3(normal_raw);
             if n_len > 1e-4 {
-                return scale3(normal_raw, 1.0 / n_len);
+                // At a shallow marked pyramid the three directions nearly
+                // cancel. Put the new H opposite the third substituent.
+                let flip = anchor.group_source == Some(super::GroupSource::MarkedDrawing)
+                    && dot3(normal_raw, u2) > 0.;
+                return scale3(normal_raw, if flip { -1.0 } else { 1.0 } / n_len);
             }
         }
         // Fibonacci sphere search maximizing minimum angular separation from all neighbors.

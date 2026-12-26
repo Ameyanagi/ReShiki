@@ -225,9 +225,10 @@ previous version.
 
 Right-click an atom or bond in a drawing, or a 3D frame, and choose
 **Edit in 3D**. The linked tab opens the whole molecule. For a flat
-drawing, Studio adds the implicit and fixed-count hydrogens to their parent
-atoms. Hydrogens already drawn as atoms keep their identities and isotope
-labels. Check the approximate starting geometry before calculating.
+drawing, Studio uses wedge and hash bonds and stored stereochemistry to
+set the starting depths of atoms. It adds implicit and fixed-count hydrogens
+to their parent atoms. Hydrogens already drawn as atoms keep their identities
+and isotope labels. Check the approximate starting geometry before calculating.
 In **Properties**, **Edit in 3D** stays below the tabs as you scroll.
 When the molecule has a model, **2D**, **3D** and **Both** stay there too.
 

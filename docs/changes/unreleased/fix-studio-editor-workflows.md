@@ -17,6 +17,7 @@ issues: []
 - **Edit in 3D** follows a picked atom or bond into Studio and reveals hidden hydrogens in that selection. If a picked atom was deleted there, Studio clears the old selection before you can edit the wrong atom.
 - The Properties panel reuses molecule and crystal information across rows while drawing the inspector.
 - **Update 2D model** keeps the selected atom, bond or 3D frame when you add or remove atoms in Studio. It brings an offscreen selection back into view and preserves a visible close-up.
+- **Edit in 3D** uses the stereochemistry marked in a drawing to place atoms and hydrogens. This avoids duplicate molecules when you send a drawing straight back. Studio still makes a separate copy if it detects a conflict or cannot confirm a match.
 - Small XYZ molecules open at an angle that helps separate hydrogen labels in 2D. Short bonds to hydrogen are easier to see and select without changing the molecule’s coordinates.
 - **Edit in 3D** skips unrelated Studio tabs and reuses the chemistry it reads when checking a linked molecule. **Update 2D model** still checks the current drawing before applying edits.
 - Selecting a 3D frame or switching to **Both** takes fewer passes over the drawing. ReShiki measures the frame without rebuilding the molecule, repeated crystal cells or orbital surfaces.

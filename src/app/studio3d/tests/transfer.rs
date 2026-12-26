@@ -3299,6 +3299,172 @@ fn linked_rebuild_places_sibling_fragments_in_separate_directions() {
     assert!(tips[0].distance(tips[1]) > length);
 }
 
+// Check every face, including the implicit H omitted from the drawing's
+// stereo comparison. A single correct triple can hide a misplaced fourth atom.
+fn assert_lifted_windings(drawing: &Document, structure: &Structure, expected: usize) {
+    let molecule = reshiki::chemistry::document::prepare(drawing).unwrap();
+    let mut checked = 0;
+    for (center, atom) in molecule.state.metadata.atoms.iter().enumerate() {
+        if !matches!(atom.chiral_tag, 1 | 2) {
+            continue;
+        }
+        let neighbors: Vec<_> = structure
+            .bonds
+            .iter()
+            .filter_map(|bond| match (bond.a, bond.b) {
+                (a, b) if a == center => Some(b),
+                (a, b) if b == center => Some(a),
+                _ => None,
+            })
+            .collect();
+        let [a, b, c, d] = *neighbors.as_slice() else {
+            panic!("expected four neighbors at {center}");
+        };
+        for face in [[a, b, c], [a, d, b], [a, c, d], [b, d, c]] {
+            let [i, j, k] = face;
+            assert_eq!(
+                reshiki::qcdata::pyramidal_ccw([center, i, j, k].map(|n| structure.atoms[n].xyz)),
+                Some(atom.chiral_tag == 2),
+                "center {center}, face {face:?}",
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, expected);
+}
+
+#[test]
+fn a_flat_or_outdated_glucose_updates_in_place_with_the_drawn_winding() {
+    use crate::app::Message;
+    use reshiki::{models3d, science::stereo_changes_strict};
+
+    for linked in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let mut drawing = Document::from_json(include_bytes!(
+            "../../../../tests/fixtures/model-face-handles/glucose-model.rsk"
+        ))
+        .unwrap();
+        if linked {
+            let legacy = drawing.clone();
+            models3d::reconcile(&mut drawing, &legacy);
+            models3d::set_display(&mut drawing, 0, models3d::Display::TwoD);
+        } else {
+            drawing.models.clear();
+        }
+        let oxygen = drawing.atoms[0].id;
+        drawing.atoms[0].isotope = 18;
+        if linked {
+            assert!(drawing.models[0].is_stale(&drawing));
+        }
+        app.tab.doc = drawing.clone();
+        app.set_selection(vec![oxygen]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.selection, [0]);
+        let frame = studio.structure.to_qc_frame(0, 1).unwrap();
+        assert_eq!(frame.isotopes[0], 18);
+        assert_lifted_windings(&drawing, &studio.structure, 5);
+        assert!(
+            stereo_changes_strict(&drawing, &frame.drawing_atoms, &frame)
+                .unwrap()
+                .is_empty()
+        );
+
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.selected, [oxygen]);
+        let saved = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(saved.models.len(), 1, "{}", app.status);
+        assert_eq!(saved.atoms.len(), drawing.atoms.len(), "{}", app.status);
+        assert_eq!(saved.bonds, drawing.bonds);
+        for (atom, old) in saved.atoms.iter().zip(&drawing.atoms) {
+            assert_eq!(atom.id, old.id);
+            assert_eq!(atom.position, old.position);
+            assert_eq!(atom.stereo, old.stereo);
+            assert_eq!(atom.isotope, old.isotope);
+        }
+        assert!(!saved.models[0].is_stale(&saved));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, drawing);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.tab.doc, saved);
+    }
+}
+
+#[test]
+fn implicit_hydrogens_complete_shallow_and_foreshortened_stereocenters() {
+    for (json, centers) in [
+        (
+            include_bytes!(
+                "../../../../tests/fixtures/chemical-naming-rust/r-lactic-rust-native.rsk"
+            )
+            .as_slice(),
+            1,
+        ),
+        (
+            include_bytes!("../../../../tests/fixtures/stereo-repeat/glucose-input.rsk").as_slice(),
+            5,
+        ),
+    ] {
+        let drawing = Document::from_json(json).unwrap();
+        let structure = Structure::from_document_2d(&drawing, &drawing.all_ids()).unwrap();
+        assert_lifted_windings(&drawing, &structure, centers);
+    }
+}
+
+#[test]
+fn a_fourth_substituent_and_stored_winding_survive_the_initial_studio_lift() {
+    use reshiki::science::stereo_changes_strict;
+    for mark in ["wedge", "hash", "cw", "ccw", "wavy"] {
+        let mut doc = Document::default();
+        let center = doc.add_atom("C", Point::default());
+        let neighbors = [
+            ("Cl", 18., -32.),
+            ("Br", -31., 18.),
+            ("I", 31., 18.),
+            ("F", -18., -32.),
+        ]
+        .map(|(element, x, y)| {
+            let id = doc.add_atom(element, Point::new(x, y));
+            let display = if element == "F" && !matches!(mark, "cw" | "ccw") {
+                mark
+            } else {
+                "plain"
+            };
+            doc.add_bond(center, id, 1, display);
+            id
+        });
+        if matches!(mark, "cw" | "ccw") {
+            let mut order = neighbors.to_vec();
+            order.swap(0, 2);
+            doc.atom_mut(center).unwrap().stereo = Some(reshiki::document::AtomStereo {
+                winding: mark.into(),
+                neighbors: order,
+            });
+        }
+        let structure = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+        if mark == "wavy" {
+            assert_eq!(
+                structure
+                    .atoms
+                    .iter()
+                    .map(|atom| atom.xyz[2])
+                    .collect::<Vec<_>>(),
+                [0.04, -0.04, 0.04, -0.04, 0.04]
+            );
+            continue;
+        }
+        assert_lifted_windings(&doc, &structure, 1);
+        let frame = structure.to_qc_frame(0, 1).unwrap();
+        assert!(
+            stereo_changes_strict(&doc, &frame.drawing_atoms, &frame)
+                .unwrap()
+                .is_empty(),
+            "{mark}"
+        );
+    }
+}
+
 #[test]
 fn lifting_a_chain_places_hydrogens_exactly_like_manual_completion() {
     let mut doc = Document::default();

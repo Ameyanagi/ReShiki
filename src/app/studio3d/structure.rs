@@ -23,8 +23,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 /// Built structures must fit in a calculation frame.
 pub(super) const MAX_STUDIO_ATOMS: usize = reshiki::qcdata::MAX_FRAME_ATOMS;
 
-// Flat drawings use small alternating depth offsets to seed optimization.
-// Never interpret those offsets as a copied stereocentre's configuration.
+// The depths of a lifted drawing seed optimization. Even where they follow
+// a drawing mark, they cannot assign a copied stereocentre's configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum GroupSource {
     Drawing,
@@ -1599,8 +1599,8 @@ impl Structure {
             .sum::<f64>()
             / n;
         let scale = 1.50 / f64::from(doc.drawing_style.bond_length_world.max(10.0));
-        // Keep aromatic sites in the drawing plane. The alternating offset
-        // seeds nonplanar relaxation elsewhere.
+        // Start aromatic sites in the drawing plane. Elsewhere alternate the
+        // seed depth, then honor defined stereo before adding hydrogens.
         let aromatic: HashSet<_> = doc
             .bonds
             .iter()
@@ -1669,6 +1669,13 @@ impl Structure {
         };
         let graph = reshiki::chemistry::document::drawing_graph(&physical).ok()?;
         let graph = reshiki::chemistry::normalize::functional_groups(&graph).ok()?;
+        if s.atoms
+            .iter()
+            .any(|atom| atom.group_source == Some(GroupSource::MarkedDrawing))
+            && let Ok(drawing) = reshiki::chemistry::document::prepare(&physical)
+        {
+            s.seed_drawing_stereo(&drawing);
+        }
         // Each new hydrogen only changes its parent's neighborhood. Keep
         // drawing bond order so the directions match repeated +H placement.
         let mut neighbors: Vec<Vec<_>> = (0..s.atoms.len()).map(|_| Vec::new()).collect();
