@@ -2567,12 +2567,16 @@ impl App {
                 self.start_blank_studio();
                 Task::none()
             }
-            Action::OpenLinkedFromSelection => {
-                self.open_linked_studio3d_tab(None);
-                Task::none()
-            }
-            Action::OpenLinkedModel(atom) => {
-                self.open_linked_studio3d_tab(Some(atom));
+            Action::OpenLinkedFromSelection | Action::OpenLinkedModel(_) => {
+                let clicked = if let Action::OpenLinkedModel(atom) = action {
+                    Some(atom)
+                } else {
+                    None
+                };
+                if let Err(reason) = self.open_linked_studio3d_tab(clicked) {
+                    self.status = format!("Edit in 3D — {reason}");
+                    self.error = true;
+                }
                 Task::none()
             }
             Action::SendTo2d => {

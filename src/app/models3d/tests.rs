@@ -493,9 +493,28 @@ fn with_model(display: Display) -> (App, Vec<u64>) {
     (app, atoms)
 }
 
+// Outdated-model warnings also run in Lite, which displays saved models
+// without starting a generation job.
+fn with_saved_model(display: Display) -> (App, Vec<u64>) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/model-face-handles/glucose-model.rsk"
+    ))
+    .unwrap();
+    let legacy = doc.clone();
+    models3d::reconcile(&mut doc, &legacy);
+    models3d::set_display(&mut doc, 0, display);
+    let atoms = doc.models[0].linked_atoms.clone();
+    app.tab.saved = doc.clone();
+    app.tab.doc = doc;
+    app.tab.selected = vec![atoms[0]];
+    (app, atoms)
+}
+
 #[test]
 fn canvas_checks_only_unchecked_visible_models_and_shares_the_results_with_properties() {
-    let (mut app, atoms) = with_model(Display::Both);
+    let (mut app, atoms) = with_saved_model(Display::Both);
     for _ in 0..3 {
         app.tab.selected = atoms.clone();
         app.duplicate_selection();
@@ -520,7 +539,7 @@ fn canvas_checks_only_unchecked_visible_models_and_shares_the_results_with_prope
 #[test]
 fn outdated_models_are_identified_without_requiring_selection() {
     for display in [Display::ThreeD, Display::Both] {
-        let (mut app, atoms) = with_model(display);
+        let (mut app, atoms) = with_saved_model(display);
         app.tab.selected = atoms.clone();
         app.duplicate_selection();
         app.tab.selected.clear();

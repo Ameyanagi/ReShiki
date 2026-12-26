@@ -34,6 +34,17 @@ fn strict_valence_counts_partial_bonds_after_four_definite_bonds() {
         graph.valences().unwrap_err(),
         "Atom 1: Explicit valence 6 is too large for C"
     );
+    assert_eq!(
+        graph.atom_facts().unwrap_err(),
+        graph.valences().unwrap_err()
+    );
+    let ids = [93, 17, 28, 39, 46, 52];
+    assert_eq!(
+        graph
+            .atom_facts_with_labels(|i| format!("C #{}", ids[i]))
+            .unwrap_err(),
+        "C #93: Explicit valence 6 is too large for C"
+    );
 }
 
 #[test]

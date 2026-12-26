@@ -480,7 +480,7 @@ impl App {
     }
 
     /// A frame click targets that model even when the selection spans several.
-    pub(super) fn open_linked_studio3d_tab(&mut self, clicked: Option<u64>) {
+    pub(super) fn open_linked_studio3d_tab(&mut self, clicked: Option<u64>) -> Result<(), String> {
         let doc = &self.tab.doc;
         let selection = clicked.is_none().then(|| self.selected_model()).flatten();
         let index = if let Some(atom) = clicked {
@@ -553,7 +553,7 @@ impl App {
                     studio.camera.pan = pan;
                 }
             }
-            return;
+            return Ok(());
         }
         let (structure, model, rotation, repeat) = if let Some(index) = index
             && let Some(model) = doc.models.get(index)
@@ -563,15 +563,11 @@ impl App {
                 if let Some(ids) = link.as_ref().and_then(|link| link.rebuild_sites.as_deref()) {
                     // Do not mix current bond orders with the previous conformer's
                     // elements or hydrogen count. Start from the live drawing.
-                    Structure::from_document_2d(doc, ids)
+                    Structure::from_document_2d(doc, ids)?
                 } else {
                     Structure::from_document_model(doc, index)
+                        .ok_or("Could not read this saved model.")?
                 };
-            let Some(structure) = structure else {
-                self.status = "Could not open this structure in 3D".into();
-                self.error = true;
-                return;
-            };
             (
                 structure,
                 link,
@@ -580,8 +576,8 @@ impl App {
             )
         } else if clicked.is_none()
             && let Some((ids, None)) = selection
-            && let Some(structure) = Structure::from_document_2d(doc, &ids)
         {
+            let structure = Structure::from_document_2d(doc, &ids)?;
             let link = LinkedModel {
                 styled_bonds: LinkedModel::styled_bonds(doc),
                 index: None,
@@ -604,9 +600,7 @@ impl App {
             };
             (structure, Some(link), None, [1; 3])
         } else {
-            self.status = "Could not open this structure in 3D".into();
-            self.error = true;
-            return;
+            return Err("Select one molecule or its 3D frame.".into());
         };
         let mut studio = Studio::new(None, structure, None, rotation, repeat);
         if let Some(model) = index.and_then(|i| doc.models.get(i)) {
@@ -637,6 +631,7 @@ impl App {
         studio.select_drawing_atoms(&picked);
         self.add_tab();
         self.tab.studio3d = Some(Box::new(studio));
+        Ok(())
     }
 
     // The drawing may have been used to edit another molecule while Studio

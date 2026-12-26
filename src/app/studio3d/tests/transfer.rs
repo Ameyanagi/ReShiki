@@ -18,6 +18,61 @@ fn two_models(display: reshiki::models3d::Display) -> (Document, [u64; 2], [u64;
 }
 
 #[test]
+fn edit_in_3d_explains_invalid_valence_and_allows_retry_on_the_same_sheet() {
+    use crate::app::Message;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/transition-state-endpoints/electrocyclic-octatriene.rsk"
+    ))
+    .unwrap();
+    app.tab.doc = doc.clone();
+    // The middle drawing has a carbon with five units of valence.
+    app.set_selection(vec![9]);
+    let _ = app.update(Message::Studio3d(Action::OpenLinkedFromSelection));
+    assert!(app.error);
+    assert!(
+        app.status.contains("C #9")
+            && app.status.contains("valence 5")
+            && app.status.contains("bonds"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc, doc);
+    assert_eq!(app.tab.selected, [9]);
+    assert_eq!(app.strip().count(), 1);
+    // The product can still be edited independently.
+    app.set_selection(vec![17]);
+    let _ = app.update(Message::Studio3d(Action::OpenLinkedFromSelection));
+    assert!(!app.error, "{}", app.status);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.structure.atoms[0].source, Some(17));
+    assert_eq!(studio.selection, [0]);
+}
+
+#[test]
+fn a_failed_stale_frame_rebuild_keeps_the_saved_geometry_and_selection() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (mut doc, _, [carbon, nitrogen]) = two_models(reshiki::models3d::Display::Both);
+    doc.atom_mut(carbon).unwrap().explicit_h = 5;
+    assert!(doc.models[1].is_stale(&doc));
+    app.tab.doc = doc.clone();
+    app.set_selection(vec![nitrogen]);
+    let _ = app.studio3d_action(Action::OpenLinkedModel(carbon));
+    assert!(
+        app.error && app.status.contains(&format!("C #{carbon}")) && app.status.contains("valence"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.tab.doc, doc);
+    assert_eq!(app.tab.selected, [nitrogen]);
+    assert_eq!(app.strip().count(), 1);
+}
+
+#[test]
 fn edit_in_3d_opens_the_right_clicked_model_even_in_a_multi_selection() {
     use crate::{app::Message, canvas::Edit};
     use reshiki::models3d::{self, Display};

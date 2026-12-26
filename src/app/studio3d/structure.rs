@@ -1577,7 +1577,7 @@ impl Structure {
         Some(s)
     }
 
-    pub(super) fn from_document_2d(doc: &Document, atom_ids: &[u64]) -> Option<Self> {
+    pub(super) fn from_document_2d(doc: &Document, atom_ids: &[u64]) -> Result<Self, String> {
         let atom_ids: HashSet<_> = atom_ids.iter().copied().collect();
         let selected: Vec<&reshiki::document::Atom> = doc
             .atoms
@@ -1585,7 +1585,7 @@ impl Structure {
             .filter(|a| a.attachment.is_none() && atom_ids.contains(&a.id))
             .collect();
         if selected.is_empty() {
-            return None;
+            return Err("Select an atom or bond in the drawing.".into());
         }
         let n = selected.len() as f64;
         let cx = selected
@@ -1667,8 +1667,21 @@ impl Structure {
                 .collect(),
             ..Document::default()
         };
-        let graph = reshiki::chemistry::document::drawing_graph(&physical).ok()?;
-        let graph = reshiki::chemistry::normalize::functional_groups(&graph).ok()?;
+        let graph = reshiki::chemistry::document::drawing_graph(&physical)
+            .map_err(|err| err.to_string())?;
+        let graph = reshiki::chemistry::normalize::functional_groups(&graph)?;
+        // The user sees drawing IDs in the 2D toolbar, even for a molecule
+        // that starts partway through the sheet.
+        let facts = graph
+            .atom_facts_with_labels(|i| {
+                physical.atoms.get(i).map_or_else(
+                    || "Atom".into(),
+                    |atom| format!("{} #{}", atom.element, atom.id),
+                )
+            })
+            .map_err(|reason| {
+                format!("{reason}\nCheck the bonds, hydrogens and charges in this molecule.")
+            })?;
         if s.atoms
             .iter()
             .any(|atom| atom.group_source == Some(GroupSource::MarkedDrawing))
@@ -1681,15 +1694,18 @@ impl Structure {
         let mut neighbors: Vec<Vec<_>> = (0..s.atoms.len()).map(|_| Vec::new()).collect();
         for bond in &s.bonds {
             for (from, to, second) in [(bond.a, bond.b, false), (bond.b, bond.a, true)] {
-                let delta = sub3(s.atoms.get(to)?.xyz, s.atoms.get(from)?.xyz);
-                neighbors
-                    .get_mut(from)?
-                    .push(images::BondedNeighbor::direct(
-                        to, delta, bond.order, second,
-                    ));
+                let (Some(a), Some(b), Some(adjacent)) =
+                    (s.atoms.get(from), s.atoms.get(to), neighbors.get_mut(from))
+                else {
+                    return Err("A bond is missing an endpoint.".into());
+                };
+                let delta = sub3(b.xyz, a.xyz);
+                adjacent.push(images::BondedNeighbor::direct(
+                    to, delta, bond.order, second,
+                ));
             }
         }
-        for (parent, fact) in graph.atom_facts().ok()?.into_iter().enumerate() {
+        for (parent, fact) in facts.into_iter().enumerate() {
             let first_h = s.atoms.len();
             s.append_hydrogens(
                 parent,
@@ -1712,7 +1728,7 @@ impl Structure {
             }
         }
         s.name = s.formula_unicode();
-        Some(s)
+        Ok(s)
     }
 
     pub(super) fn center_of_mass(&self) -> [f64; 3] {
