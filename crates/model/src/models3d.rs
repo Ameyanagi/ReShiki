@@ -946,7 +946,7 @@ impl Model3d {
     /// The opening frame size, independent of later resizing on the page.
     fn fitted_size(&self, doc: &Document) -> f32 {
         let units = flat_scale(doc, self);
-        (self.reach(doc) * units / 0.44).max(1.)
+        (self.reach(doc) * units / FRAME_RADIUS_FACTOR).max(1.)
     }
 
     /// The ball-and-stick and cell reach used to size the model's frame.
@@ -1469,6 +1469,9 @@ struct View<'a> {
     )>,
 }
 
+// The renderer fits every model's bounding sphere to this fraction of its size.
+const FRAME_RADIUS_FACTOR: f32 = 0.44;
+
 fn camera_distance(reach: f32, perspective: f32) -> f32 {
     reach * (1.2 + 9. * (1. - perspective))
 }
@@ -1614,7 +1617,7 @@ impl View<'_> {
                 .collect(),
             reach,
             origin,
-            scale: 0.44 * model.size / reach,
+            scale: FRAME_RADIUS_FACTOR * model.size / reach,
             camera: camera_distance(reach, model.perspective),
             perspective: model.perspective,
             wire: wire_width(model.size),
@@ -1726,34 +1729,35 @@ impl View<'_> {
             *p = mix(start, *p, e);
         }
     }
-    /// A square about the origin holding the model's bounding sphere (its
-    /// farthest drawn ball edge from the centre) in any rotation, perspective
-    /// included, so the frame keeps its size and place while the model turns.
     fn bounds(&self) -> (Point, Point) {
-        let half = self.half_side();
-        (
-            self.origin.offset(-half, -half),
-            self.origin.offset(half, half),
-        )
+        frame_square(self.origin, self.half_side())
     }
 
     fn half_side(&self) -> f32 {
-        // Seen from the camera, a sphere of radius r spans r / √(1 − (r/c)²)
-        // on the plane through its centre; the camera is always beyond reach.
-        let spread = if self.perspective > 0. {
-            let k = self.reach / self.camera;
-            1. / (1. - k * k).sqrt()
-        } else {
-            1.
-        };
-        // A wireframe atom without shown bonds is a dot as wide as two lines.
-        let dot = if self.style == Style::Wireframe {
-            self.wire
-        } else {
-            0.
-        };
-        self.reach * self.scale * spread + dot
+        projected_half_side(
+            self.reach * self.scale,
+            self.reach / self.camera,
+            self.perspective,
+            self.style,
+            self.wire,
+        )
     }
+}
+
+fn frame_square(origin: Point, half: f32) -> (Point, Point) {
+    (origin.offset(-half, -half), origin.offset(half, half))
+}
+
+fn projected_half_side(radius: f32, ratio: f32, perspective: f32, style: Style, wire: f32) -> f32 {
+    // Seen from the camera, a sphere spans r / √(1 − (r/c)²) on the plane
+    // through its centre. An isolated wireframe dot extends one line farther.
+    let spread = if perspective > 0. {
+        1. / (1. - ratio * ratio).sqrt()
+    } else {
+        1.
+    };
+    let dot = if style == Style::Wireframe { wire } else { 0. };
+    radius * spread + dot
 }
 
 /// Rotation-independent layout for interactive editors. The original atoms
@@ -1945,7 +1949,21 @@ pub fn project(doc: &Document, model: &Model3d, points: &[[f32; 3]]) -> Option<V
 /// The frame's top-left and bottom-right corners in drawing units: a square
 /// that holds the model in every rotation, or `None` without a linked source.
 pub fn frame(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
-    Some(View::new(doc, model)?.bounds())
+    Some(frame_at(frame_origin(doc, model)?, model))
+}
+
+fn frame_at(origin: Point, model: &Model3d) -> (Point, Point) {
+    // Scale is inversely proportional to reach, and camera distance is
+    // proportional to reach. Use a unit sphere to measure the frame without
+    // constructing meshes or generating periodic copies.
+    let half = projected_half_side(
+        FRAME_RADIUS_FACTOR * model.size,
+        1. / camera_distance(1., model.perspective),
+        model.perspective,
+        model.style,
+        wire_width(model.size),
+    );
+    frame_square(origin, half)
 }
 
 /// The reach (Å) the model's view is drawn at: its style's balls and its
@@ -1956,7 +1974,10 @@ pub fn view_reach(doc: &Document, model: &Model3d) -> Option<f32> {
 
 /// [`frame`] grown by the model's orbital panels and their captions.
 pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
-    let (mut lo, mut hi) = frame(doc, model)?;
+    Some(include_panels(doc, model, frame(doc, model)?))
+}
+
+fn include_panels(doc: &Document, model: &Model3d, (mut lo, mut hi): InkBox) -> InkBox {
     let legend = cube_legend(doc, model, (lo, hi));
     if !legend.is_empty() {
         let (a, b) = crate::scene::bounds(&legend);
@@ -1975,7 +1996,7 @@ pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Poin
             hi = Point::new(hi.x.max(b.x), hi.y.max(b.y));
         }
     }
-    Some((lo, hi))
+    (lo, hi)
 }
 
 /// The frame's corners, clockwise from the top left.
@@ -1986,22 +2007,26 @@ pub fn frame_corners(doc: &Document, model: &Model3d) -> Option<[Point; 4]> {
 
 /// The centre of the molecule's 2D atoms, which the frame's offset is from.
 fn layout_center(doc: &Document, model: &Model3d) -> Option<Point> {
-    let (lo, hi) = layout_bounds(doc, model)?;
-    Some(Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.))
+    layout_bounds(doc, model).map(bounds_center)
 }
 
-fn layout_bounds(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
-    fn bounds(mut points: impl Iterator<Item = Point>) -> Option<(Point, Point)> {
-        let first = points.next()?;
-        Some(points.fold((first, first), |(lo, hi), p| {
-            (
-                Point::new(lo.x.min(p.x), lo.y.min(p.y)),
-                Point::new(hi.x.max(p.x), hi.y.max(p.y)),
-            )
-        }))
-    }
+fn bounds_center((lo, hi): InkBox) -> Point {
+    Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.)
+}
+
+fn point_bounds(mut points: impl Iterator<Item = Point>) -> Option<InkBox> {
+    let first = points.next()?;
+    Some(points.fold((first, first), |(lo, hi), p| {
+        (
+            Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+            Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+        )
+    }))
+}
+
+fn layout_bounds(doc: &Document, model: &Model3d) -> Option<InkBox> {
     if model.linked_atoms.len() < INDEX_ATOMS {
-        return bounds(
+        return point_bounds(
             model
                 .linked_atoms
                 .iter()
@@ -2009,7 +2034,7 @@ fn layout_bounds(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
         );
     }
     let linked = model.ids();
-    bounds(
+    point_bounds(
         doc.atoms
             .iter()
             .filter(|a| linked.contains(&a.id))
@@ -2018,6 +2043,32 @@ fn layout_bounds(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
 }
 
 type InkBox = (Point, Point);
+
+/// Measure a batch of [frames](frame) in the same drawing. Index source
+/// positions only after enough lookups to make a scan worthwhile.
+pub fn frame_lookup(doc: &Document) -> impl FnMut(&Model3d) -> Option<(Point, Point)> + '_ {
+    let mut visited = 0;
+    let positions = std::cell::LazyCell::new(|| {
+        doc.atoms
+            .iter()
+            .map(|a| (a.id, a.position))
+            .collect::<HashMap<_, _>>()
+    });
+    move |model| {
+        visited += model.linked_atoms.len();
+        if visited < INDEX_ATOMS || doc.models.len() == 1 {
+            return frame(doc, model);
+        }
+        let bounds = point_bounds(
+            model
+                .linked_atoms
+                .iter()
+                .filter_map(|id| positions.get(id).copied()),
+        )?;
+        let origin = bounds_center(bounds).offset(model.offset.x, model.offset.y);
+        Some(frame_at(origin, model))
+    }
+}
 
 mod reaction_row;
 pub use reaction_row::{place_reaction_row, zero_order_obstacles};
@@ -2033,6 +2084,7 @@ pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
     let Some((_, hi)) = layout_bounds(doc, model) else {
         return false;
     };
+    let previous = model.display;
     // Leaving the place beside the drawing centres the frame on it again;
     // otherwise the frame stays where it is.
     let offset = match display {
@@ -2045,7 +2097,12 @@ pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
             let Some((start, end)) = frame_with_panels(doc, &centered) else {
                 return false;
             };
-            let (molecule, obstacles) = placement_bounds(doc, index, model);
+            // Once the frame is valid, reveal its 2D ink for measurement.
+            // The selected frame itself is excluded from the obstacles.
+            if let Some(current) = doc.models.get_mut(index) {
+                current.display = Display::Both;
+            }
+            let (molecule, obstacles) = placement_bounds(doc, index, &centered);
             let right = molecule.map_or(hi.x, |(_, hi)| hi.x);
             let bond = doc.drawing_style.bond_length_world;
             let mut offset = Point::new(right + bond - start.x, 0.);
@@ -2081,8 +2138,8 @@ pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
     let Some(model) = doc.models.get_mut(index) else {
         return false;
     };
-    let changed = model.display != display || model.offset != offset;
-    if model.display == Display::Both && display != Display::Both {
+    let changed = previous != display || model.offset != offset;
+    if previous == Display::Both && display != Display::Both {
         model.manual_frame = false;
     }
     model.display = display;
@@ -2141,32 +2198,23 @@ fn placement_bounds(
             .filter(|id| !own_ids.contains(id))
             .map(|id| vec![id]),
     );
-    let mut flat;
-    let drawing = if model.display == Display::ThreeD {
-        flat = doc.clone();
-        if let Some(model) = flat.models.get_mut(index) {
-            model.display = Display::TwoD;
-        }
-        &flat
-    } else {
-        doc
-    };
-    let measured = crate::scene::selections_ink_bounds(drawing, &selections);
+    let measured = crate::scene::selections_ink_bounds(doc, &selections);
     let molecule = measured.first().copied().flatten();
     let mut obstacles: Vec<_> = measured.into_iter().skip(1).flatten().collect();
+    let mut bounds = frame_lookup(doc);
     obstacles.extend(
         doc.models
             .iter()
             .enumerate()
             .filter(|(i, model)| *i != index && model.display != Display::TwoD)
-            .filter_map(|(_, model)| frame_with_panels(doc, model)),
+            .filter_map(|(_, model)| Some(include_panels(doc, model, bounds(model)?))),
     );
     // A disconnected crystal's atoms belong to separate selections, so their
     // individual bounds omit the whole cell and its repeat copies.
-    for (_, model) in drawing.models.iter().enumerate().filter(|(i, model)| {
+    for (_, model) in doc.models.iter().enumerate().filter(|(i, model)| {
         *i != index && model.display != Display::ThreeD && model.cell.is_some()
     }) {
-        let cells = flat_cells(std::slice::from_ref(model), drawing);
+        let cells = flat_cells(std::slice::from_ref(model), doc);
         let ink = [cells.behind, cells.front, cells.above].concat();
         if !ink.is_empty() {
             obstacles.push(crate::scene::bounds(&ink));
@@ -2338,8 +2386,9 @@ pub fn whole_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
 /// The atoms of the models whose frame, or one of whose orbital panels,
 /// contains `p`, topmost first.
 pub fn frame_hit(doc: &Document, p: Point) -> Option<Vec<u64>> {
-    let inside = |m: &Model3d| {
-        frame(doc, m)
+    let mut bounds = frame_lookup(doc);
+    let mut inside = |m: &Model3d| {
+        bounds(m)
             .is_some_and(|(lo, hi)| (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y))
     };
     // Topmost first, each model with its panels, as they are painted.
@@ -2354,12 +2403,13 @@ pub fn frame_hit(doc: &Document, p: Point) -> Option<Vec<u64>> {
 /// The topmost shown model whose frame, shrunk by `inset` on every side,
 /// contains `p`.
 pub fn model_at(doc: &Document, p: Point, inset: f32) -> Option<&Model3d> {
+    let mut bounds = frame_lookup(doc);
     doc.models
         .iter()
         .rev()
         .filter(|m| m.display != Display::TwoD)
         .find(|m| {
-            frame(doc, m).is_some_and(|(lo, hi)| {
+            bounds(m).is_some_and(|(lo, hi)| {
                 (lo.x + inset..=hi.x - inset).contains(&p.x)
                     && (lo.y + inset..=hi.y - inset).contains(&p.y)
             })

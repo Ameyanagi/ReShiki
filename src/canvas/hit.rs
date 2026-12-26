@@ -773,7 +773,8 @@ pub(super) struct ModelFrames {
 
 impl ModelFrames {
     pub(super) fn new(doc: &Document) -> Self {
-        use reshiki::models3d::{Display, frame, panels};
+        use reshiki::models3d::{Display, frame_lookup, panels};
+        let mut bounds_for = frame_lookup(doc);
         let mut frames = Vec::new();
         let mut main = Vec::with_capacity(doc.models.len());
         for (index, model) in doc.models.iter().enumerate() {
@@ -781,13 +782,13 @@ impl ModelFrames {
                 main.push(None);
                 continue;
             }
-            let bounds = frame(doc, model);
+            let bounds = bounds_for(model);
             main.push(bounds);
             if let Some((lo, hi)) = bounds {
                 frames.push((index, lo, hi));
             }
             for (panel, _) in panels(doc, model) {
-                if let Some((lo, hi)) = frame(doc, &panel) {
+                if let Some((lo, hi)) = bounds_for(&panel) {
                     frames.push((index, lo, hi));
                 }
             }
@@ -833,6 +834,7 @@ fn model_frame_hit(
         }
         return reshiki::models3d::frame_hit(doc, p);
     }
+    let mut bounds_for = reshiki::models3d::frame_lookup(doc);
     doc.models
         .iter()
         .enumerate()
@@ -840,10 +842,7 @@ fn model_frame_hit(
         .find_map(|(index, model)| {
             if model.display == reshiki::models3d::Display::TwoD
                 || !frames
-                    .map_or_else(
-                        || reshiki::models3d::frame(doc, model),
-                        |frames| frames.main(index),
-                    )
+                    .map_or_else(|| bounds_for(model), |frames| frames.main(index))
                     .is_some_and(|(lo, hi)| {
                         (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y)
                     })

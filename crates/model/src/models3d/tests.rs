@@ -2177,6 +2177,93 @@ fn draw_order_follows_depth_in_a_saturated_polycycle() {
 }
 
 #[test]
+fn frame_queries_match_rendered_molecules_and_repeated_crystals() {
+    for mut doc in [shown(Display::ThreeD).0, crystal().0] {
+        if doc.models[0].cell.is_some() {
+            doc.models[0].repeat = [3, 2, 2];
+        }
+        for style in Style::ALL {
+            for perspective in [0., 0.43, 1.] {
+                let model = &mut doc.models[0];
+                model.style = style;
+                model.perspective = perspective;
+                model.offset = Point::new(-93., 57.);
+                model.size = 257.;
+                let model = &doc.models[0];
+                let rendered = View::new(&doc, model).unwrap().bounds();
+                let measured = frame(&doc, model).unwrap();
+                for (a, b) in [(rendered.0, measured.0), (rendered.1, measured.1)] {
+                    assert!(
+                        a.distance(b) < 0.0002,
+                        "{style:?}, {perspective}: {a:?} {b:?}"
+                    );
+                }
+                let edge = Point::new(rendered.1.x, (rendered.0.y + rendered.1.y) / 2.);
+                assert!(frame_hit(&doc, edge.offset(-0.01, 0.)).is_some());
+                assert!(frame_hit(&doc, edge.offset(0.01, 0.)).is_none());
+                assert!(model_at(&doc, edge.offset(-4.01, 0.), 4.).is_some());
+                assert!(model_at(&doc, edge.offset(-3.99, 0.), 4.).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn picking_across_many_frames_tracks_moves_visibility_and_drawing_order() {
+    let mut doc = Document::default();
+    for i in 0..INDEX_ATOMS + 2 {
+        let id = doc.add_atom("He", Point::new(i as f32 * 160., 0.));
+        let mut model = Model3d::unfitted(
+            vec![Placed { id, xyz: [0.; 3] }],
+            vec![],
+            ForceField::default(),
+        );
+        model.display = Display::ThreeD;
+        model.size = 80.;
+        doc.models.push(model);
+    }
+    require_version(&mut doc);
+    doc.validate().unwrap();
+    let bottom = doc.models[0].linked_atoms.clone();
+    let second = doc.models[1].linked_atoms.clone();
+    let moved = Point::new(15., 120.);
+    doc.models[0].offset = moved;
+    assert!(frame_hit(&doc, Point::default()).is_none());
+    assert_eq!(frame_hit(&doc, moved), Some(bottom.clone()));
+    assert_eq!(model_at(&doc, moved, 1.), Some(&doc.models[0]));
+    doc.models[1].offset = moved.offset(-160., 0.);
+    assert_eq!(frame_hit(&doc, moved), Some(second));
+    assert_eq!(model_at(&doc, moved, 1.), Some(&doc.models[1]));
+    doc.models[1].display = Display::TwoD;
+    assert_eq!(frame_hit(&doc, moved), Some(bottom));
+    assert_eq!(model_at(&doc, moved, 1.), Some(&doc.models[0]));
+}
+
+#[test]
+fn switching_to_both_from_3d_measures_the_same_drawing_as_from_2d() {
+    let (mut doc, _, other) = shown(Display::ThreeD);
+    let mut neighbor = Model3d::new(
+        &doc,
+        vec![Placed {
+            id: other,
+            xyz: [0.; 3],
+        }],
+        vec![],
+        ForceField::default(),
+    );
+    neighbor.display = Display::ThreeD;
+    doc.models.push(neighbor);
+    let mut expected = doc.clone();
+    expected.models[0].display = Display::TwoD;
+    assert!(set_display(&mut expected, 0, Display::Both));
+    // A change of display still counts when the frame was already in place.
+    doc.models[0].offset = expected.models[0].offset;
+    assert!(set_display(&mut doc, 0, Display::Both));
+    assert_eq!(doc, expected);
+    assert!(!set_display(&mut doc, 0, Display::Both));
+}
+
+#[test]
 fn the_frame_is_a_square_that_holds_the_model_in_every_rotation() {
     for style in Style::ALL {
         let (mut doc, atoms, _) = shown(Display::ThreeD);
