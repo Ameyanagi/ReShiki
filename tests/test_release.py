@@ -36,7 +36,7 @@ from build_release import (
     verify_binary,
     version,
 )
-from check_agent_dependencies import AXTB_LICENSE, AXTB_SOURCE, axtb_locked_source
+from check_agent_dependencies import AXTB_LICENSE, AXTB_PACKAGES, AXTB_SOURCE, axtb_locked_source
 from sign_macos import is_macho, private_run
 
 AXTB_REV = "a" * 40
@@ -68,6 +68,13 @@ class ReleaseTests(unittest.TestCase):
                             package()
                         command = run.call_args.args[0]
                         self.assertEqual(command[:2], ["cargo", "build"])
+                        if package is main and target == "aarch64-apple-darwin":
+                            self.assertEqual(
+                                command[command.index("--config") + 1],
+                                ".cargo/dist-macos-arm64.toml",
+                            )
+                        else:
+                            self.assertNotIn("--config", command)
                         if jobs is None:
                             self.assertNotIn("--jobs", command)
                         else:
@@ -657,12 +664,19 @@ class ReleaseTests(unittest.TestCase):
     def test_published_builds_use_target_codegen_and_release_symbol_settings(self):
         root = Path(__file__).resolve().parents[1]
         manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-        for name in ("dist", "lite"):
-            profile = manifest["profile"][name]
-            self.assertEqual(profile["inherits"], "release")
-            self.assertEqual(profile["lto"], "thin")
-            self.assertEqual(profile["codegen-units"], 16)
+        dist = manifest["profile"]["dist"]
+        self.assertEqual(dist, {"inherits": "release", "lto": False, "codegen-units": 16})
+        apple = tomllib.loads((root / ".cargo/dist-macos-arm64.toml").read_text(encoding="utf-8"))
+        mac = apple["profile"]["dist"]
+        self.assertEqual(mac["lto"], "thin")
+        self.assertEqual(mac["opt-level"], "s")
+        self.assertEqual(mac["package"]["reshiki"], {"opt-level": 2, "strip": "symbols"})
+        for name in AXTB_PACKAGES:
+            self.assertEqual(mac["package"][name]["opt-level"], 3, name)
         lite = manifest["profile"]["lite"]
+        self.assertEqual(lite["inherits"], "release")
+        self.assertEqual(lite["lto"], "thin")
+        self.assertEqual(lite["codegen-units"], 16)
         self.assertEqual(lite["opt-level"], "s")
         for package, settings in lite["package"].items():
             self.assertNotEqual(settings.get("opt-level"), "z", package)

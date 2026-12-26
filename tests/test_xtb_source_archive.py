@@ -415,6 +415,11 @@ directory = "vendored-crates"
             self.assertIn("$env:RUSTFLAGS = '-C target-feature=+crt-static'", instructions)
             self.assertIn("signing certificate or signing secrets are required", instructions)
             self.assertIn(
+                "cargo build --config .cargo/dist-macos-arm64.toml --profile dist "
+                "--locked --offline --features xtb --bin reshiki",
+                instructions,
+            )
+            self.assertIn(
                 "cargo build --profile dist --locked --offline --features xtb --bin reshiki",
                 instructions,
             )

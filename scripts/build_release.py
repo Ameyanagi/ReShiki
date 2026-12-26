@@ -34,6 +34,7 @@ from check_runtime_dependencies import (
 from license_notices import dependency_metadata, write_notices
 
 ROOT = Path(__file__).resolve().parents[1]
+MACOS_ARM64_CONFIG = ".cargo/dist-macos-arm64.toml"
 XTB_SYSTEMS = {"macos", "linux", "windows"}
 XTB_FIXTURES = ROOT / "tests/fixtures/xtb"
 XTB_HEADER = struct.Struct("<8sHHI")
@@ -926,6 +927,8 @@ def main():
         target,
         *packaging_jobs(target),
     ]
+    if target == "aarch64-apple-darwin":
+        command.extend(["--config", MACOS_ARM64_CONFIG])
     if features:
         command.extend(["--features", ",".join(features)])
     run(command, cwd=ROOT)

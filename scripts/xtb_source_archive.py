@@ -21,7 +21,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from build_release import checksum, version
+from build_release import MACOS_ARM64_CONFIG, checksum, version
 from check_agent_dependencies import (
     AXTB_PACKAGES,
     AXTB_SOURCE,
@@ -392,6 +392,15 @@ These settings match the desktop release workflow.
 
 ## Rebuild as shipped
 
+On Apple Silicon, load the compiler settings for the application and its
+numerical libraries.
+
+```sh
+cargo build --config {MACOS_ARM64_CONFIG} --profile dist --locked --offline --features xtb --bin reshiki
+```
+
+On all other platforms, use the standard distribution profile.
+
 ```sh
 cargo build --profile dist --locked --offline --features xtb --bin reshiki
 ```
@@ -408,6 +417,8 @@ crates in `axtb-source/third_party/`.
 The staged ReShiki manifest excludes `axtb-source/`
 from the ReShiki workspace so the fork crates inherit their own workspace
 settings. Cargo updates `Cargo.lock` for the path patches while offline.
+On Apple Silicon, add `--config {MACOS_ARM64_CONFIG}` after `cargo build`
+in the command below.
 
 ```sh
 {command}

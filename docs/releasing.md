@@ -400,10 +400,18 @@ Build runners are macOS 15 on Apple Silicon and Intel, Windows Server 2022 x64, 
 Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Python 3.12. On Windows, use `python` instead of `python3`. Archives are written to `dist/releases/`.
 
 `scripts/build_release.py` uses Cargo's `dist` profile and writes to
-`target/<target>/dist/`. The profile inherits `release` and defaults to ThinLTO
-with 16 codegen units. Apple Silicon releases use these settings. Both desktop
-packaging scripts default to two Cargo jobs on Apple Silicon. Set
-`CARGO_BUILD_JOBS` to change the limit.
+`target/<target>/dist/`. The profile inherits `release` and uses 16 codegen
+units. On Apple Silicon, the script also loads `.cargo/dist-macos-arm64.toml`.
+This enables ThinLTO, keeps the numerical kernels at level 3 and builds
+the application at level 2. Most other crates use `s` for size. Both
+desktop packaging scripts default to two Cargo jobs on Apple Silicon.
+Set `CARGO_BUILD_JOBS` to change the limit.
+
+To reproduce the Apple Silicon settings with Cargo directly, run
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --profile dist --jobs 2 --config .cargo/dist-macos-arm64.toml --target aarch64-apple-darwin --features xtb --bin reshiki
+```
 
 Intel Mac, Linux and Windows releases use `CARGO_PROFILE_DIST_LTO=false`
 with 16 codegen units to keep optimization within each crate. The Windows

@@ -341,11 +341,11 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# Keep packaged binaries and their symbols separate from local release builds.
-# The release workflow limits cross-crate LTO to Apple Silicon.
+# Apple Silicon packages opt into ThinLTO with .cargo/dist-macos-arm64.toml.
+# The other release targets keep optimization within each crate.
 [profile.dist]
 inherits = "release"
-lto = "thin"
+lto = false
 codegen-units = 16
 
 # Keep Lite out of both the full release and installer output directories.

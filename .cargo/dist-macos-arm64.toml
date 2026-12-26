@@ -1,0 +1,21 @@
+# Full on Apple Silicon. Keep the numerical kernels and the rasterizer fast.
+[profile.dist]
+lto = "thin"
+opt-level = "s"
+
+[profile.dist.package]
+axtb = { opt-level = 3 }
+axtb-base = { opt-level = 3 }
+axtb-d4 = { opt-level = 3 }
+axtb-driver = { opt-level = 3 }
+axtb-gfnff = { opt-level = 3 }
+axtb-gxtb = { opt-level = 3 }
+axtb-solvation = { opt-level = 3 }
+faer = { opt-level = 3 }
+gemm-f64 = { opt-level = 3 }
+reshiki-mlip = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+nazuchem-n2s = { opt-level = 3 }
+reshiki = { opt-level = 2, strip = "symbols" }

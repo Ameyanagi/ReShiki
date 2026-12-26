@@ -114,9 +114,9 @@ fn main() -> anyhow::Result<()> {
     if bin == "reshiki-lite" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-exported_symbol,_main");
     }
-    // Enable Apple's linker optimizations for the size-optimized Mac packages.
+    // Enable Apple's linker optimizations for the Full (2) and Lite (s) packages.
     if env::var("TARGET").as_deref() == Ok("aarch64-apple-darwin")
-        && env::var("OPT_LEVEL").as_deref() == Ok("s")
+        && matches!(env::var("OPT_LEVEL").as_deref(), Ok("s" | "2"))
     {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-O1");
     }

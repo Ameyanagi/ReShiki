@@ -171,6 +171,8 @@ archive and its binaries disappear together:
 
 - **Rebuild as shipped:**
   `cargo build --profile dist --locked --offline --features xtb --bin reshiki`.
+  On Apple Silicon add `--config .cargo/dist-macos-arm64.toml` to both desktop
+  commands to apply the same optimizations as the packaged application.
 - **Rebuild with a modified axtb:** edit files under `axtb-source/`, then build
   with all seven engine crates and the three registry dependencies patched to those paths
   (`--config 'patch."https://github.com/Ameyanagi/axtb".axtb-driver.path="axtb-source/crates/driver"'`,
