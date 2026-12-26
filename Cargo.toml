@@ -342,7 +342,7 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# Optimize both desktop editions for runtime speed. Intel Mac releases
+# Optimize Full for runtime speed. Intel Mac releases
 # disable cross-crate LTO to stay within the runner's build time limit.
 [profile.dist]
 inherits = "release"
@@ -350,13 +350,22 @@ lto = "thin"
 codegen-units = 16
 opt-level = 3
 
-# Keep Lite out of both the full release and installer output directories.
+# Keep Lite small while retaining cross-crate optimization.
 [profile.lite]
 inherits = "release"
 lto = "thin"
 codegen-units = 4
-opt-level = 3
+opt-level = "s"
 debug = 0
+
+[profile.lite.package]
+# Lite draws every frame on the CPU.
+iced_tiny_skia = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
+# A fresh naming worker unpacks and parses the tables on each lookup.
+miniz_oxide = { opt-level = 3 }
+nazuchem-n2s = { opt-level = 2 }
 
 # Keep interactive geometry within its worker deadline in development builds,
 # using the same optimized solver crates (ETKDG, MMFF/UFF, model) as numerical tests.

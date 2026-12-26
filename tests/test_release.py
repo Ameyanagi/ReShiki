@@ -668,6 +668,25 @@ class ReleaseTests(unittest.TestCase):
         # The app recovers from panics with catch_unwind, so panics must unwind.
         self.assertNotIn("panic", profile)
 
+    def test_lite_profile_favors_size_except_for_drawing_and_name_lookup(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        lite = manifest["profile"]["lite"]
+        self.assertEqual(lite["inherits"], "release")
+        self.assertEqual(lite["lto"], "thin")
+        self.assertEqual(lite["codegen-units"], 4)
+        self.assertEqual(lite["opt-level"], "s")
+        self.assertEqual(
+            {name: settings["opt-level"] for name, settings in lite["package"].items()},
+            {
+                "iced_tiny_skia": 3,
+                "tiny-skia": 3,
+                "tiny-skia-path": 3,
+                "miniz_oxide": 3,
+                "nazuchem-n2s": 2,
+            },
+        )
+
     def test_published_builds_use_target_codegen_and_release_symbol_settings(self):
         root = Path(__file__).resolve().parents[1]
         manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -675,14 +694,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(dist["inherits"], "release")
         self.assertEqual(dist["lto"], "thin")
         self.assertEqual(dist["codegen-units"], 16)
-        lite = manifest["profile"]["lite"]
-        self.assertEqual(lite["inherits"], "release")
-        self.assertEqual(lite["lto"], "thin")
-        self.assertEqual(lite["codegen-units"], 4)
-        for profile in (dist, lite):
-            self.assertEqual(profile["opt-level"], 3)
-            for package, settings in profile.get("package", {}).items():
-                self.assertEqual(settings.get("opt-level", 3), 3, package)
+        self.assertEqual(dist["opt-level"], 3)
+        for package, settings in dist.get("package", {}).items():
+            self.assertEqual(settings.get("opt-level", 3), 3, package)
         # Keep cross-crate LTO specific to packaging.
         self.assertNotIn("lto", manifest["profile"]["release"])
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")

@@ -76,8 +76,11 @@ check verifies that Cargo enabled compression for the model and naming crates.
 cargo build --locked -p reshiki-lite --bin reshiki-lite --profile lite --no-default-features --features desktop-lite
 ```
 
-The `lite` profile uses optimization level 3, ThinLTO and 4 codegen units
-for the app and its dependencies. Lite keeps model and naming data compressed.
+The `lite` profile uses `opt-level = "s"`, ThinLTO and 4 codegen units
+to keep the executable small. The CPU renderer and the library that
+decompresses the naming tables use level 3. The name parser uses level 2.
+These settings apply only to Lite.
+
 On Linux and Windows (x64 and ARM64) and Apple Silicon, the packaging
 script defaults to two Cargo jobs to limit memory use. Set `CARGO_BUILD_JOBS`
 to change that limit. Add `--jobs 2` to the direct Cargo command above to

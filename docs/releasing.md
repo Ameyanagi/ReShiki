@@ -401,11 +401,11 @@ Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Pyth
 
 `scripts/build_release.py` uses Cargo's `dist` profile and writes to
 `target/<target>/dist/`. On Linux and Windows (x64 and ARM64) and Apple
-Silicon, Full uses ThinLTO and 16 codegen units. Both Full and Lite use
-optimization level 3 for the app and its dependencies to prioritize runtime
-speed. The Windows package checks use the same profile as releases.
-On Apple Silicon, both desktop binaries also pass `-Wl,-O1` to Apple's
-linker at level 3. This reduces executable size after Rust optimization.
+Silicon, Full uses ThinLTO, 16 codegen units and optimization level 3 for
+runtime speed. The Windows package checks use the same profile as releases.
+[Lite](development.md#build-reshiki-lite) uses a separate profile that
+prioritizes a smaller executable. On Apple Silicon, both editions pass
+`-Wl,-O1` to Apple's linker to reduce executable size after Rust optimization.
 
 On those five targets, both desktop packaging scripts default to two
 Cargo jobs to limit memory use. Set `CARGO_BUILD_JOBS` to change the limit.

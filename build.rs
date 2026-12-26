@@ -114,10 +114,11 @@ fn main() -> anyhow::Result<()> {
     if bin == "reshiki-lite" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-exported_symbol,_main");
     }
-    // Apple ld has its own optimization switch. This shrinks the final
-    // executable while rustc still compiles the app at level 3.
+    // Keep Apple's linker optimization for both level 3 and size-optimized Lite.
+    let opt_level = env::var("OPT_LEVEL");
     if env::var("TARGET").as_deref() == Ok("aarch64-apple-darwin")
-        && env::var("OPT_LEVEL").as_deref() == Ok("3")
+        && (opt_level.as_deref() == Ok("3")
+            || (bin == "reshiki-lite" && opt_level.as_deref() == Ok("s")))
     {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-O1");
     }
