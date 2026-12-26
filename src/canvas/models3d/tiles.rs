@@ -294,7 +294,7 @@ impl ModelImage {
     }
 
     /// Raster pixels per point it draws at: 2, or 1 while dragged round.
-    #[cfg(all(test, feature = "xtb"))]
+    #[cfg(test)]
     pub(crate) fn oversample(&self) -> f32 {
         self.oversample
     }

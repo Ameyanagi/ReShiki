@@ -22,6 +22,77 @@ fn dashed_stroke(color: Color, width: f32, segments: &[f32]) -> Stroke<'_> {
 }
 
 impl Viewport<'_> {
+    /// Reserve the original atoms' labels first, then fill gaps with the
+    /// nearest periodic copies. The same projection still drives picking.
+    pub(super) fn atom_labels(
+        &self,
+        atoms: &[ProjectedAtom<'_>],
+        projection: &Projection,
+        size: Size,
+    ) -> impl Iterator<Item = (Point, String, f32)> {
+        let originals = self.structure.atoms.len();
+        let repeated = projection.sites.len() > originals
+            && matches!(
+                self.label_mode,
+                LabelMode::Elements | LabelMode::Heteroatoms
+            );
+        // Only compare labels sharing a horizontal strip of the viewport.
+        const ROW: f32 = 24.;
+        let mut occupied = if repeated {
+            vec![Vec::<Rectangle>::new(); (size.height / ROW) as usize + 1]
+        } else {
+            Vec::new()
+        };
+        let copies = atoms.iter().rev().filter(move |a| a.index >= originals);
+        atoms
+            .iter()
+            .filter(move |a| a.index < originals)
+            .chain(repeated.then_some(copies).into_iter().flatten())
+            .filter_map(move |a| {
+                let i = a.index;
+                let p = a.center;
+                let label = match self.label_mode {
+                    LabelMode::Indices => format!("{}{}", a.atom.display_symbol(), i + 1),
+                    LabelMode::Heteroatoms if matches!(a.atom.element.as_str(), "C" | "H") => {
+                        return None;
+                    }
+                    LabelMode::Elements | LabelMode::Heteroatoms => a.atom.display_symbol(),
+                    LabelMode::None => return None,
+                };
+                let font = if self.render_style == RenderStyle::SpaceFilling {
+                    (a.radius * 0.44).clamp(13.0, 20.0)
+                } else {
+                    11.5
+                };
+                if repeated {
+                    // Allow for the semibold symbol, isotope digits and white halo.
+                    let width = (0.8 + 0.6 * label.chars().skip(1).count() as f32) * font + 4.;
+                    let height = font + 4.;
+                    let rect = Rectangle::new(
+                        Point::new(p.x - width * 0.5, p.y - height * 0.5),
+                        Size::new(width, height),
+                    )
+                    .intersection(&Rectangle::with_size(size))?;
+                    let start = (rect.y / ROW) as usize;
+                    let end = ((rect.y + rect.height) / ROW) as usize;
+                    let rows = occupied.get_mut(start..=end)?;
+                    if i >= originals && rows.iter().flatten().any(|other| other.intersects(&rect))
+                    {
+                        return None;
+                    }
+                    if projection.label_occluded(i, p, a.radius, a.depth) {
+                        return None;
+                    }
+                    for row in rows {
+                        row.push(rect);
+                    }
+                } else if projection.label_occluded(i, p, a.radius, a.depth) {
+                    return None;
+                }
+                Some((p, label, font))
+            })
+    }
+
     pub(super) fn draw_frame(
         &self,
         state: &ViewportState,
@@ -42,6 +113,9 @@ impl Viewport<'_> {
             matches!(state.drag, Some(DragMode::Orbit | DragMode::MoveAtom(_))) && state.moved;
         if let Some(projection) = self.projection(state, bounds, turning) {
             let scene = &projection.scene;
+            let light_halo = turning
+                && matches!(state.drag, Some(DragMode::Orbit))
+                && scene.geometry.sites.len() >= super::LARGE_SCENE_SITES;
             if !self.polyhedra.is_empty() {
                 draw_polyhedra(&mut frame, self, &projection);
             }
@@ -111,6 +185,7 @@ impl Viewport<'_> {
                         &format!("{:+.1}μB", atom.magmom),
                         10.0,
                         dark,
+                        light_halo,
                     );
                 }
                 if self.selection.contains(&i) {
@@ -135,24 +210,10 @@ impl Viewport<'_> {
                             .with_width(2.0),
                     );
                 }
-
-                let show_overlay_label = match self.label_mode {
-                    LabelMode::Indices => Some(format!("{}{}", atom.display_symbol(), i + 1)),
-                    LabelMode::Heteroatoms if !matches!(atom.element.as_str(), "C" | "H") => {
-                        Some(atom.display_symbol())
-                    }
-                    LabelMode::Elements => Some(atom.display_symbol()),
-                    _ => None,
-                };
-                if let Some(label) = show_overlay_label
-                    && !projection.label_occluded(i, p, r, z)
-                {
-                    let font_sz = if self.render_style == RenderStyle::SpaceFilling {
-                        (r * 0.44).clamp(13.0, 20.0)
-                    } else {
-                        11.5
-                    };
-                    draw_halo_label(&mut guides, p, &label, font_sz, dark);
+            }
+            if self.label_mode != LabelMode::None {
+                for (p, label, font) in self.atom_labels(&atoms, &projection, bounds.size()) {
+                    draw_halo_label(&mut guides, p, &label, font, dark, light_halo);
                 }
             }
 
@@ -1298,7 +1359,14 @@ fn draw_ghost_tag(frame: &mut Frame, pos: Point, label: &str, dark: bool) -> Rec
     bounds
 }
 
-fn draw_halo_label(frame: &mut Frame, p: Point, text: &str, font_size: f32, dark: bool) {
+fn draw_halo_label(
+    frame: &mut Frame,
+    p: Point,
+    text: &str,
+    font_size: f32,
+    dark: bool,
+    light_halo: bool,
+) {
     let halo = if dark {
         Color::from_rgba8(18, 22, 30, 0.90)
     } else {
@@ -1322,7 +1390,12 @@ fn draw_halo_label(frame: &mut Frame, p: Point, text: &str, font_size: f32, dark
         (0.9, 0.9),
         (-0.9, 0.9),
         (0.9, -0.9),
-    ] {
+    ]
+    .into_iter()
+    // Four cardinal strokes keep moving text readable. Add the diagonals
+    // back on release without changing label positions or occlusion.
+    .take(if light_halo { 4 } else { 8 })
+    {
         frame.fill_text(Text {
             content: text.to_owned(),
             position: Point::new(p.x + ox, p.y + oy),
@@ -1770,7 +1843,7 @@ fn draw_sterimol_overlay(
         });
         frame.fill(&arrow, color);
         let label_pos = Point::new(p1.x + ux * 12.0, p1.y + uy * 12.0);
-        draw_halo_label(frame, label_pos, label, 11.0, dark);
+        draw_halo_label(frame, label_pos, label, 11.0, dark, false);
     };
 
     let b5_color = if dark {

@@ -165,6 +165,7 @@ impl LabelMode {
     }
 }
 
+const LARGE_SCENE_SITES: usize = 128;
 pub(super) const STACK_HUD_BELOW: f32 = 760.;
 
 /// Local canvas space clear of the display and camera controls. Reserve a
@@ -861,15 +862,17 @@ impl Viewport<'_> {
     }
 
     // Hit tests use the cheap projection alone. Only paint a new pose on a
-    // redraw and reuse it across pointer hover, pan and zoom. Only orbital
-    // views switch from the coarse mesh to the resting mesh on release.
+    // redraw and reuse it across pointer hover, pan and zoom. Small molecules
+    // keep identical pixels on release. Count crystal copies, too.
     fn shaded_pose(&self, state: &ViewportState, scene: &CachedNativeScene) -> Option<ShadedPose> {
         let model = scene.doc.models.first()?;
-        let turning =
-            model.surface.is_some() && state.moved && matches!(state.drag, Some(DragMode::Orbit));
+        let orbiting = state.moved && matches!(state.drag, Some(DragMode::Orbit));
+        let turning = orbiting
+            && (model.surface.is_some() || scene.geometry.sites.len() >= LARGE_SCENE_SITES);
         let mut h = DefaultHasher::new();
         scene.key.hash(&mut h);
         turning.hash(&mut h);
+        self.animating.hash(&mut h);
         self.state_id.hash(&mut h);
         self.camera.rotation.map(f32::to_bits).hash(&mut h);
         self.displacement_key().hash(&mut h);
@@ -937,9 +940,18 @@ impl Viewport<'_> {
             reshiki::document::Point::new(hi.x.max(p_hi.x + 4.0), hi.y.max(p_hi.y + 4.0));
         let image =
             crate::canvas::ModelImage::studio(prims, image_lo, image_hi, key, self.image_owner);
+        // Continuous motion rarely revisits a pose. Drop only this tab's
+        // previous tiles on a cache miss, leaving other tabs intact.
+        if self.animating || orbiting {
+            crate::canvas::forget_model_images(self.image_owner);
+        }
         let pose = ShadedPose {
             key,
-            image: if turning { image.turning() } else { image },
+            image: if turning || self.animating {
+                image.turning()
+            } else {
+                image
+            },
             lo: image_lo,
         };
         *state.pose.borrow_mut() = Some(pose.clone());
@@ -2482,6 +2494,30 @@ mod tests {
         assert_eq!(&moving.sites[..settled.sites.len()], &settled.sites);
     }
 
+    #[test]
+    fn repeated_crystal_restores_full_detail_after_orbit() {
+        let studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [4; 3]);
+        let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let mut state = ViewportState::default();
+        let scene = vp.ensure_scene(&state, false).unwrap();
+        assert!(scene.geometry.sites.len() >= LARGE_SCENE_SITES);
+        state.drag = Some(DragMode::Orbit);
+        assert_eq!(
+            vp.shaded_pose(&state, &scene).unwrap().image.oversample(),
+            2.
+        );
+        state.moved = true;
+        assert_eq!(
+            vp.shaded_pose(&state, &scene).unwrap().image.oversample(),
+            1.
+        );
+        state.drag = None;
+        assert_eq!(
+            vp.shaded_pose(&state, &scene).unwrap().image.oversample(),
+            2.
+        );
+    }
+
     #[tokio::test]
     async fn orbit_release_keeps_the_same_pixels() {
         use iced::advanced::{
@@ -2517,6 +2553,41 @@ mod tests {
     }
 
     #[test]
+    fn dense_silicon_reserves_original_labels_and_spaces_periodic_copies() {
+        let studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [4; 3]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(588., 470.));
+        for mode in [LabelMode::Elements, LabelMode::Heteroatoms] {
+            vp.label_mode = mode;
+            let projection = vp.projection(&state, bounds, false).unwrap();
+            let mut atoms: Vec<_> = vp.visible_atoms(&projection).collect();
+            atoms.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+            let labels: Vec<_> = vp.atom_labels(&atoms, &projection, bounds.size()).collect();
+            let mut copies = 0;
+            let mut hidden = 0;
+            for a in &atoms {
+                if projection.label_occluded(a.index, a.center, a.radius, a.depth) {
+                    continue;
+                }
+                let visible = labels.iter().any(|(p, _, _)| *p == a.center);
+                if a.index < studio.structure.atoms.len() {
+                    assert!(visible);
+                } else if visible {
+                    copies += 1;
+                    for (p, _, _) in &labels {
+                        let delta = a.center - *p;
+                        assert!(*p == a.center || delta.x.abs() >= 18. || delta.y.abs() >= 15.);
+                    }
+                } else {
+                    hidden += 1;
+                }
+            }
+            assert!(copies > 0 && hidden > 0);
+        }
+    }
+
+    #[test]
     fn crystal_copy_labels_use_the_source_symbol_and_the_displayed_site() {
         let mut s = Structure::empty();
         s.add_atom("O", [2., 2., 2.], None);
@@ -2533,6 +2604,12 @@ mod tests {
             assert_eq!(copy.center, p.atom_screen(1).unwrap().0);
             assert_ne!(copy.center, p.atom_screen(0).unwrap().0);
             assert!(!p.label_occluded(copy.index, copy.center, copy.radius, copy.depth));
+            let mut atoms: Vec<_> = vp.visible_atoms(&p).collect();
+            atoms.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+            assert!(
+                vp.atom_labels(&atoms, &p, bounds.size())
+                    .any(|(point, symbol, _)| point == copy.center && symbol == "O")
+            );
             assert_eq!(vp.atoms_in_region(&state, bounds, |_| true), [0]);
         }
     }
@@ -2594,10 +2671,18 @@ mod tests {
         assert!(Arc::ptr_eq(&before.scene, &during.scene));
         assert_ne!(before.sites[0], during.sites[0]);
         assert_eq!(before.sites[1], during.sites[1]);
+        let playback = vp.shaded_pose(&state, &during.scene).unwrap();
+        assert_eq!(playback.image.oversample(), 1.);
         vp.animating = false;
         let paused = vp.projection(&state, bounds, false).unwrap();
         assert!(!Arc::ptr_eq(&during.scene, &paused.scene));
-        assert!(vp.shaded_pose(&state, &paused.scene).is_some());
+        assert_eq!(
+            vp.shaded_pose(&state, &paused.scene)
+                .unwrap()
+                .image
+                .oversample(),
+            2.
+        );
         vp.mode_displacement = Some((&vectors, 0.5));
         let quieter = vp.projection(&state, bounds, false).unwrap();
         assert!(!Arc::ptr_eq(&paused.scene, &quieter.scene));
