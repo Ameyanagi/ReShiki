@@ -670,13 +670,12 @@ class ReleaseTests(unittest.TestCase):
         mac = apple["profile"]["dist"]
         self.assertEqual(mac["lto"], "thin")
         self.assertEqual(mac["opt-level"], "s")
-        self.assertEqual(mac["package"]["reshiki"], {"opt-level": 2, "strip": "symbols"})
-        for name in AXTB_PACKAGES:
+        for name in AXTB_PACKAGES | {"reshiki-model", "reshiki-mlip", "tiny-skia"}:
             self.assertEqual(mac["package"][name]["opt-level"], 3, name)
         lite = manifest["profile"]["lite"]
         self.assertEqual(lite["inherits"], "release")
         self.assertEqual(lite["lto"], "thin")
-        self.assertEqual(lite["codegen-units"], 16)
+        self.assertEqual(lite["codegen-units"], 4)
         self.assertEqual(lite["opt-level"], "s")
         for package, settings in lite["package"].items():
             self.assertNotEqual(settings.get("opt-level"), "z", package)

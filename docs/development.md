@@ -76,7 +76,7 @@ check verifies that Cargo enabled compression for the model and naming crates.
 cargo build --locked -p reshiki-lite --bin reshiki-lite --profile lite --no-default-features --features desktop-lite
 ```
 
-The `lite` profile uses ThinLTO and 16 codegen units. It favors smaller code
+The `lite` profile uses ThinLTO and 4 codegen units. It favors smaller code
 in the app and faster code in the rasterizer, decompressor and name parser.
 On Apple Silicon the packaging script defaults to two Cargo jobs to limit
 memory use. Set `CARGO_BUILD_JOBS` to change that limit. For the direct

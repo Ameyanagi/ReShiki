@@ -402,8 +402,8 @@ Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Pyth
 `scripts/build_release.py` uses Cargo's `dist` profile and writes to
 `target/<target>/dist/`. The profile inherits `release` and uses 16 codegen
 units. On Apple Silicon, the script also loads `.cargo/dist-macos-arm64.toml`.
-This enables ThinLTO, keeps the numerical kernels at level 3 and builds
-the application at level 2. Most other crates use `s` for size. Both
+This enables ThinLTO and uses `s` for most crates. The numerical kernels,
+3D model and rasterizer stay at level 3 for speed. Both
 desktop packaging scripts default to two Cargo jobs on Apple Silicon.
 Set `CARGO_BUILD_JOBS` to change the limit.
 

@@ -352,7 +352,7 @@ codegen-units = 16
 [profile.lite]
 inherits = "release"
 lto = "thin"
-codegen-units = 16
+codegen-units = 4
 opt-level = "s"
 debug = 0
 strip = "symbols"
