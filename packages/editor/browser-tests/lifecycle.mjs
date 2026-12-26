@@ -699,6 +699,10 @@ async function studioFiles(page) {
       kind: "file",
       name: "Helium.rsk3d",
       async getFile() {
+        if (window.holdNextRead) {
+          window.holdNextRead = false;
+          await new Promise((resolve) => (window.resumeRead = resolve));
+        }
         return new File([source], this.name);
       },
       async queryPermission() {
@@ -709,27 +713,29 @@ async function studioFiles(page) {
         return window.permission;
       },
       async isSameEntry(other) {
-        if (this === other) window.matched = true;
-        return this === other;
+        if (this.entry === other.entry) window.matched = true;
+        return this.entry === other.entry;
       },
       async createWritable() {
-        const name = this.name;
+        const { name, entry } = this;
         let saved;
         return {
           async write(bytes) {
             saved = JSON.parse(new TextDecoder().decode(bytes));
           },
           async close() {
-            window.writes.push({ name, saved });
+            window.writes.push({ name, entry, saved });
           },
         };
       },
     };
-    window.showOpenFilePicker = async () => [handle];
+    // Each pick returns a fresh handle, even for the same file.
+    window.entry = {};
+    window.showOpenFilePicker = async () => [{ ...handle, entry: window.entry }];
     window.showSaveFilePicker = async (options) => {
       window.picker = options;
       if (window.cancelPicker) throw new DOMException("Canceled", "AbortError");
-      return { ...handle, name: "Copy.rsk3d.json" };
+      return { ...handle, entry: {}, name: "Copy.rsk3d.json" };
     };
     window.editor = await mount(document.querySelector("main"), { cjkFont: false });
     await window.editor.focus();
@@ -802,11 +808,42 @@ async function studioFiles(page) {
     await page.keyboard.type("import structure");
     await page.keyboard.press("Enter");
   };
-  await importStructure();
-  await waitForTabs(3);
-  await page.keyboard.press(shortcut + "+s");
-  await page.waitForFunction(() => window.writes.length === 4);
-  assert.equal(await page.evaluate(() => window.writes[3].name), "Helium.rsk3d");
+  const open = () => page.keyboard.press(shortcut + "+o");
+  // Retry the same file while its first read is held. Exercise both completion
+  // orders, with a different file of the same name on the second pass.
+  for (const [slow, retry, count] of [
+    [open, importStructure, 3],
+    [importStructure, open, 4],
+  ]) {
+    await page.evaluate((newFile) => {
+      if (newFile) window.entry = {};
+      window.holdNextRead = true;
+      window.resumeRead = null;
+      window.matched = false;
+    }, count === 4);
+    await slow();
+    await page.waitForFunction(() => !!window.resumeRead);
+    await retry();
+    await waitForTabs(count);
+    // The late read must leave edits in the winning tab intact.
+    if (slow === open) {
+      await page.keyboard.press(shortcut + "+a");
+      await page.keyboard.press("Backspace");
+      await page.waitForFunction(() => window.editor.isDirty());
+    }
+    await page.evaluate(() => window.resumeRead());
+    await page.waitForFunction(() => window.matched);
+    await page.keyboard.press(shortcut + "+s");
+    await page.waitForFunction((n) => window.writes.length === n + 1, count);
+    const atoms = await page.evaluate(() => window.writes.at(-1).saved.structure.atoms.length);
+    assert.equal(atoms, slow === open ? 0 : 1);
+    assert.equal(await page.evaluate(() => window.writes.at(-1).entry === window.entry), true);
+    assert.equal(await page.evaluate(() => window.writes.at(-1).name), "Helium.rsk3d");
+    assert.equal(await page.evaluate(async () => (await window.editor.documents()).length), count);
+  }
+  await page.evaluate(() => {
+    window.matched = false;
+  });
   await importStructure();
   await page.waitForFunction(() => window.matched);
   await page.keyboard.press(shortcut + "+a");
@@ -826,8 +863,8 @@ async function studioFiles(page) {
   );
   assert.equal(await page.evaluate(dirty), true);
   assert.equal(await page.evaluate(() => window.picker), null);
-  assert.equal(await page.evaluate(() => window.writes.length), 4);
-  assert.equal(await page.evaluate(async () => (await window.editor.documents()).length), 3);
+  assert.equal(await page.evaluate(() => window.writes.length), 5);
+  assert.equal(await page.evaluate(async () => (await window.editor.documents()).length), 4);
   await page.evaluate(() => window.editor.destroy());
 }
 

@@ -122,12 +122,16 @@ pub(super) struct InputConfig {
     pub qc_job: QcJob,
     pub method: String,
     pub basis: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) basis_before_gamess: Option<String>,
     pub metal_basis: String,
     pub excited_states: ExcitedStateSettings,
     pub refinement: Option<Refinement>,
     pub cores: u32,
     pub memory_gb: u32,
     pub extra: String,
+    #[serde(default)]
+    pub(super) builtin_keywords: bool,
     pub solvation: Solvation,
     pub(super) method_program: QcProgram,
     pub charge: String,
@@ -145,6 +149,8 @@ impl Default for InputConfig {
             qc_job: QcJob::OptFreq,
             method: "B3LYP-D3BJ".into(),
             basis: "def2-SVP".into(),
+            basis_before_gamess: None,
+            builtin_keywords: false,
             metal_basis: String::new(),
             excited_states: ExcitedStateSettings::default(),
             refinement: None,
@@ -175,6 +181,7 @@ impl InputConfig {
         self.qc_job = template.job;
         self.method = template.method.clone();
         self.basis = template.basis.clone();
+        self.basis_before_gamess = None;
         self.metal_basis = template.metal_basis.clone();
         self.excited_states = template.excited_states.clone();
         self.refinement = template.refinement.clone();
@@ -184,6 +191,8 @@ impl InputConfig {
         self.solvation = template.solvation;
         if let Some(program) = self.format.qc_program() {
             self.method_program = program;
+            self.builtin_keywords = !template.extra.is_empty()
+                && qc_input::recommended_templates(program).contains(template);
         }
     }
 
@@ -207,10 +216,20 @@ impl InputConfig {
         let switched = qc_input::switch_method(self.method_program, program, &self.method)
             .map_err(|e| e.to_string())?;
         self.format = fmt;
-        if program == QcProgram::Gamess
-            && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
-        {
-            self.basis = substitute.into();
+        if program != self.method_program {
+            if self.builtin_keywords {
+                self.extra.clear();
+                self.builtin_keywords = false;
+            }
+            if let Some(previous) = self.basis_before_gamess.take() {
+                self.basis = previous;
+            }
+            if program == QcProgram::Gamess
+                && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
+            {
+                self.basis_before_gamess =
+                    Some(std::mem::replace(&mut self.basis, substitute.into()));
+            }
         }
         self.preset_name = None;
         self.method = switched;

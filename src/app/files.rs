@@ -761,10 +761,41 @@ pub enum Prepared {
     Studio3d(String),
     #[cfg(target_arch = "wasm32")]
     Browser {
-        handle: wasm_bindgen::JsValue,
-        duplicate: Option<super::document_tab::TabId>,
+        file: BrowserFile,
         prepared: Box<Prepared>,
     },
+}
+
+/// The ownership check is asynchronous. Only apply it while the same tabs
+/// still hold the same handles, otherwise a concurrent open can claim the file.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone)]
+pub(crate) struct BrowserFile {
+    handle: wasm_bindgen::JsValue,
+    checked: Vec<(TabId, wasm_bindgen::JsValue)>,
+    duplicate: Option<TabId>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BrowserFile {
+    pub(super) async fn check(
+        handle: wasm_bindgen::JsValue,
+        checked: Vec<(TabId, wasm_bindgen::JsValue)>,
+    ) -> Result<Self, String> {
+        let duplicate = browser_owner(&handle, checked.clone(), crate::web::same_entry).await?;
+        Ok(Self {
+            handle,
+            checked,
+            duplicate,
+        })
+    }
+
+    pub(super) fn recheck(
+        &self,
+        current: Vec<(TabId, wasm_bindgen::JsValue)>,
+    ) -> Option<impl std::future::Future<Output = Result<Self, String>> + use<>> {
+        (self.checked != current).then(|| Self::check(self.handle.clone(), current))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1417,9 +1448,8 @@ pub(super) fn open_picked(
                                     | Prepared::Cube(..)
                             ) =>
                         {
-                            browser_owner(&handle, handles, crate::web::same_entry).await.map(|duplicate| Prepared::Browser {
-                                handle,
-                                duplicate,
+                            BrowserFile::check(handle, handles).await.map(|file| Prepared::Browser {
+                                file,
                                 prepared: Box::new(prepared),
                             })
                         }
@@ -1895,11 +1925,20 @@ impl super::App {
         let calculation = matches!(&result, Ok(Prepared::Calculation(_)));
         match result {
             #[cfg(target_arch = "wasm32")]
-            Ok(Prepared::Browser {
-                handle,
-                duplicate,
-                prepared,
-            }) => {
+            Ok(Prepared::Browser { file, prepared }) => {
+                if let Some(check) = file.recheck(self.browser_file_handles()) {
+                    return Task::perform(
+                        async move {
+                            let result =
+                                check.await.map(|file| Prepared::Browser { file, prepared });
+                            Some((path, result))
+                        },
+                        Message::FilePrepared,
+                    );
+                }
+                let BrowserFile {
+                    handle, duplicate, ..
+                } = file;
                 if self.open_browser_duplicate(duplicate) {
                     return Task::none();
                 }

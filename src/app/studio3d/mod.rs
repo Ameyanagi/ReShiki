@@ -842,6 +842,7 @@ pub(super) struct Studio {
     polymer_degree_input: String,
     spin_input: String,
     zmatrix_input: String,
+    zmatrix_synced: bool,
     batch_queue: Vec<hpc::BatchEntry>,
     hpc: hpc::HpcConfig,
     hpc_submitting: bool,
@@ -864,7 +865,11 @@ impl Studio {
         let mut doc = StudioDocument::from_studio(self);
         // Discovery can recognize an untouched canvas without knowing the
         // application's calculation defaults. Files always keep the setup.
-        if doc.structure.atoms.is_empty() && doc.structure.cell.is_none() {
+        if doc.structure.atoms.is_empty()
+            && doc.structure.cell.is_none()
+            && doc.render_style == RenderStyle::default()
+            && doc.look == Look::default()
+        {
             static DEFAULT_SETUP: std::sync::LazyLock<InputSetup> =
                 std::sync::LazyLock::new(|| {
                     InputSetup::capture(&InputConfig::default(), &ComputeConfig::default())
@@ -1284,6 +1289,7 @@ impl Studio {
             polymer_degree_input: "6".into(),
             spin_input: "2.0".into(),
             zmatrix_input: String::new(),
+            zmatrix_synced: false,
             batch_queue: Vec::new(),
             hpc: hpc::HpcConfig::default(),
             hpc_submitting: false,
@@ -1501,7 +1507,7 @@ impl Studio {
         self.selection = snap.selection;
         self.hover = None;
         self.state_id = snap.state_id;
-        self.geometry_state_id = snap.geometry_state_id;
+        self.set_geometry_state(snap.geometry_state_id);
         self.active_slider = None;
         if structure_changed {
             self.pending_cluster = None;
@@ -1532,13 +1538,22 @@ impl Studio {
         self.sync_selection_inputs();
     }
 
+    fn set_geometry_state(&mut self, id: u64) {
+        // Generated text is a snapshot. Typed drafts belong to the user.
+        if self.geometry_state_id != id && self.zmatrix_synced {
+            self.zmatrix_input.clear();
+            self.zmatrix_synced = false;
+        }
+        self.geometry_state_id = id;
+    }
+
     fn allocate_state_id(&mut self, structure_changed: bool) -> u64 {
         self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
         self.state_id = self.next_state_id;
         if structure_changed {
             self.pending_cluster = None;
             self.bond_anchor = None;
-            self.geometry_state_id = self.state_id;
+            self.set_geometry_state(self.state_id);
             #[cfg(not(target_arch = "wasm32"))]
             self.orbitals.clear();
             if self.dragging_snapshot.is_none() {
@@ -1794,6 +1809,20 @@ impl Studio {
         self.bond_anchor = None;
         self.hover = None;
         self.select_input_file(0);
+    }
+
+    fn replace_structure(&mut self, structure: Structure) {
+        self.begin_replacement();
+        self.structure = structure;
+        self.active_preset = None;
+        self.repeat = [1; 3];
+        self.show_polyhedra = self.structure.has_polyhedra();
+        self.atom_table_fractional = self.structure.cell.is_some();
+        self.sync_cell_inputs();
+        self.sync_input_format();
+        self.compute.sync_for_structure(&self.structure);
+        self.camera = Camera3d::for_structure(&self.structure);
+        self.fit_camera();
     }
 
     fn history_inverse(&self, target: &StudioSnapshot) -> StudioSnapshot {
@@ -2567,10 +2596,7 @@ impl App {
                 Task::none()
             }
             Action::ImportFile => self.pick_studio3d_import(),
-            Action::ImportedFile(tab_id, result) => {
-                self.handle_studio3d_import(tab_id, result);
-                Task::none()
-            }
+            Action::ImportedFile(tab_id, result) => self.handle_studio3d_import(tab_id, result),
             Action::ImportReferenceOverlay => self.pick_reference_overlay_import(),
             Action::ImportedReferenceOverlay(tab_id, result) => {
                 self.handle_reference_overlay_import(tab_id, result);
@@ -5030,10 +5056,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
             InputField::Basis => {
                 studio.input.basis = value;
+                studio.input.basis_before_gamess = None;
                 studio.input.preset_name = None;
             }
             InputField::Extra => {
                 studio.input.extra = value;
+                studio.input.builtin_keywords = false;
                 studio.input.preset_name = None;
             }
             InputField::Charge => studio.input.charge = value,
@@ -5504,64 +5532,50 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SyncZMatrixFromStructure => {
             let rows = zmatrix::structure_to_zmatrix(&studio.structure);
             studio.zmatrix_input = zmatrix::format_zmatrix(&rows);
+            studio.zmatrix_synced = true;
             studio.status = format!("Synced Z-Matrix ({} internal coordinate rows)", rows.len());
         }
-        Action::SetZMatrixInput(v) => studio.zmatrix_input = v,
-        Action::ApplyZMatrix => {
-            let text = studio.zmatrix_input.clone();
-            match zmatrix::parse_zmatrix(&text) {
-                Ok(mut parsed) => {
-                    if !studio.structure.name.trim().is_empty() {
-                        parsed.name = studio.structure.name.clone();
-                    }
-                    let count = parsed.atoms.len();
-                    let same_topology = parsed.atoms.len() == studio.structure.atoms.len()
-                        && studio
-                            .structure
-                            .atoms
-                            .iter()
-                            .zip(&parsed.atoms)
-                            .all(|(a, b)| a.element == b.element);
+        Action::SetZMatrixInput(v) => {
+            studio.zmatrix_input = v;
+            studio.zmatrix_synced = false;
+        }
+        Action::ApplyZMatrix => match zmatrix::parse_zmatrix(&studio.zmatrix_input) {
+            Ok(parsed) => {
+                let count = parsed.atoms.len();
+                if parsed.atoms.iter().map(|a| &a.element).eq(studio
+                    .structure
+                    .atoms
+                    .iter()
+                    .map(|a| &a.element))
+                {
                     if studio
                         .try_edit(|s| {
-                            if same_topology {
-                                for (atom, new_atom) in s.atoms.iter_mut().zip(&parsed.atoms) {
-                                    atom.xyz = new_atom.xyz;
-                                }
-                                s.detect_bonds();
-                            } else {
-                                *s = parsed;
+                            for (atom, new_atom) in s.atoms.iter_mut().zip(&parsed.atoms) {
+                                atom.xyz = new_atom.xyz;
                             }
+                            s.detect_bonds();
                             Ok(())
                         })
                         .is_some()
                     {
-                        if same_topology {
-                            studio.sync_selection_inputs();
-                            studio.status = format!(
-                                "Updated coordinates from Z-Matrix ({})",
-                                plural(count, "atom", "atoms")
-                            );
-                        } else {
-                            studio.selection.clear();
-                            studio.repeat = [1, 1, 1];
-                            studio.atom_table_fractional = false;
-                            studio.sync_cell_inputs();
-                            studio.sync_input_format();
-                            studio.compute.sync_for_structure(&studio.structure);
-                            studio.fit_camera();
-                            studio.status = format!(
-                                "Rebuilt 3D geometry from Z-Matrix ({})",
-                                plural(count, "atom", "atoms")
-                            );
-                        }
+                        studio.sync_selection_inputs();
+                        studio.status = format!(
+                            "Updated coordinates from Z-Matrix ({})",
+                            plural(count, "atom", "atoms")
+                        );
                     }
-                }
-                Err(err) => {
-                    studio.status = format!("Z-Matrix error: {err}");
+                } else {
+                    studio.replace_structure(parsed);
+                    studio.status = format!(
+                        "Rebuilt 3D geometry from Z-Matrix ({})",
+                        plural(count, "atom", "atoms")
+                    );
                 }
             }
-        }
+            Err(err) => {
+                studio.status = format!("Z-Matrix error: {err}");
+            }
+        },
         Action::BatchAddCurrent => {
             if !studio.structure.atoms.is_empty() {
                 let name = if studio.structure.name.trim().is_empty() {
@@ -5638,19 +5652,13 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::BatchLoadEntry(idx) => {
-            if let Some(entry) = studio.batch_queue.get(idx).cloned() {
-                let name = entry.name.clone();
-                if studio
-                    .try_edit(|s| {
-                        *s = entry.structure;
-                        Ok(())
-                    })
-                    .is_some()
-                {
-                    studio.selection.clear();
-                    studio.sync_cell_inputs();
-                    studio.fit_camera();
-                    studio.status = format!("Loaded batch entry '{name}'");
+            if let Some(entry) = studio.batch_queue.get(idx) {
+                if entry.structure == studio.structure {
+                    studio.status = "No change".into();
+                } else {
+                    let entry = entry.clone();
+                    studio.replace_structure(entry.structure);
+                    studio.status = format!("Loaded batch entry '{}'", entry.name);
                 }
             }
         }

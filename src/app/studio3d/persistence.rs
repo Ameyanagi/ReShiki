@@ -4,8 +4,8 @@ use super::{
     input::{GeneratedFile, safe_stem},
 };
 use super::{
-    App, Camera3d, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio,
-    StudioDocument, TabId, compute::TrajectoryFrame, is_studio3d_path, plural,
+    App, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio, StudioDocument,
+    TabId, compute::TrajectoryFrame, is_studio3d_path, plural,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app::files::watch;
@@ -21,7 +21,7 @@ pub(crate) enum StudioImport {
         path: PathBuf,
         text: String,
         #[cfg(target_arch = "wasm32")]
-        browser: Option<(wasm_bindgen::JsValue, Option<TabId>)>,
+        browser: Option<crate::app::files::BrowserFile>,
     },
     Cif(super::cif::File),
     Coordinates(Box<ImportedCoordinates>),
@@ -399,13 +399,11 @@ impl App {
                 if let Some(handle) = file.handle
                     && let StudioImport::Native { path, text, .. } = imported
                 {
-                    let duplicate =
-                        crate::app::files::browser_owner(&handle, handles, crate::web::same_entry)
-                            .await?;
+                    let file = crate::app::files::BrowserFile::check(handle, handles).await?;
                     return Ok(Some(StudioImport::Native {
                         path,
                         text,
-                        browser: Some((handle, duplicate)),
+                        browser: Some(file),
                     }));
                 }
                 Ok(Some(imported))
@@ -423,7 +421,31 @@ impl App {
         &mut self,
         tab_id: TabId,
         result: Result<Option<StudioImport>, String>,
-    ) {
+    ) -> Task<Message> {
+        // Keep the import pending and routed to its original tab during a retry.
+        #[cfg(target_arch = "wasm32")]
+        if let Ok(Some(StudioImport::Native {
+            browser: Some(file),
+            ..
+        })) = &result
+            && let Some(check) = file.recheck(self.browser_file_handles())
+        {
+            return Task::perform(
+                async move {
+                    let mut imported = result?;
+                    if let Some(StudioImport::Native { browser, .. }) = &mut imported {
+                        *browser = Some(check.await?);
+                    }
+                    Ok(imported)
+                },
+                move |res| {
+                    Message::Tab(
+                        tab_id,
+                        Box::new(Message::Studio3d(Action::ImportedFile(tab_id, res))),
+                    )
+                },
+            );
+        }
         self.in_tab(tab_id, |app| {
             let Some(studio) = &mut app.tab.studio3d else {
                 return;
@@ -441,13 +463,12 @@ impl App {
                     browser,
                 })) => {
                     #[cfg(target_arch = "wasm32")]
-                    if let Some((handle, duplicate)) = browser {
+                    if let Some(file) = browser {
                         use crate::app::files::Prepared;
                         let _ = app.file_prepared(Some((
                             path,
                             Ok(Prepared::Browser {
-                                handle,
-                                duplicate,
+                                file,
                                 prepared: Box::new(Prepared::Studio3d(text)),
                             }),
                         )));
@@ -477,19 +498,7 @@ impl App {
                 let Some(studio) = &mut app.tab.studio3d else {
                     return;
                 };
-                studio.begin_replacement();
-                studio.structure = structure;
-                studio.active_preset = None;
-                studio.repeat = [1; 3];
-                studio.show_polyhedra = studio.structure.has_polyhedra();
-                studio.atom_table_fractional = studio.structure.cell.is_some();
-                studio.sync_cell_inputs();
-                studio.sync_input_format();
-                studio.compute.sync_for_structure(&studio.structure);
-                studio.camera = Camera3d::for_structure(&studio.structure);
-                studio
-                    .camera
-                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.replace_structure(structure);
                 studio
             };
             if let Some(frames) = frames {
@@ -532,6 +541,7 @@ impl App {
             app.tab.revision = app.tab.revision.wrapping_add(1);
             app.tab.forget_unsaved();
         });
+        Task::none()
     }
 
     pub(super) fn copy_studio3d_input(&mut self) -> Task<Message> {
@@ -1613,6 +1623,38 @@ mod tests {
         assert!(app.open_browser_duplicate(Some(owner)));
         assert_eq!(app.tab.id, owner);
         assert_eq!(app.tab.display_path(), Some(Path::new("new.rsk3d")));
+    }
+
+    #[test]
+    fn recovery_keeps_display_edits_on_an_empty_studio_canvas() {
+        use super::super::RenderStyle;
+        use crate::app::recovery_manager::test_draft;
+        for action in [
+            Action::ToggleLook,
+            Action::SetRenderStyle(RenderStyle::Wireframe),
+        ] {
+            let (mut app, _) = App::new();
+            let _ = app.studio3d_action(Action::OpenNewTab);
+            let _ = app.studio3d_action(action);
+            assert!(app.dirty());
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            let (_dir, offer) = test_draft(reshiki::recovery::Snapshot {
+                document: app.tab.doc.clone(),
+                source: None,
+                saved_at: 300,
+                studio3d_json: studio.to_recovery_json(),
+            });
+            assert!(
+                !offer.blank,
+                "An edited Studio appearance must survive discovery"
+            );
+            let (mut reopened, _) = App::new();
+            reopened.restore_candidate(offer.load().unwrap());
+            let recovered = reopened.tab.studio3d.as_ref().unwrap();
+            assert_eq!(recovered.look, studio.look);
+            assert_eq!(recovered.render_style, studio.render_style);
+            assert!(reopened.dirty());
+        }
     }
 
     #[test]

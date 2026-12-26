@@ -3896,6 +3896,118 @@ fn organometallic_coordination_geometries_cover_cn2_through_cn8() {
 }
 
 #[test]
+fn synced_zmatrix_follows_geometry_but_a_typed_draft_survives_edits() {
+    use super::{Action, handle_studio_local_action as act, zmatrix};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    assert!(!studio.zmatrix_input.is_empty());
+    act(&mut studio, Action::LoadPreset(Preset::Caffeine));
+    assert!(
+        studio.zmatrix_input.is_empty(),
+        "stale matrix after replacement"
+    );
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    act(&mut studio, Action::Undo);
+    assert!(studio.zmatrix_input.is_empty(), "stale matrix after Undo");
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    studio.selection = vec![0];
+    act(&mut studio, Action::NudgeSelected([0.25, 0., 0.]));
+    assert!(
+        studio.zmatrix_input.is_empty(),
+        "stale matrix after moving one atom"
+    );
+    let draft = "O; H 1 0.96; H 1 0.96 2 104.5";
+    act(&mut studio, Action::SetZMatrixInput(draft.into()));
+    act(&mut studio, Action::Undo);
+    assert_eq!(studio.zmatrix_input, draft);
+    assert_eq!(
+        zmatrix::parse_zmatrix(&studio.zmatrix_input)
+            .unwrap()
+            .atoms
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn loading_a_batch_structure_or_new_zmatrix_resets_electronic_overrides() {
+    use super::{Action, handle_studio_local_action as act};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+    act(&mut studio, Action::BatchAddCurrent);
+    act(&mut studio, Action::LoadPreset(Preset::Ethanol));
+    studio.input.charge = "1".into();
+    studio.input.multiplicity = "2".into();
+    let before = studio.structure.clone();
+    let input = studio.input.clone();
+    act(
+        &mut studio,
+        Action::SetZMatrixInput("O; H 1 0.96; H 1 0.96 2 104.5".into()),
+    );
+    for (action, format) in [
+        (Action::BatchLoadEntry(0), InputFormat::Vasp),
+        (Action::ApplyZMatrix, InputFormat::Gaussian),
+    ] {
+        act(&mut studio, action);
+        assert_eq!(studio.input.format, format);
+        assert!(studio.input.charge.is_empty() && studio.input.multiplicity.is_empty());
+        assert_eq!(
+            studio.atom_table_fractional,
+            studio.structure.cell.is_some()
+        );
+        assert!(studio.active_preset.is_none());
+        assert!(studio.generated_input_files().is_ok(), "{}", studio.status);
+        act(&mut studio, Action::Undo);
+        assert_eq!(studio.structure, before);
+        assert_eq!(studio.input, input);
+    }
+}
+
+#[test]
+fn switching_programs_keeps_user_keywords_and_restores_the_pre_gamess_basis() {
+    use super::{Action, InputField, handle_studio_local_action as act, input};
+    let mut s = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut s, Action::SetInputFormat(InputFormat::Orca));
+    let preset = input::templates_for(InputFormat::Orca, &[])
+        .into_iter()
+        .find(|t| t.0.name == "Refine electronic energy")
+        .unwrap()
+        .0;
+    act(&mut s, Action::ApplyQcTemplate(preset));
+    assert!(s.input.extra.contains("RIJCOSX"));
+    act(
+        &mut s,
+        Action::InputField(InputField::Method, "PBE0".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.format, InputFormat::Gaussian);
+    assert!(
+        !s.generated_input_files().unwrap()[0]
+            .text
+            .contains("RIJCOSX")
+    );
+    act(
+        &mut s,
+        Action::InputField(InputField::Extra, "MyKeyword".into()),
+    );
+    act(
+        &mut s,
+        Action::InputField(InputField::Basis, "def2-TZVP".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gamess));
+    assert_ne!(s.input.basis, "def2-TZVP");
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.basis, "def2-TZVP");
+    assert_eq!(s.input.extra, "MyKeyword");
+    act(&mut s, Action::SetInputFormat(InputFormat::Gamess));
+    act(
+        &mut s,
+        Action::InputField(InputField::Basis, "cc-pVTZ".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.basis, "cc-pVTZ");
+}
+
+#[test]
 fn studio_is_not_blank_with_typed_zmatrix_or_in_flight_import() {
     let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
     assert!(studio.is_blank());

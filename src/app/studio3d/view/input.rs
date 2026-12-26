@@ -243,13 +243,13 @@ pub(super) fn input_page<'a>(
                 |v| Action::InputField(InputField::Extra, v),
             ));
             let mult_hint = inp
-                .electronic_state(&studio.structure)
+                .electronic_state(source)
                 .map_or_else(|_| "Auto".to_owned(), |(_, mult)| format!("Auto ({mult})"));
             cfg_col = cfg_col.push(
                 row![
                     labeled_input_with_hint(
                         "Charge",
-                        &format!("Auto ({})", studio.structure.total_charge()),
+                        &format!("Auto ({})", source.total_charge()),
                         &inp.charge,
                         |v| { Action::InputField(InputField::Charge, v) }
                     ),
@@ -264,7 +264,7 @@ pub(super) fn input_page<'a>(
                     .size(10.5)
                     .style(muted_text),
             );
-            if let Some(warn) = inp.parity_warning(&studio.structure) {
+            if let Some(warn) = inp.parity_warning(source) {
                 cfg_col = cfg_col.push(status(
                     "studio3d-input-parity",
                     warn.clone(),
@@ -474,7 +474,9 @@ fn oniom_spin_card(studio: &Studio) -> Element<'_, Action> {
 
 fn zmatrix_card(studio: &Studio) -> Element<'_, Action> {
     let cached_preview;
-    let preview_text: &str = if studio.zmatrix_input.trim().is_empty() {
+    let has_input = !studio.zmatrix_input.trim().is_empty();
+    let draft = has_input && !studio.zmatrix_synced;
+    let preview_text: &str = if !has_input {
         cached_preview = studio.zmatrix_preview();
         &cached_preview
     } else {
@@ -508,16 +510,15 @@ fn zmatrix_card(studio: &Studio) -> Element<'_, Action> {
                     (!studio.structure.atoms.is_empty())
                         .then_some(Action::SyncZMatrixFromStructure)
                 ),
-            full_button("Copy", 11.0, [5, 7])
+            full_button(if draft { "Copy draft" } else { "Copy" }, 11.0, [5, 7])
                 .style(secondary)
                 .on_press_maybe(
-                    (!studio.structure.atoms.is_empty()).then_some(Action::CopyZMatrix)
+                    (has_input || !studio.structure.atoms.is_empty())
+                        .then_some(Action::CopyZMatrix)
                 ),
             full_button("Apply to 3D", 11.0, [5, 7])
                 .style(primary)
-                .on_press_maybe(
-                    (!studio.zmatrix_input.trim().is_empty()).then_some(Action::ApplyZMatrix)
-                ),
+                .on_press_maybe(has_input.then_some(Action::ApplyZMatrix)),
         ]
         .spacing(5),
         container(scrollable(lines).height(142).style(slim_scrollbar))
