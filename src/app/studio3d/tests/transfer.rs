@@ -784,6 +784,70 @@ async fn save_studio_to_disk(app: &mut App) {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
+async fn studio_appearance_survives_save_reopen_and_send_to_drawing() {
+    use super::super::RenderStyle;
+    use reshiki::models3d::{Look, Style};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalyst-A.rsk3d");
+    let studio = super::Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = StudioDocument::from_studio(&studio)
+        .to_json_pretty()
+        .unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let (mut app, _) = App::new();
+    app.open_studio3d_from_file(path.clone(), original);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().suggested_filename(),
+        "catalyst-A.rsk3d"
+    );
+    let _ = app.studio3d_action(Action::SetRenderStyle(RenderStyle::Stick));
+    let _ = app.studio3d_action(Action::ToggleLook);
+    save_studio_to_disk(&mut app).await;
+    assert!(!app.dirty());
+    let (mut reopened, _) = App::new();
+    reopened.open_studio3d_from_file(path.clone(), std::fs::read_to_string(&path).unwrap());
+    assert!(!reopened.dirty());
+    let _ = reopened.studio3d_action(Action::SendTo2d);
+    let model = &reopened.tab.doc.models[0];
+    assert_eq!(model.style, Style::Stick);
+    assert_eq!(model.look, Look::Glossy);
+}
+
+#[test]
+fn studio_appearance_edits_have_distinct_undo_steps_without_geometry_edits() {
+    use super::super::{Look, RenderStyle};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Caffeine));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.mark_saved();
+    let geometry = studio.geometry_state_id;
+    let revision = app.tab.revision;
+    let _ = app.studio3d_action(Action::SetRenderStyle(RenderStyle::BallAndStick));
+    assert!(!app.dirty());
+    let _ = app.studio3d_action(Action::SetRenderStyle(RenderStyle::Stick));
+    assert!(app.dirty());
+    assert_ne!(app.tab.revision, revision);
+    let _ = app.studio3d_action(Action::SetRenderStyle(RenderStyle::Stick));
+    let _ = app.studio3d_action(Action::ToggleLook);
+    let _ = app.studio3d_action(Action::Undo);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.look, Look::Flat);
+    assert_eq!(studio.render_style, RenderStyle::Stick);
+    assert!(app.dirty());
+    let _ = app.studio3d_action(Action::Undo);
+    assert!(!app.dirty());
+    let _ = app.studio3d_action(Action::Redo);
+    let _ = app.studio3d_action(Action::Redo);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.look, Look::Glossy);
+    assert_eq!(studio.render_style, RenderStyle::Stick);
+    assert_eq!(studio.geometry_state_id, geometry);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
 async fn studio_save_protects_external_edits_and_refreshes_its_baseline() {
     use super::super::InputField;
     use crate::app::Pending;

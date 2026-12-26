@@ -167,6 +167,17 @@ impl Markers {
     }
 
     pub fn hover(doc: &Document, ids: &[u64]) -> Self {
+        // A single hover paints only an atom. It needs neither the drawing's
+        // bond list nor an index of all the other atoms.
+        if let [id] = ids {
+            let mut markers = Self::default();
+            if let Some(atom) = doc.atom(*id)
+                && doc.atom_drawn(*id)
+            {
+                markers.atoms.push((*id, atom.position));
+            }
+            return markers;
+        }
         Self::build(doc, ids, false, &[])
     }
 

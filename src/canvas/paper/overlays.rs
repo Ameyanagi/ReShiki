@@ -1289,7 +1289,10 @@ impl MoleculeCanvas<'_> {
                             self.doc.click_selection(self.drawing_selected(), &hit)
                         };
                     }
-                    markers::Markers::hover(self.doc, &hit).draw(frame, self.camera, bounds, false);
+                    if !hit.is_empty() {
+                        let markers = state.scene.borrow_mut().hover_markers(self.doc, hit);
+                        markers.draw(frame, self.camera, bounds, false);
+                    }
                 }
                 _ => {}
             }

@@ -6,6 +6,7 @@ issues: []
 - New Studio tabs open on an empty black canvas. Choose an element on the left or use **Starter structure…** or **Import…** in the toolbar.
 - Studio prevents duplicate SSH submissions while a job or batch is being sent. Changing tabs clears focus from the remote submission controls. Checking the queue preserves the submission receipt.
 - 3D Studio distinguishes a trajectory preview from the working structure. Measurements follow the preview, and applying a frame supports Undo and Redo.
+- Studio saves and recovers the model style and lighting you choose. Each has its own Undo step. **Save As** suggests the current filename, and recovered copies suggest the original filename.
 - Studio documents keep calculation input settings. Replacing a structure clears results from the previous molecule, and Undo restores its charge and spin settings.
 - **Edit in 3D** stays visible below the Properties tabs while you scroll in 2D, 3D and Both views.
 - The header switch returns to the linked drawing or Studio tab even after you visit another molecule.

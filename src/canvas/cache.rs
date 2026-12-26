@@ -30,6 +30,7 @@ pub(super) struct SceneCache {
     object_outlines_key: Vec<u64>,
     selection: Option<Option<SelectionBox>>,
     markers: Option<Rc<super::markers::Markers>>,
+    hover: Option<(Vec<u64>, Rc<super::markers::Markers>)>,
     object_outlines: Option<Rc<super::markers::Markers>>,
     spectrum_frames: Option<Rc<[super::hit::SpectrumFrame]>>,
     model_frames: Option<Rc<super::hit::ModelFrames>>,
@@ -197,6 +198,7 @@ impl SceneCache {
             self.selection = None;
             self.markers = None;
             self.object_outlines = None;
+            self.hover = None;
             self.spectrum_frames = None;
             self.whole = false;
             self.copy = None;
@@ -429,6 +431,19 @@ impl SceneCache {
         self.spectrum_frames
             .get_or_insert_with(|| super::hit::spectrum_frames(doc).into())
             .clone()
+    }
+
+    // The hover can change independently of the active selection and key.
+    pub fn hover_markers(&mut self, doc: &Document, ids: Vec<u64>) -> Rc<super::markers::Markers> {
+        self.document(doc);
+        if let Some((last, markers)) = &self.hover
+            && last == &ids
+        {
+            return markers.clone();
+        }
+        let markers = Rc::new(super::markers::Markers::hover(doc, &ids));
+        self.hover = Some((ids, markers.clone()));
+        markers
     }
 
     pub fn markers(&mut self, doc: &Document, ids: &[u64]) -> Rc<super::markers::Markers> {

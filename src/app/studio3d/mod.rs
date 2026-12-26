@@ -535,6 +535,10 @@ struct StudioDocument {
     structure: Structure,
     repeat: [u8; 3],
     copy_opacity: f32,
+    #[serde(default)]
+    render_style: RenderStyle,
+    #[serde(default)]
+    look: Look,
     show_cell: bool,
     show_polyhedra: bool,
 }
@@ -555,6 +559,8 @@ impl StudioDocument {
                 .clone(),
             repeat: studio.repeat,
             copy_opacity: studio.copy_opacity,
+            render_style: studio.render_style,
+            look: studio.look,
             show_cell: studio.show_cell,
             show_polyhedra: studio.show_polyhedra,
         }
@@ -615,6 +621,8 @@ struct StudioSnapshot {
     interaction_frame: Option<InteractionFrame>,
     repeat: [u8; 3],
     copy_opacity: f32,
+    render_style: RenderStyle,
+    look: Look,
     show_cell: bool,
     show_polyhedra: bool,
     selection: Vec<usize>,
@@ -792,6 +800,8 @@ pub(super) struct Studio {
     // The header can temporarily use a blank drawing tab for Studio.
     drawing_canvas: Option<reshiki::canvas_theme::CanvasTheme>,
     saved_path: Option<PathBuf>,
+    // A recovery may suggest a filename, but must never bind Save to the original.
+    recovered_name: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     saved_fingerprint: Option<super::files::watch::Fingerprint>,
     pending_imports: usize,
@@ -1223,6 +1233,7 @@ impl Studio {
             pre_apply_structure: None,
             drawing_canvas: None,
             saved_path: None,
+            recovered_name: None,
             #[cfg(not(target_arch = "wasm32"))]
             saved_fingerprint: None,
             pending_imports: 0,
@@ -1341,6 +1352,8 @@ impl Studio {
             interaction_frame: self.interaction_frame,
             repeat: self.repeat,
             copy_opacity: self.copy_opacity,
+            render_style: self.render_style,
+            look: self.look,
             show_cell: self.show_cell,
             show_polyhedra: self.show_polyhedra,
             selection: self.selection.clone(),
@@ -1457,6 +1470,8 @@ impl Studio {
         }
         self.repeat = snap.repeat;
         self.copy_opacity = snap.copy_opacity;
+        self.render_style = snap.render_style;
+        self.look = snap.look;
         self.show_cell = snap.show_cell;
         self.show_polyhedra = snap.show_polyhedra;
         // The snapshot owns both the indices and their original atom order.
@@ -3890,7 +3905,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SetRenderStyle(style) => {
-            studio.render_style = style;
+            if studio.render_style != style {
+                studio.push_undo_view_setting();
+                studio.render_style = style;
+            }
         }
         Action::CycleLabelMode => {
             studio.label_mode = match studio.label_mode {
@@ -3916,6 +3934,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.show_polyhedra = !studio.show_polyhedra;
         }
         Action::ToggleLook => {
+            studio.push_undo_view_setting();
             studio.look = match studio.look {
                 Look::Flat => Look::Glossy,
                 Look::Glossy => Look::Flat,

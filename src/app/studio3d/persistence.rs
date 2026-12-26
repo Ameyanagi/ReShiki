@@ -120,6 +120,8 @@ impl StudioDocument {
     fn into_studio(self) -> Studio {
         let mut studio = Studio::new(None, self.structure, None, None, self.repeat);
         studio.copy_opacity = self.copy_opacity;
+        studio.render_style = self.render_style;
+        studio.look = self.look;
         studio.show_cell = self.show_cell;
         studio.show_polyhedra = self.show_polyhedra;
         if let Some(setup) = self.setup {
@@ -131,6 +133,21 @@ impl StudioDocument {
             studio.mark_saved();
         }
         studio
+    }
+}
+
+impl Studio {
+    pub(super) fn suggested_filename(&self) -> String {
+        self.saved_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .or(self.recovered_name.as_deref())
+            .filter(|name| is_studio3d_path(Path::new(name)))
+            .map_or_else(
+                || App::studio3d_default_filename(&self.structure.name),
+                str::to_owned,
+            )
     }
 }
 
@@ -151,10 +168,14 @@ impl App {
         let mut studio = doc.into_studio();
         // Recovered unsaved work must remain dirty until explicitly saved.
         studio.saved_state_id = 0;
-        let base_name = source
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| studio.title_name().to_owned());
+        studio.recovered_name = source
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned());
+        let base_name = studio
+            .recovered_name
+            .as_deref()
+            .unwrap_or_else(|| studio.title_name())
+            .to_owned();
         studio.status = format!("Recovered {base_name}");
         self.target_tab();
         self.tab.path = None;
@@ -641,16 +662,8 @@ impl App {
             && let Some(studio) = &self.tab.studio3d
         {
             use crate::app::prompt::{Download, Prompt};
-            let name = studio
-                .saved_path
-                .as_ref()
-                .and_then(|path| path.file_name()?.to_str())
-                .map_or_else(
-                    || Self::studio3d_default_filename(&studio.structure.name),
-                    str::to_owned,
-                );
             self.prompt = Some(Prompt::Download {
-                name,
+                name: studio.suggested_filename(),
                 action: Download::Studio,
             });
             return self.focus_download_name();
@@ -679,8 +692,7 @@ impl App {
             .iter()
             .filter_map(|tab| tab.studio3d.as_ref()?.saved_path().cloned())
             .collect();
-        let default_name = suggested_name
-            .unwrap_or_else(|| Self::studio3d_default_filename(&studio.structure.name));
+        let default_name = suggested_name.unwrap_or_else(|| studio.suggested_filename());
         #[cfg(target_arch = "wasm32")]
         let (handle, handles) = {
             if !force_save_as && crate::web::save_hook().is_some() {
@@ -1474,11 +1486,15 @@ mod tests {
         assert_eq!(opened.compute.steps_input, "92");
         assert!(!opened.is_dirty());
         let mut legacy: serde_json::Value = serde_json::from_str(&json).unwrap();
-        legacy.as_object_mut().unwrap().remove("setup");
+        for key in ["setup", "look", "render_style"] {
+            legacy.as_object_mut().unwrap().remove(key);
+        }
         let opened = StudioDocument::from_json(&legacy.to_string())
             .unwrap()
             .into_studio();
         assert_eq!(opened.input, InputConfig::default());
+        assert_eq!(opened.render_style, super::super::RenderStyle::BallAndStick);
+        assert_eq!(opened.look, super::super::Look::Flat);
         assert!(!opened.is_dirty());
         assert_eq!(safe_stem("C₆H₁₂O"), "c6h12o");
         assert_eq!(safe_stem("C₇H₁₄O"), "c7h14o");

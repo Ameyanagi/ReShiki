@@ -498,6 +498,8 @@ fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
     let _ = app.studio3d_action(super::Action::NudgeSelected([0.42, 0.0, 0.0]));
     assert_ne!(app.tab.revision, rev0, "Studio edit must bump tab.revision");
     let edited_x = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz[0];
+    let _ = app.studio3d_action(super::Action::ToggleLook);
+    let _ = app.studio3d_action(super::Action::SetRenderStyle(super::RenderStyle::Wireframe));
     let json = app
         .tab
         .studio3d
@@ -525,6 +527,9 @@ fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
     let (mut app2, _) = crate::app::App::new();
     app2.restore_candidate(cand);
     let restored = app2.tab.studio3d.as_ref().expect("restored 3D Studio tab");
+    assert_eq!(restored.suggested_filename(), "my_mol.rsk3d.json");
+    assert_eq!(restored.look, super::Look::Glossy);
+    assert_eq!(restored.render_style, super::RenderStyle::Wireframe);
     assert!(app2.dirty(), "recovered unsaved Studio tab must stay dirty");
     assert!(app2.tab.display_path().is_none());
     assert_eq!(app2.tab.name(), "my_mol.rsk3d.json (recovered)");
