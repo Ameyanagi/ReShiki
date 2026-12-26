@@ -394,6 +394,80 @@ fn properties_say_what_they_cannot_calculate() {
     }
 }
 
+#[test]
+fn properties_ignore_unrelated_attachments_for_a_selection() {
+    use reshiki::{
+        attachments::Kind,
+        document::{Document, Point},
+        purpose::Purpose,
+    };
+
+    let mut doc = Document::default();
+    let n = doc.add_atom("N", Point::default());
+    let c = doc.add_atom("C", Point::new(42., 0.));
+    let o = doc.add_atom("O", Point::new(84., 0.));
+    doc.add_bond(n, c, 1, "plain");
+    doc.add_bond(c, o, 2, "plain");
+    for atom in &mut doc.atoms {
+        atom.no_implicit = true;
+        atom.explicit_h = [(n, 2), (c, 1)]
+            .into_iter()
+            .find_map(|(id, h)| (id == atom.id).then_some(h))
+            .unwrap_or(0);
+    }
+    let picture = reshiki::editing::ring(&mut doc, Point::new(300., 0.), 5, false, 42.);
+    let point = reshiki::attachments::add(&mut doc, &picture, Kind::MultiCenter).unwrap();
+    reshiki::purpose::set(&mut doc, &picture, Purpose::Illustration);
+
+    let mut app = app(true, false);
+    resize(&mut app, PORTRAIT);
+    app.appearance.two_decimal_weight = false;
+    app.show_opened(doc, None);
+    let open = |app: &mut App| {
+        let _ = app.update(Message::Phone(Action::Show(Some(Sheet::Properties))));
+        app.phone.properties.take().unwrap()
+    };
+
+    // Selecting N caps its cut bond normally instead of taking the attachment path.
+    app.set_selection(vec![n]);
+    let shown = open(&mut app);
+    assert_eq!(shown.scope, "Selection");
+    let values = shown.values.unwrap();
+    assert_eq!((values[0].as_str(), values[1].as_str()), ("H₃N", "17.031"));
+    assert_eq!(shown.note, Some("Implicit H recalculated at cut bonds"));
+    assert_eq!(
+        app.status,
+        "Selection · H₃N · 17.031 g/mol · Implicit H recalculated at cut bonds"
+    );
+
+    // Selecting the attachment centroid or all of its target members keeps
+    // attachment composition.
+    for selection in [vec![point], picture.clone()] {
+        app.set_selection(selection);
+        let shown = open(&mut app);
+        assert_eq!(shown.scope, "Selection");
+        assert_eq!(shown.values.unwrap()[0], "C₅H₁₀");
+        assert_eq!(shown.note, Some("Attachment points excluded"));
+    }
+
+    // With a chemical attachment elsewhere, the whole drawing still uses
+    // attachment composition while selecting N still calculates normally.
+    reshiki::purpose::set(&mut app.tab.doc, &picture, Purpose::Chemistry);
+    app.tab.revision += 1;
+    app.set_selection(vec![]);
+    let shown = open(&mut app);
+    assert_eq!(shown.scope, "Whole drawing");
+    assert_eq!(shown.values.unwrap()[0], "C₆H₁₃NO");
+    assert_eq!(shown.note, Some("Attachment points excluded"));
+
+    app.set_selection(vec![n]);
+    let shown = open(&mut app);
+    assert_eq!(shown.scope, "Selection");
+    let values = shown.values.unwrap();
+    assert_eq!((values[0].as_str(), values[1].as_str()), ("H₃N", "17.031"));
+    assert_eq!(shown.note, Some("Implicit H recalculated at cut bonds"));
+}
+
 /// The phone's window on its side with the page's notice above it.
 const SHORT_LANDSCAPE: Size = Size::new(740., 219.);
 

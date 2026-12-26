@@ -45,9 +45,22 @@ async function asset(url) {
   return response;
 }
 
+// Tabs saving the same group (DRAWING or TOOLS) share the result. Otherwise
+// a failed write could roll back files another tab just finished saving.
+const saves = new Map();
+function save(files) {
+  if (!saves.has(files)) {
+    saves.set(
+      files,
+      saveMissing(files).finally(() => saves.delete(files)),
+    );
+  }
+  return saves.get(files);
+}
+
 // Cache Storage can be evicted independently of the worker registration.
 // Check the URLs without reading the WebAssembly bodies on every visit.
-async function save(files) {
+async function saveMissing(files) {
   const cache = await self.caches.open(CACHE);
   const saved = new Set((await cache.keys()).map((request) => request.url));
   const missing = files.filter((url) => !saved.has(url));

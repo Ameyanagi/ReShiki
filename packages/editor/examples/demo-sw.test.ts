@@ -177,6 +177,33 @@ test("a failed tools download keeps the editor and can be retried", async () => 
   expect(saved()).toEqual(urls(ASSETS));
 });
 
+test("two tabs share a tools save, including a quota failure and retry", async () => {
+  const { world, sw, saved } = await installed("v1", { tools: false });
+  const tool = new URL(WORKER_WASM, `${ORIGIN}/demo/`).href;
+  const open = world.caches.open;
+  let writes = 0;
+  world.caches.open = async (name) => {
+    const cache = await open(name);
+    return {
+      ...cache,
+      put: async (url, response) => {
+        if (url === tool && ++writes === 1) throw new Error("quota exceeded");
+        await cache.put(url, response);
+      },
+    };
+  };
+
+  // A failed tab must never roll back a save another tab reported as ready.
+  expect(await Promise.all([sw.saveAll(), sw.saveAll()])).toEqual(["tools-failed", "tools-failed"]);
+  expect(writes).toBe(1);
+  expect(saved()).toEqual(urls(DRAWING));
+  expect(await Promise.all([sw.saveAll(), sw.saveAll()])).toEqual(["ready", "ready"]);
+  expect(writes).toBe(2);
+  expect(saved()).toEqual(urls(ASSETS));
+  world.serve(null);
+  expect(await (await sw.fetch(tool))!.text()).toBe("v1");
+});
+
 test("an update keeps the tools only for visitors who already have them", async () => {
   for (const tools of [false, true]) {
     const { world, saved } = await installed("v1", { tools });

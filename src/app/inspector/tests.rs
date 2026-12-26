@@ -1162,6 +1162,54 @@ fn attachment_composition_of_the_drawing_leaves_out_illustrations() {
 }
 
 #[test]
+fn selection_outside_an_attachment_uses_ordinary_properties() {
+    use reshiki::{attachments::Kind, document::Point, purpose::Purpose};
+
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let atom = doc.add_atom("N", Point::default());
+    let ring = reshiki::editing::ring(doc, Point::new(300., 0.), 5, false, 42.);
+    let point = reshiki::attachments::add(doc, &ring, Kind::MultiCenter).unwrap();
+
+    for purpose in [Purpose::Illustration, Purpose::Chemistry] {
+        reshiki::purpose::set(&mut app.tab.doc, &ring, purpose);
+        app.tab.revision += 1;
+        app.tab.busy = false;
+        app.tab.analysis = None;
+        app.inspector_open = true;
+        app.inspector_tab = InspectorTab::Properties;
+        app.appearance.drawing_focus = false;
+
+        // Selecting an unrelated atom stays outside attachment scope and
+        // skips whole-drawing background work when a chemical attachment exists.
+        app.set_selection(vec![atom]);
+        assert!(!app.attachments_in_scope(&app.tab.selected));
+        assert!(!app.special_molecular_scope());
+        assert_eq!(
+            app.next_property_request(),
+            Some(if purpose.is_chemical() {
+                app.property_request_key()
+            } else {
+                app.whole_property_key()
+            })
+        );
+
+        // Selecting the centroid or all of its target members stays in attachment scope.
+        for selection in [vec![point], ring.clone()] {
+            app.set_selection(selection);
+            assert!(app.attachments_in_scope(&app.tab.selected));
+            assert!(app.special_molecular_scope());
+            assert!(app.next_property_request().is_none());
+        }
+
+        // Whole drawing only enters attachment scope when the attachment is chemical.
+        app.set_selection(vec![]);
+        assert_eq!(app.attachments_in_scope(&[]), purpose.is_chemical());
+        assert_eq!(app.special_molecular_scope(), purpose.is_chemical());
+    }
+}
+
+#[test]
 fn selected_2d_crystal_opens_structure() {
     use reshiki::models3d::Display;
     let (mut app, _) = App::new();

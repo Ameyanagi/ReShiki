@@ -636,12 +636,26 @@ impl App {
         }
     }
 
-    /// Whether attachment points decide how `selected` is analyzed. One in an
+    /// Whether attachment points decide how `selected` is analyzed. An
+    /// unrelated attachment elsewhere in the drawing does not, and one in an
     /// illustration does not when nothing is selected.
     pub(super) fn attachments_in_scope(&self, selected: &[u64]) -> bool {
-        self.tab.doc.atoms.iter().any(|atom| {
-            atom.attachment.is_some() && (!selected.is_empty() || atom.purpose.is_chemical())
-        })
+        let doc = &self.tab.doc;
+        if !reshiki::attachments::present(doc) {
+            return false;
+        }
+        if selected.is_empty() {
+            return doc
+                .atoms
+                .iter()
+                .any(|atom| atom.attachment.is_some() && atom.purpose.is_chemical());
+        }
+        let ids: HashSet<_> = reshiki::editing::selection_ids(doc, selected)
+            .into_iter()
+            .collect();
+        doc.atoms
+            .iter()
+            .any(|atom| atom.attachment.is_some() && ids.contains(&atom.id))
     }
 
     /// What a composition with attachment points counts: the selection, or the
@@ -844,7 +858,7 @@ impl App {
             return None;
         }
         let whole = self.whole_property_key();
-        (!focused)
+        (!focused && !self.attachments_in_scope(&[]))
             .then(|| whole.clone())
             .into_iter()
             .chain(std::iter::once_with(|| self.property_request_key()))

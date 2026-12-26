@@ -332,6 +332,9 @@ impl App {
     }
 
     pub(super) fn workspace(&self) -> Element<'_, Message> {
+        if self.phone_layout() {
+            return self.phone_workspace();
+        }
         if let Some(studio_body) = self.studio3d_body() {
             // Keep file results above Studio's own bottom status bar.
             let studio = iced::widget::Stack::with_children([studio_body])
@@ -352,6 +355,29 @@ impl App {
         {
             return self.theme_generator_workspace();
         }
+        self.drawing_workspace()
+    }
+
+    /// The drawing with what floats over it, reporting its size.
+    pub(super) fn drawing_paper(&self) -> Element<'_, Message> {
+        let scope = self.canvas_scope();
+        let drawing = self
+            .drawing_canvas()
+            .map(move |edit| Message::CanvasInput(scope, edit));
+        let canvas = self.with_star_prompt(self.with_model_notice(drawing));
+        #[cfg(not(target_arch = "wasm32"))]
+        let canvas = self.with_agent_banner(canvas);
+        self.with_drop_overlay(
+            sensor(super::atom_text::canvas_anchor(
+                self.with_context_menu(self.with_inline_text(canvas)),
+            ))
+            .on_show(Message::Viewport)
+            .on_resize(Message::Viewport)
+            .into(),
+        )
+    }
+
+    fn drawing_workspace(&self) -> Element<'_, Message> {
         let background = |element| {
             if self.label_click_through() {
                 // Only the drawing stays live; a click anywhere else commits.
@@ -400,25 +426,6 @@ impl App {
         content = content.push(body);
         content = content.push(background(self.status_bar()));
         content.height(Length::Fill).into()
-    }
-
-    /// The drawing with what floats over it, reporting its size.
-    pub(super) fn drawing_paper(&self) -> Element<'_, Message> {
-        let scope = self.canvas_scope();
-        let drawing = self
-            .drawing_canvas()
-            .map(move |edit| Message::CanvasInput(scope, edit));
-        let canvas = self.with_star_prompt(self.with_model_notice(drawing));
-        #[cfg(not(target_arch = "wasm32"))]
-        let canvas = self.with_agent_banner(canvas);
-        self.with_drop_overlay(
-            sensor(super::atom_text::canvas_anchor(
-                self.with_context_menu(self.with_inline_text(canvas)),
-            ))
-            .on_show(Message::Viewport)
-            .on_resize(Message::Viewport)
-            .into(),
-        )
     }
 
     fn drawing_canvas(&self) -> Element<'_, Edit> {

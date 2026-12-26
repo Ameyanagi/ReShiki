@@ -247,9 +247,9 @@ pub enum Message {
     InspectorAction(inspector::Action),
     NumericTransform(numeric_transforms::Action),
     Nmr(nmr::Action),
+    Phone(phone::Action),
     Updates(updates::Action),
     Star(star_prompt::Action),
-    Phone(phone::Action),
     #[cfg(not(target_arch = "wasm32"))]
     GitHub(github::Action),
     Reaction(reactions::Action),
@@ -2078,13 +2078,9 @@ impl App {
                 || self.updates.open
                 || self.assistant.viewed_image.is_some());
         let workspace = self.with_ts_review(self.with_scheme_sheet(self.with_frames_import(
-            self.with_commands(self.with_nmr(self.with_atom_text(self.with_palette(
-                if self.phone_layout() {
-                    self.phone_workspace()
-                } else {
-                    self.workspace()
-                },
-            )))),
+            self.with_commands(
+                self.with_nmr(self.with_atom_text(self.with_palette(self.workspace()))),
+            ),
         )));
         #[cfg(not(target_arch = "wasm32"))]
         let workspace = self.with_gif_export(workspace);
