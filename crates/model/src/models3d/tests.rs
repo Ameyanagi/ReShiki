@@ -507,6 +507,30 @@ fn both_placement_keeps_clear_space_between_another_molecule_and_its_model() {
 }
 
 #[test]
+fn mixed_displays_preserve_selection_order_and_hide_only_the_3d_sources() {
+    let (mut doc, ids, other) = shown(Display::ThreeD);
+    let mut second = Model3d::unfitted(
+        vec![Placed {
+            id: other,
+            xyz: [0.; 3],
+        }],
+        vec![],
+        ForceField::default(),
+    );
+    second.display = Display::Both;
+    doc.models.push(second);
+    assert_eq!(hidden_atom_ids(&doc), ids.iter().copied().collect());
+    assert_eq!(whole_molecule(&doc, &[other]), Some(vec![other]));
+    assert_eq!(whole_molecule(&doc, &[other, ids[0]]), None);
+    assert_eq!(whole_molecule(&doc, &[ids[1]]), None);
+    let reversed = [ids[2], ids[1], ids[0], ids[0]];
+    assert_eq!(whole_molecule(&doc, &reversed), Some(ids.clone()));
+    assert_eq!(whole_molecule(&doc, &ids), Some(ids.clone()));
+    doc.models[0].display = Display::Both;
+    assert!(hidden_atom_ids(&doc).is_empty());
+}
+
+#[test]
 fn selected_molecule_preserves_document_order_groups_and_ignored_nonatoms() {
     let (mut doc, atoms, other) = drawing();
     let note = doc.next_id();

@@ -1289,6 +1289,15 @@ pub fn hides(doc: &Document, id: u64) -> bool {
         .any(|m| m.display == Display::ThreeD && m.contains(id))
 }
 
+/// Index atoms hidden by 3D-only models for a batch of drawing queries.
+pub fn hidden_atom_ids(doc: &Document) -> HashSet<u64> {
+    doc.models
+        .iter()
+        .filter(|m| m.display == Display::ThreeD)
+        .flat_map(|m| m.linked_atoms.iter().copied())
+        .collect()
+}
+
 /// `ids` without the atoms shown only as 3D models. Edits that reshape the
 /// drawing (rotate, flip, resize, clean up) keep those molecules' hidden 2D
 /// drawing; moving them is fine, since their models move with them.
@@ -1318,12 +1327,7 @@ impl Document {
 /// charges of crystals that hide them, for painting and for the rear-opacity
 /// paint the scene is built with.
 pub fn drawn(doc: &Document) -> std::borrow::Cow<'_, Document> {
-    let hidden: HashSet<_> = doc
-        .models
-        .iter()
-        .filter(|m| m.display == Display::ThreeD)
-        .flat_map(Model3d::ids)
-        .collect();
+    let hidden = hidden_atom_ids(doc);
     let uncharged: HashSet<_> = doc
         .models
         .iter()
@@ -2209,6 +2213,13 @@ pub fn selected_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
         .models
         .iter()
         .find(|model| {
+            // Reject unrelated models without allocating their ID sets.
+            if !model.contains(first) {
+                return false;
+            }
+            if atoms.len() == 1 || atoms == model.linked_atoms {
+                return true;
+            }
             let linked = model.ids();
             atoms.iter().all(|id| linked.contains(id))
         })
@@ -2227,10 +2238,18 @@ pub fn selected_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
 /// but its name.
 pub fn whole_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
     let atoms = selected_molecule(doc, selected)?;
-    let named = crate::molecule_names::include_annotations(doc, &atoms);
     let expanded = doc.expand_abbreviation_selection(selected);
-    (expanded.iter().all(|id| named.contains(id)) && atoms.iter().all(|id| expanded.contains(id)))
-        .then_some(atoms)
+    if expanded == atoms {
+        return Some(atoms);
+    }
+    let expanded: HashSet<_> = expanded.into_iter().collect();
+    if !atoms.iter().all(|id| expanded.contains(id)) {
+        return None;
+    }
+    let named: HashSet<_> = crate::molecule_names::include_annotations(doc, &atoms)
+        .into_iter()
+        .collect();
+    expanded.is_subset(&named).then_some(atoms)
 }
 
 /// The atoms of the models whose frame, or one of whose orbital panels,

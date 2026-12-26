@@ -36,7 +36,7 @@ pub(super) fn hit_selection(doc: &Document, p: World, r: f32) -> Vec<u64> {
 }
 
 pub(super) fn selection_hit(doc: &Document, p: World, r: f32) -> SelectionHit {
-    hit_selection_with_object(doc, p, r, |clips| {
+    hit_selection_with_object(doc, p, r, None, |clips| {
         hit_object_with_cycles(
             doc,
             (p, r),
@@ -71,7 +71,7 @@ pub(super) fn hit_selection_with_orbital(
     r: f32,
     foreground_orbital: bool,
 ) -> Vec<u64> {
-    hit_selection_with_object(doc, p, r, |clips| {
+    hit_selection_with_object(doc, p, r, None, |clips| {
         hit_object_with_cycles(doc, (p, r), foreground_orbital, clips, None, None, |g| {
             reshiki::cycles::hit(doc, g, p, r)
         })
@@ -98,7 +98,8 @@ pub(super) fn selection_hit_cached(
     let foreground_orbital = cache.foreground_orbital(doc);
     let captions = cache.caption_sizes(doc);
     let spectra = cache.spectrum_frames(doc);
-    hit_selection_with_object(doc, p, r, |clips| {
+    let frames = (!doc.models.is_empty()).then(|| cache.model_frames(doc));
+    hit_selection_with_object(doc, p, r, frames.as_deref(), |clips| {
         hit_object_with_cycles(
             doc,
             (p, r),
@@ -227,6 +228,7 @@ fn hit_selection_with_object(
     doc: &Document,
     p: World,
     r: f32,
+    frames: Option<&ModelFrames>,
     object: impl FnOnce(&CellClips<'_>) -> Option<ObjectHit>,
 ) -> SelectionHit {
     let clips = CellClips::new(doc);
@@ -255,7 +257,7 @@ fn hit_selection_with_object(
     let object = object(&clips);
     // A 3D model selects its whole molecule. It is painted above molecules and
     // background graphics, below arrows, text and foreground graphics.
-    if let Some(atoms) = model_frame_hit(doc, p, &clips)
+    if let Some(atoms) = model_frame_hit(doc, p, &clips, frames)
         && !object.is_some_and(|hit| matches!(hit, ObjectHit::Ink(id) if above_models(doc, id)))
     {
         return SelectionHit {
@@ -645,7 +647,7 @@ fn hit_object_with_cycles(
                 _ => return None,
             };
             if nearest_bond_in_cells(doc, p, r * 0.7, clips).is_some()
-                || model_frame_hit(doc, p, clips).is_some()
+                || model_frame_hit(doc, p, clips, None).is_some()
             {
                 return None;
             }
@@ -729,8 +731,53 @@ pub(super) fn indicator_allowed(
     }
 }
 
-fn model_frame_hit(doc: &Document, p: World, clips: &CellClips<'_>) -> Option<Vec<u64>> {
+/// Hit rectangles in paint order, with each orbital panel owned by its
+/// parent model. Keep gaps between panels out of the hit area.
+pub(super) struct ModelFrames(Vec<(usize, World, World)>);
+
+impl ModelFrames {
+    pub(super) fn new(doc: &Document) -> Self {
+        use reshiki::models3d::{Display, frame, panels};
+        let mut frames = Vec::new();
+        for (index, model) in doc.models.iter().enumerate() {
+            if model.display == Display::TwoD {
+                continue;
+            }
+            if let Some((lo, hi)) = frame(doc, model) {
+                frames.push((index, lo, hi));
+            }
+            for (panel, _) in panels(doc, model) {
+                if let Some((lo, hi)) = frame(doc, &panel) {
+                    frames.push((index, lo, hi));
+                }
+            }
+        }
+        Self(frames)
+    }
+
+    pub(super) fn near(&self, p: World, pad: f32) -> bool {
+        self.0.iter().any(|&(_, lo, hi)| {
+            (lo.x - pad..=hi.x + pad).contains(&p.x) && (lo.y - pad..=hi.y + pad).contains(&p.y)
+        })
+    }
+
+    pub(super) fn at(&self, p: World) -> Option<usize> {
+        self.0.iter().rev().find_map(|&(i, lo, hi)| {
+            ((lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y)).then_some(i)
+        })
+    }
+}
+
+fn model_frame_hit(
+    doc: &Document,
+    p: World,
+    clips: &CellClips<'_>,
+    frames: Option<&ModelFrames>,
+) -> Option<Vec<u64>> {
     if clips.is_empty() {
+        if let Some(frames) = frames {
+            return Some(doc.models.get(frames.at(p)?)?.linked_ids(doc));
+        }
         return reshiki::models3d::frame_hit(doc, p);
     }
     doc.models.iter().rev().find_map(|model| {

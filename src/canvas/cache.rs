@@ -32,6 +32,9 @@ pub(super) struct SceneCache {
     markers: Option<Rc<super::markers::Markers>>,
     object_outlines: Option<Rc<super::markers::Markers>>,
     spectrum_frames: Option<Rc<[super::hit::SpectrumFrame]>>,
+    model_frames: Option<Rc<super::hit::ModelFrames>>,
+    model_outline: Option<(u64, SelectionBox)>,
+    model_fonts: usize,
     whole: bool,
     copy: Option<Rc<Document>>,
     /// Keyed by the dragged IDs alone: hovering reads the selection box of
@@ -160,7 +163,15 @@ impl SceneCache {
             self.comparisons += 1;
         }
         let meshes = reshiki::models3d::surface::draw::generation();
-        if self.document.as_ref() != Some(doc) || self.meshes != meshes {
+        let changed = self.document.as_ref() != Some(doc) || self.meshes != meshes;
+        // Orbital captions affect panel positions and the selection outline.
+        let fonts = reshiki::style::font_generation();
+        if changed || self.model_fonts != fonts {
+            self.model_fonts = fonts;
+            self.model_frames = None;
+            self.model_outline = None;
+        }
+        if changed {
             let model_update = (self.meshes == meshes)
                 .then(|| {
                     self.model_scene
@@ -651,6 +662,31 @@ impl SceneCache {
         *self
             .foreground_orbital
             .get_or_insert_with(|| super::hit::foreground_orbital(doc))
+    }
+
+    pub fn model_frames(&mut self, doc: &Document) -> Rc<super::hit::ModelFrames> {
+        self.document(doc);
+        self.model_frames
+            .get_or_insert_with(|| Rc::new(super::hit::ModelFrames::new(doc)))
+            .clone()
+    }
+
+    pub fn model_outline(
+        &mut self,
+        doc: &Document,
+        id: u64,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Option<SelectionBox> {
+        self.document(doc);
+        if let Some((atom, outline)) = self.model_outline
+            && atom == id
+        {
+            return Some(outline.with_view(camera, bounds));
+        }
+        let outline = SelectionBox::model_view(doc, id, camera, bounds)?;
+        self.model_outline = Some((id, outline));
+        Some(outline)
     }
 
     pub fn selection(

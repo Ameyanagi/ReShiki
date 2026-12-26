@@ -199,12 +199,21 @@ impl Markers {
             .flat_map(|group| group.members.iter().filter(|id| **id != group.anchor))
             .copied()
             .collect();
+        let hidden_models = (ids.len() > 1).then(|| reshiki::models3d::hidden_atom_ids(doc));
+        let in_model = |id: u64| {
+            hidden_models.as_ref().map_or_else(
+                || reshiki::models3d::hides(doc, id),
+                |hidden| hidden.contains(&id),
+            )
+        };
         let mut bonds = Vec::new();
         let mut key_bonds = Vec::new();
         for bond in doc.bonds.iter().filter(|bond| {
             selected.contains(&bond.a)
                 && selected.contains(&bond.b)
-                && doc.bond_drawn(bond.a, bond.b)
+                && doc.bond_visible(bond.a, bond.b)
+                && !in_model(bond.a)
+                && !in_model(bond.b)
         }) {
             let Some((from, to)) = atoms
                 .get(&doc.abbreviation_endpoint(bond.a, bond.b))
@@ -243,7 +252,7 @@ impl Markers {
             // Preserve selection order, including its behavior for repeated IDs.
             atoms: ids
                 .iter()
-                .filter(|id| !hidden.contains(id) && !reshiki::models3d::hides(doc, **id))
+                .filter(|id| !hidden.contains(id) && !in_model(**id))
                 .filter_map(|id| atoms.get(id).map(|atom| (*id, atom.position)))
                 .collect(),
             captions: doc

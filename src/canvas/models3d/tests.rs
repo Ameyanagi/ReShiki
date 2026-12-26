@@ -1,4 +1,5 @@
 use super::*;
+use crate::canvas::hit::{hit_selection, selected_model_at};
 use crate::canvas::{Camera, Gesture, Handle, SelectionBox, Tool, tests::chain_canvas};
 use iced::{Event, Vector, keyboard::Modifiers, mouse, widget::canvas::Program};
 use reshiki::chains::ChainMode;
@@ -51,6 +52,55 @@ fn canvas<'a>(doc: &'a Document, selected: &'a [u64]) -> MoleculeCanvas<'a> {
         },
         ..chain_canvas(doc, ChainMode::Straight)
     }
+}
+
+#[test]
+fn hovering_a_linked_view_reuses_the_outline_until_the_model_moves() {
+    use crate::canvas::selection::LAYOUT_BUILDS;
+    let (mut doc, ids) = drawing();
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    let state = State::default();
+    let cursor = mouse::Cursor::Available(Point::new(10., 10.));
+    let hover = |doc: &Document| {
+        let mut view = canvas(doc, &ids);
+        view.selected_model_view = Some(ids[0]);
+        view.mouse_interaction(&state, BOUNDS, cursor)
+    };
+    let before = LAYOUT_BUILDS.get();
+    for _ in 0..3 {
+        assert_eq!(hover(&doc), mouse::Interaction::default());
+    }
+    assert_eq!(LAYOUT_BUILDS.get() - before, 1);
+    assert_eq!(state.scene.borrow().comparisons, 3);
+    doc.models[0].offset.x += 100.;
+    hover(&doc);
+    assert_eq!(LAYOUT_BUILDS.get() - before, 2);
+}
+
+#[test]
+fn cached_model_hits_follow_paint_order_edits_and_hidden_frames() {
+    use crate::canvas::{cache::SceneCache, hit::selection_hit_cached};
+    use std::rc::Rc;
+    let (mut doc, _) = drawing();
+    let mut other = doc.models[0].clone();
+    other.offset.x += 40.;
+    doc.models.push(other);
+    let mut cache = SceneCache::default();
+    let frames = cache.model_frames(&doc);
+    let center = models3d::frame_origin(&doc, &doc.models[1]).unwrap();
+    assert_eq!(frames.at(center), Some(1));
+    for p in [center, center.offset(-40., 0.), center.offset(500., 0.)] {
+        let hit = selection_hit_cached(&doc, p, PICK_RADIUS_PX, &mut cache);
+        assert_eq!(hit.ids, hit_selection(&doc, p, PICK_RADIUS_PX));
+        assert_eq!(hit.model(), selected_model_at(&doc, p, PICK_RADIUS_PX));
+    }
+    assert!(Rc::ptr_eq(&frames, &cache.model_frames(&doc)));
+    doc.models[1].offset.x += 500.;
+    let moved = cache.model_frames(&doc);
+    assert_ne!(moved.at(center), Some(1));
+    assert_eq!(moved.at(center.offset(500., 0.)), Some(1));
+    doc.models[1].display = Display::TwoD;
+    assert_eq!(cache.model_frames(&doc).at(center.offset(500., 0.)), None);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! 3D models on the paper (#386): turning a selected model and the 2D → 3D
 //! morph.
 //! [`tiles`] draws the models themselves as resvg image tiles.
-use super::hit::{above_models, hit_selection, selected_model_at};
+use super::hit::{above_models, hit_selection_cached, selection_hit_cached};
 use super::pick::{DRAG_SLOP_PX, PICK_RADIUS_PX};
 use super::selection::{FRAME_PADDING_PX, SelectionBox};
 use super::{DOUBLE_CLICK_INTERVAL, Edit, MoleculeCanvas, State, World, command_held};
@@ -86,7 +86,10 @@ impl MoleculeCanvas<'_> {
 
     pub(super) fn selection_box(&self, state: &State, bounds: Rectangle) -> Option<SelectionBox> {
         if let Some(id) = self.selected_model_view {
-            SelectionBox::model_view(self.doc, id, self.camera, bounds)
+            state
+                .scene
+                .borrow_mut()
+                .model_outline(self.doc, id, self.camera, bounds)
         } else {
             state
                 .scene
@@ -113,20 +116,28 @@ impl MoleculeCanvas<'_> {
         {
             return None;
         }
-        let reach = self.camera.world_len(PICK_RADIUS_PX);
-        let picked = selected_model_at(self.doc, p, reach);
-        if let Some(id) = self.selected_model_view
-            && let Some(selection) = SelectionBox::model_view(self.doc, id, self.camera, bounds)
-            && picked.is_none_or(|picked| picked == id)
+        let edge = self.selected_model_view.filter(|_| {
+            self.selection_box(state, bounds)
+                .is_some_and(|selection| selection.edge_hit(self.camera.screen(p, bounds), EDGE_PX))
+        });
+        if edge.is_none()
+            && state
+                .scene
+                .borrow_mut()
+                .model_frames(self.doc)
+                .at(p)
+                .is_none()
         {
-            let point = self.camera.screen(p, bounds);
-            if selection.edge_hit(point, EDGE_PX)
-                && !hit_selection(self.doc, p, reach)
-                    .iter()
-                    .any(|id| above_models(self.doc, *id))
-            {
-                return Some(id);
-            }
+            return None;
+        }
+        let reach = self.camera.world_len(PICK_RADIUS_PX);
+        let hit = selection_hit_cached(self.doc, p, reach, &mut state.scene.borrow_mut());
+        let picked = hit.model();
+        if let Some(id) = edge
+            && picked.is_none_or(|picked| picked == id)
+            && !hit.ids.iter().any(|id| above_models(self.doc, *id))
+        {
+            return Some(id);
         }
         let id = picked?;
         let model = models3d::model_of(self.doc, id)?;
@@ -146,9 +157,10 @@ impl MoleculeCanvas<'_> {
     ) -> Option<Vec<u64>> {
         if !self.tool.selects()
             || !self
-                .selected
+                .doc
+                .models
                 .iter()
-                .any(|id| models3d::hides(self.doc, *id))
+                .any(|m| m.display == models3d::Display::ThreeD)
         {
             return None;
         }
@@ -157,11 +169,21 @@ impl MoleculeCanvas<'_> {
                 .scene
                 .borrow_mut()
                 .selection(self.doc, self.selected, self.camera, bounds)?;
-        if !selection.edge_hit(self.camera.screen(p, bounds), EDGE_PX) {
+        if !selection.edge_hit(self.camera.screen(p, bounds), EDGE_PX)
+            || !self
+                .selected
+                .iter()
+                .any(|id| models3d::hides(self.doc, *id))
+        {
             return None;
         }
         let atoms = models3d::whole_molecule(self.doc, self.selected)?;
-        let hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+        let hit = hit_selection_cached(
+            self.doc,
+            p,
+            self.camera.world_len(PICK_RADIUS_PX),
+            &mut state.scene.borrow_mut(),
+        );
         if hit.iter().any(|id| {
             (above_models(self.doc, *id) && !self.selected.contains(id))
                 || (!atoms.contains(id)
@@ -183,11 +205,16 @@ impl MoleculeCanvas<'_> {
             || self.tool == super::Tool::Tilt && self.selected_model_view.is_some())
             || state.modifiers.alt()
             || command_held(state.modifiers)
-            || !self
-                .doc
-                .models
-                .iter()
-                .any(|model| model.display != models3d::Display::TwoD)
+            || !self.doc.models.iter().any(|model| {
+                model.display == models3d::Display::ThreeD
+                    || (self.selected_model_view.is_some()
+                        && model.display == models3d::Display::Both)
+            })
+        {
+            return None;
+        }
+        let pad = self.camera.world_len(FRAME_PADDING_PX);
+        if self.selected.is_empty() || !state.scene.borrow_mut().model_frames(self.doc).near(p, pad)
         {
             return None;
         }
@@ -206,19 +233,23 @@ impl MoleculeCanvas<'_> {
         // The padded interior is part of the visible selection frame too;
         // its edge has already been reserved for moving before this runs.
         let (lo, hi) = models3d::frame(self.doc, model)?;
-        let pad = self.camera.world_len(FRAME_PADDING_PX);
         if p.x < lo.x - pad || p.x > hi.x + pad || p.y < lo.y - pad || p.y > hi.y + pad {
             return None;
         }
         let atoms = model.linked_ids(self.doc);
-        let hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+        let hit = hit_selection_cached(
+            self.doc,
+            p,
+            self.camera.world_len(PICK_RADIUS_PX),
+            &mut state.scene.borrow_mut(),
+        );
         let clicked = if hit.is_empty() {
             atoms.clone()
         } else {
             self.doc.expand_groups(&hit)
         };
         (selected.len() == atoms.len()
-            && atoms.iter().all(|id| selected.contains(id))
+            && (atoms == selected || atoms.iter().all(|id| selected.contains(id)))
             && (hit.is_empty() || hit.first().is_some_and(|id| model.contains(*id))))
         .then_some((atoms, clicked))
     }

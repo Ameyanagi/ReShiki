@@ -347,17 +347,29 @@ pub(super) fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
             std::mem::swap(x, y);
         }
     }
-    projected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    projected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
     let mut min_squared = f64::INFINITY;
-    for (i, &(x, y)) in projected.iter().enumerate() {
-        for &(qx, qy) in projected.iter().take(i).rev() {
-            let dx = x - qx;
-            if dx * dx >= min_squared {
-                break;
-            }
-            let dy = y - qy;
-            min_squared = min_squared.min(dx * dx + dy * dy);
+    let mut earlier = 0;
+    // Within an aligned column the closest pair must be adjacent in y.
+    // Compare each site only with other columns still within reach.
+    for column in projected.chunk_by(|a, b| a.0.total_cmp(&b.0).is_eq()) {
+        for (&(_, y), &(_, next)) in column.iter().zip(column.iter().skip(1)) {
+            min_squared = min_squared.min((next - y).powi(2));
         }
+        if min_squared == 0. {
+            return 0.;
+        }
+        for &(x, y) in column {
+            for &(qx, qy) in projected.iter().take(earlier).rev() {
+                let dx = x - qx;
+                if dx * dx >= min_squared {
+                    break;
+                }
+                let dy = y - qy;
+                min_squared = min_squared.min(dx * dx + dy * dy);
+            }
+        }
+        earlier += column.len();
     }
     min_squared.sqrt() as f32
 }
@@ -573,6 +585,27 @@ impl App {
         studio.select_drawing_atom(picked);
         self.add_tab();
         self.tab.studio3d = Some(Box::new(studio));
+    }
+
+    // The drawing may have been used to edit another molecule while Studio
+    // was open. Keep an atom, bond or frame pick only on the returned model.
+    fn select_updated_model(&mut self, index: usize) {
+        let Some(model) = self.tab.doc.models.get(index) else {
+            return;
+        };
+        if self.tab.selected == model.linked_atoms {
+            return;
+        }
+        let members: HashSet<_> = model.linked_atoms.iter().copied().collect();
+        if self.tab.selected.is_empty() || self.tab.selected.iter().any(|id| !members.contains(id))
+        {
+            self.set_selection(model.linked_ids(&self.tab.doc));
+            if let Some((lo, hi)) =
+                reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+            {
+                self.reveal_placed_figure(lo, hi);
+            }
+        }
     }
 
     /// Send the active 3D tab's structure back into its linked 2D tab or an open 2D tab,
@@ -938,12 +971,14 @@ impl App {
                             self.status = "Updated linked 3D model appearance".into();
                         }
                     }
-                    if !self.error
-                        && let Some(origin) = self
+                    if !self.error {
+                        self.select_updated_model(model_idx);
+                        if let Some(origin) = self
                             .studio3d_for_tab_mut(studio_tab_id)
                             .and_then(|s| s.origin.as_mut())
-                    {
-                        origin.last_view = studio_view;
+                        {
+                            origin.last_view = studio_view;
+                        }
                     }
                     return;
                 }
@@ -1071,6 +1106,7 @@ impl App {
             self.error = false;
             self.commit_model(before, false);
             if !self.error {
+                self.select_updated_model(model_idx);
                 let refreshed = LinkedModel::capture(&self.tab.doc, model_idx);
                 if let Some(studio) = self.studio3d_for_tab_mut(studio_tab_id)
                     && let Some(origin) = &mut studio.origin
@@ -1472,6 +1508,7 @@ impl App {
         models3d::require_version(&mut self.tab.doc);
         // Keep the camera-centered insertion if there is room. This also
         // covers standalone files sent back to the drawing they came from.
+        let mut shifted = None;
         if existing.is_empty()
             && let Some((lo, hi)) = reshiki::scene::selection_bounds(&before, &before.all_ids())
             && let Some((left, right)) = reshiki::scene::selection_bounds(&self.tab.doc, &new_ids)
@@ -1482,7 +1519,9 @@ impl App {
                 && left.y < hi.y + gap
                 && right.y > lo.y - gap
             {
-                self.tab.doc.translate(&new_ids, hi.x + gap - left.x, 0.);
+                let dx = hi.x + gap - left.x;
+                self.tab.doc.translate(&new_ids, dx, 0.);
+                shifted = Some((left.offset(dx, 0.), right.offset(dx, 0.)));
             }
         }
         self.set_selection(new_ids);
@@ -1490,6 +1529,9 @@ impl App {
         self.commit_model(before, false);
         if self.error {
             return;
+        }
+        if let Some((lo, hi)) = shifted {
+            self.reveal_placed_figure(lo, hi);
         }
         if was_empty_unnamed && !structure.name.trim().is_empty() {
             self.tab.untitled_name = Some(structure.name.clone());

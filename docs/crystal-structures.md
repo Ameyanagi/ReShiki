@@ -264,7 +264,9 @@ Choose **Update 2D model** to apply edits to the drawing. You can add,
 remove or replace atoms and fragments in an ordinary linked molecule.
 Existing atoms keep their drawing positions. The first update of a flat
 molecule adds a 3D view beside it, linked to the same atoms. Undo in the
-drawing reverses the update in one step.
+drawing reverses the update in one step. If you selected another molecule
+while Studio was open, the drawing selects the updated molecule and
+brings it into view.
 
 If you froze atoms or set a distance, angle or dihedral constraint, save
 the **Studio file** as well. **Send to 2D** and **Update 2D model** keep

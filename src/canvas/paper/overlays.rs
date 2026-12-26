@@ -1422,8 +1422,15 @@ impl MoleculeCanvas<'_> {
                 return;
             }
             if let Some(id) = self.active_model_view(state) {
-                if let Some(selection) = SelectionBox::model_view(preview, id, self.camera, bounds)
-                {
+                let outline = if std::ptr::eq(preview, self.doc) {
+                    state
+                        .scene
+                        .borrow_mut()
+                        .model_outline(self.doc, id, self.camera, bounds)
+                } else {
+                    SelectionBox::model_view(preview, id, self.camera, bounds)
+                };
+                if let Some(selection) = outline {
                     selection.draw(frame, 0.);
                 }
                 return;

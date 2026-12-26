@@ -3,23 +3,29 @@ use super::{Lattice, Preset, Structure, StudioDocument};
 use crate::app::App;
 use reshiki::document::{Document, Point};
 
+fn two_models(display: reshiki::models3d::Display) -> (Document, [u64; 2], [u64; 2]) {
+    use reshiki::models3d::{self, ForceField, Model3d, Placed};
+    let (mut doc, first, [c, n]) = crate::canvas::tilt::shown(display);
+    let sites = [(c, [0., 0., 0.]), (n, [1.4, 0., 0.])].map(|(id, xyz)| Placed { id, xyz });
+    doc.models.push(Model3d::new(
+        &doc,
+        sites.to_vec(),
+        vec![],
+        ForceField::Mmff94s,
+    ));
+    models3d::set_display(&mut doc, 1, display);
+    (doc, first, [c, n])
+}
+
 #[test]
 fn edit_in_3d_opens_the_right_clicked_model_even_in_a_multi_selection() {
     use crate::{app::Message, canvas::Edit};
-    use reshiki::models3d::{self, Display, ForceField, Model3d, Placed};
+    use reshiki::models3d::{self, Display};
 
     for display in [Display::ThreeD, Display::Both] {
         let (mut app, _) = App::new();
         app.tab.busy = false;
-        let (mut doc, _, [c, n]) = crate::canvas::tilt::shown(Display::ThreeD);
-        let sites = [(c, [0., 0., 0.]), (n, [1.4, 0., 0.])].map(|(id, xyz)| Placed { id, xyz });
-        doc.models.push(Model3d::new(
-            &doc,
-            sites.to_vec(),
-            vec![],
-            ForceField::Mmff94s,
-        ));
-        models3d::set_display(&mut doc, 1, display);
+        let (doc, _, [c, n]) = two_models(display);
         let first = doc.models[0].frame_positions();
         let at = models3d::frame_origin(&doc, &doc.models[1]).unwrap();
         let drawing = app.tab.id;
@@ -46,7 +52,124 @@ fn edit_in_3d_opens_the_right_clicked_model_even_in_a_multi_selection() {
         assert_eq!(app.tab.doc.models.len(), 2);
         assert_eq!(app.tab.doc.models[0].frame_positions(), first);
         assert_eq!(app.tab.doc.models[1].frame_positions()[1][2], 0.5);
+        assert_eq!(app.tab.selected, [c, n]);
     }
+}
+
+#[test]
+fn linked_send_selects_the_updated_model_and_keeps_its_existing_picks() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (doc, [a, _], [c, n]) = two_models(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    let drawing = app.tab.id;
+    let other = app.tab.doc.models[0].clone();
+    app.set_selection(vec![c, n]);
+    let _ = app.studio3d_action(Action::OpenLinkedModel(c));
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::ToggleStudio);
+    assert_eq!(app.tab.id, drawing);
+
+    for edit in [
+        None,
+        Some(Action::SetRenderStyle(super::super::RenderStyle::Stick)),
+        Some(Action::NudgeSelected([0., 0., 0.5])),
+    ] {
+        let before = app.tab.doc.clone();
+        let undo = app.tab.history.undo_frames().count();
+        assert!(app.select_model_view(a));
+        app.select_tab(app.tab_index(studio).unwrap());
+        let changed = edit.is_some();
+        let moved = matches!(edit, Some(Action::NudgeSelected(_)));
+        if let Some(action) = edit {
+            app.tab.studio3d.as_mut().unwrap().selection = vec![1];
+            let _ = app.studio3d_action(action);
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.id, drawing);
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.selected, [c, n], "{}", app.status);
+        assert_eq!(app.selected_model_view(), None);
+        assert_eq!(app.selected_model(), Some((vec![c, n], Some(1))));
+        assert_eq!(app.tab.doc.models[0], other);
+        assert_eq!(
+            app.tab.history.undo_frames().count(),
+            undo + usize::from(changed)
+        );
+        if moved {
+            app.step_history(false);
+            assert_eq!(app.tab.doc, before);
+            app.step_history(true);
+        }
+    }
+    assert_eq!(app.tab.doc.models[1].frame_positions()[1][2], 0.5);
+    for frame in [false, true] {
+        if frame {
+            assert!(app.select_model_view(c));
+        } else {
+            app.set_selection(vec![n]);
+        }
+        let selected = app.tab.selected.clone();
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.selected, selected);
+        assert_eq!(app.selected_model_view(), frame.then_some(c));
+    }
+}
+
+fn assert_return_visible(app: &App) {
+    let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+    let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+    let visible = iced::Rectangle::with_size(paper.size());
+    for point in [lo, hi] {
+        assert!(
+            visible.contains(app.tab.camera.screen(point, paper)),
+            "{point:?} outside the drawing"
+        );
+    }
+}
+
+#[test]
+fn returning_to_a_different_model_reveals_it_without_zooming_in() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.viewport = iced::Size::new(800., 600.);
+    let (doc, [a, _], [c, n]) = two_models(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenLinkedModel(c));
+    let studio = app.tab.id;
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.set_selection(vec![a]);
+    app.tab.camera.center = Point::new(-2000., -1000.);
+    app.tab.camera.zoom = 1.;
+    app.select_tab(app.tab_index(studio).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.selected, [c, n]);
+    assert_return_visible(&app);
+    assert_eq!(app.tab.camera.zoom, 1.);
+    let center = app.tab.camera.center;
+    app.set_selection(vec![a]);
+    app.select_tab(app.tab_index(studio).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.camera.center, center);
+}
+
+#[test]
+fn standalone_send_reveals_the_copy_beside_a_wide_drawing() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.viewport = iced::Size::new(800., 600.);
+    app.tab.camera.zoom = 1.;
+    let center = app.tab.camera.center;
+    app.tab.doc.add_atom("O", center);
+    app.tab.doc.add_atom("N", center.offset(1200., 0.));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_return_visible(&app);
+    assert_eq!(app.tab.camera.zoom, 1.);
 }
 
 #[test]
@@ -369,8 +492,26 @@ fn projected_spacing_matches_all_pairs_for_flat_and_rotated_views() {
         })
         .collect();
     let stacked = [[-1., 0., 1.], [1., 0., 0.], [-1., 0., -1.]];
+    // Nearest within an unsorted column, then across two columns.
+    let aligned = [
+        [-8., 0., 0.],
+        [0., 2., 0.],
+        [0., -3., 0.],
+        [0., 2.25, 0.],
+        [8., 0., 0.],
+    ];
+    let mut close = aligned.to_vec();
+    close.push([0.1, -3., 0.]);
     for view in [flat, Camera3d::default()] {
-        for sites in [&[][..], &stacked[..1], &stacked, &chain, &cloud] {
+        for sites in [
+            &[][..],
+            &stacked[..1],
+            &stacked,
+            &chain,
+            &cloud,
+            &aligned,
+            &close,
+        ] {
             let mut expected = f64::INFINITY;
             for (i, &site) in sites.iter().enumerate() {
                 let [x, y, _] = view.rotate_vec(site);
