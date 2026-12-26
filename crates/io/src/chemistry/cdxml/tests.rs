@@ -34,6 +34,18 @@ fn cdxml_exact_star_generic_nickname_is_a_dummy_atom() {
 }
 
 #[test]
+fn a_numbered_dummy_keeps_its_isotope_in_the_molecular_reader() {
+    let parsed = read(
+        r#"<CDXML><page><fragment id="1">
+        <n id="2" p="0 0" NodeType="Unspecified" Element="0"><t><s>R2</s></t></n>
+        </fragment></page></CDXML>"#,
+    )
+    .unwrap();
+    let atom = &parsed.fragments[0].graph.atoms[0];
+    assert_eq!((atom.atomic_number, atom.isotope), (0, 2));
+}
+
+#[test]
 fn cdxml_unknown_generic_nickname_prefixes_remain_dummy_atoms() {
     for label in ["Ar", "Afoo", "Qfoo", "Xfoo", "Mfoo"] {
         let parsed = read(&generic_nickname_xml(label)).unwrap();

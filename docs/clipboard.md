@@ -129,7 +129,9 @@ Use ordinary **Cmd/Ctrl+C** and **Cmd/Ctrl+V** in both directions. Cp and arene 
 
 The shortcut gallery is supplied as editable CDX on the clipboard even when its high-resolution PNG would be too large. Keep the `.rsk` original for complete projection depth and ReShiki-specific editing metadata.
 
-When a receiving editor returns R/X as query nicknames, ReShiki imports them as uninterpreted atom text with a notice. Molecular properties and query semantics are unavailable for that drawing; other unsupported query types remain rejected. NO2/N3 group definitions retain their formal charges through the tested return copy. [Before/after captures and return-paste verification](changes/shortcut-help.md#editable-cp-and-arene-round-trips).
+When you open or paste a ChemDraw drawing, ReShiki keeps `R`, numbered labels such as `R1`, `X`, `Q`, `M` and `MH` as editable text on the original bonds. A warning explains that the query meaning is lost and molecular properties are unavailable. Save as `.rsk` to keep the labels. A query nickname with a conflicting element, charge, isotope, hydrogen count or radical still stops the import.
+
+NO2/N3 group definitions retain their formal charges through the tested return copy. [Before/after captures and return-paste verification](changes/shortcut-help.md#editable-cp-and-arene-round-trips).
 
 Styled metal contacts are also retained when chemical normalization would otherwise turn their single bonds into coordinate bonds with incompatible wedge styles. That import keeps the supplied drawing, reports that coordination assignments need review, and withholds molecular properties.
 

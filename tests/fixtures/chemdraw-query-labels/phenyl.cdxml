@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CDXML BondLength="42" LabelSize="12">
+  <fonttable><font id="3" charset="utf-8" name="Arial"/></fonttable>
+  <page id="1" BoundingBox="0 0 612 792">
+    <fragment id="2">
+      <n id="3" p="78 90"/>
+      <n id="4" p="99 53.627"/>
+      <n id="5" p="141 53.627"/>
+      <n id="6" p="162 90"/>
+      <n id="7" p="141 126.373"/>
+      <n id="8" p="99 126.373"/>
+      <n id="9" p="36 90" NodeType="GenericNickname" GenericNickname="R1">
+        <t><s font="3" size="12">R</s><s font="3" size="12" face="32">1</s></t>
+      </n>
+      <n id="10" p="204 90" NodeType="GenericNickname" GenericNickname="Q">
+        <t><s font="3" size="12">Q</s></t>
+      </n>
+      <b id="11" B="3" E="4" Order="2"/>
+      <b id="12" B="4" E="5"/>
+      <b id="13" B="5" E="6" Order="2"/>
+      <b id="14" B="6" E="7"/>
+      <b id="15" B="7" E="8" Order="2"/>
+      <b id="16" B="8" E="3"/>
+      <b id="17" B="3" E="9"/>
+      <b id="18" B="6" E="10"/>
+    </fragment>
+  </page>
+</CDXML>
