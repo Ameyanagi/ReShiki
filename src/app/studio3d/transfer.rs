@@ -93,6 +93,7 @@ impl LinkedModel {
 
     fn capture(doc: &Document, index: usize) -> Option<Self> {
         let model = doc.models.get(index)?;
+        let (chemistry, rebuild_sites) = model.studio_source(doc);
         let sources = model.frame_sources();
         let positions = model.frame_positions();
         let drawing = if model.cell.is_none() {
@@ -110,12 +111,12 @@ impl LinkedModel {
         Some(Self {
             index: Some(index),
             source_check: Default::default(),
-            rebuild_sites: None,
+            rebuild_sites,
             sources,
             detached: None,
             drawing,
             hydrogen_parents: model.hydrogens.iter().map(|h| h.parent).collect(),
-            chemistry: model.source_chemistry(doc),
+            chemistry,
             positions,
             cell: model.cell.clone(),
             styled_bonds: Self::styled_bonds(doc),
@@ -157,20 +158,18 @@ impl LinkedModel {
             .filter(|&i| doc.models.get(i).is_some_and(matches))
             .or_else(|| doc.models.iter().position(matches))?;
         let model = doc.models.get(index)?;
-        (model.is_stale(doc) == self.rebuild_sites.is_some()
-            && self
-                .rebuild_sites
-                .as_ref()
-                .is_none_or(|ids| *ids == model.chemistry_ids(doc))
-            && model
+        if model.cell != self.cell
+            || model
                 .hydrogens
                 .iter()
                 .map(|h| h.parent)
-                .eq(self.hydrogen_parents.iter().copied())
-            && model.source_chemistry(doc) == self.chemistry
-            && model.frame_positions() == self.positions
-            && model.cell == self.cell)
-            .then_some(index)
+                .ne(self.hydrogen_parents.iter().copied())
+            || model.frame_positions() != self.positions
+        {
+            return None;
+        }
+        let (chemistry, rebuild_sites) = model.studio_source(doc);
+        (chemistry == self.chemistry && rebuild_sites == self.rebuild_sites).then_some(index)
     }
 }
 
@@ -504,6 +503,13 @@ impl App {
         } else {
             Vec::new()
         };
+        // A sheet can have a Studio tab for each molecule. Compare the
+        // selected frame's IDs before checking any tab's live chemistry.
+        let selected_sources = std::cell::LazyCell::new(|| {
+            index
+                .and_then(|i| doc.models.get(i))
+                .map(Model3d::frame_sources)
+        });
         // Resume an Edit in 3D session without losing constraints, history
         // or calculations. Standalone Studio documents stay independent.
         let existing = self.strip().position(|tab| {
@@ -517,7 +523,10 @@ impl App {
                 return false;
             };
             match (index, link.index) {
-                (Some(i), Some(_)) => link.unchanged_index(doc) == Some(i),
+                (Some(i), Some(_)) => {
+                    selected_sources.as_ref() == Some(&link.sources)
+                        && link.unchanged_index(doc) == Some(i)
+                }
                 (None, None) if clicked.is_none() => selection.as_ref().is_some_and(|(ids, _)| {
                     link.sources.iter().flatten().eq(ids) && link.unchanged_flat(doc, ids)
                 }),
@@ -549,19 +558,15 @@ impl App {
         let (structure, model, rotation, repeat) = if let Some(index) = index
             && let Some(model) = doc.models.get(index)
         {
-            let mut link = LinkedModel::capture(doc, index);
-            let structure = if model.is_stale(doc) {
-                // Do not mix current bond orders with the previous conformer's
-                // elements or hydrogen count. Start from the live drawing.
-                let ids = model.chemistry_ids(doc);
-                let structure = Structure::from_document_2d(doc, &ids);
-                if let Some(link) = &mut link {
-                    link.rebuild_sites = Some(ids);
-                }
-                structure
-            } else {
-                Structure::from_document_model(doc, index)
-            };
+            let link = LinkedModel::capture(doc, index);
+            let structure =
+                if let Some(ids) = link.as_ref().and_then(|link| link.rebuild_sites.as_deref()) {
+                    // Do not mix current bond orders with the previous conformer's
+                    // elements or hydrogen count. Start from the live drawing.
+                    Structure::from_document_2d(doc, ids)
+                } else {
+                    Structure::from_document_model(doc, index)
+                };
             let Some(structure) = structure else {
                 self.status = "Could not open this structure in 3D".into();
                 self.error = true;
@@ -796,11 +801,9 @@ impl App {
                 // Only overwrite a molecule we still own in full. A newer
                 // attachment or a second view in the drawing must survive.
                 if structure.cell.is_some()
-                    || doc
-                        .models
-                        .iter()
-                        .enumerate()
-                        .any(|(i, m)| Some(i) != index && ids.iter().any(|&id| m.contains(id)))
+                    || doc.models.iter().enumerate().any(|(i, m)| {
+                        Some(i) != index && m.linked_atoms.iter().any(|id| members.contains(id))
+                    })
                     || doc
                         .bonds
                         .iter()
@@ -811,12 +814,17 @@ impl App {
                 {
                     return None;
                 }
+                let isotopes: HashMap<_, _> = doc
+                    .atoms
+                    .iter()
+                    .filter(|atom| members.contains(&atom.id))
+                    .map(|atom| (atom.id, atom.isotope))
+                    .collect();
                 let mut retained = HashSet::new();
                 for atom in &structure.atoms {
                     if let Some(id) = atom.source
-                        && (!members.contains(&id)
-                            || !retained.insert(id)
-                            || (doc.atom(id)?.isotope != u32::from(atom.isotope.unwrap_or(0))
+                        && (!retained.insert(id)
+                            || (*isotopes.get(&id)? != u32::from(atom.isotope.unwrap_or(0))
                                 && atom.copy_edit().as_ref() == orig.copied_sites.get(&id)))
                     {
                         return None;
@@ -1028,9 +1036,14 @@ impl App {
                 model.repeat = repeat;
                 model.copy_opacity = copy_opacity;
             }
-            // Returning to the drawing after inspecting a model must not
-            // regenerate its fields, metadata or inferred drawing labels.
+            // Only reconstruct the original structure for a possible
+            // view-only change. Its atoms are read in frame order.
+            let previous_positions = model.frame_positions();
             if !bonds_changed
+                && previous_positions
+                    .iter()
+                    .map(|p| p.map(f64::from))
+                    .eq(structure.atoms.iter().map(|a| a.xyz))
                 && let Some(mut source) = Structure::from_document_model(&before, model_idx)
             {
                 source.store_periodic_bonds();
@@ -1074,8 +1087,7 @@ impl App {
             // charges. Keep them on camera and style edits.
             let mut fields_stale = structure.cell.is_some()
                 || bonds_changed
-                || model
-                    .frame_positions()
+                || previous_positions
                     .iter()
                     .copied()
                     .ne(positions.iter().map(|p| p.map(|x| x as f32)));

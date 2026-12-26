@@ -1345,6 +1345,40 @@ fn trajectory_retains_explicit_isotopes_through_studio_save() {
 }
 
 #[test]
+fn edit_in_3d_resumes_the_matching_molecule_after_its_index_changes() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (doc, first, second) = two_models(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    let drawing = app.tab.id;
+    let mut studios = vec![];
+    for ids in [first, second] {
+        app.set_selection(ids.to_vec());
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert!(app.active_is_studio3d());
+        studios.push(app.tab.id);
+        app.select_tab(app.tab_index(drawing).unwrap());
+    }
+    assert_ne!(studios[0], studios[1]);
+    app.tab.doc.models.remove(0);
+    app.set_selection(second.to_vec());
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.id, studios[1]);
+    assert_eq!(app.strip().count(), 3);
+    // Check the live drawing even when a source with the same IDs is open.
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.tab.doc.atom_mut(second[1]).unwrap().charge = 1;
+    app.set_selection(second.to_vec());
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert!(app.active_is_studio3d());
+    assert!(!studios.contains(&app.tab.id));
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().structure.atoms[1].charge,
+        1
+    );
+}
+
+#[test]
 fn header_switch_follows_the_linked_pair_even_after_visiting_another_pair() {
     let (mut app, _) = App::new();
     app.tab.busy = false;

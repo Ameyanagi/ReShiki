@@ -339,6 +339,31 @@ fn changed_and_removed_atoms_leave_the_generated_elements_and_bonds_intact() {
 }
 
 #[test]
+fn studio_source_reports_live_chemistry_and_the_exact_rebuild_target() {
+    let (before, ids) = drawing();
+    let check = |doc: &Document, rebuild: Option<Vec<u64>>| {
+        let model = &doc.models[0];
+        let (chemistry, sites) = model.studio_source(doc);
+        assert_eq!(chemistry, model.source_chemistry(doc));
+        assert_eq!(sites.is_some(), model.is_stale(doc));
+        assert_eq!(sites, rebuild);
+    };
+    check(&before, None);
+    let mut doc = before.clone();
+    doc.atom_mut(ids[1]).unwrap().charge = 1;
+    check(&doc, Some(ids.to_vec()));
+    let extra = doc.add_atom("F", Point::new(120., 0.));
+    doc.add_bond(ids[2], extra, 1, "plain");
+    check(&doc, Some(vec![ids[0], ids[1], ids[2], extra]));
+    // Equal chemistry alone cannot reattach a source lost from the geometry.
+    let mut detached = before.clone();
+    detached.models[0].generated.as_mut().unwrap().sources[1] = None;
+    check(&detached, Some(ids.to_vec()));
+    doc.models[0].fingerprint = None;
+    check(&doc, None);
+}
+
+#[test]
 fn additions_and_splits_keep_the_source_link_undo_and_stale_geometry() {
     let (before, ids) = drawing();
     let mut doc = before.clone();

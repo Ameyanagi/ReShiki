@@ -75,27 +75,43 @@ impl Model3d {
         generated_fingerprint(doc, &self.chemistry_ids(doc))
     }
 
-    /// Whether source chemistry differs from the chemistry that produced this
-    /// geometry. Legacy models acquire a baseline at their first transaction.
-    pub fn is_stale(&self, doc: &Document) -> bool {
-        let Some(baseline) = self
-            .fingerprint
-            .as_ref()
+    fn generated_baseline(&self) -> Option<&str> {
+        self.fingerprint
+            .as_deref()
             .filter(|_| !self.is_file_derived())
-        else {
-            return false;
-        };
-        let ids = self.chemistry_ids(doc);
+    }
+
+    fn sources_changed(&self, doc: &Document, ids: &[u64]) -> bool {
         let sources = self.geometry_sources();
         let anchors = multi_center_ids(doc);
         sources.iter().any(Option::is_none)
-            || sources.iter().copied().flatten().collect::<HashSet<_>>()
+            || sources.into_iter().flatten().collect::<HashSet<_>>()
                 != ids
                     .iter()
                     .copied()
                     .filter(|id| !anchors.contains(id))
                     .collect()
-            || baseline != &generated_fingerprint(doc, &ids)
+    }
+
+    /// Whether source chemistry differs from the chemistry that produced this
+    /// geometry. Legacy models acquire a baseline at their first transaction.
+    pub fn is_stale(&self, doc: &Document) -> bool {
+        let Some(baseline) = self.generated_baseline() else {
+            return false;
+        };
+        let ids = self.chemistry_ids(doc);
+        self.sources_changed(doc, &ids) || baseline != generated_fingerprint(doc, &ids)
+    }
+
+    /// Read the live chemistry once for a Studio link. When the conformer
+    /// needs rebuilding, include the exact drawing atoms to rebuild from.
+    pub fn studio_source(&self, doc: &Document) -> (String, Option<Vec<u64>>) {
+        let ids = self.chemistry_ids(doc);
+        let chemistry = generated_fingerprint(doc, &ids);
+        let rebuild = self
+            .generated_baseline()
+            .is_some_and(|baseline| baseline != chemistry || self.sources_changed(doc, &ids));
+        (chemistry, rebuild.then_some(ids))
     }
 
     /// Every current component touched by a surviving source link, including
