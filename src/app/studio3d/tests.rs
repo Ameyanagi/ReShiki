@@ -3929,6 +3929,35 @@ fn synced_zmatrix_follows_geometry_but_a_typed_draft_survives_edits() {
 }
 
 #[test]
+fn rebuilding_from_a_zmatrix_keeps_the_title_and_export_names() {
+    use super::{Action, handle_studio_local_action as act};
+    let mut structure = Structure::preset(Preset::Ethanol);
+    structure.name = "Sample A".into();
+    let mut studio = Studio::new(None, structure, None, None, [1; 3]);
+    let save_name = studio.suggested_filename();
+    let export_name = studio.generated_input_files().unwrap()[0].name.clone();
+
+    // First change the atom count, then reorder the same three elements.
+    for matrix in [
+        "O; H 1 0.96; H 1 0.96 2 104.5",
+        "H; O 1 0.96; H 2 0.96 1 104.5",
+    ] {
+        let before = studio.structure.clone();
+        act(&mut studio, Action::SetZMatrixInput(matrix.into()));
+        act(&mut studio, Action::ApplyZMatrix);
+        assert_eq!(studio.structure.atoms.len(), 3, "{}", studio.status);
+        assert_ne!(studio.structure.atoms[0].element, before.atoms[0].element);
+        assert_eq!(studio.title_name(), "Sample A");
+        act(&mut studio, Action::Undo);
+        assert_eq!(studio.structure, before);
+        act(&mut studio, Action::Redo);
+        assert_eq!(studio.title_name(), "Sample A");
+        assert_eq!(studio.suggested_filename(), save_name);
+        assert_eq!(studio.generated_input_files().unwrap()[0].name, export_name);
+    }
+}
+
+#[test]
 fn loading_a_batch_structure_or_new_zmatrix_resets_electronic_overrides() {
     use super::{Action, handle_studio_local_action as act};
     let mut studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);

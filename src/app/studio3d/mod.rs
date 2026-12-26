@@ -5545,7 +5545,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.zmatrix_synced = false;
         }
         Action::ApplyZMatrix => match zmatrix::parse_zmatrix(&studio.zmatrix_input) {
-            Ok(parsed) => {
+            Ok(mut parsed) => {
                 let count = parsed.atoms.len();
                 if parsed.atoms.iter().map(|a| &a.element).eq(studio
                     .structure
@@ -5570,6 +5570,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                         );
                     }
                 } else {
+                    if !studio.structure.name.trim().is_empty() {
+                        parsed.name.clone_from(&studio.structure.name);
+                    }
                     studio.replace_structure(parsed);
                     studio.status = format!(
                         "Rebuilt 3D geometry from Z-Matrix ({})",
