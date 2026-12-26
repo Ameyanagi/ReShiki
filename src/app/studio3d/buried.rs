@@ -91,17 +91,34 @@ impl Studio {
                 }
                 self.structure.buried_ligand(index, center)
             }
-            BuriedPick::Atom if atom.element == "H" && !self.buried_include_h => {
-                self.status = "Turn on Include H to pick a hydrogen atom".into();
-                return;
-            }
             BuriedPick::Atom => vec![index],
         };
-        let add = indices.iter().any(|&i| group.picked.get(i) == Some(&false));
+        // Toggle by the atoms that actually contribute. A whole-ligand pick
+        // still remembers its H atoms when Include H is turned back on.
+        let eligible = |i: usize| self.buried_include_h || self.structure.atoms[i].element != "H";
+        if !indices.iter().copied().any(eligible) {
+            self.status = "Turn on Include H to pick a hydrogen atom".into();
+            return;
+        }
+        let add = indices.iter().any(|&i| eligible(i) && !group.picked[i]);
         let mask = Arc::make_mut(&mut group.picked);
         for i in indices {
             if let Some(picked) = mask.get_mut(i) {
                 *picked = add;
+            }
+        }
+        // Removing a ligand's last heavy atom individually should not leave
+        // its invisible H atoms as a filter. Leave other ligands untouched.
+        if kind == BuriedPick::Atom
+            && !add
+            && !self.buried_include_h
+            && mask.iter().enumerate().any(|(i, &on)| on && !eligible(i))
+        {
+            let ligand = self.structure.buried_ligand(index, center);
+            if !ligand.iter().any(|&i| eligible(i) && mask[i]) {
+                for i in ligand {
+                    mask[i] = false;
+                }
             }
         }
         group.count = mask.iter().filter(|&&b| b).count();
@@ -253,6 +270,52 @@ mod tests {
         assert!(s.selection.is_empty());
         assert_eq!(s.structure.atoms, original.atoms);
         assert_eq!(start, (s.state_id, s.geometry_state_id, s.undo_stack.len()));
+    }
+
+    #[test]
+    fn ligand_and_atom_picks_agree_when_hydrogens_are_excluded() {
+        let mut m = Structure::empty();
+        let fe = m.add_atom("Fe", [0.; 3], None);
+        let n = m.add_atom("N", [2., 0., 0.], Some(fe));
+        let h = m.add_atom("H", [2., 1., 0.], Some(n));
+        let c = m.add_atom("C", [3., -1., 0.], Some(n));
+        let o = m.add_atom("O", [-2., 0., 0.], Some(fe));
+        let hydride = m.add_atom("H", [0., 0., -1.6], Some(fe));
+        let mut s = Studio::new(None, m, None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        act(&mut s, Action::ToggleBuriedIncludeH);
+        let all = s.buried_volume_result().unwrap();
+        let atom = || Action::PickBuried(Some(BuriedPick::Atom));
+        let ligand = || Action::PickBuried(Some(BuriedPick::Ligand));
+        act(&mut s, atom());
+        for i in [n, c] {
+            act(&mut s, Action::SelectAtomFromList(i));
+        }
+        assert_eq!(s.solid_angle_result().unwrap().count, 2);
+        act(&mut s, ligand());
+        act(&mut s, Action::SelectAtomFromList(n));
+        assert!(s.active_contributors().is_none());
+        assert_eq!(s.buried_volume_result().unwrap(), all);
+
+        // The ligand still owns its H if Include H is turned back on.
+        act(&mut s, Action::SelectAtomFromList(h));
+        act(&mut s, Action::ToggleBuriedIncludeH);
+        assert_eq!(s.solid_angle_result().unwrap().count, 3);
+        act(&mut s, Action::ToggleBuriedIncludeH);
+        act(&mut s, atom());
+        act(&mut s, Action::SelectAtomFromList(o));
+        act(&mut s, Action::SelectAtomFromList(n));
+        assert!(s.active_contributors().unwrap().picked[h]);
+        act(&mut s, Action::SelectAtomFromList(c));
+        let remaining = s.active_contributors().unwrap();
+        assert_eq!(remaining.count, 1);
+        assert!(remaining.picked[o]);
+        act(&mut s, Action::SelectAtomFromList(o));
+        assert!(s.active_contributors().is_none());
+        act(&mut s, ligand());
+        act(&mut s, Action::SelectAtomFromList(hydride));
+        assert!(s.active_contributors().is_none());
+        assert!(s.status.contains("Include H"));
     }
 
     #[test]
