@@ -63,6 +63,8 @@ pub(super) struct StaleCache {
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Show(Display),
+    /// A Structure button that moves to a different inspector page or section.
+    ShowAndFocus(Display, &'static str),
     Update,
     Regenerate,
     /// Show as 2D, the drawing flattened from the model as it is turned now.
@@ -160,6 +162,12 @@ impl App {
     pub(super) fn models3d_action(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Show(display) => self.show_model(display),
+            Action::ShowAndFocus(display, label) => {
+                let change = self.models3d_action(self.show_as(display));
+                let focus =
+                    reshiki::accessibility::FocusControl::new(format!("structure-show-{label}"));
+                change.chain(iced::advanced::widget::operate(focus).discard())
+            }
             Action::Update => self.regenerate_model(false),
             Action::Regenerate => self.regenerate_model(true),
             Action::Set(setting) => {
@@ -1431,16 +1439,12 @@ impl App {
         let visible = index
             .and_then(|i| self.tab.doc.models.get(i))
             .is_some_and(|model| model.display != Display::TwoD);
-        let id = if visible {
-            "model-open-studio-3d"
-        } else if self.only_chemical_atoms_selected() {
-            "structure-open-studio-3d"
-        } else {
+        if !visible && !self.only_chemical_atoms_selected() {
             return None;
-        };
+        }
         Some(
             reshiki::accessibility::button(
-                id,
+                "structure-open-studio-3d",
                 EDIT_MODEL,
                 text(EDIT_MODEL).size(12).width(Length::Fill).center(),
             )
@@ -1501,6 +1505,11 @@ impl App {
                         .then(|| {
                             Message::Models3d(if active {
                                 Action::Unchanged
+                            } else if model.is_some_and(|m| m.cell.is_some())
+                                || self.tab.inspector_ui.model_controls
+                                || self.selected_model_view().is_some()
+                            {
+                                Action::ShowAndFocus(display, label)
                             } else {
                                 self.show_as(display)
                             })

@@ -1407,18 +1407,6 @@ impl App {
         if crystal_first && let Some(section) = self.structure_section() {
             body = body.push(section);
         }
-        if model.is_some_and(|model| model.display == reshiki::models3d::Display::ThreeD) {
-            body = body.push(
-                super::workspace::accessible_command(
-                    "model-controls-open",
-                    "Open the selected 3D model's controls",
-                    "3D model controls…",
-                )
-                .width(Length::Fill)
-                .style(crate::appearance::secondary)
-                .on_press(Message::InspectorAction(Action::ModelControls(true))),
-            );
-        }
         if let Some(piece) = self.piece_card() {
             body = body.push(piece);
         }
@@ -1471,6 +1459,20 @@ impl App {
             && let Some(section) = self.structure_section()
         {
             body = body.push(section);
+        }
+        // Leave the display buttons in place and in view through switches,
+        // including Undo and Redo, when the 3D shortcut appears or disappears.
+        if model.is_some_and(|model| model.display == reshiki::models3d::Display::ThreeD) {
+            body = body.push(
+                super::workspace::accessible_command(
+                    "model-controls-open",
+                    "Open the selected 3D model's controls",
+                    "3D model controls…",
+                )
+                .width(Length::Fill)
+                .style(crate::appearance::secondary)
+                .on_press(Message::InspectorAction(Action::ModelControls(true))),
+            );
         }
         if let Some(section) = self.model_section() {
             body = body.push(section);

@@ -561,6 +561,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 super::models3d::Action::Generated(..)
                 | super::models3d::Action::ParentNamed(..) => Some(Completion::Models3d),
                 super::models3d::Action::Show(..)
+                | super::models3d::Action::ShowAndFocus(..)
                 | super::models3d::Action::Update
                 | super::models3d::Action::Regenerate
                 | super::models3d::Action::Set(..)

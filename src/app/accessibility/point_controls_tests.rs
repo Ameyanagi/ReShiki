@@ -83,6 +83,7 @@ impl Ui {
         self.assert_focused(app, id);
     }
 
+    #[track_caller]
     fn assert_focused(&mut self, app: &App, id: &str) {
         let snapshot = self.snapshot(app);
         let focused: Vec<_> = snapshot.nodes.iter().filter(|node| node.focused).collect();
@@ -1477,14 +1478,9 @@ async fn returning_from_studio_keeps_the_same_visible_edit_action() {
         app.tab.doc.models[0].display = display;
         app.set_selection(vec![a, b]);
         let tree = ui.snapshot(&app);
-        let button = tree
-            .nodes
-            .iter()
-            .find(|n| n.id == "model-open-studio-3d")
-            .unwrap();
+        let button = tree.nodes.iter().find(|n| n.id == edit.id).unwrap();
         assert_eq!(button.visible_bounds, Some(target), "{display:?}");
         assert_eq!(button.name, edit.name);
-        assert!(!tree.nodes.iter().any(|n| n.id == edit.id));
         let message = ui
             .click_at(&app, target.center())
             .into_iter()
@@ -1494,6 +1490,86 @@ async fn returning_from_studio_keeps_the_same_visible_edit_action() {
         assert_eq!(app.tab.id, studio);
         assert_eq!(app.strip().count(), 2);
         app.select_tab(app.tab_index(drawing).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn structure_display_switch_keeps_focus_through_history() {
+    use reshiki::models3d::Display;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.tab.busy = false;
+    app.resize_inspector(260.);
+    let (doc, atoms, _) = crate::canvas::tilt::shown(Display::Both);
+    app.tab.doc = doc;
+    app.set_selection(atoms.to_vec());
+    for (label, display) in [
+        ("3D", Display::ThreeD),
+        ("2D", Display::TwoD),
+        ("3D", Display::ThreeD),
+        ("Both", Display::Both),
+    ] {
+        let id = format!("structure-show-{label}");
+        ui.focus(&app, &id);
+        let previous = app.tab.doc.models[0].display;
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        assert_eq!(app.tab.doc.models[0].display, display);
+        ui.assert_focused(&app, &id);
+        ui.undo(&mut app);
+        assert_eq!(app.tab.doc.models[0].display, previous);
+        ui.assert_focused(&app, &id);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.tab.doc.models[0].display, display);
+        ui.assert_focused(&app, &id);
+        let edit = "structure-open-studio-3d";
+        ui.focus(&app, edit);
+        ui.undo(&mut app);
+        ui.assert_focused(&app, edit);
+        let _ = app.update(Message::Redo);
+        ui.assert_focused(&app, edit);
+    }
+}
+
+#[tokio::test]
+async fn structure_display_switch_follows_the_control_between_pages() {
+    use reshiki::models3d::Display;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.tab.busy = false;
+    let (doc, [a, _], _) = crate::canvas::tilt::shown(Display::Both);
+    app.tab.doc = doc;
+    assert!(app.select_model_view(a));
+    for (id, display) in [
+        ("structure-show-3D", Display::ThreeD),
+        ("structure-show-2D", Display::TwoD),
+        ("structure-show-Both", Display::Both),
+    ] {
+        if display == Display::TwoD {
+            app.tab.inspector_ui.model_controls = true;
+        }
+        if display == Display::Both {
+            app.tab.inspector_ui.model_controls = false;
+            app.tab.doc = reshiki::crystal::read(
+                "cif",
+                include_str!("../../../tests/fixtures/crystal/nacl.cif"),
+            )
+            .unwrap()
+            .0;
+            app.tab.doc.models[0].display = Display::TwoD;
+            app.set_selection(vec![app.tab.doc.atoms[0].id]);
+        }
+        ui.focus(&app, id);
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        assert_eq!(app.tab.doc.models[0].display, display, "{id}");
+        ui.assert_focused(&app, id);
     }
 }
 
@@ -1519,7 +1595,6 @@ async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_key
     app.set_selection(vec![a, b, c]);
 
     let edit = "structure-open-studio-3d";
-    let shown = "model-open-studio-3d";
     app.tab.busy = true;
     let tree = ui.snapshot(&app);
     assert!(tree.nodes.iter().any(|n| n.id == edit && !n.enabled));
@@ -1531,7 +1606,6 @@ async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_key
         assert_eq!(button.name, "Edit in 3D");
         assert_eq!(button.role, Role::Button);
         assert!(button.enabled);
-        assert!(!tree.nodes.iter().any(|n| n.id == shown));
         ui.focus(&app, "inspector-tab-Export");
         ui.tab(&app, false);
         ui.assert_focused(&app, edit);
@@ -1559,8 +1633,7 @@ async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_key
         } else {
             assert_eq!(model.display, Display::Both);
             let tree = ui.snapshot(&app);
-            assert!(tree.nodes.iter().any(|n| n.id == shown && n.enabled));
-            assert!(!tree.nodes.iter().any(|n| n.id == edit));
+            assert!(tree.nodes.iter().any(|n| n.id == edit && n.enabled));
             ui.focus(&app, "structure-show-2D");
             let _ = app.update(ui.activate_focused(&app));
             assert_eq!(app.tab.doc.models[0].display, Display::TwoD);
