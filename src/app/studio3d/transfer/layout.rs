@@ -65,6 +65,96 @@ pub(super) fn drawing_sites(
     drawing
 }
 
+/// A paste or an empty-space placement has no bond back to the retained
+/// drawing. Keep each such component intact, including the spacing between
+/// multiple pasted molecules, while clearing the ink already on the sheet.
+pub(super) fn separate_fragments(
+    doc: &mut Document,
+    before: &Document,
+    ids: &[u64],
+    existing: &HashSet<u64>,
+    saved: Option<&mut Drawn>,
+    frame: Option<(Point, Point)>,
+) {
+    let added: HashSet<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !existing.contains(id))
+        .collect();
+    if added.is_empty() || added.len() == ids.len() {
+        return;
+    }
+    let mut movable = HashSet::new();
+    let mut obstacles = Vec::new();
+    for group in reshiki::molecule_names::components(doc, doc.atoms.iter().map(|a| a.id)) {
+        if group.iter().all(|id| added.contains(id)) {
+            movable.extend(group);
+        } else {
+            obstacles.push(group);
+        }
+    }
+    if movable.is_empty() {
+        return;
+    }
+    // A newly bonded oxygen can read OH only after the edit is reconciled.
+    // Measure the label that will actually be visible after the commit.
+    reshiki::atom_labels::refresh::refresh_hydrogens(before, doc);
+    obstacles.extend(doc.annotations.iter().map(|a| vec![a.id]));
+    obstacles.extend(doc.arrows.iter().map(|a| vec![a.id]));
+    obstacles.extend(doc.graphics.iter().map(|g| vec![g.id]));
+    obstacles.push(movable.iter().copied().collect());
+    let offset = |paper: &Document| {
+        let mut bounds = reshiki::scene::selections_bounds(paper, &obstacles);
+        let Some((left, right)) = bounds.pop().flatten() else {
+            return 0.;
+        };
+        let gap = paper.drawing_style.bond_length_world;
+        let mut occupied: Vec<_> = bounds
+            .into_iter()
+            .flatten()
+            .chain(frame)
+            .filter(|(lo, hi)| left.y < hi.y + gap && right.y > lo.y - gap)
+            .collect();
+        occupied.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        let mut dx = 0.;
+        for (lo, hi) in occupied {
+            if right.x + dx <= lo.x - gap {
+                break;
+            }
+            dx = dx.max(hi.x + gap - left.x);
+        }
+        dx
+    };
+    let dx = offset(doc);
+    for atom in &mut doc.atoms {
+        if movable.contains(&atom.id) {
+            atom.position.x += dx;
+        }
+    }
+    if let Some(saved) = saved {
+        // A flattened chain may be much shorter than its original drawing.
+        // Exchange just the positions while measuring, keeping potentially
+        // large model surfaces and pictures in place.
+        let mut positions: HashMap<_, _> =
+            saved.atoms.iter_mut().map(|(id, p, ..)| (*id, p)).collect();
+        let mut exchange = |paper: &mut Document| {
+            for atom in &mut paper.atoms {
+                if let Some(p) = positions.get_mut(&atom.id) {
+                    std::mem::swap(&mut atom.position, *p);
+                }
+            }
+        };
+        exchange(doc);
+        let dx = offset(doc);
+        exchange(doc);
+        for (id, p, ..) in &mut saved.atoms {
+            if movable.contains(id) {
+                p.x += dx;
+            }
+        }
+    }
+}
+
 /// Plan against one 2D layout at a time. A saved drawing can face in the
 /// opposite direction from the current projection. Unplaced atoms must not
 /// influence the choice of a free direction, even on a subsequent Redo.

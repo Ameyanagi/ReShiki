@@ -2505,6 +2505,161 @@ fn flat_edit_in_3d_targets_the_whole_clicked_molecule_and_reuses_its_atoms() {
     assert_eq!(doc.models[1].display, reshiki::models3d::Display::Both);
 }
 
+fn copy_linked_octane() -> (App, Document) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let length = doc.drawing_style.bond_length_world;
+    let ids: Vec<_> = (0..8)
+        .map(|i| {
+            doc.add_atom(
+                "C",
+                Point::new(i as f32 * length * 0.8660254, (i % 2) as f32 * length * 0.5),
+            )
+        })
+        .collect();
+    for pair in ids.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let before = doc.clone();
+    app.set_selection(vec![ids[0]]);
+    for action in [
+        Action::OpenLinkedFromSelection,
+        Action::ClearSelection,
+        Action::CopyCluster,
+    ] {
+        let _ = app.studio3d_action(action);
+        assert!(!app.error, "{}", app.status);
+    }
+    (app, before)
+}
+
+#[test]
+fn linked_paste_keeps_two_octanes_apart_and_undo_restores_the_original_chain() {
+    use crate::app::Message;
+    let (mut app, before) = copy_linked_octane();
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::PasteCluster);
+    let pose = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .structure
+        .atoms
+        .iter()
+        .filter(|a| a.element == "C")
+        .map(|a| a.xyz.map(|v| v as f32))
+        .collect::<Vec<_>>();
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 1, "{}", app.status);
+    assert_eq!(doc.atoms.len(), 16);
+    assert_eq!(doc.bonds.len(), 14);
+    for atom in &before.atoms {
+        assert_eq!(doc.atom(atom.id).unwrap().position, atom.position);
+    }
+    let gap = doc.atoms[8].position.x - doc.atoms[7].position.x;
+    assert!(
+        gap >= doc.drawing_style.bond_length_world - 0.001,
+        "gap {gap}"
+    );
+    assert_eq!(
+        doc.models[0]
+            .atoms
+            .iter()
+            .map(|a| a.xyz)
+            .collect::<Vec<_>>(),
+        pose
+    );
+    let updated = doc.clone();
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, updated);
+    app.select_tab(app.tab_index(studio).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.atoms, updated.atoms);
+    assert_eq!(app.tab.doc.models.len(), 1);
+}
+
+#[test]
+fn cross_tab_paste_clears_labels_and_the_original_drawing_after_flattening() {
+    use reshiki::models3d::{self, Drawn, Layout};
+    let (mut app, _) = copy_linked_octane();
+    app.add_tab();
+    let doc = &mut app.tab.doc;
+    let c = doc.add_atom("C", Point::new(-120., 0.));
+    let o = doc.add_atom("O", Point::new(120., 0.));
+    doc.add_bond(c, o, 1, "plain");
+    app.set_selection(vec![c]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &mut app.tab.doc;
+    let saved = Drawn::of(doc, &doc.models[0]);
+    doc.atom_mut(c).unwrap().position.x = -21.;
+    doc.atom_mut(o).unwrap().position.x = 21.;
+    doc.models[0].drawn = Some(saved.kept(doc, &doc.models[0]));
+    doc.models[0].layout = Layout::View;
+    app.set_selection(vec![o]);
+    for action in [
+        Action::OpenLinkedFromSelection,
+        Action::PasteCluster,
+        Action::SendTo2d,
+    ] {
+        let _ = app.studio3d_action(action);
+        assert!(!app.error, "{}", app.status);
+    }
+    let doc = &mut app.tab.doc;
+    assert_eq!(doc.models.len(), 1);
+    assert_eq!(doc.atoms.len(), 10);
+    for right in [21., 120.] {
+        if right == 120. {
+            assert!(models3d::restore_drawing(doc, 0));
+        }
+        assert_eq!(doc.atom(o).unwrap().position.x, right);
+        let (_, hi) = reshiki::scene::atom_label_bounds(doc.atom(o).unwrap(), doc).unwrap();
+        assert!(
+            doc.atoms[2..]
+                .iter()
+                .all(|a| a.position.x - hi.x >= doc.drawing_style.bond_length_world - 0.001)
+        );
+    }
+}
+
+#[test]
+fn a_separate_group_clears_the_chain_without_moving_a_bonded_branch() {
+    use super::super::structure::FragmentKind;
+    let (mut app, [a, _, _, _]) = linked_chain();
+    app.set_selection(vec![a]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.active_fragment = FragmentKind::Hydroxyl;
+    let hydrogen = studio.structure.adjacency()[0]
+        .iter()
+        .copied()
+        .find(|&i| studio.structure.atoms[i].element == "H")
+        .unwrap();
+    studio.place_fragment(Some(hydrogen), [0.; 3]);
+    studio.active_fragment = FragmentKind::Phenyl;
+    studio.place_fragment(None, [5., 0., 0.]);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 1, "{}", app.status);
+    let length = doc.drawing_style.bond_length_world;
+    let branch = &doc.atoms[4];
+    assert!(doc.bond_between(a, branch.id).is_some());
+    assert!((branch.position.distance(doc.atom(a).unwrap().position) - length).abs() < 0.001);
+    let chain = reshiki::molecule_names::component(doc, a);
+    let ring = reshiki::molecule_names::component(doc, doc.atoms[5].id);
+    assert_eq!((chain.len(), ring.len()), (5, 6));
+    let bounds = reshiki::scene::selections_ink_bounds(doc, &[chain, ring]);
+    let [Some((_, right)), Some((left, _))] = bounds.as_slice() else {
+        panic!("missing ink");
+    };
+    assert!(left.x - right.x >= length - 0.001);
+}
+
 #[test]
 fn linked_fragment_add_and_delete_update_one_model_with_one_undo_each() {
     use reshiki::models3d::{self, Display};

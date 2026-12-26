@@ -1565,14 +1565,15 @@ impl App {
         model.look = look;
         model.size = 190.0;
         let inserted_model_idx = replace.unwrap_or(self.tab.doc.models.len());
-        if let Some(old) = replace.and_then(|i| before.models.get(i)) {
+        let previous = replace.and_then(|i| before.models.get(i));
+        let mut drawn = None;
+        if let Some(old) = previous {
             model.display = old.display;
             model.size = old.size;
             model.manual_frame = old.manual_frame;
             model.layout = old.layout;
-            model.drawn = models3d::Drawn::combined(&self.tab.doc, &model, [old])
-                .map(|drawing| drawing.kept(&self.tab.doc, &model));
-            if let Some(saved) = &mut model.drawn {
+            drawn = models3d::Drawn::combined(&self.tab.doc, &model, [old]);
+            if let Some(saved) = &mut drawn {
                 let positions = attached_positions(&self.tab.doc, Some(saved));
                 for (id, point, ..) in &mut saved.atoms {
                     if let Some(&position) = positions.get(id) {
@@ -1586,10 +1587,22 @@ impl App {
             model.depth_fade = old.depth_fade;
             model.perspective = old.perspective;
         }
+        if !is_periodic && !existing.is_empty() {
+            let frame = previous
+                .filter(|m| m.manual_frame && m.display == Display::Both)
+                .and_then(|m| models3d::frame_with_panels(&before, m));
+            layout::separate_fragments(
+                &mut self.tab.doc,
+                &before,
+                &new_ids,
+                &existing,
+                drawn.as_mut(),
+                frame,
+            );
+        }
+        model.drawn = drawn.map(|drawing| drawing.kept(&self.tab.doc, &model));
         self.tab.doc.models.insert(inserted_model_idx, model);
-        if let Some(center) =
-            replace.and_then(|i| models3d::frame_origin(&before, before.models.get(i)?))
-        {
+        if let Some(center) = previous.and_then(|m| models3d::frame_origin(&before, m)) {
             models3d::keep_place(&mut self.tab.doc, inserted_model_idx, center);
         } else if !existing.is_empty() {
             models3d::set_display(&mut self.tab.doc, inserted_model_idx, Display::Both);

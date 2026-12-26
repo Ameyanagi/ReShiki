@@ -435,6 +435,98 @@ fn nmr_camera() -> Camera {
 }
 
 #[test]
+fn nmr_assignments_follow_the_linked_model_display_without_a_new_prediction() {
+    use reshiki::models3d::{self, Display, ForceField, Model3d, Placed};
+    let (mut doc, report) = nmr_drawing();
+    let sites = doc
+        .atoms
+        .iter()
+        .map(|atom| Placed {
+            id: atom.id,
+            xyz: [atom.position.x / 30., -atom.position.y / 30., 0.],
+        })
+        .collect();
+    doc.models
+        .push(Model3d::new(&doc, sites, vec![], ForceField::Mmff94s));
+    let mut cache = SceneCache::default();
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let labels = |cache: &mut SceneCache, doc: &Document| {
+        cache.nmr_assignments(doc, nmr_context(&report), nmr_camera(), bounds)
+    };
+    let visible = labels(&mut cache, &doc);
+    assert!(!visible.is_empty());
+    assert!(models3d::set_display(&mut doc, 0, Display::ThreeD));
+    assert!(labels(&mut cache, &doc).is_empty());
+    assert!(
+        super::super::nmr::placements(&doc, nmr_context(&report), nmr_camera(), bounds).is_empty()
+    );
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    assert_eq!(labels(&mut cache, &doc).len(), visible.len());
+}
+
+#[test]
+fn nmr_cache_respects_the_precision_of_the_active_nucleus() {
+    let (doc, mut report) = nmr_drawing();
+    let mut cache = SceneCache::default();
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let labels = |cache: &mut SceneCache, report: &reshiki::nmr::Report| {
+        cache.nmr_assignments(
+            &doc,
+            nmr::Context {
+                mode: nmr::LabelMode::Shift,
+                ..nmr_context(report)
+            },
+            nmr_camera(),
+            bounds,
+        )
+    };
+    let carbon = labels(&mut cache, &report);
+    report.nucleus = reshiki::nmr::Nucleus::H1;
+    let hydrogen = labels(&mut cache, &report);
+    assert_ne!(carbon[0].text, hydrogen[0].text);
+    assert_eq!(
+        hydrogen.as_ref(),
+        nmr::placements(
+            &doc,
+            nmr::Context {
+                mode: nmr::LabelMode::Shift,
+                ..nmr_context(&report)
+            },
+            nmr_camera(),
+            bounds
+        )
+    );
+}
+
+#[test]
+fn nmr_pan_and_zoom_reuse_world_ink_until_the_drawing_or_fonts_change() {
+    let (mut doc, report) = nmr_drawing();
+    let cache = RefCell::new(SceneCache::default());
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let context = nmr_context(&report);
+    let mut camera = nmr_camera();
+    {
+        let _frame = Frame::begin(&cache, &doc);
+        let mut cache = cache.borrow_mut();
+        let first = cache.nmr_assignments(&doc, context, camera, bounds);
+        camera.center.x += 22.;
+        camera.zoom *= 1.2;
+        let moved = cache.nmr_assignments(&doc, context, camera, bounds);
+        assert_ne!(first[0].anchor, moved[0].anchor);
+        assert_eq!(cache.nmr.ink_builds, 1);
+        // Simulate the next draw after a font change without registering a
+        // global test font in other threads.
+        cache.model_fonts = usize::MAX;
+    }
+    let mut cache = cache.into_inner();
+    let _ = cache.nmr_assignments(&doc, context, camera, bounds);
+    assert_eq!(cache.nmr.ink_builds, 2);
+    doc.atoms[0].position.x += 5.;
+    let _ = cache.nmr_assignments(&doc, context, camera, bounds);
+    assert_eq!(cache.nmr.ink_builds, 3);
+}
+
+#[test]
 fn moved_atoms_invalidate_nmr_placements_without_changing_the_report() {
     let (mut doc, report) = nmr_drawing();
     let mut cache = SceneCache::default();

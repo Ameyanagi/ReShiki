@@ -110,11 +110,15 @@ impl Drop for Frame<'_> {
 
 #[derive(Default)]
 struct NmrCache {
+    ink: Option<nmr::Ink>,
+    #[cfg(test)]
+    ink_builds: usize,
     entry: Option<(NmrKey, Rc<[nmr::Assignment]>)>,
     widths: nmr::WidthMemo,
 }
 
 struct NmrKey {
+    nucleus: reshiki::nmr::Nucleus,
     rows: Vec<(u64, Option<u64>)>,
     mode: nmr::LabelMode,
     camera: [u32; 3],
@@ -149,6 +153,7 @@ impl NmrKey {
 
     fn matches(&self, context: nmr::Context<'_>, camera: Camera, bounds: Rectangle) -> bool {
         self.mode == context.mode
+            && self.nucleus == context.report.nucleus
             && self.camera == Self::camera(camera)
             && self.bounds == Self::bounds(bounds)
             && self.rows.iter().copied().eq(Self::rows(context))
@@ -170,6 +175,11 @@ impl SceneCache {
         // Orbital captions affect panel positions and the selection outline.
         let fonts = reshiki::style::font_generation();
         if changed || self.model_fonts != fonts {
+            self.nmr.ink = None;
+            self.nmr.entry = None;
+            if self.model_fonts != fonts {
+                self.nmr.widths = nmr::WidthMemo::default();
+            }
             self.model_fonts = fonts;
             self.model_frames = None;
             self.model_hit = None;
@@ -207,7 +217,6 @@ impl SceneCache {
             self.whole = false;
             self.copy = None;
             self.guides = None;
-            self.nmr.entry = None;
             self.scissors = None;
             self.foreground_orbital = None;
             self.ring_interiors = None;
@@ -666,15 +675,36 @@ impl SceneCache {
             return assignments.clone();
         }
         let key = NmrKey {
+            nucleus: context.report.nucleus,
             rows: NmrKey::rows(context).collect(),
             mode: context.mode,
             camera: NmrKey::camera(camera),
             bounds: NmrKey::bounds(bounds),
         };
-        let assignments: Rc<[nmr::Assignment]> =
-            nmr::memoized_placements(doc, context, camera, bounds, &mut self.nmr.widths).into();
+        let scene = self.scene(doc);
+        let ink = self.nmr.ink.get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.nmr.ink_builds += 1;
+            }
+            nmr::Ink::new(doc, &scene)
+        });
+        let assignments: Rc<[nmr::Assignment]> = ink
+            .placements(context, camera, bounds, &mut self.nmr.widths)
+            .into();
         self.nmr.entry = Some((key, assignments.clone()));
         assignments
+    }
+
+    // A transient drawing owns its geometry, but can share text measurements.
+    pub fn nmr_preview(
+        &mut self,
+        ink: &nmr::Ink,
+        context: nmr::Context<'_>,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Vec<nmr::Assignment> {
+        ink.placements(context, camera, bounds, &mut self.nmr.widths)
     }
 
     pub fn foreground_orbital(&mut self, doc: &Document) -> bool {

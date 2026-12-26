@@ -422,6 +422,7 @@ impl MoleculeCanvas<'_> {
                 reshiki::scene::primitives(preview)
             }
         };
+        let mut preview_ink = None;
         if let Some(fragment) = fragment {
             self.reserve_result_label_ink(frame, &fragment.remainder.scene, self.camera, bounds);
             if !self.reviewing_pair && fragment.figure.is_none() {
@@ -511,6 +512,14 @@ impl MoleculeCanvas<'_> {
             if let Some(after) = &fragment.after {
                 draw_band(frame, after);
             }
+            if self.nmr.is_some() {
+                let mut ink = super::nmr::Ink::new(preview, &fragment.remainder.scene);
+                for band in [&fragment.peers, &fragment.after].into_iter().flatten() {
+                    ink.add_strokes(&band.scene, World::default());
+                }
+                ink.add_strokes(&fragment.scene, fragment.shift.unwrap_or_default());
+                preview_ink = Some(ink);
+            }
         } else if let Some(camera) = cached_camera {
             let animation = self
                 .graphics
@@ -599,6 +608,7 @@ impl MoleculeCanvas<'_> {
                 );
             }
             let scene = record.whole.get_or_init(|| full_scene().into());
+            preview_ink = self.nmr.map(|_| super::nmr::Ink::new(preview, scene));
             self.reserve_result_label_ink(frame, scene, self.camera, bounds);
             draw_primitives(frame, scene, self.camera, bounds, 0.);
         } else {
@@ -611,16 +621,15 @@ impl MoleculeCanvas<'_> {
                     &nmr_ids,
                 );
             }
-            if rotating || self.result_label.is_some() {
-                let scene = full_scene();
-                if rotating {
-                    rotation_ink = reshiki::scene::label_ink_boxes(&scene);
-                }
-                self.reserve_result_label_ink(frame, &scene, self.camera, bounds);
-                draw_primitives(frame, &scene, self.camera, bounds, 0.);
-            } else {
-                draw_primitives(frame, &full_scene(), self.camera, bounds, 0.);
+            let scene = full_scene();
+            preview_ink = self.nmr.map(|_| super::nmr::Ink::new(preview, &scene));
+            if rotating {
+                rotation_ink = reshiki::scene::label_ink_boxes(&scene);
             }
+            if self.result_label.is_some() {
+                self.reserve_result_label_ink(frame, &scene, self.camera, bounds);
+            }
+            draw_primitives(frame, &scene, self.camera, bounds, 0.);
         }
         if let Some(drawing) = bond_preview {
             draw_document(frame, drawing, self.camera, bounds);
@@ -635,8 +644,17 @@ impl MoleculeCanvas<'_> {
         {
             frame.split();
         }
-        let nmr_cache = (cached_camera.is_some() && translation.is_none()).then_some(&state.scene);
-        self.draw_nmr_assignments(frame, preview, selected, bounds, nmr_cache);
+        if let Some(context) = self.nmr {
+            let mut cache = state.scene.borrow_mut();
+            if let Some(camera) = cached_camera {
+                // For a whole-sheet drag the same shifted camera paints both layers.
+                let labels = cache.nmr_assignments(self.doc, context, camera, bounds);
+                super::nmr::draw_assignments(frame, selected, &labels);
+            } else if let Some(ink) = preview_ink {
+                let labels = cache.nmr_preview(&ink, context, self.camera, bounds);
+                super::nmr::draw_assignments(frame, selected, &labels);
+            }
+        }
         self.draw_outdated_models(state, frame, preview, bounds);
         self.draw_path_animation_bars(frame, state, bounds);
         draw_bond_changes(frame, preview, &self.bond_changes, self.camera, bounds);
