@@ -613,6 +613,11 @@ the first metal atom or, if there is no metal, the first atom. Choose
   angles. The quadrant labels stay fixed as you rotate. Use **Fit** to bring
   the sphere back into view.
 
+While you drag the radius slider, the map and percentages update at each
+step. The sphere and model stay at full detail as you rotate the view or
+adjust the radius. These controls leave the structure and its Undo history
+unchanged.
+
 The map faces away from the average direction of nearby atoms. Changing the
 center, radius or hydrogen setting can change this direction. Choose
 **Match map** again to align with the new map. The overlay is a viewing

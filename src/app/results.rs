@@ -796,6 +796,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ToggleBuriedVolume
                 | Action::AlignBuriedVolume
                 | Action::SetBuriedRadius(..)
+                | Action::SlideBuriedRadius(..)
                 | Action::ToggleBuriedIncludeH
                 | Action::SnapshotReferenceOverlay
                 | Action::ImportReferenceOverlay

@@ -119,6 +119,7 @@ impl Viewport<'_> {
         if let Some(projection) = self.projection(state, bounds, turning) {
             let scene = &projection.scene;
             let light_halo = turning
+                && self.buried_volume.is_none()
                 && matches!(state.drag, Some(DragMode::Orbit))
                 && scene.geometry.sites.len() >= super::LARGE_SCENE_SITES;
             if !self.polyhedra.is_empty() {
@@ -216,32 +217,37 @@ impl Viewport<'_> {
                     );
                 }
             }
+            // Batch the translucent image after the model tiles, then put
+            // the wire arcs with the guides, ahead of element labels.
+            if let Some(pose) = self.shaded_pose(state, scene) {
+                let draw_model = |frame: &mut Frame| {
+                    pose.image.draw_tiled(
+                        frame,
+                        projection.screen(pose.lo.x, pose.lo.y),
+                        projection.px_per_unit,
+                        bounds,
+                        self.canvas_theme,
+                    )
+                };
+                if let Some(volume) = &self.buried_volume {
+                    state.buried.draw(
+                        [&mut frame, &mut guides],
+                        volume,
+                        &projection,
+                        &pose,
+                        dark,
+                        draw_model,
+                    );
+                } else {
+                    draw_model(&mut frame);
+                }
+            }
             if self.label_mode != LabelMode::None {
                 for (p, label, font) in self.atom_labels(&atoms, &projection, bounds.size()) {
                     draw_halo_label(&mut guides, p, &label, font, dark, light_halo);
                 }
             }
-
-            // Order the model, the translucent volume and the labels separately.
-            // The volume tests its front surfaces against the painted pose.
-            let pose = self.shaded_pose(state, scene);
-            if let Some(pose) = &pose {
-                pose.image.draw_tiled(
-                    &mut frame,
-                    projection.screen(pose.lo.x, pose.lo.y),
-                    projection.px_per_unit,
-                    bounds,
-                    self.canvas_theme,
-                );
-            }
             layers.push(frame.into_geometry());
-            if let (Some(volume), Some(pose)) = (&self.buried_volume, &pose) {
-                let mut overlay = Frame::new(renderer, bounds.size());
-                state
-                    .buried
-                    .draw(&mut overlay, volume, &projection, pose, dark, turning);
-                layers.push(overlay.into_geometry());
-            }
             frame = guides;
 
             // Draw the exact pose Apply will commit, including isolated metal

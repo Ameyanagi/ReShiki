@@ -43,6 +43,8 @@ The library is split into workspace crates. Each crate depends only on the crate
 6. `reshiki` library (`src/lib.rs`): a facade that re-exports the moved modules at their existing `reshiki::<module>` paths, plus the Codex assistant client and its preferences, clipboard, printing, updates, hotkeys, Office and accessibility services, [chemical names](#chemical-names) (`naming`), EMF import (`metafile`), the [worker modes](#worker-modes) (`workers`) and the experimental `reshiki --cli` commands.
 7. `reshiki` executable (`src/main.rs`, `src/launch.rs`, `src/session.rs`, `src/app/`, `src/canvas/`, and `src/desktop/` on Windows and Linux): the Iced application, and the headless `--mcp` and `--cli` modes selected by the first argument.
 
+The Studio inspector also uses `reshiki-buried-volume` (`crates/buried-volume/`). It shares one occupancy grid between the quadrant totals and the depth map. The 3D view clips the ligand surfaces against the model’s projected atoms and bonds. Native builds shade independent rows of the full image in parallel. The browser uses the same calculations on one thread.
+
 Leaf crates depend on no layer crate; only `reshiki-windows` uses another leaf, `reshiki-metafile`, and `reshiki-optimize` uses `reshiki-qcdata`. The crates above use them:
 
 - `reshiki-metafile` (`crates/metafile/`): bounded EMF framing checks and the physical picture size, plus the picture size limits for every format. `reshiki-model` and `native/windows` use it.

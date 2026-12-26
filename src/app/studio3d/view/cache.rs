@@ -78,6 +78,7 @@ pub(in super::super) struct ViewCache {
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
     descriptors: Cached<u64, Option<Arc<MolecularDescriptors>>>,
     sterimol: Cached<(u64, usize, usize), Option<Arc<SterimolResult>>>,
+    buried_center: Cached<u64, Option<usize>>,
     buried_volume: Cached<(u64, usize, u64, bool), Option<Arc<BuriedVolumeResult>>>,
     overlay_alignment: Cached<(u64, u64, bool), Result<Arc<OverlayAlignment>, String>>,
     geometry_series: Cached<(u64, u64, Vec<usize>), Option<Arc<GeometrySeries>>>,
@@ -406,7 +407,17 @@ impl Studio {
         let center = self
             .buried_center_atom
             .filter(|&i| i < s.atoms.len())
-            .or_else(|| analyze::default_buried_center(s, &self.selection))?;
+            .or_else(|| {
+                self.selection
+                    .first()
+                    .copied()
+                    .filter(|&i| i < s.atoms.len())
+            })
+            .or_else(|| {
+                cached(&self.view_cache.buried_center, id, || {
+                    analyze::default_buried_center(s)
+                })
+            })?;
         let key = (
             id,
             center,

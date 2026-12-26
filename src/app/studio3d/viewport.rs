@@ -874,12 +874,14 @@ impl Viewport<'_> {
     }
 
     // Hit tests use the cheap projection alone. Only paint a new pose on a
-    // redraw and reuse it across pointer hover, pan and zoom. Small molecules
-    // keep identical pixels on release. Count crystal copies, too.
+    // redraw and reuse it across pointer hover, pan and zoom. The probe
+    // occludes the exact rendered model, so keep both at full detail
+    // throughout an orbit, including on repeated crystals.
     fn shaded_pose(&self, state: &ViewportState, scene: &CachedNativeScene) -> Option<ShadedPose> {
         let model = scene.doc.models.first()?;
         let orbiting = state.moved && matches!(state.drag, Some(DragMode::Orbit));
         let turning = orbiting
+            && self.buried_volume.is_none()
             && (model.surface.is_some() || scene.geometry.sites.len() >= LARGE_SCENE_SITES);
         let mut h = DefaultHasher::new();
         scene.key.hash(&mut h);

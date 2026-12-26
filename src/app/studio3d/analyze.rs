@@ -605,33 +605,15 @@ pub(super) struct BuriedVolumeResult {
     pub include_hydrogens: bool,
     pub percent_buried: f64,
     pub percent_free: f64,
-    /// Quadrant %V_bur breakdown: [NW, NE, SW, SE].
-    pub quadrants: [f64; 4],
+    pub grid: reshiki_buried_volume::Grid,
     pub origin: [f64; 3],
     /// East, north, and the direction toward the viewer in the quadrant map.
     pub axes: [[f64; 3]; 3],
     /// The same relative centers and squared scaled radii used for the occupancy test.
     pub ligands: Vec<([f64; 3], f64)>,
-    spacing: f64,
-    // The sphere contains at most 34 steps on either side of the origin.
-    samples: Vec<([i8; 3], bool)>,
 }
 
-impl BuriedVolumeResult {
-    /// Cartesian displacements in Å and the occupancy used for the reported percentages.
-    pub fn samples(&self) -> impl Iterator<Item = ([f64; 3], bool)> + '_ {
-        self.samples
-            .iter()
-            .map(|&(index, occupied)| (index.map(|i| f64::from(i) * self.spacing), occupied))
-    }
-}
-
-pub(super) fn default_buried_center(structure: &Structure, selection: &[usize]) -> Option<usize> {
-    if let Some(&first_sel) = selection.first()
-        && first_sel < structure.atoms.len()
-    {
-        return Some(first_sel);
-    }
+pub(super) fn default_buried_center(structure: &Structure) -> Option<usize> {
     structure
         .atoms
         .iter()
@@ -651,7 +633,6 @@ pub(super) fn compute_buried_volume(
         return None;
     }
     let c_xyz = center.xyz;
-    let r2 = sphere_radius_a * sphere_radius_a;
 
     // Collect ligand atoms whose scaled vdW sphere can intersect the coordination sphere.
     // For periodic cells, wrap displacements into the centered unit cell and enumerate all
@@ -734,70 +715,9 @@ pub(super) fn compute_buried_volume(
     };
     let (x_axis, y_axis) = orthonormal_basis(z_axis);
 
-    // Deterministic cubic voxel grid inside the sphere (spacing ~0.22 Å → ~17k points at R=3.5 Å).
-    let spacing = (sphere_radius_a / 16.0).clamp(0.15, 0.30);
-    let half_steps = (sphere_radius_a / spacing).ceil() as i32;
-    let mut samples =
-        Vec::with_capacity((4. * PI / 3. * (sphere_radius_a / spacing).powi(3)).ceil() as usize);
-    let mut q_total = [0_u64; 4];
-    let mut q_buried = [0_u64; 4];
-
-    for ix in -half_steps..=half_steps {
-        let gx = (ix as f64) * spacing;
-        let gx2 = gx * gx;
-        if gx2 > r2 {
-            continue;
-        }
-        for iy in -half_steps..=half_steps {
-            let gy = (iy as f64) * spacing;
-            let gxy2 = gx2 + gy * gy;
-            if gxy2 > r2 {
-                continue;
-            }
-            for iz in -half_steps..=half_steps {
-                let gz = (iz as f64) * spacing;
-                if gxy2 + gz * gz > r2 {
-                    continue;
-                }
-                let p = [gx, gy, gz];
-                let px = dot3(p, x_axis);
-                let py = dot3(p, y_axis);
-                // Quadrant index: 0=NW (x<0, y>=0), 1=NE (x>=0, y>=0), 2=SW (x<0, y<0), 3=SE (x>=0, y<0)
-                let q = match (px >= 0.0, py >= 0.0) {
-                    (false, true) => 0,
-                    (true, true) => 1,
-                    (false, false) => 2,
-                    (true, false) => 3,
-                };
-                if let Some(slot) = q_total.get_mut(q) {
-                    *slot += 1;
-                }
-                let is_buried = lig_atoms.iter().any(|&(a_rel, rad2)| {
-                    let d = sub3(p, a_rel);
-                    dot3(d, d) <= rad2
-                });
-                samples.push(([ix as i8, iy as i8, iz as i8], is_buried));
-                if is_buried && let Some(slot) = q_buried.get_mut(q) {
-                    *slot += 1;
-                }
-            }
-        }
-    }
-
-    let percent_buried = 100.0 * q_buried.iter().sum::<u64>() as f64 / samples.len() as f64;
-    let mut quadrants = [0.0; 4];
-    for q in 0..4 {
-        let qt = q_total.get(q).copied().unwrap_or(0);
-        let qb = q_buried.get(q).copied().unwrap_or(0);
-        if let Some(slot) = quadrants.get_mut(q) {
-            *slot = if qt > 0 {
-                100.0 * (qb as f64) / (qt as f64)
-            } else {
-                0.0
-            };
-        }
-    }
-
+    let axes = [x_axis, y_axis, z_axis];
+    let grid = reshiki_buried_volume::Grid::sample(sphere_radius_a, &lig_atoms, axes);
+    let percent_buried = 100. * grid.buried as f64 / grid.total as f64;
     Some(BuriedVolumeResult {
         center_atom,
         center_label: format!("{}{}", center.display_symbol(), center_atom + 1),
@@ -806,12 +726,10 @@ pub(super) fn compute_buried_volume(
         include_hydrogens,
         percent_buried,
         percent_free: (100.0 - percent_buried).max(0.0),
-        quadrants,
+        grid,
         origin: c_xyz,
-        axes: [x_axis, y_axis, z_axis],
+        axes,
         ligands: lig_atoms,
-        samples,
-        spacing,
     })
 }
 
@@ -2075,19 +1993,39 @@ mod tests {
             (&ethanol, 0, 3.5, true),
             (&ethanol, 0, 3.5, false),
             (&ethanol, 2, 2., true),
+            (&ethanol, 2, 2.3, false),
+            (&ethanol, 0, 4.8, true),
             (&periodic, 1, 6., false),
+            (&periodic, 0, 4.9, true),
         ] {
             let result = compute_buried_volume(structure, center, radius, 1.17, h).unwrap();
             let [east, north, _] = result.axes;
             let mut buried = [0_usize; 4];
             let mut total = [0_usize; 4];
-            for (p, occupied) in result.samples() {
-                assert!(dot3(p, p) <= radius * radius);
-                let q = usize::from(dot3(p, east) >= 0.) + 2 * usize::from(dot3(p, north) < 0.);
-                total[q] += 1;
-                buried[q] += usize::from(occupied);
+            // Independent reference: test every sphere at every sample.
+            let spacing = (radius / 16.).clamp(0.15, 0.30);
+            let limit = (radius / spacing).ceil() as i32;
+            for x in -limit..=limit {
+                for y in -limit..=limit {
+                    for z in -limit..=limit {
+                        let p = [x, y, z].map(|i| f64::from(i) * spacing);
+                        if dot3(p, p) > radius * radius {
+                            continue;
+                        }
+                        let q =
+                            usize::from(dot3(p, east) >= 0.) + 2 * usize::from(dot3(p, north) < 0.);
+                        let occupied = result.ligands.iter().any(|&(center, r2)| {
+                            let delta = sub3(p, center);
+                            dot3(delta, delta) <= r2
+                        });
+                        total[q] += 1;
+                        buried[q] += usize::from(occupied);
+                    }
+                }
             }
-            for (q, percent) in result.quadrants.iter().enumerate() {
+            assert_eq!(result.grid.total, total.iter().sum::<usize>());
+            assert_eq!(result.grid.buried, buried.iter().sum::<usize>());
+            for (q, percent) in result.grid.quadrants.iter().enumerate() {
                 assert_eq!(*percent, 100. * buried[q] as f64 / total[q] as f64);
             }
             assert_eq!(
@@ -2130,7 +2068,7 @@ mod tests {
             vb_pme3.percent_buried,
             vb_co.percent_buried
         );
-        let q_mean = vb_pme3.quadrants.iter().sum::<f64>() / 4.0;
+        let q_mean = vb_pme3.grid.quadrants.iter().sum::<f64>() / 4.0;
         assert!((q_mean - vb_pme3.percent_buried).abs() < 1.5);
     }
 

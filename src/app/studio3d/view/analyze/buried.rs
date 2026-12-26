@@ -2,10 +2,11 @@
 use super::{
     Action, Studio, muted_text, notice_surface, pill_toggle, secondary, semibold, stat_cell,
 };
-use crate::app::studio3d::{analyze::BuriedVolumeResult, structure::dot3};
+use crate::app::studio3d::analyze::BuriedVolumeResult;
 use iced::widget::{Space, canvas, column, container, image::Handle, row, slider, text};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use reshiki::accessibility::{button, image, static_text};
+use reshiki_buried_volume::color;
 use std::{
     cell::RefCell,
     sync::{Arc, Weak},
@@ -55,7 +56,7 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
         .spacing(1)
         .width(49)
     };
-    let [nw, ne, sw, se] = volume.quadrants;
+    let [nw, ne, sw, se] = volume.grid.quadrants;
     let description = format!(
         "Buried volume at {}, radius {:.1} Å. Color shows the occupied fraction of depth. Northwest {nw:.1}%, northeast {ne:.1}%, southwest {sw:.1}%, southeast {se:.1}%.",
         volume.center_label, volume.sphere_radius_a,
@@ -159,9 +160,10 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
             slider(
                 2.0_f64..=6.0_f64,
                 volume.sphere_radius_a,
-                Action::SetBuriedRadius
+                Action::SlideBuriedRadius
             )
-            .step(0.1),
+            .step(0.1)
+            .on_release(Action::EndSliderDrag),
             adjust(true),
         ]
         .spacing(8)
@@ -192,24 +194,6 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
     .into()
 }
 
-// Sequential, increasing luminance from empty (indigo) to filled (gold).
-fn color(fraction: f32) -> [u8; 3] {
-    let t = fraction.clamp(0., 1.) * 4.;
-    let (lo, hi) = match t as u8 {
-        0 => ([28, 42, 79], [39, 98, 155]),
-        1 => ([39, 98, 155], [24, 157, 161]),
-        2 => ([24, 157, 161], [102, 204, 154]),
-        _ => ([102, 204, 154], [255, 223, 122]),
-    };
-    let mix = t - t.floor().min(3.);
-    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * mix).round() as u8;
-    [
-        channel(lo[0], hi[0]),
-        channel(lo[1], hi[1]),
-        channel(lo[2], hi[2]),
-    ]
-}
-
 struct Scale;
 
 impl canvas::Program<Action> for Scale {
@@ -238,8 +222,7 @@ struct DepthMap(Arc<BuriedVolumeResult>);
 
 #[derive(Default)]
 struct MapState {
-    source: RefCell<Weak<BuriedVolumeResult>>,
-    cache: canvas::Cache,
+    image: RefCell<Option<(Weak<BuriedVolumeResult>, Handle)>>,
 }
 
 impl canvas::Program<Action> for DepthMap {
@@ -252,104 +235,27 @@ impl canvas::Program<Action> for DepthMap {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        // A resized inspector needs the same map at a different scale.
+        let mut cached = state.image.borrow_mut();
         let current = Arc::downgrade(&self.0);
-        if !current.ptr_eq(&state.source.borrow()) {
-            state.source.replace(current);
-            state.cache.clear();
+        if cached
+            .as_ref()
+            .is_some_and(|(source, _)| !source.ptr_eq(&current))
+        {
+            *cached = None;
         }
-        vec![state.cache.draw(renderer, bounds.size(), |frame| {
-            let side = bounds.width.min(bounds.height);
-            let at = Point::new((bounds.width - side) * 0.5, (bounds.height - side) * 0.5);
-            let rect = Rectangle::new(at, Size::new(side, side));
-            let map = depth_map(&self.0);
-            let handle = Handle::from_rgba(map.width(), map.height(), map.into_raw());
-            frame.draw_image(rect, canvas::Image::new(handle));
-        })]
-    }
-}
-
-// Project the very same voxels used for %Vbur along the analysis Z axis.
-// Each column has a different depth inside the sphere. Interpolate the
-// occupied and total weights separately, then divide to avoid a dark rim.
-fn depth_map(volume: &BuriedVolumeResult) -> image::RgbaImage {
-    const N: usize = 33;
-    const SIZE: u32 = 256;
-    let weights = |v: f64| {
-        let pos = ((v + 1.) * 0.5).clamp(0., 1.) * (N - 1) as f64;
-        let i = pos as usize;
-        let f = pos.fract() as f32;
-        [(i, 1. - f), ((i + 1).min(N - 1), f)]
-    };
-    let mut grid = [[(0_f32, 0_f32); N]; N];
-    let [east, north, _] = volume.axes;
-    for (offset, occupied) in volume.samples() {
-        let x = dot3(offset, east) / volume.sphere_radius_a;
-        let y = -dot3(offset, north) / volume.sphere_radius_a;
-        for (iy, wy) in weights(y) {
-            for (ix, wx) in weights(x) {
-                if let Some((filled, total)) = grid.get_mut(iy).and_then(|row| row.get_mut(ix)) {
-                    *total += wx * wy;
-                    if occupied {
-                        *filled += wx * wy;
-                    }
-                }
-            }
-        }
-    }
-
-    image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
-        let coord = |v: u32| (2. * f64::from(v) + 1.) / f64::from(SIZE) - 1.;
-        let (x, y) = (coord(x), coord(y));
-        let r2 = x * x + y * y;
-        if r2 > 1. {
-            return image::Rgba([0; 4]);
-        }
-        let (mut sum, mut depth) = (0., 0.);
-        for (iy, wy) in weights(y) {
-            for (ix, wx) in weights(x) {
-                if let Some(&(filled, total)) = grid.get(iy).and_then(|row| row.get(ix)) {
-                    sum += filled * wx * wy;
-                    depth += total * wx * wy;
-                }
-            }
-        }
-        let t = if depth > 0. { sum / depth } else { 0. };
-        let mut rgb = color(t);
-        let grid_line = x.abs().min(y.abs()) < 0.006;
-        if r2 > 0.974 || grid_line {
-            let alpha = 0.57;
-            rgb = rgb.map(|c| (f32::from(c) * (1. - alpha) + 255. * alpha) as u8);
-        }
-        if r2 < 0.0016 {
-            rgb = if r2 < 0.00045 {
-                [20, 30, 45]
-            } else {
-                [248, 252, 255]
-            };
-        }
-        let [r, g, b] = rgb;
-        image::Rgba([r, g, b, 255])
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::studio3d::{Structure, analyze::compute_buried_volume};
-
-    #[test]
-    fn buried_map_keeps_east_to_the_right_and_north_up() {
-        let mut s = Structure::empty();
-        s.add_atom("Fe", [0.; 3], None);
-        s.add_atom("C", [-1.7, 1.5, 0.], None);
-        let mut vb = compute_buried_volume(&s, 0, 3.5, 1.17, true).unwrap();
-        vb.axes = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
-        let map = depth_map(&vb);
-        let nw = map.get_pixel(66, 73);
-        let se = map.get_pixel(190, 183);
-        assert!(nw[1] > se[1] + 80);
-        assert_eq!(se.0, [28, 42, 79, 255]);
-        assert_eq!(map.get_pixel(0, 0)[3], 0);
-        assert_eq!(color(1.), [255, 223, 122]);
+        let (_, handle) = cached.get_or_insert_with(|| {
+            let map = self.0.grid.depth_map();
+            (
+                current,
+                Handle::from_rgba(map.width(), map.height(), map.into_raw()),
+            )
+        });
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let side = bounds.width.min(bounds.height);
+        let at = Point::new((bounds.width - side) * 0.5, (bounds.height - side) * 0.5);
+        let rect = Rectangle::new(at, Size::new(side, side));
+        frame.draw_image(rect, canvas::Image::new(handle.clone()));
+        vec![frame.into_geometry()]
     }
 }

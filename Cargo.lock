@@ -4712,6 +4712,7 @@ dependencies = [
  "reqwest",
  "reshiki-agent",
  "reshiki-browser-worker",
+ "reshiki-buried-volume",
  "reshiki-chemistry",
  "reshiki-depict-math",
  "reshiki-geometry",
@@ -4790,6 +4791,16 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "reshiki-buried-volume"
+version = "0.1.0"
+dependencies = [
+ "iced_core",
+ "image",
+ "rayon",
+ "reshiki-model",
 ]
 
 [[package]]
@@ -4906,6 +4917,7 @@ dependencies = [
  "png 0.17.16",
  "reqwest",
  "reshiki-agent",
+ "reshiki-buried-volume",
  "reshiki-chemistry",
  "reshiki-geometry",
  "reshiki-io",

@@ -430,6 +430,7 @@ pub enum Action {
     ToggleBuriedVolume,
     AlignBuriedVolume,
     SetBuriedRadius(f64),
+    SlideBuriedRadius(f64),
     ToggleBuriedIncludeH,
     SnapshotReferenceOverlay,
     ImportReferenceOverlay,
@@ -591,6 +592,7 @@ enum SliderKind {
     BondAngle,
     Dihedral,
     CopyOpacity,
+    BuriedRadius,
 }
 
 #[derive(Debug, Clone)]
@@ -1442,6 +1444,7 @@ impl Studio {
             Action::SlideBondLength(_) => self.active_slider == Some(SliderKind::BondLength),
             Action::SlideBondAngle(_) => self.active_slider == Some(SliderKind::BondAngle),
             Action::SlideDihedral(_) => self.active_slider == Some(SliderKind::Dihedral),
+            Action::SlideBuriedRadius(_) => self.active_slider == Some(SliderKind::BuriedRadius),
             _ => false,
         }
     }
@@ -2463,6 +2466,9 @@ impl App {
             return;
         };
         studio.viewport_visit = studio.viewport_visit.wrapping_add(1);
+        // The old inspector no longer owns a slider release. Keep its last
+        // accepted value, ending any preview and its Undo group here.
+        studio.active_slider = None;
         studio.hover = None;
         studio.context_menu = None;
         if studio.dragging_snapshot.is_some() {
@@ -3739,6 +3745,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             | Action::SlideBondAngle(_)
             | Action::SlideDihedral(_)
             | Action::SetCopyOpacity(_)
+            | Action::SlideBuriedRadius(_)
             | Action::EndSliderDrag
             | Action::Viewport(ViewportEvent::HoverAtom(_))
     ) {
@@ -5174,7 +5181,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 );
             }
         }
-        Action::SetBuriedRadius(r) => {
+        Action::SetBuriedRadius(r) | Action::SlideBuriedRadius(r) => {
+            // A radius adjustment changes the inspection only. It must not
+            // open a geometry edit or create an Undo entry.
+            if matches!(action, Action::SlideBuriedRadius(_)) {
+                studio.active_slider = Some(SliderKind::BuriedRadius);
+            }
             studio.buried_radius_a = r.clamp(2.0, 6.0);
         }
         Action::ToggleBuriedIncludeH => {

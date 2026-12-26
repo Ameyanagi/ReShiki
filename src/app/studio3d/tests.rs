@@ -86,6 +86,55 @@ fn match_buried_map_uses_the_reported_axes_and_keeps_the_working_structure() {
 }
 
 #[test]
+fn buried_radius_drag_reuses_exact_values_without_editing() {
+    use super::{Action, InspectorPage, SliderKind, handle_studio_local_action as act};
+    use std::sync::Arc;
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    act(&mut studio, Action::ToggleBuriedVolume);
+    let start = (studio.state_id, studio.undo_stack.len());
+    assert!(!studio.defer_control_refresh(&Action::SlideBuriedRadius(3.6)));
+    act(&mut studio, Action::SlideBuriedRadius(3.6));
+    assert!(studio.active_slider == Some(SliderKind::BuriedRadius));
+    assert!(studio.defer_control_refresh(&Action::SlideBuriedRadius(3.7)));
+    act(&mut studio, Action::SlideBuriedRadius(3.7));
+    let live = studio.buried_volume_result().unwrap();
+    assert_eq!(live.sphere_radius_a, 3.7);
+    assert!(!studio.defer_control_refresh(&Action::EndSliderDrag));
+    act(&mut studio, Action::EndSliderDrag);
+    assert!(studio.active_slider.is_none());
+    assert!(Arc::ptr_eq(&live, &studio.buried_volume_result().unwrap()));
+    act(&mut studio, Action::SetBuriedRadius(3.8));
+    assert!(studio.active_slider.is_none());
+    assert_eq!(studio.buried_volume_result().unwrap().sphere_radius_a, 3.8);
+    assert_eq!(start, (studio.state_id, studio.undo_stack.len()));
+}
+
+#[test]
+fn leaving_the_studio_tab_ends_the_buried_radius_gesture() {
+    use super::{Action, App, InspectorPage, view};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+    let _ = app.studio3d_action(Action::ToggleBuriedVolume);
+    let id = app.tab.id;
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    let scope = studio.viewport_scope();
+    let before = (studio.state_id, studio.undo_stack.len());
+    let _ = app.studio3d_action(Action::SlideBuriedRadius(4.3));
+    assert!(app.tab.studio3d.as_ref().unwrap().active_slider.is_some());
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.select_tab(app.tab_index(id).unwrap());
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_ne!(studio.viewport_scope(), scope);
+    let vp = view::viewport(studio, Default::default(), Default::default());
+    assert!(studio.active_slider.is_none());
+    assert_eq!(vp.buried_volume.as_ref().unwrap().sphere_radius_a, 4.3);
+    assert_eq!(before, (studio.state_id, studio.undo_stack.len()));
+}
+
+#[test]
 fn analysis_pins_follow_atom_identity_across_undo_and_redo() {
     use super::{Action, handle_studio_local_action as act};
     let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
