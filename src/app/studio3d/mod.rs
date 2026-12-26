@@ -5353,16 +5353,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::ExcludeBuriedPicks(exclude) => {
             if let Some(group) = &mut studio.buried_contributors {
                 group.exclude = exclude;
-                let label = if exclude {
-                    "Excluding"
-                } else {
-                    "Including only"
-                };
-                studio.status = if group.count == 0 {
-                    "Using all surrounding atoms until you pick a site".into()
-                } else {
-                    format!("{label} {} picked", group.count)
-                };
+                studio.show_buried_pick_status();
             }
         }
         Action::ResetBuriedPicks => {
@@ -5372,6 +5363,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::ToggleBuriedIncludeH => {
             studio.buried_include_h = !studio.buried_include_h;
+            if studio.buried_contributors.is_some() {
+                studio.show_buried_pick_status();
+            }
         }
         Action::SnapshotReferenceOverlay => {
             if !studio.structure.atoms.is_empty() {

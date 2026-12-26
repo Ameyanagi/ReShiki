@@ -86,7 +86,9 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
     ]
     .spacing(5);
     let mut scope = String::new();
+    let mut pick_summary = None;
     if let Some(set) = &studio.buried_contributors {
+        let mut visible = set.count;
         let rule = if set.exclude {
             "Excluded"
         } else {
@@ -95,23 +97,17 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
         scope = if set.count == 0 {
             "All surrounding atoms until you pick a site".into()
         } else {
-            let mut marked = studio
-                .structure
-                .atoms
-                .iter()
-                .enumerate()
-                .filter(|(i, atom)| set.marked(*i, &atom.element, studio.buried_include_h));
-            let sites = marked
+            let mut marked = studio.marked_sites(set);
+            let labels = marked
                 .by_ref()
                 .take(4)
-                .map(|(i, _)| studio.atom_label(i))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let remaining = if studio.buried_include_h {
-                set.count.saturating_sub(4)
-            } else {
-                marked.count()
-            };
+                .map(|i| studio.atom_label(i))
+                .collect::<Vec<_>>();
+            if !studio.buried_include_h {
+                visible = labels.len() + marked.count();
+            }
+            let remaining = visible - labels.len();
+            let sites = labels.join(", ");
             if sites.is_empty() {
                 "Only H picked · Turn on Include H to use these picks".into()
             } else if remaining > 0 {
@@ -120,6 +116,7 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
                 format!("{rule} · {sites}")
             }
         };
+        pick_summary = Some(format!("{label} fixed · {}", set.pick_count_label(visible)));
         filters = filters
             .push(
                 row![
@@ -208,8 +205,7 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
                 text(radius.clone()).size(11.).style(muted_text)
             ),
             Space::new().width(Length::Fill),
-            if let Some(set) = &studio.buried_contributors {
-                let summary = format!("{} fixed · {} picked", label, set.count);
+            if let Some(summary) = pick_summary {
                 Element::from(static_text(
                     "studio3d-buried-count",
                     summary.clone(),

@@ -22,6 +22,15 @@ impl Contributors {
         self.picked.get(index).is_some_and(|&on| on != self.exclude)
     }
 
+    pub fn pick_count_label(&self, visible: usize) -> String {
+        let hidden = self.count - visible;
+        if hidden == 0 {
+            format!("{visible} picked")
+        } else {
+            format!("{visible} picked · {hidden} H off")
+        }
+    }
+
     pub fn marked(&self, index: usize, element: &str, include_h: bool) -> bool {
         (include_h || element != "H") && self.picked.get(index) == Some(&true)
     }
@@ -136,17 +145,44 @@ impl Studio {
             }
         }
         group.count = mask.iter().filter(|&&b| b).count();
-        if group.count == 0 {
+        self.show_buried_pick_status();
+    }
+
+    pub(super) fn marked_sites<'a>(
+        &'a self,
+        group: &'a Contributors,
+    ) -> impl Iterator<Item = usize> + 'a {
+        self.structure
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, atom)| {
+                group
+                    .marked(i, &atom.element, self.buried_include_h)
+                    .then_some(i)
+            })
+    }
+
+    pub(super) fn show_buried_pick_status(&mut self) {
+        let Some(group) = self.active_contributors() else {
             self.status = "Using all surrounding atoms".into();
+            return;
+        };
+        let mode = if group.exclude {
+            "Excluding"
         } else {
-            let mode = if group.exclude {
-                "Excluding"
-            } else {
-                "Including only"
-            };
-            let count = group.count;
-            self.status = format!("{mode} {count} picked · Center {}", self.atom_label(center));
-        }
+            "Including only"
+        };
+        let visible = if self.buried_include_h {
+            group.count
+        } else {
+            self.marked_sites(group).count()
+        };
+        self.status = format!(
+            "{mode} {} · Center {}",
+            group.pick_count_label(visible),
+            self.atom_label(group.center)
+        );
     }
 
     pub(super) fn use_buried_selection(&mut self) {
@@ -172,10 +208,7 @@ impl Studio {
             count,
             exclude: self.buried_contributors.as_ref().is_some_and(|c| c.exclude),
         });
-        self.status = format!(
-            "Using {count} selected · Center {}",
-            self.atom_label(center)
-        );
+        self.show_buried_pick_status();
     }
 }
 
@@ -313,9 +346,16 @@ mod tests {
 
         // The ligand still owns its H if Include H is turned back on.
         act(&mut s, Action::SelectAtomFromList(h));
+        assert!(s.status.contains("2 picked · 1 H off"));
         act(&mut s, Action::ToggleBuriedIncludeH);
+        assert!(s.status.contains("3 picked"));
+        assert!(!s.status.contains("H off"));
         assert_eq!(s.solid_angle_result().unwrap().count, 3);
         act(&mut s, Action::ToggleBuriedIncludeH);
+        act(&mut s, Action::ExcludeBuriedPicks(true));
+        assert!(s.status.contains("Excluding 2 picked · 1 H off"));
+        act(&mut s, Action::ExcludeBuriedPicks(false));
+        assert!(s.status.contains("Including only 2 picked · 1 H off"));
         act(&mut s, atom());
         act(&mut s, Action::SelectAtomFromList(o));
         act(&mut s, Action::SelectAtomFromList(n));

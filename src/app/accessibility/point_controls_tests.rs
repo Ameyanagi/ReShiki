@@ -2877,6 +2877,11 @@ async fn studio_buried_ligand_picker_keeps_focus_and_exits_without_clearing_the_
     }
     activate(&mut ui, &mut app, "studio3d-buried-h");
     assert_eq!(node(&mut ui, &app, count).name, "5 atoms · 0 H included");
+    let picks = "studio3d-buried-count";
+    assert_eq!(
+        node(&mut ui, &app, picks).name,
+        "Fe1 fixed · 5 picked · 5 H off"
+    );
     let heavy_scope = node(&mut ui, &app, "studio3d-buried-scope").name;
     assert!(heavy_scope.contains("Included only"));
     assert!(
@@ -2888,7 +2893,12 @@ async fn studio_buried_ligand_picker_keeps_focus_and_exits_without_clearing_the_
         node(&mut ui, &app, "studio3d-buried-h").checked,
         Some(false)
     );
+    assert_eq!(
+        node(&mut ui, &app, picks).name,
+        "Fe1 fixed · 5 picked · 5 H off"
+    );
     activate(&mut ui, &mut app, "studio3d-buried-h");
+    assert_eq!(node(&mut ui, &app, picks).name, "Fe1 fixed · 10 picked");
     assert_eq!(node(&mut ui, &app, map).name, picked);
     activate(&mut ui, &mut app, "studio3d-buried-exclude");
     assert!(node(&mut ui, &app, map).name.contains("Excluded"));
