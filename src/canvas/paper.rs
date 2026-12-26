@@ -19,7 +19,7 @@ mod overlays;
 mod review_tests;
 pub(super) use overlays::OrbitGuideCache;
 #[cfg(test)]
-pub(super) use overlays::outdated_badge_anchor;
+pub(super) use overlays::outdated_badge_area;
 pub(crate) use overlays::{BondChangeKind, BondChangeMark, draw_bond_changes};
 mod placement;
 mod translation;

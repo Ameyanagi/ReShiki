@@ -44,6 +44,37 @@ fn multi_center_ids(doc: &Document) -> HashSet<u64> {
         .collect()
 }
 
+/// Check each requested model once. Independent molecules share a single
+/// extraction pass, while joined or overlapping sources use the full drawing.
+pub fn check_staleness(
+    doc: &Document,
+    indices: impl IntoIterator<Item = usize>,
+) -> Vec<(usize, bool)> {
+    let models: Vec<_> = indices
+        .into_iter()
+        .filter_map(|i| Some((i, doc.models.get(i)?)))
+        .collect();
+    let parts = if models.iter().any(|(_, m)| m.generated_baseline().is_some()) {
+        crate::molecule_names::closed_parts(
+            doc,
+            models.iter().map(|(_, m)| m.linked_atoms.as_slice()),
+        )
+    } else {
+        None
+    };
+    models
+        .into_iter()
+        .enumerate()
+        .map(|(part, (i, model))| {
+            let source = parts
+                .as_ref()
+                .and_then(|parts| parts.get(part))
+                .unwrap_or(doc);
+            (i, model.is_stale(source))
+        })
+        .collect()
+}
+
 impl Model3d {
     /// Imported crystal and XYZ geometry has no generated-conformer lifecycle.
     pub fn is_file_derived(&self) -> bool {

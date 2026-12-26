@@ -39,7 +39,7 @@ use crate::{
 pub use crystal::{Adp, Cell, Crossing, Site};
 use ellipsoids::Ellipsoid;
 pub use ellipsoids::Probability;
-pub use polish::{Generated, Labels, generated_fingerprint};
+pub use polish::{Generated, Labels, check_staleness, generated_fingerprint};
 pub(crate) use polish::{deserialize_models, fingerprint};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -2817,10 +2817,18 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
     let present: HashSet<_> = doc.atoms.iter().map(|a| a.id).collect();
     let models = std::mem::take(&mut doc.models);
     let mut diagram_signatures = Vec::new();
+    // Legacy models freeze their original chemistry on the first edit.
+    // Partition the *previous* drawing once, before any links are pruned.
+    let originals = std::cell::OnceCell::new();
     doc.models = models
         .into_iter()
         .filter_map(|mut model| {
-            let old = before.models.iter().find(|old| same_geometry(old, &model));
+            let previous = before
+                .models
+                .iter()
+                .enumerate()
+                .find(|(_, old)| same_geometry(old, &model));
+            let old = previous.map(|(_, old)| old);
             if model.is_file_derived() {
                 if !whole(doc, &model) {
                     return None;
@@ -2848,7 +2856,28 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                 return Some(model);
             }
             if model.fingerprint.is_none() || model.generated.is_none() {
-                model.capture_generated(doc, old.map(|old| (before, old)), &mut diagram_signatures);
+                let baseline = previous.map(|(index, old)| {
+                    let parts = originals.get_or_init(|| {
+                        crate::molecule_names::closed_parts(
+                            before,
+                            before.models.iter().map(|m| m.linked_atoms.as_slice()),
+                        )
+                    });
+                    let source = parts
+                        .as_ref()
+                        .and_then(|parts| parts.get(index))
+                        .filter(|_| {
+                            old.generated.is_some()
+                                || old
+                                    .atoms
+                                    .iter()
+                                    .map(|a| a.id)
+                                    .eq(old.linked_atoms.iter().copied())
+                        })
+                        .unwrap_or(before);
+                    (source, old)
+                });
+                model.capture_generated(doc, baseline, &mut diagram_signatures);
             }
             prune_sources(&mut model, &present);
             if model.linked_atoms.is_empty() {

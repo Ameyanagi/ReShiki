@@ -21,6 +21,7 @@ issues: []
 - **Edit in 3D** skips unrelated Studio tabs and reuses the chemistry it reads when checking a linked molecule. **Update 2D model** still checks the current drawing before applying edits.
 - Selecting a 3D frame or switching to **Both** takes fewer passes over the drawing. ReShiki measures the frame without rebuilding the molecule, repeated crystal cells or orbital surfaces.
 - **Copy** and **Edit in 3D** skip unnecessary checks on the rest of a large drawing when you select one molecule.
+- Drawings with many independent 3D models open and update faster. The canvas checks visible models together and shares outdated-model warnings with Properties. Warnings shrink to fit their frames so they don’t cover neighboring 2D labels.
 - Desktop autosave encodes Studio drafts in the background. If a draft cannot be opened, it stays in **Review** while readable drafts open in their own tabs.
 - In Studio, drawing commands such as **Import SVG**, **Paste Picture** and drawing exports now tell you to switch to a drawing tab.
 - The header switch returns to the linked drawing or Studio tab even after you visit another molecule.

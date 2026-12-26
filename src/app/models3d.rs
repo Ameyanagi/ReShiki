@@ -1245,43 +1245,48 @@ impl App {
             .flatten()
     }
 
-    pub(super) fn model_stale(&self, index: usize) -> bool {
+    fn check_models(&self, indices: impl IntoIterator<Item = usize>) {
         let key = (self.tab.id, self.tab.file_epoch, self.tab.revision);
         let mut cache = self.tab.model_stale.borrow_mut();
         if cache.key != Some(key) || cache.values.len() != self.tab.doc.models.len() {
             cache.key = Some(key);
             cache.values = vec![None; self.tab.doc.models.len()];
         }
-        let Some(value) = cache.values.get(index) else {
-            return false;
-        };
-        if let Some(value) = value {
-            return *value;
+        let pending = indices
+            .into_iter()
+            .filter(|&i| cache.values.get(i).is_some_and(Option::is_none));
+        for (index, stale) in models3d::check_staleness(&self.tab.doc, pending) {
+            if let Some(value) = cache.values.get_mut(index) {
+                *value = Some(stale);
+            }
+            #[cfg(test)]
+            {
+                cache.comparisons += 1;
+            }
         }
-        let stale = self
-            .tab
-            .doc
-            .models
-            .get(index)
-            .is_some_and(|model| model.is_stale(&self.tab.doc));
-        if let Some(value) = cache.values.get_mut(index) {
-            *value = Some(stale);
-        }
-        #[cfg(test)]
-        {
-            cache.comparisons += 1;
-        }
-        stale
+    }
+
+    pub(super) fn model_stale(&self, index: usize) -> bool {
+        self.check_models([index]);
+        matches!(
+            self.tab.model_stale.borrow().values.get(index),
+            Some(Some(true))
+        )
     }
 
     /// Linked atom IDs identify the shown outdated models in canvas previews.
     pub(super) fn outdated_models(&self) -> Vec<&[u64]> {
-        self.tab
+        let shown = self
+            .tab
             .doc
             .models
             .iter()
             .enumerate()
-            .filter(|(index, model)| model.display != Display::TwoD && self.model_stale(*index))
+            .filter(|(_, model)| model.display != Display::TwoD);
+        self.check_models(shown.clone().map(|(index, _)| index));
+        let cache = self.tab.model_stale.borrow();
+        shown
+            .filter(|(index, _)| matches!(cache.values.get(*index), Some(Some(true))))
             .map(|(_, model)| model.linked_atoms.as_slice())
             .collect()
     }

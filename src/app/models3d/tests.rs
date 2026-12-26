@@ -494,6 +494,30 @@ fn with_model(display: Display) -> (App, Vec<u64>) {
 }
 
 #[test]
+fn canvas_checks_only_unchecked_visible_models_and_shares_the_results_with_properties() {
+    let (mut app, atoms) = with_model(Display::Both);
+    for _ in 0..3 {
+        app.tab.selected = atoms.clone();
+        app.duplicate_selection();
+    }
+    let before = app.tab.doc.clone();
+    let models = &mut app.tab.doc.models;
+    assert_eq!(models.len(), 4);
+    models[1].display = Display::TwoD;
+    let affected = models[3].linked_atoms.clone();
+    app.tab.doc.atom_mut(affected[2]).unwrap().element = "N".into();
+    app.changed(before);
+    let count = app.tab.model_stale.borrow().comparisons;
+    assert!(!app.model_stale(0));
+    assert_eq!(app.outdated_models(), [affected.as_slice()]);
+    assert!(app.model_stale(3));
+    assert_eq!(app.outdated_models(), [affected.as_slice()]);
+    let cache = app.tab.model_stale.borrow();
+    assert_eq!(cache.comparisons, count + 3);
+    assert_eq!(cache.values, [Some(false), None, Some(false), Some(true)]);
+}
+
+#[test]
 fn outdated_models_are_identified_without_requiring_selection() {
     for display in [Display::ThreeD, Display::Both] {
         let (mut app, atoms) = with_model(display);

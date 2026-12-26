@@ -164,11 +164,18 @@ fn mapping_one_alkene_substituent_does_not_make_generated_chemistry_stale() {
     assert!(!doc.models[0].is_stale(&doc));
     assert_eq!(doc.atom(methyl).unwrap().map_num, 42);
 
+    // Batch checks must keep separate stereochemistry even for copies
+    // with identical 3D coordinates and a mapped substituent.
+    let copy = doc.clone();
+    editing::append(&mut doc, &copy, Point::new(210., 0.));
+    assert_eq!(check_staleness(&doc, [1, 0]), [(1, false), (0, false)]);
+
     // A real E/Z change must still invalidate the generated geometry.
     let position = doc.atom(f).unwrap().position;
     doc.atom_mut(f).unwrap().position = doc.atom(cl).unwrap().position;
     doc.atom_mut(cl).unwrap().position = position;
     assert!(doc.models[0].is_stale(&doc));
+    assert_eq!(check_staleness(&doc, [1, 0]), [(1, false), (0, true)]);
 }
 
 #[test]
@@ -535,6 +542,7 @@ fn merged_models_keep_disjoint_frame_selection_and_share_the_changed_target() {
     doc.add_bond(ids[0], added, 1, "plain");
     commit(&mut doc, before.clone());
     assert_eq!(doc.models.len(), 2);
+    assert_eq!(check_staleness(&doc, [0, 1]), [(0, true), (1, true)]);
     let first_links = ids.to_vec();
     assert_eq!(doc.models[0].linked_ids(&doc), first_links);
     assert_eq!(doc.models[1].linked_ids(&doc), other);
@@ -563,6 +571,74 @@ fn merged_models_keep_disjoint_frame_selection_and_share_the_changed_target() {
     let stable = doc.clone();
     reconcile(&mut doc, &stable);
     assert_eq!(doc, stable);
+}
+
+#[test]
+fn legacy_copies_capture_their_own_pre_edit_chemistry_in_source_order() {
+    let mut before = Document::default();
+    for (i, element) in ["F", "Cl", "Br"].into_iter().enumerate() {
+        let x = i as f32 * 100.;
+        let a = before.add_atom("C", Point::new(x, 0.));
+        let b = before.add_atom(element, Point::new(x + 40., 0.));
+        before.add_bond(a, b, 1, "plain");
+        before.models.push(Model3d::unfitted(
+            vec![
+                Placed {
+                    id: b,
+                    xyz: [1., 0., 0.],
+                },
+                Placed {
+                    id: a,
+                    xyz: [0.; 3],
+                },
+            ],
+            vec![],
+            ForceField::Mmff94s,
+        ));
+    }
+    require_version(&mut before);
+    before.validate().unwrap();
+    let mut expected = before.models.clone();
+    for model in &mut expected {
+        model.freeze_generated(&before);
+    }
+    let mut doc = before.clone();
+    doc.models.reverse();
+    doc.atoms[1].element = "I".into();
+    doc.bonds.pop();
+    commit(&mut doc, before);
+    for (model, original) in doc.models.iter().zip(expected.iter().rev()) {
+        assert_eq!(model.generated, original.generated);
+        assert_eq!(model.fingerprint, original.fingerprint);
+    }
+    assert_eq!(
+        check_staleness(&doc, [0, 1, 2]),
+        [(0, true), (1, false), (2, true)]
+    );
+    let loaded = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(check_staleness(&loaded, [1, 0]), [(1, false), (0, true)]);
+}
+
+#[test]
+fn shared_stereo_references_require_the_full_drawing() {
+    let (mut doc, ids) = drawing();
+    let copy = doc.clone();
+    let other = editing::append(&mut doc, &copy, Point::new(210., 0.));
+    let parts = |doc: &Document| {
+        crate::molecule_names::closed_parts(
+            doc,
+            doc.models.iter().map(|m| m.linked_atoms.as_slice()),
+        )
+    };
+    assert!(parts(&doc).is_some());
+    doc.bonds[0].order = 2;
+    doc.bonds[0].stereo_authoritative = true;
+    doc.bonds[0].stereo_atoms = vec![other[0], ids[2]];
+    doc.validate().unwrap();
+    assert!(parts(&doc).is_none());
+    for (i, stale) in check_staleness(&doc, [0, 1]) {
+        assert_eq!(stale, doc.models[i].is_stale(&doc));
+    }
 }
 
 #[test]
