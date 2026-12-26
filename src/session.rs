@@ -157,6 +157,9 @@ pub(crate) struct Arguments {
     /// Whether the page hosting the editor asked for a dark interface, in
     /// place of the user's Appearance setting.
     pub(crate) host_dark: Option<bool>,
+    /// The browser runs on a phone, which gets its own layout; see
+    /// app/phone.rs.
+    pub(crate) phone: bool,
 }
 
 impl Arguments {

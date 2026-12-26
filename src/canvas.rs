@@ -390,6 +390,8 @@ pub enum Edit {
     /// Wheel packets retain screen pixels across an Iced event batch. The
     /// pointer is an offset from the canvas center, independent of its camera.
     Navigate(Navigation, Vector),
+    /// Double-tapping empty paper on a phone fits the drawing.
+    Fit,
 }
 
 impl Edit {
@@ -509,6 +511,7 @@ pub struct State {
     /// Only caption transitions during a bond drag need an application hint.
     bond_text_hover: Option<u64>,
     last_click: Option<(iced::time::Instant, u64)>,
+    blank_tap: Option<(Point, iced::time::Instant)>,
     selection_reveal: Option<SelectionReveal>,
     /// The raw hit and pointer position that started the current selection move.
     selection_press: Option<(hit::SelectionTarget, Point)>,
@@ -529,12 +532,15 @@ impl State {
     /// A gesture the canvas started at a press and has not yet ended, or a
     /// finger still on the drawing.
     fn pressed(&self) -> bool {
+        self.dragging() || self.touch.down()
+    }
+
+    fn dragging(&self) -> bool {
         self.gesture.is_some()
             || self.scissors.dragging()
             || self.relaxation.is_some()
             || self.tube_bend_capture.is_some()
             || self.equipment_trial.is_some()
-            || self.touch.down()
     }
 
     /// Ends a gesture without its release: Escape or a lost focus. The press
@@ -552,6 +558,7 @@ impl State {
         self.tube_bend_capture = None;
         self.cursor = None;
         self.last_click = None;
+        self.blank_tap = None;
         self.selection_reveal = None;
         self.shift_click = None;
         self.last_transform_click = None;
@@ -959,6 +966,8 @@ pub struct MoleculeCanvas<'a> {
     pub(crate) selection_scope: (u64, u64),
     /// Width to keep clear when opening a compact inspector, including its reveal margin.
     pub(crate) selection_inspector_inset: f32,
+    /// The phone editor: taps reach further and a finger drag never erases.
+    pub(crate) phone: bool,
     /// Paper currently hidden under the compact inspector on the right.
     pub(crate) inspector_overlay_width: f32,
     pub(crate) nmr: Option<nmr::Context<'a>>,
@@ -1035,6 +1044,9 @@ impl<'a> MoleculeCanvas<'a> {
         if self.tool != Tool::MsScissors || state.pointer_scope != self.selection_scope {
             state.scissors = Default::default();
         }
+        if self.tool != Tool::Select {
+            state.blank_tap = None;
+        }
         if state.pointer_scope != self.selection_scope {
             state.reset_pointer();
             state.hovering = false;
@@ -1064,6 +1076,7 @@ impl<'a> MoleculeCanvas<'a> {
             pointer: None,
             selection_scope: (0, 0),
             selection_inspector_inset: 0.,
+            phone: false,
             inspector_overlay_width: 0.,
             nmr: None,
             locant_highlight: &[],

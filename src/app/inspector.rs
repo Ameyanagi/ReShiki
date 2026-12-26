@@ -78,7 +78,7 @@ impl std::fmt::Display for Places {
     }
 }
 
-fn molecular_weight(mass: f64, two_decimal_weight: bool) -> String {
+pub(super) fn molecular_weight(mass: f64, two_decimal_weight: bool) -> String {
     let precision = if two_decimal_weight { 2 } else { 3 };
     format!("{mass:.precision$}")
 }
@@ -355,7 +355,7 @@ impl std::fmt::Display for GroupChoice {
 pub struct PropertyKey {
     revision: u64,
     epoch: u64,
-    atoms: Vec<u64>,
+    pub(super) atoms: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,7 +556,7 @@ const GENERIC_PROPERTIES: &str =
 
 /// This is the engine's specific deferred-analysis result, not a generic
 /// presence check: unrelated errors must retain their warning presentation.
-fn deferred_generic_properties(error: &str) -> Option<&'static str> {
+pub(super) fn deferred_generic_properties(error: &str) -> Option<&'static str> {
     (error.strip_prefix("Invalid drawing: ") == Some(reshiki::generic::NOTICE))
         .then_some(GENERIC_PROPERTIES)
 }
@@ -629,11 +629,42 @@ impl App {
         let doc = &self.tab.doc;
         if reshiki::models3d::crystal::touches(doc, atoms) {
             reshiki::models3d::crystal::composition(doc, atoms).map(|p| (p, false))
-        } else if reshiki::attachments::present(doc) {
-            let part = (!selected.is_empty()).then(|| reshiki::editing::selection(doc, selected));
-            reshiki::attachments::composition(part.as_ref().unwrap_or(doc)).map(|p| (p, false))
+        } else if self.attachments_in_scope(selected) {
+            reshiki::attachments::composition(&self.attachment_scope(selected)).map(|p| (p, false))
         } else {
             reshiki::engine::property_composition(&self.property_fragment(atoms))
+        }
+    }
+
+    /// Whether attachment points decide how `selected` is analyzed. An
+    /// unrelated attachment elsewhere in the drawing does not, and one in an
+    /// illustration does not when nothing is selected.
+    pub(super) fn attachments_in_scope(&self, selected: &[u64]) -> bool {
+        let doc = &self.tab.doc;
+        if !reshiki::attachments::present(doc) {
+            return false;
+        }
+        if selected.is_empty() {
+            return doc
+                .atoms
+                .iter()
+                .any(|atom| atom.attachment.is_some() && atom.purpose.is_chemical());
+        }
+        let ids: HashSet<_> = reshiki::editing::selection_ids(doc, selected)
+            .into_iter()
+            .collect();
+        doc.atoms
+            .iter()
+            .any(|atom| atom.attachment.is_some() && ids.contains(&atom.id))
+    }
+
+    /// What a composition with attachment points counts: the selection, or the
+    /// whole drawing without its illustrations, as [`Self::whole_property_key`].
+    fn attachment_scope(&self, selected: &[u64]) -> std::borrow::Cow<'_, Document> {
+        if selected.is_empty() {
+            reshiki::purpose::only(&self.tab.doc, reshiki::purpose::Purpose::is_chemical)
+        } else {
+            std::borrow::Cow::Owned(reshiki::editing::selection(&self.tab.doc, selected))
         }
     }
 
@@ -823,11 +854,11 @@ impl App {
                 return None;
             }
         }
-        if reshiki::attachments::present(&self.tab.doc) {
+        if self.attachments_in_scope(&self.tab.selected) {
             return None;
         }
         let whole = self.whole_property_key();
-        (!focused)
+        (!focused && !self.attachments_in_scope(&[]))
             .then(|| whole.clone())
             .into_iter()
             .chain(std::iter::once_with(|| self.property_request_key()))
@@ -1087,7 +1118,9 @@ impl App {
 
     fn property_summary(&self) -> String {
         let summary = |scope: &str, key: &PropertyKey, analysis: Option<&Analysis>| {
-            let properties = if reshiki::models3d::crystal::touches(&self.tab.doc, &key.atoms) {
+            let properties = if !key.atoms.is_empty()
+                && reshiki::models3d::crystal::touches(&self.tab.doc, &key.atoms)
+            {
                 reshiki::models3d::crystal::composition(&self.tab.doc, &key.atoms)
                     .ok()
                     .map(|p| (self.shown_formula(&p.display_formula), p.mass, ""))
@@ -1113,7 +1146,7 @@ impl App {
             )
         };
         let whole_key = self.whole_property_key();
-        let whole = if !reshiki::models3d::crystal::touches(&self.tab.doc, &[])
+        let whole = if !reshiki::models3d::crystal::touches(&self.tab.doc, &whole_key.atoms)
             && self.whole_property_analysis().is_none()
             && self.drawn_properties(&whole_key).is_none()
             && self
@@ -1675,7 +1708,11 @@ impl App {
     fn molecular_properties(&self) -> Element<'_, Message> {
         // Let the crystal subsystem decide which drawings need a constrained
         // analysis scope, including distance provenance retained without a cell.
+        let whole = self.tab.selected.is_empty();
         let crystal_ids = reshiki::models3d::crystal::touches(&self.tab.doc, &[]).then(|| {
+            if whole {
+                return self.whole_property_key().atoms;
+            }
             self.tab
                 .selected
                 .iter()
@@ -1683,10 +1720,11 @@ impl App {
                 .filter(|id| self.tab.doc.atom(*id).is_some())
                 .collect::<Vec<_>>()
         });
-        // Ordinary molecules beside a crystal keep their chemistry analysis.
-        if let Some(ids) =
-            crystal_ids.filter(|ids| reshiki::models3d::crystal::touches(&self.tab.doc, ids))
-        {
+        // Ordinary molecules beside a crystal keep their chemistry analysis, and
+        // so does a whole drawing whose only crystal is an illustration.
+        if let Some(ids) = crystal_ids.filter(|ids| {
+            !(whole && ids.is_empty()) && reshiki::models3d::crystal::touches(&self.tab.doc, ids)
+        }) {
             let mut body = column![
                 text(reshiki::models3d::crystal::analysis_notice(&self.tab.doc))
                     .size(11)
@@ -1698,16 +1736,14 @@ impl App {
             }
             return container(body).padding(10).into();
         }
-        if reshiki::attachments::present(&self.tab.doc) {
+        if self.attachments_in_scope(&self.tab.selected) {
             let (revision, epoch) = (self.tab.revision, self.tab.file_epoch);
             let mut cache = self.tab.inspector_ui.composition.borrow_mut();
             if !cache.key.as_ref().is_some_and(|(cached, file, ids)| {
                 (*cached, *file) == (revision, epoch) && *ids == self.tab.selected
             }) {
-                let selected = (!self.tab.selected.is_empty())
-                    .then(|| reshiki::editing::selection(&self.tab.doc, &self.tab.selected));
-                let doc = selected.as_ref().unwrap_or(&self.tab.doc);
-                cache.shown = reshiki::attachments::composition(doc)
+                let doc = self.attachment_scope(&self.tab.selected);
+                cache.shown = reshiki::attachments::composition(&doc)
                     .ok()
                     .map(|composition| {
                         (
@@ -1780,9 +1816,11 @@ impl App {
         {
             body = body.push(text(hint.kind.message()).size(11).style(muted_text));
         }
-        let selected: Vec<_> = ids.iter().copied().collect();
-        for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &selected) {
-            body = body.push(text(note).size(11).style(muted_text));
+        let scope = self.property_request_key().atoms;
+        if !(whole && scope.is_empty()) {
+            for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &scope) {
+                body = body.push(text(note).size(11).style(muted_text));
+            }
         }
         if key
             .as_ref()

@@ -61,6 +61,7 @@ impl App {
             | Message::Assistant(_)
             | Message::Updates(_)
             | Message::Star(_)
+            | Message::Phone(_)
             | Message::Palette(_)
             | Message::InlineText(_)
             | Message::AtomText(_)

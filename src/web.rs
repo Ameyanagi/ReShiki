@@ -393,6 +393,7 @@ pub async fn mount(
         crate::session::Arguments {
             read_only,
             host_dark,
+            phone: phone(),
             ..Default::default()
         },
         Default::default(),
@@ -403,6 +404,17 @@ pub async fn mount(
         return Err(js(reason));
     }
     Ok(())
+}
+
+/// Whether the device is a phone: its main pointer is a finger and one side of
+/// its screen is short. The screen rather than the page is measured, so an
+/// editor in a small frame on a tablet keeps the ordinary layout.
+fn phone() -> bool {
+    const PHONE: &str = "(pointer: coarse) and (max-device-width: 599px), \
+                         (pointer: coarse) and (max-device-height: 599px)";
+    web_sys::window()
+        .and_then(|window| window.match_media(PHONE).ok()?)
+        .is_some_and(|query| query.matches())
 }
 
 /// Whether the system is dark, with a listener that tells the editor when it

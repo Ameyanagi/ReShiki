@@ -219,6 +219,7 @@ impl App {
                 self.settings.open,
                 // Modal sheets over the workspace.
                 self.qc_export.is_some()
+                    || self.phone.sheet.is_some()
                     || self.numbering_open()
                     || !self.cif_imports.is_empty()
                     || self.frames_import.is_some(),

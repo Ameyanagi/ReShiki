@@ -4,11 +4,11 @@
 //! confirm() has only OK and Cancel, so the browser build asks here instead.
 use super::{
     App, Message,
-    help::{Placement, modal, no_modal},
+    help::{Placement, modal_padded, no_modal},
     workspace::muted_text,
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
-use iced::widget::{column, container, row, scrollable, text};
+use iced::widget::{Space, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
 #[derive(Debug, Clone)]
@@ -126,13 +126,27 @@ pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
 }
 
 impl App {
+    /// Ready to type the name, except on a phone: its keyboard would cover the
+    /// Download button, and the suggested name is usually fine.
+    pub(super) fn focus_download_name(&self) -> iced::Task<Message> {
+        if self.phone_layout() {
+            iced::Task::none()
+        } else {
+            iced::widget::operation::focus("download-name")
+        }
+    }
+
     pub(super) fn with_prompt<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         let Some(prompt) = &self.prompt else {
             return no_modal(base);
         };
         let button = |id: &str, label: &str, answer, primary| {
             reshiki::accessibility::button(id.to_owned(), label, text(label.to_owned()).size(13))
-                .padding([7, 14])
+                .padding(if self.phone_layout() {
+                    [13, 14]
+                } else {
+                    [7, 14]
+                })
                 .on_press(Message::Prompt(answer))
                 .style(move |theme, status| {
                     if primary {
@@ -209,63 +223,99 @@ impl App {
                 row![button("prompt-ok", "OK", Answer::Save, true),],
             ),
         };
-        let header = row![
-            text(title)
-                .size(15)
-                .width(Length::Fill)
-                .wrapping(text::Wrapping::WordOrGlyph),
+        let target = if self.phone_layout() { 44 } else { 32 };
+        let close =
             reshiki::accessibility::button("prompt-close", "Close dialog", text("×").size(20))
-                .width(32)
-                .height(32)
+                .width(target)
+                .height(target)
                 .padding(0)
                 .style(crate::appearance::secondary)
-                .on_press(Message::Prompt(Answer::Cancel)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Start);
-        let show_body = !description.is_empty() || matches!(prompt, Prompt::Download { .. });
-        let mut body = column![(!description.is_empty()).then(|| {
+                .on_press(Message::Prompt(Answer::Cancel));
+        let title = text(title)
+            .size(15)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph);
+        let description = (!description.is_empty()).then(|| {
             text(description)
                 .size(13)
                 .width(Length::Fill)
                 .style(muted_text)
                 .wrapping(text::Wrapping::WordOrGlyph)
-        }),]
-        .spacing(10);
-        if let Prompt::Download { name, .. } = prompt {
-            body = body.push(
-                iced::widget::text_input("File name", name)
-                    .id("download-name")
-                    .on_input(Message::DownloadName)
-                    .on_submit(Message::Prompt(Answer::Save)),
+        });
+        let field = |name| {
+            iced::widget::text_input("File name", name)
+                .id("download-name")
+                .on_input(Message::DownloadName)
+                .on_submit(Message::Prompt(Answer::Save))
+        };
+        let short = self.phone_short();
+        let padding = self.dialog_padding();
+        let content = if let Prompt::Download { name, .. } = prompt
+            && self.phone_layout()
+        {
+            // The phone's keyboard can leave room for one row, so the name and
+            // Download share it. The name keeps its place among the widgets,
+            // and so the keyboard, as opening that keyboard changes the layout.
+            let name = row![field(name)].spacing(8).align_y(Alignment::Center);
+            let (above, name, below): (Element<'_, Message>, _, Element<'_, Message>) = if short {
+                (
+                    Space::new().into(),
+                    container(name.push(buttons).push(close)),
+                    container(scrollable(column![description]))
+                        .padding(iced::Padding::ZERO.top(6))
+                        .into(),
+                )
+            } else {
+                (
+                    column![row![title, close].spacing(8), description]
+                        .spacing(10)
+                        .into(),
+                    container(name).padding([10, 0]),
+                    container(buttons).align_right(Length::Fill).into(),
+                )
+            };
+            column![above, name, below]
+        } else {
+            let header = row![title, close].spacing(8).align_y(Alignment::Start);
+            let show_body = description.is_some() || matches!(prompt, Prompt::Download { .. });
+            let mut body = column![description].spacing(10);
+            if let Prompt::Download { name, .. } = prompt {
+                body = body.push(field(name));
+            }
+            let body = container(
+                scrollable(body)
+                    .id("prompt-scroll")
+                    .height(Length::Shrink)
+                    .direction(scrollable::Direction::Vertical(
+                        scrollable::Scrollbar::new().spacing(8),
+                    )),
             );
-        }
-        let body = container(
-            scrollable(body)
-                .id("prompt-scroll")
-                .height(Length::Shrink)
-                .direction(scrollable::Direction::Vertical(
-                    scrollable::Scrollbar::new().spacing(8),
-                )),
-        )
-        .max_height(self.window_size.height * 0.5);
-        let footer = container(
-            buttons
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .wrap()
-                .vertical_spacing(8)
-                .align_x(Alignment::End),
-        )
-        .align_right(Length::Fill);
-        let content = container(column![header, show_body.then_some(body), footer].spacing(10))
-            .id("prompt-content");
+            let footer = container(
+                buttons
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .wrap()
+                    .vertical_spacing(8)
+                    .align_x(Alignment::End),
+            )
+            .align_right(Length::Fill);
+            let content = if short && show_body {
+                // The text gets what the buttons leave.
+                column![header, body.height(Length::Fill), footer]
+                    .height(self.window_size.height - 4. * padding)
+            } else {
+                let body = body.max_height(self.window_size.height * 0.5);
+                column![header, show_body.then_some(body), footer]
+            };
+            content.spacing(10)
+        };
+        let content = container(content).id("prompt-content");
         let width = if matches!(prompt, Prompt::LargeResults { .. }) {
             520.
         } else {
             440.
         };
-        modal(
+        modal_padded(
             base,
             content.into(),
             width,
@@ -275,6 +325,7 @@ impl App {
             } else {
                 Placement::Fit
             },
+            padding,
             Message::Prompt(Answer::Cancel),
         )
     }
