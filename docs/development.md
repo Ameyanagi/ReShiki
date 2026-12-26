@@ -67,18 +67,21 @@ archive's dependency notices list only the packages Cargo compiled.
 
 The Lite package also enables compression for the two Nazuchem naming tables,
 the equipment catalogue, the shortcut examples and the fallback fonts. All
-remain available offline.
-The first name parser in a process expands a shared 5.4 MB buffer. Equipment
-data expands on first use, and the fallback fonts load only when Arial is
-unavailable. The packaging check rejects a build missing these features.
+remain available offline. A name-to-structure worker expands a 5.4 MB buffer
+once and releases it when the worker exits. Equipment data expands on first
+use, and the fallback fonts load only when Arial is unavailable. The packaging
+check verifies that Cargo enabled compression for the model and naming crates.
 
 ```sh
 cargo build --locked -p reshiki-lite --bin reshiki-lite --profile lite --no-default-features --features desktop-lite
 ```
 
-The `lite` profile leaves link-time optimization off because of its memory
-use. With fat LTO, one compiler process peaked at 11 to 18 GB on an Apple M4
-Mac. Without it, compiling the app itself peaked at about 3 GB.
+The `lite` profile favors smaller code in the app and faster code in the
+rasterizer, decompressor and name parser. It leaves cross-crate link-time
+optimization off. With fat LTO, one compiler process peaked at 11 to 18 GB
+on an Apple M4 Mac. Without it, compiling the app itself peaked at about
+3 GB. To limit concurrent compiler processes on a small runner, set
+`CARGO_BUILD_JOBS=2` before running the packaging script.
 
 Build this package alone. Cargo merges features across the packages in one
 command, so a build together with full ReShiki can bring its features into

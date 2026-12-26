@@ -354,6 +354,22 @@ inherits = "release"
 opt-level = "s"
 debug = 0
 
+# Favor size in the application and its command handling. Cargo's package
+# override otherwise keeps the local symbol table in the Mac executable.
+[profile.lite.package.reshiki-lite]
+opt-level = "z"
+strip = "symbols"
+
+[profile.lite.package.reshiki-agent]
+opt-level = "z"
+
+# A name lookup starts a fresh worker. Keep unpacking and parsing fast.
+[profile.lite.package.miniz_oxide]
+opt-level = 3
+
+[profile.lite.package.nazuchem-n2s]
+opt-level = 2
+
 # Lite draws every frame on the CPU, so keep its rasterizer fast.
 [profile.lite.package.iced_tiny_skia]
 opt-level = 3
