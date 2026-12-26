@@ -5,6 +5,7 @@ use super::{App, InspectorTab, Message, inspector, template_library};
 use crate::canvas::Tool;
 use iced::widget::{button, column, container, rich_text, row, scrollable, text};
 use iced::{Color, Element, Length, Point, Task, keyboard::key::Named};
+use reshiki::clipboard::CopyFormat;
 use reshiki::export::Background as Paper;
 use std::borrow::Cow;
 
@@ -102,7 +103,21 @@ pub enum Action {
     /// Flip the Editable drawing choice of Copy image on; the menu stays open.
     Editable,
 }
+// Retain only format diagnostics while the menu is open. The actual copy
+// always takes a fresh snapshot. Model and busy checks stay live.
+struct CopyChecks {
+    key: (super::document_tab::TabId, u64, u64),
+    selected: Vec<u64>,
+    reasons: [Option<&'static str>; CopyFormat::ALL.len()],
+}
+
+#[cfg(test)]
+thread_local! {
+    static COPY_SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct State {
+    copy_checks: std::cell::RefCell<Option<CopyChecks>>,
     pub position: Point,
     pub page: Page,
     /// Raw hit IDs; `None` denotes a menu opened from the context toolbar.
@@ -129,6 +144,7 @@ impl State {
         Self {
             position,
             page,
+            copy_checks: Default::default(),
             hit: None,
             picked_fragment: false,
             model_hit: None,
@@ -1265,9 +1281,40 @@ impl App {
     fn copy_as_entries(&self) -> Vec<Entry> {
         use Entry::{Hint, Separator};
         let command = Entry::command;
-        use reshiki::clipboard::{CopyFormat, chemical_snapshot, selection_or_drawing};
-        let snapshot = selection_or_drawing(&self.tab.doc, &self.tab.selected);
-        let chemical = chemical_snapshot(&self.tab.doc, &snapshot);
+        use reshiki::clipboard::{chemical_snapshot, selection_or_drawing};
+        let key = (self.tab.id, self.tab.file_epoch, self.tab.revision);
+        let menu = self.context_menu.as_ref();
+        let cached = menu.and_then(|menu| {
+            let checks = menu.copy_checks.borrow();
+            let checks = checks.as_ref()?;
+            (checks.key == key && checks.selected == self.tab.selected).then_some(checks.reasons)
+        });
+        let checks = cached.unwrap_or_else(|| {
+            #[cfg(test)]
+            COPY_SNAPSHOTS.with(|count| count.set(count.get() + 1));
+            let snapshot = selection_or_drawing(&self.tab.doc, &self.tab.selected);
+            let chemical = chemical_snapshot(&self.tab.doc, &snapshot);
+            let reasons = CopyFormat::ALL.map(|format| {
+                if format.is_model_file() {
+                    None
+                } else if format.is_chemical() {
+                    match &chemical {
+                        Ok(doc) => format.unavailable_reason_for_selection(&self.tab.doc, doc),
+                        Err(reason) => Some(*reason),
+                    }
+                } else {
+                    format.unavailable_reason(&snapshot)
+                }
+            });
+            if let Some(menu) = menu {
+                menu.copy_checks.replace(Some(CopyChecks {
+                    key,
+                    selected: self.tab.selected.clone(),
+                    reasons,
+                }));
+            }
+            reasons
+        });
         let busy = self.clipboard_working();
         let mut entries = vec![Hint(if self.tab.selected.is_empty() {
             "Copy as · whole drawing"
@@ -1275,23 +1322,16 @@ impl App {
             "Copy as · selected objects"
         })];
         let mut reasons = Vec::new();
-        for format in CopyFormat::ALL {
+        for (format, mut reason) in CopyFormat::ALL.into_iter().zip(checks) {
             if matches!(
                 format,
                 CopyFormat::Glb | CopyFormat::Mol | CopyFormat::Cdxml | CopyFormat::Rxn
             ) {
                 entries.push(Separator);
             }
-            let reason = if format.is_model_file() {
-                self.model_copy_target(format).err()
-            } else if format.is_chemical() {
-                match &chemical {
-                    Ok(doc) => format.unavailable_reason_for_selection(&self.tab.doc, doc),
-                    Err(reason) => Some(*reason),
-                }
-            } else {
-                format.unavailable_reason(&snapshot)
-            };
+            if format.is_model_file() {
+                reason = self.model_copy_target(format).err();
+            }
             entries.push(command(
                 format.label(),
                 Message::CopyAs(format),

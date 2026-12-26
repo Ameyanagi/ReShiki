@@ -813,11 +813,9 @@ fn copy_images_with_drawing(
     drawing: Option<&[u8]>,
     native: bool,
 ) -> Vec<(&'static str, Result<Representation, String>)> {
-    // Finish raster work before retaining the shared vector tree, so that
-    // tree does not overlap the PNG's full-size bitmap in memory.
-    let png = clipboard_figure(doc, "png", pictures, drawing)
-        .map(|figure| Representation::new("public.png", &figure.bytes));
-    let vectors = export::prepare_clipboard_vectors(doc, pictures.background);
+    let (png, vectors) =
+        export::prepare_clipboard_images(doc, pictures.background, pictures.dpi, drawing);
+    let png = png.map(|figure| Representation::new("public.png", &figure.bytes));
     let mut images = Vec::with_capacity(4);
     if !browser {
         let pdf = vectors

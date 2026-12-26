@@ -21,6 +21,7 @@ issues: []
 - Save As checks whether another tab owns the destination. For large calculations, Return chooses **Save all**. **Save lighter copy** leaves the open results intact.
 - **Repeat this result** uses the recorded setup. **Run current setup** uses your latest choices. Changing the energy unit leaves existing figures alone until you choose **Update linked figures**.
 - Studio search and keyboard help show commands for the active workspace. Measurement, frame navigation and input export are available to keyboard and accessibility users.
+- **Copy as** reuses format checks as you move through the menu. Copying and exporting a selection on large drawings avoids repeated searches through unrelated atoms.
 - **Publication copy** copies pictures without embedded drawing data. The Export panel identifies whether copying includes a selection or the whole drawing.
 
 ![An empty black Studio canvas with the element tools on the left and import above](images/studio-release/start-after.png)

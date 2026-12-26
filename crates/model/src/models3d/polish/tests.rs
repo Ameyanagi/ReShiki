@@ -51,6 +51,29 @@ fn text(parts: &[Primitive]) -> Vec<(&str, Point, [u8; 3])> {
 }
 
 #[test]
+fn copied_selection_keeps_only_models_with_all_live_links() {
+    let (mut doc, [a, b, c]) = drawing();
+    let other = doc.add_atom("O", Point::new(240., 0.));
+    doc.models.push(Model3d::new(
+        &doc,
+        vec![Placed {
+            id: other,
+            xyz: [0.; 3],
+        }],
+        vec![],
+        ForceField::default(),
+    ));
+    let part = editing::selection(&doc, &[a, b, other, b]);
+    assert_eq!(part.models, doc.models[1..]);
+    assert_eq!(part.all_ids(), [a, b, other]);
+    assert_eq!(editing::selection(&doc, &[c, b, a]).models, doc.models[..1]);
+    doc.delete(&[c]);
+    // A generated model keeps its geometry after losing a live source.
+    assert_eq!(doc.models[0].linked_atoms, [a, b]);
+    assert_eq!(editing::selection(&doc, &[a, b]).models, doc.models[..1]);
+}
+
+#[test]
 fn fingerprint_is_small_persistent_and_ignores_presentation_and_vector_order() {
     let (doc, ids) = drawing();
     let baseline = doc.models[0].fingerprint.as_ref().unwrap();
