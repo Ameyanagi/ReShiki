@@ -18,6 +18,7 @@ impl App {
         self.cancel_canvas_gesture();
         let before = self.tab.doc.clone();
         let operation = self.tab.history.operation(redo);
+        let restored = self.tab.history.snapshot_id(redo);
         let selected_group = !before.outer_selected_groups(&self.tab.selected).is_empty();
         let changed = if !redo {
             self.tab.history.undo(&mut self.tab.doc)
@@ -39,6 +40,9 @@ impl App {
                 .restore(redo, &self.tab.doc, self.tab.file_epoch);
             self.tab.recent_molecules.restore(redo, self.tab.file_epoch);
             let chemistry_changed = chemistry_changed(&before, &self.tab.doc);
+            if chemistry_changed {
+                self.reconcile_studio_sources(restored, !redo);
+            }
             self.drawing_revised(chemistry_changed);
             if chemistry_changed {
                 reshiki::atom_labels::clear_computed(&mut self.tab.doc);

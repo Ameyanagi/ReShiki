@@ -841,7 +841,7 @@ fn label_runs(
         };
         (width(range.start) + width(range.end)) / 2.
     });
-    let origin = a.position.offset(
+    let mut origin = a.position.offset(
         -anchor_x,
         -crate::style::label_vertical_center(
             if layout.is_some() { &normal } else { label },
@@ -849,6 +849,27 @@ fn label_runs(
             &style,
         ),
     );
+    // A short projected X–H bond can disappear under its two labels.
+    // Let a terminal H sit toward the outside of the bond. Keep the
+    // drawing site, its depth and the attached 3D frame unchanged.
+    if a.element == "H"
+        && internal_group.is_none()
+        && let &[parent] =
+            crate::atom_labels::visible_neighbors(a, doc, isotopes.graph()).as_slice()
+        && projected_hydrogen(a, parent)
+    {
+        let style = &doc.drawing_style;
+        let length = parent.position.distance(a.position);
+        let labels = if isotopes.shown(parent) { 2. } else { 1. };
+        let needed = labels * (0.45 * size + style.line_width()) + 5. * style.line_width();
+        if length > 0. && length < needed {
+            let step = (needed - length).min(size * 0.5) / length;
+            origin = origin.offset(
+                (a.position.x - parent.position.x) * step,
+                (a.position.y - parent.position.y) * step,
+            );
+        }
+    }
     let runs = if show_element {
         if let Some(layout) = layout {
             layout
@@ -1773,6 +1794,7 @@ fn selections_bounds_with_indicators(
             }
         }
     };
+    let hidden = crate::models3d::hidden_atom_ids(doc);
     if indicators {
         for label in crate::atom_labels::indicators_with_geometry(doc, doc) {
             let id = match label.owner {
@@ -1783,7 +1805,7 @@ fn selections_bounds_with_indicators(
                 Owner::BondStereo(a, b) if owners.get(&a) == owners.get(&b) => a,
                 Owner::BondStereo(..) => continue,
             };
-            if crate::models3d::hides(doc, id) {
+            if hidden.contains(&id) {
                 continue;
             }
             let corner = label.origin.offset(label.width, label.height);
@@ -1866,7 +1888,7 @@ fn selections_bounds_with_indicators(
     let graph = graph::Graph::new(doc);
     let isotopes = HydrogenIsotopeLabels::indexed(doc, &graph);
     for atom in doc.atoms.iter().filter(|a| {
-        owners.contains_key(&a.id) && graph.atom_visible(a.id) && !crate::models3d::hides(doc, a.id)
+        owners.contains_key(&a.id) && graph.atom_visible(a.id) && !hidden.contains(&a.id)
     }) {
         grow(atom.id, &mut std::iter::once(atom.position));
         for part in crate::scientific::document_mark_parts(atom, doc) {
@@ -1939,6 +1961,32 @@ fn selections_bounds_with_indicators(
     bounds
 }
 
+// Coordination diagrams score their own metal–hydride clearances.
+fn projected_hydrogen(h: &Atom, parent: &Atom) -> bool {
+    h.element == "H"
+        && h.isotope == 0
+        && h.charge == 0
+        && h.depth != parent.depth
+        && parent.element != "H"
+        && !crate::joining::coordination_metal_element(&parent.element)
+}
+
+// A foreshortened bond to a terminal hydrogen has little room between
+// the two glyphs. Keep the same margin for paint and picking.
+fn bond_margin(a: &Atom, b: &Atom, faces: &FaceIndex<'_>) -> f32 {
+    let style = &faces.doc().drawing_style;
+    let margin = style.world(style.margin_width_pt);
+    let terminal =
+        |h: &Atom, parent: &Atom| projected_hydrogen(h, parent) && faces.graph().degree(h.id) == 1;
+    if (terminal(a, b) || terminal(b, a))
+        && a.position.distance(b.position) < style.font_size() * 1.35
+    {
+        margin.min(style.line_width())
+    } else {
+        margin
+    }
+}
+
 /// Visible backbone span, with the same label ink and margin as bond rendering.
 /// Used by drawing-target picking so hidden label-covered extensions cannot
 /// create an initial mechanism-arrow attachment. The document and bond must
@@ -1961,7 +2009,7 @@ pub(crate) fn bond_segment_with_faces(
         return None;
     }
     let (a, b) = doc.atom(bond.a).zip(doc.atom(bond.b))?;
-    let margin = doc.drawing_style.world(doc.drawing_style.margin_width_pt);
+    let margin = bond_margin(a, b, faces);
     let mut a_boxes = bond_label_boxes(faces, a, opacity);
     let mut b_boxes = bond_label_boxes(faces, b, opacity);
     let mut span = trimmed_span(a.position, b.position, &a_boxes, &b_boxes, margin)?;
@@ -4043,7 +4091,7 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
     let (Some(a), Some(z)) = (faces.atom(b.a), faces.atom(b.b)) else {
         return None;
     };
-    let margin = style.world(style.margin_width_pt);
+    let margin = bond_margin(a, z, faces);
     let mut a_boxes = trim_boxes(scene, a.id, false);
     let mut z_boxes = trim_boxes(scene, z.id, false);
     let mut span = trimmed_span(a.position, z.position, &a_boxes, &z_boxes, margin)?;

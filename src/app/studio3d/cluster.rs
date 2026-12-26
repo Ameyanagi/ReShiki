@@ -90,12 +90,17 @@ impl PendingCluster {
 }
 
 impl Studio {
+    pub(in crate::app) fn paste_target_block(&self) -> Option<&'static str> {
+        (self.structure.cell.is_some() && !self.structure.is_slab())
+            .then_some("Paste into a molecule or a slab with vacuum.")
+    }
+
     pub(super) fn paste_cluster(&mut self, cluster: Arc<SurfaceCluster>) {
+        if let Some(reason) = self.paste_target_block() {
+            self.status = reason.into();
+            return;
+        }
         if self.structure.cell.is_some() {
-            if !self.structure.is_slab() {
-                self.status = "Paste into a molecule or a slab with vacuum.".into();
-                return;
-            }
             self.page = InspectorPage::Cell;
             self.tool = Tool::Select;
             super::apply_local_action(self, super::Action::ClearSelection);

@@ -53,8 +53,11 @@ fn outdated_frame_tracks_the_move_preview() {
     let mut draft = Draft::new(&doc);
     canvas.preview_move(&mut draft, &state, bounds);
 
-    let (lo, hi) = canvas.outdated_frames(&doc).next().unwrap();
-    let (preview_lo, preview_hi) = canvas.outdated_frames(&draft.preview).next().unwrap();
+    let (lo, hi) = canvas.outdated_frames(&doc, &state).next().unwrap();
+    let (preview_lo, preview_hi) = canvas
+        .outdated_frames(&draft.preview, &state)
+        .next()
+        .unwrap();
     assert!(preview_lo.distance(lo.offset(delta.x, delta.y)) < 1e-3);
     assert!(preview_hi.distance(hi.offset(delta.x, delta.y)) < 1e-3);
 }

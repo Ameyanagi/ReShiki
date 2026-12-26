@@ -68,6 +68,38 @@ fn the_grid_lists_recent_then_conditions_then_categories() {
 }
 
 #[test]
+fn scrolling_reuses_icon_results_until_the_visible_catalog_changes() {
+    let mut app = app();
+    let _ = app.update(Message::Tool(Tool::Icons));
+    let total = library().entries.len() + SymbolKind::CONDITIONS.len();
+    assert_eq!(app.icons.grid().count, total);
+    let _ = app.icon_action(Action::Search("flask".into()));
+    let matches = app.icons.grid().count;
+    assert!(matches > 0 && matches < total);
+    let _ = app.icon_action(Action::Scrolled {
+        offset: 120.,
+        height: 700.,
+    });
+    assert!(app.icons.grid.get().is_some());
+    let _ = app.icon_action(Action::Pick(by_name("flask")));
+    let _ = app.icon_action(Action::Pick(by_name("flask")));
+    assert_eq!(app.icons.grid.get().unwrap().count, matches);
+    let _ = app.icon_action(Action::Filter(Filter::Conditions));
+    assert_eq!(app.icons.grid().count, 0);
+    let _ = app.icon_action(Action::Search(String::new()));
+    assert_eq!(app.icons.grid().count, SymbolKind::CONDITIONS.len());
+    let _ = app.icon_action(Action::Filter(Filter::All));
+    assert_eq!(app.icons.grid().count, total);
+    let _ = app.icon_action(Action::Pick(Choice::Condition(SymbolKind::Heat)));
+    let _ = app.icon_action(Action::Pick(Choice::Condition(SymbolKind::Heat)));
+    let grid = app.icons.grid();
+    assert_eq!(grid.count, total);
+    assert!(
+        matches!(&grid.rows[1], Row::Tiles(recent, true) if recent == &app.icons.recent && recent.len() == 2)
+    );
+}
+
+#[test]
 fn a_click_places_one_icon_a_bond_long_in_one_undo_step() {
     let mut app = app();
     let _ = app.update(Message::Tool(Tool::Icons));

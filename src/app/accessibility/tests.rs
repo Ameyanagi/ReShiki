@@ -543,6 +543,42 @@ mod hover_controls {
     }
 
     #[tokio::test]
+    async fn studio_motion_collects_on_edit_boundaries_and_skips_camera_motion() {
+        use crate::app::studio3d::{Action as StudioAction, Preset, Tool, ViewportEvent};
+        let mut app = app(Document::default());
+        for action in [
+            StudioAction::OpenNewTab,
+            StudioAction::LoadPreset(Preset::Caffeine),
+            StudioAction::SetTool(Tool::Measure),
+            StudioAction::SelectAtomFromList(0),
+            StudioAction::SelectAtomFromList(1),
+        ] {
+            let _ = app.update(Message::Studio3d(action));
+        }
+        let scope = app.tab.studio3d.as_ref().unwrap().viewport_scope();
+        for event in [
+            ViewportEvent::HoverAtom(Some(0)),
+            ViewportEvent::Orbit(0.1, 0., false),
+            ViewportEvent::Pan(1., 2.),
+            ViewportEvent::Zoom {
+                factor: 1.1,
+                offset: [0., 0.],
+            },
+        ] {
+            let task = app.update(Message::Studio3d(StudioAction::ViewportInput(scope, event)));
+            assert_eq!(work(task).await.1, 0);
+        }
+        for (action, snapshots) in [
+            (StudioAction::SlideBondLength(1.60), 1),
+            (StudioAction::SlideBondLength(1.75), 0),
+            (StudioAction::EndSliderDrag, 1),
+        ] {
+            let task = app.update(Message::Studio3d(action));
+            assert_eq!(work(task).await.1, snapshots);
+        }
+    }
+
+    #[tokio::test]
     async fn blank_motion_keeps_current_position_without_collect_or_snapshot_tasks() {
         let mut app = app(Document::default());
         app.tab.camera = Camera {

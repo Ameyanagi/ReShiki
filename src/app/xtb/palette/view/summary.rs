@@ -22,17 +22,27 @@ impl App {
         let unit = self.appearance.energy_unit;
         let idle = self.xtb_drawing_idle();
         let numbers = |energy, gibbs: Option<f64>, stale| {
-            row![
-                text(format!("ΔE {}", state::energy(unit, energy)))
-                    .size(22)
-                    .style(greyed(stale)),
-                gibbs.map(|gibbs| text(format!("ΔG {}", state::energy(unit, gibbs)))
-                    .size(22)
-                    .style(greyed(stale))),
-            ]
-            .spacing(18)
-            .wrap()
-            .vertical_spacing(6)
+            let delta = format!("ΔE {}", state::energy(unit, energy));
+            let gibbs = gibbs.map(|value| format!("ΔG {}", state::energy(unit, value)));
+            let name = format!(
+                "{}{}{}",
+                if stale { "Outdated · " } else { "" },
+                delta,
+                gibbs
+                    .as_ref()
+                    .map_or_else(String::new, |g| format!(", {g}"))
+            );
+            reshiki::accessibility::static_text(
+                "xtb-reaction-energies",
+                name,
+                row![
+                    text(delta).size(22).style(greyed(stale)),
+                    gibbs.map(|gibbs| text(gibbs).size(22).style(greyed(stale))),
+                ]
+                .spacing(18)
+                .wrap()
+                .vertical_spacing(6),
+            )
         };
         let Some((species, inputs, totals)) =
             level.and_then(|level| self.xtb_reaction_energy_for_dock(arrow, level))
@@ -108,7 +118,11 @@ impl App {
                 .on_press(Action::ReactionSpecies(arrow, index).into())
                 .into()
             } else {
-                Element::from(container(values).padding([5, 8]))
+                reshiki::accessibility::static_text(
+                    format!("xtb-reaction-species-{index}"),
+                    format!("{name}, {energy}"),
+                    container(values).padding([5, 8]),
+                )
             });
         }
         rows.into()
@@ -203,8 +217,20 @@ pub(super) fn summary<'a>(
     let inspector = inspector.is_some();
     // One value column: numbers end at its right edge, prose reads from the
     // left, and a conversion such as ZPVE's kcal/mol sits quietly below.
-    let column_of = move |rows: Vec<results::SummaryRow>| {
-        Column::with_children(rows.into_iter().map(|row| {
+    let prefix = if previous {
+        "Previous result · "
+    } else if stale {
+        "Outdated · "
+    } else {
+        ""
+    };
+    let column_of = move |section: &str, rows: Vec<results::SummaryRow>| {
+        Column::with_children(rows.into_iter().enumerate().map(|(index, row)| {
+            let name = format!(
+                "{prefix}{}, {}",
+                row.full_label.unwrap_or(&row.label),
+                row.joined()
+            );
             let align = if row.numeric {
                 Alignment::End
             } else {
@@ -235,13 +261,17 @@ pub(super) fn summary<'a>(
                         muted_text(theme)
                     }
                 });
-            row![label, value].spacing(8).into()
+            reshiki::accessibility::static_text(
+                format!("xtb-summary-{section}-{index}"),
+                name,
+                row![label, value].spacing(8),
+            )
         }))
         .spacing(6)
         .width(Length::Fill)
     };
     let mut metrics = results::key_numbers(result, shown.info);
-    let mut rows = results::summary_grid_rows(result, shown.input, shown.frame);
+    let mut rows = shown.grid();
     let tables = (!previous)
         .then(|| tables(shown, inspector, label_width))
         .flatten();
@@ -250,21 +280,21 @@ pub(super) fn summary<'a>(
         // from the left; Surfaces opens below both, before the tables.
         let (numbers, prose): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.numeric);
         metrics.extend(numbers);
-        return column![column_of(metrics)]
+        return column![column_of("metrics", metrics)]
             .push((!prose.is_empty()).then(crate::app::workspace::hairline))
-            .push(column_of(prose))
+            .push(column_of("details", prose))
             .extend(surfaces)
             .extend(tables)
             .spacing(12)
             .into();
     }
-    let metrics = column_of(metrics);
+    let metrics = column_of("metrics", metrics);
     let right = rows.split_off(rows.len().div_ceil(2));
     // The dock is short: Surfaces sits beside the key numbers, not under them.
     row![metrics]
         .extend(surfaces)
-        .push(column_of(rows))
-        .push(column_of(right))
+        .push(column_of("details", rows))
+        .push(column_of("more", right))
         .extend(tables)
         .spacing(24)
         .into()
@@ -288,7 +318,12 @@ fn tables<'a>(
                  bonds: Vec<[u32; 2]>|
      -> Element<'a, Message> {
         let mut table = column![text(title).size(12).style(muted_text)].spacing(4);
+        let kind = if bonds.is_empty() { "orbital" } else { "bond" };
         for (index, (name, value)) in rows.into_iter().enumerate() {
+            let description = format!(
+                "{}{title}, {name}, {value}",
+                if shown.stale { "Outdated · " } else { "" }
+            );
             let line = row![
                 text(name)
                     .size(12)
@@ -305,7 +340,11 @@ fn tables<'a>(
                 Some(&pair) => hover::row(line, BondHover::new(shown, pair)),
                 None => line.into(),
             };
-            table = table.push(line);
+            table = table.push(reshiki::accessibility::static_text(
+                format!("xtb-summary-{kind}-{index}"),
+                description,
+                line,
+            ));
         }
         table.into()
     };

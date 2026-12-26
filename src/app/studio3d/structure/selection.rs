@@ -21,17 +21,28 @@ impl Structure {
                 .get(i)
                 .is_some_and(|a| is_metal_element(&a.element))
         };
-        let preserve_order = |set: &HashSet<usize>| -> Vec<usize> {
+        let preserve_order = |mut set: HashSet<usize>| -> Vec<usize> {
             let mut out = Vec::with_capacity(set.len());
             for &i in &valid_seed {
-                if set.contains(&i) && !out.contains(&i) {
+                if set.remove(&i) {
                     out.push(i);
                 }
             }
-            let mut rest: Vec<usize> = set.iter().copied().filter(|i| !out.contains(i)).collect();
+            let mut rest: Vec<usize> = set.into_iter().collect();
             rest.sort_unstable();
             out.extend(rest);
             out
+        };
+
+        // A box or lasso may seed every atom of the same molecule.
+        let seeded_components = || {
+            let mut seen = HashSet::new();
+            for &seed in &valid_seed {
+                if !seen.contains(&seed) {
+                    seen.extend(bfs_component(&adj, seed, None));
+                }
+            }
+            seen
         };
 
         match kind {
@@ -43,7 +54,7 @@ impl Structure {
                 if set.is_empty() {
                     return Err("No surface adsorbates found".into());
                 }
-                let out = preserve_order(&set);
+                let out = preserve_order(set);
                 let cnt = out.len();
                 Ok((out, format!("Selected adsorbate ({cnt} atoms)")))
             }
@@ -63,7 +74,7 @@ impl Structure {
                     if let Some(lay) = layers.get(layer_idx) {
                         set.extend(lay.iter().copied());
                     }
-                    let out = preserve_order(&set);
+                    let out = preserve_order(set);
                     let cnt = out.len();
                     Ok((
                         out,
@@ -73,7 +84,7 @@ impl Structure {
                     for lay in layers.iter().take(layer_idx + 1) {
                         set.extend(lay.iter().copied());
                     }
-                    let out = preserve_order(&set);
+                    let out = preserve_order(set);
                     let cnt = out.len();
                     Ok((
                         out,
@@ -86,17 +97,10 @@ impl Structure {
                 }
             }
             SmartSelectKind::Molecule => {
-                let Some(&anchor) = valid_seed.last() else {
+                if valid_seed.is_empty() {
                     return Err("Pick an atom first".into());
-                };
-                let mut set = HashSet::new();
-                for &s in &valid_seed {
-                    set.extend(bfs_component(&adj, s, None));
                 }
-                if set.is_empty() {
-                    set.insert(anchor);
-                }
-                let out = preserve_order(&set);
+                let out = preserve_order(seeded_components());
                 let cnt = out.len();
                 Ok((out, format!("Selected molecule ({cnt} atoms)")))
             }
@@ -134,7 +138,7 @@ impl Structure {
                             .unwrap_or_else(|| (HashSet::from([anchor]), "Selected single atom"))
                     }
                 };
-                let out = preserve_order(&set);
+                let out = preserve_order(set);
                 let cnt = out.len();
                 let msg = if cnt <= 1 {
                     "Selected single atom".into()
@@ -153,7 +157,7 @@ impl Structure {
                     let mut set = HashSet::new();
                     if let Some(nbs) = adj.get(anchor) {
                         for &nb in nbs {
-                            if !is_metal(nb) {
+                            if !is_metal(nb) && !set.contains(&nb) {
                                 set.extend(bfs_component(&nm_adj, nb, None));
                             }
                         }
@@ -161,7 +165,7 @@ impl Structure {
                     if set.is_empty() {
                         return Err("No ligands coordinated to this metal atom".into());
                     }
-                    let out = preserve_order(&set);
+                    let out = preserve_order(set);
                     let cnt = out.len();
                     Ok((out, format!("Selected coordinated ligands ({cnt} atoms)")))
                 } else {
@@ -182,7 +186,7 @@ impl Structure {
                                 .into(),
                         );
                     }
-                    let out = preserve_order(&lig);
+                    let out = preserve_order(lig);
                     let cnt = out.len();
                     let kind_lbl = if metals.len() > 1 {
                         "bridging ligand"
@@ -225,7 +229,7 @@ impl Structure {
                     return Err("Selected atom is not part of a ring".into());
                 }
                 self.attach_terminal_hydrogens(&mut set, &adj);
-                let out = preserve_order(&set);
+                let out = preserve_order(set);
                 let cnt = out.len();
                 Ok((out, format!("Selected ring system ({cnt} atoms)")))
             }
@@ -240,11 +244,7 @@ impl Structure {
                 let scope: HashSet<usize> = if self.cell.is_some() {
                     (0..n).collect()
                 } else {
-                    let mut sc = HashSet::new();
-                    for &s in &valid_seed {
-                        sc.extend(bfs_component(&adj, s, None));
-                    }
-                    sc
+                    seeded_components()
                 };
                 let set: HashSet<usize> = scope
                     .into_iter()
@@ -254,7 +254,7 @@ impl Structure {
                             .is_some_and(|a| els.contains(a.element.as_str()))
                     })
                     .collect();
-                let out = preserve_order(&set);
+                let out = preserve_order(set);
                 let cnt = out.len();
                 Ok((out, format!("Selected {cnt} matching-element atoms")))
             }
@@ -268,7 +268,7 @@ impl Structure {
                         set.extend(nbs.iter().copied());
                     }
                 }
-                let out = preserve_order(&set);
+                let out = preserve_order(set);
                 let cnt = out.len();
                 Ok((out, format!("Grew selection to {cnt} atoms")))
             }
@@ -291,7 +291,7 @@ impl Structure {
                 {
                     interior.insert(first);
                 }
-                let out = preserve_order(&interior);
+                let out = preserve_order(interior);
                 let cnt = out.len();
                 Ok((out, format!("Shrank selection to {cnt} atoms")))
             }

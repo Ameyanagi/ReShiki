@@ -376,7 +376,11 @@ fn moving_numbered_molecules_still_checks_untouched_names_and_detaches_dragged_t
     let before = doc.clone();
     doc.translate(&ids, 30., 60.);
     doc.translate(&[dragged], 10., 5.);
-    let parts = closed_parts(&doc, &doc.molecule_names).unwrap();
+    let parts = closed_parts(
+        &doc,
+        doc.molecule_names.iter().map(|name| name.atoms.as_slice()),
+    )
+    .unwrap();
     assert_eq!(parts.len(), 3);
     assert!(
         parts

@@ -74,7 +74,7 @@ async fn copy_model_file_prepares_selected_geometry_and_rejects_an_old_selection
     }
 }
 
-fn energy_profile_scheme() -> Document {
+pub(in crate::app) fn energy_profile_scheme() -> Document {
     energy_profile_scheme_with_group(None)
 }
 
@@ -951,11 +951,16 @@ fn an_ordinary_copy_outliving_its_tab_cannot_overtake_a_new_copy_as() {
 }
 use reshiki::engine::Response;
 
-fn success() -> Result<CopyOutcome, String> {
-    Ok(CopyOutcome {
-        external_editable: true,
-        image_only: false,
-        notices: vec![],
+fn success() -> Result<CopyReceipt, String> {
+    Ok(CopyReceipt {
+        outcome: CopyOutcome {
+            external_editable: true,
+            embedded: true,
+            image_only: false,
+            notices: vec![],
+        },
+        scope: "selection",
+        publication: false,
     })
 }
 
@@ -1018,10 +1023,15 @@ fn successful_picture_fallback_has_a_concise_status_and_retains_details() {
         app.tab.file_epoch,
         app.tab.revision,
         vec![],
-        Ok(CopyOutcome {
-            external_editable: false,
-            image_only: false,
-            notices: vec!["Unsupported projected wedge style".into()],
+        Ok(CopyReceipt {
+            outcome: CopyOutcome {
+                external_editable: false,
+                embedded: false,
+                image_only: false,
+                notices: vec!["Unsupported projected wedge style".into()],
+            },
+            scope: "full drawing",
+            publication: false,
         }),
     );
     assert!(!app.error);
@@ -1032,6 +1042,51 @@ fn successful_picture_fallback_has_a_concise_status_and_retains_details() {
             .is_some_and(|s| s.len() < 110 && s.contains("Copied"))
     );
     assert!(app.status.contains("Unsupported projected wedge style"));
+}
+
+#[test]
+fn cut_warns_only_when_it_removes_results_and_undo_recovers_them() {
+    use reshiki::{
+        models3d::{ForceField, Model3d, Placed},
+        science,
+    };
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let id = doc.add_atom("O", Point::default());
+    let other = doc.add_atom("N", Point::new(120., 0.));
+    doc.models.push(Model3d::new(
+        doc,
+        vec![Placed { id, xyz: [0.; 3] }],
+        vec![],
+        ForceField::Mmff94s,
+    ));
+    let launch = science::launch(doc, id, 0, 1).unwrap();
+    let result = serde_json::from_value(serde_json::json!({
+        "frame": launch.frame.hash(), "task": "energy", "settings": {"imported": {}},
+        "provenance": {"program": "test", "source": {"imported": {
+            "format": "test", "file_name": "water.out", "job": 0
+        }}}, "status": "converged", "energy_hartree": -75.0,
+    }))
+    .unwrap();
+    science::attach(doc, &launch, vec![], result).unwrap();
+    let epoch = app.tab.file_epoch;
+    app.clipboard_written(epoch, app.tab.revision, vec![other], success());
+    assert!(!app.status.contains("Calculation results"));
+    let before = app.tab.doc.clone();
+    app.set_selection(vec![id]);
+    assert!(app.native_copy_snapshot().science.results.is_empty());
+    app.clipboard_written(epoch, app.tab.revision, vec![id], success());
+    assert!(app.tab.doc.science.results.is_empty());
+    assert!(
+        app.status.contains("Calculation results removed"),
+        "{}",
+        app.status
+    );
+    assert!(app.status.contains("Undo to restore"));
+    app.step_history(false);
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.doc.science.results.len(), 1);
 }
 
 #[test]
@@ -1503,7 +1558,11 @@ fn office_destination_uses_rich_copy_for_selection_or_drawing_without_mutating_e
             "prepare only; do not publish to the actual clipboard"
         );
         assert!(app.native_copy_busy && app.tab.clipboard_busy);
-        assert_eq!(app.status, "Preparing clipboard…");
+        assert!(app.status.starts_with(if selected {
+            "Preparing selection"
+        } else {
+            "Preparing full drawing"
+        }));
         assert_eq!(app.tab.doc, drawing);
         assert_eq!(app.tab.selected, selection);
         assert_eq!(app.tab.revision, revision);
@@ -1548,13 +1607,78 @@ fn copy_shortcut_runs_the_office_action_while_export_is_visible() {
         assert_eq!(app.tab.clipboard_busy, prepares_copy);
         if prepares_copy {
             assert!(task.units() > 0);
-            assert_eq!(app.status, "Preparing clipboard…");
+            assert!(app.status.starts_with("Preparing full drawing"));
         } else {
             assert_eq!(app.status, "Select objects to copy");
         }
         assert!(app.tab.selected.is_empty());
         assert_eq!(app.tab.doc, original);
         assert!(!app.tab.history.can_undo());
+    }
+}
+
+#[test]
+fn copy_scope_and_embedding_follow_the_open_panel_and_survive_changes_during_write() {
+    if !reshiki::clipboard::available() {
+        return;
+    }
+    for selected in [false, true] {
+        for publication in [false, true] {
+            for open in [false, true] {
+                if publication && !open {
+                    continue;
+                }
+                let (mut app, _) = App::new();
+                app.tab.busy = false;
+                let id = app.tab.doc.add_atom("N", Point::default());
+                app.tab.doc.add_atom("O", Point::new(90., 0.));
+                if selected {
+                    app.tab.selected = vec![id];
+                }
+                app.inspector_tab = InspectorTab::Export;
+                app.inspector_open = open;
+                app.appearance.export_editable_drawing = true;
+                app.export_tab_editable = Some(publication);
+                let task = if publication {
+                    app.update(Message::InspectorAction(
+                        crate::app::inspector::Action::PublicationCopy,
+                    ))
+                } else {
+                    app.copy_selection(false)
+                };
+                if !open && !selected {
+                    assert_eq!(task.units(), 0);
+                    assert_eq!(app.status, "Select objects to copy");
+                    continue;
+                }
+                assert!(task.units() > 0);
+                let scope = if selected {
+                    "selection"
+                } else {
+                    "full drawing"
+                };
+                assert!(app.status.contains(scope));
+                assert!(
+                    app.status
+                        .contains(if open { "pictures off" } else { "pictures on" })
+                );
+                assert_eq!(app.export_tab_editable, Some(publication));
+                let mut receipt = success().unwrap();
+                receipt.scope = scope;
+                receipt.publication = publication;
+                receipt.outcome.embedded = !open;
+                app.tab.selected = if selected { vec![] } else { vec![id] };
+                app.export_tab_editable = Some(open);
+                app.clipboard_written(app.tab.file_epoch, app.tab.revision, vec![], Ok(receipt));
+                assert!(app.status.contains(scope));
+                assert!(app.status.contains(if open {
+                    "Pictures omit"
+                } else {
+                    "Pictures include"
+                }));
+                assert_eq!(app.status.contains("Publication copy"), publication);
+            }
+        }
     }
 }
 

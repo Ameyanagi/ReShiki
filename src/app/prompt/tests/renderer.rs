@@ -233,9 +233,10 @@ async fn prompt_sheets_fit_short_long_and_narrow_windows() {
             assert!(control.bounds.x + control.bounds.width <= size.width);
         }
 
+        let warning = "The drawing contains information this format cannot keep. 図面 ".repeat(100);
         app.prompt = Some(Prompt::Notice {
             title: format!("A detailed export warning {}", "X".repeat(80)),
-            text: "The drawing contains information this format cannot keep. ".repeat(100),
+            text: warning.clone(),
             then: Box::new(Message::Fit),
         });
         let (long, viewport, content) = ui.geometry(&app);
@@ -243,6 +244,13 @@ async fn prompt_sheets_fit_short_long_and_narrow_windows() {
         assert!(long.y >= 0. && long.y + long.height <= size.height + 0.02);
         assert!(content.height > viewport.height);
         let snapshot = ui.snapshot(&app);
+        let spoken = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.id.starts_with("prompt-description"))
+            .flat_map(|node| node.name.split_whitespace())
+            .collect::<Vec<_>>();
+        assert_eq!(spoken, warning.split_whitespace().collect::<Vec<_>>());
         let close = node(&snapshot, "prompt-close");
         let ok = node(&snapshot, "prompt-ok");
         visible(close);

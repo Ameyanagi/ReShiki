@@ -6,9 +6,12 @@ at once, and the receiving app chooses one of them. [Clipboard](clipboard.md)
 explains the commands themselves.
 
 - **Copy** (**Cmd/Ctrl+C**) carries the editable drawing plus pictures.
-- **Copy Image** (**Cmd/Ctrl+Shift+C**, or **Export → Copy image**) carries
-  pictures only.
-- Both also hide the ReShiki drawing inside their PNG, SVG and PDF pictures.
+- **Copy Image** (**Cmd/Ctrl+Shift+C**) offers pictures to other apps. Desktop
+  ReShiki can also restore the drawing within the size limit.
+- **Export → Publication copy** offers pictures without an editable drawing.
+- By default, **Copy** and **Copy Image** also embed the ReShiki drawing inside
+  their PNG, SVG and PDF pictures up to 2 MB compressed. The browser needs
+  embedding enabled for either copy to restore a drawing.
   [Does the editable drawing survive?](#does-the-editable-drawing-survive)
   shows which apps hand it back.
 
@@ -322,9 +325,13 @@ The browser editor writes one `ClipboardItem`:
   `ClipboardItem.supports` allows it, as in Chromium) and `text/plain` with
   SMILES when the selection has molecules. The HTML is
   `<img src="data:image/png…" data-reshiki="…">`, sized in CSS pixels from the
-  PNG resolution. `data-reshiki` holds the base64 native drawing.
+  PNG resolution. When editable pictures are enabled, `data-reshiki` holds a
+  base64 drawing filtered like a figure, including equipment credits.
 - **Copy Image:** the same without `text/plain`. Its `data-reshiki` holds the
-  drawing too.
+  drawing only when embedding is enabled and the drawing fits.
+- **Publication copy:** pictures without a drawing or plain text.
+- **Cut** with embedding off keeps the selection in the originating page.
+  A temporary `data-rsk-cut` identifier links the HTML to that selection.
 
 ### Why Copy has no text on Windows and macOS
 

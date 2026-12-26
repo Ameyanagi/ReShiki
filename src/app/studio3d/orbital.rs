@@ -172,7 +172,7 @@ impl Studio {
     fn orbital_frame(&self) -> Option<(u64, usize)> {
         self.compute_result
             .as_ref()
-            .filter(|r| r.current_frame().is_some())
+            .filter(|r| !self.show_working && r.current_frame().is_some())
             .map(|r| (self.compute_result_rev, r.active_frame))
     }
 
@@ -268,6 +268,7 @@ impl Studio {
             return Some("Switch from Wireframe to a solid atom style to show orbitals.");
         }
         if self.page == InspectorPage::Compute
+            && !self.show_working
             && let Some(result) = &self.compute_result
         {
             if self.mode_animating
@@ -301,22 +302,7 @@ impl Studio {
         if let Some(reason) = self.orbital_geometry_issue() {
             return Err(reason.into());
         }
-        // Match view::viewport exactly, including the original atom order in
-        // previews after Apply. Never take the final frame unconditionally.
-        if self.page == InspectorPage::Compute
-            && let Some(frame) = self.compute_result.as_ref().and_then(|r| r.current_frame())
-        {
-            let mut structure = self
-                .pre_apply_structure
-                .as_ref()
-                .unwrap_or(&self.structure)
-                .clone();
-            for (atom, &pos) in structure.atoms.iter_mut().zip(&frame.coords) {
-                atom.xyz = pos;
-            }
-            return Ok(structure);
-        }
-        Ok(self.structure.clone())
+        Ok(self.equilibrium_structure().clone())
     }
 
     pub(super) fn finish_orbital(&mut self, id: u64, result: Result<Arc<Preview>, String>) {

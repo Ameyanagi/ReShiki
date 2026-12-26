@@ -346,9 +346,9 @@ fn parse_worker_output(
         None
     };
 
-    for (frame_idx, wf) in parsed_frames.into_iter().enumerate() {
+    for (frame_number, wf) in (1..).zip(parsed_frames) {
         if !wf.energy_ev.is_finite() {
-            return Err(format!("Frame {frame_idx}: non-finite energy_ev"));
+            return Err(format!("Frame {frame_number}: non-finite energy_ev"));
         }
         let coords = if wf.positions_angstrom.len() == n_atoms {
             if !wf
@@ -356,21 +356,23 @@ fn parse_worker_output(
                 .iter()
                 .all(|p| p.iter().all(|v| v.is_finite()))
             {
-                return Err(format!("Frame {frame_idx}: non-finite positions_angstrom"));
+                return Err(format!(
+                    "Frame {frame_number}: non-finite positions_angstrom"
+                ));
             }
             wf.positions_angstrom
         } else if config.task == ComputeTask::SinglePoint && wf.positions_angstrom.is_empty() {
             original.atoms.iter().map(|a| a.xyz).collect()
         } else {
             return Err(format!(
-                "Frame {frame_idx}: expected {n_atoms} positions, got {}",
+                "Frame {frame_number}: expected {n_atoms} positions, got {}",
                 wf.positions_angstrom.len()
             ));
         };
 
         if wf.forces_ev_per_angstrom.len() != n_atoms {
             return Err(format!(
-                "Frame {frame_idx}: expected {n_atoms} force vectors, got {}",
+                "Frame {frame_number}: expected {n_atoms} force vectors, got {}",
                 wf.forces_ev_per_angstrom.len()
             ));
         }
@@ -379,20 +381,20 @@ fn parse_worker_output(
             .iter()
             .all(|f| f.iter().all(|v| v.is_finite()))
         {
-            return Err(format!("Frame {frame_idx}: non-finite force vector"));
+            return Err(format!("Frame {frame_number}: non-finite force vector"));
         }
 
         let cell = if let Some(vectors) = wf.cell_angstrom {
             let input = original.cell.ok_or_else(|| {
-                format!("Frame {frame_idx}: unexpected cell_angstrom for a molecule")
+                format!("Frame {frame_number}: unexpected cell_angstrom for a molecule")
             })?;
             if !vectors.iter().all(|v| v.iter().all(|c| c.is_finite())) {
-                return Err(format!("Frame {frame_idx}: non-finite cell_angstrom"));
+                return Err(format!("Frame {frame_number}: non-finite cell_angstrom"));
             }
             let lat = Lattice { vectors };
             if !lat.volume().is_finite() || lat.volume() < 1.0 {
                 return Err(format!(
-                    "Frame {frame_idx}: degenerate cell_angstrom (volume {:.3} Å³)",
+                    "Frame {frame_number}: degenerate cell_angstrom (volume {:.3} Å³)",
                     lat.volume()
                 ));
             }
@@ -403,7 +405,7 @@ fn parse_worker_output(
                         || [a, b].iter().any(|&v| dot3(v, normal).abs() > 1e-6);
                     if changed {
                         return Err(format!(
-                            "Frame {frame_idx}: worker changed the fixed slab vector or tilted the surface plane"
+                            "Frame {frame_number}: worker changed the fixed slab vector or tilted the surface plane"
                         ));
                     }
                 }
@@ -417,14 +419,14 @@ fn parse_worker_output(
                     .any(|(a, b)| (a - b).abs() > 1e-6)
                 {
                     return Err(format!(
-                        "Frame {frame_idx}: worker changed the fixed cell_angstrom"
+                        "Frame {frame_number}: worker changed the fixed cell_angstrom"
                     ));
                 }
                 Some(input)
             }
         } else if config.task == ComputeTask::CellOpt {
             return Err(format!(
-                "Frame {frame_idx}: missing cell_angstrom for cell relaxation"
+                "Frame {frame_number}: missing cell_angstrom for cell relaxation"
             ));
         } else {
             original.cell
@@ -452,14 +454,14 @@ fn parse_worker_output(
                     && input != current
                 {
                     let frac = input.fractional(atom.xyz).ok_or_else(|| {
-                        format!("Frame {frame_idx}: degenerate input cell_angstrom")
+                        format!("Frame {frame_number}: degenerate input cell_angstrom")
                     })?;
                     current.cartesian(frac)
                 } else {
                     atom.xyz
                 };
                 check_frozen_position(expected, position)
-                    .map_err(|message| format!("Frame {frame_idx}: {message}"))?;
+                    .map_err(|message| format!("Frame {frame_number}: {message}"))?;
             }
             let active_f = if atom.frozen { [0.0; 3] } else { f };
             fmax = fmax.max(len3(active_f));

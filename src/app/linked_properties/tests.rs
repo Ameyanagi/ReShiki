@@ -37,6 +37,27 @@ fn pins_target_one_whole_molecule() {
 }
 
 #[test]
+fn property_rows_share_the_view_but_explicit_hits_and_edits_use_their_own_atoms() {
+    let (mut app, _) = App::new();
+    let atoms = ethanol(&mut app);
+    let sodium = app.tab.doc.add_atom("Na", Point::new(200., 0.));
+    app.tab.selected = vec![atoms[1]];
+    app.tab.view_selection.replace(Some(Default::default()));
+    for _ in 0..2 {
+        assert_eq!(app.property_target(&[]).as_deref(), Some(atoms.as_slice()));
+        assert_eq!(app.property_request_key().atoms, [atoms[1]]);
+        assert_eq!(app.property_target(&[sodium]), Some(vec![sodium]));
+    }
+    let view = app.tab.view_selection.take().unwrap();
+    assert_eq!(view.property_target.get(), Some(&Some(atoms)));
+    assert!(view.selected_atoms.get().is_some());
+    app.tab.selected = vec![sodium];
+    assert_eq!(app.property_target(&[]), Some(vec![sodium]));
+    assert_eq!(app.property_request_key().atoms, [sodium]);
+    assert!(!app.can_define_equipment());
+}
+
+#[test]
 fn pin_shows_and_hides_a_line_with_undo() {
     let (mut app, _) = App::new();
     let atoms = ethanol(&mut app);

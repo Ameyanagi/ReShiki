@@ -13,15 +13,10 @@ fn target_label(result: Option<&ComputeResult>) -> String {
     let Some(result) = result.filter(|r| r.current_frame().is_some()) else {
         return "Working geometry".into();
     };
-    let last = result.frames.len() - 1;
-    let index = result.active_frame.min(last);
-    // IDPP and calculated bands both use one-based image numbers.
-    if result.task == ComputeTask::Neb {
-        format!("Image {} of {}", index + 1, result.frames.len())
-    } else if last == 0 {
+    if result.frames.len() == 1 && result.task != ComputeTask::Neb {
         "Result geometry".into()
     } else {
-        format!("Frame {index} / {last}")
+        result.frame_position()
     }
 }
 
@@ -38,7 +33,12 @@ pub(super) fn panel(studio: &Studio) -> Element<'_, Action> {
     ]
     .spacing(6);
     if !studio.structure.atoms.is_empty() && studio.structure.cell.is_none() {
-        let target = target_label(studio.compute_result.as_ref());
+        let target = target_label(
+            studio
+                .compute_result
+                .as_ref()
+                .filter(|_| !studio.show_working),
+        );
         let input = studio.engine_input();
         let charge = input.charge;
         let multiplicity = if input.electrons % 2 == 0 { 1 } else { 2 };
@@ -133,7 +133,7 @@ pub(super) fn panel(studio: &Studio) -> Element<'_, Action> {
         let label = if studio.showing_neb_images() {
             format!("Go to image {}", index + 1)
         } else {
-            format!("Go to frame {index}")
+            format!("Go to frame {}", index + 1)
         };
         controls = controls.push(
             super::result_button(

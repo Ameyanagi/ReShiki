@@ -324,7 +324,7 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             content: steps
                 .first()
                 .and_then(scan_label)
-                .unwrap_or_else(|| "Step 0".into()),
+                .unwrap_or_else(|| "Frame 1".into()),
             position: Point::new(pad_l, bounds.height - 13.0),
             color: muted,
             size: iced::Pixels(9.0),
@@ -334,7 +334,7 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             content: steps
                 .last()
                 .and_then(scan_label)
-                .unwrap_or_else(|| format!("Step {}", steps.len().saturating_sub(1))),
+                .unwrap_or_else(|| format!("Frame {}", steps.len())),
             position: Point::new(pad_l + pw, bounds.height - 13.0),
             color: muted,
             size: iced::Pixels(9.0),

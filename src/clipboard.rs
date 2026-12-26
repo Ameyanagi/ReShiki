@@ -182,8 +182,7 @@ struct Packet {
 }
 
 /// How copied PNG, SVG and PDF pictures look, the PNG's resolution, and
-/// whether they carry the editable drawing. ReShiki's own clipboard data
-/// always keeps the drawing.
+/// whether they carry the editable drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pictures {
     pub background: export::Background,
@@ -205,6 +204,8 @@ impl Default for Pictures {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyOutcome {
     pub external_editable: bool,
+    /// At least one picture actually carries an editable drawing.
+    pub embedded: bool,
     pub image_only: bool,
     pub notices: Vec<String>,
 }
@@ -411,24 +412,8 @@ pub async fn copy(
     image_only: bool,
     pictures: Pictures,
 ) -> Result<CopyOutcome, String> {
-    #[cfg(target_arch = "wasm32")]
-    let prepared = worker::prepare(&original, image_only, pictures).await?;
-    #[cfg(not(target_arch = "wasm32"))]
-    let prepared = None;
-    let (outcome, representations) = match prepared {
-        Some(prepared) => prepared,
-        None => {
-            prepare_copy_with_limit(
-                engine,
-                original,
-                image_only,
-                cfg!(target_arch = "wasm32"),
-                payload::EMBED_LIMIT,
-                pictures,
-            )
-            .await?
-        }
-    };
+    let (outcome, representations) =
+        prepare_transfer(engine, original, image_only, pictures).await?;
     // Office's embedded object is the drawing, so it follows the switch too.
     // It needs the Office preview, which a see-through or glowing drawing
     // cannot have; that copy is written without the embedded object.
@@ -442,6 +427,75 @@ pub async fn copy(
     };
     invoke(operation, &representations).await?;
     Ok(outcome)
+}
+
+async fn prepare_transfer(
+    engine: LocalEngine,
+    original: Document,
+    image_only: bool,
+    pictures: Pictures,
+) -> Result<(CopyOutcome, Vec<Representation>), String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(prepared) = worker::prepare(&original, image_only, pictures).await? {
+        return Ok(prepared);
+    }
+    prepare_copy_with_limit(
+        engine,
+        original,
+        image_only,
+        cfg!(target_arch = "wasm32"),
+        payload::EMBED_LIMIT,
+        pictures,
+    )
+    .await
+}
+
+/// A publication copy excludes even the desktop's private drawing and CDX.
+pub async fn publication_copy(
+    engine: LocalEngine,
+    original: Document,
+    pictures: Pictures,
+) -> Result<CopyOutcome, String> {
+    let (outcome, representations) = prepare_publication(engine, original, pictures).await?;
+    invoke("write", &representations).await?;
+    Ok(outcome)
+}
+
+async fn prepare_publication(
+    engine: LocalEngine,
+    original: Document,
+    mut pictures: Pictures,
+) -> Result<(CopyOutcome, Vec<Representation>), String> {
+    pictures.editable = false;
+    let (outcome, mut representations) = prepare_transfer(engine, original, true, pictures).await?;
+    representations.retain(|item| {
+        matches!(
+            item.kind.as_str(),
+            "public.png" | "public.svg-image" | "com.adobe.pdf" | "image/emf"
+        )
+    });
+    Ok((outcome, representations))
+}
+
+pub async fn cut(
+    engine: LocalEngine,
+    original: Document,
+    pictures: Pictures,
+) -> Result<CopyOutcome, String> {
+    #[cfg(target_arch = "wasm32")]
+    if !pictures.editable {
+        // The clipboard gets the ordinary noneditable copy. Keep the original
+        // on this page and verify the link before the editor removes anything.
+        let native = serde_json::to_vec(&original.current()).map_err(|e| e.to_string())?;
+        if native.len() > LIMIT {
+            return Err("Selection too large for an editable Cut".into());
+        }
+        let (outcome, representations) =
+            prepare_transfer(engine, original, false, pictures).await?;
+        browser::write_cut(&representations, Representation::new(NATIVE, &native)).await?;
+        return Ok(outcome);
+    }
+    copy(engine, original, false, pictures).await
 }
 
 /// Copy image of a made figure, with plain text such as its data table, so
@@ -467,24 +521,7 @@ async fn prepare_image_with_text(
     if text.len() > LIMIT {
         return Err("Clipboard text exceeds 64 MB".into());
     }
-    #[cfg(target_arch = "wasm32")]
-    let prepared = worker::prepare(&figure, true, pictures).await?;
-    #[cfg(not(target_arch = "wasm32"))]
-    let prepared = None;
-    let (outcome, mut representations) = match prepared {
-        Some(prepared) => prepared,
-        None => {
-            prepare_copy_with_limit(
-                engine,
-                figure,
-                true,
-                cfg!(target_arch = "wasm32"),
-                payload::EMBED_LIMIT,
-                pictures,
-            )
-            .await?
-        }
-    };
+    let (outcome, mut representations) = prepare_transfer(engine, figure, true, pictures).await?;
     representations.push(Representation::new(
         "public.utf8-plain-text",
         text.as_bytes(),
@@ -536,6 +573,7 @@ async fn prepare_copy_with_limit(
     }
     let mut outcome = CopyOutcome {
         external_editable: false,
+        embedded: false,
         image_only,
         notices: vec![],
     };
@@ -555,13 +593,20 @@ async fn prepare_copy_with_limit(
     }
     .current();
     let mut representations = Vec::new();
-    // The browser keeps ReShiki's drawing in the HTML picture other apps
-    // paste, so it leaves it out with the pictures' drawing.
+    // Browser HTML is public. Apply the same metadata policy as for the
+    // embedded picture even when the HTML carries a separate drawing.
     let native = !browser || pictures.editable;
     if !image_only && native {
+        let public;
+        let drawing = if browser {
+            public = payload::visible(&doc);
+            &public
+        } else {
+            &doc
+        };
         representations.push(Representation::new(
             NATIVE,
-            &serde_json::to_vec(&doc).map_err(|e| e.to_string())?,
+            &serde_json::to_vec(drawing).map_err(|e| e.to_string())?,
         ));
     }
     let wants_smiles = !image_only
@@ -716,6 +761,9 @@ async fn prepare_copy_with_limit(
                     }
                 }
                 representations.push(image);
+                if matches!(format, "png" | "svg" | "pdf" | "emf") {
+                    outcome.embedded = pictures.editable && !oversized;
+                }
                 if format != "native drawing" {
                     image_count += 1;
                 }
@@ -765,11 +813,9 @@ fn copy_images_with_drawing(
     drawing: Option<&[u8]>,
     native: bool,
 ) -> Vec<(&'static str, Result<Representation, String>)> {
-    // Finish raster work before retaining the shared vector tree, so that
-    // tree does not overlap the PNG's full-size bitmap in memory.
-    let png = clipboard_figure(doc, "png", pictures, drawing)
-        .map(|figure| Representation::new("public.png", &figure.bytes));
-    let vectors = export::prepare_clipboard_vectors(doc, pictures.background);
+    let (png, vectors) =
+        export::prepare_clipboard_images(doc, pictures.background, pictures.dpi, drawing);
+    let png = png.map(|figure| Representation::new("public.png", &figure.bytes));
     let mut images = Vec::with_capacity(4);
     if !browser {
         let pdf = vectors

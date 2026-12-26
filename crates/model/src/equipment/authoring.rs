@@ -152,7 +152,7 @@ impl Draft {
     /// shape. Groups are expanded; mixed selections and graphics with attached
     /// content are refused rather than silently dropping their content.
     pub fn from_selection(doc: &Document, selection: &[u64]) -> Result<Self, String> {
-        let known = doc.all_ids();
+        let known: std::collections::HashSet<_> = doc.object_ids().collect();
         if selection.is_empty() || selection.iter().any(|id| !known.contains(id)) {
             return Err("Select the vector shapes for the equipment piece.".into());
         }

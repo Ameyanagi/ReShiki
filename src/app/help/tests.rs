@@ -230,6 +230,72 @@ fn search_ranks_names_keys_and_synonyms() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn calculation_help_follows_the_executable_binding() {
+    use crate::app::{shortcuts, xtb};
+    let key = Key::Character("r".into());
+    let message = shortcuts::key_message(&key, &key, Modifiers::COMMAND);
+    for query in ["rerun", "calculation"] {
+        let entry = top(query);
+        assert_eq!(entry.name, "Run current setup");
+        if let Some(message) = &message {
+            assert!(matches!(
+                message,
+                Message::Xtb(xtb::Action::Entry(xtb::Entry::Rerun))
+            ));
+            assert_eq!(entry.keys, shortcuts::label(message).unwrap());
+        } else {
+            assert!(!xtb::can_calculate());
+            assert!(entry.keys.contains("Calculation engine required"));
+        }
+    }
+    assert_eq!(top("studio").name, "Edit selection in 3D Studio");
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn studio_keys_are_scoped_and_run_the_same_tools_as_the_viewport() {
+    use crate::app::studio3d;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::Studio3d(studio3d::Action::OpenNewTab));
+    for opener in [
+        Message::ToggleHelp,
+        Message::Studio3d(studio3d::Action::OpenHelp),
+    ] {
+        let _ = app.update(opener);
+        assert!(app.help_open);
+        assert_eq!(app.help.results(false).len(), STUDIO_ENTRIES.len());
+        for (key, name, _, tool) in studio3d::TOOL_SHORTCUTS {
+            let _ = app.update(Message::Help(Action::Query(key.into())));
+            let selected = app.help.selected(false).unwrap();
+            assert_eq!(selected.name, name);
+            let index = app.help.current(&app.help.results(false)).unwrap();
+            assert!(matches!(&app.help.command(index).unwrap().run,
+                Run::Send(messages) if matches!(messages.as_slice(), [Message::Studio3d(studio3d::Action::SetTool(t))] if *t == tool)));
+        }
+        for (query, expected) in [("cmd c", "Copy atoms"), ("cmd v", "Paste atoms")] {
+            let _ = app.update(Message::Help(Action::Query(query.into())));
+            let index = app.help.current(&app.help.results(false)).unwrap();
+            assert_eq!(app.help.command(index).unwrap().name, expected);
+        }
+        for query in ["benzene", "rerun", "wedge"] {
+            let _ = app.update(Message::Help(Action::Query(query.into())));
+            assert!(app.help.results(false).is_empty(), "{query}");
+        }
+        let _ = app.update(Message::Help(Action::Query("fit".into())));
+        let index = app.help.current(&app.help.results(false)).unwrap();
+        assert!(matches!(&app.help.command(index).unwrap().run,
+            Run::Send(messages) if matches!(messages.as_slice(), [Message::Fit])));
+        let _ = app.update(Message::Help(Action::Run(index)));
+        assert!(app.help_open, "an empty Studio cannot fit a structure");
+        let _ = app.update(Message::Help(Action::Query("lasso".into())));
+        let index = app.help.current(&app.help.results(false)).unwrap();
+        let _ = app.update(Message::Help(Action::Run(index)));
+        assert!(!app.help_open);
+    }
+}
+
 #[test]
 fn growth_shortcuts_distinguish_turns_zigzags_and_branches() {
     assert_eq!(top("0").name, "Turn a chain or add a long bond");

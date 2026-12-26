@@ -147,10 +147,8 @@ pub fn selection_ids(doc: &Document, ids: &[u64]) -> Vec<u64> {
 }
 
 fn selection_part(doc: &Document, ids: &[u64]) -> Document {
-    let ids = selection_ids(doc, ids);
-    let mut ids: HashSet<_> = crate::molecule_names::include_annotations(doc, &ids)
-        .into_iter()
-        .collect();
+    let mut ids: HashSet<_> = selection_ids(doc, ids).into_iter().collect();
+    crate::molecule_names::include_linked_annotations(doc, &mut ids);
     crate::arrow_labels::include_labels(doc, &mut ids);
     crate::shape_text::include_texts(doc, &mut ids);
     let mut part = doc.clone();
@@ -177,16 +175,16 @@ fn selection_part(doc: &Document, ids: &[u64]) -> Document {
     }
     let removed: Vec<_> = doc.object_ids().filter(|id| !ids.contains(id)).collect();
     if !removed.is_empty() {
-        part.delete_preserving_layout(&removed);
+        // Deletion records crystal bond provenance and can shorten live links.
+        // Test the original links against the same set used for removal.
+        let removed = part.delete_preserving_layout(&removed);
+        part.models = doc
+            .models
+            .iter()
+            .filter(|model| !model.linked_atoms.iter().any(|id| removed.contains(id)))
+            .cloned()
+            .collect();
     }
-    // Keep models through deletion so it records crystal bond provenance.
-    // Check the original links, before pruning can shorten a partial selection.
-    part.models = doc
-        .models
-        .iter()
-        .filter(|model| model.linked_ids(doc).iter().all(|id| ids.contains(id)))
-        .cloned()
-        .collect();
     part.depth_appearance =
         crate::depth_appearance::selection(doc, &ids.iter().copied().collect::<Vec<_>>());
     // A cycle copied without some parts draws only the ones it holds.

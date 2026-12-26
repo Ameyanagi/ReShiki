@@ -334,6 +334,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn crystal_site_labels_follow_the_drawing_ids_through_studio_and_save() {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let unrelated = app
+            .tab
+            .doc
+            .add_atom("C", reshiki::document::Point::default());
+        let blocks = cif_blocks(SALT).unwrap();
+        let Opened::Studio(mut tabs) = expand(&blocks[0], Choice::Crystal).unwrap() else {
+            panic!("expected a crystal");
+        };
+        let crystal = tabs.remove(0).0;
+        let labels = |s: &Structure| {
+            s.atoms
+                .iter()
+                .map(|a| (a.element.clone(), a.label.clone()))
+                .collect::<Vec<_>>()
+        };
+        let expected = labels(&crystal);
+        assert!(expected.iter().any(|(_, label)| label == "Na1"));
+        assert!(expected.iter().any(|(_, label)| label == "Cl1"));
+        let _ = app.studio3d_action(StudioAction::OpenNewTab);
+        app.tab.studio3d.as_mut().unwrap().structure = crystal;
+        let _ = app.studio3d_action(StudioAction::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let mut doc =
+            reshiki::document::Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+        let model = &doc.models[0];
+        assert!(model.sites.iter().all(|site| site.id != unrelated));
+        assert!(model.generated.is_none() && model.fingerprint.is_none());
+        let reopened = Structure::from_document_model(&doc, 0).unwrap();
+        assert_eq!(labels(&reopened), expected);
+
+        doc.models[0].frame_atom_order = (0..expected.len()).rev().collect();
+        let reversed = Structure::from_document_model(&doc, 0).unwrap();
+        assert_eq!(
+            labels(&reversed),
+            expected.into_iter().rev().collect::<Vec<_>>()
+        );
+    }
+
     #[tokio::test]
     async fn studio_drop_selects_a_later_block_and_opens_independent_tabs() {
         let dir = tempfile::tempdir().unwrap();

@@ -248,6 +248,7 @@ open = { workspace = true }
 
 # The browser editor: one thread, no processes, and the page's own APIs.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+zip = { version = "9.0.5", default-features = false }
 reshiki-browser-worker = { path = "crates/browser-worker" }
 # AccessKit uses UUID v4. Select the browser entropy source on wasm32.
 uuid = { version = "1", features = ["js"] }

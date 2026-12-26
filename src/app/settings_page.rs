@@ -116,6 +116,7 @@ pub enum Action {
     DrawingFocus(bool),
     DrawingUnit(Unit),
     EnergyUnit(EnergyUnit),
+    UpdateProfileUnits,
     Model3dMethod(Model3dMethod),
     CopyBackground(Background),
     ExportBackground(Background),
@@ -507,11 +508,11 @@ impl App {
                 self.sync_drawing_style_unit();
             }
             Action::EnergyUnit(unit) => {
-                if self.appearance.energy_unit != unit {
-                    self.update_energy_profile_units(unit);
-                }
                 self.appearance.energy_unit = unit;
                 self.save_preference(Section::Calculations, "energy unit");
+            }
+            Action::UpdateProfileUnits => {
+                self.update_energy_profile_units(self.appearance.energy_unit);
             }
             Action::Model3dMethod(method) => {
                 self.appearance.model_3d_method = method;
@@ -662,7 +663,7 @@ impl App {
     }
 
     /// Puts the section's preferences back to the built-in ones. Saved colors
-    /// stay. A changed energy unit also updates linked figures.
+    /// stay. Updating linked figures is a separate drawing edit.
     fn restore_defaults(&mut self, section: Section) -> Task<Message> {
         if section == Section::Agents {
             return Task::none();
@@ -678,7 +679,6 @@ impl App {
             Section::Assistant => self.restore_assistant_defaults(),
             Section::Updates => return self.restore_update_defaults(),
             _ => {
-                let previous_unit = self.appearance.energy_unit;
                 self.appearance = restored(section, &self.appearance);
                 match section {
                     Section::Appearance => self.host_dark = None,
@@ -693,9 +693,6 @@ impl App {
                     Section::Names => {
                         self.tab.naming.structure = None;
                         self.tab.stereo_notes.clear();
-                    }
-                    Section::Calculations if self.appearance.energy_unit != previous_unit => {
-                        self.update_energy_profile_units(self.appearance.energy_unit);
                     }
                     _ => {}
                 }
@@ -1153,7 +1150,7 @@ impl App {
             Section::Calculations => {
                 let mut items = vec![Item::choice(
                     "Energy unit",
-                    "Relative energies in calculation results and exports.",
+                    "Relative energies in results, exports and new figures. Placed figures keep their units.",
                     choices(
                         "settings-energy-unit",
                         &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
@@ -1172,6 +1169,33 @@ impl App {
                             |method| Message::Settings(Action::Model3dMethod(method)),
                         ),
                     ));
+                }
+                let affected = self
+                    .strip()
+                    .filter_map(|tab| {
+                        let count = tab.profiles_for_energy_unit(a.energy_unit).len();
+                        (count > 0).then(|| format!("{} ({count})", tab.name()))
+                    })
+                    .collect::<Vec<_>>();
+                if !affected.is_empty() {
+                    let label = format!("Update linked figures to {}", a.energy_unit.label());
+                    let detail = format!(
+                        "Affected drawings (figure count) · {}. Undo separately in each drawing.",
+                        affected.join(", ")
+                    );
+                    items.insert(
+                        1,
+                        Item::wide(
+                            "Linked energy profile units",
+                            detail.clone(),
+                            super::workspace::accessible_command(
+                                "settings-update-profile-units",
+                                format!("{label}. {detail}"),
+                                label,
+                            )
+                            .on_press(Message::Settings(Action::UpdateProfileUnits)),
+                        ),
+                    );
                 }
                 #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
                 let mut groups = vec![(None, items)];
@@ -1310,7 +1334,7 @@ impl App {
                         Item::check(
                             "settings-editable-drawing",
                             "Include editable drawing",
-                            "ReShiki can reopen the picture as this drawing. Anyone with it can too.",
+                            "Anyone with the picture can reopen the drawing in ReShiki. Embedded equipment can include author names and licenses.",
                             a.export_editable_drawing,
                             Message::View(View::ExportEditableDrawing(!a.export_editable_drawing)),
                         ),

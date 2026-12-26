@@ -243,6 +243,13 @@ pub fn label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a MoleculeName> {
 /// keeps ordinary editable text, without a dangling chemical association.
 pub fn include_annotations(doc: &Document, ids: &[u64]) -> Vec<u64> {
     let mut selected: HashSet<_> = ids.iter().copied().collect();
+    include_linked_annotations(doc, &mut selected);
+    doc.object_ids()
+        .filter(|id| selected.contains(id))
+        .collect()
+}
+
+pub(crate) fn include_linked_annotations(doc: &Document, selected: &mut HashSet<u64>) {
     let links = doc
         .molecule_names
         .iter()
@@ -262,10 +269,6 @@ pub fn include_annotations(doc: &Document, ids: &[u64]) -> Vec<u64> {
             selected.insert(annotation);
         }
     }
-    doc.all_ids()
-        .into_iter()
-        .filter(|id| selected.contains(id))
-        .collect()
 }
 
 #[cfg(test)]
@@ -439,13 +442,17 @@ pub fn hide(doc: &mut Document, atoms: &[u64]) -> bool {
     true
 }
 
-/// For ordinary disjoint names, extract complete chemical inputs in one
-/// drawing-order pass. Keep the shared selection path for dependencies that
-/// can extend a selection or supply chemical data outside its atoms and bonds.
-fn closed_parts(doc: &Document, names: &[MoleculeName]) -> Option<Vec<Document>> {
-    if names.len() < 2
+/// Extract ordinary, disjoint chemical inputs in one drawing-order pass.
+/// Let the full selection path handle dependencies beyond a part's atoms
+/// and bonds, including crystal provenance and external stereo references.
+pub(crate) fn closed_parts<'a>(
+    doc: &Document,
+    selections: impl ExactSizeIterator<Item = &'a [u64]>,
+) -> Option<Vec<Document>> {
+    let count = selections.len();
+    if count < 2
         || !doc.abbreviations.is_empty()
-        || !doc.models.is_empty()
+        || doc.models.iter().any(|model| model.cell.is_some())
         || crate::generic::present(doc)
         || doc
             .atoms
@@ -455,8 +462,8 @@ fn closed_parts(doc: &Document, names: &[MoleculeName]) -> Option<Vec<Document>>
         return None;
     }
     let mut owner = HashMap::new();
-    for (i, name) in names.iter().enumerate() {
-        for &id in &name.atoms {
+    for (i, ids) in selections.enumerate() {
+        for &id in ids {
             if owner.insert(id, i).is_some() {
                 return None;
             }
@@ -467,10 +474,17 @@ fn closed_parts(doc: &Document, names: &[MoleculeName]) -> Option<Vec<Document>>
             version: doc.version,
             ..Document::default()
         };
-        names.len()
+        count
     ];
     for atom in &doc.atoms {
         if let Some(&i) = owner.get(&atom.id) {
+            if atom
+                .stereo
+                .as_ref()
+                .is_some_and(|stereo| stereo.neighbors.iter().any(|id| owner.get(id) != Some(&i)))
+            {
+                return None;
+            }
             parts.get_mut(i)?.atoms.push(atom.clone());
         }
     }
@@ -481,6 +495,9 @@ fn closed_parts(doc: &Document, names: &[MoleculeName]) -> Option<Vec<Document>>
             return None;
         }
         if let Some(&i) = a {
+            if bond.distance_derived || bond.stereo_atoms.iter().any(|id| owner.get(id) != a) {
+                return None;
+            }
             parts.get_mut(i)?.bonds.push(bond.clone());
         }
     }
@@ -491,7 +508,11 @@ fn closed_parts(doc: &Document, names: &[MoleculeName]) -> Option<Vec<Document>>
 /// removed; user-edited text, or a caption dragged independently, is detached.
 pub fn reconcile(doc: &mut Document, before: &Document) {
     let names = std::mem::take(&mut doc.molecule_names);
-    let parts = closed_parts(doc, &names);
+    let parts = if doc.models.is_empty() {
+        closed_parts(doc, names.iter().map(|name| name.atoms.as_slice()))
+    } else {
+        None
+    };
     // Automatic indicators can move in response to a preceding caption.
     let bounds = (names.len() > 1 && crate::atom_labels::indicator_atoms(doc).next().is_none())
         .then(|| {

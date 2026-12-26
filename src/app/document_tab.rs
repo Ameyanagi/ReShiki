@@ -93,6 +93,7 @@ pub(super) struct DocumentTab {
     pub(super) seeded_model_job: Option<super::models3d::refine::SeededJob>,
     pub(super) model_failure: Option<super::models3d::ModelFailure>,
     pub(super) model_serial: u64,
+    pub(super) view_selection: std::cell::RefCell<Option<super::models3d::ViewSelection>>,
     pub(super) model_stale: std::cell::RefCell<super::models3d::StaleCache>,
     /// The revision, model and slider a 3D-model slider drag has reached;
     /// the drag is one Undo step until release, another slider or any other
@@ -289,6 +290,7 @@ impl DocumentTab {
             seeded_model_job: None,
             model_failure: None,
             model_serial: 0,
+            view_selection: Default::default(),
             model_stale: Default::default(),
             model_sliding: None,
             model_morph: None,
@@ -429,9 +431,8 @@ impl DocumentTab {
         self.inline_changed() || !super::same_drawing(&self.doc, &self.saved)
     }
 
-    /// [`Self::dirty`] for the window title and tab strip, which ask several
-    /// times per view: compared once, then remembered until the next update
-    /// returns. Only views may ask, since an update can still change `doc`.
+    /// Views and subscriptions share one comparison until the next update
+    /// returns. Never query this during an edit that can still change `doc`.
     pub(super) fn shown_dirty(&self) -> bool {
         let key = (self.revision, self.file_epoch);
         if let Some((cached, dirty)) = self.unsaved.get()
@@ -495,7 +496,8 @@ impl DocumentTab {
     /// An unchanged empty 3D Studio tab with nothing in progress, which clicking
     /// the 3D header toggle replaces back into a blank 2D drawing tab.
     pub(super) fn reusable_studio3d(&self) -> bool {
-        self.path.is_none()
+        self.reading_files == 0
+            && self.path.is_none()
             && self.office.is_none()
             && self.untitled_name.is_none()
             && self.studio3d.as_ref().is_some_and(|s| s.is_blank())

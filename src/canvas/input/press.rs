@@ -1,8 +1,8 @@
 //! Mouse presses on the paper: the context menu and the gesture a left press starts.
 
 use crate::canvas::hit::{
-    SelectionTarget, bond_text_at, cell_filter, hit_selection, indicator_allowed, nearest_atom,
-    nearest_bond, ring_at, selection_hit,
+    SelectionHit, SelectionTarget, bond_text_at, cell_filter, indicator_allowed, nearest_atom,
+    nearest_bond, ring_at, selection_hit, selection_hit_cached,
 };
 use crate::canvas::pick::{HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::{
@@ -19,6 +19,15 @@ impl MoleculeCanvas<'_> {
         } else {
             action
         }
+    }
+
+    fn press_hit(&self, state: &State, p: World) -> SelectionHit {
+        let reach = self.camera.world_len(PICK_RADIUS_PX);
+        if self.doc.models.is_empty() {
+            return selection_hit(self.doc, p, reach);
+        }
+        let _frame = cache::Frame::begin(&state.scene, self.doc);
+        selection_hit_cached(self.doc, p, reach, &mut state.scene.borrow_mut())
     }
 
     pub(super) fn right_press(
@@ -41,7 +50,7 @@ impl MoleculeCanvas<'_> {
             state.last_click = None;
             return Some(Action::publish(Edit::StopColorPick).and_capture());
         }
-        let mut hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+        let mut hit = self.press_hit(state, p).ids;
         if hit.is_empty() {
             hit = ring_at(self.doc, p).unwrap_or_default();
         }
@@ -192,7 +201,7 @@ impl MoleculeCanvas<'_> {
 
     fn press_tilt(&self, state: &mut State, p: World, point: Point) -> Option<Action<Edit>> {
         let selected = self.drawing_selected();
-        let mut hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+        let mut hit = self.press_hit(state, p).ids;
         if hit.is_empty() {
             hit = ring_at(self.doc, p).unwrap_or_default();
         }
@@ -234,7 +243,7 @@ impl MoleculeCanvas<'_> {
         moving: u64,
     ) -> Option<Action<Edit>> {
         if let Some(plan) = state.scene.get_mut().stretch(self.doc, fixed, moving) {
-            let hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+            let hit = self.press_hit(state, p).ids;
             if hit.iter().any(|id| plan.ids.contains(id)) {
                 state.gesture = Some(Gesture::StretchBond {
                     start: p,
@@ -472,7 +481,7 @@ impl MoleculeCanvas<'_> {
         let (mut hit, mut target) = if let Some(atoms) = model_frame {
             (atoms, None)
         } else {
-            let hit = selection_hit(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+            let hit = self.press_hit(state, p);
             let target = hit.drawing_target();
             (hit.ids, target)
         };

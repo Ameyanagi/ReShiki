@@ -608,6 +608,20 @@ pub(super) fn summary_grid_rows(
     input: &Frame,
     output: &Frame,
 ) -> Vec<SummaryRow> {
+    grid_with_warning(
+        result,
+        input,
+        output,
+        structure_warning(result, input, output),
+    )
+}
+
+pub(super) fn grid_with_warning(
+    result: &CalcResult,
+    input: &Frame,
+    output: &Frame,
+    warning: Option<String>,
+) -> Vec<SummaryRow> {
     let mut rows = Vec::new();
     if let Some(charges) = result.charges.first() {
         let values = &charges.values;
@@ -645,7 +659,7 @@ pub(super) fn summary_grid_rows(
             outcome.push_str(&format!("\u{00a0}· RMSD from start {rmsd:.2} Å"));
         }
         rows.push(SummaryRow::text("Optimization", outcome));
-        if let Some(warning) = structure_warning(result, input, output) {
+        if let Some(warning) = warning {
             rows.push(SummaryRow::text("Connectivity", warning));
         }
     }
@@ -989,7 +1003,7 @@ pub(crate) fn log(
 ) -> String {
     log_with_ts(
         result,
-        frame,
+        structure_warning(result, frame, frame),
         frame,
         info,
         method,
@@ -1000,7 +1014,7 @@ pub(crate) fn log(
 
 pub(super) fn log_with_ts(
     result: &CalcResult,
-    input: &Frame,
+    warning: Option<String>,
     frame: &Frame,
     info: Option<&RunInfo>,
     method: &str,
@@ -1126,7 +1140,7 @@ pub(super) fn log_with_ts(
             Status::NotConverged { reason } => format!("optimization not converged: {reason}"),
             Status::Failed { reason } => format!("failed: {reason}"),
         });
-        if let Some(warning) = structure_warning(result, input, frame) {
+        if let Some(warning) = warning {
             lines.push(warning);
         }
     }

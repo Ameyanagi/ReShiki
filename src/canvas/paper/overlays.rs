@@ -207,18 +207,25 @@ impl MoleculeCanvas<'_> {
     pub(super) fn outdated_frames<'a>(
         &'a self,
         preview: &'a Document,
+        state: &State,
     ) -> impl Iterator<Item = (World, World)> + 'a {
+        let frames = (!self.outdated_models.is_empty() && std::ptr::eq(preview, self.doc))
+            .then(|| state.scene.borrow_mut().model_frames(self.doc));
         self.outdated_models.iter().filter_map(move |atoms| {
-            let model = preview.models.iter().find(|model| {
+            let (index, model) = preview.models.iter().enumerate().find(|(_, model)| {
                 model.display != reshiki::models3d::Display::TwoD
                     && model.linked_atoms.as_slice() == *atoms
             })?;
-            reshiki::models3d::frame(preview, model)
+            frames.as_ref().map_or_else(
+                || reshiki::models3d::frame(preview, model),
+                |frames| frames.main(index),
+            )
         })
     }
 
     pub(super) fn draw_outdated_models(
         &self,
+        state: &State,
         frame: &mut layered::Frame<'_>,
         preview: &Document,
         bounds: Rectangle,
@@ -229,25 +236,34 @@ impl MoleculeCanvas<'_> {
             Some((lo, hi, g.path_animation.is_some()))
         });
         let models = self
-            .outdated_frames(preview)
+            .outdated_frames(preview, state)
             .map(|(lo, hi)| (lo, hi, false));
+        let viewport = Rectangle::with_size(bounds.size());
+        let widths = std::cell::LazyCell::new(|| {
+            ["Outdated · drawing changed", "Outdated", "!"]
+                .map(|label| (label, crate::app::text_width(label, 12.) + 10.))
+        });
         for (lo, hi, titled) in models.chain(figures) {
             let lo = self.camera.screen(lo, bounds);
             let hi = self.camera.screen(hi, bounds);
             let size = iced::Size::new(hi.x - lo.x, hi.y - lo.y);
-            if !Rectangle::new(lo, size).intersects(&Rectangle::with_size(bounds.size())) {
+            let Some(visible) = Rectangle::new(lo, size).intersection(&viewport) else {
                 continue;
-            }
+            };
             // White follows the canvas theme in the layered frame, so the
             // veil always has the paper's color, including on dark paper.
             frame.fill_rectangle(lo, size, Color::WHITE.scale_alpha(0.55));
-            badge(
-                frame,
-                bounds,
-                outdated_badge_anchor(lo, titled),
-                "Outdated · drawing changed".into(),
-                false,
-            );
+            let Some(area) = outdated_badge_area(visible, lo.y, titled) else {
+                continue;
+            };
+            if let Some((badge, label)) = outdated_badge(area, &*widths) {
+                draw_badge(frame, badge, label.into(), false);
+            } else {
+                // A thumbnail or clipped sliver can be smaller than one glyph.
+                let size = iced::Size::new(area.width.min(6.), area.height.min(6.));
+                frame.reserve_overlay(Rectangle::new(area.position(), size));
+                frame.fill_rectangle(area.position(), size, rgb([160, 50, 45]));
+            }
         }
     }
 
@@ -1289,7 +1305,10 @@ impl MoleculeCanvas<'_> {
                             self.doc.click_selection(self.drawing_selected(), &hit)
                         };
                     }
-                    markers::Markers::hover(self.doc, &hit).draw(frame, self.camera, bounds, false);
+                    if !hit.is_empty() {
+                        let markers = state.scene.borrow_mut().hover_markers(self.doc, hit);
+                        markers.draw(frame, self.camera, bounds, false);
+                    }
                 }
                 _ => {}
             }
@@ -1422,8 +1441,15 @@ impl MoleculeCanvas<'_> {
                 return;
             }
             if let Some(id) = self.active_model_view(state) {
-                if let Some(selection) = SelectionBox::model_view(preview, id, self.camera, bounds)
-                {
+                let outline = if std::ptr::eq(preview, self.doc) {
+                    state
+                        .scene
+                        .borrow_mut()
+                        .model_outline(self.doc, id, self.camera, bounds)
+                } else {
+                    SelectionBox::model_view(preview, id, self.camera, bounds)
+                };
+                if let Some(selection) = outline {
                     selection.draw(frame, 0.);
                 }
                 return;
@@ -1788,6 +1814,29 @@ mod result_label_tests {
     use super::*;
 
     #[test]
+    fn outdated_warnings_stay_inside_the_visible_frame_at_overview_zoom() {
+        let labels = [
+            ("Outdated · drawing changed", 163.),
+            ("Outdated", 63.),
+            ("!", 14.),
+        ];
+        for (width, expected) in [
+            (210., labels[0].0),
+            (113., "Outdated"),
+            (71., "Outdated"),
+            (42., "!"),
+        ] {
+            let area = Rectangle::new(Point::new(160., 30.), iced::Size::new(width, 75.));
+            let (badge, text) = outdated_badge(area, &labels).unwrap();
+            assert_eq!(text, expected);
+            assert_eq!(badge.intersection(&area), Some(badge));
+        }
+        for size in [iced::Size::new(12., 65.), iced::Size::new(150., 19.)] {
+            assert!(outdated_badge(Rectangle::with_size(size), &labels).is_none());
+        }
+    }
+
+    #[test]
     fn cancelling_bonds_put_charge_badges_perpendicular_to_the_bond() {
         for axis in [
             World::new(0., 42.),
@@ -2004,18 +2053,37 @@ mod result_label_tests {
     }
 }
 
-/// A one-line label beside the pointer at `p`, kept inside the canvas.
-/// Where an Outdated badge goes for a frame whose top-left is `lo`: at the
-/// corner, or under a path animation's title row so it never covers it.
-pub(in crate::canvas) fn outdated_badge_anchor(lo: Point, titled: bool) -> Point {
-    let below = if titled {
-        crate::canvas::path_animation::TITLE_BOTTOM_PX - 5.
-    } else {
-        -9.
-    };
-    lo + Vector::new(-4., below)
+/// Keep the warning on its own model or figure. A path title scrolls
+/// with the figure, so reserve only the part of its row still in view.
+pub(in crate::canvas) fn outdated_badge_area(
+    mut visible: Rectangle,
+    top: f32,
+    titled: bool,
+) -> Option<Rectangle> {
+    if titled {
+        let title = (top + crate::canvas::path_animation::TITLE_BOTTOM_PX - visible.y).max(0.);
+        visible.y += title;
+        visible.height -= title;
+    }
+    (visible.height > 0.).then_some(visible)
 }
 
+fn outdated_badge(
+    area: Rectangle,
+    labels: &[(&'static str, f32)],
+) -> Option<(Rectangle, &'static str)> {
+    if area.height < 24. {
+        return None;
+    }
+    let &(label, width) = labels.iter().find(|(_, width)| *width <= area.width)?;
+    let position = Point::new(
+        area.x + ((area.width - width) / 2.).min(5.),
+        area.y + ((area.height - 24.) / 2.).min(5.),
+    );
+    Some((Rectangle::new(position, iced::Size::new(width, 24.)), label))
+}
+
+/// A one-line label beside the pointer at p, kept inside the canvas.
 fn badge(
     frame: &mut layered::Frame<'_>,
     bounds: Rectangle,

@@ -525,6 +525,7 @@ impl MoleculeCanvas<'_> {
         }
         if cursor.is_over(bounds) {
             if self.tool.selects() {
+                let _frame = super::cache::Frame::begin(&state.scene, self.doc);
                 if !self.reviewing_pair
                     && let Some(selection) = self.selection_box(state, bounds)
                     && let Some(p) = cursor.position()

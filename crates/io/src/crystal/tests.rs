@@ -381,6 +381,51 @@ fn molecular_xyz_and_pdb_use_the_theme_carbon_bond_scale() {
 }
 
 #[test]
+fn molecular_xyz_opens_with_distinct_hydrogen_labels_and_unchanged_coordinates() {
+    for text in [
+        include_str!("../../../../tests/fixtures/xtb/caffeine.xyz"),
+        include_str!(
+            "../../../../tests/fixtures/xtb/conformers-desktop-butanol-uff-macos-arm64.xyz"
+        ),
+    ] {
+        let (mut doc, _) = open("xyz", text);
+        let opening = model(&doc).clone();
+        assert_eq!(
+            opening.initial_view(&doc),
+            opening.rotation,
+            "Reset view restores the opening angle"
+        );
+        crate::models3d::set_display(&mut doc, 0, Display::TwoD);
+        let mut boxes: Vec<(u64, Point, Point)> = vec![];
+        for atom in &doc.atoms {
+            let Some((lo, hi)) = crate::scene::atom_label_ink_bounds(atom, &doc) else {
+                continue;
+            };
+            for &(id, a, b) in &boxes {
+                assert!(
+                    hi.x < a.x || lo.x > b.x || hi.y < a.y || lo.y > b.y,
+                    "labels {id} and {} collide",
+                    atom.id
+                );
+            }
+            boxes.push((atom.id, lo, hi));
+        }
+        assert_eq!(
+            boxes.len(),
+            doc.atoms.iter().filter(|atom| atom.element != "C").count()
+        );
+        let scale = doc.drawing_style.molecular_units_per_angstrom();
+        for bond in &doc.bonds {
+            let (a, b) = (doc.atom(bond.a).unwrap(), doc.atom(bond.b).unwrap());
+            let measured = a.position.distance(b.position).hypot(a.depth - b.depth);
+            let length = distance(xyz(&opening, a.id), xyz(&opening, b.id));
+            assert!((measured - scale * length).abs() < 1e-3);
+        }
+        assert_eq!(model(&doc).frame_positions(), opening.frame_positions());
+    }
+}
+
+#[test]
 fn plain_xyz_is_a_molecule_without_a_cell() {
     let (doc, _) = open("xyz", WATER);
     let m = model(&doc);

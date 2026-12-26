@@ -10,8 +10,9 @@ use super::{
 };
 use crate::app::workspace::{control, error_text, muted_text};
 use crate::appearance::{primary, secondary};
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::widget::{Space, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length};
+use reshiki::accessibility::{button, select, static_text, status};
 use reshiki::qc_input::{self, Job as QcJob, Template as QcTemplate};
 
 pub(super) fn input_page<'a>(
@@ -22,7 +23,29 @@ pub(super) fn input_page<'a>(
     let endpoints = studio.input_endpoints();
     let source = endpoints.map_or(&studio.structure, |(reactant, _)| reactant);
     let is_periodic = source.cell.is_some();
-    let mut col = column![].spacing(10);
+    let save_note = "Save keeps the working structure and calculation input setup. Results, trajectories, NEB endpoints, drawing links, HPC and worker settings are excluded.";
+    let mut col = column![static_text(
+        "studio3d-save-scope",
+        save_note,
+        text(save_note).size(11).style(muted_text)
+    )]
+    .spacing(10);
+    if studio.has_trajectory() {
+        col = col.push(
+            button(
+                "studio3d-export-trajectory",
+                "Export trajectory (.xyz)",
+                text("Export trajectory (.xyz)")
+                    .size(11.5)
+                    .width(Length::Fill)
+                    .center(),
+            )
+            .width(Length::Fill)
+            .padding([6, 10])
+            .style(secondary)
+            .on_press(Action::ExportTrajectory),
+        );
+    }
 
     let format_tabs =
         |fmt: InputFormat| (fmt.label(), inp.format == fmt, Action::SetInputFormat(fmt));
@@ -80,56 +103,74 @@ pub(super) fn input_page<'a>(
         } else {
             "Using the captured reactant and product geometries."
         };
-        cfg_col = cfg_col.push(text(note).size(10.5).style(muted_text));
-    } else if let Some(res) = &studio.compute_result
-        && res.applied_frame.is_none()
-        && res.frames.len() > 1
-    {
-        cfg_col = cfg_col.push(
-            container(
-                row![
-                    text(format!(
-                        "Exporting working geometry ({} ready)",
-                        res.frame_label(res.active_frame)
-                    ))
-                    .size(10.5)
-                    .style(muted_text)
-                    .width(Length::Fill),
-                    button(text("Apply").size(10.5))
-                        .padding([3, 9])
-                        .style(primary)
-                        .on_press(Action::ApplyTrajectoryFrame),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([5, 7])
-            .style(notice_surface),
-        );
+        cfg_col = cfg_col.push(static_text(
+            "studio3d-input-geometry",
+            note,
+            text(note).size(10.5).style(muted_text),
+        ));
     } else {
-        let geom_src = if let Some(res) = &studio.compute_result
+        let geometry = if let Some(res) = &studio.compute_result
             && let Some(k) = res.applied_frame
         {
             format!("Working structure (applied {})", res.frame_label(k))
         } else {
-            "Geometry source: Working structure".into()
+            "Exporting working structure".into()
         };
-        cfg_col = cfg_col.push(text(geom_src).size(10.5).style(muted_text));
+        let mut row = row![static_text(
+            "studio3d-input-geometry",
+            geometry.clone(),
+            text(geometry)
+                .size(10.5)
+                .style(muted_text)
+                .width(Length::Fill)
+        ),]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if let Some(res) = &studio.compute_result
+            && studio.has_trajectory()
+            && res.applied_frame != Some(res.active_frame)
+        {
+            let label = format!("Apply {}", res.frame_label(res.active_frame));
+            row = row.push(
+                button(
+                    "studio3d-input-apply",
+                    label.clone(),
+                    text(label).size(10.5),
+                )
+                .padding([3, 9])
+                .style(primary)
+                .on_press(Action::ApplyTrajectoryFrame),
+            );
+        }
+        cfg_col = cfg_col.push(
+            container(row)
+                .width(Length::Fill)
+                .padding([5, 7])
+                .style(notice_surface),
+        );
     }
 
     if is_periodic && inp.format.is_molecular_qc() {
+        let warning = "Periodic cell active — molecular QC exports cluster coordinates only.";
         cfg_col = cfg_col.push(
             container(
                 row![
-                    text("Periodic cell active — molecular QC exports cluster coordinates only.")
-                        .size(10.5)
-                        .style(error_text)
-                        .width(Length::Fill),
-                    button(text("Use VASP").size(10.5))
-                        .padding([4, 8])
-                        .style(secondary)
-                        .on_press(Action::SetInputFormat(InputFormat::Vasp)),
+                    status(
+                        "studio3d-input-cluster-warning",
+                        warning,
+                        text(warning)
+                            .size(10.5)
+                            .style(error_text)
+                            .width(Length::Fill)
+                    ),
+                    button(
+                        "studio3d-input-use-vasp",
+                        "Use VASP",
+                        text("Use VASP").size(10.5)
+                    )
+                    .padding([4, 8])
+                    .style(secondary)
+                    .on_press(Action::SetInputFormat(InputFormat::Vasp)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -149,12 +190,22 @@ pub(super) fn input_page<'a>(
             cfg_col = cfg_col.push(
                 column![
                     text("Preset").size(10.5).style(muted_text),
-                    crate::appearance::pick_list(templates, selected_template, |choice| {
-                        Action::ApplyQcTemplate(choice.0)
-                    })
-                    .placeholder("Custom settings…")
-                    .width(Length::Fill)
-                    .text_size(11.5),
+                    select(
+                        "studio3d-input-template",
+                        "Preset",
+                        templates.clone(),
+                        selected_template
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                        |choice| Action::ApplyQcTemplate(choice.0),
+                        crate::appearance::pick_list(templates, selected_template, |choice| {
+                            Action::ApplyQcTemplate(choice.0)
+                        })
+                        .placeholder("Custom settings…")
+                        .width(Length::Fill)
+                        .text_size(11.5)
+                    ),
                 ]
                 .spacing(2),
             );
@@ -192,13 +243,13 @@ pub(super) fn input_page<'a>(
                 |v| Action::InputField(InputField::Extra, v),
             ));
             let mult_hint = inp
-                .electronic_state(&studio.structure)
+                .electronic_state(source)
                 .map_or_else(|_| "Auto".to_owned(), |(_, mult)| format!("Auto ({mult})"));
             cfg_col = cfg_col.push(
                 row![
                     labeled_input_with_hint(
                         "Charge",
-                        &format!("Auto ({})", studio.structure.total_charge()),
+                        &format!("Auto ({})", source.total_charge()),
                         &inp.charge,
                         |v| { Action::InputField(InputField::Charge, v) }
                     ),
@@ -213,8 +264,12 @@ pub(super) fn input_page<'a>(
                     .size(10.5)
                     .style(muted_text),
             );
-            if let Some(warn) = inp.parity_warning(&studio.structure) {
-                cfg_col = cfg_col.push(text(warn).size(10.5).style(error_text));
+            if let Some(warn) = inp.parity_warning(source) {
+                cfg_col = cfg_col.push(status(
+                    "studio3d-input-parity",
+                    warn.clone(),
+                    text(warn).size(10.5).style(error_text),
+                ));
             }
         }
         InputFormat::Vasp | InputFormat::QuantumEspresso => {
@@ -229,8 +284,12 @@ pub(super) fn input_page<'a>(
                 ]
                 .spacing(6),
             );
-            for warn in inp.numeric_warnings() {
-                cfg_col = cfg_col.push(text(warn).size(10.5).style(error_text));
+            for (i, warn) in inp.numeric_warnings().into_iter().enumerate() {
+                cfg_col = cfg_col.push(status(
+                    format!("studio3d-input-numeric-{i}"),
+                    warn.clone(),
+                    text(warn).size(10.5).style(error_text),
+                ));
             }
             cfg_col = cfg_col.push(segmented_pair_fill(
                 (
@@ -247,10 +306,14 @@ pub(super) fn input_page<'a>(
         }
         InputFormat::AseMlip => {
             cfg_col = cfg_col.push(
-                button(text("Switch to extXYZ").size(11))
-                    .padding([5, 8])
-                    .style(secondary)
-                    .on_press(Action::SetInputFormat(InputFormat::ExtXyz)),
+                button(
+                    "studio3d-input-extxyz",
+                    "Switch to extXYZ",
+                    text("Switch to extXYZ").size(11),
+                )
+                .padding([5, 8])
+                .style(secondary)
+                .on_press(Action::SetInputFormat(InputFormat::ExtXyz)),
             );
         }
         InputFormat::Xyz | InputFormat::ExtXyz => {}
@@ -267,14 +330,15 @@ pub(super) fn input_page<'a>(
         super::super::input::InputConfig::moves_atoms_qc_job(inp.qc_job)
     };
     if frozen_n > 0 && moves_atoms && inp.includes_frozen_atoms() {
-        cfg_col = cfg_col.push(
-            text(format!(
-                "{frozen_n} frozen {} included as constraints.",
-                if frozen_n == 1 { "atom" } else { "atoms" }
-            ))
-            .size(10.5)
-            .style(muted_text),
+        let note = format!(
+            "{frozen_n} frozen {} included as constraints.",
+            if frozen_n == 1 { "atom" } else { "atoms" }
         );
+        cfg_col = cfg_col.push(static_text(
+            "studio3d-input-frozen",
+            note.clone(),
+            text(note).size(10.5).style(muted_text),
+        ));
     }
     col = col.push(section_card(studio, "Calculation Input", cfg_col.into()));
 
@@ -355,15 +419,19 @@ fn oniom_spin_card(studio: &Studio) -> Element<'_, Action> {
                 .size(10.5)
                 .style(muted_text)
                 .width(Length::Fill),
-            button(text("Clear").size(10.0))
-                .padding([3, 7])
-                .style(secondary)
-                .on_press_maybe(
-                    studio
-                        .structure
-                        .has_oniom_layers()
-                        .then_some(Action::ClearAllLayers)
-                ),
+            button(
+                "studio3d-clear-layers",
+                "Clear ONIOM layers",
+                text("Clear").size(10.0)
+            )
+            .padding([3, 7])
+            .style(secondary)
+            .on_press_maybe(
+                studio
+                    .structure
+                    .has_oniom_layers()
+                    .then_some(Action::ClearAllLayers)
+            ),
         ]
         .align_y(Alignment::Center)
         .spacing(6),
@@ -406,24 +474,32 @@ fn oniom_spin_card(studio: &Studio) -> Element<'_, Action> {
 
 fn zmatrix_card(studio: &Studio) -> Element<'_, Action> {
     let cached_preview;
-    let preview_text: &str = if studio.zmatrix_input.trim().is_empty() {
+    let has_input = !studio.zmatrix_input.trim().is_empty();
+    let draft = has_input && !studio.zmatrix_synced;
+    let preview_text: &str = if !has_input {
         cached_preview = studio.zmatrix_preview();
         &cached_preview
     } else {
         &studio.zmatrix_input
     };
-    let lines = column(preview_text.lines().take(18).enumerate().map(|(i, l)| {
-        row![
-            text(format!("{:>2}│", i + 1))
-                .size(9.5)
-                .font(Font::MONOSPACE)
-                .style(muted_text)
-                .width(24),
-            text(l.to_owned()).size(9.8).font(Font::MONOSPACE),
-        ]
-        .spacing(4)
-        .into()
-    }))
+    let lines = column(
+        preview_text
+            .lines()
+            .take(super::super::zmatrix::PREVIEW_ROWS)
+            .enumerate()
+            .map(|(i, l)| {
+                row![
+                    text(format!("{:>2}│", i + 1))
+                        .size(9.5)
+                        .font(Font::MONOSPACE)
+                        .style(muted_text)
+                        .width(24),
+                    text(l.to_owned()).size(9.8).font(Font::MONOSPACE),
+                ]
+                .spacing(4)
+                .into()
+            }),
+    )
     .spacing(1);
 
     column![
@@ -434,16 +510,15 @@ fn zmatrix_card(studio: &Studio) -> Element<'_, Action> {
                     (!studio.structure.atoms.is_empty())
                         .then_some(Action::SyncZMatrixFromStructure)
                 ),
-            full_button("Copy", 11.0, [5, 7])
+            full_button(if draft { "Copy draft" } else { "Copy" }, 11.0, [5, 7])
                 .style(secondary)
                 .on_press_maybe(
-                    (!studio.structure.atoms.is_empty()).then_some(Action::CopyZMatrix)
+                    (has_input || !studio.structure.atoms.is_empty())
+                        .then_some(Action::CopyZMatrix)
                 ),
             full_button("Apply to 3D", 11.0, [5, 7])
                 .style(primary)
-                .on_press_maybe(
-                    (!studio.zmatrix_input.trim().is_empty()).then_some(Action::ApplyZMatrix)
-                ),
+                .on_press_maybe(has_input.then_some(Action::ApplyZMatrix)),
         ]
         .spacing(5),
         container(scrollable(lines).height(142).style(slim_scrollbar))
@@ -462,10 +537,8 @@ fn zmatrix_card(studio: &Studio) -> Element<'_, Action> {
 
 fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
     let has_atoms = !studio.structure.atoms.is_empty();
-    let has_traj = studio
-        .compute_result
-        .as_ref()
-        .is_some_and(|r| r.frames.len() >= 2);
+    let has_traj = studio.has_trajectory();
+    let remote_enabled = !cfg!(target_arch = "wasm32") && !studio.hpc.ssh_host.trim().is_empty();
     let sched_tabs = tab_row(
         HpcScheduler::ALL.map(|s| {
             (
@@ -485,11 +558,18 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
                 .size(11.0)
                 .font(semibold()),
             Space::new().width(Length::Fill),
-            button(text("+ Current").size(10.5))
-                .padding([3, 7])
-                .style(secondary)
-                .on_press_maybe(has_atoms.then_some(Action::BatchAddCurrent)),
             button(
+                "studio3d-batch-current",
+                "Add current structure to queue",
+                text("+ Current").size(10.5)
+            )
+            .padding([3, 7])
+            .style(secondary)
+            .owner(studio.image_owner)
+            .on_press_maybe(has_atoms.then_some(Action::BatchAddCurrent)),
+            button(
+                "studio3d-batch-trajectory",
+                "Add trajectory to queue",
                 text(if studio.showing_neb_images() {
                     "+ Images"
                 } else {
@@ -499,11 +579,17 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
             )
             .padding([3, 7])
             .style(secondary)
+            .owner(studio.image_owner)
             .on_press_maybe(has_traj.then_some(Action::BatchAddTrajectory)),
-            button(text("Clear").size(10.5))
-                .padding([3, 7])
-                .style(secondary)
-                .on_press_maybe((!studio.batch_queue.is_empty()).then_some(Action::BatchClear)),
+            button(
+                "studio3d-batch-clear",
+                "Clear batch queue",
+                text("Clear").size(10.5)
+            )
+            .padding([3, 7])
+            .style(secondary)
+            .owner(studio.image_owner)
+            .on_press_maybe((!studio.batch_queue.is_empty()).then_some(Action::BatchClear)),
         ]
         .align_y(Alignment::Center)
         .spacing(4),
@@ -521,6 +607,8 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
             q_rows = q_rows.push(
                 row![
                     button(
+                        format!("studio3d-batch-load-{i}"),
+                        format!("Load {} · {meta}", entry.name),
                         row![
                             text(format!("{:02}", i + 1))
                                 .width(22)
@@ -537,11 +625,17 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
                     .padding([4, 7])
                     .width(Length::Fill)
                     .style(control(false))
+                    .owner(studio.image_owner)
                     .on_press(Action::BatchLoadEntry(i)),
-                    button(text("×").size(11.0))
-                        .padding([4, 6])
-                        .style(secondary)
-                        .on_press(Action::BatchRemoveEntry(i)),
+                    button(
+                        format!("studio3d-batch-remove-{i}"),
+                        format!("Remove {} from queue", entry.name),
+                        text("×").size(11.0)
+                    )
+                    .padding([4, 6])
+                    .style(secondary)
+                    .owner(studio.image_owner)
+                    .on_press(Action::BatchRemoveEntry(i)),
                 ]
                 .spacing(4),
             );
@@ -555,7 +649,13 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
 
     card = card.push(
         column![
-            text("Scheduler & Remote SSH").size(10.5).style(muted_text),
+            text(if cfg!(target_arch = "wasm32") {
+                "Scheduler · Project export and SSH require desktop"
+            } else {
+                "Scheduler & Remote SSH"
+            })
+            .size(10.5)
+            .style(muted_text),
             sched_tabs,
             row![
                 labeled_input("SSH host", &studio.hpc.ssh_host, Action::SetHpcHost),
@@ -587,43 +687,57 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
             row![
                 full_button("Export project…", 11.0, [5, 7])
                     .style(secondary)
+                    .owner(studio.image_owner)
                     .on_press_maybe(
-                        (!studio.batch_queue.is_empty()).then_some(Action::ExportBatchProject)
+                        (!cfg!(target_arch = "wasm32") && !studio.batch_queue.is_empty())
+                            .then_some(Action::ExportBatchProject)
                     ),
                 full_button("Copy submit.sh", 11.0, [5, 7])
                     .style(secondary)
+                    .owner(studio.image_owner)
                     .on_press(Action::CopyHpcScript),
             ]
             .spacing(5),
             row![
-                full_button("Submit via SSH", 11.0, [5, 7])
-                    .style(primary)
-                    .on_press_maybe(
-                        (!studio.input.format.is_periodic_code()
-                            && !studio.hpc.ssh_host.trim().is_empty())
-                        .then_some(Action::SubmitHpcRemote)
-                    ),
+                full_button(
+                    if studio.hpc_submitting {
+                        "Submitting…"
+                    } else {
+                        "Submit via SSH"
+                    },
+                    11.0,
+                    [5, 7]
+                )
+                .style(primary)
+                .owner(studio.image_owner)
+                .on_press_maybe(
+                    (remote_enabled
+                        && !studio.hpc_submitting
+                        && !studio.input.format.is_periodic_code())
+                    .then_some(Action::SubmitHpcRemote)
+                ),
                 full_button("Poll queue", 11.0, [5, 7])
                     .style(secondary)
-                    .on_press_maybe(
-                        (!studio.hpc.ssh_host.trim().is_empty()).then_some(Action::PollHpcQueue)
-                    ),
+                    .owner(studio.image_owner)
+                    .on_press_maybe(remote_enabled.then_some(Action::PollHpcQueue)),
             ]
             .spacing(5),
         ]
         .spacing(6),
     );
 
-    if !studio.hpc.last_output.trim().is_empty() {
-        card = card.push(
-            container(
-                text(&studio.hpc.last_output)
-                    .size(10.0)
-                    .font(Font::MONOSPACE),
-            )
-            .width(Length::Fill)
-            .padding([6, 8])
-            .style(code_surface),
+    for (label, output) in [
+        ("Last submission", &studio.hpc_receipt),
+        ("Last queue check", &studio.hpc_queue_output),
+    ] {
+        if output.trim().is_empty() {
+            continue;
+        }
+        card = card.push(text(label).size(10.5).style(muted_text)).push(
+            container(text(output).size(10.0).font(Font::MONOSPACE))
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(code_surface),
         );
     }
     card.into()
@@ -631,30 +745,73 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
 
 fn preview(studio: &Studio) -> Element<'_, Action> {
     let inp = &studio.input;
-    match studio.generated_input_files() {
+    match studio.input_preview() {
         Ok(files) => {
-            let active_idx = inp.active_file.min(files.len().saturating_sub(1));
+            let active_idx = studio.active_input_file.min(files.len().saturating_sub(1));
             let mut prev_col = column![].spacing(7);
-            for warning in files.iter().flat_map(|file| &file.warnings) {
-                prev_col = prev_col.push(text(warning.clone()).size(10.5).style(muted_text));
+            for (i, warning) in files
+                .iter()
+                .flat_map(|item| &item.file.warnings)
+                .enumerate()
+            {
+                prev_col = prev_col.push(static_text(
+                    format!("studio3d-export-warning-{i}"),
+                    warning,
+                    text(warning.clone()).size(10.5).style(muted_text),
+                ));
             }
             if files.len() > 1 {
                 prev_col = prev_col.push(tab_row(
                     files.iter().enumerate().map(|(i, f)| {
-                        (f.name.clone(), i == active_idx, Action::SelectInputFile(i))
+                        (
+                            f.file.name.clone(),
+                            i == active_idx,
+                            Action::SelectInputFile(i),
+                        )
                     }),
                     11.0,
                     [4, 4],
                 ));
             }
-            if let Some(active) = files.get(active_idx) {
-                let code_lines = column(active.text.lines().enumerate().map(|(i, line)| {
+            if let Some(preview) = files.get(active_idx) {
+                let active = &preview.file;
+                let pages = preview.pages.len();
+                let page = studio.input_preview_page.min(pages - 1);
+                if pages > 1 {
+                    prev_col = prev_col.push(
+                        row![
+                            button(
+                                "studio3d-input-prev-page",
+                                "Previous preview page",
+                                text("Previous").size(11)
+                            )
+                            .style(secondary)
+                            .on_press_maybe(page.checked_sub(1).map(Action::SelectInputPage)),
+                            text(format!("{} / {pages}", page + 1))
+                                .size(11)
+                                .width(Length::Fill)
+                                .center(),
+                            button(
+                                "studio3d-input-next-page",
+                                "Next preview page",
+                                text("Next").size(11)
+                            )
+                            .style(secondary)
+                            .on_press_maybe(
+                                (page + 1 < pages).then_some(Action::SelectInputPage(page + 1))
+                            ),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                let code_lines = column(preview.lines(page).map(|(number, line)| {
                     row![
-                        text(format!("{:>2}│", i + 1))
+                        text(format!("{number:>2}│"))
                             .size(9.5)
                             .font(Font::MONOSPACE)
                             .style(muted_text)
-                            .width(24),
+                            .width(if pages > 1 { 42 } else { 28 }),
                         text(if line.is_empty() {
                             " ".to_owned()
                         } else {
@@ -671,18 +828,23 @@ fn preview(studio: &Studio) -> Element<'_, Action> {
                 .spacing(1)
                 .width(Length::Fill);
                 prev_col = prev_col.push(
-                    container(
-                        scrollable(code_lines)
-                            .direction(scrollable::Direction::Vertical(
-                                scrollable::Scrollbar::new().width(6).scroller_width(4),
-                            ))
-                            .style(slim_scrollbar)
-                            .width(Length::Fill)
-                            .height(204),
-                    )
-                    .width(Length::Fill)
-                    .padding([7, 6])
-                    .style(code_surface),
+                    iced::widget::keyed_column([(
+                        (active_idx, page),
+                        container(
+                            scrollable(code_lines)
+                                .direction(scrollable::Direction::Vertical(
+                                    scrollable::Scrollbar::new().width(6).scroller_width(4),
+                                ))
+                                .style(slim_scrollbar)
+                                .width(Length::Fill)
+                                .height(204),
+                        )
+                        .width(Length::Fill)
+                        .padding([7, 6])
+                        .style(code_surface)
+                        .into(),
+                    )])
+                    .width(Length::Fill),
                 );
 
                 if inp.format == InputFormat::Vasp {
@@ -696,37 +858,68 @@ fn preview(studio: &Studio) -> Element<'_, Action> {
                     } else {
                         ""
                     };
-                    prev_col = prev_col.push(
-                        text(format!("POTCAR order: {order}{slab_note}"))
+                    let note = format!("POTCAR order: {order}{slab_note}");
+                    prev_col = prev_col.push(static_text(
+                        "studio3d-input-potcar",
+                        note.clone(),
+                        text(note)
                             .size(10.5)
                             .font(Font::MONOSPACE)
                             .style(muted_text),
-                    );
+                    ));
                 }
 
+                let copy = format!("Copy {}", active.name);
                 let mut btn_row = row![
-                    full_button(format!("Copy {}", active.name), 12.0, [6, 10])
-                        .style(secondary)
-                        .on_press(Action::CopyActiveInput),
+                    button(
+                        "studio3d-copy-input",
+                        copy.clone(),
+                        text(copy).size(12).width(Length::Fill).center()
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(secondary)
+                    .on_press(Action::CopyActiveInput),
                 ]
                 .spacing(6);
                 if files.len() > 1 {
+                    let label = if cfg!(target_arch = "wasm32") {
+                        format!("Save bundle (.zip, {} files)", files.len())
+                    } else {
+                        format!("Save bundle ({} files, no overwrite)", files.len())
+                    };
                     btn_row = btn_row.push(
-                        full_button(format!("Save bundle ({})", files.len()), 12.0, [6, 10])
-                            .style(primary)
-                            .on_press(Action::SaveInputBundle),
+                        button(
+                            "studio3d-save-bundle",
+                            label.clone(),
+                            text(label).size(12).width(Length::Fill).center(),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(primary)
+                        .on_press(Action::SaveInputBundle),
                     );
                 } else {
                     btn_row = btn_row.push(
-                        full_button("Save file…", 12.0, [6, 10])
-                            .style(primary)
-                            .on_press(Action::SaveActiveInput),
+                        button(
+                            "studio3d-save-input",
+                            format!("Save file {}", active.name),
+                            text("Save file…").size(12).width(Length::Fill).center(),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(primary)
+                        .on_press(Action::SaveActiveInput),
                     );
                 }
                 prev_col = prev_col.push(btn_row);
             }
             prev_col.into()
         }
-        Err(err) => text(err).size(11.5).style(error_text).into(),
+        Err(err) => status(
+            "studio3d-input-error",
+            err.clone(),
+            text(err).size(11.5).style(error_text),
+        ),
     }
 }

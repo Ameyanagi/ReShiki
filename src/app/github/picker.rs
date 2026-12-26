@@ -158,6 +158,7 @@ pub(in crate::app) struct Picker {
     /// when it opens, and whether GitHub listed only part of it; `None` while
     /// it is read.
     pub(super) whole: Option<(Vec<Entry>, bool)>,
+    tree_rows: std::cell::OnceCell<Vec<tree::Row>>,
     /// The request that opened the repository: its whole listing and its
     /// files' last changes answer to it, whichever folder is open by then.
     pub(super) opening: u64,
@@ -214,6 +215,7 @@ impl Picker {
             copy: false,
             tree: false,
             whole: None,
+            tree_rows: Default::default(),
             opening: 0,
             opened: HashSet::new(),
             row: None,
@@ -809,7 +811,7 @@ impl App {
                 picker.entries = None;
                 picker.selected = None;
                 picker.error = None;
-                picker.whole = None;
+                picker.set_listing(None);
                 // A whole listing still on its way is for the repository left.
                 picker.opening = generation;
                 picker.opened.clear();
@@ -904,7 +906,7 @@ impl App {
                         let mut open = String::new();
                         for name in folders(&picker.folder()) {
                             open = join(&open, &name);
-                            picker.opened.insert(open.clone());
+                            picker.set_open(open.clone(), true);
                         }
                         // Shown at once, as the tree sorts; who changed each
                         // file fills in without moving it.
@@ -1443,7 +1445,7 @@ impl App {
                     }
                 }
                 picker.merge_created_folders(&mut entries, None);
-                picker.whole = Some((entries, truncated));
+                picker.set_listing(Some((entries, truncated)));
                 if let Some(failed) = failed {
                     picker.limited = failed.is_none();
                     picker.error = failed;
@@ -1465,9 +1467,8 @@ impl App {
                 picker.adding = None;
                 picker.clicked = (!double).then(|| (path.clone(), now));
                 if picker.selected_file().is_none() {
-                    if !picker.opened.remove(&path) {
-                        picker.opened.insert(path);
-                    }
+                    let open = !picker.opened.contains(&path);
+                    picker.set_open(path, open);
                 } else if double {
                     return self.picker_open();
                 }
@@ -1489,11 +1490,11 @@ impl App {
                     .map(|next| next.entry.name.clone());
                 match (row.entry.folder, row.open, open) {
                     (true, false, true) => {
-                        picker.opened.insert(path);
+                        picker.set_open(path, true);
                     }
                     (true, true, true) => picker.row = child.or(Some(path)),
                     (true, true, false) => {
-                        picker.opened.remove(&path);
+                        picker.set_open(path, false);
                     }
                     (_, _, false) if !parent(&path).is_empty() => {
                         picker.row = Some(parent(&path).to_owned());
@@ -1847,7 +1848,7 @@ impl App {
         picker.opening = opening;
         // An empty repository has nothing to list.
         if tree.is_empty() {
-            picker.whole = Some((Vec::new(), false));
+            picker.set_listing(Some((Vec::new(), false)));
             return Task::none();
         }
         perform(
@@ -2254,6 +2255,7 @@ impl App {
             }
             picker.created_folders.push(path.clone());
             if let Some((entries, _)) = picker.whole.as_mut() {
+                picker.tree_rows.take();
                 entries.push(Entry {
                     name: path.clone(),
                     sha: String::new(),
@@ -2283,7 +2285,7 @@ impl App {
                 let mut open = String::new();
                 for name in folders(&path) {
                     open = join(&open, &name);
-                    picker.opened.insert(open.clone());
+                    picker.set_open(open.clone(), true);
                 }
                 picker.row = Some(path);
                 let reveal = picker.reveal_row();

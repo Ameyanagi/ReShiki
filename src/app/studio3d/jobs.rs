@@ -531,11 +531,7 @@ impl Studio {
         }
         if is_post_edit_relax {
             self.allocate_state_id(true);
-            self.compute_result = None;
-            self.reset_mode_animation();
-            self.bump_compute_rev();
-            self.pre_apply_structure = None;
-            self.compute_source_state_id = None;
+            self.invalidate_compute();
         }
         self.sync_selection_inputs();
         let verb = if is_post_edit_relax || outcome.internal_constraint_count > 0 {
@@ -590,7 +586,10 @@ impl Studio {
                 self.compute_source_state_id = Some(source_geom_id);
                 self.pre_apply_structure = None;
                 self.compute_result = Some(res);
+                self.result_history.take();
+                self.show_working = false;
                 self.bump_compute_rev();
+                self.sync_selection_inputs();
             }
             Err(err) => {
                 if is_worker {
@@ -619,9 +618,10 @@ impl ComputeResult {
             );
         }
         if self.task == ComputeTask::MolecularDynamics {
+            let count = super::plural(self.frames.len(), "frame", "frames");
             return match self.final_frame().and_then(|f| f.time_fs) {
-                Some(t) => format!("MD complete · {step} steps ({t:.1} fs)"),
-                None => format!("MD complete · {step} steps"),
+                Some(t) => format!("MD complete · {count} ({t:.1} fs)"),
+                None => format!("MD complete · {count}"),
             };
         }
         let single_point = self.task == ComputeTask::SinglePoint;

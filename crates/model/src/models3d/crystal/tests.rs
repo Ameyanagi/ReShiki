@@ -401,3 +401,21 @@ fn equally_small_molecules_are_not_all_hidden_as_solvent() {
         ids.into_iter().collect()
     );
 }
+
+#[test]
+fn only_visible_import_notes_need_a_staleness_check() {
+    let (mut doc, [first, _, last]) = legacy_cell();
+    assert!(import_notes_with(&doc, &[first], |_| panic!("no notes")).is_empty());
+    doc.models[0].notes.push("First site retained".into());
+    assert!(import_notes_with(&doc, &[999], |_| panic!("outside selection")).is_empty());
+    assert!(import_notes_with(&doc, &[last], |_| true).is_empty());
+    assert_eq!(
+        import_notes_with(&doc, &[last, first], |_| false),
+        ["First site retained"]
+    );
+    let pair = composition(&doc, &[first, last]).unwrap();
+    assert_eq!(
+        composition(&doc, &[last, first, last]).unwrap().mass,
+        pair.mass
+    );
+}

@@ -1313,6 +1313,39 @@ fn copy_as_menu_names_scope_and_explains_disabled_reactions() -> Result<(), Stri
 }
 
 #[test]
+fn copy_as_reuses_one_snapshot_until_selection_or_drawing_changes() {
+    let (mut app, _) = App::new();
+    let a = app.tab.doc.add_atom("C", World::default());
+    let b = app.tab.doc.add_atom("O", World::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.context_menu = Some(State::new(Point::ORIGIN, Page::CopyAs));
+    let name_enabled = |app: &App| {
+        app.context_entries(Page::CopyAs).iter().any(|entry| {
+            matches!(entry, Entry::Item { action: Action::Run(message), enabled: true, .. }
+                if matches!(message.as_ref(), Message::CopyAs(CopyFormat::Name)))
+        })
+    };
+    let count = || COPY_SNAPSHOTS.with(std::cell::Cell::get);
+    let before = count();
+    assert!(name_enabled(&app));
+    assert!(name_enabled(&app));
+    app.copy_as_busy = true;
+    assert!(!name_enabled(&app));
+    app.copy_as_busy = false;
+    assert_eq!(count(), before + 1);
+    app.tab.selected = vec![a];
+    assert!(!name_enabled(&app));
+    assert_eq!(count(), before + 2);
+    app.tab.doc.bonds.clear();
+    app.tab.revision += 1;
+    assert!(name_enabled(&app));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.tab.file_epoch += 1;
+    assert!(!name_enabled(&app));
+    assert_eq!(count(), before + 4);
+}
+
+#[test]
 fn copy_as_name_menu_requires_a_complete_molecule() {
     use reshiki::clipboard::CopyFormat;
 
@@ -1349,6 +1382,7 @@ fn copy_as_menu_offers_both_model_files_for_one_current_model() {
         vec![],
         ForceField::default(),
     ));
+    app.context_menu = Some(State::new(Point::ORIGIN, Page::CopyAs));
     let offered = |app: &App, format| {
         app.context_entries(Page::CopyAs).iter().find_map(|entry| {
             let Entry::Item {

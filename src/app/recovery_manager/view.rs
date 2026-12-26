@@ -172,6 +172,7 @@ impl App {
         };
         let content: Element<'a, Message> = match dialog {
             Dialog::Picker => {
+                let now = now();
                 let mut drafts = column![].spacing(6);
                 for (index, candidate) in self.recovered.iter().enumerate() {
                     let checked = self.recovery_manager.selected.contains(&candidate.path);
@@ -190,7 +191,7 @@ impl App {
                         "{} · {} atoms · {}",
                         date(candidate.saved_at),
                         candidate.atoms,
-                        age(candidate.saved_at, now())
+                        age(candidate.saved_at, now)
                     );
                     let name = title(candidate);
                     let label = format!("{name} · {detail}");

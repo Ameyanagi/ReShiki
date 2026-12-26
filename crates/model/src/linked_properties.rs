@@ -203,7 +203,11 @@ impl PropertyCaption {
 }
 
 fn covers(link: &PropertyCaption, atoms: &[u64]) -> bool {
-    link.atoms.len() == atoms.len() && atoms.iter().all(|id| link.atoms.contains(id))
+    link.atoms == atoms
+        || (link.atoms.len() == atoms.len() && {
+            let members: HashSet<_> = link.atoms.iter().copied().collect();
+            atoms.iter().all(|id| members.contains(id))
+        })
 }
 
 /// The caption shown for exactly this molecule.

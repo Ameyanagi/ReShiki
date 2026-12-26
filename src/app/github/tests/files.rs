@@ -294,6 +294,36 @@ fn send_to_search_still_filters_the_open_folders_files() {
 }
 
 #[test]
+fn tree_scroll_and_selection_reuse_rows_until_the_listing_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = app_in(dir.path());
+    tree_at(
+        &mut app,
+        &["B.rsk", "a.rsk", "folder/", "folder/x.mol"],
+        false,
+    );
+    let first = the_picker(&app).rows().as_ptr();
+    assert_eq!(rows(&app), ["folder", "a.rsk", "B.rsk"]);
+    for action in [
+        picker::Action::Move(1),
+        picker::Action::TreeScrolled(0., 220.),
+    ] {
+        let _ = picker(&mut app, action);
+        assert_eq!(first, the_picker(&app).rows().as_ptr());
+    }
+    let _ = picker(&mut app, picker::Action::Expand(true));
+    assert_eq!(rows(&app), ["folder", "  x.mol", "a.rsk", "B.rsk"]);
+    let _ = picker(&mut app, picker::Action::Row("folder".into()));
+    assert_eq!(rows(&app), ["folder", "a.rsk", "B.rsk"]);
+    let generation = picker_generation(&app);
+    let _ = picker(
+        &mut app,
+        picker::Action::Whole(generation, Ok((vec![entry("replacement.rsk")], false))),
+    );
+    assert_eq!(rows(&app), ["replacement.rsk"]);
+}
+
+#[test]
 fn the_tree_opens_and_closes_folders_from_the_keyboard() {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = app_in(dir.path());

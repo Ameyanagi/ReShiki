@@ -290,6 +290,7 @@ async fn oversized_picture_payload_is_omitted_from_all_formats_with_one_notice()
             )
             .await
             .unwrap();
+            assert!(!outcome.embedded);
             let notice = if image_only {
                 "Picture copied without the editable drawing (too large)"
             } else {

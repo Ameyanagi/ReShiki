@@ -1,5 +1,75 @@
 use super::*;
 
+fn bond_fill(xs: &[f32]) -> Primitive {
+    let commands = xs
+        .iter()
+        .flat_map(|&x| {
+            [
+                PathCommand::Move(World::new(x, 0.)),
+                PathCommand::Line(World::new(x + 1., 0.)),
+                PathCommand::Line(World::new(x, 10.)),
+                PathCommand::Close,
+            ]
+        })
+        .collect();
+    Primitive::Path {
+        commands,
+        style: GraphicStyle {
+            fill: Some(reshiki::palette::Color::Ink),
+            width_pt: 0.,
+            ..Default::default()
+        },
+        filled: true,
+    }
+}
+
+#[test]
+fn shared_bond_fills_preserve_the_stationary_bands_around_a_moving_model() {
+    let model = Primitive::Surface { groups: vec![] };
+    let full = [
+        bond_fill(&[0., 10., 20.]),
+        model.clone(),
+        bond_fill(&[30., 40.]),
+    ];
+    let rest = [bond_fill(&[0., 20.]), bond_fill(&[40.])];
+    let moving = [bond_fill(&[10.]), model, bond_fill(&[30.])];
+    assert_eq!(removed_layer_splits(&full, &rest, &moving), Some(vec![1]));
+}
+
+#[test]
+fn a_shared_fill_requires_exact_unambiguous_closed_bond_outlines() {
+    let rest = [bond_fill(&[0., 20.])];
+    let moving = [bond_fill(&[10.])];
+    for xs in [
+        &[0., 11., 20.][..], // changed geometry, same bounds
+        &[20., 10., 0.],     // stationary contours reordered
+        &[0., 10.],          // missing contour
+        &[0., 10., 10., 20.],
+    ] {
+        assert_eq!(removed_layer_splits(&[bond_fill(xs)], &rest, &moving), None);
+    }
+    let ambiguous = [bond_fill(&[10., 10.])];
+    assert_eq!(removed_layer_splits(&ambiguous, &moving, &moving), None);
+    let full = [bond_fill(&[0., 10., 20.])];
+    let mut changed = moving.clone();
+    let Primitive::Path { style, .. } = &mut changed[0] else {
+        unreachable!()
+    };
+    style.stroke = reshiki::palette::Color::Paper;
+    style.fill = Some(style.stroke);
+    assert_eq!(removed_layer_splits(&full, &rest, &changed), None);
+
+    let mut open = [bond_fill(&[0., 20., 10.])];
+    let mut dragged = moving;
+    for p in [&mut open[0], &mut dragged[0]] {
+        let Primitive::Path { commands, .. } = p else {
+            unreachable!()
+        };
+        commands.pop();
+    }
+    assert_eq!(removed_layer_splits(&open, &rest, &dragged), None);
+}
+
 fn linear_apart(rest: &[Bounds], fragment: &[Bounds]) -> bool {
     enclosing(fragment).is_none_or(|all| {
         rest.iter()

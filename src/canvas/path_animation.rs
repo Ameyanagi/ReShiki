@@ -573,18 +573,19 @@ mod tests {
 
     #[test]
     fn the_outdated_badge_sits_under_the_title_row() {
-        let lo = Point::new(100., 200.);
-        // `badge` draws its box from 4 px above the anchor moved by (14, 18).
-        let top = |anchor: Point| anchor.y + 18. - 4.;
-        assert!(
-            top(super::super::paper::outdated_badge_anchor(lo, true)) >= lo.y + TITLE_BOTTOM_PX
-        );
-        // Text 11 px tall from 7 px down ends above the title row's bottom.
-        assert!(lo.y + 7. + 11. * 1.3 <= lo.y + TITLE_BOTTOM_PX);
-        // Other outdated frames keep their corner badge.
-        assert!(
-            top(super::super::paper::outdated_badge_anchor(lo, false)) < lo.y + TITLE_BOTTOM_PX
-        );
+        use super::super::paper::outdated_badge_area;
+        let frame = Rectangle::new(Point::new(100., 200.), Size::new(220., 120.));
+        let body = outdated_badge_area(frame, frame.y, true).unwrap();
+        assert_eq!(body.y, frame.y + TITLE_BOTTOM_PX);
+        assert_eq!(body.y + body.height, frame.y + frame.height);
+        assert_eq!(outdated_badge_area(frame, frame.y, false), Some(frame));
+        // Once the title has scrolled out, the whole visible frame is usable.
+        assert_eq!(outdated_badge_area(body, frame.y, true), Some(body));
+        let title = Rectangle {
+            height: TITLE_BOTTOM_PX,
+            ..frame
+        };
+        assert_eq!(outdated_badge_area(title, frame.y, true), None);
     }
 
     #[test]

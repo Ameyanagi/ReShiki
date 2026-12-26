@@ -997,19 +997,24 @@ pub(crate) fn can_save_file() -> bool {
 
 /// Choose the destination before serializing the drawing, while the browser
 /// still has the Save command's user activation. Cancellation keeps the tab.
-pub(crate) async fn save_file_picker(name: &str) -> Result<Option<JsValue>, String> {
+pub(crate) async fn save_file_picker(
+    name: &str,
+    description: &str,
+    suffixes: &[&str],
+) -> Result<Option<JsValue>, String> {
     use js_sys::{Array, Function, Object, Promise, Reflect};
     let window = web_sys::window().ok_or("The page has no window")?;
     let options = Object::new();
     let _ = Reflect::set(&options, &"suggestedName".into(), &name.into());
+    let _ = Reflect::set(&options, &"excludeAcceptAllOption".into(), &JsValue::TRUE);
     let accept = Object::new();
-    let extensions: Array = reshiki::compatibility::NATIVE_EXTENSIONS
+    let extensions: Array = suffixes
         .iter()
         .map(|extension| JsValue::from(format!(".{extension}")))
         .collect();
     let _ = Reflect::set(&accept, &"application/octet-stream".into(), &extensions);
     let kind = Object::new();
-    let _ = Reflect::set(&kind, &"description".into(), &"ReShiki drawing".into());
+    let _ = Reflect::set(&kind, &"description".into(), &description.into());
     let _ = Reflect::set(&kind, &"accept".into(), &accept);
     let _ = Reflect::set(&options, &"types".into(), &Array::of1(&kind));
     let result = async {
@@ -1056,7 +1061,7 @@ pub(crate) async fn request_write_permission(handle: &JsValue) -> Result<(), Str
     };
     request
         .await
-        .map_err(|error: JsValue| format!("Could not save the drawing: {error:?}"))
+        .map_err(|error: JsValue| format!("Could not save the file: {error:?}"))
 }
 
 /// Complete a save only after the writable stream closes successfully.
@@ -1078,16 +1083,18 @@ pub(crate) async fn write_file(handle: &JsValue, bytes: &[u8]) -> Result<(), Str
     };
     write
         .await
-        .map_err(|error: JsValue| format!("Could not save the drawing: {error:?}"))
+        .map_err(|error: JsValue| format!("Could not save the file: {error:?}"))
 }
 
 /// Bare browser file names cannot establish identity; only handles can.
-pub(crate) async fn same_entry(handle: &JsValue, other: &JsValue) -> bool {
+pub(crate) async fn same_entry(handle: &JsValue, other: &JsValue) -> Result<bool, String> {
     handle
         .unchecked_ref::<FileHandle>()
         .is_same_entry(other)
         .await
-        .is_ok_and(|same| same.as_bool() == Some(true))
+        .ok()
+        .and_then(|same| same.as_bool())
+        .ok_or_else(|| "Could not verify whether this file is already open".into())
 }
 
 /// A hidden `<input type=file>`, answered by its change or cancel event.

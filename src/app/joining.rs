@@ -160,18 +160,21 @@ impl App {
     /// Shared by the context row, its overflow menu and the selection menu.
     pub(super) fn selected_join_commands(&self) -> [super::workspace::RowCommand; 2] {
         use super::{shortcuts, workspace::RowCommand};
-        let atoms = self.tab.selected.iter().all(|id| {
-            self.tab.doc.atom(*id).is_some_and(|a| {
-                a.centroid.is_empty()
-                    && a.attachment.is_none()
-                    && !self
-                        .tab
-                        .doc
-                        .abbreviations
-                        .iter()
-                        .any(|group| group.members.contains(id))
-            })
-        });
+        let doc = &self.tab.doc;
+        let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        let atoms = selected.len() >= 2
+            && doc
+                .atoms
+                .iter()
+                .filter(|a| {
+                    selected.contains(&a.id) && a.centroid.is_empty() && a.attachment.is_none()
+                })
+                .count()
+                == self.tab.selected.len()
+            && !doc
+                .abbreviations
+                .iter()
+                .any(|group| group.members.iter().any(|id| selected.contains(id)));
         let active = self.tab.joining.is_none();
         [
             RowCommand {
@@ -193,11 +196,7 @@ impl App {
     /// overflow menu and the selection menu.
     pub(super) fn selected_attach_commands(&self) -> [super::workspace::RowCommand; 2] {
         use super::workspace::RowCommand;
-        let atoms = self
-            .tab
-            .selected
-            .iter()
-            .any(|id| self.tab.doc.atom(*id).is_some());
+        let atoms = self.selection_has_atoms();
         [
             RowCommand {
                 label: "Move & attach…",

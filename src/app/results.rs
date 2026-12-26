@@ -345,6 +345,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::DrawingFocus(..)
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)
+                | Action::UpdateProfileUnits
                 | Action::Model3dMethod(..)
                 | Action::CopyBackground(..)
                 | Action::ExportBackground(..)
@@ -398,6 +399,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::FigureMenu(..)
                 | Action::ResolutionMenu(..)
                 | Action::ExportEditable(..)
+                | Action::PublicationCopy
                 | Action::ExportBackground(..)
                 | Action::ExportModel(..)
                 | Action::StlOptions(..)
@@ -559,6 +561,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 super::models3d::Action::Generated(..)
                 | super::models3d::Action::ParentNamed(..) => Some(Completion::Models3d),
                 super::models3d::Action::Show(..)
+                | super::models3d::Action::ShowAndFocus(..)
                 | super::models3d::Action::Update
                 | super::models3d::Action::Regenerate
                 | super::models3d::Action::Set(..)
@@ -576,7 +579,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ExportedAnimation(..)
                 | Action::ImportedNebProduct(..)
                 | Action::EnsembleFinished(..)
-                | Action::HpcCommandFinished(..)
+                | Action::HpcSubmitted(..)
+                | Action::HpcQueuePolled(..)
                 | Action::CleanFinished(..)
                 | Action::ComputeFinished(..)
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
@@ -665,8 +669,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Viewport(..)
                 | Action::SelectAtomFromList(..)
                 | Action::SetAtomFilter(..)
+                | Action::SetMeasurementAtom(..)
                 | Action::SetAtomTableFractional(..)
-                | Action::ToggleShowAllAtoms
+                | Action::SetAtomTablePage(..)
                 | Action::SetAtomCoord(..)
                 | Action::ApplyAtomCoords
                 | Action::ClearSelection
@@ -761,6 +766,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ResultInput(..)
                 | Action::ScrubTrajectory(..)
                 | Action::ApplyTrajectoryFrame
+                | Action::ReturnToWorkingStructure
                 | Action::RevertTrajectory
                 | Action::RunCompute
                 | Action::SelectMode(..)
@@ -775,7 +781,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::InputField(..)
                 | Action::SetDirectCoords(..)
                 | Action::SelectInputFile(..)
+                | Action::SelectInputPage(..)
                 | Action::CopyActiveInput
+                | Action::ExportTrajectory
                 | Action::SaveActiveInput
                 | Action::SaveInputBundle
                 | Action::SetSterimolFromSelection
@@ -1271,8 +1279,13 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Cancel
                 | Action::ApplyAnyway
                 | Action::Discard => None,
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::Palette(super::xtb::palette::Action::LighterCopyConflict(..)) => {
+                    Some(Completion::Xtb)
+                }
                 Action::Palette(
                     super::xtb::palette::Action::Exported(..)
+                    | super::xtb::palette::Action::LighterCopySaved(..)
                     | super::xtb::palette::Action::IrcExported(..)
                     | super::xtb::palette::Action::IrExported(..)
                     | super::xtb::palette::Action::UvExported(..),

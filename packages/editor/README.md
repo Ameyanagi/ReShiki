@@ -124,6 +124,11 @@ rejects if the tab does not exist or has moved past `revision`. Without
 front. `undo()` and `redo()` step through that tab's history. Use
 `focus(options?)` to return keyboard focus to the canvas after a host action.
 
+The drawing API cannot represent 3D Studio documents. When a Studio tab is
+targeted, `save()`, `exportImage()` and `markSaved()` reject. A page with
+`onSave` receives drawings only. In Studio, use **Save As** to keep a local
+`.rsk3d` or `.rsk3d.json` copy. A downloaded copy leaves unsaved edits marked.
+
 Both `mount()` and `embed()` accept two display options.
 
 - `readOnly: true` shows the drawing with pan and zoom controls. Users cannot
@@ -155,7 +160,10 @@ const editor = await mount(element, {
 ```
 
 When `onSave` or `onOpen` is omitted, the editor keeps its built-in browser
-save/open behavior and never sends file bytes out of the editor.
+save/open behavior and never sends file bytes out of the editor. With another
+file open through a browser file handle, **Save As** offers a download to
+protect the other file. **Save** can still update the current file directly
+when the browser grants write access.
 
 ### Optional xTB calculations
 

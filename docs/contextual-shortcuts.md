@@ -5,7 +5,7 @@
 Open **Help** at the bottom of the tool strip, or press **F1**,
 **Cmd/Ctrl+Shift+/** (Cmd+? on macOS) or **?** away from atoms and bonds (over
 one, **?** opens its properties). These entry points open **Commands & keys**
-with the **Keys** filter selected. It lists every shortcut. Search by action,
+with the **Keys** filter selected. The list follows the active workspace. Search by action,
 description or key: **wedge**, **boc**, **⇧R** and **shift r** all work, and
 synonyms such as **stereo** find their keys. **r** and **R** are different keys.
 
@@ -17,6 +17,39 @@ synonyms such as **stereo** find their keys. **r** and **R** are different keys.
 Each row shows its action and scope, with its keycap on the right. **Up/Down** (or Page Up/Page Down) move the selection, a click selects a shortcut row, and **Escape** closes the palette. The selected row's description appears in the bottom strip. A row that is also a [command](#run-a-command), such as **Select all** or **Fit drawing**, can run with **Enter** or its **Run** button. After clicking a row, typing and **Enter** still go to the search. When the command cannot run now, the reason appears beside its description. Other rows are reference only; selecting one preserves the drawing.
 
 When an example exists, the same bottom strip shows **Before** and **After** drawings side by side. They use a small fixture, separate from your drawing, and ReShiki's own drawing code applies the same edit as the key. Atom keys and most bond keys use a chain; ring-fusion keys use a benzene bond, so **a** shows benzene becoming naphthalene. The target atom or bond is highlighted in the before drawing.
+
+## 3D Studio
+
+In full ReShiki, the cube in the header switches between a drawing and 3D Studio.
+In **2D drawing mode**, you can edit a linked model in Studio. Use **Show all
+tools** to start a new one. In ReShiki Lite, open the saved drawing in full
+ReShiki to use Studio.
+To edit a molecule from the drawing, select it and press **Cmd/Ctrl+K**.
+Search for **studio** and choose **Edit selection in 3D Studio** to open a
+linked tab, or **New blank Studio** to start from scratch. **3D optimize…**
+(**Force-field 3D model (MMFF94s)…** with xTB) opens a projection preview.
+
+In a Studio tab, **F1** or **Cmd/Ctrl+Shift+/** opens the Studio shortcut list.
+Press **Cmd/Ctrl+K** to search Studio commands such as **Measure**, **Copy XYZ**
+and **Send to 2D**. Drawing tools and chemical name insertion belong to drawing tabs.
+
+| Keys                                  | Studio action                                                                                             |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| **v**                                 | Rotate / Select                                                                                           |
+| **s**                                 | Box select                                                                                                |
+| **l**                                 | Lasso select                                                                                              |
+| **Esc**                               | Cancel an active move or paste, dismiss an overlay or clear the selection, then return to Rotate / Select |
+| **Cmd/Ctrl+A**                        | Select all atoms                                                                                          |
+| **Cmd/Ctrl+C** / **Cmd/Ctrl+V**       | Copy or paste atoms within Studio, including their internal bonds and constraints                         |
+| **Delete** or **Backspace**           | Delete selected atoms                                                                                     |
+| **Cmd/Ctrl+/**                        | Fit the structure in the viewport                                                                         |
+| **Cmd/Ctrl+Z** / **Cmd/Ctrl+Shift+Z** | Undo / redo                                                                                               |
+| **Cmd/Ctrl+S** / **Cmd/Ctrl+Shift+S** | Save structure / Save structure as…                                                                       |
+
+Studio saves the working structure, display settings and input setup in
+**.rsk3d**. Apply the previewed frame first to save its coordinates. Export a
+trajectory separately to keep all its frames. Calculated results and the link
+to a drawing are session-only.
 
 ## Run a command
 
@@ -44,7 +77,7 @@ Press **F6** to move from search to **Run** when available, then **About**,
 **Examples**, and back to search. **Shift+F6** moves in reverse. **Enter** or
 **Space** activates a focused button; **Esc** closes the palette from any control.
 
-The palette is centered over the drawing, with one result list and a bottom strip for the selected description and any preview. The target hint names the pointed target or counts the selected objects. Keyboard navigation scrolls to keep the highlighted row visible; a new query or filter returns the list to the top. **About** and editable shortcut **Examples** remain available in the footer.
+In a drawing tab, the palette is centered over the drawing, with one result list and a bottom strip for the selected description and any preview. The target hint names the pointed target or counts the selected objects. Keyboard navigation scrolls to keep the highlighted row visible; a new query or filter returns the list to the top. **About** and editable shortcut **Examples** remain available in the footer.
 
 Command and shortcut searches use the same ranking rules. Each word you type may start any word of a command's name, keywords or shortcut, in any order (**ben to** finds **Benzene tool**). A word that matches nothing more directly may be the initials of the name's words (**bt**), letters in order (**bnz**), or, in five or more letters, carry one typo (**benzne**). An exact name ranks first; stored template keywords of two or more letters, such as **Phe**, rank the same way. Then come names whose words all start with what you typed, then keyword and description matches. It lists:
 
@@ -82,7 +115,7 @@ letters works for the word, as in **rot 30**, **zo 150**, **ch -1** or
   whole model, scale and flip offer **Show as 2D drawing** right below.
 - Each command is one Undo step.
 
-When nothing matches well, the palette offers to insert the text as a chemical
+In a drawing tab, when nothing matches well, the palette offers to insert the text as a chemical
 name (**ibuprofen**) or, if it is valid SMILES, as SMILES (**c1ccccc1O**).
 
 Vim-style commands rank first when typed exactly:
@@ -90,8 +123,8 @@ Vim-style commands rank first when typed exactly:
 | Command                                  | Action                                                          |
 | ---------------------------------------- | --------------------------------------------------------------- |
 | :w                                       | Save                                                            |
-| :sav / :saveas                           | Save as, suggesting the current drawing's name                  |
-| :w _name_ / :sav _name_ / :saveas _name_ | Save as, suggesting _name_.rsk in the location dialog           |
+| :sav / :saveas                           | Save as, suggesting the active document's name                  |
+| :w _name_ / :sav _name_ / :saveas _name_ | Save as, suggesting _name_.rsk or _name_.rsk3d for Studio       |
 | :q                                       | Close the tab, asking to save changes                           |
 | :q!                                      | Close the tab without saving                                    |
 | :wq / :x                                 | Save, then close the tab                                        |
@@ -103,9 +136,9 @@ Vim-style commands rank first when typed exactly:
 | :u / :red                                | Undo / redo                                                     |
 | :noh                                     | Clear highlight colors from the selection                       |
 
-A file name that already has a native extension (**.rsk**, **.reshiki** or
+In a drawing tab, a file name that already has a native extension (**.rsk**, **.reshiki** or
 **.moruno**) keeps it. A named **:e** that cannot find its file shows a status
-message and keeps the current drawing open.
+message and keeps the current drawing open. Named **:e** is available only in drawing tabs.
 
 ## Editable examples
 
@@ -385,27 +418,27 @@ bond and tool actions. Ring palette hover hints show one tool-selection key.
 
 ## Files, clipboard and help
 
-| Keys                      | Action                                                                                                     |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| ? / F1 / Cmd/Ctrl+Shift+/ | Searchable shortcut finder and editable examples                                                           |
-| ⌘K / Ctrl+K / :           | Open the command palette                                                                                   |
-| Cmd/Ctrl+,                | Settings. Esc or Cmd/Ctrl+, closes them.                                                                   |
-| Cmd/Ctrl+N / O / S        | New / open, each in a new tab / save                                                                       |
-| Cmd/Ctrl+Shift+S          | Save as…                                                                                                   |
-| Cmd/Ctrl+W                | Close tab                                                                                                  |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab                                                                                        |
-| Cmd/Ctrl+1–8 / 9          | Tab 1–8 / last tab                                                                                         |
-| Cmd/Ctrl+P                | Print                                                                                                      |
-| Cmd/Ctrl+I                | Import                                                                                                     |
-| Cmd/Ctrl+Shift+E          | Open Export                                                                                                |
-| Cmd/Ctrl+R                | Run the selected molecule with the current [calculation settings](https://reshiki.com/guide/calculations/) |
-| Cmd/Ctrl+C / X / V        | Copy / cut / paste editable selection                                                                      |
-| Cmd/Ctrl+Shift+C          | Copy as an image                                                                                           |
-| Cmd/Ctrl+D                | Copy CDXML text                                                                                            |
-| Cmd/Ctrl+Alt+C / O        | Copy chemical text (SMILES, or ChemDoodle JSON for one reaction) / MOL text                                |
-| Cmd/Ctrl+Alt+P            | Paste                                                                                                      |
-| Cmd/Ctrl+Z / Shift+Z      | Undo / redo; Windows also supports Ctrl+Y                                                                  |
-| Cmd/Ctrl+Enter            | Finish editing a label or caption                                                                          |
+| Keys                      | Action                                                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| ? / F1 / Cmd/Ctrl+Shift+/ | Searchable shortcut finder and editable examples                                                                          |
+| ⌘K / Ctrl+K / :           | Open the command palette                                                                                                  |
+| Cmd/Ctrl+,                | Settings. Esc or Cmd/Ctrl+, closes them.                                                                                  |
+| Cmd/Ctrl+N / O / S        | New / open, each in a new tab / save                                                                                      |
+| Cmd/Ctrl+Shift+S          | Save as…                                                                                                                  |
+| Cmd/Ctrl+W                | Close tab                                                                                                                 |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab                                                                                                       |
+| Cmd/Ctrl+1–8 / 9          | Tab 1–8 / last tab                                                                                                        |
+| Cmd/Ctrl+P                | Print                                                                                                                     |
+| Cmd/Ctrl+I                | Import                                                                                                                    |
+| Cmd/Ctrl+Shift+E          | Open Export                                                                                                               |
+| Cmd/Ctrl+R                | [Run current setup](https://reshiki.com/guide/calculations/) on the selected molecule in builds with a calculation engine |
+| Cmd/Ctrl+C / X / V        | Copy / cut / paste editable selection                                                                                     |
+| Cmd/Ctrl+Shift+C          | Copy as an image                                                                                                          |
+| Cmd/Ctrl+D                | Copy CDXML text                                                                                                           |
+| Cmd/Ctrl+Alt+C / O        | Copy chemical text (SMILES, or ChemDoodle JSON for one reaction) / MOL text                                               |
+| Cmd/Ctrl+Alt+P            | Paste                                                                                                                     |
+| Cmd/Ctrl+Z / Shift+Z      | Undo / redo; Windows also supports Ctrl+Y                                                                                 |
+| Cmd/Ctrl+Enter            | Finish editing a label or caption                                                                                         |
 
 In the browser editor, **Cmd** is Command on a Mac as in the desktop app, and
 the other keys are the same, except three that browsers keep for their own

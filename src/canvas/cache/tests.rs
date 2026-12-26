@@ -18,6 +18,23 @@ fn drawing() -> Document {
 }
 
 #[test]
+fn repeated_hover_keeps_selection_geometry_and_tracks_in_place_edits() {
+    let mut doc = drawing();
+    let mut cache = SceneCache::default();
+    let (a, b) = (doc.atoms[0].id, doc.atoms[1].id);
+    let selected = cache.markers(&doc, &[a]);
+    let bond = cache.hover_markers(&doc, vec![a, b]);
+    assert!(Rc::ptr_eq(&bond, &cache.hover_markers(&doc, vec![a, b])));
+    let atom = cache.hover_markers(&doc, vec![b]);
+    assert_ne!(bond, atom);
+    assert!(Rc::ptr_eq(&selected, &cache.markers(&doc, &[a])));
+    doc.atoms[1].position.x += 40.;
+    let moved = cache.hover_markers(&doc, vec![b]);
+    assert_ne!(moved, atom);
+    assert_eq!(*moved, super::super::markers::Markers::hover(&doc, &[b]));
+}
+
+#[test]
 fn caption_hit_sizes_invalidate_on_edits_undo_reordering_and_font_changes() {
     let mut doc = drawing();
     let mut cache = SceneCache::default();

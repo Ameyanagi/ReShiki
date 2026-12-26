@@ -30,8 +30,11 @@ pub(super) enum Prompt {
     /// The first Save of a ChemDraw or MOL file: keep this format, or save
     /// as a ReShiki drawing.
     KeepFormat(&'static str),
-    /// Save found more than 5 MB of reducible calculation results.
-    /// Either choice goes on with `then`.
+    SaveConflict {
+        owner: super::document_tab::TabId,
+        name: String,
+    },
+    /// Only Save all continues the original save.
     LargeResults {
         /// The document asked about; another in front cancels.
         tab: super::document_tab::TabId,
@@ -52,6 +55,8 @@ pub(super) enum Prompt {
 pub(super) enum Download {
     #[cfg(target_arch = "wasm32")]
     Drawing,
+    #[cfg(target_arch = "wasm32")]
+    Studio,
     Export {
         tab: super::document_tab::TabId,
         export: super::figure_export::Prepared,
@@ -82,16 +87,20 @@ impl Prompt {
                 _ => Message::Cancel,
             },
             Self::Notice { then, .. } => *then,
-            // Make lighter itself runs in App::xtb_size_answer.
+            Self::SaveConflict { owner, .. } => match answer {
+                Answer::Save => Message::Tabs(super::tabs::Action::Select(owner)),
+                _ => Message::Cancel,
+            },
+            // App::xtb_size_answer handles the separate copy.
             Self::LargeResults { then, .. } => match answer {
-                Answer::Save | Answer::DontSave => *then,
-                Answer::Cancel => Message::Cancel,
+                Answer::Save => *then,
+                _ => Message::Cancel,
             },
             Self::Download { name, action } => {
                 let save = answer == Answer::Save && !name.trim().is_empty();
                 match action {
                     #[cfg(target_arch = "wasm32")]
-                    Download::Drawing => {
+                    Download::Drawing | Download::Studio => {
                         if save {
                             Message::SaveDownload(name)
                         } else {
@@ -163,6 +172,8 @@ impl App {
                 match action {
                     #[cfg(target_arch = "wasm32")]
                     Download::Drawing => "Download drawing",
+                    #[cfg(target_arch = "wasm32")]
+                    Download::Studio => "Download 3D Studio document",
                     Download::Export { .. } => "Download export",
                 }
                 .into(),
@@ -199,23 +210,34 @@ impl App {
                     button("prompt-save", "Save as ReShiki", Answer::Save, true),
                 ],
             ),
+            Prompt::SaveConflict { name, .. } => (
+                format!("“{name}” is already open"),
+                "Choose a different name to save a copy.".into(),
+                row![
+                    button("prompt-cancel", "Cancel", Answer::Cancel, false),
+                    button("prompt-switch-tab", "Switch to tab", Answer::Save, true),
+                ],
+            ),
             Prompt::LargeResults { bytes, lighter, .. } => {
                 let title = format!("Save {} of results?", super::xtb::result_size(*bytes));
-                let mut buttons = row![button(
-                    "prompt-save-as-is",
-                    "Save all",
-                    Answer::DontSave,
-                    false
-                ),];
+                let mut buttons = row![button("prompt-cancel", "Cancel", Answer::Cancel, false)];
                 if let Some((_, after)) = lighter {
-                    let label = format!(
-                        "Make lighter ({}, keeps energies and geometries)",
-                        super::xtb::result_size(*after),
-                    );
-                    buttons =
-                        buttons.push(button("prompt-make-lighter", &label, Answer::Save, true));
+                    let action = if cfg!(target_arch = "wasm32") {
+                        "Download lighter copy"
+                    } else {
+                        "Save lighter copy"
+                    };
+                    let label = format!("{action} ({})", super::xtb::result_size(*after));
+                    buttons = buttons.push(button(
+                        "prompt-make-lighter",
+                        &label,
+                        Answer::DontSave,
+                        false,
+                    ));
                 }
-                (title, String::new(), buttons)
+                buttons = buttons.push(button("prompt-save-as-is", "Save all", Answer::Save, true));
+                let description = "A lighter copy keeps energies and final geometries. It omits intermediate optimization coordinates, gradients, Hessians, vibration modes, unpinned orbital coefficients, small bond orders and some reaction path data. The original stays open and unchanged.";
+                (title, description.into(), buttons)
             }
             Prompt::Notice { title, text, .. } => (
                 title.clone(),
@@ -231,16 +253,49 @@ impl App {
                 .padding(0)
                 .style(crate::appearance::secondary)
                 .on_press(Message::Prompt(Answer::Cancel));
-        let title = text(title)
-            .size(15)
-            .width(Length::Fill)
-            .wrapping(text::Wrapping::WordOrGlyph);
-        let description = (!description.is_empty()).then(|| {
-            text(description)
-                .size(13)
+        let title = reshiki::accessibility::static_text(
+            "prompt-title",
+            title.clone(),
+            text(title)
+                .size(15)
                 .width(Length::Fill)
-                .style(muted_text)
-                .wrapping(text::Wrapping::WordOrGlyph)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        );
+        // NativeTree limits each label to 4096 bytes. Keep long warnings
+        // readable in full, with a real scroll position for each part.
+        let description = (!description.trim().is_empty()).then(|| {
+            let mut body = column![];
+            let mut remaining = description.trim_start();
+            let mut index = 0;
+            while !remaining.is_empty() {
+                let limit = remaining.floor_char_boundary(4096);
+                let end = if limit < remaining.len() {
+                    remaining[..limit]
+                        .rfind(char::is_whitespace)
+                        .filter(|&at| at > limit / 2)
+                        .unwrap_or(limit)
+                } else {
+                    limit
+                };
+                let (part, rest) = remaining.split_at(end);
+                let id = if index == 0 {
+                    "prompt-description".to_owned()
+                } else {
+                    format!("prompt-description-{index}")
+                };
+                body = body.push(reshiki::accessibility::static_text(
+                    id,
+                    part,
+                    text(part.to_owned())
+                        .size(13)
+                        .width(Length::Fill)
+                        .style(muted_text)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                ));
+                remaining = rest.trim_start();
+                index += 1;
+            }
+            body
         });
         let field = |name| {
             iced::widget::text_input("File name", name)

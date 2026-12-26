@@ -82,6 +82,38 @@ fn drawing(html: &str) -> Option<Vec<u8>> {
     STANDARD.decode(&html[start..end]).ok()
 }
 
+/// An opaque marker links the HTML picture to the last private Cut on this
+/// page. Read it back before allowing a deletion, as browsers may strip it.
+struct PrivateCut {
+    marker: String,
+    drawing: Representation,
+}
+
+impl PrivateCut {
+    fn mark(&self, items: &mut [(&str, Vec<u8>)]) -> Result<(), String> {
+        let (_, html) = items
+            .iter_mut()
+            .find(|(kind, _)| *kind == "text/html")
+            .ok_or("Cut needs a clipboard picture. The selection is unchanged.")?;
+        // web_items produced a single img element.
+        html.pop();
+        html.extend_from_slice(self.marker.as_bytes());
+        html.push(b'>');
+        Ok(())
+    }
+
+    fn matches(&self, items: &[(String, Vec<u8>)]) -> bool {
+        items.iter().any(|(kind, data)| {
+            kind == "text/html"
+                && std::str::from_utf8(data).is_ok_and(|html| html.contains(&self.marker))
+        })
+    }
+}
+
+thread_local! {
+    static CUT: std::cell::RefCell<Option<PrivateCut>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The first of `formats`, in their order, that the clipboard's web types hold.
 pub(super) fn pick(formats: &[String], items: &[(String, Vec<u8>)]) -> Option<Representation> {
     let web = |mime: &str| {
@@ -92,7 +124,16 @@ pub(super) fn pick(formats: &[String], items: &[(String, Vec<u8>)]) -> Option<Re
     };
     formats.iter().find_map(|kind| {
         let data = match kind.as_str() {
-            NATIVE => drawing(std::str::from_utf8(web("text/html")?).ok()?)?,
+            NATIVE => {
+                if let Some(local) = CUT.with_borrow(|cut| {
+                    cut.as_ref()
+                        .filter(|cut| cut.matches(items))
+                        .map(|cut| cut.drawing.clone())
+                }) {
+                    return Some(local);
+                }
+                drawing(std::str::from_utf8(web("text/html")?).ok()?)?
+            }
             "public.utf8-plain-text" => web("text/plain")?.to_vec(),
             "public.png" => web("image/png")?.to_vec(),
             "public.svg-image" => web("image/svg+xml")?.to_vec(),
@@ -126,7 +167,7 @@ pub(super) fn refusal(name: &str, reading: bool) -> String {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) use transport::{read, write};
+pub(super) use transport::{read, write, write_cut};
 
 #[cfg(target_arch = "wasm32")]
 mod transport {
@@ -171,7 +212,30 @@ mod transport {
     pub(in crate::clipboard) async fn write(
         representations: &[Representation],
     ) -> Result<Packet, String> {
-        let items = super::web_items(representations)?;
+        write_items(super::web_items(representations)?).await
+    }
+
+    pub(in crate::clipboard) async fn write_cut(
+        representations: &[Representation],
+        drawing: Representation,
+    ) -> Result<(), String> {
+        let cut = super::PrivateCut {
+            marker: format!(r#" data-rsk-cut="{}""#, js_sys::Math::random()),
+            drawing,
+        };
+        let mut items = super::web_items(representations)?;
+        cut.mark(&mut items)?;
+        write_items(items).await?;
+        if !cut.matches(&read_items().await?) {
+            return Err(
+                "Browser removed the editable Cut link. The selection is unchanged.".into(),
+            );
+        }
+        super::CUT.set(Some(cut));
+        Ok(())
+    }
+
+    async fn write_items(items: Vec<(&'static str, Vec<u8>)>) -> Result<Packet, String> {
         let clipboard = clipboard()?;
         let class = web_sys::window()
             .and_then(|window| get(&window, "ClipboardItem"))
@@ -205,6 +269,7 @@ mod transport {
         JsFuture::from(promise)
             .await
             .map_err(|error| refused(error, false))?;
+        super::CUT.set(None);
         Ok(Packet {
             representations: vec![],
             generation: None,
@@ -224,6 +289,14 @@ mod transport {
 
     /// The first of `formats` on the clipboard, read again for each request.
     pub(in crate::clipboard) async fn read(formats: &[String]) -> Result<Packet, String> {
+        let items = read_items().await?;
+        Ok(Packet {
+            representations: super::pick(formats, &items).into_iter().collect(),
+            generation: Some(super::generation(&items)),
+        })
+    }
+
+    async fn read_items() -> Result<Vec<(String, Vec<u8>)>, String> {
         let clipboard = clipboard()?;
         if get(&clipboard, "read").is_none() {
             return Err(
@@ -243,10 +316,7 @@ mod transport {
                 }
             }
         }
-        Ok(Packet {
-            representations: super::pick(formats, &items).into_iter().collect(),
-            generation: Some(super::generation(&items)),
-        })
+        Ok(items)
     }
 }
 
@@ -329,6 +399,74 @@ mod tests {
         );
         let other = vec![("text/html".to_owned(), b"<b>CCO</b>".to_vec())];
         assert!(pick(&[NATIVE.to_owned()], &other).is_none());
+    }
+
+    #[tokio::test]
+    async fn private_cut_restores_styled_text_only_on_the_originating_page() {
+        use super::super::{Pictures, paste_representation, prepare_copy_with_limit};
+        use crate::{
+            document::{Annotation, Document},
+            engine::LocalEngine,
+        };
+        let mut caption = Annotation {
+            id: 1,
+            position: Default::default(),
+            text: "Styled caption".into(),
+            background: None,
+            format: Default::default(),
+            angle: 0.,
+        };
+        caption.format.style.bold = true;
+        let source = Document {
+            annotations: vec![caption.clone()],
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec(&source.current()).unwrap();
+        let local = PrivateCut {
+            marker: r#" data-rsk-cut="0.12345""#.into(),
+            drawing: Representation::new(NATIVE, &bytes),
+        };
+        let (outcome, reps) = prepare_copy_with_limit(
+            LocalEngine::in_process(),
+            source,
+            false,
+            true,
+            crate::payload::EMBED_LIMIT,
+            Pictures {
+                editable: false,
+                dpi: 150,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!outcome.embedded);
+        let mut web = web_items(&reps).unwrap();
+        assert!(local.mark(&mut []).is_err());
+        local.mark(&mut web).unwrap();
+        let items = web
+            .into_iter()
+            .map(|(mime, data)| (mime.into(), data))
+            .collect::<Vec<_>>();
+        assert!(local.matches(&items));
+        let formats = [NATIVE.into(), "public.png".into()];
+        assert_eq!(pick(&formats, &items).unwrap().kind, "public.png");
+        for (kind, data) in &items {
+            assert_ne!(kind, "text/plain");
+            assert!(!String::from_utf8_lossy(data).contains("data-reshiki"));
+            assert!(crate::payload::read(data).is_none());
+        }
+        CUT.set(Some(local));
+        let native = pick(&formats, &items).unwrap();
+        assert_eq!(native.kind, NATIVE);
+        assert_eq!(pick(&formats[1..], &items).unwrap().kind, "public.png");
+        assert_eq!(pick(&formats, &items[1..]).unwrap().kind, "public.png");
+        CUT.set(None);
+        assert_eq!(pick(&formats, &items).unwrap().kind, "public.png");
+        let restored = paste_representation(LocalEngine::in_process(), native, false)
+            .await
+            .unwrap();
+        assert_eq!(restored.document.annotations, [caption]);
     }
 
     #[test]

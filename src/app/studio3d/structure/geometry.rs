@@ -773,6 +773,91 @@ impl Structure {
         format!("{}[{}]", root.display_symbol(), children.join(";"))
     }
 
+    /// Lift only the windings specified by the drawing. Keep the drawn x/y
+    /// coordinates and the seed flags. The strict check on return still decides
+    /// whether the geometry can replace its source.
+    pub(super) fn seed_drawing_stereo(&mut self, drawing: &reshiki::chemistry::document::Molecule) {
+        use reshiki::chemistry::kekulize::Direction;
+        let state = &drawing.state;
+        let mut adjacent = vec![Vec::new(); self.atoms.len()];
+        let mut wavy = std::collections::HashSet::new();
+        // Follow stereo::from_3d's bond order. An outgoing dative does not
+        // contribute a neighbor at its donor.
+        for ((bond, direction), meta) in state
+            .graph
+            .bonds
+            .iter()
+            .zip(&state.directions)
+            .zip(&state.metadata.bonds)
+        {
+            if bond.order == 1 && (*direction == Direction::Unknown || meta.unknown_stereo) {
+                wavy.extend([bond.a, bond.b]);
+            }
+            if let Ok([a, b]) = adjacent.get_disjoint_mut([bond.a, bond.b]) {
+                if bond.order != reshiki::bonds::DATIVE {
+                    a.push(bond.b);
+                }
+                b.push(bond.a);
+            }
+        }
+        let mut planes = Vec::new();
+        for (center, (meta, neighbors)) in state.metadata.atoms.iter().zip(adjacent).enumerate() {
+            if wavy.contains(&center) {
+                continue;
+            }
+            let sign = match meta.chiral_tag {
+                1 => -1.,
+                2 => 1.,
+                _ => continue,
+            };
+            match *neighbors.as_slice() {
+                [a, b, c] => planes.push(([center, a, b, c], sign)),
+                [a, b, c, d] => {
+                    // All four faces must agree, even when the marked bond
+                    // is last or a different bond order is used on export.
+                    planes.extend([
+                        ([center, a, b, c], sign),
+                        ([center, a, b, d], -sign),
+                        ([center, a, c, d], sign),
+                        ([center, b, c, d], -sign),
+                    ]);
+                }
+                _ => {}
+            }
+        }
+        // With x/y fixed, the oriented volume is linear in the four depths.
+        // Project along its gradient, leaving room above the reader's 0.1 Å³
+        // cutoff for shorter bonds to implicit H. Revisit shared neighbors.
+        for _ in 0..8 {
+            let mut moved = false;
+            for &(indices, sign) in &planes {
+                let Ok(sites) = self.atoms.get_disjoint_mut(indices) else {
+                    continue;
+                };
+                let [center, a, b, c] = sites.each_ref().map(|atom| atom.xyz);
+                let [a, b, c] = [a, b, c].map(|p| sub3(p, center));
+                let volume = dot3(a, cross3(b, c));
+                if volume * sign >= 0.3 {
+                    continue;
+                }
+                let [x, y, z] = [cross3(b, c)[2], cross3(c, a)[2], cross3(a, b)[2]];
+                let gradient = [-(x + y + z), x, y, z];
+                let norm_sq = gradient.iter().map(|g| g * g).sum::<f64>();
+                if norm_sq < 1e-8 {
+                    continue;
+                }
+                let step = (sign * 0.6 - volume) / norm_sq;
+                for (site, g) in sites.into_iter().zip(gradient) {
+                    site.xyz[2] = (site.xyz[2] + g * step).clamp(-0.35, 0.35);
+                }
+                moved = true;
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
     pub(in super::super) fn is_tetrahedral_stereocenter(&self, center_idx: usize) -> bool {
         let neighbors = self.bonded_neighbors(center_idx);
         neighbors.len() == 4

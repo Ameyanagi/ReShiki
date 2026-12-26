@@ -10,7 +10,7 @@ explains how the crates and modules fit together.
 
 - `src/accessibility/button.rs`
 - `src/accessibility/editor.rs`: Native semantics attached to an app-owned, editable Iced text editor.
-- `src/accessibility/image.rs`: A picture that screen readers name.
+- `src/accessibility/image.rs`: Read-only content with a screen reader description.
 - `src/accessibility/inert.rs`: A drawn modal background keeps its state but receives no input or operations.
 - `src/accessibility/mod.rs`: Semantics and keyboard behavior attached to the controls that are drawn.
 - `src/accessibility/operations.rs`
@@ -293,6 +293,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
 - `src/app/studio3d/view/compute/orbitals.rs`: A separate single point for the currently displayed molecular geometry.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
+- `src/app/studio3d/view/inspector.rs`: Isolate inspector focus, presses, menus and queued actions by Studio tab.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
 - `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.

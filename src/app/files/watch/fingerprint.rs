@@ -15,6 +15,14 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
+    /// Studio documents have no drawing-only view fields to ignore.
+    pub(in crate::app) fn exact(data: &[u8]) -> Self {
+        Self {
+            bytes: Sha256::digest(data).into(),
+            drawing: None,
+        }
+    }
+
     pub(in crate::app::files) fn written(data: &[u8]) -> Self {
         Self::from_hash(data, Sha256::digest(data).into())
     }

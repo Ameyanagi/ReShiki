@@ -445,7 +445,7 @@ impl Science {
             frames: self.frames.clone(),
             attachments: self.attachments.clone(),
             results: self
-                .saved_results(pins, sizes)
+                .saved_results(self.results.iter().enumerate(), pins, sizes)
                 .map(|(stored, _)| stored)
                 .collect(),
         }
@@ -454,11 +454,12 @@ impl Science {
     /// Each saved result and the imported-data budget available before it.
     fn saved_results<'a>(
         &'a self,
+        rows: impl Iterator<Item = (usize, &'a Stored)> + 'a,
         pins: &'a HashMap<String, Vec<(Spin, u32)>>,
         sizes: Option<&'a HashMap<usize, (usize, usize)>>,
     ) -> impl Iterator<Item = (Stored, usize)> + 'a {
         let mut budgets = HashMap::<Vec<u64>, usize>::new();
-        self.results.iter().enumerate().map(move |(index, stored)| {
+        rows.map(move |(index, stored)| {
             let budget = budgets
                 .entry(self.molecule_key(stored.attachment))
                 .or_insert(MAX_IMPORTED_HEAVY_BYTES);
@@ -589,7 +590,7 @@ impl Science {
 
     /// Saved result sizes including the orbital rows needed by placed figures.
     pub fn saved_sizes_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Vec<usize> {
-        self.saved_results(pins, None)
+        self.saved_results(self.results.iter().enumerate(), pins, None)
             .map(|(stored, _)| stored.pretty_json_bytes())
             .collect()
     }
@@ -603,10 +604,25 @@ impl Science {
         pins: &HashMap<String, Vec<(Spin, u32)>>,
     ) -> Option<(usize, usize)> {
         let stored = self.results.get(index)?;
-        let (_, (saved, available)) = self
-            .saved_results(pins, None)
+        // Only earlier imports on the same molecule can spend this row's
+        // budget. An xTB result never needs to serialize a prior calculation.
+        let earlier = if matches!(stored.result.settings, Settings::Imported { .. }) {
+            self.results.get(..index)?
+        } else {
+            &[]
+        };
+        let molecule = (!earlier.is_empty()).then(|| self.molecule_key(stored.attachment));
+        let rows = earlier
+            .iter()
             .enumerate()
-            .find(|(row, _)| *row == index)?;
+            .filter(|(_, row)| {
+                matches!(row.result.settings, Settings::Imported { .. })
+                    && molecule
+                        .as_ref()
+                        .is_some_and(|key| *key == self.molecule_key(row.attachment))
+            })
+            .chain(std::iter::once((index, stored)));
+        let (saved, available) = self.saved_results(rows, pins, None).last()?;
         let bytes = saved.pretty_json_bytes();
         let alternative = if saved.keep_full {
             let Cow::Owned(light) = stored

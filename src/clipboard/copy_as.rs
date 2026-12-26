@@ -120,7 +120,7 @@ impl CopyFormat {
     /// Cheap menu checks only. The existing exporters still validate chemistry
     /// and reject features the chosen format cannot preserve.
     pub fn unavailable_reason(self, doc: &Document) -> Option<&'static str> {
-        if doc.all_ids().is_empty() {
+        if doc.object_ids().next().is_none() {
             return Some("There is nothing to copy.");
         }
         if self.is_model_file() {
@@ -163,12 +163,16 @@ impl CopyFormat {
         snapshot: &Document,
     ) -> Option<&'static str> {
         self.unavailable_reason(snapshot).or_else(|| {
-            (self == Self::Name
-                && source
-                    .bonds
-                    .iter()
-                    .any(|bond| snapshot.atom(bond.a).is_some() != snapshot.atom(bond.b).is_some()))
-            .then_some(NAME_REASON)
+            if self != Self::Name {
+                return None;
+            }
+            let atoms: std::collections::HashSet<_> =
+                snapshot.atoms.iter().map(|atom| atom.id).collect();
+            source
+                .bonds
+                .iter()
+                .any(|bond| atoms.contains(&bond.a) != atoms.contains(&bond.b))
+                .then_some(NAME_REASON)
         })
     }
 }

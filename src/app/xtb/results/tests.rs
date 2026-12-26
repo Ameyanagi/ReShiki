@@ -791,7 +791,7 @@ fn converged_metal_optimizations_show_connectivity_changes_in_reopened_results()
     assert!(
         log_with_ts(
             &result,
-            &input,
+            Some(warning.clone()),
             &output,
             None,
             "GFN2-xTB",

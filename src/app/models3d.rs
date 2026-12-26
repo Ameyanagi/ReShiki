@@ -5,6 +5,7 @@
 //! Each switch, including the one that adds the model, is one Undo step, and
 //! so is each turn or resize of a model on the canvas.
 use super::icons::{Glyph, Icon};
+use super::widgets::{Fit, Segment, segmented};
 use super::workspace::{accessible_command, control, error_text, muted_text};
 use super::{App, Message, document_tab::TabId, inspector::Section, studio3d::EDIT_MODEL};
 use crate::appearance::Model3dMethod;
@@ -37,6 +38,23 @@ pub(crate) struct Key {
     serial: u64,
 }
 
+/// Shared by the canvas, inspector and menus for one immutable view build.
+/// Edit handlers always resolve against the live drawing, including mid-gesture.
+#[derive(Default)]
+pub(super) struct ViewSelection {
+    model: std::cell::OnceCell<Option<(Vec<u64>, Option<usize>)>>,
+    frame: std::cell::OnceCell<Option<u64>>,
+    pub(super) property_target: std::cell::OnceCell<Option<Vec<u64>>>,
+    pub(super) selected_atoms: std::cell::OnceCell<Vec<u64>>,
+    pub(super) chemical_atoms: std::cell::OnceCell<Vec<u64>>,
+    pub(super) special_scope: std::cell::OnceCell<bool>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MODEL_SELECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Chemistry preparation is too expensive to repeat while drawing the panels.
 /// A tab's epoch distinguishes file loads that reuse a revision number.
 #[derive(Default)]
@@ -50,11 +68,13 @@ pub(super) struct StaleCache {
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Show(Display),
+    /// A Structure button that moves to a different inspector page or section.
+    ShowAndFocus(Display, &'static str),
     Update,
     Regenerate,
     /// Show as 2D, the drawing flattened from the model as it is turned now.
     Flatten,
-    /// The 2D layout that the Structure section's 2D button uses.
+    /// The layout used when switching back to 2D.
     Layout(Layout),
     Generated(Key, Result<Arc<Optimized>, String>),
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -147,6 +167,12 @@ impl App {
     pub(super) fn models3d_action(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Show(display) => self.show_model(display),
+            Action::ShowAndFocus(display, label) => {
+                let change = self.models3d_action(self.show_as(display));
+                let focus =
+                    reshiki::accessibility::FocusControl::new(format!("structure-show-{label}"));
+                change.chain(iced::advanced::widget::operate(focus).discard())
+            }
             Action::Update => self.regenerate_model(false),
             Action::Regenerate => self.regenerate_model(true),
             Action::Set(setting) => {
@@ -413,7 +439,12 @@ impl App {
                 job.current == self.model_key()
                     && (job.target.is_some() || ids.len() == atoms.len())
                     && !atoms.is_empty()
-                    && atoms.iter().all(|id| ids.contains(id))
+                    // The normal selection and job share drawing order. A rebuild
+                    // can also target a subset, for example after an attachment.
+                    && (ids == atoms || {
+                        let members: std::collections::HashSet<_> = ids.iter().copied().collect();
+                        atoms.iter().all(|id| members.contains(id))
+                    })
             })
             .map(|job| {
                 job.target
@@ -475,15 +506,22 @@ impl App {
 
     /// The selected molecule and the index of its model, if it has one.
     pub(super) fn selected_model(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        if let Some(view) = self.tab.view_selection.borrow().as_ref() {
+            return view
+                .model
+                .get_or_init(|| self.resolve_selected_model())
+                .clone();
+        }
+        self.resolve_selected_model()
+    }
+
+    fn resolve_selected_model(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        #[cfg(test)]
+        MODEL_SELECTIONS.set(MODEL_SELECTIONS.get() + 1);
         if let Some(atom) = self.selected_model_view() {
-            let (index, model) = self
-                .tab
-                .doc
-                .models
-                .iter()
-                .enumerate()
-                .find(|(_, m)| m.contains(atom))?;
-            return Some((model.linked_ids(&self.tab.doc), Some(index)));
+            // selected_model_view already verified these IDs in drawing order.
+            let index = self.tab.doc.models.iter().position(|m| m.contains(atom))?;
+            return Some((self.tab.selected.clone(), Some(index)));
         }
         let atoms = models3d::selected_molecule(&self.tab.doc, &self.tab.selected)?;
         let members: std::collections::HashSet<_> = atoms.iter().copied().collect();
@@ -544,7 +582,7 @@ impl App {
         self.idle() && self.tab.model_job.is_none()
     }
 
-    /// A button of the Structure section: 2D follows the model's 2D layout.
+    /// Switching to 2D follows the model's layout choice.
     pub(super) fn show_as(&self, display: Display) -> Action {
         if display == Display::TwoD
             && self
@@ -1207,43 +1245,48 @@ impl App {
             .flatten()
     }
 
-    pub(super) fn model_stale(&self, index: usize) -> bool {
+    fn check_models(&self, indices: impl IntoIterator<Item = usize>) {
         let key = (self.tab.id, self.tab.file_epoch, self.tab.revision);
         let mut cache = self.tab.model_stale.borrow_mut();
         if cache.key != Some(key) || cache.values.len() != self.tab.doc.models.len() {
             cache.key = Some(key);
             cache.values = vec![None; self.tab.doc.models.len()];
         }
-        let Some(value) = cache.values.get(index) else {
-            return false;
-        };
-        if let Some(value) = value {
-            return *value;
+        let pending = indices
+            .into_iter()
+            .filter(|&i| cache.values.get(i).is_some_and(Option::is_none));
+        for (index, stale) in models3d::check_staleness(&self.tab.doc, pending) {
+            if let Some(value) = cache.values.get_mut(index) {
+                *value = Some(stale);
+            }
+            #[cfg(test)]
+            {
+                cache.comparisons += 1;
+            }
         }
-        let stale = self
-            .tab
-            .doc
-            .models
-            .get(index)
-            .is_some_and(|model| model.is_stale(&self.tab.doc));
-        if let Some(value) = cache.values.get_mut(index) {
-            *value = Some(stale);
-        }
-        #[cfg(test)]
-        {
-            cache.comparisons += 1;
-        }
-        stale
+    }
+
+    pub(super) fn model_stale(&self, index: usize) -> bool {
+        self.check_models([index]);
+        matches!(
+            self.tab.model_stale.borrow().values.get(index),
+            Some(Some(true))
+        )
     }
 
     /// Linked atom IDs identify the shown outdated models in canvas previews.
     pub(super) fn outdated_models(&self) -> Vec<&[u64]> {
-        self.tab
+        let shown = self
+            .tab
             .doc
             .models
             .iter()
             .enumerate()
-            .filter(|(index, model)| model.display != Display::TwoD && self.model_stale(*index))
+            .filter(|(_, model)| model.display != Display::TwoD);
+        self.check_models(shown.clone().map(|(index, _)| index));
+        let cache = self.tab.model_stale.borrow();
+        shown
+            .filter(|(index, _)| matches!(cache.values.get(*index), Some(Some(true))))
             .map(|(_, model)| model.linked_atoms.as_slice())
             .collect()
     }
@@ -1382,12 +1425,104 @@ impl App {
         }
     }
 
-    /// Show as 2D / 3D / Both for one selected molecule.
+    // The molecule lookup ignores non-atoms. A mixed selection must not
+    // silently leave objects behind when opening Studio.
+    pub(super) fn only_chemical_atoms_selected(&self) -> bool {
+        let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        self.tab
+            .doc
+            .atoms
+            .iter()
+            .filter(|atom| {
+                selected.contains(&atom.id) && atom.purpose.is_chemical() && atom.element != "*"
+            })
+            .count()
+            == selected.len()
+    }
+
+    /// Linked models keep their display switch just below Edit in 3D, even
+    /// when the user scrolls to the appearance controls or changes pages.
+    pub(super) fn inspector_structure_actions(&self) -> Option<Element<'_, Message>> {
+        if self.tab.optimization.is_some() {
+            return None;
+        }
+        let (atoms, index) = self.structure_controls()?;
+        let pending = self.pending(&atoms);
+        let model = index.and_then(|i| self.tab.doc.models.get(i));
+        let visible = model.is_some_and(|m| m.display != Display::TwoD);
+        let edit =
+            (pending.is_none() && (visible || self.only_chemical_atoms_selected())).then(|| {
+                reshiki::accessibility::button(
+                    "structure-open-studio-3d",
+                    EDIT_MODEL,
+                    text(EDIT_MODEL).size(12).width(Length::Fill).center(),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .style(crate::appearance::secondary)
+                .on_press_maybe(self.can_open_model_in_studio().then_some(Message::Studio3d(
+                    super::studio3d::Action::OpenLinkedFromSelection,
+                )))
+            });
+        let switch = model.map(|model| {
+            let stale_view =
+                model.layout == Layout::View && index.is_some_and(|i| self.model_stale(i));
+            self.structure_display_switch(Some(model), pending, stale_view)
+        });
+        (edit.is_some() || switch.is_some()).then(|| column![edit, switch].spacing(4).into())
+    }
+
+    fn structure_display_switch(
+        &self,
+        model: Option<&models3d::Model3d>,
+        pending: Option<Display>,
+        stale_view: bool,
+    ) -> Element<'_, Message> {
+        let current = pending
+            .or_else(|| model.map(|m| m.display))
+            .unwrap_or(Display::TwoD);
+        let enabled = !self.tab.busy && self.tab.optimization.is_none();
+        let refocus = model.is_some_and(|m| m.cell.is_some())
+            || self.tab.inspector_ui.model_controls
+            || self.selected_model_view().is_some();
+        segmented(
+            [
+                (Display::TwoD, "2D", "Show the 2D drawing"),
+                (Display::ThreeD, "3D", "Show the 3D model in place"),
+                (
+                    Display::Both,
+                    "Both",
+                    "Show the 2D drawing and the 3D model",
+                ),
+            ]
+            .map(|(display, label, name)| {
+                let active = current == display;
+                let needs_update = stale_view && display == Display::TwoD;
+                let message = (enabled && !needs_update).then(|| {
+                    Message::Models3d(if active {
+                        Action::Unchanged
+                    } else if refocus {
+                        Action::ShowAndFocus(display, label)
+                    } else {
+                        self.show_as(display)
+                    })
+                });
+                let segment =
+                    Segment::new(format!("structure-show-{label}"), label, active, message)
+                        .name(name);
+                if needs_update {
+                    segment.hint("Update the model before flattening its 3D view")
+                } else {
+                    segment
+                }
+            }),
+            Fit::Fill,
+        )
+    }
+
+    /// Keep the first build and its progress together in Structure.
     pub(super) fn structure_section(&self) -> Option<Element<'_, Message>> {
         let (atoms, index) = self.structure_controls()?;
-        let current = index
-            .and_then(|i| self.tab.doc.models.get(i))
-            .map_or(Display::TwoD, |m| m.display);
         let pending = self.pending(&atoms);
         let pending_job = self.tab.model_job.as_ref().filter(|_| pending.is_some());
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -1406,57 +1541,12 @@ impl App {
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
         let subtitle_text = subtitle(pending_job, model);
         let mut body = column![
-            row([
-                (Display::TwoD, "2D", "Show the 2D drawing"),
-                (Display::ThreeD, "3D", "Show the 3D model in place"),
-                (
-                    Display::Both,
-                    "Both",
-                    "Show the 2D drawing and the 3D model"
-                ),
-            ]
-            .map(|(display, label, name)| {
-                let active = pending.unwrap_or(current) == display;
-                accessible_command(format!("structure-show-{label}"), name, label)
-                    .checked(active)
-                    .style(control(active))
-                    .width(Length::Fill)
-                    .on_press_maybe(
-                        (enabled
-                            && !(stale
-                                && display == Display::TwoD
-                                && model.is_some_and(|m| m.layout == Layout::View)))
-                        .then(|| {
-                            Message::Models3d(if active {
-                                Action::Unchanged
-                            } else {
-                                self.show_as(display)
-                            })
-                        }),
-                    )
-                    .into()
-            }),)
-            .spacing(4),
+            model
+                .is_none()
+                .then(|| self.structure_display_switch(None, pending, false)),
             text(subtitle_text).size(11).style(muted_text),
         ]
         .spacing(6);
-        // A visible model already has its own Studio command. The molecule
-        // lookup ignores non-atoms, so exclude mixed selections as in the menu.
-        if current == Display::TwoD && pending.is_none() {
-            let selected: std::collections::HashSet<_> =
-                self.tab.selected.iter().copied().collect();
-            let chemical = self.tab.doc.atoms.iter().filter(|atom| {
-                selected.contains(&atom.id) && atom.purpose.is_chemical() && atom.element != "*"
-            });
-            if chemical.count() == selected.len() {
-                body = body.push(
-                    accessible_command("structure-open-studio-3d", EDIT_MODEL, EDIT_MODEL)
-                        .on_press_maybe(self.can_open_model_in_studio().then_some(
-                            Message::Studio3d(super::studio3d::Action::OpenLinkedFromSelection),
-                        )),
-                );
-            }
-        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if pending_job.is_some_and(|job| job.refining.is_some()) || pending_seeded.is_some() {
             body = body.push(
@@ -1552,13 +1642,21 @@ impl App {
             );
         }
         // A crystal's ion charges, hidden in 2D unless asked for.
-        let charged = |m: &&models3d::Model3d| {
-            m.cell.is_some()
-                && m.atoms
-                    .iter()
-                    .any(|a| self.tab.doc.atom(a.id).is_some_and(|a| a.charge != 0))
-        };
-        if let Some(model) = model.filter(charged) {
+        if let Some(model) = model.filter(|model| {
+            if model.cell.is_none() {
+                return false;
+            }
+            // Avoid a linear document lookup for every site in a neutral crystal.
+            let charged: std::collections::HashSet<_> = self
+                .tab
+                .doc
+                .atoms
+                .iter()
+                .filter(|atom| atom.charge != 0)
+                .map(|atom| atom.id)
+                .collect();
+            model.atoms.iter().any(|site| charged.contains(&site.id))
+        }) {
             body = body.push(text("Ion charges").size(12)).push(
                 row(
                     [(false, "Hide", "hide"), (true, "Show", "show")].map(|(shown, label, id)| {
@@ -1600,7 +1698,7 @@ impl App {
             return None;
         }
         let enabled = !self.tab.busy && self.tab.optimization.is_none();
-        let stale = self.stale_model().is_some();
+        let stale = self.model_stale(index);
         let set = move |setting| enabled.then_some(Message::Models3d(Action::Set(setting)));
         let choice = |id: String, name: &str, label: &'static str, active: bool, setting| {
             accessible_command(format!("model-{id}"), name, label)
@@ -1871,21 +1969,6 @@ impl App {
                 ),
             );
         }
-        let (name_3d, label_3d) = if LITE {
-            (EDIT_MODEL, EDIT_MODEL)
-        } else {
-            (
-                "Edit this 3D structure, unit cell, supercell, or MLIP calculation in a linked 3D Studio tab",
-                "Open in ReShiki 3D…",
-            )
-        };
-        body = body.push(
-            accessible_command("model-open-studio-3d", name_3d, label_3d).on_press_maybe(
-                self.can_open_model_in_studio().then_some(Message::Studio3d(
-                    super::studio3d::Action::OpenLinkedFromSelection,
-                )),
-            ),
-        );
         Some(self.inspector_section(Section::Model3d, "3D model", name(model.style), true, body))
     }
 }

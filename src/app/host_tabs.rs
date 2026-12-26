@@ -205,15 +205,25 @@ impl App {
         self.tab.untitled_name = name.filter(|_| !native);
     }
 
+    // Studio keeps its document outside the drawing model. Returning the
+    // unused drawing here could replace a page's stored work with a blank file.
+    fn host_drawing(&self) -> Result<Document, String> {
+        if self.tab.studio3d.is_some() {
+            return Err(
+                "3D Studio tabs cannot be saved as drawings. Use Save As for a Studio copy.".into(),
+            );
+        }
+        self.inline_candidate()
+    }
+
     /// The tab with host ID `tab`, or the one in front, including a text
     /// draft still being typed, as Save and Export do, without ending it.
     pub(super) fn host_snapshot(&mut self, tab: Option<&str>) -> Result<Document, String> {
         let Some(tab) = tab else {
-            return self.inline_candidate();
+            return self.host_drawing();
         };
         let id = self.host_tab(tab)?;
-        self.in_tab(id, |app| app.inline_candidate())
-            .ok_or(CLOSED)?
+        self.in_tab(id, |app| app.host_drawing()).ok_or(CLOSED)?
     }
 
     /// The page saved the tab with host ID `tab`, or the one in front, at
@@ -233,7 +243,7 @@ impl App {
             if asked.is_some_and(|asked| asked != revision(&app.tab)) {
                 return Err("The drawing changed after that revision; save it again".into());
             }
-            let doc = app.inline_candidate()?;
+            let doc = app.host_drawing()?;
             app.tab.mark_saved(doc);
             if !app.tab.dirty() {
                 app.clear_recovery();
@@ -291,6 +301,24 @@ mod tests {
 
     fn element(doc: &Document) -> Option<&str> {
         doc.atoms.first().map(|atom| atom.element.as_str())
+    }
+
+    #[test]
+    fn studio_cannot_be_snapshotted_or_acknowledged_as_a_drawing() {
+        use crate::app::studio3d::{Action, Preset};
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let _ = app.studio3d_action(Action::SetStepsInput("99".into()));
+        let id = app.tab.id.0.to_string();
+        assert!(app.dirty());
+        assert!(app.host_snapshot(None).is_err());
+        assert!(app.host_mark_saved(None, None).is_err());
+        app.select_tab(0);
+        assert!(app.host_snapshot(None).is_ok());
+        assert!(app.host_snapshot(Some(&id)).is_err());
+        assert!(app.host_mark_saved(Some(&id), None).is_err());
+        assert_eq!(documents(&app)[1]["dirty"], true);
     }
 
     #[test]
