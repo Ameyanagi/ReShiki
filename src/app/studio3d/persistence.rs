@@ -729,7 +729,7 @@ impl App {
         Result<String, String>,
     )> {
         // Save the same revision that a later Undo or Redo will restore.
-        self.end_studio_gesture();
+        self.finish_studio_drag();
         let studio = self.tab.studio3d.as_mut()?;
         let doc = StudioDocument::from_studio(studio);
         let json = doc.to_json_pretty();

@@ -2502,6 +2502,15 @@ impl App {
     /// Finish a visible move before a tab change, close prompt or keyboard
     /// edit can take the release away from the canvas.
     pub(super) fn end_studio_gesture(&mut self) {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.set_buried_pick(None);
+        }
+        self.finish_studio_drag();
+    }
+
+    // Fit, Copy and Save settle pending edits without handing the next
+    // atom click back to the editing tool underneath the steric picker.
+    fn finish_studio_drag(&mut self) {
         let Some(studio) = &mut self.tab.studio3d else {
             return;
         };
@@ -2509,7 +2518,6 @@ impl App {
         // The old inspector no longer owns a slider release. Keep its last
         // accepted value, ending any preview and its Undo group here.
         studio.active_slider = None;
-        studio.set_buried_pick(None);
         studio.hover = None;
         studio.context_menu = None;
         if studio.dragging_snapshot.is_some() {
@@ -2555,22 +2563,19 @@ impl App {
         {
             return Task::none();
         }
-        if matches!(
-            action,
+        match action {
+            Action::FitCamera | Action::CopyCluster => self.finish_studio_drag(),
             Action::Undo
-                | Action::Redo
-                | Action::CopyCluster
-                | Action::PasteCluster
-                | Action::ApplyCluster
-                | Action::CancelCluster
-                | Action::RotateSelection(_)
-                | Action::MoveSelection(_)
-                | Action::DeleteSelected
-                | Action::LoadPreset(_)
-                | Action::SetTool(_)
-                | Action::FitCamera
-        ) {
-            self.end_studio_gesture();
+            | Action::Redo
+            | Action::PasteCluster
+            | Action::ApplyCluster
+            | Action::CancelCluster
+            | Action::RotateSelection(_)
+            | Action::MoveSelection(_)
+            | Action::DeleteSelected
+            | Action::LoadPreset(_)
+            | Action::SetTool(_) => self.end_studio_gesture(),
+            _ => {}
         }
         if matches!(
             action,

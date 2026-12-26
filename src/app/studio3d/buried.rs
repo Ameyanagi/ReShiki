@@ -157,6 +157,42 @@ mod tests {
     };
 
     #[test]
+    fn fitting_copying_and_saving_keep_atom_clicks_with_the_steric_picker() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ferrocene));
+        let _ = app.studio3d_action(Action::SetTool(Tool::Erase));
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+        let before = app.tab.studio3d.as_ref().unwrap();
+        let atoms = before.structure.atoms.clone();
+        let edits = before.undo_stack.len();
+
+        for (kind, count) in [(BuriedPick::Ligand, 10), (BuriedPick::Atom, 1)] {
+            let _ = app.studio3d_action(Action::PickBuried(Some(kind)));
+            let _ = app.studio3d_action(Action::FitCamera);
+            let _ = app.studio3d_action(Action::CopyCluster);
+            if kind == BuriedPick::Atom {
+                // Drop the picker task before any save dialog or file access.
+                let _ = app.save_studio3d_document(true, None);
+            }
+            let _ = app.studio3d_action(Action::Viewport(ViewportEvent::ClickAtom {
+                index: 1,
+                additive: false,
+                alt: false,
+            }));
+            let s = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(s.structure.atoms, atoms);
+            assert_eq!(s.undo_stack.len(), edits);
+            assert_eq!(s.buried_pick, Some(kind));
+            assert_eq!(s.active_contributors().unwrap().count, count);
+            let _ = app.studio3d_action(Action::ResetBuriedPicks);
+        }
+        let s = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(s.tool, Tool::Erase);
+        assert!(s.buried_pick.is_none());
+    }
+
+    #[test]
     fn buried_ligand_filter_matches_the_other_ring_without_moving_the_center() {
         let original = Structure::preset(Preset::Ferrocene);
         let mut s = Studio::new(None, original.clone(), None, None, [1; 3]);
