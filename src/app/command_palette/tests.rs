@@ -3662,12 +3662,11 @@ fn drawing_mode_only_offers_model_commands_for_the_linked_selection() {
     for (ids, visible) in [(plain.to_vec(), false), (modeled.to_vec(), true)] {
         app.set_selection(ids);
         open(&mut app);
+        let listed = |name: &str| app.commands.catalog().iter().any(|c| c.name == name);
+        assert!(!listed("New blank Studio"));
+        assert_eq!(listed("Edit selection in 3D Studio"), visible && !LITE);
         for name in ["Show as 3D model", "Show as 2D and 3D"] {
-            assert_eq!(
-                app.commands.catalog().iter().any(|c| c.name == name),
-                visible,
-                "{name}"
-            );
+            assert_eq!(listed(name), visible, "{name}");
         }
         let _ = app.update(Message::Commands(Action::Close));
     }

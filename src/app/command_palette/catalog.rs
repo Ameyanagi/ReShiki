@@ -487,7 +487,11 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     }
     let mut hidden = Vec::new();
     if app.drawing_focus() {
-        let structure = app.structure_controls().is_some();
+        let structure = app.structure_controls();
+        let edit_studio = !LITE && matches!(structure, Some((_, Some(_))));
+        if !edit_studio {
+            hidden.push("studio".into());
+        }
         list.retain(|command| {
             let Run::Send(messages) = &command.run else {
                 return true;
@@ -499,8 +503,9 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
                     }
                     Message::Nmr(nmr::Action::Open) => true,
                     Message::Inspector(InspectorTab::Predict) => !app.show_predict_tab(),
-                    Message::Models3d(_) => !structure,
-                    Message::Studio3d(_) => LITE,
+                    Message::Models3d(_) => structure.is_none(),
+                    Message::Studio3d(studio3d::Action::OpenLinkedFromSelection) => !edit_studio,
+                    Message::Studio3d(studio3d::Action::OpenNewTab) => true,
                     _ => false,
                 });
             if hide {
@@ -515,7 +520,6 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
         let switches = ["Show all tools", "Use 2D drawing mode"];
         list.retain(|command| !switches.contains(&command.name.as_str()));
         hidden.extend(switches.map(String::from));
-        hidden.push("studio".into());
     }
     if cfg!(target_arch = "wasm32") || LITE {
         list.retain(|command| match &command.run {

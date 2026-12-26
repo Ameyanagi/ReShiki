@@ -20,7 +20,10 @@ When an example exists, the same bottom strip shows **Before** and **After** dra
 
 ## 3D Studio
 
-The cube in the header switches between a drawing and 3D Studio.
+In full ReShiki, the cube in the header switches between a drawing and 3D Studio.
+In **2D drawing mode**, you can edit a linked model in Studio. Use **Show all
+tools** to start a new one. In ReShiki Lite, open the saved drawing in full
+ReShiki to use Studio.
 To edit a molecule from the drawing, select it and press **Cmd/Ctrl+K**.
 Search for **studio** and choose **Edit selection in 3D Studio** to open a
 linked tab, or **New blank Studio** to start from scratch. **3D optimize…**
