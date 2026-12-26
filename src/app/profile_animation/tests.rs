@@ -292,6 +292,29 @@ fn changing_speed_restarts_the_current_state_hold() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
+fn smooth_playback_availability_follows_the_selected_profile_revision() {
+    let (mut app, arrow) = ts::tests::finished_irc();
+    let _ = app.update(Message::Xtb(xtb::Action::Ts(
+        ts::Action::PlaceEnergyProfile(Some(arrow)),
+    )));
+    let available = |app: &App| {
+        let graphic = app.selected_energy_profile().unwrap();
+        app.energy_profile_has_path(graphic.id, graphic.energy_profile.as_deref().unwrap())
+    };
+    assert!(available(&app));
+    assert!(available(&app));
+    let before = app.tab.doc.clone();
+    let graphic = app.tab.doc.graphics.last_mut().unwrap();
+    let profile = graphic.energy_profile.as_deref_mut().unwrap();
+    profile.steps[0].irc[1].energy_kcal += 10.;
+    app.changed(before);
+    assert!(!available(&app));
+    let _ = app.update(Message::Undo);
+    assert!(available(&app));
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
 fn switching_steps_and_smooth_restarts_equal_duration_state_holds() {
     let (mut app, arrow) = ts::tests::finished_irc();
     app.profile_reduced_motion = Some(false);

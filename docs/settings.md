@@ -20,15 +20,15 @@ they are and change the same preference.
    its defaults.
 5. Use the close button or press **Esc** to return to the drawing.
 
-| Section        | Settings                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Appearance     | **Interface** (**Match canvas**, **Light**, **Dark**) and **Canvas for new drawings**. Each drawing keeps its own canvas once made.                                                                                                                                                                                                                                                                                                                                                 |
-| Drawing        | **2D drawing mode**, **Smart guides**, **Arrange controls**, **Drawing Style units** (pt, mm, cm), and separate **Ruler units** (mm, cm, in, pt).                                                                                                                                                                                                                                                                                                                                   |
-| Copy & export  | The background of **Copied pictures** and **Exported files** with a **Preview** of each, **Your colors**, the **PNG resolution** of each (150, 300, 600 or 1200 dpi) with close-ups of the drawing, the **ChemDraw files → Format** that Export, Save as and Copy write first (CDXML or CDX; see [Use ReShiki drawings in an ELN](eln.md)), **Put the editable drawing in pictures** and **Keep text editable in SVG files**. See [Exporting figures](figure-export.md#background). |
-| Names & checks | **Chemical name typography**, **Molecular weight** (3 or 2 decimals), **IUPAC style notes in Check drawing** and **Write Ξ/ξ for unknown configuration**.                                                                                                                                                                                                                                                                                                                           |
-| Calculations   | **Energy unit** for relative energies. On desktop, choose a downloaded OrbMol or Orb-v3 model or a local file, the **Compute device** and **Low-memory gradients**. **Orbitals, ESP & bond orders from xTB** adds an xTB calculation at the final geometry. Energies, forces, frequencies and barriers still come from the ML potential. [Calculation guide](https://reshiki.com/guide/calculations/).                                                                              |
-| Assistant      | **Model**, **Reasoning** and **Edit mode** (**Review first** or **Apply automatically**). The model and reasoning lists fill in once the assistant connects.                                                                                                                                                                                                                                                                                                                        |
-| Updates        | **Check for updates automatically** and **Channel** (**Stable** or **Nightly**). Changing the channel checks for that channel's latest release.                                                                                                                                                                                                                                                                                                                                     |
+| Section        | Settings                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Appearance     | **Interface** (**Match canvas**, **Light**, **Dark**) and **Canvas for new drawings**. Each drawing keeps its own canvas once made.                                                                                                                                                                                                                                                                                                                                     |
+| Drawing        | **2D drawing mode**, **Smart guides**, **Arrange controls**, **Drawing Style units** (pt, mm, cm), and separate **Ruler units** (mm, cm, in, pt).                                                                                                                                                                                                                                                                                                                       |
+| Copy & export  | The background of **Copied pictures** and **Exported files** with a **Preview** of each, **Your colors**, the **PNG resolution** of each (150, 300, 600 or 1200 dpi) with close-ups of the drawing, the **ChemDraw files → Format** that Export, Save as and Copy write first (CDXML or CDX; see [Use ReShiki drawings in an ELN](eln.md)), **Include editable drawing** and **Keep text editable in SVG files**. See [Exporting figures](figure-export.md#background). |
+| Names & checks | **Chemical name typography**, **Molecular weight** (3 or 2 decimals), **IUPAC style notes in Check drawing** and **Write Ξ/ξ for unknown configuration**.                                                                                                                                                                                                                                                                                                               |
+| Calculations   | **Energy unit** for relative energies and **3D model method** for new models shown as 3D or Both. On desktop, choose a downloaded OrbMol or Orb-v3 model or a local file, the **Compute device** and **Low-memory gradients**. **Orbitals, ESP & bond orders from xTB** adds an xTB calculation at the final geometry. Energies, forces, frequencies and barriers still come from the ML potential. [Calculation guide](https://reshiki.com/guide/calculations/).       |
+| Assistant      | **Model**, **Reasoning** and **Edit mode** (**Review first** or **Apply automatically**). The model and reasoning lists fill in once the assistant connects.                                                                                                                                                                                                                                                                                                            |
+| Updates        | **Check for updates automatically** and **Channel** (**Stable** or **Nightly**). Changing the channel checks for that channel's latest release.                                                                                                                                                                                                                                                                                                                         |
 
 For a simpler workspace, turn on **Drawing → 2D drawing mode** or run
 **Use 2D drawing mode** from the command palette. This hides the tools for
@@ -68,9 +68,17 @@ background. An empty drawing shows a sample structure instead.
 
 **Restore defaults** changes only its own section. In **Copy & export** it sets
 copied pictures to **Transparent** at 300 dpi and exported files to **Canvas**
-at 1200 dpi, and turns **Put the editable drawing in pictures** on and **Keep
+at 1200 dpi, and turns **Include editable drawing** on and **Keep
 text editable in SVG files** off. Your colors and the **Custom** color stay.
-There is no Undo, as these are preferences: change a setting again to go back.
+To reverse a preference change, select the previous setting again.
+
+**Energy unit** changes relative energies in results, exports and new figures.
+Changing it or restoring defaults leaves existing drawings alone. When linked
+energy profiles use other units, **Linked energy profile units** lists the affected
+drawings and the number of figures in each. Choose **Update linked figures**
+to apply the unit to those figures. This marks each affected drawing edited.
+Use **Undo** separately in each drawing. Unlinked figures and figures with
+outdated sources keep their units.
 
 Under **PNG resolution**, **Copied pictures** defaults to 300 dpi and
 **Exported files** to 1200 dpi. Below them, a close-up of the current drawing at
@@ -145,10 +153,12 @@ with a newer build. **Releases** in About opens the downloads for full ReShiki.
   closes the whole page, also while you search.
 - **Write Ξ/ξ for unknown configuration** waits while a name is being made, as
   it does on the **Names** panel.
-- **Put the editable drawing in pictures** is the default for copies and
+- **Include editable drawing** is the default for copies and
   exports. **Editable drawing** in **Copy image on** changes it for one copy,
-  and **Include editable drawing** on the **Export** tab for the tab's exports.
-  Neither changes the default. See
+  and **Include editable drawing** on the **Export** tab applies to exports
+  and **Copy for Office**, including ⌘C or Ctrl+C while that tab is visible.
+  Neither changes the default. Anyone with an editable picture can reopen
+  the drawing. Embedded equipment may retain author names and licenses. See
   [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture)
   for what it puts in pictures and who can read it.
 - **Keep text editable in SVG files** applies to exported SVG files. SVG for

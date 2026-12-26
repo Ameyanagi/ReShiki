@@ -168,6 +168,23 @@ pub(super) fn elide(name: &str, width: f32) -> String {
 }
 
 impl App {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn open_file_paths(&self) -> Vec<(TabId, PathBuf)> {
+        self.strip()
+            .filter_map(|tab| tab.display_path().map(|path| (tab.id, path.to_owned())))
+            .collect()
+    }
+
+    pub(super) fn save_conflict(&mut self, owner: TabId) {
+        let name = self
+            .strip()
+            .find(|tab| tab.id == owner)
+            .map(DocumentTab::name);
+        if let Some(name) = name {
+            self.prompt = Some(super::prompt::Prompt::SaveConflict { owner, name });
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(super) fn browser_file_handles(&self) -> Vec<(TabId, wasm_bindgen::JsValue)> {
         self.strip()
@@ -175,13 +192,17 @@ impl App {
             .collect()
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn open_browser_duplicate(&mut self, duplicate: Option<TabId>) -> bool {
         let Some(index) = duplicate.and_then(|id| self.tab_index(id)) else {
             return false;
         };
-        self.select_tab(index);
-        self.status = format!("{} is already open", self.document_name());
+        if self.tabs.temporary_depth == 0 {
+            self.select_tab(index);
+            self.status = format!("{} is already open", self.document_name());
+        } else {
+            self.status = "File is already open".into();
+        }
         true
     }
 
@@ -668,6 +689,9 @@ impl App {
     pub(super) fn background_result(&mut self, id: TabId, message: Message) -> Task<Message> {
         if self.tab_index(id).is_none() {
             return match message {
+                Message::Studio3d(action @ super::studio3d::Action::HpcSubmitted(..)) => {
+                    self.studio3d_action(action)
+                }
                 Message::Autosaved(key, result) => self.retired(id, key, result),
                 Message::Saved(_, _, result) => {
                     self.file_io.saving = false;
@@ -790,7 +814,7 @@ impl App {
             .filter(|_| !cfg!(target_arch = "wasm32"))
             .and_then(|path| {
                 self.strip()
-                    .position(|tab| tab.path.as_deref().is_some_and(|p| same_file(p, path)))
+                    .position(|tab| tab.display_path().is_some_and(|p| same_file(p, path)))
             });
         if let Some(index) = open {
             self.select_tab(index);

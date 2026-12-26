@@ -30,8 +30,14 @@ pub(super) struct SceneCache {
     object_outlines_key: Vec<u64>,
     selection: Option<Option<SelectionBox>>,
     markers: Option<Rc<super::markers::Markers>>,
+    hover: Option<(Vec<u64>, Rc<super::markers::Markers>)>,
     object_outlines: Option<Rc<super::markers::Markers>>,
     spectrum_frames: Option<Rc<[super::hit::SpectrumFrame]>>,
+    model_frames: Option<Rc<super::hit::ModelFrames>>,
+    pub(super) model_hit: Option<(super::World, f32, super::hit::SelectionHit)>,
+    turn_model: Option<Option<usize>>,
+    model_outline: Option<(u64, SelectionBox)>,
+    model_fonts: usize,
     whole: bool,
     copy: Option<Rc<Document>>,
     /// Keyed by the dragged IDs alone: hovering reads the selection box of
@@ -160,7 +166,16 @@ impl SceneCache {
             self.comparisons += 1;
         }
         let meshes = reshiki::models3d::surface::draw::generation();
-        if self.document.as_ref() != Some(doc) || self.meshes != meshes {
+        let changed = self.document.as_ref() != Some(doc) || self.meshes != meshes;
+        // Orbital captions affect panel positions and the selection outline.
+        let fonts = reshiki::style::font_generation();
+        if changed || self.model_fonts != fonts {
+            self.model_fonts = fonts;
+            self.model_frames = None;
+            self.model_hit = None;
+            self.model_outline = None;
+        }
+        if changed {
             let model_update = (self.meshes == meshes)
                 .then(|| {
                     self.model_scene
@@ -184,8 +199,10 @@ impl SceneCache {
             self.stretch_key = None;
             self.ids.clear();
             self.selection = None;
+            self.turn_model = None;
             self.markers = None;
             self.object_outlines = None;
+            self.hover = None;
             self.spectrum_frames = None;
             self.whole = false;
             self.copy = None;
@@ -300,6 +317,7 @@ impl SceneCache {
         if self.ids != ids {
             self.ids = ids.to_vec();
             self.selection = None;
+            self.turn_model = None;
             self.markers = None;
             self.object_outlines = None;
             self.copy = None;
@@ -418,6 +436,19 @@ impl SceneCache {
         self.spectrum_frames
             .get_or_insert_with(|| super::hit::spectrum_frames(doc).into())
             .clone()
+    }
+
+    // The hover can change independently of the active selection and key.
+    pub fn hover_markers(&mut self, doc: &Document, ids: Vec<u64>) -> Rc<super::markers::Markers> {
+        self.document(doc);
+        if let Some((last, markers)) = &self.hover
+            && last == &ids
+        {
+            return markers.clone();
+        }
+        let markers = Rc::new(super::markers::Markers::hover(doc, &ids));
+        self.hover = Some((ids, markers.clone()));
+        markers
     }
 
     pub fn markers(&mut self, doc: &Document, ids: &[u64]) -> Rc<super::markers::Markers> {
@@ -651,6 +682,45 @@ impl SceneCache {
         *self
             .foreground_orbital
             .get_or_insert_with(|| super::hit::foreground_orbital(doc))
+    }
+
+    pub fn model_frames(&mut self, doc: &Document) -> Rc<super::hit::ModelFrames> {
+        self.document(doc);
+        self.model_frames
+            .get_or_insert_with(|| Rc::new(super::hit::ModelFrames::new(doc)))
+            .clone()
+    }
+
+    // The whole-molecule and live-link checks depend on selection, not
+    // on the pointer position, modifiers or which frame has focus.
+    pub fn turn_model(&mut self, doc: &Document, ids: &[u64]) -> Option<usize> {
+        self.selected(doc, ids);
+        *self.turn_model.get_or_insert_with(|| {
+            let selected = reshiki::models3d::whole_molecule(doc, ids)?;
+            let first = *selected.first()?;
+            let index = doc.models.iter().position(|model| model.contains(first))?;
+            let model = doc.models.get(index)?;
+            // Both lists follow drawing order, including after a source edit.
+            (model.linked_ids(doc) == selected).then_some(index)
+        })
+    }
+
+    pub fn model_outline(
+        &mut self,
+        doc: &Document,
+        id: u64,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Option<SelectionBox> {
+        self.document(doc);
+        if let Some((atom, outline)) = self.model_outline
+            && atom == id
+        {
+            return Some(outline.with_view(camera, bounds));
+        }
+        let outline = SelectionBox::model_view(doc, id, camera, bounds)?;
+        self.model_outline = Some((id, outline));
+        Some(outline)
     }
 
     pub fn selection(

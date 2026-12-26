@@ -36,6 +36,14 @@ pub(super) fn is_zero(value: &i32) -> bool {
     *value == 0
 }
 
+fn multi_center_ids(doc: &Document) -> HashSet<u64> {
+    doc.atoms
+        .iter()
+        .filter(|a| a.attachment == Some(crate::attachments::Kind::MultiCenter))
+        .map(|a| a.id)
+        .collect()
+}
+
 impl Model3d {
     /// Imported crystal and XYZ geometry has no generated-conformer lifecycle.
     pub fn is_file_derived(&self) -> bool {
@@ -53,7 +61,7 @@ impl Model3d {
 
     /// The model's live selection links, in drawing order.
     pub fn linked_ids(&self, doc: &Document) -> Vec<u64> {
-        let linked: HashSet<_> = self.source_ids().into_iter().collect();
+        let linked = self.ids();
         doc.atoms
             .iter()
             .filter(|a| linked.contains(&a.id))
@@ -67,41 +75,53 @@ impl Model3d {
         generated_fingerprint(doc, &self.chemistry_ids(doc))
     }
 
-    /// Whether source chemistry differs from the chemistry that produced this
-    /// geometry. Legacy models acquire a baseline at their first transaction.
-    pub fn is_stale(&self, doc: &Document) -> bool {
-        let Some(baseline) = self
-            .fingerprint
-            .as_ref()
+    fn generated_baseline(&self) -> Option<&str> {
+        self.fingerprint
+            .as_deref()
             .filter(|_| !self.is_file_derived())
-        else {
-            return false;
-        };
-        let ids = self.chemistry_ids(doc);
+    }
+
+    fn sources_changed(&self, doc: &Document, ids: &[u64]) -> bool {
         let sources = self.geometry_sources();
+        let anchors = multi_center_ids(doc);
         sources.iter().any(Option::is_none)
-            || sources.iter().copied().flatten().collect::<HashSet<_>>()
+            || sources.into_iter().flatten().collect::<HashSet<_>>()
                 != ids
                     .iter()
                     .copied()
-                    .filter(|id| {
-                        doc.atom(*id).is_none_or(|atom| {
-                            atom.attachment != Some(crate::attachments::Kind::MultiCenter)
-                        })
-                    })
+                    .filter(|id| !anchors.contains(id))
                     .collect()
-            || baseline != &generated_fingerprint(doc, &ids)
+    }
+
+    /// Whether source chemistry differs from the chemistry that produced this
+    /// geometry. Legacy models acquire a baseline at their first transaction.
+    pub fn is_stale(&self, doc: &Document) -> bool {
+        let Some(baseline) = self.generated_baseline() else {
+            return false;
+        };
+        let ids = self.chemistry_ids(doc);
+        self.sources_changed(doc, &ids) || baseline != generated_fingerprint(doc, &ids)
+    }
+
+    /// Read the live chemistry once for a Studio link. When the conformer
+    /// needs rebuilding, include the exact drawing atoms to rebuild from.
+    pub fn studio_source(&self, doc: &Document) -> (String, Option<Vec<u64>>) {
+        let ids = self.chemistry_ids(doc);
+        let chemistry = generated_fingerprint(doc, &ids);
+        let rebuild = self
+            .generated_baseline()
+            .is_some_and(|baseline| baseline != chemistry || self.sources_changed(doc, &ids));
+        (chemistry, rebuild.then_some(ids))
     }
 
     /// Every current component touched by a surviving source link, including
     /// additions and all fragments after a split. This is the Update target.
     pub fn chemistry_ids(&self, doc: &Document) -> Vec<u64> {
-        let mut component = HashSet::new();
-        for id in &self.linked_atoms {
-            if !component.contains(id) {
-                component.extend(crate::molecule_names::component(doc, *id));
-            }
-        }
+        let mut component: HashSet<_> =
+            crate::molecule_names::components(doc, self.linked_atoms.iter().copied())
+                .into_iter()
+                .flatten()
+                .collect();
         let mut ids: Vec<_> = self
             .linked_atoms
             .iter()
@@ -112,10 +132,6 @@ impl Model3d {
         added.sort_unstable();
         ids.extend(added);
         ids
-    }
-
-    pub(super) fn source_ids(&self) -> Vec<u64> {
-        self.linked_atoms.clone()
     }
 
     /// Live source identities in geometry order. Geometry-only atoms have no
@@ -151,11 +167,18 @@ impl Model3d {
             .enumerate()
             .filter_map(|(i, source)| Some((source?, i)))
             .collect();
-        doc.bonds
-            .iter()
-            .flat_map(|b| crate::attachments::bond_pairs(doc, b))
-            .filter_map(|(a, b)| Some([*index.get(&a)?, *index.get(&b)?]))
-            .collect()
+        // Only fixed attachment endpoints need a drawing atom lookup.
+        let anchors = multi_center_ids(doc);
+        let pair = |(a, b)| Some([*index.get(&a)?, *index.get(&b)?]);
+        let mut bonds = Vec::new();
+        for b in &doc.bonds {
+            if anchors.contains(&b.a) || anchors.contains(&b.b) {
+                bonds.extend(crate::attachments::bond_pairs(doc, b).filter_map(pair));
+            } else if let Some(edge) = pair((b.a, b.b)) {
+                bonds.push(edge);
+            }
+        }
+        bonds
     }
 
     /// Commit a linked Studio edit to the generated conformer after updating
@@ -215,10 +238,11 @@ impl Model3d {
             self.fingerprint = Some(self.source_chemistry(doc));
             return;
         }
+        let symbols: HashMap<_, _> = doc.atoms.iter().map(|a| (a.id, &a.element)).collect();
         let elements = self
             .atoms
             .iter()
-            .map(|a| doc.atom(a.id).map(|a| a.element.clone()))
+            .map(|a| symbols.get(&a.id).copied().cloned())
             .collect::<Option<Vec<_>>>();
         if let Some(elements) = elements {
             let bonds = self.geometry_bonds(doc);

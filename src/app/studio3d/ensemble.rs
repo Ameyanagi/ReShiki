@@ -1931,7 +1931,7 @@ mod tests {
             qst2.first()
                 .expect("qst2 file")
                 .text
-                .contains("Opt=(QST2,CalcFC)")
+                .contains("Opt=(QST2,Tight,CalcFC)")
         );
 
         let ts_coords = res
@@ -1945,7 +1945,7 @@ mod tests {
             qst3.first()
                 .expect("qst3 file")
                 .text
-                .contains("Opt=(QST3,CalcFC)")
+                .contains("Opt=(QST3,Tight,CalcFC)")
         );
 
         inp.format = InputFormat::Orca;
@@ -2294,7 +2294,7 @@ mod tests {
                 for text in [&gaussian[0].text, &orca[2].text] {
                     assert!(text.lines().any(|line| {
                         line.split_whitespace()
-                            .eq(["H", "1.500000", "1.000000", "0.000000"])
+                            .eq(["H", "1.50000000", "1.00000000", "0.00000000"])
                     }));
                 }
             }

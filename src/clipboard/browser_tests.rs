@@ -329,3 +329,102 @@ fn a_browser_name_copy_keeps_html_and_plain_text_without_rtf() {
         ]
     );
 }
+
+#[tokio::test]
+async fn editable_equipment_credits_survive_but_private_theme_metadata_stays_out_of_html() {
+    use crate::equipment::{builtin, placed};
+    let mut doc = Document::default();
+    let mut piece = builtin::find("reshiki/compression-tube-60-1-4").unwrap();
+    let definition = Arc::make_mut(&mut piece);
+    definition.id = "lab/sample-tube".into();
+    definition.credits.author = Some("Credited author".into());
+    definition.credits.license = Some("Required attribution".into());
+    let scale = placed::world_per_mm(&doc, 0.4);
+    doc.graphics
+        .push(placed::graphic(1, piece, Point::default(), scale));
+    let mut theme = crate::theme_files::bundled().unwrap().remove(0);
+    theme.author = "Private theme author".into();
+    doc.custom_theme = Some(Box::new(theme));
+    doc.recent_colors.push([3, 2, 1]);
+    for browser in [false, true] {
+        for image_only in [false, true] {
+            let (outcome, items) = prepare_copy_with_limit(
+                LocalEngine::in_process(),
+                doc.clone(),
+                image_only,
+                browser,
+                payload::EMBED_LIMIT,
+                Pictures {
+                    dpi: 150,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert!(outcome.embedded);
+            let check = |drawing: Document| {
+                assert!(drawing.custom_theme.unwrap().author.is_empty());
+                assert!(drawing.recent_colors.is_empty());
+                let credits = &drawing.piece_definitions[0].credits;
+                assert_eq!(credits.author.as_deref(), Some("Credited author"));
+                assert_eq!(credits.license.as_deref(), Some("Required attribution"));
+            };
+            if browser {
+                let web = browser::web_items(&items)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(kind, bytes)| (kind.into(), bytes))
+                    .collect::<Vec<_>>();
+                let native = browser::pick(&[NATIVE.into()], &web).unwrap();
+                check(Document::from_json(&native.bytes().unwrap()).unwrap());
+            }
+            for item in items.iter().filter(|i| {
+                matches!(
+                    i.kind.as_str(),
+                    "public.png" | "public.svg-image" | "com.adobe.pdf" | "image/emf"
+                )
+            }) {
+                check(payload::read(&item.bytes().unwrap()).unwrap().unwrap());
+            }
+        }
+    }
+
+    // Even when the user's preference is on, the publication command
+    // excludes the desktop's native flavor and leaves browser HTML clean.
+    let (outcome, items) = prepare_publication(
+        LocalEngine::in_process(),
+        doc,
+        Pictures {
+            dpi: 150,
+            editable: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!outcome.embedded);
+    assert_eq!(
+        items.len(),
+        if cfg!(target_arch = "wasm32") {
+            2
+        } else if cfg!(windows) {
+            4
+        } else {
+            3
+        }
+    );
+    for item in &items {
+        assert!(matches!(
+            item.kind.as_str(),
+            "public.png" | "public.svg-image" | "com.adobe.pdf" | "image/emf"
+        ));
+        let bytes = item.bytes().unwrap();
+        assert!(payload::read(&bytes).is_none());
+        assert!(!String::from_utf8_lossy(&bytes).contains("Credited author"));
+    }
+    let web = browser::web_items(&items).unwrap();
+    assert!(
+        web.iter()
+            .all(|(_, data)| !String::from_utf8_lossy(data).contains("data-reshiki"))
+    );
+}

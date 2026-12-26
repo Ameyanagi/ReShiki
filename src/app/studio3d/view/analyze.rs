@@ -265,9 +265,15 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
 
     let mut col = column![controls_top].spacing(7);
 
+    let periodic = studio.structure.cell.is_some();
     let Some(ref_ov) = studio.reference_overlay.as_ref() else {
+        let comparison = if periodic {
+            "measure site shifts under periodic boundaries"
+        } else {
+            "Kabsch-align and measure RMSD"
+        };
         col = col.push(
-            text(format!("Capture a snapshot, load a comparison structure, or pick {reference} to Kabsch-align and measure RMSD."))
+            text(format!("Capture a snapshot, load a comparison structure, or pick {reference} to {comparison}."))
                 .size(11.0)
                 .style(muted_text),
         );
@@ -288,21 +294,20 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
         .align_y(Alignment::Center),
     );
 
-    col = col.push(
-        row![
-            pill_toggle(
-                "Show ghost",
-                studio.show_reference_overlay,
-                Action::ToggleShowReferenceOverlay,
-            ),
-            pill_toggle(
-                "Heavy atoms",
-                studio.overlay_heavy_only,
-                Action::ToggleOverlayHeavyOnly,
-            ),
-        ]
-        .spacing(6),
-    );
+    let mut toggles = row![pill_toggle(
+        "Show ghost",
+        studio.show_reference_overlay,
+        Action::ToggleShowReferenceOverlay,
+    )]
+    .spacing(6);
+    if !periodic {
+        toggles = toggles.push(pill_toggle(
+            "Heavy atoms",
+            studio.overlay_heavy_only,
+            Action::ToggleOverlayHeavyOnly,
+        ));
+    }
+    col = col.push(toggles);
 
     if let Some(aligned_res) = studio.overlay_alignment_result() {
         match aligned_res {
@@ -318,14 +323,21 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
                     container(
                         column![
                             row![
-                                stat_cell("Heavy RMSD", heavy_str),
+                                stat_cell(
+                                    if periodic {
+                                        "Heavy RMS shift"
+                                    } else {
+                                        "Heavy RMSD"
+                                    },
+                                    heavy_str
+                                ),
                                 stat_cell("All-atom", format!("{:.3} Å", aligned.all_rmsd_ang)),
                             ]
                             .spacing(8),
                             row![
                                 stat_cell("Max dev", max_str),
                                 stat_cell(
-                                    "Aligned",
+                                    if periodic { "Matched" } else { "Aligned" },
                                     format!(
                                         "{}/{} atoms",
                                         aligned.fit_atoms, aligned.matched_atoms
@@ -340,17 +352,17 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
                     .padding([7, 9])
                     .style(notice_surface),
                 );
-                let is_periodic = studio.structure.cell.is_some();
-                col = col.push(
-                    full_button("Apply aligned pose", 12.0, [6, 10])
-                        .style(primary)
-                        .on_press_maybe((!is_periodic).then_some(Action::ApplyOverlayAlignment)),
-                );
-                if is_periodic {
+                if periodic {
                     col = col.push(
-                        text("Applying rigid alignment is disabled for periodic crystal cells.")
+                        text("RMS shift (PBC) uses the nearest reference sites in the current cell. Uniform cell strain is excluded.")
                             .size(10.5)
                             .style(muted_text),
+                    );
+                } else {
+                    col = col.push(
+                        full_button("Apply aligned pose", 12.0, [6, 10])
+                            .style(primary)
+                            .on_press(Action::ApplyOverlayAlignment),
                     );
                 }
             }
@@ -372,7 +384,7 @@ fn series_axis(images: bool, count: usize) -> String {
     if images {
         format!("Images 1..{count}")
     } else {
-        format!("Frames 0..{}", count.saturating_sub(1))
+        format!("Frames 1..{count}")
     }
 }
 
@@ -1004,7 +1016,7 @@ impl<Message> canvas::Program<Message> for RdfChart {
 }
 
 #[test]
-fn analyze_axes_number_neb_images_from_one_and_trajectory_frames_from_zero() {
+fn analyze_axes_number_neb_images_and_trajectory_frames_from_one() {
     assert_eq!(series_axis(true, 9), "Images 1..9");
-    assert_eq!(series_axis(false, 9), "Frames 0..8");
+    assert_eq!(series_axis(false, 9), "Frames 1..9");
 }

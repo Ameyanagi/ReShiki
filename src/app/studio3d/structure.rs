@@ -15,10 +15,10 @@ mod selection_transform;
 pub(super) use cluster::SurfaceCluster;
 pub(super) use copied_group::{CopiedGroup, CopiedGroupPlan};
 pub(super) use fragments::{ElementPreview, FragmentAttachOption, FragmentPlan};
-use reshiki::document::{Bond, Document, Point as World};
+use reshiki::document::{Atom, Bond, Document, Point as World};
 use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed};
 use reshiki::qcdata::Frame;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Built structures must fit in a calculation frame.
 pub(super) const MAX_STUDIO_ATOMS: usize = reshiki::qcdata::MAX_FRAME_ATOMS;
@@ -416,6 +416,23 @@ impl Lattice {
                 scale3(self.vectors[1], f64::from(repeat[1].max(1))),
                 scale3(self.vectors[2], f64::from(repeat[2].max(1))),
             ],
+        }
+    }
+
+    /// Compare corresponding sites in this cell, excluding uniform strain.
+    /// Prepare the image search once for the whole structure or frame.
+    pub(super) fn site_displacements_from(
+        self,
+        initial: Self,
+    ) -> impl Fn([f64; 3], [f64; 3]) -> Option<[f64; 3]> {
+        let minimum_image = reshiki::materials3d::minimum_image_search(Some(self.vectors));
+        move |now, old| {
+            let reference = if self == initial {
+                old
+            } else {
+                self.cartesian(initial.fractional(old)?)
+            };
+            Some(minimum_image(sub3(now, reference)))
         }
     }
 
@@ -1265,6 +1282,15 @@ impl std::fmt::Display for Preset {
 }
 
 impl Structure {
+    pub(super) fn same_atom_order(&self, other: &Self) -> bool {
+        self.atoms.len() == other.atoms.len()
+            && self
+                .atoms
+                .iter()
+                .zip(&other.atoms)
+                .all(|(a, b)| a.element == b.element)
+    }
+
     /// Blank standalone 3D workspace ready for building from scratch or loading a preset.
     pub(super) fn empty() -> Self {
         Self {
@@ -1405,38 +1431,12 @@ impl Structure {
         }
 
         let total_slots = model.atoms.len() + model.hydrogens.len();
-        let mut slot_symbols: Vec<String> = Vec::with_capacity(total_slots);
-        let mut slot_charges: Vec<i8> = Vec::with_capacity(total_slots);
-        let mut slot_labels: Vec<String> = Vec::with_capacity(total_slots);
-        let geom_sources = model.geometry_sources();
-
-        for (i, placed) in model.atoms.iter().enumerate() {
-            let source_id = geom_sources.get(i).copied().flatten();
-            let doc_atom = source_id.and_then(|id| doc.atom(id));
-            let symbol = model
-                .generated
-                .as_ref()
-                .and_then(|g| g.elements.get(i))
-                .cloned()
-                .or_else(|| doc_atom.map(|a| a.element.clone()))
-                .unwrap_or_else(|| "C".into());
-            let charge = doc_atom.map(|a| a.charge.clamp(-8, 8) as i8).unwrap_or(0);
-            let label = model
-                .sites
-                .iter()
-                .find(|s| s.id == placed.id)
-                .map(|s| s.label.clone())
-                .unwrap_or_default();
-            slot_symbols.push(symbol);
-            slot_charges.push(charge);
-            slot_labels.push(label);
-        }
-        for _ in &model.hydrogens {
-            slot_symbols.push("H".into());
-            slot_charges.push(0);
-            slot_labels.push(String::new());
-        }
-
+        let by_id: HashMap<_, _> = doc.atoms.iter().map(|a| (a.id, a)).collect();
+        let labels: HashMap<_, _> = model
+            .sites
+            .iter()
+            .map(|s| (s.id, s.label.as_str()))
+            .collect();
         let mut atoms = Vec::with_capacity(positions.len());
         let mut slot_to_frame: Vec<Option<usize>> = vec![None; total_slots];
         for (frame_idx, pos) in positions.iter().enumerate() {
@@ -1448,13 +1448,22 @@ impl Structure {
             if let Some(entry) = slot_to_frame.get_mut(slot_idx) {
                 *entry = Some(frame_idx);
             }
-            let element = slot_symbols
-                .get(slot_idx)
-                .cloned()
-                .unwrap_or_else(|| "C".into());
-            let charge = slot_charges.get(slot_idx).copied().unwrap_or(0);
-            let label = slot_labels.get(slot_idx).cloned().unwrap_or_default();
             let source = sources.get(frame_idx).copied().flatten();
+            let doc_atom = source.and_then(|id| by_id.get(&id).copied());
+            let placed = model.atoms.get(slot_idx);
+            let element = model
+                .generated
+                .as_ref()
+                .and_then(|g| g.elements.get(slot_idx))
+                .or_else(|| doc_atom.map(|a| &a.element))
+                .cloned()
+                .unwrap_or_else(|| if placed.is_some() { "C" } else { "H" }.into());
+            let charge = doc_atom.map(|a| a.charge.clamp(-8, 8) as i8).unwrap_or(0);
+            let label = placed
+                .and_then(|p| labels.get(&p.id))
+                .copied()
+                .unwrap_or_default()
+                .to_owned();
             atoms.push(Atom3 {
                 element,
                 adsorbate: false,
@@ -1476,7 +1485,7 @@ impl Structure {
                 label,
                 frozen: false,
                 magmom: 0.0,
-                isotope: source.and_then(|id| doc.atom(id)).and_then(drawing_isotope),
+                isotope: doc_atom.and_then(drawing_isotope),
                 layer: OniomLayer::None,
             });
         }
@@ -1487,9 +1496,17 @@ impl Structure {
             .filter_map(|(idx, atom)| atom.source.map(|id| (id, idx)))
             .collect();
         let mut bonds = bonds_from_drawing(doc, &source_to_frame);
+        let parent_slots = std::cell::LazyCell::new(|| {
+            model
+                .atoms
+                .iter()
+                .enumerate()
+                .map(|(slot, p)| (p.id, slot))
+                .collect::<HashMap<_, _>>()
+        });
         for (h_offset, h) in model.hydrogens.iter().enumerate() {
             let h_slot = model.atoms.len() + h_offset;
-            let parent_slot = model.atoms.iter().position(|p| p.id == h.parent);
+            let parent_slot = parent_slots.get(&h.parent).copied();
             if let (Some(p_slot), Some(h_frame)) =
                 (parent_slot, slot_to_frame.get(h_slot).copied().flatten())
                 && let Some(p_frame) = slot_to_frame.get(p_slot).copied().flatten()
@@ -1561,6 +1578,7 @@ impl Structure {
     }
 
     pub(super) fn from_document_2d(doc: &Document, atom_ids: &[u64]) -> Option<Self> {
+        let atom_ids: HashSet<_> = atom_ids.iter().copied().collect();
         let selected: Vec<&reshiki::document::Atom> = doc
             .atoms
             .iter()
@@ -1651,9 +1669,26 @@ impl Structure {
         };
         let graph = reshiki::chemistry::document::drawing_graph(&physical).ok()?;
         let graph = reshiki::chemistry::normalize::functional_groups(&graph).ok()?;
+        // Each new hydrogen only changes its parent's neighborhood. Keep
+        // drawing bond order so the directions match repeated +H placement.
+        let mut neighbors: Vec<Vec<_>> = (0..s.atoms.len()).map(|_| Vec::new()).collect();
+        for bond in &s.bonds {
+            for (from, to, second) in [(bond.a, bond.b, false), (bond.b, bond.a, true)] {
+                let delta = sub3(s.atoms.get(to)?.xyz, s.atoms.get(from)?.xyz);
+                neighbors
+                    .get_mut(from)?
+                    .push(images::BondedNeighbor::direct(
+                        to, delta, bond.order, second,
+                    ));
+            }
+        }
         for (parent, fact) in graph.atom_facts().ok()?.into_iter().enumerate() {
             let first_h = s.atoms.len();
-            s.append_hydrogens(parent, usize::from(fact.hydrogens));
+            s.append_hydrogens(
+                parent,
+                usize::from(fact.hydrogens),
+                neighbors.get_mut(parent),
+            );
             // AtomFacts combines typed and inferred H. Only an inferred P–H
             // can become redundant when a metal contact changes to dative.
             // label_h is a display cache and includes inferred hydrogens.
@@ -1891,7 +1926,16 @@ impl Structure {
         if let Some(parent) = bond_to
             && parent < idx
         {
-            self.set_bond_order(parent, idx, 1);
+            if self.cell.is_some() {
+                self.set_bond_order(parent, idx, 1);
+            } else {
+                // A new nonperiodic site cannot already have a bond.
+                self.bonds.push(Bond3 {
+                    a: parent,
+                    b: idx,
+                    order: 1,
+                });
+            }
         }
         idx
     }
@@ -2243,10 +2287,11 @@ impl Structure {
                 ((xyz[0] - center[0]) as f32) * scale_2d,
                 -((xyz[1] - center[1]) as f32) * scale_2d,
             );
-            let id = doc.add_atom(&atom.element, p2d);
-            if let Some(a) = doc.atoms.last_mut() {
-                a.charge = i32::from(atom.charge);
-            }
+            // This scene starts empty and uses one drawing ID per Studio site.
+            let id = i as u64 + 1;
+            let mut site = Atom::new(id, &atom.element, p2d);
+            site.charge = i32::from(atom.charge);
+            doc.atoms.push(site);
             placed.push(Placed {
                 id,
                 xyz: xyz.map(|v| v as f32),

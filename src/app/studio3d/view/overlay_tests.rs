@@ -98,3 +98,83 @@ async fn check_measurement(backend: &str) {
         "{backend} showed only {visible} measurement pixels over oxygen"
     );
 }
+
+#[test]
+fn orbit_reuses_overlay_geometry_until_the_structure_changes() {
+    use crate::app::studio3d::handle_studio_local_action as act;
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SnapshotReferenceOverlay);
+    let before = studio.overlay_alignment_result().unwrap().unwrap();
+    act(
+        &mut studio,
+        Action::Viewport(ViewportEvent::Orbit(4., 3., false)),
+    );
+    act(&mut studio, Action::Viewport(ViewportEvent::EndOrbit));
+    let ghost = viewport(&studio, CanvasTheme::Light, ColorTheme::default())
+        .reference_overlay
+        .unwrap();
+    assert_eq!(
+        ghost.reference_in_current_frame.as_ptr(),
+        before.reference_in_current_frame.as_ptr()
+    );
+    studio.selection = vec![0];
+    act(&mut studio, Action::NudgeSelected([0.2, 0., 0.]));
+    let moved = studio.overlay_alignment_result().unwrap().unwrap();
+    assert!(moved.max_dev_ang > 0.1);
+    assert!(!std::sync::Arc::ptr_eq(&before, &moved));
+}
+
+#[tokio::test]
+async fn hidden_hydrogen_bonds_leave_no_lines_in_the_reference_ghost() {
+    use crate::app::studio3d::analyze::ReferenceOverlay;
+    let mut renderer =
+        <Renderer as Headless>::new(Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+            .await
+            .unwrap();
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let size = Size::new(960., 690.);
+    studio.viewport_size = size;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.inspector_open = false;
+    app.appearance.mode = crate::appearance::Mode::Light;
+    app.tab.doc.canvas_theme = CanvasTheme::Light;
+    let theme = app.theme();
+    app.tab.studio3d = Some(Box::new(studio));
+    let mut capture = |show_hydrogens, keep_bonds: bool| {
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.show_hydrogens = show_hydrogens;
+        let mut structure = studio.structure.clone();
+        if !keep_bonds {
+            structure.bonds.retain(|bond| {
+                structure.atoms[bond.a].element != "H" && structure.atoms[bond.b].element != "H"
+            });
+        }
+        studio.set_reference_overlay(Some(ReferenceOverlay {
+            label: "Ethanol".into(),
+            structure,
+        }));
+        let ghost = studio.active_reference_overlay().unwrap();
+        assert_eq!(ghost.reference_bonds.len(), if keep_bonds { 8 } else { 2 });
+        let mut ui = UserInterface::build(
+            app.studio3d_body().unwrap(),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        ui.draw(
+            &mut renderer,
+            &theme,
+            &Style {
+                text_color: theme.palette().text,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        Headless::screenshot(&mut renderer, Size::new(960, 690), 1., Color::WHITE)
+    };
+    assert!(capture(true, true) != capture(true, false));
+    assert!(
+        capture(false, true) == capture(false, false),
+        "hidden hydrogen bonds were drawn"
+    );
+}

@@ -207,18 +207,25 @@ impl MoleculeCanvas<'_> {
     pub(super) fn outdated_frames<'a>(
         &'a self,
         preview: &'a Document,
+        state: &State,
     ) -> impl Iterator<Item = (World, World)> + 'a {
+        let frames = (!self.outdated_models.is_empty() && std::ptr::eq(preview, self.doc))
+            .then(|| state.scene.borrow_mut().model_frames(self.doc));
         self.outdated_models.iter().filter_map(move |atoms| {
-            let model = preview.models.iter().find(|model| {
+            let (index, model) = preview.models.iter().enumerate().find(|(_, model)| {
                 model.display != reshiki::models3d::Display::TwoD
                     && model.linked_atoms.as_slice() == *atoms
             })?;
-            reshiki::models3d::frame(preview, model)
+            frames.as_ref().map_or_else(
+                || reshiki::models3d::frame(preview, model),
+                |frames| frames.main(index),
+            )
         })
     }
 
     pub(super) fn draw_outdated_models(
         &self,
+        state: &State,
         frame: &mut layered::Frame<'_>,
         preview: &Document,
         bounds: Rectangle,
@@ -229,7 +236,7 @@ impl MoleculeCanvas<'_> {
             Some((lo, hi, g.path_animation.is_some()))
         });
         let models = self
-            .outdated_frames(preview)
+            .outdated_frames(preview, state)
             .map(|(lo, hi)| (lo, hi, false));
         for (lo, hi, titled) in models.chain(figures) {
             let lo = self.camera.screen(lo, bounds);
@@ -1289,7 +1296,10 @@ impl MoleculeCanvas<'_> {
                             self.doc.click_selection(self.drawing_selected(), &hit)
                         };
                     }
-                    markers::Markers::hover(self.doc, &hit).draw(frame, self.camera, bounds, false);
+                    if !hit.is_empty() {
+                        let markers = state.scene.borrow_mut().hover_markers(self.doc, hit);
+                        markers.draw(frame, self.camera, bounds, false);
+                    }
                 }
                 _ => {}
             }
@@ -1422,8 +1432,15 @@ impl MoleculeCanvas<'_> {
                 return;
             }
             if let Some(id) = self.active_model_view(state) {
-                if let Some(selection) = SelectionBox::model_view(preview, id, self.camera, bounds)
-                {
+                let outline = if std::ptr::eq(preview, self.doc) {
+                    state
+                        .scene
+                        .borrow_mut()
+                        .model_outline(self.doc, id, self.camera, bounds)
+                } else {
+                    SelectionBox::model_view(preview, id, self.camera, bounds)
+                };
+                if let Some(selection) = outline {
                     selection.draw(frame, 0.);
                 }
                 return;

@@ -18,9 +18,7 @@ use super::{
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
-use iced::widget::{
-    Space, button, canvas, column, container, row, scrollable, slider, text, tooltip,
-};
+use iced::widget::{Space, canvas, column, container, row, scrollable, slider, text, tooltip};
 use iced::{Alignment, Element, Font, Length};
 
 pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
@@ -225,7 +223,12 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
     #[cfg(target_arch = "wasm32")]
     let _ = mlip;
     if cfg.mlip_model == MlipModel::LocalDemo {
-        picker = picker.push(text("Approximate preview using harmonic bonds and short-range repulsion. No ML model is used.").size(10.5).style(muted_text));
+        let note = "Approximate preview using harmonic bonds and short-range repulsion. No ML model is used.";
+        picker = picker.push(reshiki::accessibility::static_text(
+            "studio3d-local-preview",
+            note,
+            text(note).size(10.5).style(muted_text),
+        ));
     }
     if cfg.mlip_model.is_external_worker() && !expanded {
         let mut proto = column![
@@ -597,7 +600,11 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         );
     }
     if let Some(reason) = unavailable {
-        engine_card = engine_card.push(text(reason).size(11).style(error_text));
+        engine_card = engine_card.push(reshiki::accessibility::status(
+            "studio3d-run-blocked",
+            reason,
+            text(reason).size(11).style(error_text),
+        ));
     }
     if cfg.task == ComputeTask::Frequencies
         && unavailable.is_none()
@@ -612,10 +619,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
     // Keep engine settings visible while withholding every launch option for an incomplete path.
     let settings = engine_card;
     engine_card = column![].spacing(7);
-    let has_unapplied_traj = studio
-        .compute_result
-        .as_ref()
-        .is_some_and(|r| r.frames.len() > 1 && r.applied_frame != Some(r.active_frame));
+    let has_unapplied_traj = studio.previewing();
 
     if studio.compute_job.running() {
         engine_card = engine_card.push(
@@ -632,10 +636,15 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                     [7, 10]
                 )
                 .style(secondary),
-                button(text("Cancel").size(12))
-                    .padding([7, 12])
-                    .style(destructive_button)
-                    .on_press(Action::CancelCompute),
+                compute_button(
+                    studio,
+                    "studio3d-cancel-compute",
+                    "Cancel calculation",
+                    text("Cancel").size(12),
+                    Some(Action::CancelCompute)
+                )
+                .padding([7, 12])
+                .style(destructive_button),
             ]
             .spacing(6),
         );
@@ -649,12 +658,22 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 Action::RunCompute,
             )
         };
+        if has_unapplied_traj && cfg.task != ComputeTask::Neb {
+            let note = "Run uses the working structure and replaces these results.";
+            engine_card = engine_card.push(reshiki::accessibility::static_text(
+                "studio3d-run-target",
+                note,
+                text(note).size(11).style(muted_text),
+            ));
+        }
         let label = format!("Run {engine} · {}", cfg.task.label());
         engine_card = engine_card.push(
-            reshiki::accessibility::button(
+            compute_button(
+                studio,
                 "studio3d-run-compute",
                 label.clone(),
                 text(label).size(12).width(Length::Fill).center(),
+                unavailable.is_none().then_some(action),
             )
             .width(Length::Fill)
             .padding([7, 10])
@@ -662,8 +681,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 secondary
             } else {
                 primary
-            })
-            .on_press_maybe(unavailable.is_none().then_some(action)),
+            }),
         );
     }
     engine_card = if neb_error.is_some() && !studio.compute_job.running() {
@@ -772,7 +790,10 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                         .map(|t| format!(" · {t:.1} fs"))
                         .unwrap_or_default();
                     (
-                        format!("Trajectory · {max_frame} steps{time_part}"),
+                        format!(
+                            "Trajectory · {}{time_part}",
+                            super::super::plural(res.frames.len(), "frame", "frames")
+                        ),
                         res.executed_backend.clone(),
                     )
                 }
@@ -1000,7 +1021,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         if let Some(neb) = &studio.neb_summary {
             res_col = res_col.push(neb_results_block(studio, neb, res.active_frame));
         } else if let Some(ens) = &studio.conformer_ensemble {
-            res_col = res_col.push(conformer_ensemble_block(ens, res.active_frame));
+            res_col = res_col.push(conformer_ensemble_block(studio, ens, res.active_frame));
         } else if show_convergence_chart(res) {
             res_col = res_col.push(
                 canvas(ConvergenceChart { result: res })
@@ -1012,56 +1033,35 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             res_col = res_col.push(vibrational_modes(studio, res));
         }
 
-        let has_forces = !frame.forces.is_empty();
+        let has_forces = !studio.show_working && !frame.forces.is_empty();
         let forces_active = cfg.show_force_vectors && has_forces;
         if max_frame > 0 {
-            let can_edit = !studio.compute_job.running();
+            let can_edit = !studio.compute_job.running() && !studio.mode_preview();
             let is_applied = res.applied_frame == Some(res.active_frame);
-            let (unit, position) = if res.task == ComputeTask::Neb {
-                (
-                    "image",
-                    format!("Image {} of {}", res.active_frame + 1, res.frames.len()),
-                )
+            let unit = if res.task == ComputeTask::Neb {
+                "image"
             } else {
-                (
-                    "frame",
-                    format!("Frame {} / {}", res.active_frame, max_frame),
-                )
+                "frame"
             };
-            let step = |key, direction, glyph: &'static str, target: Option<usize>| {
-                result_button(
-                    studio,
-                    key,
-                    format!("{direction} {unit}"),
-                    text(glyph).size(15).center(),
-                    target.map(Action::ScrubTrajectory),
-                )
-                .value(position.clone())
-                .width(26)
-                .height(24)
-                .padding([1, 0])
-                .style(secondary)
-            };
-            let scrubber = row![
-                step("previous", "Previous", "‹", res.active_frame.checked_sub(1)),
+            let position = res.frame_position();
+            let scope = studio.viewport_scope();
+            let scrubber = reshiki::accessibility::select(
+                studio.result_control_id("position"),
+                format!("Trajectory {unit} number"),
+                (1..=res.frames.len()).collect(),
+                (res.active_frame + 1).to_string(),
+                move |number| {
+                    Action::ResultInput(scope, Box::new(Action::ScrubTrajectory(number - 1)))
+                },
                 slider(0.0_f32..=(max_frame as f32), res.active_frame as f32, |v| {
                     Action::ScrubTrajectory(v.round() as usize)
-                },)
+                })
                 .step(1.0_f32),
-                step(
-                    "next",
-                    "Next",
-                    "›",
-                    (res.active_frame < max_frame).then_some(res.active_frame + 1)
-                ),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center);
+            );
 
             let apply = if is_applied { "Applied" } else { "Apply" };
             let mut action_row = row![
                 text(position.clone()).size(11).font(Font::MONOSPACE),
-                Space::new().width(Length::Fill),
                 result_button(
                     studio,
                     "forces",
@@ -1114,24 +1114,27 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                     .style(secondary),
                 );
             }
-            res_col = res_col.push(action_row);
-            res_col = res_col.push(scrubber);
+            res_col = res_col.push(scrubber).push(action_row.wrap());
         } else if has_forces {
             res_col = res_col.push(
                 row![
                     text("Force vectors").size(11).style(muted_text),
                     Space::new().width(Length::Fill),
-                    button(
+                    result_button(
+                        studio,
+                        "forces",
+                        "Force vectors",
                         text(if forces_active {
                             "Hide forces"
                         } else {
                             "Show forces"
                         })
-                        .size(11)
+                        .size(11),
+                        Some(Action::ToggleForceVectors)
                     )
+                    .checked(forces_active)
                     .padding([4, 10])
-                    .style(toggle_button(forces_active))
-                    .on_press(Action::ToggleForceVectors),
+                    .style(toggle_button(forces_active)),
                 ]
                 .align_y(Alignment::Center),
             );
@@ -1144,7 +1147,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
 }
 
 // Native activation reads the local action directly, bypassing Element::map.
-fn result_button(
+pub(super) fn result_button(
     studio: &Studio,
     key: &str,
     name: impl Into<String>,
@@ -1182,6 +1185,7 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
         let intensity = mode
             .ir_intensity_km_mol
             .map_or_else(|| "—".into(), |v| format!("{v:.1} km/mol"));
+        let name = format!("Mode {} · {} · {intensity}", i + 1, frequency.trim());
         let entry = row![
             text((i + 1).to_string())
                 .width(28)
@@ -1195,28 +1199,44 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
         ]
         .align_y(Alignment::Center);
         modes = modes.push(
-            button(entry)
-                .padding([4, 7])
-                .width(Length::Fill)
-                .style(control(studio.active_mode == i))
-                .on_press(Action::SelectMode(i)),
+            result_button(
+                studio,
+                &format!("mode-{i}"),
+                name,
+                entry,
+                Some(Action::SelectMode(i)),
+            )
+            .padding([4, 7])
+            .width(Length::Fill)
+            .checked(studio.active_mode == i)
+            .style(control(studio.active_mode == i)),
         );
     }
+    let play = if studio.mode_animating {
+        "Pause"
+    } else {
+        "Play"
+    };
     let mut content = column![
         row![
-            button(
-                text(if studio.mode_animating {
-                    "Pause"
-                } else {
-                    "Play"
-                })
-                .size(11)
+            result_button(
+                studio,
+                "play",
+                format!("{play} vibration"),
+                text(play).size(11),
+                playable.then_some(Action::ToggleModeAnimation)
             )
             .padding([4, 10])
-            .style(primary)
-            .on_press_maybe(playable.then_some(Action::ToggleModeAnimation)),
+            .style(primary),
             text("Amplitude").size(11).style(muted_text),
-            slider(0.0..=2.0, studio.mode_amplitude, Action::SetModeAmplitude).step(0.05_f32),
+            reshiki::accessibility::select(
+                studio.result_control_id("amplitude"),
+                "Vibration amplitude in angstroms",
+                (0..=40).map(|i| i as f32 / 20.).collect(),
+                ((studio.mode_amplitude * 20.).round() / 20.).to_string(),
+                Action::SetModeAmplitude,
+                slider(0.0..=2.0, studio.mode_amplitude, Action::SetModeAmplitude).step(0.05_f32),
+            ),
             text(format!("{:.2} Å", studio.mode_amplitude)).size(11),
         ]
         .spacing(7)
@@ -1243,6 +1263,7 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
 }
 
 fn conformer_ensemble_block<'a>(
+    studio: &Studio,
     ens: &'a ConformerEnsemble,
     active_frame: usize,
 ) -> Element<'a, Action> {
@@ -1280,11 +1301,20 @@ fn conformer_ensemble_block<'a>(
         ]
         .align_y(Alignment::Center);
         rows = rows.push(
-            button(line)
-                .padding([4, 7])
-                .width(Length::Fill)
-                .style(control(active))
-                .on_press(Action::ScrubTrajectory(entry.frame_index)),
+            result_button(
+                studio,
+                &format!("conformer-{}", entry.rank),
+                format!(
+                    "Conformer {} · ΔE {:+.2} kcal/mol · {:.1}% · RMSD {:.2} Å",
+                    entry.rank, entry.rel_kcal, entry.boltzmann_pct, entry.rmsd_to_best_ang
+                ),
+                line,
+                Some(Action::ScrubTrajectory(entry.frame_index)),
+            )
+            .padding([4, 7])
+            .width(Length::Fill)
+            .checked(active)
+            .style(control(active)),
         );
     }
 
@@ -1300,12 +1330,29 @@ fn conformer_ensemble_block<'a>(
             .height((ens.entries.len() as f32 * 27.0).clamp(56.0, 154.0))
             .style(slim_scrollbar),
         row![
-            full_button("Compare vs #1", 11.0, [5, 8])
-                .style(secondary)
-                .on_press(Action::CompareConformerToBest),
-            full_button("Export multi-XYZ…", 11.0, [5, 8])
-                .style(secondary)
-                .on_press(Action::ExportConformersXyz),
+            compute_button(
+                studio,
+                "studio3d-compare-conformer",
+                "Compare to conformer 1",
+                text("Compare vs #1").size(11).width(Length::Fill).center(),
+                Some(Action::CompareConformerToBest)
+            )
+            .style(secondary)
+            .width(Length::Fill)
+            .padding([5, 8]),
+            compute_button(
+                studio,
+                "studio3d-export-conformers",
+                "Export conformers as multi-XYZ",
+                text("Export multi-XYZ…")
+                    .size(11)
+                    .width(Length::Fill)
+                    .center(),
+                Some(Action::ExportConformersXyz)
+            )
+            .style(secondary)
+            .width(Length::Fill)
+            .padding([5, 8]),
         ]
         .spacing(6),
     ]
@@ -1537,11 +1584,13 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
         .spacing(4),
     );
     if let Some(reason) = error {
-        setup = setup.push(text(reason.to_owned()).size(11).style(if pair {
-            error_text
-        } else {
-            muted_text
-        }));
+        setup = setup.push(reshiki::accessibility::status(
+            "studio3d-neb-blocked",
+            reason,
+            text(reason.to_owned())
+                .size(11)
+                .style(if pair { error_text } else { muted_text }),
+        ));
     }
     let scope = studio.viewport_scope();
     let images: Element<'_, Action> = column![

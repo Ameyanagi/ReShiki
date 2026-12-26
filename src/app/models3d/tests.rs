@@ -21,6 +21,24 @@ fn drawing() -> (App, Vec<u64>, u64) {
     (app, vec![a, b, c], water)
 }
 
+#[test]
+fn a_view_resolves_the_selected_molecule_once_and_edits_see_live_selection() {
+    let (mut app, ethanol, water) = drawing();
+    app.inspector_open = true;
+    app.inspector_tab = crate::app::InspectorTab::Properties;
+    MODEL_SELECTIONS.set(0);
+    drop(app.view());
+    assert_eq!(MODEL_SELECTIONS.get(), 1);
+    assert_eq!(app.selected_model(), Some((ethanol, None)));
+    app.tab.selected = vec![water];
+    assert_eq!(app.selected_model(), Some((vec![water], None)));
+    MODEL_SELECTIONS.set(0);
+    drop(app.view());
+    assert_eq!(MODEL_SELECTIONS.get(), 1);
+    app.tab.selected.clear();
+    assert_eq!(app.selected_model(), None);
+}
+
 fn generated(app: &App) -> (Key, Arc<Optimized>) {
     let job = app.tab.model_job.as_ref().expect("a generation in flight");
     let n = job.prepared.ids().len();
@@ -604,6 +622,12 @@ fn cancelling_and_stale_results_say_so() {
     let (mut app, atoms, _) = drawing();
     show(&mut app, Display::ThreeD);
     assert_eq!(app.pending(&atoms), Some(Display::ThreeD));
+    let mut reversed = atoms.clone();
+    reversed.reverse();
+    assert_eq!(app.pending(&reversed), Some(Display::ThreeD));
+    assert_eq!(app.pending(&atoms[..1]), None);
+    reversed[0] = app.tab.doc.atoms[3].id;
+    assert_eq!(app.pending(&reversed), None);
     show(&mut app, Display::TwoD);
     assert!(app.tab.model_job.is_none());
     assert!(app.status.contains("canceled"), "{}", app.status);
@@ -1194,6 +1218,16 @@ fn normal_2d_keeps_existing_authored_and_legacy_native_positions() {
     }
 }
 
+fn expected_flat_projection(mut expected: Document) -> Document {
+    let model = expected.models[0].clone();
+    let atoms = model.linked_ids(&expected);
+    let centre = reshiki::editing::center(&expected, &atoms);
+    models3d::lay_out_flat(&mut expected, &model);
+    let projected = reshiki::editing::center(&expected, &atoms);
+    expected.translate(&atoms, centre.x - projected.x, centre.y - projected.y);
+    expected
+}
+
 #[test]
 fn explicit_camera_flatten_keeps_projected_hydride_positions() {
     let xyz = include_str!("../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
@@ -1204,12 +1238,7 @@ fn explicit_camera_flatten_keeps_projected_hydride_positions() {
     let model = app.tab.doc.models[0].clone();
     let mut expected = app.tab.doc.clone();
     fold_imported_model_hydrogens(&mut expected, 0, &model);
-    let model = expected.models[0].clone();
-    let atoms = model.linked_ids(&expected);
-    let centre = reshiki::editing::center(&expected, &atoms);
-    models3d::lay_out_flat(&mut expected, &model);
-    let projected = reshiki::editing::center(&expected, &atoms);
-    expected.translate(&atoms, centre.x - projected.x, centre.y - projected.y);
+    let expected = expected_flat_projection(expected);
     let _ = app.update(Message::Models3d(Action::Flatten));
     for atom in expected.atoms.iter().filter(|atom| atom.element == "H") {
         let actual = app.tab.doc.atom(atom.id).unwrap();
@@ -1237,8 +1266,8 @@ fn manual_export_imported_cluster_from_normal_2d_action() {
     }
     app.tab.path = Some(input.into());
     app.tab.selected = vec![app.tab.doc.atoms[0].id];
-    let original_atoms = app.tab.doc.atoms.clone();
-    let original_positions = app.tab.doc.models[0].frame_positions();
+    let original = app.tab.doc.clone();
+    let original_positions = original.models[0].frame_positions();
     let start = frames(&app);
     for action in [
         Commands::Open,
@@ -1254,7 +1283,12 @@ fn manual_export_imported_cluster_from_normal_2d_action() {
         app.tab.doc.models[0].drawn.is_some(),
         "normal action must run the converter"
     );
-    assert_ne!(app.tab.doc.atoms, original_atoms);
+    if models3d::can_draw_coordination_diagram(&original, &original.models[0]) {
+        assert_ne!(app.tab.doc.atoms, original.atoms);
+    } else {
+        // Plain XYZ imports already use this projection at the default scale.
+        assert_eq!(app.tab.doc.atoms, expected_flat_projection(original).atoms);
+    }
     assert_eq!(app.tab.doc.models[0].frame_positions(), original_positions);
     assert_eq!(frames(&app), start + 1);
     let doc = &app.tab.doc;
@@ -2604,6 +2638,31 @@ async fn crystal_controls_offer_the_same_settings_in_every_display() -> Result<(
                 }
             }
         }
+    }
+    // Only a charge on the selected crystal should enable its controls.
+    let mut app = crystal();
+    let other = app.tab.doc.add_atom("K", Point::new(500., 0.));
+    app.tab.doc.atom_mut(other).unwrap().charge = 1;
+    let site = app.tab.doc.models[0].atoms.last().unwrap().id;
+    for charge in [0, -1, 0] {
+        app.tab.doc.atom_mut(site).unwrap().charge = charge;
+        let size = iced::Size::new(288., 1800.);
+        let mut ui = iced_runtime::UserInterface::build(
+            app.structure_section().ok_or("No crystal controls")?,
+            size,
+            Default::default(),
+            &mut renderer,
+        );
+        let mut collect = reshiki::accessibility::Collect::new(iced::Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        assert_eq!(
+            collect
+                .snapshot()
+                .nodes
+                .iter()
+                .any(|node| node.id == "structure-charges-show"),
+            charge != 0
+        );
     }
     Ok(())
 }

@@ -19,6 +19,7 @@ pub(crate) enum Scope {
     Bond,
     Selection,
     Canvas,
+    Studio,
     KeyboardDrawing,
     Anywhere,
 }
@@ -30,6 +31,7 @@ impl Scope {
             Self::Bond => "Bond",
             Self::Selection => "Selection",
             Self::Canvas => "Empty canvas",
+            Self::Studio => "3D Studio",
             Self::KeyboardDrawing => "Keyboard drawing",
             Self::Anywhere => "Anywhere",
         }
@@ -91,10 +93,112 @@ fn label(message: Message) -> String {
 /// The shortcuts that open Help: ? away from atoms and bonds, F1, and
 /// Command+? (Command+Shift+/), macOS's Help key, since Command+/ fits the drawing.
 pub(crate) fn finder_keys() -> String {
-    format!(
-        "? / F1 / {}",
-        keys(Modifiers::COMMAND | Modifiers::SHIFT, "/")
-    )
+    format!("? / {}", studio_finder_keys())
+}
+
+pub(in crate::app) fn studio_finder_keys() -> String {
+    format!("F1 / {}", keys(Modifiers::COMMAND | Modifiers::SHIFT, "/"))
+}
+
+pub(super) fn studio_entries() -> Vec<Entry> {
+    use Scope::Studio;
+    let command = Modifiers::COMMAND;
+    let mut list = Vec::from(
+        crate::app::studio3d::TOOL_SHORTCUTS
+            .map(|(key, name, detail, _)| entry(key, name, detail, Studio, &["tool"])),
+    );
+    list.extend([
+        entry(
+            "Esc",
+            "Clear selection",
+            "Cancel a move or paste, dismiss a tool overlay or clear the selection. Press again to return to Rotate / Select.",
+            Studio,
+            &["escape", "cancel"],
+        ),
+        entry(
+            label(Message::SelectAll),
+            "Select all",
+            "Select all atoms",
+            Studio,
+            &["everything"],
+        ),
+        entry(
+            label(Message::Copy(false)),
+            "Copy atoms",
+            "Copy selected atoms or the entire structure for pasting in Studio",
+            Studio,
+            &["clipboard", "cluster"],
+        ),
+        entry(
+            format!("{} / {}", label(Message::Paste), keys(command | Modifiers::ALT, "P")),
+            "Paste atoms",
+            "Paste atoms copied from a Studio tab",
+            Studio,
+            &["clipboard", "cluster"],
+        ),
+        entry(
+            format!("{} / Backspace", label(Message::Delete)),
+            "Delete",
+            "Delete selected atoms",
+            Studio,
+            &["remove"],
+        ),
+        entry(
+            label(Message::Fit),
+            "Fit structure",
+            "Fit the structure in the viewport",
+            Studio,
+            &["zoom", "camera"],
+        ),
+        entry(
+            label(Message::Undo),
+            "Undo",
+            "Undo the last Studio edit",
+            Studio,
+            &["history"],
+        ),
+        entry(
+            if crate::platform::windows() {
+                format!("{} / {}", label(Message::Redo), keys(command, "Y"))
+            } else {
+                label(Message::Redo)
+            },
+            "Redo",
+            "Redo a Studio edit",
+            Studio,
+            &["history"],
+        ),
+        entry(
+            label(Message::Save),
+            "Save structure",
+            "Save the working structure, display settings and input setup as .rsk3d",
+            Studio,
+            &["write", "file"],
+        ),
+        entry(
+            label(Message::SaveAs),
+            "Save structure as…",
+            "Save the working structure and setup under a new name",
+            Studio,
+            &["write", "file"],
+        ),
+        entry(
+            studio_finder_keys(),
+            "Shortcut finder",
+            "Search Studio shortcuts",
+            Studio,
+            &["help", "keys"],
+        ),
+        entry(
+            format!(": / {} / {}", command_palette::shortcut_keys(), keys(command | Modifiers::SHIFT, "P")),
+            "Command palette",
+            "Search Studio commands",
+            Studio,
+            &["search"],
+        ),
+    ]);
+    list.extend(global_entries());
+    list
 }
 
 pub(crate) fn entries() -> Vec<Entry> {
@@ -542,6 +646,40 @@ pub(crate) fn entries() -> Vec<Entry> {
             &["inspect", "info"],
         ),
     ];
+    if !LITE {
+        use super::super::xtb;
+        list.push(entry(
+            if xtb::can_calculate() {
+                xtb::rerun_keys()
+            } else {
+                "Calculation engine required".into()
+            },
+            "Run current setup",
+            if xtb::can_calculate() {
+                "Calculate the selected molecule with the current calculation settings"
+            } else {
+                "Enable a calculation engine to run the selected molecule"
+            },
+            Selection,
+            &["rerun", "repeat", "calculate", "calculation", "xtb"],
+        ));
+        list.extend([
+            entry(
+                "Right-click → Edit in 3D",
+                "Edit selection in 3D Studio",
+                "Open the selected molecule or model in a linked Studio tab",
+                Selection,
+                &["model", "structure"],
+            ),
+            entry(
+                "Command palette",
+                "New blank Studio",
+                "Open an empty 3D Studio tab",
+                Anywhere,
+                &["3d", "crystal"],
+            ),
+        ]);
+    }
     list.extend(atom_entries());
     // Keep Shift+P and P searches on Phenyl, whose shorter chord comes first.
     list.push(entry(
@@ -574,15 +712,9 @@ pub(crate) fn entries() -> Vec<Entry> {
             )
         }),
     );
+    list.extend(global_entries());
     list.extend([
-        // Files, tabs and view.
-        entry(
-            format!("{} / {}", label(Message::New), label(Message::Open)),
-            "New / open",
-            "Create or open a drawing, each in a new tab",
-            Anywhere,
-            &["file", "document", "load"],
-        ),
+        // Files and view.
         entry(
             format!("{} / {}", label(Message::Save), label(Message::SaveAs)),
             if cfg!(target_arch = "wasm32") {
@@ -593,36 +725,6 @@ pub(crate) fn entries() -> Vec<Entry> {
             "Save the drawing, or save a copy under a new name",
             Anywhere,
             &["file", "write", "store"],
-        ),
-        entry(
-            tab_keys(TabKey::Close),
-            "Close tab",
-            "Close the current tab",
-            Anywhere,
-            &["file", "document"],
-        ),
-        entry(
-            format!(
-                "{} / {}",
-                tab_keys(TabKey::Next),
-                tab_keys(TabKey::Previous)
-            ),
-            "Next / previous tab",
-            "Switch between open drawings",
-            Anywhere,
-            &["cycle", "document", "switch"],
-        ),
-        entry(
-            format!(
-                "{}–{} / {}",
-                keys(command, "1"),
-                keys(command, "8"),
-                keys(command, "9")
-            ),
-            "Go to tab",
-            "Show tab 1–8, or the last tab",
-            Anywhere,
-            &["switch", "document"],
         ),
         entry(
             format!("{} / {}", keys(command, "I"), keys(command | shift, "E")),
@@ -646,13 +748,6 @@ pub(crate) fn entries() -> Vec<Entry> {
             "Turn the bond length or angle constraint on or off",
             Anywhere,
             &["constraint", "snap", "geometry"],
-        ),
-        entry(
-            label(Message::Settings(settings_page::Action::Open(None))),
-            "Settings",
-            "Open the app-wide preferences. Esc closes them.",
-            Anywhere,
-            &["preferences", "options", "background"],
         ),
         entry(
             label(Message::Fit),
@@ -724,6 +819,58 @@ pub(crate) fn entries() -> Vec<Entry> {
         ),
     ]);
     list
+}
+
+/// File, tab and preference shortcuts available in both workspaces.
+fn global_entries() -> [Entry; 5] {
+    use Scope::Anywhere;
+    let command = Modifiers::COMMAND;
+    [
+        entry(
+            format!("{} / {}", label(Message::New), label(Message::Open)),
+            "New / open",
+            "Create a drawing or open a document in a new tab",
+            Anywhere,
+            &["file", "document", "load"],
+        ),
+        entry(
+            tab_keys(TabKey::Close),
+            "Close tab",
+            "Close the current tab",
+            Anywhere,
+            &["file", "document"],
+        ),
+        entry(
+            format!(
+                "{} / {}",
+                tab_keys(TabKey::Next),
+                tab_keys(TabKey::Previous)
+            ),
+            "Next / previous tab",
+            "Switch between open tabs",
+            Anywhere,
+            &["cycle", "document", "switch"],
+        ),
+        entry(
+            format!(
+                "{}–{} / {}",
+                keys(command, "1"),
+                keys(command, "8"),
+                keys(command, "9")
+            ),
+            "Go to tab",
+            "Show tab 1–8, or the last tab",
+            Anywhere,
+            &["switch", "document"],
+        ),
+        entry(
+            label(Message::Settings(settings_page::Action::Open(None))),
+            "Settings",
+            "Open the app-wide preferences. Esc closes them.",
+            Anywhere,
+            &["preferences", "options", "background"],
+        ),
+    ]
 }
 
 /// Keys under the pointer or hotspot at an atom.

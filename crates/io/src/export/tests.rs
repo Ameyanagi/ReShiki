@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn clipboard_shares_the_model_scene_only_without_drawn_2d_bonds() {
+    use crate::{
+        document::Point,
+        models3d::{self, Display, ForceField, Model3d, Placed},
+    };
+    let mut doc = Document::default();
+    let c = doc.add_atom("C", Point::default());
+    let o = doc.add_atom("O", Point::new(40., 0.));
+    doc.add_bond(c, o, 1, "plain");
+    let sites = [(c, [0., 0., 0.]), (o, [1.4, 0., 0.2])].map(|(id, xyz)| Placed { id, xyz });
+    doc.models.push(Model3d::new(
+        &doc,
+        sites.to_vec(),
+        vec![],
+        ForceField::default(),
+    ));
+    models3d::require_version(&mut doc);
+    for (display, scenes) in [(Display::ThreeD, 1), (Display::Both, 2)] {
+        models3d::set_display(&mut doc, 0, display);
+        let payload = crate::payload::encode(&doc).unwrap();
+        for (background, drawing) in [
+            (Background::Transparent, None),
+            (Background::Canvas, Some(payload.as_slice())),
+            (Background::Color([25, 30, 40]), None),
+        ] {
+            let before = SCENES.with(std::cell::Cell::get);
+            let (png, vectors) = prepare_clipboard_images(&doc, background, 300, drawing);
+            let vectors = vectors.unwrap();
+            vectors.pdf(drawing).unwrap();
+            vectors.svg(drawing).unwrap();
+            assert_eq!(SCENES.with(std::cell::Cell::get), before + scenes);
+            let png = png.unwrap();
+            let separate =
+                clipboard_figure_with_drawing(&doc, "png", background, 300, drawing).unwrap();
+            assert_eq!(png.detail, separate.detail);
+            assert!(png.bytes == separate.bytes, "{display:?} {background:?}");
+        }
+    }
+}
+
+#[test]
 fn clipboard_vectors_share_one_scene_and_keep_single_format_output_and_metadata() {
     let mut doc: Document = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/ui-drawn-ethanol.reshiki"

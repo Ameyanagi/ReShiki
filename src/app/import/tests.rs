@@ -1902,3 +1902,123 @@ async fn choose_bounds_pictures_and_embedded_figures_while_leaving_open_limit_un
     }
     Ok(())
 }
+
+async fn deliver_drop(app: &mut App, action: Action) {
+    use iced::futures::StreamExt;
+    let mut pending = vec![Message::Imports(action)];
+    while let Some(message) = pending.pop() {
+        if let Some(mut stream) = iced_runtime::task::into_stream(app.update(message)) {
+            while let Some(event) = stream.next().await {
+                if let iced_runtime::Action::Output(message) = event {
+                    pending.push(message);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn studio_drop_uses_import_for_coordinates_and_open_for_native_files() {
+    use crate::app::studio3d::Action as StudioAction;
+    let mut app = ready();
+    let _ = app.studio3d_action(StudioAction::OpenNewTab);
+    let blank = app.tab.id;
+    let before = app.tab.doc.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let xyz = dir.path().join("water.xyz");
+    let text = "3\nstart\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n3\nend\nO 1 0 0\nH 2.25 0 0\nH 0.76 0.93 0\n";
+    std::fs::write(&xyz, text).unwrap();
+    assert!(
+        app.drop_plan(std::slice::from_ref(&xyz), false)
+            .label()
+            .contains("this Studio tab")
+    );
+    deliver_drop(&mut app, Action::Dropped(xyz)).await;
+    assert_eq!(app.tab.id, blank);
+    assert_eq!(app.tab.doc, before);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.title_name(), "water.xyz");
+    assert!(studio.has_trajectory());
+    assert!(studio.is_dirty());
+    let json = studio.to_recovery_json().unwrap();
+    for name in ["water.rsk3d", "water.RSK3D.JSON"] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &json).unwrap();
+        deliver_drop(&mut app, Action::Dropped(path.clone())).await;
+        assert_eq!(app.tab.display_path(), Some(path.as_path()));
+        assert!(!app.dirty());
+        let saved = app.tab.id;
+        let count = app.strip().count();
+        let pdb = Picked {
+            path: "urea.PDB".into(),
+            contents: include_bytes!("../../../tests/fixtures/crystal/urea.pdb").to_vec(),
+        };
+        assert!(
+            app.drop_plan(std::slice::from_ref(&pdb.path), false)
+                .label()
+                .contains("a new Studio tab")
+        );
+        let read = Action::Read(app.begin_read(), Ok((vec![pdb], vec![])));
+        deliver_drop(&mut app, read).await;
+        assert_ne!(app.tab.id, saved);
+        assert_eq!(app.strip().count(), count + 1);
+        assert_eq!(app.tab.studio3d.as_ref().unwrap().title_name(), "urea.PDB");
+        assert!(app.tab.display_path().is_none() && app.dirty());
+        deliver_drop(&mut app, Action::Dropped(path)).await;
+        assert_eq!(app.tab.id, saved);
+        assert_eq!(app.strip().count(), count + 1);
+    }
+}
+
+#[tokio::test]
+async fn studio_drop_preserves_linked_model_and_rejects_hidden_drawing_inserts() {
+    use crate::app::studio3d::Action as StudioAction;
+    let mut app = ready();
+    app.tab.doc = crate::canvas::tilt::shown(reshiki::models3d::Display::ThreeD).0;
+    let _ = app.studio3d_action(StudioAction::OpenLinkedFromSelection);
+    let linked = app.tab.id;
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(studio.has_destination());
+    let before = studio.to_recovery_json();
+    assert!(matches!(
+        app.drop_plan(&paths(&["test.mol"]), false),
+        Plan::Reject(_)
+    ));
+    assert!(matches!(
+        app.drop_plan(&paths(&["a.xyz", "b.png"]), false),
+        Plan::Reject(_)
+    ));
+    for file in ["POSCAR", "test.extxyz", "test.ent"] {
+        assert!(matches!(
+            app.drop_plan(&paths(&[file]), false),
+            Plan::Studio { new_tab: true, .. }
+        ));
+    }
+    let picked = Picked {
+        path: "methane.xyz".into(),
+        contents: b"1\ncarbon\nC 0 0 0\n".to_vec(),
+    };
+    let read = Action::Read(app.begin_read(), Ok((vec![picked], vec![])));
+    deliver_drop(&mut app, read).await;
+    assert_ne!(app.tab.id, linked);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().title_name(),
+        "methane.xyz"
+    );
+    app.select_tab(app.tab_index(linked).unwrap());
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(studio.has_destination());
+    assert_eq!(studio.to_recovery_json(), before);
+}
+
+#[test]
+fn studio_documents_always_open_and_cannot_be_inserted_as_native_drawings() {
+    let native = paths(&["first.rsk3d", "second.RSK3D.JSON"]);
+    for into_tab in [false, true] {
+        assert_eq!(plan(&native, into_tab), Plan::Open(native.clone()));
+        assert!(matches!(
+            plan(&paths(&["first.rsk3d", "page.mol"]), into_tab),
+            Plan::Reject(_)
+        ));
+    }
+}

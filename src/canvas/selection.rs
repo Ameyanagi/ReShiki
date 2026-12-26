@@ -70,25 +70,32 @@ impl SelectionBox {
         // caption selected for move/copy, while its model's own frame supplies
         // the resize handles and pivot. Other selected objects still disable
         // model resizing.
-        let hides = |id| reshiki::models3d::hides(doc, id);
-        let any_hidden = ids.iter().copied().any(hides);
-        let only_models = ids.iter().copied().all(hides);
+        if let [id] = ids
+            && !reshiki::models3d::hides(doc, *id)
+            && doc.atom(*id).is_some()
+        {
+            return None;
+        }
+        let hidden = reshiki::models3d::hidden_atom_ids(doc);
+        let drawn: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !hidden.contains(id))
+            .collect();
+        let any_hidden = drawn.len() != ids.len();
+        let only_models = drawn.is_empty();
         let molecule = (!only_models && any_hidden)
             .then(|| reshiki::models3d::whole_molecule(doc, ids))
             .flatten()
-            .filter(|atoms| atoms.iter().copied().all(hides));
+            .filter(|atoms| atoms.iter().all(|id| hidden.contains(id)));
         let framed = molecule.as_deref().unwrap_or(ids);
         let models = only_models || molecule.is_some();
-        if !models && matches!(ids, [id] if doc.atom(*id).is_some()) {
-            return None;
-        }
         #[cfg(test)]
         LAYOUT_BUILDS.update(|n| n + 1);
         let (lo, hi) = scene::drawing_selection_bounds(doc, framed, None)?;
         // Rotation turns what is drawn about its own centre, and rolls the
         // models of molecules shown only in 3D in place.
-        let drawn = reshiki::models3d::without_hidden(doc, framed);
-        let turning = if drawn.is_empty() { framed } else { &drawn };
+        let turning = if models { framed } else { &drawn };
         Some(Self {
             corners: [lo, World::new(hi.x, lo.y), hi, World::new(lo.x, hi.y)],
             // Derived centroid markers still have a box even without a rotation site.

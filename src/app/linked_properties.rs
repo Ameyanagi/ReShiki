@@ -12,29 +12,34 @@ impl App {
     /// The one whole molecule the selection touches, or the drawing's only
     /// molecule when nothing is selected. A salt's ions are separate molecules.
     pub(super) fn property_target(&self, hit: &[u64]) -> Option<Vec<u64>> {
-        let doc = &self.tab.doc;
-        let ids = if hit.is_empty() {
-            &self.tab.selected
-        } else {
-            hit
+        use std::collections::HashSet;
+        let resolve = || {
+            let doc = &self.tab.doc;
+            let ids = if hit.is_empty() {
+                &self.tab.selected
+            } else {
+                hit
+            };
+            let selected: HashSet<_> = ids.iter().copied().collect();
+            let mut atoms = doc.atoms.iter().filter(|a| {
+                if ids.is_empty() {
+                    a.purpose.is_chemical()
+                } else {
+                    selected.contains(&a.id)
+                }
+            });
+            let molecule = reshiki::molecule_names::component(doc, atoms.next()?.id);
+            let members: HashSet<_> = molecule.iter().copied().collect();
+            atoms.all(|a| members.contains(&a.id)).then_some(molecule)
         };
-        let atoms: Vec<_> = if ids.is_empty() {
-            doc.atoms
-                .iter()
-                .filter(|a| a.purpose.is_chemical())
-                .map(|a| a.id)
-                .collect()
-        } else {
-            ids.iter()
-                .copied()
-                .filter(|id| doc.atom(*id).is_some())
-                .collect()
-        };
-        let molecule = reshiki::molecule_names::component(doc, *atoms.first()?);
-        atoms
-            .iter()
-            .all(|id| molecule.contains(id))
-            .then_some(molecule)
+        // Inspector rows share one target. A context-menu hit can name a
+        // different molecule, even during the same view.
+        if hit.is_empty()
+            && let Some(view) = self.tab.view_selection.borrow().as_ref()
+        {
+            return view.property_target.get_or_init(resolve).clone();
+        }
+        resolve()
     }
 
     pub(super) fn toggle_property(&mut self, atoms: &[u64], property: Property) {

@@ -51,6 +51,29 @@ fn text(parts: &[Primitive]) -> Vec<(&str, Point, [u8; 3])> {
 }
 
 #[test]
+fn copied_selection_keeps_only_models_with_all_live_links() {
+    let (mut doc, [a, b, c]) = drawing();
+    let other = doc.add_atom("O", Point::new(240., 0.));
+    doc.models.push(Model3d::new(
+        &doc,
+        vec![Placed {
+            id: other,
+            xyz: [0.; 3],
+        }],
+        vec![],
+        ForceField::default(),
+    ));
+    let part = editing::selection(&doc, &[a, b, other, b]);
+    assert_eq!(part.models, doc.models[1..]);
+    assert_eq!(part.all_ids(), [a, b, other]);
+    assert_eq!(editing::selection(&doc, &[c, b, a]).models, doc.models[..1]);
+    doc.delete(&[c]);
+    // A generated model keeps its geometry after losing a live source.
+    assert_eq!(doc.models[0].linked_atoms, [a, b]);
+    assert_eq!(editing::selection(&doc, &[a, b]).models, doc.models[..1]);
+}
+
+#[test]
 fn fingerprint_is_small_persistent_and_ignores_presentation_and_vector_order() {
     let (doc, ids) = drawing();
     let baseline = doc.models[0].fingerprint.as_ref().unwrap();
@@ -313,6 +336,31 @@ fn changed_and_removed_atoms_leave_the_generated_elements_and_bonds_intact() {
     assert_eq!(pasted.models[0].generated, doc.models[0].generated);
     assert!(pasted.models[0].is_stale(&pasted));
     pasted.validate().unwrap();
+}
+
+#[test]
+fn studio_source_reports_live_chemistry_and_the_exact_rebuild_target() {
+    let (before, ids) = drawing();
+    let check = |doc: &Document, rebuild: Option<Vec<u64>>| {
+        let model = &doc.models[0];
+        let (chemistry, sites) = model.studio_source(doc);
+        assert_eq!(chemistry, model.source_chemistry(doc));
+        assert_eq!(sites.is_some(), model.is_stale(doc));
+        assert_eq!(sites, rebuild);
+    };
+    check(&before, None);
+    let mut doc = before.clone();
+    doc.atom_mut(ids[1]).unwrap().charge = 1;
+    check(&doc, Some(ids.to_vec()));
+    let extra = doc.add_atom("F", Point::new(120., 0.));
+    doc.add_bond(ids[2], extra, 1, "plain");
+    check(&doc, Some(vec![ids[0], ids[1], ids[2], extra]));
+    // Equal chemistry alone cannot reattach a source lost from the geometry.
+    let mut detached = before.clone();
+    detached.models[0].generated.as_mut().unwrap().sources[1] = None;
+    check(&detached, Some(ids.to_vec()));
+    doc.models[0].fingerprint = None;
+    check(&doc, None);
 }
 
 #[test]

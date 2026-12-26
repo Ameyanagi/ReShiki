@@ -1092,7 +1092,65 @@ impl Model3d {
             .filter(|atom| atom.element != "H")
             .map(|atom| atom.position)
             .collect();
-        drawing_rotation(&heavy, &drawn)
+        let opening = drawing_rotation(&heavy, &drawn);
+        // Plain XYZ drawings keep explicit hydrogens. A broadside view of
+        // the heavy atoms can project a methyl hydrogen onto its carbon.
+        // Try nearby angles only for small, nonmetallic molecules, keeping
+        // the search below 204,000 pairs even in a crowded projection.
+        if !self.file_geometry
+            || !self.hydrogens.is_empty()
+            || points.len() > 128
+            || heavy.len() < 2
+            || heavy.len() == points.len()
+            || points
+                .iter()
+                .any(|(symbol, _)| crate::joining::coordination_metal_element(symbol))
+        {
+            return opening;
+        }
+        let scale = flat_scale(doc, self) / doc.drawing_style.font_size();
+        let mut projected: Vec<(Point, f32)> = Vec::with_capacity(points.len());
+        let mut crowding = |rotation| {
+            projected.clear();
+            let mut cost = 0.;
+            for &(element, position) in &points {
+                let [x, y, _] = rotate(rotation, sub(position, center));
+                let site = Point::new(x * scale, y * scale);
+                // A skeletal carbon needs room for its bond ends, other
+                // atoms need the height of the letter as well.
+                let radius = if element == "C" {
+                    BOND_ROOM / 2.
+                } else {
+                    LABEL_HEIGHT / 2.
+                };
+                for &(other, r) in &projected {
+                    let gap = r + radius;
+                    if (site.x - other.x).abs() < gap && (site.y - other.y).abs() < gap {
+                        cost += (gap - site.distance(other)).max(0.).powi(2);
+                    }
+                }
+                projected.push((site, radius));
+            }
+            cost
+        };
+        let mut best = (crowding(opening), opening);
+        // A quarter-radian step costs less than a tenth of a label
+        // height of overlap. Prefer the original face for small gains.
+        for x in -2..=2 {
+            for y in -2..=2 {
+                let (dx, dy) = (x as f32 * 0.25, y as f32 * 0.25);
+                let penalty = 0.1 * (dx * dx + dy * dy);
+                if penalty == 0. || penalty >= best.0 {
+                    continue;
+                }
+                let rotation = turn(opening, dx * 100., dy * 100., false);
+                let score = crowding(rotation) + penalty;
+                if score < best.0 {
+                    best = (score, rotation);
+                }
+            }
+        }
+        best.1
     }
 
     /// The atoms a crystal's 2D drawing labels, with their positions and
@@ -1119,7 +1177,7 @@ impl Model3d {
     }
 
     fn ids(&self) -> HashSet<u64> {
-        self.source_ids().into_iter().collect()
+        self.linked_atoms.iter().copied().collect()
     }
 
     /// Element and position (Å) of each atom, then each force-field hydrogen.
@@ -1289,11 +1347,32 @@ pub fn hides(doc: &Document, id: u64) -> bool {
         .any(|m| m.display == Display::ThreeD && m.contains(id))
 }
 
+// A short pick usually finishes in a few contiguous comparisons. Index
+// larger batches so a whole-model selection need not scan each link for
+// every atom.
+const INDEX_ATOMS: usize = 64;
+
+/// Index atoms hidden by 3D-only models for a batch of drawing queries.
+pub fn hidden_atom_ids(doc: &Document) -> HashSet<u64> {
+    doc.models
+        .iter()
+        .filter(|m| m.display == Display::ThreeD)
+        .flat_map(|m| m.linked_atoms.iter().copied())
+        .collect()
+}
+
 /// `ids` without the atoms shown only as 3D models. Edits that reshape the
 /// drawing (rotate, flip, resize, clean up) keep those molecules' hidden 2D
 /// drawing; moving them is fine, since their models move with them.
 pub fn without_hidden(doc: &Document, ids: &[u64]) -> Vec<u64> {
-    ids.iter().copied().filter(|id| !hides(doc, *id)).collect()
+    if ids.len() < INDEX_ATOMS {
+        return ids.iter().copied().filter(|id| !hides(doc, *id)).collect();
+    }
+    let hidden = hidden_atom_ids(doc);
+    ids.iter()
+        .copied()
+        .filter(|id| !hidden.contains(id))
+        .collect()
 }
 
 /// The status for an edit that would only reach molecules shown as 3D models,
@@ -1318,12 +1397,7 @@ impl Document {
 /// charges of crystals that hide them, for painting and for the rear-opacity
 /// paint the scene is built with.
 pub fn drawn(doc: &Document) -> std::borrow::Cow<'_, Document> {
-    let hidden: HashSet<_> = doc
-        .models
-        .iter()
-        .filter(|m| m.display == Display::ThreeD)
-        .flat_map(Model3d::ids)
-        .collect();
+    let hidden = hidden_atom_ids(doc);
     let uncharged: HashSet<_> = doc
         .models
         .iter()
@@ -1917,17 +1991,30 @@ fn layout_center(doc: &Document, model: &Model3d) -> Option<Point> {
 }
 
 fn layout_bounds(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
-    let mut points = model
-        .source_ids()
-        .into_iter()
-        .filter_map(|id| doc.atom(id).map(|a| a.position));
-    let first = points.next()?;
-    Some(points.fold((first, first), |(lo, hi), p| {
-        (
-            Point::new(lo.x.min(p.x), lo.y.min(p.y)),
-            Point::new(hi.x.max(p.x), hi.y.max(p.y)),
-        )
-    }))
+    fn bounds(mut points: impl Iterator<Item = Point>) -> Option<(Point, Point)> {
+        let first = points.next()?;
+        Some(points.fold((first, first), |(lo, hi), p| {
+            (
+                Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+                Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+            )
+        }))
+    }
+    if model.linked_atoms.len() < INDEX_ATOMS {
+        return bounds(
+            model
+                .linked_atoms
+                .iter()
+                .filter_map(|&id| doc.atom(id).map(|a| a.position)),
+        );
+    }
+    let linked = model.ids();
+    bounds(
+        doc.atoms
+            .iter()
+            .filter(|a| linked.contains(&a.id))
+            .map(|a| a.position),
+    )
 }
 
 type InkBox = (Point, Point);
@@ -2209,6 +2296,13 @@ pub fn selected_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
         .models
         .iter()
         .find(|model| {
+            // Reject unrelated models without allocating their ID sets.
+            if !model.contains(first) {
+                return false;
+            }
+            if atoms.len() == 1 || atoms == model.linked_atoms {
+                return true;
+            }
             let linked = model.ids();
             atoms.iter().all(|id| linked.contains(id))
         })
@@ -2227,10 +2321,18 @@ pub fn selected_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
 /// but its name.
 pub fn whole_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
     let atoms = selected_molecule(doc, selected)?;
-    let named = crate::molecule_names::include_annotations(doc, &atoms);
     let expanded = doc.expand_abbreviation_selection(selected);
-    (expanded.iter().all(|id| named.contains(id)) && atoms.iter().all(|id| expanded.contains(id)))
-        .then_some(atoms)
+    if expanded == atoms {
+        return Some(atoms);
+    }
+    let expanded: HashSet<_> = expanded.into_iter().collect();
+    if !atoms.iter().all(|id| expanded.contains(id)) {
+        return None;
+    }
+    let named: HashSet<_> = crate::molecule_names::include_annotations(doc, &atoms)
+        .into_iter()
+        .collect();
+    expanded.is_subset(&named).then_some(atoms)
 }
 
 /// The atoms of the models whose frame, or one of whose orbital panels,
@@ -2264,23 +2366,43 @@ pub fn model_at(doc: &Document, p: Point, inset: f32) -> Option<&Model3d> {
         })
 }
 
+// A frame pick normally hits its first link. Only index a large
+// selection after a miss, then reuse the set across the remaining models.
+fn intersects_selection(ids: &[u64]) -> impl FnMut(&Model3d) -> bool + '_ {
+    let mut selected: Option<HashSet<u64>> = None;
+    move |model| {
+        if ids.len() < INDEX_ATOMS {
+            return ids.iter().any(|&id| model.contains(id));
+        }
+        if selected.is_none() && ids.first().is_some_and(|&id| model.contains(id)) {
+            return true;
+        }
+        let selected = selected.get_or_insert_with(|| ids.iter().copied().collect());
+        model.linked_atoms.iter().any(|id| selected.contains(id))
+    }
+}
+
 /// Whether the selection includes a molecule whose model is shown (3D or
 /// both), which the selection box must not scale as a drawing.
 pub fn shows_3d(doc: &Document, ids: &[u64]) -> bool {
     doc.models
         .iter()
-        .any(|m| m.display != Display::TwoD && ids.iter().any(|id| m.contains(*id)))
+        .filter(|m| m.display != Display::TwoD)
+        .any(intersects_selection(ids))
 }
 
 /// Whether every selected object is an atom of a shown model, so that corner
 /// handles resize the models' frames with [`resize`].
 pub fn only_shown(doc: &Document, ids: &[u64]) -> bool {
-    !ids.is_empty()
-        && ids.iter().all(|id| {
-            doc.models
-                .iter()
-                .any(|m| m.display != Display::TwoD && m.contains(*id))
-        })
+    if ids.is_empty() {
+        return false;
+    }
+    let shown = doc.models.iter().filter(|m| m.display != Display::TwoD);
+    if ids.len() < INDEX_ATOMS {
+        return ids.iter().all(|id| shown.clone().any(|m| m.contains(*id)));
+    }
+    let linked: HashSet<_> = shown.flat_map(|m| m.linked_atoms.iter().copied()).collect();
+    ids.iter().all(|id| linked.contains(id))
 }
 
 /// Move the frames shown beside the 2D drawings among `ids` by `delta`, in
@@ -2291,8 +2413,9 @@ pub fn translate(doc: &mut Document, ids: &[u64], delta: Point) {
     if !delta.is_finite() || delta == Point::default() {
         return;
     }
+    let mut intersects = intersects_selection(ids);
     for model in &mut doc.models {
-        if model.display == Display::Both && ids.iter().any(|id| model.contains(*id)) {
+        if model.display == Display::Both && intersects(model) {
             model.offset = model.offset.offset(delta.x, delta.y);
             model.manual_frame = true;
         }
@@ -2305,11 +2428,12 @@ pub fn resize(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32) {
     if !scale.is_finite() || scale <= 0. {
         return;
     }
+    let mut intersects = intersects_selection(ids);
     for index in 0..doc.models.len() {
         let Some(model) = doc.models.get(index) else {
             continue;
         };
-        if model.display == Display::TwoD || !ids.iter().any(|id| model.contains(*id)) {
+        if model.display == Display::TwoD || !intersects(model) {
             continue;
         }
         let Some(center) = layout_center(doc, model) else {
@@ -2504,7 +2628,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     let finite = |p: &[f32; 3]| p.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE);
     for m in &doc.models {
         let ids: HashSet<_> = m.atoms.iter().map(|a| a.id).collect();
-        let linked = m.source_ids();
+        if m.linked_atoms.is_empty() || m.linked_atoms.len() > MAX_ATOMS {
+            return Err("Invalid 3D model".into());
+        }
+        // Reuse the uniqueness check for each geometry and drawing reference.
+        let linked: HashSet<_> = m.linked_atoms.iter().copied().collect();
         let norm = m.rotation.iter().map(|v| v * v).sum::<f32>();
         let count = m.atoms.len() + m.hydrogens.len();
         if m.atoms.is_empty()
@@ -2521,9 +2649,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     || m.frame_atom_order.iter().collect::<HashSet<_>>().len() != count)
             || ids.len() != m.atoms.len()
             || m.atoms.iter().any(|a| !finite(&a.xyz))
-            || linked.is_empty()
-            || linked.len() > MAX_ATOMS
-            || linked.iter().collect::<HashSet<_>>().len() != linked.len()
+            || linked.len() != m.linked_atoms.len()
             || m.seed < 0
             || m.fingerprint
                 .as_ref()

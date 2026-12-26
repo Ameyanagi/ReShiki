@@ -1,10 +1,10 @@
 //! Review abandoned drawings before restoring or discarding them.
-use super::{App, Message};
+use super::{App, Message, studio3d::StudioDocument};
 use iced::{
     Task,
     keyboard::{Key, Modifiers},
 };
-use reshiki::recovery::{Candidate, Discovery, Draft, Recovery, Replacement, Snapshot};
+use reshiki::recovery::{Discovery, Draft, Recovery, Replacement};
 use std::{collections::BTreeSet, path::PathBuf};
 
 mod view;
@@ -62,9 +62,32 @@ pub struct Found {
 
 #[derive(Debug, Clone, Default)]
 pub struct Loaded {
-    candidates: Vec<Candidate>,
+    candidates: Vec<(Draft, Contents)>,
     protected: Vec<PathBuf>,
     errors: Vec<String>,
+}
+
+/// A Studio draft must decode as Studio. Its empty companion drawing is
+/// never a usable fallback, even when the outer snapshot is valid.
+#[derive(Debug, Clone)]
+enum Contents {
+    Drawing(Box<reshiki::document::Document>),
+    Studio(Box<StudioDocument>),
+}
+
+impl Contents {
+    fn load(draft: &Draft) -> Result<Self, String> {
+        let snapshot = draft.load()?.snapshot;
+        match snapshot.studio3d_json {
+            None => Ok(Self::Drawing(Box::new(snapshot.document))),
+            Some(_) if crate::branding::LITE => {
+                Err("Full ReShiki restores 3D Studio drafts".into())
+            }
+            Some(json) => StudioDocument::from_json(&json)
+                .map(|doc| Self::Studio(Box::new(doc)))
+                .map_err(|error| format!("Could not read the 3D Studio draft · {error}")),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,23 +308,35 @@ impl App {
                 self.status = "Recovery postponed · Drafts kept · Try again".into();
                 return Task::none();
             }
-            let mut errors = loaded.errors;
+            let errors = loaded.errors;
+            // Only failed offers can be retried. Remove the others from both
+            // the visible rows and the selection that enables Restore selected.
+            let handled: BTreeSet<_> = loaded
+                .protected
+                .iter()
+                .chain(loaded.candidates.iter().map(|(draft, _)| &draft.path))
+                .collect();
             self.recovered
-                .retain(|draft| !loaded.protected.contains(&draft.path));
+                .retain(|draft| !handled.contains(&draft.path));
+            self.recovery_manager
+                .selected
+                .retain(|path| !handled.contains(path));
             let mut count = 0;
             // Hydration preserves newest-first discovery order. Install oldest
             // first so the newest is the front tab, just like synchronous restore.
-            for candidate in loaded.candidates.into_iter().rev() {
-                if !candidate.available() {
-                    self.recovered.retain(|draft| draft.path != candidate.path);
+            for (draft, contents) in loaded.candidates.into_iter().rev() {
+                if !draft.available() {
                     continue;
                 }
-                if crate::branding::LITE && candidate.snapshot.studio3d_json.is_some() {
-                    errors.push("Full ReShiki restores 3D Studio drafts".into());
-                    continue;
+                let original = draft.source();
+                match contents {
+                    Contents::Drawing(document) => {
+                        self.restore_drawing_candidate(*document, draft.source.as_deref(), original)
+                    }
+                    Contents::Studio(doc) => {
+                        self.restore_studio3d_candidate(*doc, draft.source.as_deref(), original)
+                    }
                 }
-                self.recovered.retain(|draft| draft.path != candidate.path);
-                self.restore_candidate(candidate);
                 count += 1;
             }
             if errors.is_empty() {
@@ -320,8 +355,16 @@ impl App {
                     self.error = false;
                 }
             } else {
+                let summary = if count == 0 {
+                    "Restore failed".into()
+                } else {
+                    format!(
+                        "Recovered {count} {} · Save to keep a copy",
+                        plural(count, "draft", "drafts")
+                    )
+                };
                 self.status = format!(
-                    "Restore failed · {} · Drafts kept · Try again",
+                    "{summary} · {} · Drafts kept · Try again",
                     errors.join("; ")
                 );
                 self.error = true;
@@ -502,65 +545,15 @@ impl App {
     }
 }
 
-/// Discover drafts, setting aside the blank ones. Only Untitled drafts with
-/// no atoms are hydrated to check, so a drawing with content is never touched.
+/// Separate blank untitled drafts using the validated discovery metadata.
 fn find(recovery: &Recovery) -> Found {
     let mut discovery = recovery.discover();
-    let (blank, drafts) = discovery.drafts.into_iter().partition(|draft| {
-        draft.atoms == 0
-            && draft.source.is_none()
-            && draft
-                .load()
-                .is_ok_and(|candidate| is_blank(&candidate.snapshot))
-    });
+    let (blank, drafts) = discovery
+        .drafts
+        .into_iter()
+        .partition(|draft| draft.source.is_none() && draft.blank);
     discovery.drafts = drafts;
     Found { discovery, blank }
-}
-
-/// Whether a draft holds nothing a person drew: no 2D content at all, and
-/// either no 3D studio document or a validated empty v1 3D studio document
-/// (no atoms, no custom lattice cell, no bonds, no internal constraints).
-/// Unrecognized or newer 3D schemas are conservatively kept.
-fn is_blank(snapshot: &Snapshot) -> bool {
-    let doc = &snapshot.document;
-    let studio_blank = snapshot.studio3d_json.as_deref().is_none_or(|json| {
-        serde_json::from_str::<serde_json::Value>(json).is_ok_and(|value| {
-            let format_ok = value
-                .get("format")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|f| f == "reshiki.studio3d.v1");
-            let Some(structure) = value.get("structure") else {
-                return false;
-            };
-            let atoms_empty = structure
-                .get("atoms")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(Vec::is_empty);
-            let cell_none = structure.get("cell").is_none_or(serde_json::Value::is_null);
-            let bonds_empty = structure
-                .get("bonds")
-                .is_none_or(|b| b.as_array().is_some_and(Vec::is_empty));
-            let constraints_empty = structure
-                .get("constraints")
-                .is_none_or(|c| c.as_array().is_some_and(Vec::is_empty));
-            format_ok && atoms_empty && cell_none && bonds_empty && constraints_empty
-        })
-    });
-    studio_blank
-        && doc.atoms.is_empty()
-        && doc.bonds.is_empty()
-        && doc.annotations.is_empty()
-        && doc.molecule_names.is_empty()
-        && doc.property_captions.is_empty()
-        && doc.compound_numbers.is_empty()
-        && doc.arrows.is_empty()
-        && doc.arrow_labels.is_empty()
-        && doc.graphics.is_empty()
-        && doc.groups.is_empty()
-        && doc.reactions.is_empty()
-        && doc.models.is_empty()
-        && doc.seats.is_empty()
-        && doc.science.is_empty()
 }
 
 fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
@@ -575,8 +568,8 @@ async fn load(drafts: Vec<Draft>) -> Loaded {
                 loaded.protected.push(draft.path);
                 continue;
             }
-            match draft.load() {
-                Ok(candidate) => loaded.candidates.push(candidate),
+            match Contents::load(&draft) {
+                Ok(contents) => loaded.candidates.push((draft, contents)),
                 Err(error) => loaded.errors.push(format!("{}: {error}", title(&draft))),
             }
         }
@@ -598,16 +591,7 @@ async fn discard(candidates: Vec<Draft>) -> Outcome {
                 outcome.protected.push(candidate.path);
                 continue;
             }
-            if std::fs::symlink_metadata(&candidate.path)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-            {
-                outcome.removed.push(candidate.path);
-                continue;
-            }
-            match candidate
-                .load()
-                .and_then(|loaded| reshiki::recovery::discard(&loaded))
-            {
+            match candidate.source().discard() {
                 Ok(()) => outcome.removed.push(candidate.path),
                 Err(error) => outcome
                     .errors
@@ -723,6 +707,14 @@ pub(super) fn run_test_task(app: &mut App, task: Task<Message>) {
     tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(finish_test_task(app, task));
+}
+
+#[cfg(test)]
+pub(super) fn restore_test_draft(app: &mut App, draft: Draft) {
+    app.recovered = vec![draft];
+    let task = app.restore_recovered();
+    run_test_task(app, task);
+    assert!(!app.error, "{}", app.status);
 }
 
 #[cfg(test)]

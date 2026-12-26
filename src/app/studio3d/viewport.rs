@@ -1,8 +1,8 @@
 //! Camera, scene cache and pointer interaction for the Studio 3D viewport.
 //!
 //! Default ergonomics:
-//! - Arrow (`Select`): Left-drag orbits 3D view, Left-click selects atom(s)
-//! - `BoxSelect` (`S`/`V`) & `Lasso` (`L`): Square marquee or freehand EvenOdd lasso
+//! - `Select` (`V`): Left-drag orbits 3D view, Left-click selects atom(s)
+//! - `BoxSelect` (`S`) & `Lasso` (`L`): Square marquee or freehand EvenOdd lasso
 //! - Middle-drag (scroll wheel click): Pans the 3D view from any tool
 //! - Right-click: Opens native ReShiki context menu at cursor (never mutates atoms)
 mod draw;
@@ -111,8 +111,10 @@ impl Tool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RenderStyle {
+    #[default]
     BallAndStick,
     Stick,
     SpaceFilling,
@@ -387,7 +389,7 @@ fn normalize_quat(q: [f32; 4]) -> [f32; 4] {
     }
 }
 
-fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(super) fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
         a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
         a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
@@ -632,7 +634,9 @@ pub(super) type GroupPreview = (
 );
 
 pub(super) struct Viewport<'a> {
+    pub plain_canvas: bool,
     pub structure: &'a Structure,
+    pub measurement_structure: &'a Structure,
     pub state_id: u64,
     pub image_owner: u64,
     pub scope: (u64, u64),
@@ -673,8 +677,8 @@ pub(super) struct Viewport<'a> {
     pub copied_group: Option<GroupPreview>,
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
-    pub reference_overlay: Option<super::analyze::OverlayAlignment>,
-    pub sterimol_overlay: Option<super::analyze::SterimolResult>,
+    pub reference_overlay: Option<Arc<super::analyze::OverlayAlignment>>,
+    pub sterimol_overlay: Option<Arc<super::analyze::SterimolResult>>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
 }
@@ -944,6 +948,42 @@ impl Viewport<'_> {
         };
         *state.pose.borrow_mut() = Some(pose.clone());
         Some(pose)
+    }
+
+    /// When returning from the drawing, keep the current camera unless
+    /// the picked atoms are outside the part of the canvas clear of controls.
+    pub(super) fn drawing_pick_pan(&self, size: Size) -> Option<[f32; 2]> {
+        if self.camera.zoom <= 1. && self.camera.pan == [0.; 2] {
+            return None;
+        }
+        let scene = self.ensure_scene(&ViewportState::default(), false)?;
+        let projection = Projection::new(scene, Rectangle::with_size(size), self.camera);
+        let area = fit_area(size);
+        let mut points = self
+            .selection
+            .iter()
+            .filter_map(|&i| Some(projection.project_world(self.atom_xyz(i)?).0));
+        let first = points.next()?;
+        let (mut lo, mut hi) = (first, first);
+        for p in points {
+            lo.x = lo.x.min(p.x);
+            lo.y = lo.y.min(p.y);
+            hi.x = hi.x.max(p.x);
+            hi.y = hi.y.max(p.y);
+        }
+        if area.contains(lo) && area.contains(hi) {
+            return None;
+        }
+        // At high zoom a whole bond may not fit. Keep its first pick in view.
+        let target = if hi.x - lo.x <= area.width && hi.y - lo.y <= area.height {
+            Point::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)
+        } else if area.contains(first) {
+            return None;
+        } else {
+            first
+        };
+        let delta = area.center() - target;
+        Some([self.camera.pan[0] + delta.x, self.camera.pan[1] + delta.y])
     }
 
     // Fit is explicit. Selecting another site or rotating the molecule

@@ -82,7 +82,7 @@ fn bundle_leaves_a_previous_kpoint_grid_or_orca_product_intact() {
         9,
     )
     .unwrap();
-    for (files, suffix) in [(&vasp, "KPOINTS"), (&orca, "_product.xyz")] {
+    for (files, suffix) in [(&vasp, "KPOINTS"), (&orca, "_product_input.xyz")] {
         let folder = tempfile::tempdir().unwrap();
         let name = &files
             .iter()

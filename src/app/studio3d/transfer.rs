@@ -5,7 +5,7 @@ mod layout;
 
 use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
 use reshiki::bonds::{BondPreset, DATIVE};
-use reshiki::document::Document;
+use reshiki::document::{Atom, Bond, Document, SnapshotId};
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 use reshiki::science::stereo_changes_strict;
 use std::collections::{HashMap, HashSet};
@@ -16,12 +16,60 @@ enum Update {
     Rebuild { index: Option<usize>, ids: Vec<u64> },
 }
 
+// Compare each control with its value at the last transfer. A drawing
+// may have been restyled or rotated while its Studio tab stayed open.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StudioView {
+    style: models3d::Style,
+    look: models3d::Look,
+    rotation: [f32; 4],
+    repeat: [u8; 3],
+    copy_opacity: f32,
+}
+
+impl StudioView {
+    fn capture(studio: &Studio) -> Self {
+        Self {
+            style: studio.render_style.to_model3d_style(),
+            look: studio.look,
+            rotation: studio.camera.rotation,
+            repeat: studio.repeat.map(|r| r.clamp(1, 4)),
+            copy_opacity: studio.copy_opacity,
+        }
+    }
+
+    fn merge(&mut self, last: Self, drawing: &Model3d) {
+        if self.style == last.style {
+            self.style = drawing.style;
+        }
+        if self.look == last.look {
+            self.look = drawing.look;
+        }
+        if self.rotation == last.rotation {
+            self.rotation = drawing.rotation;
+        }
+        if self.repeat == last.repeat {
+            self.repeat = drawing.repeat;
+        }
+        if self.copy_opacity == last.copy_opacity {
+            self.copy_opacity = drawing.copy_opacity;
+        }
+    }
+}
+
 /// Drawing-side state at the last successful transfer. Camera, style and
 /// display changes do not invalidate a link.
 #[derive(Debug, Clone)]
 pub(super) struct LinkedModel {
     index: Option<usize>,
+    source_check: std::cell::Cell<Option<(u64, bool)>>,
+    // A drawing edited since its last conformer owns the live sites. Keep
+    // the old frame separately to verify it before replacing that model.
+    rebuild_sites: Option<Vec<u64>>,
     sources: Vec<Option<u64>>,
+    // A detached drawing can recycle IDs. Only its own history snapshot
+    // can put those IDs back into service for this Studio tab.
+    detached: Option<(SnapshotId, Vec<Option<u64>>)>,
     // Implicit H bonds live only on the conformer, outside the drawing fingerprint.
     hydrogen_parents: Vec<u64>,
     chemistry: String,
@@ -45,6 +93,7 @@ impl LinkedModel {
 
     fn capture(doc: &Document, index: usize) -> Option<Self> {
         let model = doc.models.get(index)?;
+        let (chemistry, rebuild_sites) = model.studio_source(doc);
         let sources = model.frame_sources();
         let positions = model.frame_positions();
         let drawing = if model.cell.is_none() {
@@ -61,14 +110,44 @@ impl LinkedModel {
         };
         Some(Self {
             index: Some(index),
+            source_check: Default::default(),
+            rebuild_sites,
             sources,
+            detached: None,
             drawing,
             hydrogen_parents: model.hydrogens.iter().map(|h| h.parent).collect(),
-            chemistry: model.source_chemistry(doc),
+            chemistry,
             positions,
             cell: model.cell.clone(),
             styled_bonds: Self::styled_bonds(doc),
         })
+    }
+
+    fn unchanged_flat(&self, doc: &Document, ids: &[u64]) -> bool {
+        let live: HashSet<_> = doc.atoms.iter().map(|a| a.id).collect();
+        ids.iter().all(|id| live.contains(id))
+            && models3d::generated_fingerprint(doc, ids) == self.chemistry
+    }
+
+    // The context bar is rebuilt on every orbit. Recheck the drawing only
+    // when it changes. The actual send always verifies the live source.
+    pub(super) fn source_current(&self, doc: &Document, revision: u64) -> bool {
+        if self.sources.is_empty() {
+            return false;
+        }
+        if let Some((seen, current)) = self.source_check.get()
+            && seen == revision
+        {
+            return current;
+        }
+        let current = if self.index.is_some() {
+            self.unchanged_index(doc).is_some()
+        } else {
+            let ids = self.sources.iter().flatten().copied().collect::<Vec<_>>();
+            self.unchanged_flat(doc, &ids)
+        };
+        self.source_check.set(Some((revision, current)));
+        current
     }
 
     fn unchanged_index(&self, doc: &Document) -> Option<usize> {
@@ -79,20 +158,62 @@ impl LinkedModel {
             .filter(|&i| doc.models.get(i).is_some_and(matches))
             .or_else(|| doc.models.iter().position(matches))?;
         let model = doc.models.get(index)?;
-        (!model.is_stale(doc)
-            && model
+        if model.cell != self.cell
+            || model
                 .hydrogens
                 .iter()
                 .map(|h| h.parent)
-                .eq(self.hydrogen_parents.iter().copied())
-            && model.source_chemistry(doc) == self.chemistry
-            && model.frame_positions() == self.positions
-            && model.cell == self.cell)
-            .then_some(index)
+                .ne(self.hydrogen_parents.iter().copied())
+            || model.frame_positions() != self.positions
+        {
+            return None;
+        }
+        let (chemistry, rebuild_sites) = model.studio_source(doc);
+        (chemistry == self.chemistry && rebuild_sites == self.rebuild_sites).then_some(index)
     }
 }
 
 impl Studio {
+    fn select_drawing_atoms(&mut self, picked: &[u64]) {
+        let indices = match picked {
+            [] => return,
+            [id] => self
+                .structure
+                .atoms
+                .iter()
+                .position(|a| a.source == Some(*id))
+                .map(|i| vec![i]),
+            _ => {
+                // The pick order determines the bond direction and measurement order.
+                let sources: HashMap<_, _> = self
+                    .structure
+                    .atoms
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, atom)| Some((atom.source?, i)))
+                    .collect();
+                picked.iter().map(|id| sources.get(id).copied()).collect()
+            }
+        };
+        if let Some(indices) = indices {
+            // A drawing pick must be visible before the next Studio edit.
+            if !self.show_hydrogens
+                && indices
+                    .iter()
+                    .filter_map(|&i| self.structure.atoms.get(i))
+                    .any(|atom| atom.element == "H")
+            {
+                self.show_hydrogens = true;
+            }
+            self.selection = indices;
+            self.sync_selection_inputs();
+        } else {
+            // Never leave a previous or partial pick armed for Delete.
+            self.selection.clear();
+            self.status = "The drawing selection is no longer in Studio".into();
+        }
+    }
+
     /// Direct single/dative bond in donor-first order for the Dative checkbox.
     pub(super) fn selected_dative_bond(&self) -> Option<(usize, super::structure::Bond3)> {
         let [a, b] = self.selection[..] else {
@@ -140,21 +261,8 @@ impl Studio {
     }
 }
 
-/// Studio stores chemical order only. Give new partial bonds the drawing's
-/// solid/dashed appearance. Unchanged linked bonds retain their own styling.
-fn write_drawing_bond(doc: &mut Document, a: u64, b: u64, order: u8) {
-    if doc
-        .bond_between(a, b)
-        .is_some_and(|(_, old)| old.order == order && (order != DATIVE || old.a == a))
-    {
-        return;
-    }
-    doc.add_bond(a, b, order, if order == DATIVE { "solid" } else { "plain" });
-    if order == 7
-        && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
-    {
-        BondPreset::DashedDouble.apply(bond);
-    }
+fn drawing_bond_display(order: u8) -> &'static str {
+    if order == DATIVE { "solid" } else { "plain" }
 }
 
 fn sync_drawing_bonds(
@@ -164,13 +272,33 @@ fn sync_drawing_bonds(
     id: impl Fn(usize) -> Option<u64>,
     members: impl Fn(u64) -> bool,
 ) {
-    let mut desired = HashSet::new();
+    // Most linked bonds are unchanged. Index them once, retaining their
+    // drawing styles unless the order or dative donor changed.
+    let current: HashMap<_, _> = doc
+        .bonds
+        .iter()
+        .filter(|b| members(b.a) && members(b.b))
+        .map(|b| ((b.a.min(b.b), b.a.max(b.b)), (b.a, b.order)))
+        .collect();
+    let mut desired = HashSet::with_capacity(bonds.len());
     for bond in bonds {
         let (Some(a), Some(b)) = (id(bond.a), id(bond.b)) else {
             continue;
         };
-        desired.insert((a.min(b), a.max(b)));
-        write_drawing_bond(doc, a, b, bond.order);
+        let key = (a.min(b), a.max(b));
+        desired.insert(key);
+        if current
+            .get(&key)
+            .is_some_and(|&(donor, order)| order == bond.order && (order != DATIVE || donor == a))
+        {
+            continue;
+        }
+        doc.add_bond(a, b, bond.order, drawing_bond_display(bond.order));
+        if bond.order == 7
+            && let Some(edge) = doc.bonds.iter_mut().find(|edge| edge.connects(a, b))
+        {
+            BondPreset::DashedDouble.apply(edge);
+        }
     }
     // Order zero is a drawing-only hydrogen interaction.
     doc.bonds.retain(|b| {
@@ -229,17 +357,46 @@ fn sync_drawing_bonds(
 }
 
 /// Closest projected atom centers in Å. Implicit hydrogens have no drawing sites.
-fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
-    let mut min_squared = f64::INFINITY;
+pub(super) fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
+    // Sites are centered. Sweep along the wider axis so an upright chain
+    // doesn't require comparing every pair. Once the gap along that axis
+    // reaches the best distance, no earlier point can improve it.
+    let mut extent = [0.0_f64; 2];
     let mut projected = Vec::with_capacity(sites.len());
     for &site in sites {
         let [x, y, _] = view.rotate_vec(site);
-        for &(qx, qy) in &projected {
-            let dx: f64 = x - qx;
-            let dy: f64 = y - qy;
-            min_squared = min_squared.min(dx * dx + dy * dy);
-        }
+        extent[0] = extent[0].max(x.abs());
+        extent[1] = extent[1].max(y.abs());
         projected.push((x, y));
+    }
+    if extent[1] > extent[0] {
+        for (x, y) in &mut projected {
+            std::mem::swap(x, y);
+        }
+    }
+    projected.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let mut min_squared = f64::INFINITY;
+    let mut earlier = 0;
+    // Within an aligned column the closest pair must be adjacent in y.
+    // Compare each site only with other columns still within reach.
+    for column in projected.chunk_by(|a, b| a.0.total_cmp(&b.0).is_eq()) {
+        for (&(_, y), &(_, next)) in column.iter().zip(column.iter().skip(1)) {
+            min_squared = min_squared.min((next - y).powi(2));
+        }
+        if min_squared == 0. {
+            return 0.;
+        }
+        for &(x, y) in column {
+            for &(qx, qy) in projected.iter().take(earlier).rev() {
+                let dx = x - qx;
+                if dx * dx >= min_squared {
+                    break;
+                }
+                let dy = y - qy;
+                min_squared = min_squared.min(dx * dx + dy * dy);
+            }
+        }
+        earlier += column.len();
     }
     min_squared.sqrt() as f32
 }
@@ -269,18 +426,28 @@ impl App {
     /// The drawing can recycle a deleted atom ID immediately. Invalidate the
     /// old link when its sites disappear, even if an identical molecule is
     /// drawn again before the next transfer.
-    pub(in crate::app) fn detach_deleted_studio_sources(&mut self) {
+    pub(in crate::app) fn reconcile_studio_sources(
+        &mut self,
+        restored: Option<SnapshotId>,
+        saved_for_redo: bool,
+    ) {
         let mut ids = None;
         for tab in &mut self.tabs.background {
             let Some(origin) = tab.studio3d.as_mut().and_then(|s| s.origin.as_mut()) else {
                 continue;
             };
-            if origin.tab == self.tab.id
-                && origin.file_epoch == self.tab.file_epoch
+            if origin.matches_drawing(&self.tab)
                 && let Some(link) = &mut origin.model
                 && link.index.is_none()
-                && !link.sources.is_empty()
             {
+                if link.sources.is_empty() {
+                    if let Some((_, sources)) =
+                        link.detached.take_if(|(id, _)| Some(*id) == restored)
+                    {
+                        link.sources = sources;
+                    }
+                    continue;
+                }
                 let live = ids.get_or_insert_with(|| {
                     self.tab
                         .doc
@@ -290,22 +457,32 @@ impl App {
                         .collect::<HashSet<_>>()
                 });
                 if link.sources.iter().flatten().any(|id| !live.contains(id)) {
-                    link.sources.clear();
+                    let sources = std::mem::take(&mut link.sources);
+                    link.detached = self
+                        .tab
+                        .history
+                        .snapshot_id(saved_for_redo)
+                        .map(|id| (id, sources));
                 }
             }
         }
     }
 
+    pub(super) fn studio_send_target(&self, origin: Option<&Origin>) -> Option<usize> {
+        match origin {
+            Some(origin) => self.studio_drawing_index(origin),
+            None => self.preferred_workspace_tab(false),
+        }
+    }
+
     pub(super) fn studio_drawing_index(&self, origin: &Origin) -> Option<usize> {
-        self.strip().position(|tab| {
-            tab.id == origin.tab && tab.file_epoch == origin.file_epoch && tab.studio3d.is_none()
-        })
+        self.strip().position(|tab| origin.matches_drawing(tab))
     }
 
     /// A frame click targets that model even when the selection spans several.
     pub(super) fn open_linked_studio3d_tab(&mut self, clicked: Option<u64>) {
         let doc = &self.tab.doc;
-        let selection = self.selected_model();
+        let selection = clicked.is_none().then(|| self.selected_model()).flatten();
         let index = if let Some(atom) = clicked {
             doc.models.iter().position(|model| model.contains(atom))
         } else {
@@ -314,13 +491,90 @@ impl App {
                 .and_then(|(_, index)| *index)
                 .or_else(|| (self.tab.selected.is_empty() && !doc.models.is_empty()).then_some(0))
         };
+        // Reopening a frame or the entire molecule resumes Studio's selection.
+        // An explicitly picked bond still counts on a two-atom molecule.
+        let picked = if selection.as_ref().is_some_and(|(ids, _)| {
+            self.selected_model_view().is_none()
+                && (self.tab.selected.len() == 1
+                    || self.tab.selected.len() < ids.len()
+                    || self.selected_bond().is_some())
+        }) {
+            self.tab.selected.clone()
+        } else {
+            Vec::new()
+        };
+        // A sheet can have a Studio tab for each molecule. Compare the
+        // selected frame's IDs before checking any tab's live chemistry.
+        let selected_sources = std::cell::LazyCell::new(|| {
+            index
+                .and_then(|i| doc.models.get(i))
+                .map(Model3d::frame_sources)
+        });
+        // Resume an Edit in 3D session without losing constraints, history
+        // or calculations. Standalone Studio documents stay independent.
+        let existing = self.strip().position(|tab| {
+            let Some(origin) = tab.studio3d.as_ref().and_then(|s| s.origin.as_ref()) else {
+                return false;
+            };
+            if !origin.opened_from_drawing || !origin.matches_drawing(&self.tab) {
+                return false;
+            }
+            let Some(link) = &origin.model else {
+                return false;
+            };
+            match (index, link.index) {
+                (Some(i), Some(_)) => {
+                    selected_sources.as_ref() == Some(&link.sources)
+                        && link.unchanged_index(doc) == Some(i)
+                }
+                (None, None) if clicked.is_none() => selection.as_ref().is_some_and(|(ids, _)| {
+                    link.sources.iter().flatten().eq(ids) && link.unchanged_flat(doc, ids)
+                }),
+                _ => false,
+            }
+        });
+        if let Some(tab) = existing {
+            self.select_tab(tab);
+            if let Some(studio) = &mut self.tab.studio3d {
+                // Coming back from a drawing is a selection gesture. Never
+                // resume placement or deletion on the next viewport click.
+                studio.tool = super::Tool::Select;
+                studio.bond_anchor = None;
+                studio.select_drawing_atoms(&picked);
+                if !picked.is_empty()
+                    && !studio.selection.is_empty()
+                    && let Some(pan) = super::view::viewport(
+                        studio,
+                        self.tab.doc.canvas_theme,
+                        self.tab.doc.color_theme,
+                    )
+                    .drawing_pick_pan(studio.viewport_size)
+                {
+                    studio.camera.pan = pan;
+                }
+            }
+            return;
+        }
         let (structure, model, rotation, repeat) = if let Some(index) = index
-            && let Some(structure) = Structure::from_document_model(doc, index)
             && let Some(model) = doc.models.get(index)
         {
+            let link = LinkedModel::capture(doc, index);
+            let structure =
+                if let Some(ids) = link.as_ref().and_then(|link| link.rebuild_sites.as_deref()) {
+                    // Do not mix current bond orders with the previous conformer's
+                    // elements or hydrogen count. Start from the live drawing.
+                    Structure::from_document_2d(doc, ids)
+                } else {
+                    Structure::from_document_model(doc, index)
+                };
+            let Some(structure) = structure else {
+                self.status = "Could not open this structure in 3D".into();
+                self.error = true;
+                return;
+            };
             (
                 structure,
-                LinkedModel::capture(doc, index),
+                link,
                 Some(model.rotation),
                 model.repeat.map(|r| r.clamp(1, 4)),
             )
@@ -331,7 +585,10 @@ impl App {
             let link = LinkedModel {
                 styled_bonds: LinkedModel::styled_bonds(doc),
                 index: None,
+                source_check: Default::default(),
+                rebuild_sites: None,
                 sources: ids.iter().copied().map(Some).collect(),
+                detached: None,
                 drawing: layout::drawing_sites(
                     doc,
                     structure
@@ -351,33 +608,85 @@ impl App {
             self.error = true;
             return;
         };
-        let origin = Origin {
+        let mut studio = Studio::new(None, structure, None, rotation, repeat);
+        if let Some(model) = index.and_then(|i| doc.models.get(i)) {
+            studio.render_style = match model.style {
+                models3d::Style::Stick => super::RenderStyle::Stick,
+                models3d::Style::SpaceFilling => super::RenderStyle::SpaceFilling,
+                models3d::Style::Wireframe => super::RenderStyle::Wireframe,
+                models3d::Style::BallStick | models3d::Style::Ellipsoids => {
+                    super::RenderStyle::BallAndStick
+                }
+            };
+            studio.look = model.look;
+            studio.copy_opacity = model.copy_opacity;
+        }
+        studio.origin = Some(Origin {
             tab: self.tab.id,
             file_epoch: self.tab.file_epoch,
             model,
-            model_frame_order: (0..structure.atoms.len()).collect(),
-            original_nuclei: Origin::nuclei(&structure),
-            original_bonds: Origin::bonds(&structure),
+            opened_from_drawing: true,
+            last_view: StudioView::capture(&studio),
+            model_frame_order: (0..studio.structure.atoms.len()).collect(),
+            original_nuclei: Origin::nuclei(&studio.structure),
+            original_bonds: Origin::bonds(&studio.structure),
             fixed_h: HashMap::new(),
             copied_sites: HashMap::new(),
             copied_wedges: Vec::new(),
-        };
-        let mut studio = Studio::new(Some(origin), structure, None, rotation, repeat);
-        // A frame's representative ID is not a pick. Carry over an actual
-        // single-atom selection when opening the molecule from its drawing.
-        if clicked.is_none()
-            && self.selected_model_view().is_none()
-            && let [id] = self.tab.selected.as_slice()
-            && let Some(index) = studio
-                .structure
-                .atoms
-                .iter()
-                .position(|a| a.source == Some(*id))
-        {
-            studio.select_atom(index);
-        }
+        });
+        studio.select_drawing_atoms(&picked);
         self.add_tab();
         self.tab.studio3d = Some(Box::new(studio));
+    }
+
+    // The drawing may have been used to edit another molecule while Studio
+    // was open. Keep an atom, bond or frame pick only on the returned model.
+    fn select_updated_model(&mut self, index: usize) {
+        let Some(model) = self.tab.doc.models.get(index) else {
+            return;
+        };
+        let retained = !self.tab.selected.is_empty()
+            && (self.tab.selected == model.linked_atoms || {
+                let members: HashSet<_> = model.linked_atoms.iter().copied().collect();
+                self.tab.selected.iter().all(|id| members.contains(id))
+            });
+        let bounds = if !retained {
+            self.set_selection(model.linked_ids(&self.tab.doc));
+            reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+        } else if model.display == Display::ThreeD || self.selected_model_view().is_some() {
+            models3d::frame(&self.tab.doc, model)
+        } else {
+            reshiki::scene::drawing_selection_bounds(&self.tab.doc, &self.tab.selected, None)
+        };
+        let Some((lo, hi)) = bounds else { return };
+        if retained {
+            // Keep a close-up of the picked atom or frame. In Both mode the
+            // other view can be on a different part of the sheet.
+            let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
+            let start = self.tab.camera.screen(lo, paper);
+            let end = self.tab.camera.screen(hi, paper);
+            if end.x >= 0.
+                && end.y >= 0.
+                && start.x < self.uncovered_paper_width(paper.width)
+                && start.y < paper.height
+            {
+                return;
+            }
+            // When the pick is completely offscreen, include its surroundings
+            // if the linked drawing and frame fit without changing zoom.
+            if let Some(model) = self.tab.doc.models.get(index)
+                && model.display == Display::Both
+                && let Some((start, end)) =
+                    reshiki::scene::selection_bounds(&self.tab.doc, &model.linked_atoms)
+                && (end.x - start.x) * self.tab.camera.zoom
+                    <= self.uncovered_paper_width(paper.width)
+                && (end.y - start.y) * self.tab.camera.zoom <= paper.height
+            {
+                self.pan_to_show(start, end);
+                return;
+            }
+        }
+        self.reveal_placed_figure(lo, hi);
     }
 
     /// Send the active 3D tab's structure back into its linked 2D tab or an open 2D tab,
@@ -402,18 +711,12 @@ impl App {
         structure.store_periodic_bonds();
         let bonds = Origin::bonds(&structure);
         let camera = studio.camera;
-        let rotation = camera.rotation;
-        let render_style = studio.render_style;
-        let repeat = studio.repeat;
-        let copy_opacity = studio.copy_opacity;
+        let studio_view = StudioView::capture(studio);
         let mut origin = studio.origin.clone();
         let bonds_changed = origin.as_ref().is_some_and(|o| o.original_bonds != bonds);
 
         // Only a standalone Studio can choose an arbitrary open drawing.
-        let target_index = match &origin {
-            Some(origin) => self.studio_drawing_index(origin),
-            None => self.strip().position(|tab| tab.studio3d.is_none()),
-        };
+        let target_index = self.studio_send_target(origin.as_ref());
 
         if let Some(idx) = target_index {
             self.select_tab(idx);
@@ -458,14 +761,15 @@ impl App {
                 return None;
             }
             let doc = &self.tab.doc;
-            let ids: Vec<_> = linked.sources.iter().flatten().copied().collect();
+            let ids = linked
+                .rebuild_sites
+                .clone()
+                .unwrap_or_else(|| linked.sources.iter().flatten().copied().collect());
             let members: HashSet<_> = ids.iter().copied().collect();
             let index = if linked.index.is_some() {
                 Some(linked.unchanged_index(doc)?)
             } else {
-                if ids.iter().any(|&id| doc.atom(id).is_none())
-                    || models3d::generated_fingerprint(doc, &ids) != linked.chemistry
-                {
+                if !linked.unchanged_flat(doc, &ids) {
                     return None;
                 }
                 None
@@ -477,6 +781,7 @@ impl App {
                 .filter_map(|a| Some((a.source?, a.copy_edit()?)))
                 .collect::<HashMap<_, _>>();
             let rebuild = model.is_none()
+                || linked.rebuild_sites.is_some()
                 || copied != orig.copied_sites
                 || structure
                     .atoms
@@ -496,11 +801,9 @@ impl App {
                 // Only overwrite a molecule we still own in full. A newer
                 // attachment or a second view in the drawing must survive.
                 if structure.cell.is_some()
-                    || doc
-                        .models
-                        .iter()
-                        .enumerate()
-                        .any(|(i, m)| Some(i) != index && ids.iter().any(|&id| m.contains(id)))
+                    || doc.models.iter().enumerate().any(|(i, m)| {
+                        Some(i) != index && m.linked_atoms.iter().any(|id| members.contains(id))
+                    })
                     || doc
                         .bonds
                         .iter()
@@ -511,12 +814,17 @@ impl App {
                 {
                     return None;
                 }
+                let isotopes: HashMap<_, _> = doc
+                    .atoms
+                    .iter()
+                    .filter(|atom| members.contains(&atom.id))
+                    .map(|atom| (atom.id, atom.isotope))
+                    .collect();
                 let mut retained = HashSet::new();
                 for atom in &structure.atoms {
                     if let Some(id) = atom.source
-                        && (!members.contains(&id)
-                            || !retained.insert(id)
-                            || (doc.atom(id)?.isotope != u32::from(atom.isotope.unwrap_or(0))
+                        && (!retained.insert(id)
+                            || (*isotopes.get(&id)? != u32::from(atom.isotope.unwrap_or(0))
                                 && atom.copy_edit().as_ref() == orig.copied_sites.get(&id)))
                     {
                         return None;
@@ -660,6 +968,23 @@ impl App {
             }
         });
 
+        let previous = match &update {
+            Some(Update::Geometry(i) | Update::Rebuild { index: Some(i), .. }) => {
+                self.tab.doc.models.get(*i)
+            }
+            _ => None,
+        };
+        let mut view = studio_view;
+        if let (Some(source), Some(model)) = (&origin, previous) {
+            view.merge(source.last_view, model);
+        }
+        let StudioView {
+            style: model_style,
+            look,
+            rotation,
+            repeat,
+            copy_opacity,
+        } = view;
         let before = self.tab.doc.clone();
         // A typed CH3 keeps its carbon ID when a hydrogen is replaced. Count
         // only folded H, since drawn hydrogens already have their own bonds.
@@ -668,12 +993,6 @@ impl App {
             && structure.cell.is_none()
             && (bonds_changed || matches!(update, Update::Rebuild { .. }))
         {
-            let previous = match update {
-                Update::Geometry(i) | Update::Rebuild { index: Some(i), .. } => {
-                    before.models.get(*i)
-                }
-                Update::Rebuild { index: None, .. } => None,
-            };
             let mut old_counts = HashMap::<u64, u32>::new();
             if let Some(model) = previous {
                 let sources = model.geometry_sources();
@@ -710,6 +1029,49 @@ impl App {
         if let Some(Update::Geometry(model_idx)) = update
             && let Some(mut model) = before.models.get(model_idx).cloned()
         {
+            model.style = model_style;
+            model.look = look;
+            model.rotation = rotation;
+            if structure.cell.is_some() {
+                model.repeat = repeat;
+                model.copy_opacity = copy_opacity;
+            }
+            // Only reconstruct the original structure for a possible
+            // view-only change. Its atoms are read in frame order.
+            let previous_positions = model.frame_positions();
+            if !bonds_changed
+                && previous_positions
+                    .iter()
+                    .map(|p| p.map(f64::from))
+                    .eq(structure.atoms.iter().map(|a| a.xyz))
+                && let Some(mut source) = Structure::from_document_model(&before, model_idx)
+            {
+                source.store_periodic_bonds();
+                if source == structure
+                    && let Some(current) = self.tab.doc.models.get_mut(model_idx)
+                {
+                    self.error = false;
+                    if model == *current {
+                        self.status = "Linked 3D model is up to date".into();
+                    } else {
+                        *current = model;
+                        self.commit_model(before, false);
+                        if !self.error {
+                            self.status = "Updated linked 3D model appearance".into();
+                        }
+                    }
+                    if !self.error {
+                        self.select_updated_model(model_idx);
+                        if let Some(origin) = self
+                            .studio3d_for_tab_mut(studio_tab_id)
+                            .and_then(|s| s.origin.as_mut())
+                        {
+                            origin.last_view = studio_view;
+                        }
+                    }
+                    return;
+                }
+            }
             let frame_order = origin.as_ref().map(|o| o.model_frame_order.as_slice());
             let positions: Vec<[f64; 3]> = if let Some(order) = frame_order
                 && order.len() == structure.atoms.len()
@@ -725,13 +1087,11 @@ impl App {
             // charges. Keep them on camera and style edits.
             let mut fields_stale = structure.cell.is_some()
                 || bonds_changed
-                || model
-                    .frame_positions()
+                || previous_positions
                     .iter()
                     .copied()
                     .ne(positions.iter().map(|p| p.map(|x| x as f32)));
             let _ = model.set_frame_positions(&positions);
-            model.style = render_style.to_model3d_style();
             model.notes.retain(|n| !n.starts_with("studio_name:"));
             if model.atoms.len() + model.hydrogens.len() == structure.atoms.len() {
                 // Use the verified drawing IDs directly in Studio order.
@@ -748,8 +1108,6 @@ impl App {
                     } else {
                         model.cell = cell;
                     }
-                    model.repeat = repeat.map(|r| r.clamp(1, 4));
-                    model.copy_opacity = copy_opacity;
                     model.display = Display::ThreeD;
                 } else {
                     model.cell = None;
@@ -836,11 +1194,13 @@ impl App {
             self.error = false;
             self.commit_model(before, false);
             if !self.error {
+                self.select_updated_model(model_idx);
                 let refreshed = LinkedModel::capture(&self.tab.doc, model_idx);
                 if let Some(studio) = self.studio3d_for_tab_mut(studio_tab_id)
                     && let Some(origin) = &mut studio.origin
                 {
                     origin.model = refreshed;
+                    origin.last_view = studio_view;
                     origin.original_bonds = bonds;
                 }
                 self.status = format!(
@@ -875,6 +1235,12 @@ impl App {
         } else {
             self.tab.camera.center
         };
+        // A frame pick includes every linked atom. Remember it before the
+        // rebuild changes that list, so Delete will still hide just the frame.
+        let picked_frame = replace.and_then(|index| {
+            let atom = self.selected_model_view()?;
+            before.models.get(index)?.contains(atom).then_some(atom)
+        });
         let is_periodic = structure.cell.is_some();
         let style = &self.tab.doc.drawing_style;
         let base_scale = style.molecular_units_per_angstrom();
@@ -985,6 +1351,17 @@ impl App {
         let mut new_ids = Vec::with_capacity(structure.atoms.len());
         let mut idx_to_doc_id: Vec<Option<u64>> = vec![None; structure.atoms.len()];
 
+        // Until the removal pass below, existing atoms stay in their slots.
+        // Allocate new IDs after all drawing objects and groups in one scan.
+        let mut next_id = self.tab.doc.next_id();
+        let slots = std::cell::LazyCell::new(|| {
+            before
+                .atoms
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.id, i))
+                .collect::<HashMap<_, _>>()
+        });
         for (i, (atom, parent)) in structure.atoms.iter().zip(&implicit_parents).enumerate() {
             if parent.is_some() {
                 continue;
@@ -1003,19 +1380,26 @@ impl App {
                         if z_world.abs() < 1e-4 { 0.0 } else { z_world },
                     )
                 };
-            let existing_id = atom.source.filter(|id| existing.contains(id));
-            let id = existing_id.unwrap_or_else(|| self.tab.doc.add_atom(&atom.element, p2d));
-            if before.atom(id).is_some_and(|a| {
-                a.element != atom.element
-                    || a.charge != i32::from(atom.charge)
-                    || a.isotope != u32::from(atom.isotope.unwrap_or(0))
-            }) {
-                self.tab.doc.invalidate_chemistry(&[id]);
-            }
-            if let Some(a) = self.tab.doc.atom_mut(id) {
-                if existing_id.is_none() {
-                    a.depth = depth;
+            let (id, site) = if let Some(id) = atom.source.filter(|id| existing.contains(id))
+                && let Some(&slot) = slots.get(&id)
+            {
+                if before.atoms.get(slot).is_some_and(|a| {
+                    a.element != atom.element
+                        || a.charge != i32::from(atom.charge)
+                        || a.isotope != u32::from(atom.isotope.unwrap_or(0))
+                }) {
+                    self.tab.doc.invalidate_chemistry(&[id]);
                 }
+                (id, self.tab.doc.atoms.get_mut(slot))
+            } else {
+                let id = next_id;
+                next_id = next_id.saturating_add(1);
+                let mut site = Atom::new(id, &atom.element, p2d);
+                site.depth = depth;
+                self.tab.doc.atoms.push(site);
+                (id, self.tab.doc.atoms.last_mut())
+            };
+            if let Some(a) = site {
                 if a.element != atom.element {
                     // Fixed H counts and radical states belong to the old element.
                     if a.no_implicit || a.explicit_h > 0 {
@@ -1071,10 +1455,21 @@ impl App {
                     .delete(&removed.iter().copied().collect::<Vec<_>>());
                 fixed_h.retain(|id, _| !removed.contains(id));
             }
+            sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
+                existing.contains(&id)
+            });
+        } else {
+            // A disconnected insertion has no existing bonds or stereo to
+            // invalidate. The edit commit clears computed labels once.
+            self.tab.doc.bonds.extend(direct.iter().filter_map(|edge| {
+                let (a, b) = (id(edge.a)?, id(edge.b)?);
+                let mut bond = Bond::plain(a, b, edge.order, drawing_bond_display(edge.order));
+                if edge.order == 7 {
+                    BondPreset::DashedDouble.apply(&mut bond);
+                }
+                Some(bond)
+            }));
         }
-        sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
-            existing.contains(&id)
-        });
         let mut copied_sites = HashMap::new();
         let mut spatial_copies = HashSet::new();
         for (atom, &drawing_id) in structure.atoms.iter().zip(&idx_to_doc_id) {
@@ -1136,32 +1531,43 @@ impl App {
                 hydrogen_studio_indices.push(h);
             }
         }
-        let mut model_frame_order = placed_studio_indices;
-        model_frame_order.extend(hydrogen_studio_indices);
         let skeletal_count = placed.len();
         let implicit_h_count = hydrogens.len();
-        let mut model = Model3d::new(
-            &self.tab.doc,
-            placed,
-            hydrogens,
-            models3d::ForceField::Mmff94s,
-        );
-        if let Some(skeletal) = model_frame_order.get(..skeletal_count) {
-            sync_drawing_seed_metadata(&mut model, &structure, skeletal, is_periodic);
-        }
-        model.display = if is_periodic {
-            Display::ThreeD
-        } else {
-            Display::TwoD
-        };
-        if let Some(lattice) = structure.cell {
-            model = model.with_cell(&self.tab.doc, Some(lattice.to_cell(crossing)), Vec::new());
-            model.repeat = repeat.map(|r| r.clamp(1, 4));
+        let field = models3d::ForceField::Mmff94s;
+        let mut model = if let Some(lattice) = structure.cell {
+            // Crystal sites use drawing IDs. Keep them intact instead of freezing
+            // a generated molecule and fitting it before applying the Studio view.
+            let mut model = Model3d::unfitted(placed, hydrogens, field);
+            model.cell = Some(lattice.to_cell(crossing));
+            model.sites = model
+                .atoms
+                .iter()
+                .zip(&placed_studio_indices)
+                .filter_map(|(placed, &index)| {
+                    let label = &structure.atoms.get(index)?.label;
+                    (!label.is_empty()).then(|| models3d::Site {
+                        id: placed.id,
+                        label: label.clone(),
+                        adp: None,
+                        asymmetric: false,
+                    })
+                })
+                .collect();
+            model.display = Display::ThreeD;
+            model.repeat = repeat;
             model.copy_opacity = copy_opacity;
-        }
+            model
+        } else {
+            let mut model = Model3d::new(&self.tab.doc, placed, hydrogens, field);
+            sync_drawing_seed_metadata(&mut model, &structure, &placed_studio_indices, false);
+            model
+        };
+        let mut model_frame_order = placed_studio_indices;
+        model_frame_order.extend(hydrogen_studio_indices);
         structure.record_slab(&mut model);
         model.rotation = rotation;
-        model.style = render_style.to_model3d_style();
+        model.style = model_style;
+        model.look = look;
         model.size = 190.0;
         let inserted_model_idx = replace.unwrap_or(self.tab.doc.models.len());
         if let Some(old) = replace.and_then(|i| before.models.get(i)) {
@@ -1179,7 +1585,6 @@ impl App {
                     }
                 }
             }
-            model.look = old.look;
             model.labels = old.labels;
             model.background = old.background;
             model.show_hydrogens = old.show_hydrogens;
@@ -1197,6 +1602,7 @@ impl App {
         models3d::require_version(&mut self.tab.doc);
         // Keep the camera-centered insertion if there is room. This also
         // covers standalone files sent back to the drawing they came from.
+        let mut shifted = None;
         if existing.is_empty()
             && let Some((lo, hi)) = reshiki::scene::selection_bounds(&before, &before.all_ids())
             && let Some((left, right)) = reshiki::scene::selection_bounds(&self.tab.doc, &new_ids)
@@ -1207,14 +1613,30 @@ impl App {
                 && left.y < hi.y + gap
                 && right.y > lo.y - gap
             {
-                self.tab.doc.translate(&new_ids, hi.x + gap - left.x, 0.);
+                let dx = hi.x + gap - left.x;
+                self.tab.doc.translate(&new_ids, dx, 0.);
+                shifted = Some((left.offset(dx, 0.), right.offset(dx, 0.)));
             }
         }
-        self.set_selection(new_ids);
         self.error = false;
         self.commit_model(before, false);
         if self.error {
             return;
+        }
+        if existing.is_empty() {
+            self.set_selection(new_ids);
+            if let Some((lo, hi)) = shifted {
+                self.reveal_placed_figure(lo, hi);
+            }
+        } else {
+            // The commit drops deleted IDs. Retain surviving drawing picks
+            // and reveal the updated model just as for geometry-only edits.
+            if let Some(atom) = picked_frame
+                && let Some(anchor) = new_ids.iter().find(|&&id| id == atom).or(new_ids.first())
+            {
+                self.select_model_view(*anchor);
+            }
+            self.select_updated_model(inserted_model_idx);
         }
         if was_empty_unnamed && !structure.name.trim().is_empty() {
             self.tab.untitled_name = Some(structure.name.clone());
@@ -1295,11 +1717,27 @@ impl App {
                 let mut contiguous = true;
                 for snapshot in stack.iter_mut().rev() {
                     contiguous = update_history(&mut snapshot.structure, contiguous);
+                    if let Some(saved) = snapshot
+                        .calculation
+                        .as_mut()
+                        .and_then(|saved| saved.original.as_mut())
+                    {
+                        update_history(saved, contiguous);
+                    }
                 }
             }
             if let Some(snapshot) = &mut src_studio.dragging_snapshot {
                 update_history(&mut snapshot.structure, true);
+                if let Some(saved) = snapshot
+                    .calculation
+                    .as_mut()
+                    .and_then(|saved| saved.original.as_mut())
+                {
+                    update_history(saved, true);
+                }
             }
+            src_studio.preview_structure.take();
+            src_studio.displaced_structure.take();
             if let Some(saved) = &mut src_studio.pre_apply_structure {
                 update_history(saved, true);
             }
@@ -1311,6 +1749,8 @@ impl App {
                 tab: dest_tab_id,
                 file_epoch: dest_epoch,
                 model: linked_model,
+                opened_from_drawing: origin.as_ref().is_some_and(|o| o.opened_from_drawing),
+                last_view: studio_view,
                 model_frame_order,
                 original_nuclei: Origin::nuclei(&structure),
                 original_bonds: bonds,
@@ -1326,7 +1766,7 @@ impl App {
                 plural(structure.atoms.len(), "atom", "atoms")
             )
         } else if origin.is_some() && target_index.is_none() {
-            "Source drawing no longer open. Sent to a new drawing.".into()
+            "Source drawing changed or closed. Sent to a new drawing.".into()
         } else if let Some(reason) = copy_reason {
             format!("{reason}. Inserted a separate 2D model.")
         } else if origin.as_ref().is_some_and(|o| o.model.is_some()) {

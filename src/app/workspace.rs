@@ -13,7 +13,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Theme, keyboard::Modifiers};
 use reshiki::bonds::BondPreset;
 use reshiki::typography::{Script, StyleChange};
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashSet};
 mod inspector_divider;
 
 #[cfg(test)]
@@ -67,8 +67,9 @@ impl App {
         })
     }
 
-    fn selection_has_atoms(&self) -> bool {
-        (self.tab.selected.iter()).any(|id| self.tab.doc.atom(*id).is_some())
+    pub(super) fn selection_has_atoms(&self) -> bool {
+        let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
+        self.tab.doc.atoms.iter().any(|a| selected.contains(&a.id))
     }
 
     pub(super) fn selection_summary(&self) -> String {
@@ -837,6 +838,11 @@ impl App {
         let name = crate::branding::NAME;
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
+        let search_label = if drawing {
+            "Search commands, structures and names"
+        } else {
+            "Search 3D Studio commands"
+        };
         let bar = row![
             hover_hint(
                 reshiki::accessibility::button(
@@ -873,13 +879,13 @@ impl App {
             ),
             icon_button(
                 Icon::Save,
-                keyed("Save", &Message::Save),
+                keyed(if drawing { "Save" } else { "Save structure and input setup" }, &Message::Save),
                 Some(Message::Save),
                 false
             ),
             icon_button(
                 Icon::SaveAs,
-                keyed(super::files::SAVE_AS, &Message::SaveAs),
+                keyed(if drawing { super::files::SAVE_AS } else { "Save structure and input setup as…" }, &Message::SaveAs),
                 Some(Message::SaveAs),
                 false
             ),
@@ -915,7 +921,7 @@ impl App {
             hover_hint(
                 reshiki::accessibility::button(
                     "header-search",
-                    format!("Search commands, structures and names; {search_keys}"),
+                    format!("{search_label}; {search_keys}"),
                     canvas(Glyph(Icon::Search, true)).width(24).height(24),
                 )
                 .width(36)
@@ -923,7 +929,7 @@ impl App {
                 .padding(6)
                 .style(control(self.commands.open))
                 .on_press(search.clone()),
-                keyed("Search commands, structures and names", &search),
+                keyed(search_label, &search),
                 tooltip::Position::Bottom,
             ),
             drawing.then(|| self.check_button()),
@@ -1684,12 +1690,18 @@ impl App {
     /// Depth appearance of a tilted drawing.
     fn depth_commands(&self) -> Vec<RowCommand> {
         use super::depth_appearance::Action;
+        let doc = &self.tab.doc;
+        // A flat drawing has no depth commands, regardless of selection.
+        if doc.depth_appearance.is_empty() && doc.atoms.iter().all(|a| a.depth == 0.) {
+            return vec![];
+        }
         let ids = self.depth_ids();
-        let shown = reshiki::depth_appearance::has(&self.tab.doc, &ids);
+        let shown = reshiki::depth_appearance::has(doc, &ids);
         if !shown
-            && !ids
+            && !doc
+                .atoms
                 .iter()
-                .any(|id| self.tab.doc.atom(*id).is_some_and(|a| a.depth != 0.))
+                .any(|a| a.depth != 0. && ids.binary_search(&a.id).is_ok())
         {
             return vec![];
         }
@@ -2697,6 +2709,7 @@ impl App {
         let header = row![tabs, history]
             .spacing(HISTORY_GAP)
             .align_y(iced::Alignment::Center);
+        let mut header = column![container(header).padding([6., SEGMENT_MARGIN])];
         let mut pinned = None;
         let body = match self.inspector_tab {
             _ if self.tube_bend_active() => self.tube_bend_panel(),
@@ -2707,7 +2720,12 @@ impl App {
             InspectorTab::DrawingStyle => self.drawing_style_panel(),
             InspectorTab::ThemeGenerator => self.theme_generator_panel(),
             InspectorTab::Properties if self.tab.joining.is_some() => self.join_panel(),
-            InspectorTab::Properties => self.properties_panel(),
+            InspectorTab::Properties => {
+                if let Some(action) = self.inspector_studio_action() {
+                    header = header.push(container(action).padding([2, 16]));
+                }
+                self.properties_panel()
+            }
             InspectorTab::IsotopeEnvelope => self.isotope_envelope_panel(),
             InspectorTab::Predict => {
                 let (body, transport) = self.predict_inspector_parts();
@@ -2733,7 +2751,7 @@ impl App {
             #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
             InspectorTab::Versions => Space::new().into(),
         };
-        let mut content = column![container(header).padding([6., SEGMENT_MARGIN])];
+        let mut content = column![header];
         // Keep each page's original header, scrolling body and composer below
         // the shared tabs; ordinary panels use the inspector scroll area.
         content = if matches!(

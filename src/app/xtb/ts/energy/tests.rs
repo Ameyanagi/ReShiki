@@ -2100,8 +2100,6 @@ mod execution {
     #[tokio::test]
     #[ignore = "Opt-in renderer check: needs a graphics adapter"]
     async fn completed_energy_follows_light_copies_and_keeps_its_card_summary() {
-        use crate::app::prompt::{Answer, Prompt};
-
         let ui = crate::app::xtb::ts::card::tests::ViewHarness::new().await;
         let (mut app, _) = App::new();
         app.tab.busy = false;
@@ -2144,14 +2142,11 @@ mod execution {
             full.iter()
                 .all(|result| !result.gradient_hartree_per_bohr.is_empty())
         );
-        let prompt = Prompt::LargeResults {
-            tab: app.tab.id,
-            epoch: app.tab.file_epoch,
-            bytes: app.tab.doc.science.file_bytes(),
-            lighter: Some((2, 0)),
-            then: Box::new(Message::Cancel),
-        };
-        let _ = app.xtb_size_answer(prompt, Answer::Save);
+        let mut lighter = app.tab.doc.clone();
+        assert_eq!(science::make_lighter(&mut lighter), 2);
+        app.xtb_follow_results(&lighter);
+        let before = std::mem::replace(&mut app.tab.doc, lighter);
+        app.changed(before);
         for (index, stored) in app.tab.doc.science.results.iter().enumerate() {
             assert!(!stored.keep_full);
             assert!(!Arc::ptr_eq(&stored.result, &full[index]));

@@ -507,6 +507,91 @@ fn both_placement_keeps_clear_space_between_another_molecule_and_its_model() {
 }
 
 #[test]
+fn mixed_displays_preserve_selection_order_and_hide_only_the_3d_sources() {
+    let (mut doc, ids, other) = shown(Display::ThreeD);
+    let mut second = Model3d::unfitted(
+        vec![Placed {
+            id: other,
+            xyz: [0.; 3],
+        }],
+        vec![],
+        ForceField::default(),
+    );
+    second.display = Display::Both;
+    doc.models.push(second);
+    assert_eq!(hidden_atom_ids(&doc), ids.iter().copied().collect());
+    assert_eq!(whole_molecule(&doc, &[other]), Some(vec![other]));
+    assert_eq!(whole_molecule(&doc, &[other, ids[0]]), None);
+    assert_eq!(whole_molecule(&doc, &[ids[1]]), None);
+    let reversed = [ids[2], ids[1], ids[0], ids[0]];
+    assert_eq!(whole_molecule(&doc, &reversed), Some(ids.clone()));
+    assert_eq!(whole_molecule(&doc, &ids), Some(ids.clone()));
+    doc.models[0].display = Display::Both;
+    assert!(hidden_atom_ids(&doc).is_empty());
+}
+
+#[test]
+fn large_model_membership_preserves_drawing_order_and_excludes_unlinked_positions() {
+    let mut doc = Document::default();
+    let outside = doc.add_atom("O", Point::new(-500., -500.));
+    let sites: Vec<_> = (0..128)
+        .map(|i| {
+            let p = Point::new((i % 16) as f32 * 30., (i / 16) as f32 * 30.);
+            Placed {
+                id: doc.add_atom("C", p),
+                xyz: [p.x, p.y, 0.],
+            }
+        })
+        .collect();
+    let mut model = Model3d::unfitted(sites, vec![], ForceField::default());
+    model.display = Display::ThreeD;
+    let mut selection = model.linked_atoms.clone();
+    selection.reverse();
+    doc.models.push(model);
+    let last = doc.add_atom("N", Point::new(900., 900.));
+    assert_eq!(
+        layout_bounds(&doc, &doc.models[0]),
+        Some((Point::default(), Point::new(450., 210.)))
+    );
+    assert!(only_shown(&doc, &selection));
+    selection.extend([last, outside, last]);
+    assert!(!only_shown(&doc, &selection));
+    assert_eq!(without_hidden(&doc, &selection), [last, outside, last]);
+    doc.models[0].display = Display::Both;
+    assert_eq!(without_hidden(&doc, &selection), selection);
+}
+
+#[test]
+fn large_drawing_moves_and_frame_moves_reach_only_their_selected_objects() {
+    let (mut doc, atoms, _) = shown(Display::Both);
+    let start = doc.atom(atoms[0]).unwrap().position;
+    let mut picked: Vec<_> = (0..128)
+        .map(|i| doc.add_atom("O", Point::new(i as f32, 500.)))
+        .collect();
+    let frame = doc.models[0].clone();
+    assert!(!shows_3d(&doc, &picked));
+    translate(&mut doc, &picked, Point::new(15., 30.));
+    resize(&mut doc, &picked, Point::default(), 2.);
+    assert_eq!(doc.models[0], frame);
+    picked.push(picked[0]);
+    doc.translate(&picked, 15., 30.);
+    assert_eq!(doc.atom(atoms[0]).unwrap().position, start);
+    assert_eq!(doc.atom(picked[0]).unwrap().position, Point::new(15., 530.));
+    assert_eq!(
+        doc.atom(picked[127]).unwrap().position,
+        Point::new(142., 530.)
+    );
+
+    picked.push(atoms[0]);
+    assert!(shows_3d(&doc, &picked));
+    translate(&mut doc, &picked, Point::new(20., 30.));
+    assert_eq!(doc.models[0].offset, frame.offset.offset(20., 30.));
+    resize(&mut doc, &picked, Point::default(), 2.);
+    assert_eq!(doc.models[0].size, frame.size * 2.);
+    assert_eq!(doc.atom(atoms[0]).unwrap().position, start);
+}
+
+#[test]
 fn selected_molecule_preserves_document_order_groups_and_ignored_nonatoms() {
     let (mut doc, atoms, other) = drawing();
     let note = doc.next_id();
@@ -710,6 +795,36 @@ fn chemical_edits_and_joined_components_preserve_stale_geometry() {
 }
 
 #[test]
+fn generated_bonds_follow_geometry_order_and_expand_only_fixed_anchors() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("N", Point::new(20., 0.));
+    let metal = doc.add_atom("Ru", Point::new(10., 20.));
+    let other = doc.add_atom("O", Point::new(100., 0.));
+    let h = doc.add_atom("H", Point::new(120., 0.));
+    doc.add_bond(b, a, 1, "plain");
+    doc.add_bond(other, h, 1, "plain");
+    let sites = [metal, a, b]
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| Placed {
+            id,
+            xyz: [i as f32, 0., 0.],
+        })
+        .collect();
+    let mut model = Model3d::unfitted(sites, vec![], ForceField::default());
+    model.freeze_generated(&doc);
+    let generated = model.generated.as_ref().unwrap();
+    assert_eq!(generated.elements, ["Ru", "C", "N"]);
+    assert_eq!(generated.bonds, [[2, 1]]);
+    let anchor =
+        crate::attachments::add(&mut doc, &[a, b], crate::attachments::Kind::MultiCenter).unwrap();
+    doc.add_bond(metal, anchor, 1, "plain");
+    model.sync_generated_chemistry(&doc);
+    assert_eq!(model.geometry_bonds(&doc), [[2, 1], [0, 1], [0, 2]]);
+}
+
+#[test]
 fn generated_haptic_models_keep_drawing_anchors_out_of_geometry_sources() {
     let mut doc = Document::default();
     let metal = doc.add_atom("Ru", Point::default());
@@ -765,6 +880,25 @@ fn generated_haptic_models_keep_drawing_anchors_out_of_geometry_sources() {
     let mut missing = doc.clone();
     missing.models[0].generated.as_mut().unwrap().sources[0] = None;
     assert!(missing.models[0].is_stale(&missing));
+}
+
+#[test]
+fn validation_rejects_duplicate_links_and_unlinked_geometry_or_drawing_atoms() {
+    let (mut doc, atoms, outside) = drawing();
+    doc.models[0].drawn = Some(Drawn::of(&doc, &doc.models[0]));
+    require_version(&mut doc);
+    validate(&doc).unwrap();
+
+    let mut duplicate = doc.clone();
+    duplicate.models[0].linked_atoms.push(atoms[0]);
+    assert!(validate(&duplicate).is_err());
+
+    let mut geometry = doc.clone();
+    geometry.models[0].generated.as_mut().unwrap().sources[0] = Some(outside);
+    assert!(validate(&geometry).is_err());
+
+    doc.models[0].drawn.as_mut().unwrap().atoms[0].0 = outside;
+    assert!(validate(&doc).is_err());
 }
 
 #[test]

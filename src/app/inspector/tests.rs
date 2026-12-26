@@ -244,6 +244,35 @@ fn collapsed_sections_do_not_build_hidden_content() {
 }
 
 #[test]
+fn compact_arrange_skips_grouping_and_full_controls_follow_selection_and_history() {
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::default();
+    app.tab.busy = false;
+    let a = app.tab.doc.add_atom("C", Default::default());
+    let b = app
+        .tab
+        .doc
+        .add_atom("O", reshiki::document::Point::new(40., 0.));
+    let c = app
+        .tab
+        .doc
+        .add_atom("N", reshiki::document::Point::new(100., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.tab.selected = vec![a, b];
+    drop(app.arrange_group(0., true));
+    assert!(app.tab.inspector_ui.alignment.borrow().is_none());
+    drop(app.arrange_group(0., false));
+    assert_eq!(app.alignment_count(), 1);
+    app.tab.selected = vec![a, c];
+    assert_eq!(app.alignment_count(), 2);
+    let _ = app.update(Message::Group);
+    assert_eq!(app.alignment_count(), 1);
+    let _ = app.update(Message::Undo);
+    app.tab.selected = vec![a, c];
+    assert_eq!(app.alignment_count(), 2);
+}
+
+#[test]
 fn selection_summary_and_alignment_keep_group_and_point_semantics() {
     let (mut app, _) = App::new();
     app.tab.doc = Document::default();
@@ -1678,6 +1707,7 @@ async fn export_destinations_are_visible_without_opening_sections_and_keep_their
     let nodes = &collect.snapshot().nodes;
     for id in [
         "export-copy-office",
+        "export-publication-copy",
         "export-figure-format",
         "export-figure",
         "export-chemical-format",
@@ -1718,6 +1748,10 @@ async fn export_destinations_are_visible_without_opening_sections_and_keep_their
         assert!(matches!(
             activate(&mut ui, "export-copy-office"),
             Some(Message::CopyForOffice)
+        ));
+        assert!(matches!(
+            activate(&mut ui, "export-publication-copy"),
+            Some(Message::InspectorAction(Action::PublicationCopy))
         ));
     }
     assert!(matches!(

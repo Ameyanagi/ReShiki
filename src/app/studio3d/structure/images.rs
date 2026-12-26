@@ -52,6 +52,18 @@ pub(super) struct BondedNeighbor {
     pub valence_units: u32,
 }
 
+impl BondedNeighbor {
+    pub(super) fn direct(index: usize, delta: [f64; 3], order: u8, second: bool) -> Self {
+        Self {
+            index,
+            delta,
+            image: [0; 3],
+            order,
+            valence_units: reshiki::bonds::valence_units(order, second),
+        }
+    }
+}
+
 impl Structure {
     /// Use the displayed bond network for both valence and coordination.
     /// Resolve only the incident pairs when the cell has no stored images.
@@ -109,11 +121,8 @@ impl Structure {
                     delta = add3(delta, cell.cartesian(offset.map(f64::from)));
                 }
                 neighbors.push(BondedNeighbor {
-                    index: to,
-                    delta,
                     image: offset,
-                    order,
-                    valence_units: reshiki::bonds::valence_units(order, second),
+                    ..BondedNeighbor::direct(to, delta, order, second)
                 });
             }
         };

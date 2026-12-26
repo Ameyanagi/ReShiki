@@ -322,7 +322,7 @@ impl XtbMethod {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComputeTask {
     SinglePoint,
     GeometryOpt,
@@ -878,16 +878,11 @@ impl TrajectoryFrame {
         if self.coords.is_empty() || self.coords.len() != start.coords.len() {
             return None;
         }
-        let minimum_image = reshiki::materials3d::minimum_image_search(Some(cell.vectors));
+        let displacement = cell.site_displacements_from(initial);
         let mut sum_sq = 0.;
         let mut max = 0_f64;
         for (&now, &old) in self.coords.iter().zip(&start.coords) {
-            let reference = if cell == initial {
-                old
-            } else {
-                cell.cartesian(initial.fractional(old)?)
-            };
-            let d = len3(minimum_image(sub3(now, reference)));
+            let d = len3(displacement(now, old)?);
             sum_sq += d * d;
             max = max.max(d);
         }
@@ -943,8 +938,26 @@ impl ComputeResult {
         if self.task == ComputeTask::Neb {
             format!("image {}", index + 1)
         } else {
-            format!("frame {index}")
+            format!("frame {}", index + 1)
         }
+    }
+
+    pub(super) fn frame_position(&self) -> String {
+        let kind = if self.task == ComputeTask::Neb {
+            "Image"
+        } else {
+            "Frame"
+        };
+        format!("{kind} {} of {}", self.active_frame + 1, self.frames.len())
+    }
+
+    pub(super) fn frame_status(&self) -> String {
+        let state = if self.applied_frame == Some(self.active_frame) {
+            "Applied"
+        } else {
+            "Preview"
+        };
+        format!("{} · {state}", self.frame_position())
     }
 
     pub(super) fn is_local_preview(&self) -> bool {

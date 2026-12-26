@@ -50,9 +50,16 @@ seen a little from above); otherwise a slight tilt off looking down _c_ or
 down the body diagonal, as for a rhombohedral primitive cell. Rutile's Ti no
 longer sits behind O. The drawing is at the theme’s molecular scale (1.54 Å per bond
 length) or larger, so the shortest cell edge is at least 8 label heights and
-a bond between two labels, as CO₂'s C=O, at least 2.4. A plain XYZ file
-without a cell opens as a 3D model. If atom labels still overlap in the best
-view, an import note suggests **Look along** or **Show as 3D**; all labels stay.
+a bond between two labels, as CO₂'s C=O, at least 2.4. If crystal labels
+still overlap, an import note suggests **Look along** or **Show as 3D**.
+All labels stay in the drawing.
+
+A plain XYZ file without a cell opens as a 3D model. For small molecules
+with explicit hydrogens, ReShiki can tilt the opening view to separate
+the labels in 2D. This adjustment applies to molecules of up to 128 atoms
+and skips coordination metals. A terminal H label can sit slightly farther
+along a short projected bond to leave room for the line. The atom positions
+and distances in the 3D model stay unchanged.
 
 **Show as 3D** shows the model in that same view: drag inside the frame to turn
 it, double-click to come back to the opening view, and use **Properties → 3D
@@ -221,7 +228,33 @@ Right-click an atom or bond in a drawing, or a 3D frame, and choose
 drawing, Studio adds the implicit and fixed-count hydrogens to their parent
 atoms. Hydrogens already drawn as atoms keep their identities and isotope
 labels. Check the approximate starting geometry before calculating.
-The inspector also offers **Open in ReShiki 3D…**.
+In Properties, **Edit in 3D** stays below the tabs as you scroll, whether
+the molecule is shown in 2D, 3D or both.
+
+Choose **Edit in 3D** again to return to the same linked tab with its
+constraints, calculations and Undo history intact. Picking an atom, a
+bond or part of the molecule in the drawing selects the matching atoms
+in Studio. If any are missing, Studio clears the selection. Opening a
+3D frame or a whole molecule keeps your previous Studio selection.
+A changed source opens separately so you can keep working on either version.
+Studio starts in Select mode when you return through the drawing.
+The header switch takes you between a drawing and its linked Studio tab.
+If several Studio tabs link to the drawing, it prefers the last Studio tab
+you used when that tab belongs to the drawing.
+A standalone Studio document stays independent of tabs opened from
+the drawing.
+
+If you changed an element, added an atom or changed a bond in 2D,
+Studio builds a new starting geometry from the current drawing.
+Review the geometry and relax it before using it in a calculation.
+The old model remains in the drawing until you apply the update.
+
+To start from scratch, press **⌘K** on Mac or **Ctrl+K** elsewhere,
+then choose **New blank Studio**. The tab opens on an empty black canvas.
+Choose an element on the left, then click the canvas or use the placement
+button to put it at the origin. **Starter structure…** and **Import…**
+are in the top toolbar. The moon button at the bottom switches to a light
+canvas.
 Each saved Studio document has its own tab, save path and Undo history.
 On desktop, reopening the same file takes you to its existing tab with
 your edits intact. **File → Open** brings the document to the front.
@@ -240,7 +273,9 @@ Choose **Update 2D model** to apply edits to the drawing. You can add,
 remove or replace atoms and fragments in an ordinary linked molecule.
 Existing atoms keep their drawing positions. The first update of a flat
 molecule adds a 3D view beside it, linked to the same atoms. Undo in the
-drawing reverses the update in one step.
+drawing reverses the update in one step. If you selected another molecule
+while Studio was open, the drawing selects the updated molecule and
+brings it into view.
 
 If you froze atoms or set a distance, angle or dihedral constraint, save
 the **Studio file** as well. **Send to 2D** and **Update 2D model** keep
@@ -249,6 +284,14 @@ the same frozen atoms and constraints. Studio shows a reminder next to
 the transfer button and again in the drawing after a successful transfer.
 
 ![Save reminder beside Update 2D model](images/studio-transfer-reminder/both-update.png)
+
+If you change the model style, lighting or rotation in the drawing,
+Studio keeps those choices when you send geometry back. Changing a
+setting in Studio updates that setting in the drawing.
+
+If you undo the first update in the drawing, Studio shows **Send 2D copy**
+while the linked model is missing. Redo in the drawing restores the link
+if you have not sent a copy.
 
 Studio inserts a separate model if the source chemistry, hydrogen
 attachments, coordinates or cell have changed in the drawing. It also
@@ -270,8 +313,9 @@ If you make a molecule with implicit hydrogens periodic, Studio inserts
 a separate model with explicit hydrogen sites.
 
 If you closed or replaced the source drawing, Studio sends the result to
-a new drawing. A standalone Studio uses the first open drawing tab, or
-creates one if none is open.
+a new drawing. A standalone Studio sends to the last drawing you used.
+If that drawing is unavailable, it uses the nearest drawing tab or creates
+one when none are open. Hover over **Send to 2D** to check the destination.
 
 When atoms overlap in a molecule’s XY projection, **Send to 2D** tries
 other viewing angles and can increase the drawing scale. The attached
@@ -454,6 +498,14 @@ Supercells, slabs and interfaces use the same 10,000-atom frame size.
 Keep the same atoms, isotopes and periodicity in each frame. Cell dimensions
 can change. Use finite values for coordinates and cell vectors.
 
+Step through the trajectory in **Compute**. Measurements follow the visible
+frame. **Save** and **Send to 2D** use the working structure. Choose
+**Apply this frame** (or **Apply this image** for NEB) to use the preview
+for editing, or **Return to working structure** to leave it unchanged.
+After aligning frames, apply the frame again to use the aligned coordinates.
+To keep the whole trajectory, use **Input → Export trajectory (.xyz)**.
+The export includes available cell vectors, isotope labels, energies and forces.
+
 Single structures and trajectories both retain isotope labels such as
 `D`, `T` and `13C`. The formula, Atoms table and Studio atom labels show
 the isotopes. Studio uses the labelled masses for density and the
@@ -473,6 +525,18 @@ For crystals, **RMS shift (PBC)** measures each atom’s shortest displacement
 from its starting fractional position in the selected cell. This excludes
 uniform cell deformation and does not accumulate motion across successive
 frames.
+
+**Analyze → Structure Overlay & RMSD** uses the same rule for crystals.
+Choose a reference with a unit cell and the same atoms in the same order.
+The ghost shows the nearest copy of each reference site. For molecules,
+choose a reference without a unit cell to fit the two poses by rotation
+and translation. Hiding hydrogens also hides their bonds in the ghost.
+
+**Export GIF** and **PNG sequence** in Analyze keep the same camera scale
+throughout the animation. For vibrations, choose the mode and amplitude in
+Compute first. Longer trajectories use 60 evenly spaced frames, including
+both endpoints. Without a vibration or trajectory, the turntable rotates
+around the vertical axis of the current view.
 
 **Apply cell** keeps fractional positions, bond orders and the full
 precision of cell parameters you leave untouched. Applying the unchanged
@@ -532,7 +596,27 @@ Save a Studio document to remember which atoms you placed with the
 adsorbate tool. Desktop **Save As** suggests a `.rsk3d` filename and
 keeps the counts in formulas such as `C6H18LuO3P`. Studio also opens and
 saves `.rsk3d.json`, the default for browser downloads. Both extensions
-use the same JSON format.
+use the same JSON format. Studio saves the working structure and input
+settings, including the calculation task, force threshold, step count and
+temperature. Worker commands, device preferences and local paths stay on
+this machine. Export a trajectory separately to keep every frame.
+
+When you switch between **Molecule** and **Periodic**, Studio remembers
+the input program for each mode while the tab is open. For example, if
+you choose ORCA for a molecule and QE for its unit cell, switching back
+to **Molecule** restores ORCA. ASE / MLIP and extXYZ work in both modes
+and stay selected. The file stores the active choice.
+
+On desktop, **Save** checks whether the Studio file has changed on disk
+since you opened or last saved it. If it has, Studio leaves both versions
+intact. Choose **Save As** and a different name to keep your edits.
+
+In a browser, **Save** updates a file opened with write access. With
+another file open through the browser picker, **Save As** offers a download
+to protect the other file. Downloads also work in browsers without write
+access. Check that you have the downloaded copy before discarding changes.
+The tab stays open and keeps its unsaved edits. If the page saves only
+drawings, use **Save As** to keep a local Studio copy.
 
 Smart Select, Auto-bond, placement and site markers
 use this information even when one adsorbate has more atoms than the
@@ -829,8 +913,12 @@ separate choices for molecules and periodic cells in each tab.
 
 ### Exporting a calculation
 
-In the desktop app, use **Input → Preview & Export → Save bundle**
-when a calculation produces several files. Choose a new folder for
+Long input files show 100 lines at a time. Use **Previous** and **Next**
+to review the other pages. Copy and Save include the entire file.
+
+Use **Input → Preview & Export → Save bundle** when a calculation
+produces several files. The browser downloads a ZIP archive. On desktop,
+choose a new folder for
 each run. If a file would be replaced, Studio names it and leaves
 the folder untouched. For VASP, an existing `POSCAR` or a numbered
 endpoint such as `06_POSCAR` also blocks the export, even if the new
@@ -842,7 +930,9 @@ a singlet for an even electron count or a doublet for an odd count.
 Check the spin state before running the calculation. If you enter a
 charge, Auto uses that charge to suggest the multiplicity. Explicit
 values survive edits, Undo and Redo. Clear a field to restore Auto.
-Opening a file or loading a preset resets both fields to Auto.
+Studio documents restore saved overrides. Importing new coordinates or
+loading a preset starts with Auto. Undoing a replacement also restores
+the previous input format, charge and multiplicity.
 These overrides apply only to molecular input exports. Calculations
 started in **Compute** use the structure's formal charges.
 
@@ -890,6 +980,15 @@ run the calculation. Studio disables direct SSH submission for VASP and QE
 because the exported files omit these potentials. If an input is invalid,
 fix the reported error before copying a new script. The previous clipboard
 contents stay in place.
+
+In the browser you can copy the script. Exporting a batch project, submitting
+via SSH and polling the queue require the desktop app.
+
+For supported molecular inputs, **Submit via SSH** stays disabled in that
+tab until the scheduler responds or the request fails. **Poll queue** keeps
+the last submission response visible. Closing a tab does not cancel remote
+work. If the tab closes before the response arrives, check the status bar
+for the first line of the response.
 
 Both formats require an explicit unit cell for **Cell + ions**. For a
 relaxation, VASP uses the force limit in eV/Å. Studio converts that

@@ -1,4 +1,4 @@
-use super::{Job, Message, Pending};
+use super::{Job, Message, Pending, document_tab::TabId};
 use crate::session::Host;
 use iced::Task;
 use reshiki::engine::Request;
@@ -761,14 +761,51 @@ pub enum Prepared {
     Studio3d(String),
     #[cfg(target_arch = "wasm32")]
     Browser {
-        handle: wasm_bindgen::JsValue,
-        duplicate: Option<super::document_tab::TabId>,
+        file: BrowserFile,
         prepared: Box<Prepared>,
     },
 }
 
+/// The ownership check is asynchronous. Only apply it while the same tabs
+/// still hold the same handles, otherwise a concurrent open can claim the file.
+#[cfg(target_arch = "wasm32")]
 #[derive(Debug, Clone)]
-pub struct Saved {
+pub(crate) struct BrowserFile {
+    handle: wasm_bindgen::JsValue,
+    checked: Vec<(TabId, wasm_bindgen::JsValue)>,
+    duplicate: Option<TabId>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BrowserFile {
+    pub(super) async fn check(
+        handle: wasm_bindgen::JsValue,
+        checked: Vec<(TabId, wasm_bindgen::JsValue)>,
+    ) -> Result<Self, String> {
+        let duplicate = browser_owner(&handle, checked.clone(), crate::web::same_entry).await?;
+        Ok(Self {
+            handle,
+            checked,
+            duplicate,
+        })
+    }
+
+    pub(super) fn recheck(
+        &self,
+        current: Vec<(TabId, wasm_bindgen::JsValue)>,
+    ) -> Option<impl std::future::Future<Output = Result<Self, String>> + use<>> {
+        (self.checked != current).then(|| Self::check(self.handle.clone(), current))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Saved {
+    Written(Written),
+    Conflict(TabId),
+}
+
+#[derive(Debug, Clone)]
+pub struct Written {
     pub path: PathBuf,
     #[cfg(not(target_arch = "wasm32"))]
     fingerprint: Option<watch::Fingerprint>,
@@ -791,12 +828,12 @@ pub struct Saved {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 impl<T: Into<PathBuf>> From<T> for Saved {
     fn from(path: T) -> Self {
-        Self {
+        Self::Written(Written {
             path: path.into(),
             history: None,
             fingerprint: None,
             warnings: Vec::new(),
-        }
+        })
     }
 }
 
@@ -806,7 +843,7 @@ pub type Opened = Option<(PathBuf, Result<Prepared, String>)>;
 #[cfg(target_arch = "wasm32")]
 pub(super) const OPENING: &str = "Opening…";
 
-/// Ex file commands use native drawings, retaining an explicit native suffix.
+/// Native downloads and named saves retain an explicit native suffix.
 pub(super) fn native_drawing_name(name: &str) -> String {
     if std::path::Path::new(name)
         .extension()
@@ -1350,6 +1387,20 @@ pub(super) fn open_dialog(
     })
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) async fn browser_owner<H>(
+    handle: &H,
+    handles: Vec<(TabId, H)>,
+    same_entry: impl AsyncFn(&H, &H) -> Result<bool, String>,
+) -> Result<Option<TabId>, String> {
+    for (id, other) in handles {
+        if same_entry(handle, &other).await? {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
 /// Opens read files as tabs in this order, or reports why they could not be read.
 pub(super) fn open_picked(
     files: Result<Vec<Picked>, String>,
@@ -1397,16 +1448,8 @@ pub(super) fn open_picked(
                                     | Prepared::Cube(..)
                             ) =>
                         {
-                            let mut duplicate = None;
-                            for (id, other) in handles {
-                                if crate::web::same_entry(&handle, &other).await {
-                                    duplicate = Some(id);
-                                    break;
-                                }
-                            }
-                            Ok(Prepared::Browser {
-                                handle,
-                                duplicate,
+                            BrowserFile::check(handle, handles).await.map(|file| Prepared::Browser {
+                                file,
                                 prepared: Box::new(prepared),
                             })
                         }
@@ -1707,7 +1750,7 @@ impl super::App {
         let mut result = result;
         #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let written = match &mut result {
-            Ok(Some(saved)) if epoch == self.tab.file_epoch => {
+            Ok(Some(Saved::Written(saved))) if epoch == self.tab.file_epoch => {
                 // Before a close, count the write as unsent so it asks whether to send it.
                 self.github_unread(&saved.path);
                 saved
@@ -1718,7 +1761,7 @@ impl super::App {
             _ => None,
         };
         #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
-        let saved = matches!(&result, Ok(Some(_))) && epoch == self.tab.file_epoch;
+        let saved = matches!(&result, Ok(Some(Saved::Written(_)))) && epoch == self.tab.file_epoch;
         let task = self.drawing_saved(epoch, snapshot, result);
         #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let task = iced::Task::batch([task, self.github_saved(saved, written)]);
@@ -1732,20 +1775,28 @@ impl super::App {
         result: Result<Option<Saved>, String>,
     ) -> iced::Task<super::Message> {
         self.file_io.saving = false;
+        self.file_io.saving_tab = None;
         let snapshot = *snapshot;
         // The write still releases the serial save slot, but its dialog and
         // error belong to the document that started it.
         if epoch != self.tab.file_epoch {
             return iced::Task::none();
         }
-        if !matches!(&result, Ok(Some(_))) {
+        if !matches!(&result, Ok(Some(Saved::Written(_)))) {
             self.office.closing.retain(|id| *id != self.tab.id);
         }
         if result.is_err() {
             self.cancel_close();
         }
         match result {
-            Ok(Some(saved)) => {
+            Ok(Some(Saved::Conflict(owner))) => {
+                self.cancel_close();
+                self.pending = None;
+                self.status = "File already open in another tab · Choose a different name".into();
+                self.error = true;
+                self.save_conflict(owner);
+            }
+            Ok(Some(Saved::Written(saved))) => {
                 #[cfg(target_arch = "wasm32")]
                 let path = {
                     // The page keeps the drawing; the tab keeps its name.
@@ -1874,12 +1925,29 @@ impl super::App {
         let calculation = matches!(&result, Ok(Prepared::Calculation(_)));
         match result {
             #[cfg(target_arch = "wasm32")]
-            Ok(Prepared::Browser {
-                handle,
-                duplicate,
-                prepared,
-            }) => {
+            Ok(Prepared::Browser { file, prepared }) => {
+                if let Some(check) = file.recheck(self.browser_file_handles()) {
+                    return Task::perform(
+                        async move {
+                            let result =
+                                check.await.map(|file| Prepared::Browser { file, prepared });
+                            Some((path, result))
+                        },
+                        Message::FilePrepared,
+                    );
+                }
+                let BrowserFile {
+                    handle, duplicate, ..
+                } = file;
                 if self.open_browser_duplicate(duplicate) {
+                    return Task::none();
+                }
+                // An import may complete in the background. Only the new
+                // tab owns the handle, and only after a successful parse.
+                if let Prepared::Studio3d(text) = *prepared {
+                    if let Some(tab) = self.open_studio3d_from_file(path, text) {
+                        tab.file_handle = Some(handle);
+                    }
                     return Task::none();
                 }
                 let task = self.file_prepared(Some((path, Ok(*prepared))));
@@ -2289,8 +2357,30 @@ impl super::App {
         )
     }
 
+    // showSaveFilePicker can truncate its selection before returning the
+    // handle. We cannot check isSameEntry first, so offer a download when
+    // another open document could be overwritten by the picker itself.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn can_pick_save_target(&self) -> bool {
+        crate::web::can_save_file()
+            && !self
+                .tabs
+                .background
+                .iter()
+                .any(|tab| tab.file_handle.is_some())
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(super) fn save_download(&mut self, name: String) -> Task<Message> {
+        if self.active_is_studio3d() {
+            let name = name.trim();
+            let name = if super::studio3d::is_studio3d_path(std::path::Path::new(name)) {
+                name.to_owned()
+            } else {
+                format!("{name}.rsk3d.json")
+            };
+            return self.save_studio3d_document(true, Some(name));
+        }
         self.save_drawing_to(
             true,
             None,
@@ -2371,10 +2461,12 @@ impl super::App {
             (callback, details)
         });
         #[cfg(target_arch = "wasm32")]
+        let can_pick = self.can_pick_save_target();
+        #[cfg(target_arch = "wasm32")]
         if hosted.is_none()
             && download_name.is_none()
-            && !crate::web::can_save_file()
-            && (save_as || path.is_none())
+            && !can_pick
+            && (save_as || path.is_none() || self.tab.file_handle.is_none())
         {
             self.prompt = Some(super::prompt::Prompt::Download {
                 name: suggested_name,
@@ -2400,6 +2492,13 @@ impl super::App {
             zoom: self.tab.camera.zoom,
         });
         let epoch = self.tab.file_epoch;
+        let tab = self.tab.id;
+        #[cfg(not(target_arch = "wasm32"))]
+        let open_paths = self.open_file_paths();
+        #[cfg(target_arch = "wasm32")]
+        let mut handles = self.browser_file_handles();
+        #[cfg(target_arch = "wasm32")]
+        handles.retain(|(id, _)| *id != tab);
         #[cfg(target_arch = "wasm32")]
         let handle = if !save_as && path.is_some() {
             self.tab.file_handle.clone()
@@ -2417,16 +2516,21 @@ impl super::App {
                         let path = PathBuf::from(&details.name);
                         let bytes = bytes.await?;
                         let kept = crate::web::host_save(&callback, &bytes, details).await?;
-                        return Ok(kept.then_some(Saved {
+                        return Ok(kept.then_some(Saved::Written(Written {
                             path,
                             handle: None,
                             hosted: true,
-                        }));
+                        })));
                     }
                     let handle = if let Some(handle) = handle {
                         Some(handle)
-                    } else if download_name.is_none() && crate::web::can_save_file() {
-                        let Some(handle) = crate::web::save_file_picker(&suggested_name).await?
+                    } else if download_name.is_none() && can_pick {
+                        let Some(handle) = crate::web::save_file_picker(
+                            &native_drawing_name(&suggested_name),
+                            "ReShiki drawing",
+                            reshiki::compatibility::NATIVE_EXTENSIONS,
+                        )
+                        .await?
                         else {
                             return Ok(None);
                         };
@@ -2439,18 +2543,25 @@ impl super::App {
                     }
                     let path = if let Some(handle) = &handle {
                         use wasm_bindgen::JsValue;
-                        js_sys::Reflect::get(handle, &JsValue::from_str("name"))
+                        if let Some(owner) =
+                            browser_owner(handle, handles, crate::web::same_entry).await?
+                        {
+                            return Ok(Some(Saved::Conflict(owner)));
+                        }
+                        let name = js_sys::Reflect::get(handle, &JsValue::from_str("name"))
                             .ok()
                             .and_then(|name| name.as_string())
-                            .map(PathBuf::from)
-                            .ok_or("The save file has no name")?
+                            .ok_or("The save file has no name")?;
+                        if native_drawing_name(&name) != name {
+                            return Err(
+                                "Choose a file name ending in .rsk to save the drawing".into()
+                            );
+                        }
+                        PathBuf::from(name)
                     } else {
-                        reshiki::storage::with_default_extension(
-                            std::path::Path::new(
-                                download_name.as_deref().unwrap_or(&suggested_name),
-                            ),
-                            reshiki::compatibility::NATIVE_EXTENSION,
-                        )
+                        PathBuf::from(native_drawing_name(
+                            download_name.as_deref().unwrap_or(&suggested_name).trim(),
+                        ))
                     };
                     let bytes = bytes.await?;
                     if let Some(handle) = &handle {
@@ -2458,11 +2569,11 @@ impl super::App {
                     } else {
                         write(&path, &bytes)?;
                     }
-                    Ok(Some(Saved {
+                    Ok(Some(Saved::Written(Written {
                         path,
                         handle,
                         hosted: false,
-                    }))
+                    })))
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -2481,6 +2592,12 @@ impl super::App {
                         .as_ref()
                         .filter(|binding| binding.same_path(&path))
                         .map_or(path.clone(), |binding| binding.path.clone());
+                    if let Some((owner, _)) = open_paths
+                        .into_iter()
+                        .find(|(id, other)| *id != tab && crate::session::same_file(other, &path))
+                    {
+                        return Ok(Some(Saved::Conflict(owner)));
+                    }
                     // A drawing kept in a GitHub repository is shared: each
                     // person's view stays out of its commits and versions.
                     #[cfg(not(feature = "desktop-lite"))]
@@ -2549,7 +2666,7 @@ impl super::App {
                             Some(doc) => doc.file_json(),
                             None => Ok(bytes),
                         });
-                        Ok(Saved {
+                        Ok(Written {
                             path,
                             fingerprint,
                             history,
@@ -2558,7 +2675,7 @@ impl super::App {
                     })
                     .await
                     .map_err(|error| error.to_string())??;
-                    Ok(Some(saved))
+                    Ok(Some(Saved::Written(saved)))
                 }
             },
             move |result| {

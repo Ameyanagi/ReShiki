@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn single_hover_matches_full_markers_for_visible_and_hidden_atoms() {
+    use reshiki::models3d::Display;
+    for display in [Display::Both, Display::ThreeD] {
+        let (mut doc, _, other) = crate::canvas::tilt::shown(display);
+        doc.contract(&other, "CN", "NC").unwrap();
+        for id in doc.all_ids().into_iter().chain([u64::MAX]) {
+            assert_eq!(
+                Markers::hover(&doc, &[id]),
+                Markers::build(&doc, &[id], false, &[])
+            );
+        }
+    }
+}
+
+#[test]
 fn indexed_markers_preserve_document_and_selection_order_and_abbreviation_visibility() {
     let doc: Document = serde_json::from_str(include_str!(
         "../../../assets/examples/shortcut-examples.rsk"

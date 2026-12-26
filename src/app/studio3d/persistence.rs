@@ -1,10 +1,14 @@
 //! Studio document ownership, recovery, coordinate imports and input file exports.
-#[cfg(not(target_arch = "wasm32"))]
-use super::Action;
 use super::{
-    App, Camera3d, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio,
-    StudioDocument, TabId, compute::TrajectoryFrame, is_studio3d_path, plural,
+    Action, ComputeConfig, InputConfig,
+    input::{GeneratedFile, safe_stem},
 };
+use super::{
+    App, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio, StudioDocument,
+    TabId, compute::TrajectoryFrame, is_studio3d_path, plural,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::app::files::watch;
 use iced::Task;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +17,12 @@ mod bundle_tests;
 
 #[derive(Debug, Clone)]
 pub(crate) enum StudioImport {
-    Native(PathBuf, String),
+    Native {
+        path: PathBuf,
+        text: String,
+        #[cfg(target_arch = "wasm32")]
+        browser: Option<crate::app::files::BrowserFile>,
+    },
     Cif(super::cif::File),
     Coordinates(Box<ImportedCoordinates>),
 }
@@ -39,7 +48,7 @@ fn import_limit(path: &Path) -> u64 {
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(super) fn prepare_import(
+pub(in crate::app) fn prepare_import(
     path: PathBuf,
     contents: impl Into<Vec<u8>>,
 ) -> Result<StudioImport, String> {
@@ -54,7 +63,12 @@ pub(super) fn prepare_import(
     }
     let text = String::from_utf8(bytes).map_err(|e| format!("{name} is not UTF-8 text: {e}"))?;
     if is_studio3d_path(&path) {
-        return Ok(StudioImport::Native(path, text));
+        return Ok(StudioImport::Native {
+            path,
+            text,
+            #[cfg(target_arch = "wasm32")]
+            browser: None,
+        });
     }
     let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
     if format == "cif" {
@@ -81,30 +95,91 @@ pub(super) fn prepare_import(
     })))
 }
 
+/// Only the parameters used by input generation travel with a structure.
+/// Worker commands, device choices and local paths belong to this machine.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct InputSetup {
+    input: InputConfig,
+    task: ComputeTask,
+    fmax: String,
+    steps: String,
+    temperature: String,
+}
+
+impl InputSetup {
+    pub(super) fn capture(input: &InputConfig, compute: &ComputeConfig) -> Self {
+        Self {
+            input: input.clone(),
+            task: compute.task,
+            fmax: compute.fmax_input.clone(),
+            steps: compute.steps_input.clone(),
+            temperature: compute.temp_k_input.clone(),
+        }
+    }
+
+    pub(super) fn matches(&self, input: &InputConfig, compute: &ComputeConfig) -> bool {
+        &self.input == input
+            && self.task == compute.task
+            && self.fmax == compute.fmax_input
+            && self.steps == compute.steps_input
+            && self.temperature == compute.temp_k_input
+    }
+}
+
+impl StudioDocument {
+    fn into_studio(self) -> Studio {
+        let mut studio = Studio::new(None, self.structure, None, None, self.repeat);
+        studio.copy_opacity = self.copy_opacity;
+        studio.render_style = self.render_style;
+        studio.look = self.look;
+        studio.show_cell = self.show_cell;
+        studio.show_polyhedra = self.show_polyhedra;
+        if let Some(setup) = self.setup {
+            studio.input = setup.input;
+            studio.compute.task = setup.task;
+            studio.compute.fmax_input = setup.fmax;
+            studio.compute.steps_input = setup.steps;
+            studio.compute.temp_k_input = setup.temperature;
+            studio.mark_saved();
+        }
+        studio
+    }
+}
+
+impl Studio {
+    pub(super) fn suggested_filename(&self) -> String {
+        self.saved_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .or(self.recovered_name.as_deref())
+            .filter(|name| is_studio3d_path(Path::new(name)))
+            .map_or_else(
+                || App::studio3d_default_filename(&self.structure.name),
+                str::to_owned,
+            )
+    }
+}
+
 impl App {
     /// Restore a 3D Studio tab from an autosaved recovery snapshot.
     pub(in crate::app) fn restore_studio3d_candidate(
         &mut self,
-        json: &str,
+        doc: StudioDocument,
         source: Option<&std::path::Path>,
         original: reshiki::recovery::Source,
-    ) -> bool {
-        if crate::branding::LITE {
-            return false;
-        }
-        let Ok(doc) = StudioDocument::from_json(json) else {
-            return false;
-        };
-        let mut studio = Studio::new(None, doc.structure, None, None, doc.repeat);
-        studio.copy_opacity = doc.copy_opacity;
-        studio.show_cell = doc.show_cell;
-        studio.show_polyhedra = doc.show_polyhedra;
+    ) {
+        let mut studio = doc.into_studio();
         // Recovered unsaved work must remain dirty until explicitly saved.
         studio.saved_state_id = 0;
-        let base_name = source
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| studio.title_name().to_owned());
+        studio.recovered_name = source
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned());
+        let base_name = studio
+            .recovered_name
+            .as_deref()
+            .unwrap_or_else(|| studio.title_name())
+            .to_owned();
         studio.status = format!("Recovered {base_name}");
         self.target_tab();
         self.tab.path = None;
@@ -114,14 +189,13 @@ impl App {
         self.tab.revision = self.tab.revision.wrapping_add(1);
         self.recover_candidate(original);
         self.tab.forget_unsaved();
-        true
     }
 
     pub(in crate::app) fn finish_studio3d_save(
         &mut self,
         tab_id: TabId,
         saved_state_id: u64,
-        result: Result<Option<PathBuf>, String>,
+        result: Result<Option<super::StudioSave>, String>,
     ) -> Task<Message> {
         self.file_io.saving = false;
         self.file_io.saving_tab = None;
@@ -131,16 +205,34 @@ impl App {
                 if asked == tab_id
         );
         let tab_is_front = self.tab.id == tab_id;
+        let setup = self
+            .studio3d_for_tab_mut(tab_id)
+            .and_then(|s| s.saving_setup.take());
         match result {
             Ok(Some(path)) => {
+                #[cfg(target_arch = "wasm32")]
+                let (path, handle) = path;
+                #[cfg(not(target_arch = "wasm32"))]
+                let (path, fingerprint) = path;
                 let mut tab_clean = false;
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
                     studio.saved_path = Some(path.clone());
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        studio.saved_fingerprint = Some(fingerprint);
+                    }
                     studio.saved_state_id = saved_state_id;
+                    if let Some(setup) = setup {
+                        studio.saved_setup = setup;
+                    }
                     studio.status = format!("Saved {}", path.display());
                     tab_clean = !studio.is_dirty();
                 }
                 self.in_tab(tab_id, |app| {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        app.tab.file_handle = Some(handle);
+                    }
                     app.tab.forget_unsaved();
                     if tab_clean {
                         app.clear_recovery();
@@ -189,9 +281,13 @@ impl App {
 
     /// A native document owns its save path, draft and history, including
     /// when opened through the Studio import picker.
-    pub(in crate::app) fn open_studio3d_from_file(&mut self, path: PathBuf, text: String) {
+    pub(in crate::app) fn open_studio3d_from_file(
+        &mut self,
+        path: PathBuf,
+        text: String,
+    ) -> Option<&mut super::DocumentTab> {
         if crate::branding::LITE {
-            return;
+            return None;
         }
         // Browser filenames alone cannot establish file identity.
         #[cfg(not(target_arch = "wasm32"))]
@@ -212,7 +308,7 @@ impl App {
             if let Some(studio) = &mut self.tab.studio3d {
                 studio.status.clone_from(&self.status);
             }
-            return;
+            return None;
         }
         let doc = match StudioDocument::from_json(&text) {
             Ok(doc) => doc,
@@ -225,22 +321,26 @@ impl App {
                     studio.status.clone_from(&self.status);
                 }
                 self.error = true;
-                return;
+                return None;
             }
         };
-        let mut studio = Studio::new(None, doc.structure, None, None, doc.repeat);
-        studio.copy_opacity = doc.copy_opacity;
-        studio.show_cell = doc.show_cell;
-        studio.show_polyhedra = doc.show_polyhedra;
+        let mut studio = doc.into_studio();
         studio.saved_path = Some(path.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            studio.saved_fingerprint = Some(watch::Fingerprint::exact(text.as_bytes()));
+        }
         studio.mark_saved();
         studio.status = format!("Opened {}", path.display());
-        self.add_imported_studio(studio);
+        self.add_imported_studio(studio)
     }
 
-    pub(super) fn add_imported_studio(&mut self, studio: Studio) {
+    pub(super) fn add_imported_studio(
+        &mut self,
+        studio: Studio,
+    ) -> Option<&mut super::DocumentTab> {
         if crate::branding::LITE {
-            return;
+            return None;
         }
         let mut tab = self.fresh_tab();
         tab.studio3d = Some(Box::new(studio));
@@ -253,14 +353,18 @@ impl App {
             self.select_tab(self.tabs.background.len());
             self.clear_file_open_error();
             self.error = false;
+            Some(&mut self.tab)
+        } else {
+            self.tabs.background.last_mut()
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn pick_studio3d_import(&mut self) -> Task<Message> {
         let tab_id = self.tab.id;
+        #[cfg(target_arch = "wasm32")]
+        let handles = self.browser_file_handles();
         if let Some(studio) = &mut self.tab.studio3d {
-            studio.pending_imports = studio.pending_imports.saturating_add(1);
+            studio.begin_import();
         }
         Task::perform(
             async move {
@@ -280,10 +384,22 @@ impl App {
                 let Some(file) = files.pop() else {
                     return Ok(None);
                 };
-                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map(Some)
+                let imported =
+                    reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
+                        .await
+                        .map_err(|e| e.to_string())??;
+                #[cfg(target_arch = "wasm32")]
+                if let Some(handle) = file.handle
+                    && let StudioImport::Native { path, text, .. } = imported
+                {
+                    let file = crate::app::files::BrowserFile::check(handle, handles).await?;
+                    return Ok(Some(StudioImport::Native {
+                        path,
+                        text,
+                        browser: Some(file),
+                    }));
+                }
+                Ok(Some(imported))
             },
             move |res| {
                 Message::Tab(
@@ -294,19 +410,35 @@ impl App {
         )
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn pick_studio3d_import(&mut self) -> Task<Message> {
-        if let Some(studio) = &mut self.tab.studio3d {
-            studio.status = "File import dialog is desktop-only in this POC".into();
-        }
-        Task::none()
-    }
-
     pub(super) fn handle_studio3d_import(
         &mut self,
         tab_id: TabId,
         result: Result<Option<StudioImport>, String>,
-    ) {
+    ) -> Task<Message> {
+        // Keep the import pending and routed to its original tab during a retry.
+        #[cfg(target_arch = "wasm32")]
+        if let Ok(Some(StudioImport::Native {
+            browser: Some(file),
+            ..
+        })) = &result
+            && let Some(check) = file.recheck(self.browser_file_handles())
+        {
+            return Task::perform(
+                async move {
+                    let mut imported = result?;
+                    if let Some(StudioImport::Native { browser, .. }) = &mut imported {
+                        *browser = Some(check.await?);
+                    }
+                    Ok(imported)
+                },
+                move |res| {
+                    Message::Tab(
+                        tab_id,
+                        Box::new(Message::Studio3d(Action::ImportedFile(tab_id, res))),
+                    )
+                },
+            );
+        }
         self.in_tab(tab_id, |app| {
             let Some(studio) = &mut app.tab.studio3d else {
                 return;
@@ -317,14 +449,31 @@ impl App {
                     let _ = app.choose_cif(file, None);
                     return;
                 }
-                Ok(Some(StudioImport::Native(path, text))) => {
+                Ok(Some(StudioImport::Native {
+                    path,
+                    text,
+                    #[cfg(target_arch = "wasm32")]
+                    browser,
+                })) => {
+                    #[cfg(target_arch = "wasm32")]
+                    if let Some(file) = browser {
+                        use crate::app::files::Prepared;
+                        let _ = app.file_prepared(Some((
+                            path,
+                            Ok(Prepared::Browser {
+                                file,
+                                prepared: Box::new(Prepared::Studio3d(text)),
+                            }),
+                        )));
+                        return;
+                    }
                     app.open_studio3d_from_file(path, text);
                     return;
                 }
                 Ok(Some(StudioImport::Coordinates(coordinates))) => *coordinates,
                 Ok(None) => return,
                 Err(err) => {
-                    studio.status = format!("Import failed: {err}");
+                    studio.import_failed(&err);
                     return;
                 }
             };
@@ -336,20 +485,13 @@ impl App {
                 imported.saved_state_id = 0;
                 imported
             } else {
-                studio.push_undo();
-                studio.structure = structure;
-                studio.active_preset = None;
-                studio.selection.clear();
-                studio.repeat = [1; 3];
-                studio.show_polyhedra = studio.structure.has_polyhedra();
-                studio.atom_table_fractional = studio.structure.cell.is_some();
-                studio.sync_cell_inputs();
-                studio.input.sync_from_structure(&studio.structure);
-                studio.compute.sync_for_structure(&studio.structure);
-                studio.camera = Camera3d::for_structure(&studio.structure);
-                studio
-                    .camera
-                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                // An asynchronous import can finish while the pointer is down.
+                // Commit that move as its own edit before replacing the atoms.
+                app.end_studio_gesture();
+                let Some(studio) = &mut app.tab.studio3d else {
+                    return;
+                };
+                studio.replace_structure(structure);
                 studio
             };
             if let Some(frames) = frames {
@@ -392,6 +534,7 @@ impl App {
             app.tab.revision = app.tab.revision.wrapping_add(1);
             app.tab.forget_unsaved();
         });
+        Task::none()
     }
 
     pub(super) fn copy_studio3d_input(&mut self) -> Task<Message> {
@@ -400,7 +543,7 @@ impl App {
         };
         match studio.generated_input_files() {
             Ok(files) => {
-                let idx = studio.input.active_file.min(files.len().saturating_sub(1));
+                let idx = studio.active_input_file.min(files.len().saturating_sub(1));
                 if let Some(file) = files.get(idx) {
                     studio.status = format!("Copied {} to clipboard", file.name);
                     return iced::clipboard::write(file.text.clone());
@@ -413,45 +556,60 @@ impl App {
         Task::none()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn save_studio3d_input(&mut self) -> Task<Message> {
-        let Some(studio) = &self.tab.studio3d else {
+    pub(super) fn save_studio3d_input(&mut self, trajectory: bool) -> Task<Message> {
+        let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
-        let tab_id = self.tab.id;
-        let Ok(files) = studio.generated_input_files() else {
-            return Task::none();
+        let file = if trajectory {
+            let Some(result) = &studio.compute_result else {
+                return Task::none();
+            };
+            GeneratedFile {
+                name: format!("{}-trajectory.xyz", safe_stem(&studio.structure.name)),
+                text: super::input::trajectory_xyz(&studio.structure, &result.frames),
+                warnings: vec![],
+            }
+        } else {
+            let mut files = match studio.generated_input_files() {
+                Ok(files) => files,
+                Err(error) => {
+                    studio.status = error;
+                    return Task::none();
+                }
+            };
+            files.remove(studio.active_input_file.min(files.len() - 1))
         };
-        let idx = studio.input.active_file.min(files.len().saturating_sub(1));
-        let Some(active) = files.get(idx).cloned() else {
-            return Task::none();
-        };
+        let tab = self.tab.id;
         Task::perform(
             async move {
-                let handle = rfd::AsyncFileDialog::new()
-                    .set_title("Save Calculation Input")
-                    .set_file_name(&active.name)
-                    .save_file()
-                    .await;
-                let Some(file) = handle else {
-                    return Ok(None);
+                #[cfg(not(target_arch = "wasm32"))]
+                let path = {
+                    let Some(handle) = rfd::AsyncFileDialog::new()
+                        .set_title(if trajectory {
+                            "Export trajectory"
+                        } else {
+                            "Save Calculation Input"
+                        })
+                        .set_file_name(&file.name)
+                        .save_file()
+                        .await
+                    else {
+                        return Ok(None);
+                    };
+                    handle.path().to_path_buf()
                 };
-                let path = file.path().to_path_buf();
-                reshiki::storage::write_saved(&path, active.text.as_bytes())?;
+                #[cfg(target_arch = "wasm32")]
+                let path = PathBuf::from(file.name);
+                crate::app::files::write(&path, file.text.as_bytes())?;
                 Ok(Some(path))
             },
             move |res| {
                 Message::Tab(
-                    tab_id,
-                    Box::new(Message::Studio3d(Action::SavedInput(tab_id, res))),
+                    tab,
+                    Box::new(Message::Studio3d(Action::SavedInput(tab, res))),
                 )
             },
         )
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn save_studio3d_input(&mut self) -> Task<Message> {
-        self.copy_studio3d_input()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -487,7 +645,19 @@ impl App {
 
     #[cfg(target_arch = "wasm32")]
     pub(super) fn save_studio3d_bundle(&mut self) -> Task<Message> {
-        self.copy_studio3d_input()
+        let Some(studio) = &mut self.tab.studio3d else {
+            return Task::none();
+        };
+        let path = PathBuf::from(format!("{}-inputs.zip", safe_stem(&studio.structure.name)));
+        let result = studio
+            .generated_input_files()
+            .and_then(|files| bundle_zip(&files).map_err(|e| e.to_string()))
+            .and_then(|bytes| crate::app::files::write(&path, &bytes));
+        studio.status = match result {
+            Ok(()) => format!("Downloaded {}", path.display()),
+            Err(err) => format!("Export failed: {err}"),
+        };
+        Task::none()
     }
 
     pub(super) fn studio3d_default_filename(name: &str) -> String {
@@ -517,16 +687,18 @@ impl App {
     )> {
         // Save the same revision that a later Undo or Redo will restore.
         self.end_studio_gesture();
-        let studio = self.tab.studio3d.as_ref()?;
-        Some((
-            self.tab.id,
-            studio.state_id,
-            StudioDocument::from_studio(studio).to_json_pretty(),
-        ))
+        let studio = self.tab.studio3d.as_mut()?;
+        let doc = StudioDocument::from_studio(studio);
+        let json = doc.to_json_pretty();
+        studio.saving_setup = doc.setup;
+        Some((self.tab.id, studio.state_id, json))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn save_studio3d_document(&mut self, force_save_as: bool) -> Task<Message> {
+    pub(in crate::app) fn save_studio3d_document(
+        &mut self,
+        force_save_as: bool,
+        suggested_name: Option<String>,
+    ) -> Task<Message> {
         if self.file_io.saving {
             // Only this tab's own save can go on with the dialog's action.
             if self.file_io.saving_tab != Some(self.tab.id) {
@@ -538,6 +710,20 @@ impl App {
             }
             self.status = msg.into();
             return Task::none();
+        }
+        #[cfg(target_arch = "wasm32")]
+        if suggested_name.is_none()
+            && (force_save_as || crate::web::save_hook().is_none())
+            && (force_save_as || self.tab.file_handle.is_none())
+            && !self.can_pick_save_target()
+            && let Some(studio) = &self.tab.studio3d
+        {
+            use crate::app::prompt::{Download, Prompt};
+            self.prompt = Some(Prompt::Download {
+                name: studio.suggested_filename(),
+                action: Download::Studio,
+            });
+            return self.focus_download_name();
         }
         let Some((tab_id, saved_state_id, json)) = self.prepare_studio3d_save() else {
             return Task::none();
@@ -554,75 +740,130 @@ impl App {
         let existing_path = (!force_save_as)
             .then(|| studio.saved_path.clone())
             .flatten();
+        #[cfg(not(target_arch = "wasm32"))]
+        let baseline = existing_path.clone().zip(studio.saved_fingerprint);
+        #[cfg(not(target_arch = "wasm32"))]
         let other_paths: Vec<_> = self
             .tabs
             .background
             .iter()
             .filter_map(|tab| tab.studio3d.as_ref()?.saved_path().cloned())
             .collect();
-        let default_name = Self::studio3d_default_filename(&studio.structure.name);
+        let default_name = suggested_name.unwrap_or_else(|| studio.suggested_filename());
+        #[cfg(target_arch = "wasm32")]
+        let (handle, handles) = {
+            if !force_save_as && crate::web::save_hook().is_some() {
+                return self.finish_studio3d_save(
+                    tab_id,
+                    saved_state_id,
+                    Err("This page saves drawings only. Use Save As for a Studio copy.".into()),
+                );
+            }
+            let handle = existing_path.as_ref().and(self.tab.file_handle.clone());
+            if handle.is_none() && !self.can_pick_save_target() {
+                // A download cannot tell us whether the user kept the file.
+                // Keep the original binding, dirty state and recovery copy.
+                let path = existing_path.unwrap_or_else(|| PathBuf::from(default_name));
+                let result = crate::app::files::write(&path, json.as_bytes());
+                if result.is_ok() {
+                    self.status = format!(
+                        "Downloaded a copy of {}. The tab stays open.",
+                        path.display()
+                    );
+                    if let Some(studio) = &mut self.tab.studio3d {
+                        studio.status.clone_from(&self.status);
+                    }
+                }
+                return self.finish_studio3d_save(tab_id, saved_state_id, result.map(|()| None));
+            }
+            let mut handles = self.browser_file_handles();
+            handles.retain(|(id, _)| *id != tab_id);
+            (handle, handles)
+        };
         self.file_io.saving = true;
         self.file_io.saving_tab = Some(tab_id);
         Task::perform(
             async move {
-                let path = if let Some(p) = existing_path {
-                    p
-                } else {
-                    let Some(path) = crate::app::files::save_path(
-                        "Save 3D Studio Document",
-                        &default_name,
-                        "rsk3d",
-                    )
-                    .await
-                    else {
-                        return Ok(None);
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let handle = if let Some(handle) = handle {
+                        handle
+                    } else {
+                        let Some(handle) = crate::web::save_file_picker(
+                            &default_name,
+                            "ReShiki 3D Studio document",
+                            &["rsk3d", "rsk3d.json"],
+                        )
+                        .await?
+                        else {
+                            return Ok(None);
+                        };
+                        handle
                     };
+                    let name = js_sys::Reflect::get(&handle, &"name".into())
+                        .ok()
+                        .and_then(|value| value.as_string())
+                        .ok_or("The save file has no name")?;
+                    let path = PathBuf::from(name);
                     if !is_studio3d_path(&path) {
                         return Err("Use .rsk3d or .rsk3d.json for a 3D Studio document.".into());
                     }
-                    path
-                };
-                if other_paths
-                    .iter()
-                    .any(|p| crate::session::same_file(p, &path))
-                {
-                    return Err(
-                        "This file is open in another Studio tab. Choose a different name.".into(),
-                    );
+                    crate::web::request_write_permission(&handle).await?;
+                    if crate::app::files::browser_owner(&handle, handles, crate::web::same_entry)
+                        .await?
+                        .is_some()
+                    {
+                        return Err(
+                            "This file is open in another tab. Choose a different name.".into()
+                        );
+                    }
+                    crate::web::write_file(&handle, json.as_bytes()).await?;
+                    Ok(Some((path, handle)))
                 }
-                reshiki::storage::write_saved(&path, json.as_bytes())?;
-                Ok(Some(path))
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let path = if let Some(p) = existing_path {
+                        p
+                    } else {
+                        let Some(path) = crate::app::files::save_path(
+                            "Save 3D Studio Document",
+                            &default_name,
+                            "rsk3d",
+                        )
+                        .await
+                        else {
+                            return Ok(None);
+                        };
+                        if !is_studio3d_path(&path) {
+                            return Err(
+                                "Use .rsk3d or .rsk3d.json for a 3D Studio document.".into()
+                            );
+                        }
+                        path
+                    };
+                    if other_paths
+                        .iter()
+                        .any(|p| crate::session::same_file(p, &path))
+                    {
+                        return Err(
+                            "This file is open in another Studio tab. Choose a different name."
+                                .into(),
+                        );
+                    }
+                    watch::before_save(&path, baseline)?;
+                    reshiki::storage::write_saved(&path, json.as_bytes())?;
+                    Ok(Some((path, watch::Fingerprint::exact(json.as_bytes()))))
+                }
             },
             move |res| Message::Studio3d(Action::SavedStudioDoc(tab_id, saved_state_id, res)),
         )
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn save_studio3d_document(&mut self, _force_save_as: bool) -> Task<Message> {
-        let Some((tab_id, saved_state_id, json)) = self.prepare_studio3d_save() else {
-            return Task::none();
-        };
-        let json = match json {
-            Ok(json) => json,
-            Err(err) => {
-                return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
-            }
-        };
-        let Some(studio) = &self.tab.studio3d else {
-            return Task::none();
-        };
-        let path = studio.saved_path.clone().unwrap_or_else(|| {
-            PathBuf::from(Self::studio3d_default_filename(&studio.structure.name))
-        });
-        let res = crate::app::files::write(&path, json.as_bytes()).map(|()| Some(path));
-        self.finish_studio3d_save(tab_id, saved_state_id, res)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn pick_reference_overlay_import(&mut self) -> Task<Message> {
         let tab_id = self.tab.id;
         if let Some(studio) = &mut self.tab.studio3d {
-            studio.pending_imports = studio.pending_imports.saturating_add(1);
+            studio.begin_import();
         }
         Task::perform(
             async move {
@@ -677,7 +918,7 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
-                Ok(Some(StudioImport::Native(path, text))) => {
+                Ok(Some(StudioImport::Native {path, text, ..})) => {
                     let label = path
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -720,17 +961,7 @@ impl App {
         let tab_id = self.tab.id;
         let stem = sanitize_stem(&studio.structure.name);
         let spec = match super::analyze::AnimationExportSpec::from_studio(
-            &studio.structure,
-            studio.compute_result.as_ref(),
-            studio.active_mode_for_export(),
-            studio.camera,
-            studio.render_style,
-            studio.look,
-            studio.show_bond_orders,
-            studio.show_hydrogens,
-            studio.show_cell,
-            studio.repeat,
-            studio.copy_opacity,
+            studio,
             self.tab.doc.canvas_theme,
             self.tab.doc.color_theme,
         ) {
@@ -754,7 +985,7 @@ impl App {
                     return Ok(None);
                 };
                 let path = file.path().to_path_buf();
-                let frames = spec.frame_coords.len();
+                let frames = spec.frame_count();
                 let bytes = reshiki::task::spawn_blocking(move || {
                     super::analyze::encode_animation_gif(&spec)
                 })
@@ -791,17 +1022,7 @@ impl App {
         let tab_id = self.tab.id;
         let stem = sanitize_stem(&studio.structure.name);
         let spec = match super::analyze::AnimationExportSpec::from_studio(
-            &studio.structure,
-            studio.compute_result.as_ref(),
-            studio.active_mode_for_export(),
-            studio.camera,
-            studio.render_style,
-            studio.look,
-            studio.show_bond_orders,
-            studio.show_hydrogens,
-            studio.show_cell,
-            studio.repeat,
-            studio.copy_opacity,
+            studio,
             self.tab.doc.canvas_theme,
             self.tab.doc.color_theme,
         ) {
@@ -855,7 +1076,7 @@ impl App {
     pub(super) fn pick_neb_product_import(&mut self) -> Task<Message> {
         let tab_id = self.tab.id;
         if let Some(studio) = &mut self.tab.studio3d {
-            studio.pending_imports = studio.pending_imports.saturating_add(1);
+            studio.begin_import();
         }
         Task::perform(
             async move {
@@ -908,7 +1129,7 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
-                Ok(Some(StudioImport::Native(_path, text))) => StudioDocument::from_json(&text)
+                Ok(Some(StudioImport::Native { text, .. })) => StudioDocument::from_json(&text)
                     .map(|doc| doc.structure)
                     .map_err(|e| format!("Invalid .rsk3d document: {e}")),
                 Ok(Some(StudioImport::Coordinates(coords))) => Ok(coords.structure),
@@ -1041,9 +1262,12 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn submit_studio3d_hpc_remote(&mut self) -> Task<Message> {
-        let Some(studio) = &self.tab.studio3d else {
+        let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
+        if studio.hpc_submitting || studio.hpc.ssh_host.trim().is_empty() {
+            return Task::none();
+        }
         let tab_id = self.tab.id;
         let hpc = studio.hpc.clone();
         let input = studio.input.clone();
@@ -1052,9 +1276,7 @@ impl App {
             input.format,
             super::input::InputFormat::Vasp | super::input::InputFormat::QuantumEspresso
         ) {
-            if let Some(st) = &mut self.tab.studio3d {
-                st.status = "Save inputs and add POTCAR or UPF files before submitting.".into();
-            }
+            studio.status = "Save inputs and add POTCAR or UPF files before submitting.".into();
             return Task::none();
         }
         if studio.batch_queue.is_empty()
@@ -1064,24 +1286,18 @@ impl App {
                 super::input::InputFormat::Gaussian | super::input::InputFormat::Orca
             )
         {
-            if let Some(st) = &mut self.tab.studio3d {
-                st.status = "TS / NEB SSH submit supports Gaussian or ORCA only.".into();
-            }
+            studio.status = "TS / NEB SSH submit supports Gaussian or ORCA only.".into();
             return Task::none();
         }
         let single_files = if studio.batch_queue.is_empty() {
             match studio.generated_input_files() {
                 Ok(files) if !files.is_empty() => Some(files),
                 Ok(_) => {
-                    if let Some(st) = &mut self.tab.studio3d {
-                        st.status = "No input files to submit".into();
-                    }
+                    studio.status = "No input files to submit".into();
                     return Task::none();
                 }
                 Err(err) => {
-                    if let Some(st) = &mut self.tab.studio3d {
-                        st.status = format!("Input error: {err}");
-                    }
+                    studio.status = format!("Input error: {err}");
                     return Task::none();
                 }
             }
@@ -1098,13 +1314,12 @@ impl App {
         } else {
             entries.len()
         };
-        if let Some(st) = &mut self.tab.studio3d {
-            st.status = format!(
-                "Submitting {} to {}…",
-                super::plural(job_count, "job", "jobs"),
-                hpc.ssh_host
-            );
-        }
+        studio.hpc_submitting = true;
+        studio.status = format!(
+            "Submitting {} to {}…",
+            super::plural(job_count, "job", "jobs"),
+            hpc.ssh_host
+        );
         Task::perform(
             async move {
                 reshiki::task::spawn_blocking(move || {
@@ -1152,7 +1367,7 @@ impl App {
             move |res| {
                 Message::Tab(
                     tab_id,
-                    Box::new(Message::Studio3d(Action::HpcCommandFinished(tab_id, res))),
+                    Box::new(Message::Studio3d(Action::HpcSubmitted(tab_id, res))),
                 )
             },
         )
@@ -1182,7 +1397,7 @@ impl App {
             move |res| {
                 Message::Tab(
                     tab_id,
-                    Box::new(Message::Studio3d(Action::HpcCommandFinished(tab_id, res))),
+                    Box::new(Message::Studio3d(Action::HpcQueuePolled(tab_id, res))),
                 )
             },
         )
@@ -1283,7 +1498,7 @@ fn loading_an_unsupported_studio_format_keeps_the_neb_product() {
     studio.neb_product = Some(original.clone());
     let mut doc = StudioDocument::from_studio(studio);
     doc.format = "unsupported".into();
-    let file = StudioImport::Native("product.rsk3d".into(), doc.to_json_pretty().unwrap());
+    let file = prepare_import("product.rsk3d".into(), doc.to_json_pretty().unwrap()).unwrap();
     app.handle_neb_product_import(app.tab.id, Ok(Some(file)));
     let studio = app.tab.studio3d.as_ref().unwrap();
     assert_eq!(studio.neb_product.as_ref(), Some(&original));
@@ -1292,4 +1507,411 @@ fn loading_an_unsupported_studio_format_keeps_the_neb_product() {
             .status
             .contains("Unsupported 3D Studio document format")
     );
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn bundle_zip(files: &[GeneratedFile]) -> zip::result::ZipResult<Vec<u8>> {
+    use std::io::{Cursor, Write};
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for file in files {
+        archive.start_file(&file.name, zip::write::SimpleFileOptions::default())?;
+        archive.write_all(file.text.as_bytes())?;
+    }
+    Ok(archive.finish()?.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{input::InputFormat, structure::Preset};
+    use super::*;
+
+    #[test]
+    fn studio_setup_round_trips_without_worker_paths_and_reads_legacy_files() {
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        studio.compute.worker_cmd = "/private/worker".into();
+        assert!(!studio.is_dirty());
+        studio.input.format = InputFormat::Orca;
+        studio.input.method = "PBE0".into();
+        studio.compute.steps_input = "92".into();
+        assert!(studio.is_dirty());
+        let json = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+        assert!(!json.contains("/private/worker"));
+        let opened = StudioDocument::from_json(&json).unwrap().into_studio();
+        assert_eq!(opened.input, studio.input);
+        assert_eq!(opened.compute.steps_input, "92");
+        assert!(!opened.is_dirty());
+        let mut legacy: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for key in ["setup", "look", "render_style"] {
+            legacy.as_object_mut().unwrap().remove(key);
+        }
+        let opened = StudioDocument::from_json(&legacy.to_string())
+            .unwrap()
+            .into_studio();
+        assert_eq!(opened.input, InputConfig::default());
+        assert_eq!(opened.render_style, super::super::RenderStyle::BallAndStick);
+        assert_eq!(opened.look, super::super::Look::Flat);
+        assert!(!opened.is_dirty());
+        assert_eq!(safe_stem("C₆H₁₂O"), "c6h12o");
+        assert_eq!(safe_stem("C₇H₁₄O"), "c7h14o");
+    }
+
+    #[test]
+    fn save_in_progress_keeps_subsequent_setup_edits_dirty() {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
+        let tab = app.tab.id;
+        let id = app.tab.studio3d.as_ref().unwrap().state_id;
+        let _ = app.save_studio3d_document(true, None);
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Xyz));
+        let _ = app.finish_studio3d_save(
+            tab,
+            id,
+            Ok(Some((
+                "delayed.rsk3d".into(),
+                watch::Fingerprint::exact(b"saved"),
+            ))),
+        );
+        assert!(app.dirty());
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
+        assert!(!app.dirty());
+    }
+
+    #[test]
+    fn background_studio_open_returns_only_the_new_owner_and_keeps_focus() {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let source = app.tab.id;
+        let text = app
+            .tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .to_recovery_json()
+            .unwrap();
+        app.add_tab();
+        let front = app.tab.id;
+        let count = app.strip().count();
+        let owner = app
+            .in_tab(source, |app| {
+                assert!(
+                    app.open_studio3d_from_file("bad.rsk3d".into(), "bad".into())
+                        .is_none()
+                );
+                let opened = app
+                    .open_studio3d_from_file("new.rsk3d".into(), text)
+                    .unwrap()
+                    .id;
+                assert!(app.open_browser_duplicate(Some(opened)));
+                assert_eq!(app.tab.id, source);
+                opened
+            })
+            .unwrap();
+        assert_eq!(app.tab.id, front);
+        assert_eq!(app.strip().count(), count + 1);
+        assert_eq!(app.strip().last().unwrap().id, owner);
+        assert!(app.open_browser_duplicate(Some(owner)));
+        assert_eq!(app.tab.id, owner);
+        assert_eq!(app.tab.display_path(), Some(Path::new("new.rsk3d")));
+    }
+
+    #[test]
+    fn recovery_keeps_display_edits_on_an_empty_studio_canvas() {
+        use super::super::RenderStyle;
+        use crate::app::recovery_manager::test_draft;
+        for action in [
+            Action::ToggleLook,
+            Action::SetRenderStyle(RenderStyle::Wireframe),
+        ] {
+            let (mut app, _) = App::new();
+            let _ = app.studio3d_action(Action::OpenNewTab);
+            let _ = app.studio3d_action(action);
+            assert!(app.dirty());
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            let (_dir, offer) = test_draft(reshiki::recovery::Snapshot {
+                document: app.tab.doc.clone(),
+                source: None,
+                saved_at: 300,
+                studio3d_json: studio.to_recovery_json(),
+            });
+            assert!(
+                !offer.blank,
+                "An edited Studio appearance must survive discovery"
+            );
+            let (mut reopened, _) = App::new();
+            crate::app::recovery_manager::restore_test_draft(&mut reopened, offer);
+            let recovered = reopened.tab.studio3d.as_ref().unwrap();
+            assert_eq!(recovered.look, studio.look);
+            assert_eq!(recovered.render_style, studio.render_style);
+            assert!(reopened.dirty());
+        }
+    }
+
+    #[test]
+    fn recovery_keeps_setup_only_edits_but_filters_an_empty_canvas() {
+        use crate::app::recovery_manager::test_draft;
+        let draft = |studio: &Studio| {
+            test_draft(reshiki::recovery::Snapshot {
+                document: Default::default(),
+                source: None,
+                saved_at: 300,
+                studio3d_json: studio.to_recovery_json(),
+            })
+        };
+        let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+        assert!(draft(&studio).1.blank);
+        studio.input.extra = "SCF=Tight".into();
+        assert!(studio.is_dirty());
+        let (_dir, offer) = draft(&studio);
+        assert!(!offer.blank);
+        let (mut app, _) = App::new();
+        crate::app::recovery_manager::restore_test_draft(&mut app, offer);
+        assert_eq!(app.tab.studio3d.as_ref().unwrap().input, studio.input);
+        assert!(app.dirty());
+        studio.input.extra.clear();
+        studio.compute.steps_input = "92".into();
+        assert!(!draft(&studio).1.blank);
+    }
+
+    #[test]
+    fn periodic_history_restores_exportable_programs_after_a_preset_change() {
+        use super::super::{handle_studio_local_action as act, input};
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let gaussian = studio.input.clone();
+        act(&mut studio, Action::SetPeriodic(true));
+        act(&mut studio, Action::SetInputFormat(InputFormat::Orca));
+        let preset = input::templates_for(InputFormat::Orca, &[]).remove(0).0;
+        act(&mut studio, Action::ApplyQcTemplate(preset));
+        let orca = studio.input.clone();
+        assert_eq!(orca.method, "r2SCAN-3c");
+        for (action, expected) in [(Action::Undo, gaussian), (Action::Redo, orca)] {
+            act(&mut studio, action);
+            input::generate_files(&studio.structure, &studio.input, &studio.compute).unwrap();
+            assert_eq!(studio.input, expected);
+        }
+        act(&mut studio, Action::SetInputFormat(InputFormat::Vasp));
+        act(&mut studio, Action::SetPeriodic(false));
+        assert_eq!(studio.input.format, InputFormat::Orca);
+        input::generate_files(&studio.structure, &studio.input, &studio.compute).unwrap();
+    }
+
+    #[test]
+    fn switching_periodicity_preserves_input_programs_and_unrelated_edits() {
+        use super::super::InputField;
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
+        app.tab.studio3d.as_mut().unwrap().mark_saved();
+        let _ = app.studio3d_action(Action::SetPeriodic(true));
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().input.format,
+            InputFormat::Vasp
+        );
+        let _ = app.studio3d_action(Action::Undo);
+        let molecule = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(molecule.input.format, InputFormat::Orca);
+        assert!(!molecule.is_dirty());
+        let _ = app.studio3d_action(Action::Redo);
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::QuantumEspresso));
+        app.tab.studio3d.as_mut().unwrap().mark_saved();
+        let _ = app.studio3d_action(Action::SetPeriodic(false));
+        let molecule = app.tab.studio3d.as_ref().unwrap();
+        assert!(molecule.structure.cell.is_none());
+        assert_eq!(molecule.input.format, InputFormat::Orca);
+        let _ = app.studio3d_action(Action::Undo);
+        let crystal = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(crystal.input.format, InputFormat::QuantumEspresso);
+        assert!(!crystal.is_dirty());
+        let _ = app.studio3d_action(Action::Redo);
+        let _ = app.studio3d_action(Action::SetPeriodic(true));
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().input.format,
+            InputFormat::QuantumEspresso
+        );
+        let _ = app.studio3d_action(Action::InputField(InputField::Encut, "650".into()));
+        let _ = app.studio3d_action(Action::Undo);
+        let molecule = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(molecule.input.format, InputFormat::Orca);
+        assert_eq!(molecule.input.encut_ev, "650");
+    }
+
+    #[test]
+    fn undo_restores_a_cluster_program_and_fractional_view_on_a_crystal() {
+        let (mut app, _) = App::new();
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Ethanol),
+            Action::SetPeriodic(true),
+            Action::SetAtomTableFractional(true),
+            Action::SetInputFormat(InputFormat::Orca),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        let crystal = app.tab.studio3d.as_mut().unwrap();
+        crystal.mark_saved();
+        let view = crystal.camera;
+        let _ = app.studio3d_action(Action::SetPeriodic(false));
+        assert!(app.tab.studio3d.as_ref().unwrap().structure.cell.is_none());
+        let _ = app.studio3d_action(Action::Undo);
+        let crystal = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(crystal.input.format, InputFormat::Orca);
+        assert_eq!(crystal.camera, view);
+        assert!(crystal.atom_table_fractional);
+        assert!(!crystal.is_dirty());
+    }
+
+    #[test]
+    fn undo_and_redo_restore_the_view_of_each_imported_structure() {
+        use super::super::ViewportEvent;
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Silicon));
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::Orbit(35., 20., false)));
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::Pan(80., -60.)));
+        let original = app.tab.studio3d.as_ref().unwrap().camera;
+        let xyz = prepare_import("hydrogen.xyz".into(), b"2\nH2\nH 0 0 0\nH 0.74 0 0\n").unwrap();
+        let _ = app.studio3d_action(Action::ImportedFile(app.tab.id, Ok(Some(xyz))));
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::Pan(-15., 25.)));
+        let imported = app.tab.studio3d.as_ref().unwrap().camera;
+        assert_ne!(original, imported);
+        let _ = app.studio3d_action(Action::Undo);
+        let crystal = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(crystal.camera, original);
+        assert!(crystal.atom_table_fractional);
+        let _ = app.studio3d_action(Action::Redo);
+        let molecule = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(molecule.camera, imported);
+        assert!(!molecule.atom_table_fractional);
+    }
+
+    #[test]
+    fn replacing_a_structure_drops_old_summaries_and_undo_recovers_the_electronic_state() {
+        use super::super::{
+            InputField,
+            ensemble::{ConformerEnsemble, NebPathSummary},
+        };
+
+        let (mut app, _) = App::new();
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Ethanol),
+            Action::SetInputFormat(InputFormat::Orca),
+            Action::InputField(InputField::Charge, "2".into()),
+            Action::InputField(InputField::Multiplicity, "5".into()),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.conformer_ensemble = Some(ConformerEnsemble {
+            backend_label: "Old molecule".into(),
+            temperature_k: 300.,
+            rotatable_bonds: 1,
+            generated_starts: 2,
+            entries: vec![],
+        });
+        studio.neb_summary = Some(NebPathSummary {
+            backend_label: "Old path".into(),
+            ts_image: 1,
+            saved_ts_guess: false,
+            reaction_energy_kcal: 0.,
+            energies_kcal: vec![0., 4., 0.],
+            arc_lengths_a: vec![0., 1., 2.],
+            is_idpp_only: false,
+        });
+        let xyz = "1\nLattice=\"4 0 0 0 4 0 0 0 4\"\nC 0 0 0\n1\nLattice=\"4 0 0 0 4 0 0 0 4\"\nC 0.1 0 0\n";
+        let imported = prepare_import("new.xyz".into(), xyz.as_bytes()).unwrap();
+        let _ = app.studio3d_action(Action::ImportedFile(app.tab.id, Ok(Some(imported))));
+        for action in [None, Some(Action::Redo)] {
+            if let Some(action) = action {
+                let _ = app.studio3d_action(action);
+            }
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert!(studio.conformer_ensemble.is_none() && studio.neb_summary.is_none());
+            assert_eq!(studio.compute_result.as_ref().unwrap().frames.len(), 2);
+            assert_eq!(studio.input.format, InputFormat::Vasp);
+            assert!(studio.input.charge.is_empty() && studio.input.multiplicity.is_empty());
+            let _ = app.studio3d_action(Action::Undo);
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(studio.input.format, InputFormat::Orca);
+            assert!(
+                studio.generated_input_files().unwrap()[0]
+                    .text
+                    .contains("* xyz 2 5")
+            );
+        }
+        // Dirty tabs keep the original and open a new tab for presets.
+        // Exercise the in-place route with an unlinked, clean tab.
+        app.tab.studio3d.as_mut().unwrap().mark_saved();
+        let original_tab = app.tab.id;
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::NaCl));
+        assert_eq!(app.tab.id, original_tab);
+        assert!(
+            app.tab
+                .studio3d
+                .as_ref()
+                .unwrap()
+                .input
+                .multiplicity
+                .is_empty()
+        );
+        let _ = app.studio3d_action(Action::Undo);
+        assert_eq!(app.tab.studio3d.as_ref().unwrap().input.multiplicity, "5");
+    }
+
+    #[test]
+    fn exported_trajectory_keeps_cells_energy_forces_positions_and_isotopes() {
+        let text = r#"1
+Lattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3:forces:R:3 energy=-13.5
+13C 0.2 0.123456789 0 0 0 0.5
+1
+Lattice="5 0 0 0 5 0 0 0 5"
+13C 1.5 0 0
+"#;
+        let (s, frames) = Structure::parse_multiframe_xyz("a.xyz", text)
+            .unwrap()
+            .unwrap();
+        let xyz = super::super::input::trajectory_xyz(&s, &frames);
+        let (s2, reopened) = Structure::parse_multiframe_xyz("b.xyz", &xyz)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s2.atoms[0].isotope, Some(13));
+        assert_eq!(reopened.len(), 2);
+        for (a, b) in frames.iter().zip(reopened) {
+            assert_eq!(a.coords, b.coords);
+            assert_eq!(a.forces, b.forces);
+            assert_eq!(a.cell, b.cell);
+            assert_eq!(a.energy_ev, b.energy_ev);
+        }
+    }
+
+    #[test]
+    fn vasp_download_contains_every_generated_file() {
+        use std::io::{Cursor, Read};
+        let input = InputConfig {
+            format: InputFormat::Vasp,
+            ..InputConfig::default()
+        };
+        let files = super::super::input::generate_files(
+            &Structure::preset(Preset::NaCl),
+            &input,
+            &ComputeConfig::default(),
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bundle_zip(&files).unwrap())).unwrap();
+        assert_eq!(archive.len(), files.len());
+        assert!(files.len() >= 3);
+        for file in &files {
+            let mut text = String::new();
+            archive
+                .by_name(&file.name)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            assert_eq!(text, file.text);
+        }
+    }
 }

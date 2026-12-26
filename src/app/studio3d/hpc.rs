@@ -37,7 +37,6 @@ pub(super) struct HpcConfig {
     pub remote_dir: String,
     pub partition: String,
     pub walltime: String,
-    pub last_output: String,
 }
 
 impl Default for HpcConfig {
@@ -48,7 +47,6 @@ impl Default for HpcConfig {
             remote_dir: "~/reshiki_jobs".into(),
             partition: "compute".into(),
             walltime: "24:00:00".into(),
-            last_output: String::new(),
         }
     }
 }

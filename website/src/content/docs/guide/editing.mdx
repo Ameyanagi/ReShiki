@@ -50,6 +50,8 @@ Right-click menus now show relevant commands under **Arrange & transform…**, *
 
 ### Work with 3D molecules
 
+The cube in the header switches between a drawing and Studio. To open a linked Studio tab, select a molecule or model, press **Cmd/Ctrl+K**, search for **studio** and choose **Edit selection in 3D Studio**. Choose **New blank Studio** for an independent tab with an empty black canvas. Select an element on the left or choose **Import…** in the toolbar. In Studio, **F1** lists Studio shortcuts and **Cmd/Ctrl+K** finds actions such as **Measure** and **Copy XYZ**.
+
 A MOL file with 3D coordinates keeps them when you open it, so you can tilt the molecule. Ordinary hydrogens become H counts on their atoms. Save a `.rsk` file to keep the 3D shape; MOL export keeps it too.
 
 To fade the bonds behind the front face of a 3D molecule such as C60, open **Properties → 3D appearance**. Type a value in **Rear opacity** and choose **Apply**. **100%** keeps the drawing opaque, and **0%** hides the rear bonds. With nothing selected, the setting applies to every molecule. A `.rsk` file keeps the setting; SVG, PDF and PNG keep the look.
@@ -111,6 +113,8 @@ The model's colours follow the drawing's colour theme (**Publication** uses the 
 Each change, including one slider drag, is one Undo step.
 
 Models newly imported from crystal and XYZ files keep their imported geometry, including plain XYZ models without a cell or site labels. They do not show the changed-structure message, **Update model** or **Regenerate conformer**; their appearance controls remain available.
+
+On opening a small XYZ molecule with explicit hydrogens, ReShiki can tilt the view to separate labels in 2D. A terminal H label can move slightly outward to show a short projected bond. The 3D coordinates stay the same.
 
 For a plain XYZ file, adding, removing or changing an ordinary bond between imported atoms keeps the coordinates. A wedge or hash, or a bond to an outside atom, removes the model. If the imported model contains several fragments, such as an ion pair, calculations use the entire model. [Open multi-frame files](/guide/calculation-files/#open-a-file-with-several-frames).
 
@@ -190,7 +194,7 @@ In keyboard drawing, mark the donor with **[**, move to the metal and press **}*
 
 To show the contact as a wedge or hash, choose **Solid wedge** or **Hashed wedge** under **Properties → Bond appearance → Style**. **Properties → Crossings & direction → Reverse projection tip** narrows the wedge at the other end. Click a plain dative bond again with the **Dative** tool to reverse it: donor and acceptor swap, the same as **Properties → Crossings & direction → Reverse bonds**.
 
-**Help** (**F1**, **Cmd/Ctrl+Shift+/** or **?** away from atoms and bonds) searches every shortcut by action, key or description and previews atom and bond keys with a before/after drawing. Selecting a row only shows it. A row marked **Run ↩** is also a command: press **Enter** or choose **Run** to run it. **Examples** in the shortcut palette opens an editable drawing in a **Shortcut examples** tab in the current window. Opening it again switches to an unchanged examples tab. **Save** asks for a location for your own copy.
+**Help** (**F1**, **Cmd/Ctrl+Shift+/** or **?** away from atoms and bonds) searches the current workspace’s shortcuts by action, key or description and previews atom and bond keys with a before/after drawing. Selecting a row only shows it. A row marked **Run ↩** is also a command: press **Enter** or choose **Run** to run it. **Examples** in the shortcut palette opens an editable drawing in a **Shortcut examples** tab in the current window. Opening it again switches to an unchanged examples tab. **Save** asks for a location for your own copy.
 
 Choose the search icon in the header, or press **Cmd/Ctrl+K**, **Cmd/Ctrl+Shift+P** or **:** for the **command palette**: type part of a command, such as **benzene**, **double bond**, **nmr** or **:w**, and press **Enter** to run it on the selection or the pointed atom or bond. Shortcuts with Cmd/Ctrl also work from text fields; **:** types a colon there. Dialogs keep their own keyboard input. Each row shows its shortcut. Press **Tab** / **Shift+Tab** (or click a chip) to show one category, such as **Edit** or **Insert**, and **Page Up/Page Down** to move a screenful.
 

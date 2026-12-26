@@ -1,7 +1,7 @@
 //! Studio-level coverage for the endpoint controls and background calculation lifecycle.
 use super::super::{
     Action, ComputeTask, InspectorPage, NebEndpoint, Preset, Studio, StudioDocument, Tool,
-    persistence::StudioImport,
+    persistence::prepare_import,
 };
 use crate::app::{App, Message};
 use iced::futures::StreamExt;
@@ -163,7 +163,7 @@ fn another_tabs_periodic_preview_captures_exactly_what_apply_would_commit() {
     app.select_tab(index);
     let _ = app.studio3d_action(Action::ToggleNebSources);
     assert!(app.neb_sources().iter().any(|s| matches!(s,
-        NebSource::Studio(id, label) if *id == source && label.contains("frame 1"))));
+        NebSource::Studio(id, label) if *id == source && label.contains("frame 2"))));
     let _ = app.studio3d_action(Action::CaptureNebTab(source, NebEndpoint::Product));
     let captured = studio(&app).neb_product.clone().unwrap();
     assert!(!studio(&app).choosing_neb_source());
@@ -306,8 +306,8 @@ async fn idpp_alignment_and_overlay_use_image_numbers_from_the_result() {
     }
     let mut trajectory = studio(&app).compute_result.clone().unwrap();
     trajectory.task = ComputeTask::GeometryOpt;
-    assert_eq!(trajectory.frame_label(0), "frame 0");
-    assert_eq!(trajectory.frame_label(8), "frame 8");
+    assert_eq!(trajectory.frame_label(0), "frame 1");
+    assert_eq!(trajectory.frame_label(8), "frame 9");
 }
 
 async fn two_tab_preview() -> App {
@@ -490,7 +490,7 @@ fn product_file_validation_preserves_a_previously_captured_endpoint() {
     let text = doc.to_json_pretty().unwrap();
     let _ = app.studio3d_action(Action::ImportedNebProduct(
         app.tab.id,
-        Ok(Some(StudioImport::Native("bad.rsk3d".into(), text))),
+        prepare_import("bad.rsk3d".into(), text).map(Some),
     ));
     assert_eq!(studio(&app).neb_product, before);
     assert!(studio(&app).status.contains("Unsupported"));
@@ -642,4 +642,29 @@ fn periodic_input_uses_the_captured_moments_until_recapture() {
             .iter()
             .any(|w| w.contains("different magnetic moments"))
     );
+}
+
+#[tokio::test]
+async fn undo_restores_neb_images_only_while_the_path_is_current() {
+    let mut app = two_tab_preview().await;
+    let initial = studio(&app).structure.clone();
+    let midpoint = studio(&app).neb_snapshot();
+    let _ = app.studio3d_action(Action::ApplyTrajectoryFrame);
+    assert_eq!(studio(&app).structure, midpoint);
+    let _ = app.studio3d_action(Action::Undo);
+    let restored = studio(&app);
+    assert_eq!(restored.structure, initial);
+    assert_eq!(restored.neb_snapshot(), midpoint);
+    assert!(restored.neb_summary.as_ref().unwrap().is_idpp_only);
+    assert_eq!(
+        restored.compute_result.as_ref().unwrap().frame_status(),
+        "Image 3 of 5 · Preview"
+    );
+    let _ = app.studio3d_action(Action::Redo);
+    assert_eq!(studio(&app).structure, midpoint);
+    let _ = app.studio3d_action(Action::SetNebImages("7".into()));
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(studio(&app).structure, initial);
+    assert!(studio(&app).compute_result.is_none());
+    assert!(studio(&app).neb_summary.is_none());
 }

@@ -12,7 +12,7 @@ use reshiki::qc_input::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InputFormat {
     Gaussian,
     Orca,
@@ -115,19 +115,23 @@ impl GeneratedFile {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct InputConfig {
     pub format: InputFormat,
     pub preset_name: Option<String>,
     pub qc_job: QcJob,
     pub method: String,
     pub basis: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) basis_before_gamess: Option<String>,
     pub metal_basis: String,
     pub excited_states: ExcitedStateSettings,
     pub refinement: Option<Refinement>,
     pub cores: u32,
     pub memory_gb: u32,
     pub extra: String,
+    #[serde(default)]
+    pub(super) builtin_keywords: bool,
     pub solvation: Solvation,
     pub(super) method_program: QcProgram,
     pub charge: String,
@@ -135,7 +139,6 @@ pub(super) struct InputConfig {
     pub kspacing: String,
     pub encut_ev: String,
     pub direct_coords: bool,
-    pub active_file: usize,
 }
 
 impl Default for InputConfig {
@@ -146,6 +149,8 @@ impl Default for InputConfig {
             qc_job: QcJob::OptFreq,
             method: "B3LYP-D3BJ".into(),
             basis: "def2-SVP".into(),
+            basis_before_gamess: None,
+            builtin_keywords: false,
             metal_basis: String::new(),
             excited_states: ExcitedStateSettings::default(),
             refinement: None,
@@ -159,7 +164,6 @@ impl Default for InputConfig {
             kspacing: "0.25".into(),
             encut_ev: "520".into(),
             direct_coords: true,
-            active_file: 0,
         };
         if let Some(first) = qc_input::recommended_templates(QcProgram::Gaussian)
             .into_iter()
@@ -177,6 +181,7 @@ impl InputConfig {
         self.qc_job = template.job;
         self.method = template.method.clone();
         self.basis = template.basis.clone();
+        self.basis_before_gamess = None;
         self.metal_basis = template.metal_basis.clone();
         self.excited_states = template.excited_states.clone();
         self.refinement = template.refinement.clone();
@@ -184,9 +189,10 @@ impl InputConfig {
         self.memory_gb = template.memory_gb;
         self.extra = template.extra.clone();
         self.solvation = template.solvation;
-        self.active_file = 0;
         if let Some(program) = self.format.qc_program() {
             self.method_program = program;
+            self.builtin_keywords = !template.extra.is_empty()
+                && qc_input::recommended_templates(program).contains(template);
         }
     }
 
@@ -197,16 +203,11 @@ impl InputConfig {
     ) -> Result<(), String> {
         let Some(program) = fmt.qc_program() else {
             self.format = fmt;
-            self.active_file = 0;
             return Ok(());
         };
         if let Some(name) = self.preset_name.clone() {
             let list = templates_for(fmt, saved);
-            if let Some(found) = list
-                .iter()
-                .find(|t| t.0.name == name)
-                .or_else(|| list.first())
-            {
+            if let Some(found) = list.iter().find(|t| t.0.name == name) {
                 self.format = fmt;
                 self.apply_template(&found.0);
                 return Ok(());
@@ -215,12 +216,22 @@ impl InputConfig {
         let switched = qc_input::switch_method(self.method_program, program, &self.method)
             .map_err(|e| e.to_string())?;
         self.format = fmt;
-        self.active_file = 0;
-        if program == QcProgram::Gamess
-            && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
-        {
-            self.basis = substitute.into();
+        if program != self.method_program {
+            if self.builtin_keywords {
+                self.extra.clear();
+                self.builtin_keywords = false;
+            }
+            if let Some(previous) = self.basis_before_gamess.take() {
+                self.basis = previous;
+            }
+            if program == QcProgram::Gamess
+                && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
+            {
+                self.basis_before_gamess =
+                    Some(std::mem::replace(&mut self.basis, substitute.into()));
+            }
         }
+        self.preset_name = None;
         self.method = switched;
         self.method_program = program;
         Ok(())
@@ -245,26 +256,6 @@ impl InputConfig {
             InputFormat::Orca => Self::moves_atoms_qc_job(self.qc_job),
             InputFormat::Gaussian | InputFormat::Vasp | InputFormat::QuantumEspresso => true,
             _ => false,
-        }
-    }
-
-    pub(super) fn sync_from_structure(&mut self, structure: &Structure) {
-        self.charge.clear();
-        self.multiplicity.clear();
-        self.sync_format(structure);
-    }
-
-    pub(super) fn sync_format(&mut self, structure: &Structure) {
-        if structure.cell.is_some()
-            && !self.format.is_periodic_code()
-            && self.format != InputFormat::AseMlip
-            && self.format != InputFormat::ExtXyz
-        {
-            self.format = InputFormat::Vasp;
-            self.active_file = 0;
-        } else if structure.cell.is_none() && self.format.is_periodic_code() {
-            self.format = InputFormat::Gaussian;
-            self.active_file = 0;
         }
     }
 
@@ -405,7 +396,7 @@ pub(super) fn generate_files(
     let stem = safe_stem(&structure.name);
     let mut files = match input.format {
         InputFormat::Gaussian | InputFormat::Orca | InputFormat::Gamess | InputFormat::Xyz => {
-            return generate_qc_input(structure, input, &stem);
+            return generate_qc_input(structure, input, &stem, None);
         }
         InputFormat::Vasp => generate_vasp_bundle(structure, input, compute)?,
         InputFormat::QuantumEspresso => {
@@ -443,16 +434,6 @@ pub(super) fn generate_neb_files(
 ) -> Result<Vec<GeneratedFile>, String> {
     let (r_coords, p_coords) = super::ensemble::validate_and_align_endpoints(reactant, product)?;
     let stem = safe_stem(&reactant.name);
-    let method = if input.method.trim().is_empty() {
-        "B3LYP"
-    } else {
-        input.method.trim()
-    };
-    let basis = if input.basis.trim().is_empty() {
-        "def2-SVP"
-    } else {
-        input.basis.trim()
-    };
     let n_interior = n_images.saturating_sub(2).clamp(3, 17);
     if reactant.constraints.iter().any(|c| c.scan.is_some()) {
         return Err(
@@ -460,20 +441,7 @@ pub(super) fn generate_neb_files(
                 .into(),
         );
     }
-    let frozen_indices: Vec<usize> = reactant
-        .atoms
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| a.frozen.then_some(i))
-        .collect();
-    let any_frozen = !frozen_indices.is_empty();
-    let frozen_internals: Vec<&super::structure::InternalConstraint> = reactant
-        .constraints
-        .iter()
-        .filter(|c| c.scan.is_none())
-        .collect();
-    let has_internal_freezes = !frozen_internals.is_empty();
-
+    let has_internal_freezes = !reactant.constraints.is_empty();
     let write_block = |coords: &[[f64; 3]]| -> String {
         let mut s = String::new();
         for (a, &xyz) in reactant.atoms.iter().zip(coords) {
@@ -481,22 +449,6 @@ pub(super) fn generate_neb_files(
                 s,
                 "{:<2} {:>12.6} {:>12.6} {:>12.6}",
                 a.element, xyz[0], xyz[1], xyz[2]
-            );
-        }
-        s
-    };
-
-    let write_gaussian_block = |coords: &[[f64; 3]]| -> String {
-        if !any_frozen {
-            return write_block(coords);
-        }
-        let mut s = String::new();
-        for (a, &xyz) in reactant.atoms.iter().zip(coords) {
-            let flag = if a.frozen { -1 } else { 0 };
-            let _ = writeln!(
-                s,
-                "{:<2} {:>2} {:>12.6} {:>12.6} {:>12.6}",
-                a.element, flag, xyz[0], xyz[1], xyz[2]
             );
         }
         s
@@ -540,105 +492,29 @@ pub(super) fn generate_neb_files(
     };
 
     match input.format {
-        InputFormat::Gaussian => {
-            let (charge, mult) = input.electronic_state(reactant)?;
-            for constraint in &frozen_internals {
-                reactant.require_same_image(&constraint.atoms)?;
-            }
-            let has_ts = ts_guess.is_some_and(|g| g.len() == reactant.atoms.len());
-            let qst = if has_ts { "QST3" } else { "QST2" };
-            let extra = if input.extra.trim().is_empty() {
-                String::new()
+        InputFormat::Gaussian | InputFormat::Orca => {
+            let guess = ts_guess.filter(|g| g.len() == reactant.atoms.len());
+            let mut config = input.clone();
+            let suffix = if input.format == InputFormat::Gaussian {
+                config.qc_job = if guess.is_some() {
+                    QcJob::Qst3
+                } else {
+                    QcJob::Qst2
+                };
+                // The shared route writer combines Opt options into one QST keyword.
+                config.extra.push_str(" Opt=CalcFC");
+                config.qc_job.label()
             } else {
-                format!(" {}", input.extra.trim())
+                config.qc_job = QcJob::NebTs;
+                "neb"
             };
-            let opt_clause = if has_internal_freezes {
-                format!("Opt=({qst},CalcFC,ModRedundant)")
-            } else {
-                format!("Opt=({qst},CalcFC) Freq")
+            let path = QcPath {
+                reactant: r_coords,
+                product: p_coords,
+                guess,
+                interior: n_interior as u32,
             };
-            let mut text = format!(
-                "%nprocshared={}\n%mem={}GB\n%chk={stem}_{qst}.chk\n#p {method}/{basis} {opt_clause}{extra}\n\nReactant — ReShiki 3D Studio\n\n{charge} {mult}\n{}\nProduct — ReShiki 3D Studio\n\n{charge} {mult}\n{}",
-                input.cores,
-                input.memory_gb,
-                write_gaussian_block(&r_coords),
-                write_gaussian_block(&p_coords),
-            );
-            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
-                text.push_str(&format!(
-                    "\nTS Guess — ReShiki 3D Studio\n\n{charge} {mult}\n{}",
-                    write_gaussian_block(ts)
-                ));
-            }
-            if has_internal_freezes {
-                text.push('\n');
-                for c in &frozen_internals {
-                    let tag = match c.atoms.len() {
-                        2 => "B",
-                        3 => "A",
-                        4 => "D",
-                        _ => continue,
-                    };
-                    let ids: Vec<String> = c.atoms.iter().map(|i| (i + 1).to_string()).collect();
-                    let _ = writeln!(text, "{tag} {} F", ids.join(" "));
-                }
-            }
-            text.push('\n');
-            Ok(vec![GeneratedFile::new(format!("{stem}_{qst}.gjf"), text)])
-        }
-        InputFormat::Orca => {
-            let (charge, mult) = input.electronic_state(reactant)?;
-            for constraint in &frozen_internals {
-                reactant.require_same_image(&constraint.atoms)?;
-            }
-            let extra = if input.extra.trim().is_empty() {
-                String::new()
-            } else {
-                format!(" {}", input.extra.trim())
-            };
-            let mut inp = format!(
-                "! {method} {basis} NEB-TS Freq{extra}\n%pal nprocs {} end\n%neb\n  NEB_End_XYZFile \"{stem}_product.xyz\"\n  NImages {n_interior}\n",
-                input.cores
-            );
-            let mut files = Vec::new();
-            let mut prod_xyz = format!("{}\nProduct — ReShiki 3D Studio\n", reactant.atoms.len());
-            prod_xyz.push_str(&write_block(&p_coords));
-
-            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
-                inp.push_str(&format!("  NEB_TS_XYZFile \"{stem}_ts_guess.xyz\"\n"));
-                let mut ts_xyz =
-                    format!("{}\nTS Guess — ReShiki 3D Studio\n", reactant.atoms.len());
-                ts_xyz.push_str(&write_block(ts));
-                files.push(GeneratedFile::new(format!("{stem}_ts_guess.xyz"), ts_xyz));
-            }
-            inp.push_str("end\n");
-            if any_frozen || has_internal_freezes {
-                inp.push_str("%geom\n  Constraints\n");
-                for &idx in &frozen_indices {
-                    let _ = writeln!(inp, "    {{ C {idx} C }}");
-                }
-                for c in &frozen_internals {
-                    let tag = match c.atoms.len() {
-                        2 => "B",
-                        3 => "A",
-                        4 => "D",
-                        _ => continue,
-                    };
-                    let ids: Vec<String> = c.atoms.iter().map(usize::to_string).collect();
-                    let _ = writeln!(inp, "    {{ {tag} {} C }}", ids.join(" "));
-                }
-                inp.push_str("  end\nend\n");
-            }
-            inp.push_str(&format!(
-                "\n* xyz {charge} {mult}\n{}*\n",
-                write_block(&r_coords)
-            ));
-            let mut all = vec![
-                GeneratedFile::new(format!("{stem}_neb.inp"), inp),
-                GeneratedFile::new(format!("{stem}_product.xyz"), prod_xyz),
-            ];
-            all.extend(files);
-            Ok(all)
+            generate_qc_input(reactant, &config, &format!("{stem}_{suffix}"), Some(path))
         }
         InputFormat::Vasp => {
             if has_internal_freezes {
@@ -783,10 +659,18 @@ pub(super) fn generate_neb_files(
     }
 }
 
+struct QcPath<'a> {
+    reactant: Vec<[f64; 3]>,
+    product: Vec<[f64; 3]>,
+    guess: Option<&'a [[f64; 3]]>,
+    interior: u32,
+}
+
 fn generate_qc_input(
     structure: &Structure,
     input: &InputConfig,
     stem: &str,
+    path: Option<QcPath<'_>>,
 ) -> Result<Vec<GeneratedFile>, String> {
     let program = match input.format {
         InputFormat::Gaussian => QcProgram::Gaussian,
@@ -803,7 +687,7 @@ fn generate_qc_input(
             structure.recommended_multiplicity(),
         )
     };
-    let Some(frame) = structure.to_qc_frame(charge, multiplicity) else {
+    let Some(mut frame) = structure.to_qc_frame(charge, multiplicity) else {
         return Err("Could not build a valid molecular frame for QC export.".into());
     };
 
@@ -889,7 +773,7 @@ fn generate_qc_input(
     }
 
     // ORCA QM/MM block when ONIOM / QM-MM layers are assigned.
-    let has_oniom = structure.has_oniom_layers();
+    let has_oniom = path.is_none() && structure.has_oniom_layers();
     let mut orca_qmmm_block = String::new();
     if program == QcProgram::Orca && has_oniom {
         let qm_atoms: Vec<String> = structure
@@ -949,13 +833,28 @@ fn generate_qc_input(
         extra,
         solvation: input.solvation,
         irc_points: 30,
-        neb_images: 12,
-        neb_use_guess: true,
+        neb_images: path.as_ref().map_or(12, |p| p.interior),
+        neb_use_guess: path.as_ref().is_some_and(|p| p.guess.is_some()),
     };
+    // The aligned endpoints share atom order, isotopes and drawing IDs. The
+    // primary frame is the saddle guess when present, or the reactant otherwise.
+    let mut product = None;
+    let mut guess = None;
+    if let Some(path) = path {
+        frame.positions_angstrom = path.reactant;
+        let mut end = frame.clone();
+        end.positions_angstrom = path.product;
+        product = Some(end);
+        if let Some(coords) = path.guess {
+            let mut ts = frame.clone();
+            ts.positions_angstrom = coords.to_vec();
+            guess = Some(ts);
+        }
+    }
     let geometry = Geometry {
-        frame: &frame,
-        reactant: None,
-        product: None,
+        frame: guess.as_ref().unwrap_or(&frame),
+        reactant: product.as_ref().map(|_| &frame),
+        product: product.as_ref(),
         result: None,
     };
     let mut out = qc_input::write(&settings, &geometry, stem, "ReShiki 3D Studio")
@@ -979,11 +878,20 @@ fn generate_qc_input(
                 "Gaussian omitted internal coordinate freezes and scans. Choose Optimize to include them.".into(),
             );
         }
-        main_text =
-            format_gaussian_coords(&main_text, structure, !frozen_indices.is_empty(), optimize);
+        main_text = format_gaussian_coords(
+            &main_text,
+            structure,
+            &geometry,
+            !frozen_indices.is_empty(),
+            optimize,
+        );
         if has_oniom {
             main_text = apply_gaussian_oniom(&main_text, structure);
         }
+    } else if input.qc_job == QcJob::NebTs {
+        // Studio exports the aligned endpoints as supplied. The shared ORCA
+        // writer otherwise asks ORCA to optimize them again before the path.
+        main_text = main_text.replacen("  PreOpt true\n", "  PreOpt false\n", 1);
     } else if program == QcProgram::Orca && has_oniom {
         main_text = apply_orca_qmmm_keyword(&main_text);
     }
@@ -1128,6 +1036,7 @@ fn merge_gaussian_modredundant_route(line: &str) -> String {
 fn format_gaussian_coords(
     gjf: &str,
     structure: &Structure,
+    geometry: &Geometry,
     include_freeze: bool,
     optimize: bool,
 ) -> String {
@@ -1156,78 +1065,54 @@ fn format_gaussian_coords(
 
     let mut out =
         String::with_capacity(gjf.len() + structure.atoms.len() * 8 + modred_lines.len() + 64);
-    let mut atom_idx = 0usize;
-    let mut in_coords = false;
-    let mut in_first_job = true;
-    let mut modred_written = false;
-    for line in gjf.lines() {
+    // QST has one geometry section per endpoint, followed by the optional
+    // guess. Keep each section's coordinates and apply the same atom freezes.
+    let decimals = if geometry.reactant.is_some() { 8 } else { 5 };
+    let mut sections = [geometry.reactant, geometry.product, Some(geometry.frame)]
+        .into_iter()
+        .flatten();
+    let mut lines = gjf.lines();
+    let mut first_job = true;
+    while let Some(line) = lines.next() {
         if line.trim().eq_ignore_ascii_case("--Link1--") {
-            if has_modred && !modred_written {
-                if !out.ends_with("\n\n") {
-                    out.push('\n');
-                }
-                out.push_str(&modred_lines);
-                out.push('\n');
-                modred_written = true;
-            }
-            in_first_job = false;
-            in_coords = false;
-            out.push_str(line);
-            out.push('\n');
-            continue;
+            first_job = false;
         }
-        if !in_coords {
-            if in_first_job && has_modred && line.trim_start().starts_with('#') {
-                out.push_str(&merge_gaussian_modredundant_route(line));
-                out.push('\n');
-                continue;
-            }
-            out.push_str(line);
-            out.push('\n');
-            if in_first_job {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() == 2
-                    && parts.first().is_some_and(|p| p.parse::<i32>().is_ok())
-                    && parts.get(1).is_some_and(|p| p.parse::<u32>().is_ok())
-                {
-                    in_coords = true;
-                }
-            }
-            continue;
-        }
-        if let Some(atom) = structure.atoms.get(atom_idx)
-            && !line.trim().is_empty()
-        {
-            let sym = match atom.isotope {
-                Some(iso) => format!("{}(Iso={iso})", atom.element),
-                None => atom.element.clone(),
-            };
-            if include_freeze {
-                let freeze_flag = if atom.frozen { -1 } else { 0 };
-                let _ = writeln!(
-                    out,
-                    " {sym:<2} {:>2} {:9.5} {:9.5} {:9.5}",
-                    freeze_flag, atom.xyz[0], atom.xyz[1], atom.xyz[2]
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    " {sym:<2} {:9.5} {:9.5} {:9.5}",
-                    atom.xyz[0], atom.xyz[1], atom.xyz[2]
-                );
-            }
-            atom_idx += 1;
+        if first_job && has_modred && line.trim_start().starts_with('#') {
+            out.push_str(&merge_gaussian_modredundant_route(line));
         } else {
             out.push_str(line);
-            out.push('\n');
         }
-    }
-    if has_modred && !modred_written {
-        if !out.ends_with("\n\n") {
-            out.push('\n');
-        }
-        out.push_str(&modred_lines);
         out.push('\n');
+        if !first_job || line.trim().is_empty() {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        if fields.next().is_some_and(|p| p.parse::<i32>().is_ok())
+            && fields.next().is_some_and(|p| p.parse::<u32>().is_ok())
+            && fields.next().is_none()
+            && let Some(frame) = sections.next()
+        {
+            for (atom, xyz) in structure.atoms.iter().zip(&frame.positions_angstrom) {
+                lines.next();
+                let sym = match atom.isotope {
+                    Some(iso) => format!("{}(Iso={iso})", atom.element),
+                    None => atom.element.clone(),
+                };
+                let _ = write!(out, " {sym:<2}");
+                if include_freeze {
+                    let _ = write!(out, " {:>2}", if atom.frozen { -1 } else { 0 });
+                }
+                let _ = writeln!(
+                    out,
+                    " {:9.decimals$} {:9.decimals$} {:9.decimals$}",
+                    xyz[0], xyz[1], xyz[2]
+                );
+            }
+            if has_modred {
+                out.push('\n');
+                out.push_str(&modred_lines);
+            }
+        }
     }
     out
 }
@@ -1646,12 +1531,52 @@ pub(super) fn write_extxyz(structure: &Structure) -> String {
     out
 }
 
-fn safe_stem(name: &str) -> String {
+/// Write the whole trajectory, retaining per-frame cells and measured data.
+pub(super) fn trajectory_xyz(
+    structure: &Structure,
+    frames: &[super::compute::TrajectoryFrame],
+) -> String {
+    let mut out = String::new();
+    for frame in frames {
+        let _ = writeln!(out, "{}", frame.coords.len());
+        if let Some(cell) = frame.cell.or(structure.cell) {
+            let [[a, b, c], [d, e, f], [g, h, i]] = cell.vectors;
+            let _ = write!(
+                out,
+                "Lattice=\"{a} {b} {c} {d} {e} {f} {g} {h} {i}\" pbc=\"T T T\" "
+            );
+        }
+        out.push_str("Properties=species:S:1:pos:R:3");
+        let forces = frame.forces.len() == frame.coords.len();
+        if forces {
+            out.push_str(":forces:R:3");
+        }
+        if let Some(energy) = frame.energy_ev {
+            let _ = write!(out, " energy={energy}");
+        }
+        out.push('\n');
+        for (i, (atom, [x, y, z])) in structure.atoms.iter().zip(&frame.coords).enumerate() {
+            if let Some(mass) = atom.isotope {
+                let _ = write!(out, "{mass}");
+            }
+            let _ = write!(out, "{} {x} {y} {z}", atom.element);
+            if forces && let Some([fx, fy, fz]) = frame.forces.get(i) {
+                let _ = write!(out, " {fx} {fy} {fz}");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+pub(super) fn safe_stem(name: &str) -> String {
     let stem: String = name
         .trim()
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            if ('₀'..='₉').contains(&c) {
+                char::from(b'0' + (c as u32 - '₀' as u32) as u8)
+            } else if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                 c.to_ascii_lowercase()
             } else {
                 '_'
@@ -2441,6 +2366,81 @@ mod tests {
     }
 
     #[test]
+    fn unmatched_saved_preset_keeps_the_job_or_rejects_the_switch() {
+        let mut saved = templates_for(InputFormat::Orca, &[]).remove(0).0;
+        saved.name = "Custom energy".into();
+        saved.only = Some(QcProgram::Orca);
+        saved.job = QcJob::SinglePoint;
+        saved.method = "PBE0".into();
+        saved.basis = "def2-TZVP".into();
+        saved.cores = 11;
+        saved.extra = "MyKeyword".into();
+        saved.solvation = Solvation::Smd(qc_input::Solvent::Water);
+        let mut input = InputConfig {
+            format: InputFormat::Orca,
+            ..Default::default()
+        };
+        input.apply_template(&saved);
+        let before = input.clone();
+        for format in [InputFormat::Gaussian, InputFormat::Orca] {
+            input
+                .set_format(format, std::slice::from_ref(&saved))
+                .unwrap();
+            assert_eq!(
+                input,
+                InputConfig {
+                    format,
+                    method_program: format.qc_program().unwrap(),
+                    preset_name: None,
+                    ..before.clone()
+                }
+            );
+        }
+        saved.method = "B3LYP".into();
+        input.apply_template(&saved);
+        let before = input.clone();
+        assert!(input.set_format(InputFormat::Gaussian, &[saved]).is_err());
+        assert_eq!(input, before);
+    }
+
+    #[test]
+    fn neb_uses_the_selected_model_resources_and_solvent() {
+        let start = Structure::preset(Preset::Ethanol);
+        let mut end = start.clone();
+        end.atoms[1].xyz[0] += 0.25;
+        let mut input = InputConfig::default();
+        let files = generate_neb_files(&start, &end, None, &input, 7).unwrap();
+        assert!(
+            files[0]
+                .text
+                .contains("B3LYP/Def2SVP EmpiricalDispersion=GD3BJ"),
+            "{}",
+            files[0].text
+        );
+        input.solvation = Solvation::Smd(qc_input::Solvent::Water);
+        input.charge = "1".into();
+        input.multiplicity = "2".into();
+        let files = generate_neb_files(&start, &end, None, &input, 7).unwrap();
+        assert!(files[0].text.contains("UB3LYP/Def2SVP"));
+        assert!(files[0].text.contains("SCRF=(SMD,Solvent=Water)"));
+        input.set_format(InputFormat::Orca, &[]).unwrap();
+        input.solvation = Solvation::Smd(qc_input::Solvent::Water);
+        input.cores = 4;
+        input.memory_gb = 16;
+        let files = generate_neb_files(&start, &end, None, &input, 7).unwrap();
+        let main = &files[0].text;
+        assert!(
+            main.contains("r2SCAN-3c") && !main.contains("def2-SVP"),
+            "{main}"
+        );
+        assert!(main.contains("%maxcore 3072") && main.contains("NImages 5"));
+        assert!(main.contains("SMDsolvent \"Water\""));
+        assert!(!main.contains("PreOpt true"));
+        assert_eq!(files.len(), 2);
+        assert!(main.contains(&files[1].name));
+    }
+
+    #[test]
     fn neb_exports_preserve_constraints_and_share_vasp_box() {
         let mut reactant = Structure::preset(Preset::Ethanol);
         reactant.atoms[0].frozen = true;
@@ -2456,9 +2456,10 @@ mod tests {
         let g_files =
             generate_neb_files(&reactant, &product, None, &gauss, 7).expect("gaussian neb");
         let g_text = &g_files[0].text;
-        assert!(g_text.contains("Opt=(QST2,CalcFC,ModRedundant)"));
-        assert!(g_text.contains(" -1 "));
-        assert!(g_text.contains("B 1 2 F"));
+        assert!(g_text.contains("Opt=(ModRedundant,QST2,Tight,CalcFC)"));
+        assert_eq!(g_text.matches(" -1 ").count(), 2);
+        assert_eq!(g_text.matches("B 1 2 F").count(), 2);
+        assert!(!g_text.contains(" Freq"));
 
         let orca = InputConfig {
             format: InputFormat::Orca,

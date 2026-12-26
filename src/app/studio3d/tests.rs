@@ -5,12 +5,62 @@ mod copied_groups;
 mod fragments;
 mod neb;
 mod periodic_frames;
+mod trajectory;
 mod transfer;
 
 use super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
 use super::input::{InputConfig, InputFormat, generate_files};
 use super::structure::{FragmentKind, Lattice, Preset, Structure};
 use super::{Studio, StudioDocument};
+
+#[test]
+fn smart_selection_preserves_seed_order_across_components_and_duplicates() {
+    use super::SmartSelectKind;
+    let mut structure = Structure::preset(Preset::Ethanol);
+    let isolated = structure.add_atom("C", [20., 0., 0.], None);
+    let seeds = [1, isolated, 1, 0, usize::MAX];
+    let (molecule, _) = structure
+        .smart_select(&seeds, SmartSelectKind::Molecule)
+        .unwrap();
+    assert_eq!(molecule, [1, isolated, 0, 2, 3, 4, 5, 6, 7, 8]);
+    let (carbon, _) = structure
+        .smart_select(&seeds, SmartSelectKind::SameElement)
+        .unwrap();
+    assert_eq!(carbon, [1, isolated, 0]);
+    let (local, _) = structure
+        .smart_select(&[1, 1], SmartSelectKind::SameElement)
+        .unwrap();
+    assert_eq!(local, [1, 0]);
+}
+
+#[test]
+fn analysis_pins_follow_atom_identity_across_undo_and_redo() {
+    use super::{Action, handle_studio_local_action as act};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let pins = |s: &Studio| (s.sterimol_axis, s.buried_center_atom);
+    studio.selection = vec![0, 1];
+    act(&mut studio, Action::NudgeSelected([0.1, 0., 0.]));
+    act(&mut studio, Action::SetSterimolFromSelection);
+    act(&mut studio, Action::SetBuriedCenterAtom(2));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), (Some((0, 1)), Some(2)));
+    act(&mut studio, Action::SwapSterimolAxis);
+    act(&mut studio, Action::Redo);
+    let swapped = (Some((1, 0)), Some(2));
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::DeleteSelected);
+    assert_eq!(pins(&studio), (None, None));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::LoadPreset(Preset::Ethanol));
+    assert_eq!(pins(&studio), (None, None));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::ToggleShowCell);
+    act(&mut studio, Action::ClearSelection);
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), (None, None));
+}
 
 #[test]
 fn supercell_bakes_nacl_2x2x2_to_64_atoms() {
@@ -425,7 +475,10 @@ fn save_close_pending_completes_and_cancels_cleanly() {
     let _ = app.studio3d_action(super::Action::SavedStudioDoc(
         studio_id,
         saved_state_id,
-        Ok(Some(std::path::PathBuf::from("caffeine.rsk3d.json"))),
+        Ok(Some((
+            "caffeine.rsk3d.json".into(),
+            crate::app::files::watch::Fingerprint::exact(b"saved"),
+        ))),
     ));
     assert!(app.pending.is_none());
     assert_eq!(app.strip().count(), 1);
@@ -445,6 +498,8 @@ fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
     let _ = app.studio3d_action(super::Action::NudgeSelected([0.42, 0.0, 0.0]));
     assert_ne!(app.tab.revision, rev0, "Studio edit must bump tab.revision");
     let edited_x = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz[0];
+    let _ = app.studio3d_action(super::Action::ToggleLook);
+    let _ = app.studio3d_action(super::Action::SetRenderStyle(super::RenderStyle::Wireframe));
     let json = app
         .tab
         .studio3d
@@ -468,10 +523,12 @@ fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
     let drafts = store.discover().drafts;
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].atoms, 24, "Draft metadata reports 3D atom count");
-    let cand = drafts[0].load().expect("load candidate");
     let (mut app2, _) = crate::app::App::new();
-    app2.restore_candidate(cand);
+    crate::app::recovery_manager::restore_test_draft(&mut app2, drafts[0].clone());
     let restored = app2.tab.studio3d.as_ref().expect("restored 3D Studio tab");
+    assert_eq!(restored.suggested_filename(), "my_mol.rsk3d.json");
+    assert_eq!(restored.look, super::Look::Glossy);
+    assert_eq!(restored.render_style, super::RenderStyle::Wireframe);
     assert!(app2.dirty(), "recovered unsaved Studio tab must stay dirty");
     assert!(app2.tab.display_path().is_none());
     assert_eq!(app2.tab.name(), "my_mol.rsk3d.json (recovered)");
@@ -560,7 +617,13 @@ fn applying_the_initial_frame_leaves_undo_empty_and_the_next_frame_usable() {
     handle_studio_local_action(&mut studio, Action::Undo);
     assert_eq!(studio.structure, original);
     assert!(!studio.is_dirty() && !studio.can_undo());
-    assert!(studio.compute_result.is_none());
+    let result = studio.compute_result.as_ref().unwrap();
+    assert_eq!(result.applied_frame, Some(0));
+    assert_eq!(result.active_frame, 1);
+    assert_eq!(
+        studio.compute_source_state_id,
+        Some(studio.geometry_state_id)
+    );
 }
 
 #[test]
@@ -918,6 +981,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         reshiki::canvas_theme::ColorTheme::default(),
         384.,
         false,
+        None,
         &mlip,
         None,
         None,
@@ -1040,7 +1104,7 @@ fn overlapping_save_clears_other_tabs_pending_close() {
     app.file_io.saving = true;
     app.file_io.saving_tab = Some(tab_a);
     app.pending = Some(crate::app::Pending::CloseTab(tab_b));
-    let _ = app.save_studio3d_document(false);
+    let _ = app.save_studio3d_document(false, None);
     assert!(
         app.pending.is_none(),
         "overlapping save from another tab must clear pending close"
@@ -1576,7 +1640,7 @@ fn box_and_lasso_selection_region_and_shortcuts_work() {
     assert_eq!(app.tab.studio3d.as_ref().unwrap().selection, vec![0, 1]);
     let _ = app.studio3d_action(super::Action::Viewport(
         super::ViewportEvent::SelectRegion {
-            indices: vec![1, 2, 3],
+            indices: vec![1, 2, 2, 3, 1],
             additive: true,
         },
     ));
@@ -2183,6 +2247,61 @@ fn check_water_frequencies(mut cfg: ComputeConfig) {
         assert_eq!(result.enthalpy_correction_ev.is_none(), frozen);
         assert_eq!(result.gibbs_correction_ev.is_none(), frozen);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ssh_submission_is_single_flight_per_tab_and_keeps_the_receipt_after_polling() {
+    use super::Action;
+    use crate::app::Message;
+    let (mut app, _) = crate::app::App::new();
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let id = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.structure = Structure::preset(Preset::Ethanol);
+    studio.input.format = InputFormat::Orca;
+    studio.hpc.ssh_host = "test.invalid".into();
+    studio.mark_saved();
+
+    // Count tasks without polling their futures. No remote command can run.
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    let reply = |action| Message::Tab(id, Box::new(Message::Studio3d(action)));
+    let _ = app.update(reply(Action::HpcQueuePolled(id, Ok("queue".into()))));
+    assert!(app.tab.studio3d.as_ref().unwrap().hpc_submitting);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.select_tab(app.tab_index(id).unwrap());
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 0);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(reply(Action::HpcSubmitted(
+        id,
+        Ok("Submitted job 42".into()),
+    )));
+    let _ = app.update(reply(Action::HpcQueuePolled(id, Ok("running".into()))));
+    assert_eq!(app.tab.id, drawing);
+    let studio = app.studio3d_for_tab_mut(id).unwrap();
+    assert!(!studio.hpc_submitting);
+    assert_eq!(studio.hpc_receipt, "Submitted job 42");
+    assert_eq!(studio.hpc_queue_output, "running");
+
+    app.select_tab(app.tab_index(id).unwrap());
+    let _ = app.studio3d_action(Action::BatchAddCurrent);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().batch_queue.len(), 1);
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 0);
+    let _ = app.update(reply(Action::HpcSubmitted(id, Err("Timeout".into()))));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.hpc_submitting);
+    assert!(studio.status.contains("Timeout"));
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    let _ = app.close_active_tab();
+    assert_eq!(app.tab.id, drawing);
+    let _ = app.update(reply(Action::HpcSubmitted(
+        id,
+        Ok("Submitted job 43".into()),
+    )));
+    assert!(app.status.contains("Submitted job 43"));
+    assert!(!app.error);
 }
 
 #[test]
@@ -3361,6 +3480,135 @@ fn closing_studio_cancels_clean_and_compute_workers() {
     assert!(compute.xtb.is_cancelled() && clean.xtb.is_cancelled());
 }
 
+#[tokio::test]
+async fn new_studio_opens_on_a_clear_black_canvas() {
+    use crate::app::{App, Message, drawing_polish_qa::Ui};
+    use reshiki::canvas_theme::CanvasTheme;
+
+    let size = iced::Size::new(1240., 800.);
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.recovered.clear();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    app.tab.doc.canvas_theme = CanvasTheme::Light;
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Dark);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Light);
+    let _ = app.studio3d_action(super::Action::OpenNewTab);
+    assert!(!app.dirty());
+    let output = std::env::var_os("RESHIKI_STUDIO_START_QA").map(std::path::PathBuf::from);
+    let pixels = ui.capture_rgba(&app, output.as_deref());
+    let controls = ui.semantics(&app);
+    let control = |id: &str| {
+        controls
+            .nodes
+            .iter()
+            .find(|node| node.id == id && node.enabled)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .bounds
+    };
+    // Measure between Studio controls. The largest leaf in the full app
+    // layout can be a transparent layer covering the toolbar as well.
+    let rail = control("studio3d-rail-element-C");
+    let toolbar = control("studio3d-import");
+    let left = (rail.x + rail.width) as usize + 32;
+    let right = control("studio3d-tab-Build").x as usize - 12;
+    let top = (toolbar.y + toolbar.height) as usize + 12;
+    let bottom = control("studio3d-theme").y as usize - 12;
+    assert!(right > left + 400 && bottom > top + 400);
+    for y in top..bottom {
+        let row = y * size.width as usize;
+        assert!(
+            pixels.as_chunks::<4>().0[row + left..row + right]
+                .iter()
+                .all(|pixel| *pixel == [0, 0, 0, 255]),
+            "unexpected marks on row {y}"
+        );
+    }
+    control("studio3d-starter");
+    control("studio3d-periodic-table");
+    let _ = app.studio3d_action(super::Action::ToggleCanvasTheme);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Light);
+    let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Ethanol));
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "studio3d-fit")
+    );
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn studio_rejects_drawing_menu_actions_before_starting_io() {
+    use super::Action;
+    use crate::app::macos_menu::{Command, Dispatch, resolve};
+
+    let (mut app, _) = crate::app::App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let hidden = app.tab.doc.clone();
+    let original = app.tab.studio3d.as_ref().unwrap().structure.clone();
+    let dispatch = |app: &mut crate::app::App, command| {
+        let Dispatch::Messages(messages) = resolve(app, command) else {
+            panic!("Expected messages for {command:?}")
+        };
+        for message in messages {
+            let _ = app.update(message);
+        }
+    };
+    for command in [
+        Command::ImportSvg,
+        Command::ImportStructureOrName,
+        Command::PastePicture,
+        Command::Cut,
+        Command::CopyAsImage,
+        Command::Print,
+        Command::ExportPanel,
+        Command::ExportPng,
+        Command::ExportSvg,
+        Command::ExportMol,
+        Command::ExportAgain,
+        Command::ExportQcInput,
+        Command::PageSetup,
+        Command::CopyAsSmiles,
+        Command::CopyAsPng,
+        Command::Duplicate,
+        Command::CheckDrawing,
+        Command::NameMolecule,
+        Command::PredictNmr,
+        Command::RedrawStereoBonds,
+        Command::ReactionRoles,
+        Command::AtomMaps,
+        Command::BringToFront,
+    ] {
+        app.tab.studio3d.as_mut().unwrap().status.clear();
+        dispatch(&mut app, command);
+        assert_eq!(app.tab.reading_files, 0, "{command:?}");
+        assert!(!app.tab.clipboard_busy && !app.copy_as_busy, "{command:?}");
+        assert!(app.figure_exporting.is_none(), "{command:?}");
+        assert_eq!(app.tab.doc, hidden, "{command:?}");
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.structure, original);
+        assert!(
+            studio.status.contains("drawing tab"),
+            "{command:?}: {}",
+            studio.status
+        );
+    }
+    dispatch(&mut app, Command::ImportFile);
+    assert_eq!(app.tab.reading_files, 1);
+    let _ = app.studio3d_action(Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    dispatch(&mut app, Command::ImportSvg);
+    assert_eq!(app.tab.reading_files, 1);
+    dispatch(&mut app, Command::PastePicture);
+    assert!(app.tab.clipboard_busy);
+}
+
 #[test]
 fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
     use crate::app::{Message, tabs};
@@ -3396,6 +3644,15 @@ fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
     assert_eq!(app.tab.id, second_tab);
     assert_eq!(app.strip().count(), 2);
 
+    // A blank tab must not intercept a switch to a workspace already open.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, first_tab);
+    assert!(!app.active_is_studio3d());
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, second_tab);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.strip().count(), 2);
+
     // Populate both tabs so neither is blank: toggling switches between them without duplicates.
     app.tab
         .studio3d
@@ -3408,6 +3665,12 @@ fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
     assert_eq!(app.tab.id, first_tab);
     assert_eq!(app.strip().count(), 2);
 
+    // Reopen the populated Studio from a blank drawing without replacing it.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().structure.atoms.len(), 1);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, first_tab);
     app.tab.doc.add_atom("N", Point::new(0., 0.));
     let _ = app.studio3d_action(super::Action::ToggleStudio);
     assert!(app.active_is_studio3d());
@@ -3629,6 +3892,118 @@ fn organometallic_coordination_geometries_cover_cn2_through_cn8() {
             );
         }
     }
+}
+
+#[test]
+fn synced_zmatrix_follows_geometry_but_a_typed_draft_survives_edits() {
+    use super::{Action, handle_studio_local_action as act, zmatrix};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    assert!(!studio.zmatrix_input.is_empty());
+    act(&mut studio, Action::LoadPreset(Preset::Caffeine));
+    assert!(
+        studio.zmatrix_input.is_empty(),
+        "stale matrix after replacement"
+    );
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    act(&mut studio, Action::Undo);
+    assert!(studio.zmatrix_input.is_empty(), "stale matrix after Undo");
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    studio.selection = vec![0];
+    act(&mut studio, Action::NudgeSelected([0.25, 0., 0.]));
+    assert!(
+        studio.zmatrix_input.is_empty(),
+        "stale matrix after moving one atom"
+    );
+    let draft = "O; H 1 0.96; H 1 0.96 2 104.5";
+    act(&mut studio, Action::SetZMatrixInput(draft.into()));
+    act(&mut studio, Action::Undo);
+    assert_eq!(studio.zmatrix_input, draft);
+    assert_eq!(
+        zmatrix::parse_zmatrix(&studio.zmatrix_input)
+            .unwrap()
+            .atoms
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn loading_a_batch_structure_or_new_zmatrix_resets_electronic_overrides() {
+    use super::{Action, handle_studio_local_action as act};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+    act(&mut studio, Action::BatchAddCurrent);
+    act(&mut studio, Action::LoadPreset(Preset::Ethanol));
+    studio.input.charge = "1".into();
+    studio.input.multiplicity = "2".into();
+    let before = studio.structure.clone();
+    let input = studio.input.clone();
+    act(
+        &mut studio,
+        Action::SetZMatrixInput("O; H 1 0.96; H 1 0.96 2 104.5".into()),
+    );
+    for (action, format) in [
+        (Action::BatchLoadEntry(0), InputFormat::Vasp),
+        (Action::ApplyZMatrix, InputFormat::Gaussian),
+    ] {
+        act(&mut studio, action);
+        assert_eq!(studio.input.format, format);
+        assert!(studio.input.charge.is_empty() && studio.input.multiplicity.is_empty());
+        assert_eq!(
+            studio.atom_table_fractional,
+            studio.structure.cell.is_some()
+        );
+        assert!(studio.active_preset.is_none());
+        assert!(studio.generated_input_files().is_ok(), "{}", studio.status);
+        act(&mut studio, Action::Undo);
+        assert_eq!(studio.structure, before);
+        assert_eq!(studio.input, input);
+    }
+}
+
+#[test]
+fn switching_programs_keeps_user_keywords_and_restores_the_pre_gamess_basis() {
+    use super::{Action, InputField, handle_studio_local_action as act, input};
+    let mut s = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut s, Action::SetInputFormat(InputFormat::Orca));
+    let preset = input::templates_for(InputFormat::Orca, &[])
+        .into_iter()
+        .find(|t| t.0.name == "Refine electronic energy")
+        .unwrap()
+        .0;
+    act(&mut s, Action::ApplyQcTemplate(preset));
+    assert!(s.input.extra.contains("RIJCOSX"));
+    act(
+        &mut s,
+        Action::InputField(InputField::Method, "PBE0".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.format, InputFormat::Gaussian);
+    assert!(
+        !s.generated_input_files().unwrap()[0]
+            .text
+            .contains("RIJCOSX")
+    );
+    act(
+        &mut s,
+        Action::InputField(InputField::Extra, "MyKeyword".into()),
+    );
+    act(
+        &mut s,
+        Action::InputField(InputField::Basis, "def2-TZVP".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gamess));
+    assert_ne!(s.input.basis, "def2-TZVP");
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.basis, "def2-TZVP");
+    assert_eq!(s.input.extra, "MyKeyword");
+    act(&mut s, Action::SetInputFormat(InputFormat::Gamess));
+    act(
+        &mut s,
+        Action::InputField(InputField::Basis, "cc-pVTZ".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.basis, "cc-pVTZ");
 }
 
 #[test]

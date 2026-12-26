@@ -144,6 +144,43 @@ pub struct Atom {
     #[serde(default, skip_serializing_if = "crate::purpose::Purpose::is_chemistry")]
     pub purpose: crate::purpose::Purpose,
 }
+
+impl Atom {
+    /// A drawing atom with default styling and an ID allocated by the caller.
+    pub fn new(id: u64, element: &str, position: Point) -> Self {
+        Self {
+            display: Default::default(),
+            cip_label: None,
+            steroid_label: None,
+            undefined_stereo: false,
+            undefined_pseudoasymmetric: false,
+            purpose: Default::default(),
+            stereo_group: None,
+            id,
+            element: element.into(),
+            position,
+            depth: 0.,
+            centroid: vec![],
+            attachment: None,
+            charge: 0,
+            radical_electrons: 0,
+            singlet: false,
+            marks: vec![],
+            mark_serial: 0,
+            isotope: 0,
+            explicit_h: 0,
+            no_implicit: element == "*",
+            aromatic: false,
+            stereo: None,
+            map_num: 0,
+            map_origin: Default::default(),
+            label_h: 0,
+            resting_state: false,
+            text_style: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bond {
     /// Part of an imported crystal distance graph whose chemical bond
@@ -1342,36 +1379,7 @@ impl Document {
     }
     pub fn add_atom(&mut self, element: &str, position: Point) -> u64 {
         let id = self.next_id();
-        self.atoms.push(Atom {
-            display: Default::default(),
-            cip_label: None,
-            steroid_label: None,
-            undefined_stereo: false,
-            undefined_pseudoasymmetric: false,
-            purpose: Default::default(),
-            stereo_group: None,
-            id,
-            element: element.into(),
-            position,
-            depth: 0.,
-            centroid: vec![],
-            attachment: None,
-            charge: 0,
-            radical_electrons: 0,
-            singlet: false,
-            marks: vec![],
-            mark_serial: 0,
-            isotope: 0,
-            explicit_h: 0,
-            no_implicit: element == "*",
-            aromatic: false,
-            stereo: None,
-            map_num: 0,
-            map_origin: Default::default(),
-            label_h: 0,
-            resting_state: false,
-            text_style: None,
-        });
+        self.atoms.push(Atom::new(id, element, position));
         id
     }
     pub fn atom(&self, id: u64) -> Option<&Atom> {
@@ -1438,7 +1446,17 @@ impl Document {
         }
     }
     pub fn invalidate_chemistry(&mut self, affected: &[u64]) {
-        if !self.atoms.iter().any(|a| affected.contains(&a.id)) {
+        // Check one atom or the ends of one bond without building a set of IDs.
+        if affected.len() <= 2 {
+            self.invalidate_chemistry_matching(|id| affected.contains(id));
+        } else {
+            let affected: HashSet<_> = affected.iter().copied().collect();
+            self.invalidate_chemistry_matching(|id| affected.contains(id));
+        }
+    }
+
+    fn invalidate_chemistry_matching(&mut self, affected: impl Fn(&u64) -> bool) {
+        if !self.atoms.iter().any(|a| affected(&a.id)) {
             return;
         }
         crate::atom_labels::clear_computed(self);
@@ -1448,9 +1466,9 @@ impl Document {
             .bonds
             .iter()
             .filter_map(|bond| {
-                if affected.contains(&bond.a) {
+                if affected(&bond.a) {
                     Some(bond.b)
-                } else if affected.contains(&bond.b) {
+                } else if affected(&bond.b) {
                     Some(bond.a)
                 } else {
                     None
@@ -1459,19 +1477,19 @@ impl Document {
             .collect();
         // Hydrogen labels stay until the edit's commit relabels its molecules.
         for atom in &mut self.atoms {
-            if affected.contains(&atom.id)
+            if affected(&atom.id)
                 || atom
                     .stereo
                     .as_ref()
-                    .is_some_and(|s| s.neighbors.iter().any(|n| affected.contains(n)))
+                    .is_some_and(|s| s.neighbors.iter().any(&affected))
             {
                 atom.stereo = None;
             }
         }
         for bond in &mut self.bonds {
-            if affected.contains(&bond.a)
-                || affected.contains(&bond.b)
-                || bond.stereo_atoms.iter().any(|a| affected.contains(a))
+            if affected(&bond.a)
+                || affected(&bond.b)
+                || bond.stereo_atoms.iter().any(&affected)
                 || bond.stereo_authoritative
                     && (neighbors.contains(&bond.a) || neighbors.contains(&bond.b))
             {
@@ -1487,19 +1505,24 @@ impl Document {
         crate::arrow_anchors::reconcile(self);
     }
     /// Prune an extracted drawing without repairing the surviving geometry.
-    pub(crate) fn delete_preserving_layout(&mut self, ids: &[u64]) {
-        self.delete_objects(ids);
+    /// Return the removed IDs so selection can check the original model links.
+    pub(crate) fn delete_preserving_layout(&mut self, ids: &[u64]) -> HashSet<u64> {
+        let removed = self.delete_objects(ids);
         let retained = self.atoms.iter().map(|atom| (atom.id, atom.id)).collect();
         for arrow in &mut self.arrows {
             crate::arrow_anchors::remap(arrow, &retained);
         }
+        removed
     }
-    fn delete_objects(&mut self, ids: &[u64]) {
+    fn delete_objects(&mut self, ids: &[u64]) -> HashSet<u64> {
         crate::models3d::crystal::mark_distance_bonds(self);
-        let ids = self.expand_abbreviation_selection(ids);
-        let ids = ids.as_slice();
-        self.expand_abbreviations(ids);
-        self.invalidate_chemistry(ids);
+        let ids: HashSet<_> = self
+            .expand_abbreviation_selection(ids)
+            .into_iter()
+            .collect();
+        self.abbreviations
+            .retain(|group| !group.members.iter().any(|id| ids.contains(id)));
+        self.invalidate_chemistry_matching(|id| ids.contains(id));
         self.atoms.retain(|a| !ids.contains(&a.id));
         self.bonds
             .retain(|b| !ids.contains(&b.a) && !ids.contains(&b.b));
@@ -1550,13 +1573,14 @@ impl Document {
         crate::reactions::prune(self);
         crate::generic::prune(self);
         crate::graphics::table::prune(self);
+        ids
     }
     pub fn translate(&mut self, ids: &[u64], dx: f32, dy: f32) {
         let ids = crate::graphics::table::with_contents(self, ids);
         // Dragging the text in a shape drags the shape.
         let ids = crate::shape_text::with_holders(self, &ids);
-        let ids = self.expand_abbreviation_selection(&ids);
-        let ids = ids.as_slice();
+        // Reuse the expanded selection for the objects, anchors and labels.
+        let ids = self.abbreviation_selection_set(&ids);
         for graphic in &mut self.graphics {
             if ids.contains(&graphic.id) {
                 graphic.origin = graphic.origin.offset(dx, dy);
@@ -1578,8 +1602,9 @@ impl Document {
             }
         }
         crate::projection::sync_centroids(self);
-        crate::arrow_anchors::transformed(self, ids, |v| v);
-        crate::arrow_labels::translated(self, ids);
+        let moved = |id| ids.contains(&id).then_some(0);
+        crate::arrow_anchors::transformed_units(self, moved, |v| v);
+        crate::arrow_labels::translated_units(self, moved);
     }
     /// [`Self::translate`] for disjoint units that each move by their own
     /// offset, in one pass over the drawing instead of one pass per unit.
@@ -1970,8 +1995,14 @@ impl Document {
     }
 }
 
+/// Identity of one stored drawing snapshot. Independent of history depth,
+/// which can change when old frames are trimmed or a redo branch is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotId(u64);
+
 /// A stored snapshot never changes, so estimate its owned bytes once.
 struct HistoryFrame {
+    id: SnapshotId,
     document: Document,
     bytes: usize,
     operation: Option<&'static str>,
@@ -2058,7 +2089,10 @@ impl HistoryFrames {
         let bytes = frame_bytes(&document);
         shared.hold(&document);
         self.bytes += bytes;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         self.frames.push_back(HistoryFrame {
+            id: SnapshotId(NEXT.fetch_add(1, Ordering::Relaxed)),
             document,
             bytes,
             operation,
@@ -2340,6 +2374,11 @@ impl History {
     /// Undo plus redo frames.
     pub fn frames(&self) -> usize {
         self.undo.len() + self.redo.len()
+    }
+    /// Identify the exact snapshot the next undo or redo would restore.
+    pub fn snapshot_id(&self, redo: bool) -> Option<SnapshotId> {
+        let stack = if redo { &self.redo } else { &self.undo };
+        stack.frames.back().map(|frame| frame.id)
     }
     /// The drawing the next undo (or, with `redo`, the next redo) restores.
     pub fn peek(&self, redo: bool) -> Option<&Document> {

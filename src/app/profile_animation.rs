@@ -409,6 +409,7 @@ impl App {
 
     pub(super) fn profile_animation_controls(
         &self,
+        id: u64,
         profile: &EnergyProfile,
     ) -> Element<'_, Message> {
         let active = self.current_profile_animation();
@@ -416,11 +417,7 @@ impl App {
         let playing = active.is_some_and(|s| s.position.playing);
         let smooth = !self.profile_animation_reduced_motion()
             && active.map_or_else(
-                || {
-                    self.energy_profile_paths(profile)
-                        .iter()
-                        .any(Option::is_some)
-                },
+                || self.energy_profile_has_path(id, profile),
                 |s| s.paths.iter().any(Option::is_some),
             );
         let motions = if smooth {

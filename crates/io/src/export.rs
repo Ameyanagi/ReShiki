@@ -239,12 +239,18 @@ pub async fn publication_scoped(
     max_pixels: u64,
 ) -> Result<Publication, String> {
     let (doc, plot_source) = if let Some(ids) = selection {
-        let part = crate::editing::selection(&source, ids);
-        if part.object_ids().next().is_none() {
+        let ids = ids.to_vec();
+        let result = crate::task::spawn_blocking(move || {
+            let part = crate::editing::selection(&source, &ids);
+            let has_mo = part.graphics.iter().any(|graphic| graphic.mo.is_some());
+            (part, has_mo.then(|| Box::new(source)))
+        })
+        .await
+        .map_err(|error| format!("Could not prepare the export selection: {error}"))?;
+        if result.0.object_ids().next().is_none() {
             return Err("Select objects to export".into());
         }
-        let has_mo = part.graphics.iter().any(|graphic| graphic.mo.is_some());
-        (part, has_mo.then(|| Box::new(source)))
+        result
     } else {
         (source, None)
     };
@@ -477,10 +483,45 @@ pub fn clipboard_figure_with_drawing(
     )
 }
 
-/// One vector scene and parsed tree shared by the PDF and outlined SVG
-/// flavors of the same clipboard command. PNG keeps its filled-bond scene.
+/// Prepare the clipboard picture formats together. PNG fills 2D bonds while
+/// vector formats stroke them. A 3D-only scene has no such difference.
+pub fn prepare_clipboard_images(
+    doc: &Document,
+    background: Background,
+    dpi: u32,
+    drawing: Option<&[u8]>,
+) -> (Result<Figure, String>, Result<ClipboardVectors, String>) {
+    if !doc.models.is_empty() && !doc.graphics.iter().any(|graphic| graphic.table.is_some()) {
+        let hidden = crate::models3d::hidden_atom_ids(doc);
+        if doc
+            .bonds
+            .iter()
+            .all(|bond| hidden.contains(&bond.a) || hidden.contains(&bond.b))
+        {
+            let vectors = prepare_clipboard_vectors(doc, background);
+            let png = vectors.as_ref().map_err(Clone::clone).and_then(|v| {
+                let mut figure = png_figure(
+                    &v.tree,
+                    v.paper,
+                    RasterBudget::clipboard(cfg!(windows), dpi),
+                )?;
+                if let Some(drawing) = drawing {
+                    figure.bytes = crate::payload::embed("png", figure.bytes, drawing)?;
+                }
+                with_notice(Ok(figure), || v.attachment_notice.clone())
+            });
+            return (png, vectors);
+        }
+    }
+    // Drop the full-size bitmap before preparing a separate vector tree.
+    let png = clipboard_figure_with_drawing(doc, "png", background, dpi, drawing);
+    (png, prepare_clipboard_vectors(doc, background))
+}
+
+/// One scene shared by PDF and outlined SVG, and by PNG when possible.
 pub struct ClipboardVectors {
     tree: resvg::usvg::Tree,
+    paper: Option<[u8; 3]>,
     attachment_notice: Option<String>,
 }
 
@@ -499,6 +540,7 @@ pub fn prepare_clipboard_vectors(
     SCENES.with(|scenes| scenes.set(scenes.get() + 1));
     Ok(ClipboardVectors {
         tree: parse_svg(svg)?,
+        paper,
         attachment_notice: crate::arrow_anchors::export_notice(doc),
     })
 }

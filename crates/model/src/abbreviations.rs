@@ -694,16 +694,21 @@ impl Document {
     /// Any selected member pulls in the whole abbreviation. The result is in
     /// [`Document::all_ids`] order.
     pub fn expand_abbreviation_selection(&self, ids: &[u64]) -> Vec<u64> {
+        let selected = self.abbreviation_selection_set(ids);
+        self.object_ids()
+            .filter(|id| selected.contains(id))
+            .collect()
+    }
+
+    /// For operations that already visit objects in drawing order.
+    pub(crate) fn abbreviation_selection_set(&self, ids: &[u64]) -> HashSet<u64> {
         let mut selected: HashSet<_> = ids.iter().copied().collect();
         for group in &self.abbreviations {
             if group.members.iter().any(|id| selected.contains(id)) {
                 selected.extend(&group.members);
             }
         }
-        self.all_ids()
-            .into_iter()
-            .filter(|id| selected.contains(id))
-            .collect()
+        selected
     }
     pub fn validate_abbreviations(&self) -> Result<(), String> {
         if self.version < crate::document::ABBREVIATIONS && !self.abbreviations.is_empty() {

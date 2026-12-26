@@ -305,6 +305,7 @@ pub enum Action {
     /// Include the editable drawing in exports from the Export tab; `None`
     /// follows the Settings default.
     ExportEditable(Option<bool>),
+    PublicationCopy,
     /// A panel-only choice shared by Office and picture file output.
     ExportBackground(Option<crate::appearance::Background>),
     ExportModel(reshiki::model_export::Format),
@@ -421,6 +422,7 @@ pub(super) struct State {
     properties: Option<PropertyReceipt>,
     whole_properties: Option<PropertyReceipt>,
     classes: RefCell<ClassCache>,
+    alignment: RefCell<Option<(PropertyKey, usize)>>,
     composition: RefCell<CompositionCache>,
     identity_scope: RefCell<identity::ScopeCache>,
     isotope_envelope: RefCell<Option<isotope_envelope::Cache>>,
@@ -543,6 +545,7 @@ impl State {
             | Action::RenumberStereoGroups
             | Action::DepthBonds
             | Action::ExportEditable(_)
+            | Action::PublicationCopy
             | Action::CopyIdentity(_)
             | Action::Isotope(_)
             | Action::IdentityCopied(..)
@@ -701,10 +704,15 @@ impl App {
         if self.tab.selected.is_empty() {
             return None;
         }
+        let selected = || reshiki::editing::analysis_atoms(&self.tab.doc, &self.tab.selected);
+        let atoms = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => view.selected_atoms.get_or_init(selected).clone(),
+            None => selected(),
+        };
         Some(PropertyKey {
             revision: self.tab.revision,
             epoch: self.tab.file_epoch,
-            atoms: reshiki::editing::analysis_atoms(&self.tab.doc, &self.tab.selected),
+            atoms,
         })
     }
 
@@ -728,18 +736,24 @@ impl App {
     }
 
     fn whole_property_key(&self) -> PropertyKey {
-        PropertyKey {
-            revision: self.tab.revision,
-            epoch: self.tab.file_epoch,
-            // Illustration molecules are pictures, not part of the chemistry.
-            atoms: self
-                .tab
+        // Illustration molecules are pictures, not part of the chemistry.
+        let chemical = || {
+            self.tab
                 .doc
                 .atoms
                 .iter()
                 .filter(|a| a.purpose.is_chemical())
                 .map(|a| a.id)
-                .collect(),
+                .collect()
+        };
+        let atoms = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => view.chemical_atoms.get_or_init(chemical).clone(),
+            None => chemical(),
+        };
+        PropertyKey {
+            revision: self.tab.revision,
+            epoch: self.tab.file_epoch,
+            atoms,
         }
     }
 
@@ -1075,6 +1089,7 @@ impl App {
                 self.export_tab_background = background;
                 Task::none()
             }
+            Action::PublicationCopy => self.publication_copy(),
             Action::ExportEditable(editable) => {
                 self.export_tab_editable = editable;
                 Task::none()
@@ -1403,18 +1418,6 @@ impl App {
         if crystal_first && let Some(section) = self.structure_section() {
             body = body.push(section);
         }
-        if model.is_some_and(|model| model.display == reshiki::models3d::Display::ThreeD) {
-            body = body.push(
-                super::workspace::accessible_command(
-                    "model-controls-open",
-                    "Open the selected 3D model's controls",
-                    "3D model controls…",
-                )
-                .width(Length::Fill)
-                .style(crate::appearance::secondary)
-                .on_press(Message::InspectorAction(Action::ModelControls(true))),
-            );
-        }
         if let Some(piece) = self.piece_card() {
             body = body.push(piece);
         }
@@ -1467,6 +1470,20 @@ impl App {
             && let Some(section) = self.structure_section()
         {
             body = body.push(section);
+        }
+        // Leave the display buttons in place and in view through switches,
+        // including Undo and Redo, when the 3D shortcut appears or disappears.
+        if model.is_some_and(|model| model.display == reshiki::models3d::Display::ThreeD) {
+            body = body.push(
+                super::workspace::accessible_command(
+                    "model-controls-open",
+                    "Open the selected 3D model's controls",
+                    "3D model controls…",
+                )
+                .width(Length::Fill)
+                .style(crate::appearance::secondary)
+                .on_press(Message::InspectorAction(Action::ModelControls(true))),
+            );
         }
         if let Some(section) = self.model_section() {
             body = body.push(section);
@@ -1713,11 +1730,13 @@ impl App {
             if whole {
                 return self.whole_property_key().atoms;
             }
+            let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
             self.tab
-                .selected
+                .doc
+                .atoms
                 .iter()
-                .copied()
-                .filter(|id| self.tab.doc.atom(*id).is_some())
+                .filter(|a| selected.contains(&a.id))
+                .map(|a| a.id)
                 .collect::<Vec<_>>()
         });
         // Ordinary molecules beside a crystal keep their chemistry analysis, and
@@ -1731,7 +1750,9 @@ impl App {
                     .style(muted_text)
             ]
             .spacing(8);
-            for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &ids) {
+            for note in reshiki::models3d::crystal::import_notes_with(&self.tab.doc, &ids, |i| {
+                self.model_stale(i)
+            }) {
                 body = body.push(text(note).size(11).style(muted_text));
             }
             return container(body).padding(10).into();
@@ -1818,7 +1839,9 @@ impl App {
         }
         let scope = self.property_request_key().atoms;
         if !(whole && scope.is_empty()) {
-            for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &scope) {
+            for note in reshiki::models3d::crystal::import_notes_with(&self.tab.doc, &scope, |i| {
+                self.model_stale(i)
+            }) {
                 body = body.push(text(note).size(11).style(muted_text));
             }
         }
@@ -1973,7 +1996,26 @@ impl App {
         if self.tab.selected.len() <= 1 {
             return self.tab.selected.len();
         }
-        reshiki::editing::groups(&self.tab.doc, &self.tab.selected).len()
+        // Hover and zoom rebuild the toolbar without changing which selected
+        // objects move together. Include non-atom IDs in the selection key.
+        let mut cache = self.tab.inspector_ui.alignment.borrow_mut();
+        if let Some((key, count)) = cache.as_ref()
+            && key.epoch == self.tab.file_epoch
+            && key.revision == self.tab.revision
+            && key.atoms == self.tab.selected
+        {
+            return *count;
+        }
+        let count = reshiki::editing::groups(&self.tab.doc, &self.tab.selected).len();
+        *cache = Some((
+            PropertyKey {
+                epoch: self.tab.file_epoch,
+                revision: self.tab.revision,
+                atoms: self.tab.selected.clone(),
+            },
+            count,
+        ));
+        count
     }
 
     fn has_selected_ring(&self) -> bool {
@@ -2042,15 +2084,10 @@ impl App {
 
     /// Centroids, dummy atoms and semantic attachment points for the
     /// selected atoms; the rules match the right-click menu.
-    fn attachment_points(&self) -> Element<'_, Message> {
-        let atoms = self
-            .tab
-            .doc
-            .atoms
+    fn attachment_points(&self, selected: &[&reshiki::document::Atom]) -> Element<'_, Message> {
+        let atoms = selected
             .iter()
-            .filter(|a| {
-                self.tab.selected.contains(&a.id) && a.element != "*" && a.centroid.is_empty()
-            })
+            .filter(|a| a.element != "*" && a.centroid.is_empty())
             .count();
         let centroid = (2..=300).contains(&atoms);
         let attachment = centroid && atoms == self.tab.selected.len();
@@ -2275,7 +2312,7 @@ impl App {
                 ));
             }
             if !atoms.is_empty() {
-                details = details.push(card(container(self.attachment_points()).padding(12)));
+                details = details.push(card(container(self.attachment_points(&atoms)).padding(12)));
             }
             details
         };
@@ -2943,13 +2980,9 @@ impl App {
             .extend(self.export_notices())
             .push(self.export_destinations(figure, editable))
             .push(
-                text(if self.tab.selected.is_empty() {
-                    "Copy and the files above use the full drawing."
-                } else {
-                    "Copy uses the selection · Export… saves the full drawing."
-                })
-                .size(11)
-                .style(muted_text),
+                text("Export… saves the full drawing.")
+                    .size(11)
+                    .style(muted_text),
             )
             .extend(self.model_export_controls())
             .extend(self.export_calculation())
@@ -3093,6 +3126,9 @@ impl App {
             },
         );
         let no_selection = self.tab.selected.is_empty();
+        let can_copy = clipboard && self.tab.doc.object_ids().next().is_some();
+        let scope = self.copy_scope();
+        let state = if editable { "on" } else { "off" };
         let selection_hint = "Select objects to export a part";
         let selection_label = match (self.figure_exporting, no_selection) {
             (Some(Origin::Selection), _) => "Exporting selection".into(),
@@ -3106,15 +3142,35 @@ impl App {
                     .width(Length::Fill),
                 reshiki::accessibility::button(
                     "export-copy-office",
-                    "Copy for Word & PowerPoint",
+                    format!(
+                        "Copy {scope} for Word & PowerPoint, editable drawing in pictures {state}"
+                    ),
                     text(super::workspace::keyed("Copy", &Message::Copy(false))).size(12)
                 )
                 .padding([7, 9])
                 .style(crate::appearance::primary)
+                .on_press_maybe(can_copy.then_some(Message::CopyForOffice)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text(format!("Copy {scope} · Embed drawing {state}"))
+                .size(11)
+                .style(muted_text),
+            row![
+                reshiki::accessibility::button(
+                    "export-publication-copy",
+                    format!("Publication copy of {scope}, pictures only, no editable drawing"),
+                    text("Publication copy").size(12)
+                )
+                .padding([7, 9])
+                .style(crate::appearance::secondary)
                 .on_press_maybe(
-                    (clipboard && self.tab.doc.object_ids().next().is_some())
-                        .then_some(Message::CopyForOffice)
+                    can_copy.then_some(Message::InspectorAction(Action::PublicationCopy))
                 ),
+                text(format!("{scope} · Pictures only"))
+                    .size(11)
+                    .width(Length::Fill)
+                    .style(muted_text),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -3315,6 +3371,13 @@ impl App {
             .style(muted_text),
         ]
         .spacing(6);
+        if editable {
+            options = options.push(
+                text("Editable pictures can include equipment authors and licenses. Use Publication copy for pictures only.")
+                    .size(11)
+                    .style(muted_text),
+            );
+        }
         if figure == FigureFormat::Svg {
             options = options.push(
                 checkbox(self.appearance.export_svg_live_text)
@@ -3416,7 +3479,7 @@ impl App {
                 link,
                 text("3D models").size(11),
                 models,
-                self.profile_animation_controls(figure),
+                self.profile_animation_controls(id, figure),
                 profile::zero_controls(figure, "placed-energy-profile", |index| {
                     profile::edit_message(id, profile::Edit::SetZero(index))
                 })

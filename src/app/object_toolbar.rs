@@ -4,6 +4,7 @@ use super::{App, Message, workspace};
 use iced::widget::{canvas, row, text, tooltip};
 use iced::{Alignment, Element};
 use reshiki::editing::{Arrange, Transform};
+use std::collections::HashSet;
 
 const MENU_BUTTON: f32 = 38.;
 const ICON_BUTTON: f32 = 30.;
@@ -115,17 +116,18 @@ impl Command {
         }
         match self {
             Self::Layer(_) => {
+                let selected: HashSet<_> = app.tab.selected.iter().copied().collect();
                 app.tab
                     .doc
                     .graphics
                     .iter()
-                    .any(|g| app.tab.selected.contains(&g.id))
+                    .any(|g| selected.contains(&g.id))
                     || app
                         .tab
                         .doc
                         .bonds
                         .iter()
-                        .any(|b| app.tab.selected.contains(&b.a) && app.tab.selected.contains(&b.b))
+                        .any(|b| selected.contains(&b.a) && selected.contains(&b.b))
             }
             Self::Align(Arrange::DistributeHorizontal | Arrange::DistributeVertical) => {
                 objects >= 3
@@ -155,6 +157,7 @@ impl App {
             return;
         }
         let before = self.tab.doc.clone();
+        let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
         if graphics {
             let edge = if front {
                 self.tab
@@ -178,7 +181,7 @@ impl App {
                     .saturating_sub(1)
             };
             for graphic in &mut self.tab.doc.graphics {
-                if self.tab.selected.contains(&graphic.id) {
+                if selected.contains(&graphic.id) {
                     graphic.layer = edge;
                 }
             }
@@ -205,7 +208,7 @@ impl App {
                     .saturating_sub(1)
             };
             for bond in &mut self.tab.doc.bonds {
-                if self.tab.selected.contains(&bond.a) && self.tab.selected.contains(&bond.b) {
+                if selected.contains(&bond.a) && selected.contains(&bond.b) {
                     bond.z_order = edge;
                 }
             }
@@ -216,7 +219,6 @@ impl App {
     /// Arrange group for the context row. `left` is its x offset over the
     /// canvas, which anchors the menus under their buttons.
     pub(super) fn arrange_group(&self, left: f32, compact: bool) -> Element<'_, Message> {
-        let objects = self.alignment_count();
         let open = |page, x| Message::ContextMenu(context_menu::Action::Open(page, x));
         if compact {
             // Every arrange command needs a selection.
@@ -240,6 +242,7 @@ impl App {
                 },
             );
         }
+        let objects = self.alignment_count();
         // Each menu's commands share one availability rule; `icon` stands for them.
         let menu = |icon: Command, page, name: &str, index: f32| {
             let enabled = icon.enabled(self, objects);

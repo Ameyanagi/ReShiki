@@ -107,11 +107,17 @@ fn one_line(value: &str, width: f32, size: f32) -> String {
 
 impl App {
     pub(super) fn special_molecular_scope(&self) -> bool {
-        self.attachments_in_scope(&self.tab.selected)
-            || reshiki::models3d::crystal::touches(
-                &self.tab.doc,
-                &self.property_request_key().atoms,
-            )
+        let check = || {
+            self.attachments_in_scope(&self.tab.selected)
+                || reshiki::models3d::crystal::touches(
+                    &self.tab.doc,
+                    &self.property_request_key().atoms,
+                )
+        };
+        match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => *view.special_scope.get_or_init(check),
+            None => check(),
+        }
     }
 
     fn identity_target(&self) -> Option<Vec<u64>> {

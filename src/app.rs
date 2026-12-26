@@ -430,7 +430,7 @@ pub enum Message {
         epoch: u64,
         revision: u64,
         cut_ids: Vec<u64>,
-        result: Result<reshiki::clipboard::CopyOutcome, String>,
+        result: Result<clipboard::CopyReceipt, String>,
     },
     ClipboardRead {
         epoch: u64,
@@ -1253,6 +1253,9 @@ impl App {
     ) {
         if committed.recorded {
             self.trim_histories(tabs::HISTORY_BYTES);
+            if committed.chemistry_changed {
+                self.reconcile_studio_sources(None, false);
+            }
             self.drawing_revised(committed.chemistry_changed);
             self.status = if unit_cell_removed {
                 CELL_REMOVED_NOTICE
@@ -1297,7 +1300,6 @@ impl App {
                 self.cancel_canvas_gesture();
             }
             self.tab.inspector_ui.clear_ms_measurement();
-            self.detach_deleted_studio_sources();
             self.tab.analysis = None;
             self.tab.chemistry_notice = None;
             self.tab.labels_dirty = true;
@@ -1466,6 +1468,21 @@ impl App {
         if let Message::ResizeInspector(width) = message {
             self.resize_inspector(width);
             return Task::none();
+        }
+        // Vibration playback changes the pose only. Leave the edit pipeline
+        // and pending gestures alone between user actions.
+        if let Message::Studio3d(action @ studio3d::Action::ModeTick(..)) = message {
+            let tick = self.studio3d_action(action);
+            // The selection readout follows the displaced atoms during playback.
+            if self
+                .tab
+                .studio3d
+                .as_ref()
+                .is_some_and(|studio| studio.has_selection())
+            {
+                return Task::batch([tick, self.accessibility_refresh()]);
+            }
+            return tick;
         }
         // A layout notification must not dismiss menus or commit pending edits.
         if let Message::Studio3d(action @ studio3d::Action::ViewportSize(..)) = message {
@@ -1678,7 +1695,9 @@ impl App {
                     | Edit::RelaxDragTarget { .. }
                     | Edit::RelaxRotate { .. }
             ) | Message::ContextMenu(context_menu::Action::Pointer)
-        );
+        ) || matches!((&message, self.tab.studio3d.as_deref()),
+                (Message::Studio3d(action), Some(studio))
+                    if !self.view_open && !self.status_style_open && studio.defer_control_refresh(action));
         let task = self.update_routed(message);
         let keyboard_after = (
             self.tab.keyboard_drawing.target(),
@@ -2071,6 +2090,13 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        self.tab.view_selection.replace(Some(Default::default()));
+        let view = self.build_view();
+        self.tab.view_selection.take();
+        view
+    }
+
+    fn build_view(&self) -> Element<'_, Message> {
         if self.read_only {
             return self.viewer();
         }
@@ -2226,6 +2252,7 @@ fn window_title(name: &str, repo: Option<String>, dirty: bool) -> String {
 fn same_drawing(a: &Document, b: &Document) -> bool {
     // The canvas brightness is view state: saved with the file, never a change.
     a.science.orbital_revision == b.science.orbital_revision
+        && a.science == b.science
         && a.version == b.version
         && a.color_theme == b.color_theme
         && a.custom_theme == b.custom_theme

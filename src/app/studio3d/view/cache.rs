@@ -5,13 +5,55 @@ use super::super::{
         self, BuriedVolumeResult, GeometrySeries, HBondSeries, MolecularDescriptors, MsdSeries,
         OverlayAlignment, RdfSeries, SterimolResult,
     },
+    compute::ComputeTask,
+    input::{GeneratedFile, InputConfig},
     structure::{CopiedGroup, CopiedGroupPlan, Polyhedron},
+    zmatrix,
 };
 use reshiki::materials3d::InterfaceMatchPreview;
 use std::{cell::RefCell, sync::Arc};
 
 type Cached<K, V> = RefCell<Option<(K, V)>>;
 type AtomCacheKey = (u64, usize, Option<(FragmentKind, Option<usize>)>);
+
+#[derive(PartialEq)]
+struct InputPreviewKey {
+    geometry: u64,
+    input: InputConfig,
+    compute: (ComputeTask, usize, f64, f64),
+    // Endpoint revision, result revision, TS frame, and requested image count.
+    path: Option<(u64, u64, Option<usize>, String)>,
+}
+
+pub(super) const INPUT_PAGE_ROWS: usize = 100;
+
+pub(super) struct InputPreview {
+    pub file: GeneratedFile,
+    pub pages: Vec<usize>,
+}
+
+impl InputPreview {
+    fn new(file: GeneratedFile) -> Self {
+        let mut pages = vec![0];
+        for (i, (offset, _)) in file.text.match_indices('\n').enumerate() {
+            if (i + 1).is_multiple_of(INPUT_PAGE_ROWS) && offset + 1 < file.text.len() {
+                pages.push(offset + 1);
+            }
+        }
+        Self { file, pages }
+    }
+
+    pub fn lines(&self, page: usize) -> impl Iterator<Item = (usize, &str)> {
+        self.pages
+            .get(page)
+            .and_then(|&start| self.file.text.get(start..))
+            .unwrap_or_default()
+            .lines()
+            .take(INPUT_PAGE_ROWS)
+            .enumerate()
+            .map(move |(i, line)| (page * INPUT_PAGE_ROWS + i + 1, line))
+    }
+}
 
 #[derive(Default)]
 pub(in super::super) struct ViewCache {
@@ -20,6 +62,7 @@ pub(in super::super) struct ViewCache {
     engine_input: Cached<u64, super::super::compute::EngineInput>,
     group: Cached<(u64, [usize; 2]), Result<Arc<CopiedGroup>, String>>,
     atom: Cached<AtomCacheKey, Arc<AtomAnalysis>>,
+    atom_matches: Cached<(u64, String), Arc<[usize]>>,
     frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
     frame_matches_working: Cached<(u64, u64, usize), bool>,
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
@@ -31,6 +74,7 @@ pub(in super::super) struct ViewCache {
     rdf: Cached<(u64, u64, String), Option<Arc<RdfSeries>>>,
     msd: Cached<(u64, u64), Option<Arc<MsdSeries>>>,
     hbonds: Cached<(u64, u64, usize), Option<Arc<HBondSeries>>>,
+    input_preview: Cached<InputPreviewKey, Result<Arc<[InputPreview]>, String>>,
     zmatrix_preview: Cached<u64, Arc<str>>,
 }
 
@@ -120,10 +164,43 @@ impl Studio {
 
     // Keep analysis stable during a drag. The inspector and overlays refresh on release.
     fn analysis_source(&self) -> (u64, &Structure) {
-        match &self.dragging_snapshot {
+        match self.geometry_gesture_start() {
             Some(start) => (start.geometry_state_id, &start.structure),
             None => (self.geometry_state_id, &self.structure),
         }
+    }
+
+    /// Unfiltered pages index the structure directly. Cache only indices,
+    /// so coordinate edits and pick highlights always use the live atoms.
+    pub(super) fn filtered_atom_indices(&self) -> Option<Arc<[usize]>> {
+        use std::fmt::Write as _;
+        let filter = self.atom_filter.trim();
+        if filter.is_empty() {
+            return None;
+        }
+        let key = (self.geometry_state_id, filter.to_ascii_lowercase());
+        Some(cached(&self.view_cache.atom_matches, key, || {
+            let numeric = filter.bytes().all(|b| b.is_ascii_digit());
+            let mut number = String::new();
+            self.structure
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, atom)| {
+                    let matches = if numeric {
+                        number.clear();
+                        let _ = write!(number, "{}", i + 1);
+                        number.contains(filter)
+                    } else {
+                        atom.element
+                            .as_bytes()
+                            .windows(filter.len())
+                            .any(|part| part.eq_ignore_ascii_case(filter.as_bytes()))
+                    };
+                    matches.then_some(i)
+                })
+                .collect()
+        }))
     }
 
     pub(super) fn atom_analysis(&self, index: usize) -> Arc<AtomAnalysis> {
@@ -188,8 +265,11 @@ impl Studio {
     // The HUD's point group and space group describe the working structure.
     // Never infer a match from a frame number, task or trajectory length.
     pub(super) fn show_working_symmetry(&self) -> bool {
-        if self.dragging_snapshot.is_some() {
+        if self.geometry_gesture_start().is_some() {
             return false;
+        }
+        if self.show_working {
+            return true;
         }
         let (super::InspectorPage::Compute, Some(result)) = (self.page, &self.compute_result)
         else {
@@ -205,6 +285,13 @@ impl Studio {
         {
             return false;
         }
+        self.frame_matches_working()
+    }
+
+    pub(in super::super) fn frame_matches_working(&self) -> bool {
+        let Some(result) = &self.compute_result else {
+            return true;
+        };
         let Some(frame) = result.current_frame() else {
             return true;
         };
@@ -340,11 +427,39 @@ impl Studio {
         })
     }
 
+    pub(super) fn input_preview(&self) -> Result<Arc<[InputPreview]>, String> {
+        let key = InputPreviewKey {
+            geometry: self.geometry_state_id,
+            input: self.input.clone(),
+            compute: (
+                self.compute.task,
+                self.compute.max_steps(),
+                self.compute.fmax(),
+                self.compute.temp_k(),
+            ),
+            path: self.input_endpoints().map(|_| {
+                (
+                    self.neb_revision,
+                    self.compute_result_rev,
+                    self.neb_summary
+                        .as_ref()
+                        .filter(|s| s.has_ts_guess())
+                        .map(|s| s.ts_image),
+                    self.neb_images_input.clone(),
+                )
+            }),
+        };
+        cached(&self.view_cache.input_preview, key, || {
+            self.generated_input_files()
+                .map(|files| files.into_iter().map(InputPreview::new).collect())
+        })
+    }
+
     pub(super) fn zmatrix_preview(&self) -> Arc<str> {
         let (id, s) = self.analysis_source();
         cached(&self.view_cache.zmatrix_preview, id, || {
-            Arc::from(super::super::zmatrix::format_zmatrix(
-                &super::super::zmatrix::structure_to_zmatrix(s),
+            Arc::from(zmatrix::format_zmatrix(
+                &zmatrix::structure_to_zmatrix_prefix(s, zmatrix::PREVIEW_ROWS),
             ))
         })
     }
@@ -355,6 +470,114 @@ mod tests {
     use super::*;
     use crate::app::studio3d::{Action, ViewportEvent, handle_studio_local_action, view};
     use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
+
+    #[test]
+    fn input_preview_reuses_files_and_refreshes_for_settings_geometry_and_paths() {
+        use crate::app::studio3d::{InputFormat, NebEndpoint};
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let first = studio.input_preview().unwrap();
+        studio.selection = vec![2];
+        studio.select_input_file(0);
+        assert!(Arc::ptr_eq(&first, &studio.input_preview().unwrap()));
+        studio.input.memory_gb = 23;
+        let edited = studio.input_preview().unwrap();
+        assert!(edited[0].file.text.contains("%mem=23GB"));
+        handle_studio_local_action(&mut studio, Action::LoadPreset(Preset::Caffeine));
+        let replaced = studio.input_preview().unwrap();
+        assert_ne!(edited[0].file.text, replaced[0].file.text);
+        assert_eq!(
+            studio.zmatrix_preview().lines().count(),
+            zmatrix::PREVIEW_ROWS
+        );
+        studio.input.format = InputFormat::Vasp;
+        studio.compute.task = ComputeTask::GeometryOpt;
+        let old = studio.input_preview().unwrap();
+        studio.compute.steps_input = "91".into();
+        let new = studio.input_preview().unwrap();
+        assert_ne!(old[1].file.text, new[1].file.text);
+        studio.capture_neb_endpoint(NebEndpoint::Reactant, studio.structure.clone());
+        let mut product = studio.structure.clone();
+        product.atoms[0].xyz[0] += 0.3;
+        studio.capture_neb_endpoint(NebEndpoint::Product, product.clone());
+        studio.neb_input_mode = true;
+        studio.neb_images_input = "7".into();
+        let path = studio.input_preview().unwrap();
+        assert!(path[0].file.text.contains("IMAGES = 5"));
+        studio.neb_images_input = "9".into();
+        let more = studio.input_preview().unwrap();
+        assert!(more[0].file.text.contains("IMAGES = 7"));
+        product.atoms[0].xyz[0] += 0.1;
+        studio.capture_neb_endpoint(NebEndpoint::Product, product);
+        studio.neb_input_mode = true;
+        assert!(!Arc::ptr_eq(&more, &studio.input_preview().unwrap()));
+    }
+
+    #[test]
+    fn preview_pages_keep_all_export_lines_and_absolute_line_numbers() {
+        for count in [1, INPUT_PAGE_ROWS, INPUT_PAGE_ROWS + 1, 2000] {
+            let text = "C 0 0 0\n".repeat(count);
+            let preview = InputPreview::new(GeneratedFile {
+                name: "sample.xyz".into(),
+                text: text.clone(),
+                warnings: vec![],
+            });
+            assert_eq!(preview.pages.len(), count.div_ceil(INPUT_PAGE_ROWS));
+            assert_eq!(preview.file.text, text);
+            let lines = (0..preview.pages.len()).flat_map(|i| preview.lines(i));
+            assert!(lines.eq(text.lines().enumerate().map(|(i, line)| (i + 1, line))));
+        }
+    }
+
+    #[test]
+    fn atom_table_reuses_matches_and_refreshes_after_replacement_and_undo() {
+        let mut studio = Studio::new(None, Structure::preset(Preset::NaCl), None, None, [2, 1, 1]);
+        assert!(studio.filtered_atom_indices().is_none());
+        studio.atom_filter = " L ".into();
+        let chlorine = studio.filtered_atom_indices().unwrap();
+        assert_eq!(chlorine.len(), 4);
+        studio.atom_filter = "l".into();
+        studio.selection = vec![2, 0];
+        assert!(Arc::ptr_eq(
+            &chlorine,
+            &studio.filtered_atom_indices().unwrap()
+        ));
+        handle_studio_local_action(&mut studio, Action::LoadPreset(Preset::Silicon));
+        assert!(studio.filtered_atom_indices().unwrap().is_empty());
+        handle_studio_local_action(&mut studio, Action::Undo);
+        assert_eq!(studio.filtered_atom_indices().unwrap(), chlorine);
+        handle_studio_local_action(&mut studio, Action::BakeSupercell);
+        studio.atom_filter = "1".into();
+        let rows = studio.filtered_atom_indices().unwrap();
+        assert_eq!(rows.first(), Some(&0));
+        assert!(rows.contains(&9));
+    }
+
+    #[test]
+    fn coordinate_slider_reuses_analysis_until_release() {
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Caffeine),
+            None,
+            None,
+            [1; 3],
+        );
+        studio.selection = vec![0, 1];
+        let before = studio.analysis();
+        let identity = studio.accessibility_context();
+        for value in [1.60, 1.73, 1.75] {
+            handle_studio_local_action(&mut studio, Action::SlideBondLength(value));
+            assert!(Arc::ptr_eq(&before, &studio.analysis()));
+            assert_eq!(identity, studio.accessibility_context());
+            assert!(!studio.show_working_symmetry());
+            assert!(
+                (studio.structure.measure_distance(0, 1).unwrap() - f64::from(value)).abs() < 1e-5
+            );
+        }
+        handle_studio_local_action(&mut studio, Action::EndSliderDrag);
+        assert!(!Arc::ptr_eq(&before, &studio.analysis()));
+        assert_ne!(identity, studio.accessibility_context());
+        assert_eq!(studio.undo_stack.len(), 1);
+    }
 
     #[test]
     fn analysis_survives_orbit_and_refreshes_after_atom_drag() {

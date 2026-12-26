@@ -325,13 +325,16 @@ impl Structure {
     /// following VSEPR geometry (0..3 neighbors) and spherical open-hemisphere maximization
     /// (4+ neighbors, e.g. surface terrace atoms on slabs).
     pub(in super::super) fn best_open_valence_dir(&self, idx: usize) -> [f64; 3] {
+        self.open_direction(idx, &self.bonded_neighbors(idx))
+    }
+
+    fn open_direction(&self, idx: usize, neighbors: &[BondedNeighbor]) -> [f64; 3] {
         let Some(anchor) = self.atoms.get(idx) else {
             return [1.0, 0.0, 0.0];
         };
         let mut dirs: Vec<[f64; 3]> = Vec::new();
         let mut max_order = 1;
-        let neighbors = self.bonded_neighbors(idx);
-        for nb in &neighbors {
+        for nb in neighbors {
             max_order = max_order.max(nb.valence_units.div_ceil(2));
             let length = len3(nb.delta);
             if length > 1e-6 {
@@ -1921,13 +1924,18 @@ impl Structure {
                 continue;
             }
             if let Some(target) = atom.hydrogen_valence() {
-                self.append_hydrogens(i, (target - self.bond_order_sum(i)).max(0) as usize);
+                self.append_hydrogens(i, (target - self.bond_order_sum(i)).max(0) as usize, None);
             }
         }
         self.atoms.len() - orig_len
     }
 
-    pub(super) fn append_hydrogens(&mut self, parent: usize, count: usize) {
+    pub(super) fn append_hydrogens(
+        &mut self,
+        parent: usize,
+        count: usize,
+        mut drawing_neighbors: Option<&mut Vec<BondedNeighbor>>,
+    ) {
         let Some(atom) = self.atoms.get(parent) else {
             return;
         };
@@ -1942,9 +1950,15 @@ impl Structure {
         };
         // Each new H participates in the next direction, as with repeated +H.
         for _ in 0..count {
-            let dir = self.best_open_valence_dir(parent);
+            let dir = match &drawing_neighbors {
+                Some(neighbors) => self.open_direction(parent, neighbors),
+                None => self.best_open_valence_dir(parent),
+            };
             let pos = add3(origin, scale3(dir, bond_len));
-            self.add_atom("H", pos, Some(parent));
+            let index = self.add_atom("H", pos, Some(parent));
+            if let Some(neighbors) = &mut drawing_neighbors {
+                neighbors.push(BondedNeighbor::direct(index, sub3(pos, origin), 1, false));
+            }
         }
     }
 

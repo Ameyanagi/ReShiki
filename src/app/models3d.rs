@@ -37,6 +37,23 @@ pub(crate) struct Key {
     serial: u64,
 }
 
+/// Shared by the canvas, inspector and menus for one immutable view build.
+/// Edit handlers always resolve against the live drawing, including mid-gesture.
+#[derive(Default)]
+pub(super) struct ViewSelection {
+    model: std::cell::OnceCell<Option<(Vec<u64>, Option<usize>)>>,
+    frame: std::cell::OnceCell<Option<u64>>,
+    pub(super) property_target: std::cell::OnceCell<Option<Vec<u64>>>,
+    pub(super) selected_atoms: std::cell::OnceCell<Vec<u64>>,
+    pub(super) chemical_atoms: std::cell::OnceCell<Vec<u64>>,
+    pub(super) special_scope: std::cell::OnceCell<bool>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MODEL_SELECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Chemistry preparation is too expensive to repeat while drawing the panels.
 /// A tab's epoch distinguishes file loads that reuse a revision number.
 #[derive(Default)]
@@ -50,6 +67,8 @@ pub(super) struct StaleCache {
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Show(Display),
+    /// A Structure button that moves to a different inspector page or section.
+    ShowAndFocus(Display, &'static str),
     Update,
     Regenerate,
     /// Show as 2D, the drawing flattened from the model as it is turned now.
@@ -147,6 +166,12 @@ impl App {
     pub(super) fn models3d_action(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Show(display) => self.show_model(display),
+            Action::ShowAndFocus(display, label) => {
+                let change = self.models3d_action(self.show_as(display));
+                let focus =
+                    reshiki::accessibility::FocusControl::new(format!("structure-show-{label}"));
+                change.chain(iced::advanced::widget::operate(focus).discard())
+            }
             Action::Update => self.regenerate_model(false),
             Action::Regenerate => self.regenerate_model(true),
             Action::Set(setting) => {
@@ -413,7 +438,12 @@ impl App {
                 job.current == self.model_key()
                     && (job.target.is_some() || ids.len() == atoms.len())
                     && !atoms.is_empty()
-                    && atoms.iter().all(|id| ids.contains(id))
+                    // The normal selection and job share drawing order. A rebuild
+                    // can also target a subset, for example after an attachment.
+                    && (ids == atoms || {
+                        let members: std::collections::HashSet<_> = ids.iter().copied().collect();
+                        atoms.iter().all(|id| members.contains(id))
+                    })
             })
             .map(|job| {
                 job.target
@@ -475,15 +505,22 @@ impl App {
 
     /// The selected molecule and the index of its model, if it has one.
     pub(super) fn selected_model(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        if let Some(view) = self.tab.view_selection.borrow().as_ref() {
+            return view
+                .model
+                .get_or_init(|| self.resolve_selected_model())
+                .clone();
+        }
+        self.resolve_selected_model()
+    }
+
+    fn resolve_selected_model(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        #[cfg(test)]
+        MODEL_SELECTIONS.set(MODEL_SELECTIONS.get() + 1);
         if let Some(atom) = self.selected_model_view() {
-            let (index, model) = self
-                .tab
-                .doc
-                .models
-                .iter()
-                .enumerate()
-                .find(|(_, m)| m.contains(atom))?;
-            return Some((model.linked_ids(&self.tab.doc), Some(index)));
+            // selected_model_view already verified these IDs in drawing order.
+            let index = self.tab.doc.models.iter().position(|m| m.contains(atom))?;
+            return Some((self.tab.selected.clone(), Some(index)));
         }
         let atoms = models3d::selected_molecule(&self.tab.doc, &self.tab.selected)?;
         let members: std::collections::HashSet<_> = atoms.iter().copied().collect();
@@ -1382,6 +1419,49 @@ impl App {
         }
     }
 
+    // The molecule lookup ignores non-atoms. A mixed selection must not
+    // silently leave objects behind when opening Studio.
+    pub(super) fn only_chemical_atoms_selected(&self) -> bool {
+        let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        self.tab
+            .doc
+            .atoms
+            .iter()
+            .filter(|atom| {
+                selected.contains(&atom.id) && atom.purpose.is_chemical() && atom.element != "*"
+            })
+            .count()
+            == selected.len()
+    }
+
+    /// Keep one Studio action in the same place as the drawing changes display.
+    pub(super) fn inspector_studio_action(&self) -> Option<Element<'_, Message>> {
+        let (atoms, index) = self.structure_controls()?;
+        if self.tab.optimization.is_some() || self.pending(&atoms).is_some() {
+            return None;
+        }
+        let visible = index
+            .and_then(|i| self.tab.doc.models.get(i))
+            .is_some_and(|model| model.display != Display::TwoD);
+        if !visible && !self.only_chemical_atoms_selected() {
+            return None;
+        }
+        Some(
+            reshiki::accessibility::button(
+                "structure-open-studio-3d",
+                EDIT_MODEL,
+                text(EDIT_MODEL).size(12).width(Length::Fill).center(),
+            )
+            .padding([6, 8])
+            .width(Length::Fill)
+            .style(crate::appearance::secondary)
+            .on_press_maybe(self.can_open_model_in_studio().then_some(Message::Studio3d(
+                super::studio3d::Action::OpenLinkedFromSelection,
+            )))
+            .into(),
+        )
+    }
+
     /// Show as 2D / 3D / Both for one selected molecule.
     pub(super) fn structure_section(&self) -> Option<Element<'_, Message>> {
         let (atoms, index) = self.structure_controls()?;
@@ -1429,6 +1509,11 @@ impl App {
                         .then(|| {
                             Message::Models3d(if active {
                                 Action::Unchanged
+                            } else if model.is_some_and(|m| m.cell.is_some())
+                                || self.tab.inspector_ui.model_controls
+                                || self.selected_model_view().is_some()
+                            {
+                                Action::ShowAndFocus(display, label)
                             } else {
                                 self.show_as(display)
                             })
@@ -1440,23 +1525,6 @@ impl App {
             text(subtitle_text).size(11).style(muted_text),
         ]
         .spacing(6);
-        // A visible model already has its own Studio command. The molecule
-        // lookup ignores non-atoms, so exclude mixed selections as in the menu.
-        if current == Display::TwoD && pending.is_none() {
-            let selected: std::collections::HashSet<_> =
-                self.tab.selected.iter().copied().collect();
-            let chemical = self.tab.doc.atoms.iter().filter(|atom| {
-                selected.contains(&atom.id) && atom.purpose.is_chemical() && atom.element != "*"
-            });
-            if chemical.count() == selected.len() {
-                body = body.push(
-                    accessible_command("structure-open-studio-3d", EDIT_MODEL, EDIT_MODEL)
-                        .on_press_maybe(self.can_open_model_in_studio().then_some(
-                            Message::Studio3d(super::studio3d::Action::OpenLinkedFromSelection),
-                        )),
-                );
-            }
-        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if pending_job.is_some_and(|job| job.refining.is_some()) || pending_seeded.is_some() {
             body = body.push(
@@ -1552,13 +1620,21 @@ impl App {
             );
         }
         // A crystal's ion charges, hidden in 2D unless asked for.
-        let charged = |m: &&models3d::Model3d| {
-            m.cell.is_some()
-                && m.atoms
-                    .iter()
-                    .any(|a| self.tab.doc.atom(a.id).is_some_and(|a| a.charge != 0))
-        };
-        if let Some(model) = model.filter(charged) {
+        if let Some(model) = model.filter(|model| {
+            if model.cell.is_none() {
+                return false;
+            }
+            // Avoid a linear document lookup for every site in a neutral crystal.
+            let charged: std::collections::HashSet<_> = self
+                .tab
+                .doc
+                .atoms
+                .iter()
+                .filter(|atom| atom.charge != 0)
+                .map(|atom| atom.id)
+                .collect();
+            model.atoms.iter().any(|site| charged.contains(&site.id))
+        }) {
             body = body.push(text("Ion charges").size(12)).push(
                 row(
                     [(false, "Hide", "hide"), (true, "Show", "show")].map(|(shown, label, id)| {
@@ -1600,7 +1676,7 @@ impl App {
             return None;
         }
         let enabled = !self.tab.busy && self.tab.optimization.is_none();
-        let stale = self.stale_model().is_some();
+        let stale = self.model_stale(index);
         let set = move |setting| enabled.then_some(Message::Models3d(Action::Set(setting)));
         let choice = |id: String, name: &str, label: &'static str, active: bool, setting| {
             accessible_command(format!("model-{id}"), name, label)
@@ -1871,21 +1947,6 @@ impl App {
                 ),
             );
         }
-        let (name_3d, label_3d) = if LITE {
-            (EDIT_MODEL, EDIT_MODEL)
-        } else {
-            (
-                "Edit this 3D structure, unit cell, supercell, or MLIP calculation in a linked 3D Studio tab",
-                "Open in ReShiki 3D…",
-            )
-        };
-        body = body.push(
-            accessible_command("model-open-studio-3d", name_3d, label_3d).on_press_maybe(
-                self.can_open_model_in_studio().then_some(Message::Studio3d(
-                    super::studio3d::Action::OpenLinkedFromSelection,
-                )),
-            ),
-        );
         Some(self.inspector_section(Section::Model3d, "3D model", name(model.style), true, body))
     }
 }
