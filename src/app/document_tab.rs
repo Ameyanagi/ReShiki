@@ -431,9 +431,8 @@ impl DocumentTab {
         self.inline_changed() || !super::same_drawing(&self.doc, &self.saved)
     }
 
-    /// [`Self::dirty`] for the window title and tab strip, which ask several
-    /// times per view: compared once, then remembered until the next update
-    /// returns. Only views may ask, since an update can still change `doc`.
+    /// Views and subscriptions share one comparison until the next update
+    /// returns. Never query this during an edit that can still change `doc`.
     pub(super) fn shown_dirty(&self) -> bool {
         let key = (self.revision, self.file_epoch);
         if let Some((cached, dirty)) = self.unsaved.get()

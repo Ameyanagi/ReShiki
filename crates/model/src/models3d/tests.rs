@@ -822,6 +822,25 @@ fn generated_haptic_models_keep_drawing_anchors_out_of_geometry_sources() {
 }
 
 #[test]
+fn validation_rejects_duplicate_links_and_unlinked_geometry_or_drawing_atoms() {
+    let (mut doc, atoms, outside) = drawing();
+    doc.models[0].drawn = Some(Drawn::of(&doc, &doc.models[0]));
+    require_version(&mut doc);
+    validate(&doc).unwrap();
+
+    let mut duplicate = doc.clone();
+    duplicate.models[0].linked_atoms.push(atoms[0]);
+    assert!(validate(&duplicate).is_err());
+
+    let mut geometry = doc.clone();
+    geometry.models[0].generated.as_mut().unwrap().sources[0] = Some(outside);
+    assert!(validate(&geometry).is_err());
+
+    doc.models[0].drawn.as_mut().unwrap().atoms[0].0 = outside;
+    assert!(validate(&doc).is_err());
+}
+
+#[test]
 fn copy_and_paste_remap_the_model_with_its_molecule() {
     let (doc, atoms, methane) = shown(Display::ThreeD);
     let part = editing::selection(&doc, &atoms);

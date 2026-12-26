@@ -2523,7 +2523,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     let finite = |p: &[f32; 3]| p.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE);
     for m in &doc.models {
         let ids: HashSet<_> = m.atoms.iter().map(|a| a.id).collect();
-        let linked = m.source_ids();
+        if m.linked_atoms.is_empty() || m.linked_atoms.len() > MAX_ATOMS {
+            return Err("Invalid 3D model".into());
+        }
+        // Reuse the uniqueness check for each geometry and drawing reference.
+        let linked: HashSet<_> = m.linked_atoms.iter().copied().collect();
         let norm = m.rotation.iter().map(|v| v * v).sum::<f32>();
         let count = m.atoms.len() + m.hydrogens.len();
         if m.atoms.is_empty()
@@ -2540,9 +2544,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     || m.frame_atom_order.iter().collect::<HashSet<_>>().len() != count)
             || ids.len() != m.atoms.len()
             || m.atoms.iter().any(|a| !finite(&a.xyz))
-            || linked.is_empty()
-            || linked.len() > MAX_ATOMS
-            || linked.iter().collect::<HashSet<_>>().len() != linked.len()
+            || linked.len() != m.linked_atoms.len()
             || m.seed < 0
             || m.fingerprint
                 .as_ref()

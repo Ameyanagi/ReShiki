@@ -202,11 +202,16 @@ impl App {
 
     /// The autosave timer runs while some tab's draft is behind its drawing.
     pub(super) fn needs_draft(&self, tab: &DocumentTab) -> bool {
-        let dirty = self.edited(tab);
-        tab.recovery.is_some()
-            && !tab.autosave.pending()
-            && ((dirty && tab.autosaved_revision != Some(tab.revision))
-                || (!dirty && tab.autosaved_revision.is_some()))
+        if tab.recovery.is_none() || tab.autosave.pending() {
+            return false;
+        }
+        // Only the subscription asks about the foreground tab, after update.
+        // Share the tab strip's comparison of the drawing and its saved copy.
+        if self.shown_edited(tab) {
+            tab.autosaved_revision != Some(tab.revision)
+        } else {
+            tab.autosaved_revision.is_some()
+        }
     }
 
     pub(super) fn recover_candidate(&mut self, source: Source) {
