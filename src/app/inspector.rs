@@ -3134,11 +3134,9 @@ impl App {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            text(format!(
-                "Copy {scope} · Editable drawing in pictures {state}"
-            ))
-            .size(11)
-            .style(muted_text),
+            text(format!("Copy {scope} · Embed drawing {state}"))
+                .size(11)
+                .style(muted_text),
             row![
                 reshiki::accessibility::button(
                     "export-publication-copy",

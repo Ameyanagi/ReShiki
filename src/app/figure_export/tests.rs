@@ -763,9 +763,18 @@ async fn the_picture_panel_offers_a_direct_selection_export() {
     use crate::app::{InspectorTab, drawing_polish_qa::Ui};
     use iced::advanced::widget::operation;
     let (mut app, diagram) = selected_mo_app();
-    for size in [iced::Size::new(1280., 820.), iced::Size::new(1024., 700.)] {
+    // At 268 px the longer full-drawing hint used to wrap on macOS,
+    // moving the button by one line as soon as an object was selected.
+    for (size, width) in [
+        (iced::Size::new(1280., 820.), None),
+        (iced::Size::new(1024., 700.), None),
+        (iced::Size::new(1280., 820.), Some(268.)),
+    ] {
         let _ = app.update(Message::WindowSize(size));
         let _ = app.show_inspector_tab(InspectorTab::Export);
+        if let Some(width) = width {
+            app.resize_inspector(width);
+        }
         app.tab.inspector_ui.figure = crate::app::inspector::FigureFormat::Png;
         let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
         app.tab.selected.clear();
@@ -791,7 +800,7 @@ async fn the_picture_panel_offers_a_direct_selection_export() {
             .find(|node| node.id == "export-selection-figure")
             .expect("visible selection export with a selection");
         assert!(on.enabled, "{size:?}");
-        assert_eq!(off.bounds, on.bounds);
+        assert_eq!(off.bounds, on.bounds, "{size:?}, width {width:?}");
         let mut action =
             reshiki::accessibility::Activate::<Message>::new("export-selection-figure");
         ui.operate(&app, &mut operation::black_box(&mut action));
