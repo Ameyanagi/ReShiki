@@ -407,3 +407,42 @@ fn returning_to_working_geometry_keeps_the_ensemble_available_through_edit_and_u
         Some(1.25)
     );
 }
+
+#[test]
+fn coordinate_import_during_a_move_keeps_new_atoms_after_escape() {
+    let mut app = imported("2\nHydrogen\nH 0 0 0\nH 0.74 0 0\n");
+    let tab = app.tab.id;
+    let _ = app.studio3d_action(Action::SetTool(Tool::Move));
+    app.tab.studio3d.as_mut().unwrap().begin_import();
+    let _ = app.studio3d_action(Action::Viewport(ViewportEvent::BeginAtomDrag {
+        index: 0,
+        frame: None,
+    }));
+    let _ = app.studio3d_action(Action::Viewport(ViewportEvent::DragAtom {
+        index: 0,
+        delta_world: [0.1, 0., 0.],
+    }));
+    assert!(app.studio_move_active());
+    let moved = studio(&app).structure.clone();
+    let file = prepare_import("water.extxyz".into(), WATER).map(Some);
+    let _ = app.update(Message::Tab(
+        tab,
+        Box::new(Message::Studio3d(Action::ImportedFile(tab, file))),
+    ));
+    assert_eq!(app.tab.id, tab);
+    let water = studio(&app).structure.clone();
+    assert_eq!(water.atoms.len(), 3);
+    assert!(!app.studio_move_active());
+    let _ = app.update(Message::Escape);
+    assert_eq!(studio(&app).structure.atoms.len(), 3);
+    assert!(studio(&app).has_trajectory());
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(studio(&app).structure, moved);
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(studio(&app).structure.atoms[0].xyz, [0., 0., 0.]);
+    let _ = app.studio3d_action(Action::Redo);
+    assert_eq!(studio(&app).structure, moved);
+    let _ = app.studio3d_action(Action::Redo);
+    assert_eq!(studio(&app).structure, water);
+    assert!(studio(&app).has_trajectory());
+}

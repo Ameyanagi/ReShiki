@@ -508,7 +508,7 @@ async fn studio_controls_support_native_placement_measurement_and_input_export()
         };
         action
     };
-    for id in ["studio3d-empty-carbon", "studio3d-place-origin"] {
+    for id in ["studio3d-rail-element-C", "studio3d-place-origin"] {
         let action = resolve(&app, id, None);
         let _ = app.studio3d_action(action);
     }

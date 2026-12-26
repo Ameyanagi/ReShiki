@@ -97,13 +97,6 @@ impl Studio {
         }
     }
 
-    // Keep named structures and saved files independent of the composition badge.
-    pub(super) fn named_by_formula(&self) -> bool {
-        self.origin.is_some()
-            && self.saved_path.is_none()
-            && self.structure.name == self.structure.formula_unicode()
-    }
-
     pub(super) fn place_fragment(&mut self, anchor: Option<usize>, world: [f64; 3]) {
         let kind = self.active_fragment;
         let site = self.fragment_attach_site;
@@ -115,14 +108,10 @@ impl Studio {
         }
         let replaces_methyl =
             anchor.is_some_and(|idx| self.structure.methyl_replacement_at(idx, kind, site));
-        let named_by_formula = self.named_by_formula();
         self.push_undo();
         let (index, overlap) = self
             .structure
             .attach_fragment_with_site(anchor, world, kind, site);
-        if named_by_formula {
-            self.structure.name = self.structure.formula_unicode();
-        }
         self.select_atom(index);
         let group = if site.is_some() {
             kind.active_site_label(site)

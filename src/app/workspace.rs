@@ -13,7 +13,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Theme, keyboard::Modifiers};
 use reshiki::bonds::BondPreset;
 use reshiki::typography::{Script, StyleChange};
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashSet};
 mod inspector_divider;
 
 #[cfg(test)]
@@ -67,8 +67,9 @@ impl App {
         })
     }
 
-    fn selection_has_atoms(&self) -> bool {
-        (self.tab.selected.iter()).any(|id| self.tab.doc.atom(*id).is_some())
+    pub(super) fn selection_has_atoms(&self) -> bool {
+        let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
+        self.tab.doc.atoms.iter().any(|a| selected.contains(&a.id))
     }
 
     pub(super) fn selection_summary(&self) -> String {
@@ -1689,12 +1690,18 @@ impl App {
     /// Depth appearance of a tilted drawing.
     fn depth_commands(&self) -> Vec<RowCommand> {
         use super::depth_appearance::Action;
+        let doc = &self.tab.doc;
+        // A flat drawing has no depth commands, regardless of selection.
+        if doc.depth_appearance.is_empty() && doc.atoms.iter().all(|a| a.depth == 0.) {
+            return vec![];
+        }
         let ids = self.depth_ids();
-        let shown = reshiki::depth_appearance::has(&self.tab.doc, &ids);
+        let shown = reshiki::depth_appearance::has(doc, &ids);
         if !shown
-            && !ids
+            && !doc
+                .atoms
                 .iter()
-                .any(|id| self.tab.doc.atom(*id).is_some_and(|a| a.depth != 0.))
+                .any(|a| a.depth != 0. && ids.binary_search(&a.id).is_ok())
         {
             return vec![];
         }

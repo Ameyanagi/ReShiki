@@ -75,6 +75,15 @@ pub(in crate::app::xtb) struct SourceCache {
     stamp: Option<(u64, u64)>,
     cycles: BTreeMap<u64, Option<Arc<Document>>>,
     figures: BTreeMap<u64, CachedSources>,
+    smooth: Option<SmoothPlayback>,
+}
+
+// Live search results can change without editing the drawing. Keep only
+// weak identities so a closed search can release its trajectory.
+struct SmoothPlayback {
+    graphic: u64,
+    live: Vec<Weak<CalcResult>>,
+    available: bool,
 }
 
 struct CachedSources {
@@ -557,79 +566,116 @@ impl ProfileIrc {
 }
 
 impl App {
+    pub(in crate::app) fn energy_profile_has_path(&self, id: u64, profile: &EnergyProfile) -> bool {
+        if profile.steps.iter().all(|step| step.irc.is_empty()) {
+            return false;
+        }
+        let live = self.xtb_scheme_profile_results(profile);
+        let cache = &self.tab.xtb.profile_sources;
+        {
+            let mut cache = cache.borrow_mut();
+            cache.at((self.tab.file_epoch, self.tab.revision));
+            if let Some(previous) = &cache.smooth
+                && previous.graphic == id
+                && previous.live.len() == live.len()
+                && previous
+                    .live
+                    .iter()
+                    .zip(&live)
+                    .all(|(old, current)| super::super::is(old, current))
+            {
+                return previous.available;
+            }
+        }
+        // Resolving a source may itself use the profile cache.
+        let available = self
+            .profile_paths(profile, &live)
+            .any(|path| path.is_some());
+        cache.borrow_mut().smooth = Some(SmoothPlayback {
+            graphic: id,
+            live: live.iter().map(Arc::downgrade).collect(),
+            available,
+        });
+        available
+    }
+
     pub(in crate::app) fn energy_profile_paths(
         &self,
         profile: &EnergyProfile,
     ) -> Vec<Option<ProfileIrc>> {
+        self.profile_paths(profile, &self.xtb_scheme_profile_results(profile))
+            .collect()
+    }
+
+    fn profile_paths<'a>(
+        &'a self,
+        profile: &'a EnergyProfile,
+        transient: &'a [Arc<CalcResult>],
+    ) -> impl Iterator<Item = Option<ProfileIrc>> + 'a {
         let doc = &self.tab.doc;
         // A scheme can have several saddles and additional spectator models.
         // Match its full geometry and trace below, step by step.
         let resolved = profile
             .source
             .filter(|_| profile.steps.len() == 1 && self.xtb_profile_reactions(profile).is_some())
-            .and_then(|arrow| self.xtb_resolve_reaction(doc, arrow, None).result);
-        let transient = self.xtb_scheme_profile_results(profile);
-        profile
-            .steps
-            .iter()
-            .map(|step| {
-                if step.irc.is_empty() {
+            .and_then(|arrow| self.xtb_ts_card_display_result(arrow).found());
+        profile.steps.iter().map(move |step| {
+            if step.irc.is_empty() {
+                return None;
+            }
+            let from = profile.states.get(step.from)?.energy_kcal;
+            let to = profile.states.get(step.to)?.energy_kcal;
+            let ts = profile.states.get(step.transition?)?;
+            let bind = |result: &Arc<CalcResult>| {
+                let path = irc::saved(result).filter(|p| p.has_frames())?;
+                // A scheme barrier can use an isolated-species reference
+                // rather than the search's endpoint complex. The plotted
+                // saddle energy uniquely defines the common reference.
+                let reference = result.energy_hartree? - ts.energy_kcal / KCAL_PER_HARTREE;
+                let mut samples = irc_trace(path, reference, ts.energy_kcal)?;
+                let endpoints = [
+                    EnergyProfileSample {
+                        x: 0.,
+                        energy_kcal: from,
+                    },
+                    EnergyProfileSample {
+                        x: 1.,
+                        energy_kcal: to,
+                    },
+                ];
+                let expected = iter_irc_points(&samples, endpoints);
+                // Full saves round positions before reconstructing arc lengths.
+                let agrees = step.irc.iter().zip(expected).all(|(a, b)| {
+                    (a.x - b.x).abs() < 1e-4 && (a.energy_kcal - b.energy_kcal).abs() < 1e-6
+                });
+                if step.irc.len() != samples.len() + 2 || !agrees {
                     return None;
                 }
-                let from = profile.states.get(step.from)?.energy_kcal;
-                let to = profile.states.get(step.to)?.energy_kcal;
-                let ts = profile.states.get(step.transition?)?;
-                let bind = |result: &Arc<CalcResult>| {
-                    let path = irc::saved(result).filter(|p| p.has_frames())?;
-                    // A scheme barrier can use an isolated-species reference
-                    // rather than the search's endpoint complex. The plotted
-                    // saddle energy uniquely defines the common reference.
-                    let reference = result.energy_hartree? - ts.energy_kcal / KCAL_PER_HARTREE;
-                    let mut samples = irc_trace(path, reference, ts.energy_kcal)?;
-                    let endpoints = [
-                        EnergyProfileSample {
-                            x: 0.,
-                            energy_kcal: from,
-                        },
-                        EnergyProfileSample {
-                            x: 1.,
-                            energy_kcal: to,
-                        },
-                    ];
-                    let expected = iter_irc_points(&samples, endpoints);
-                    // Full saves round positions before reconstructing arc lengths.
-                    let agrees = step.irc.iter().zip(expected).all(|(a, b)| {
-                        (a.x - b.x).abs() < 1e-4 && (a.energy_kcal - b.energy_kcal).abs() < 1e-6
-                    });
-                    if step.irc.len() != samples.len() + 2 || !agrees {
-                        return None;
-                    }
-                    for (sample, &point) in samples.iter_mut().zip(step.irc.iter().skip(1)) {
-                        sample.point = point;
-                    }
-                    Some(ProfileIrc {
-                        result: Arc::clone(result),
-                        samples,
-                    })
-                };
-                resolved.and_then(bind).or_else(|| {
-                    // A multistep figure can refer to more than one saved calculation.
-                    // Require its saddle geometry as well as its trace to match.
-                    let saddle = ts.geometry.as_ref()?.frame.hash();
-                    transient
-                        .iter()
-                        .rev()
-                        .chain(
-                            doc.science
-                                .results
-                                .iter()
-                                .rev()
-                                .map(|stored| &stored.result),
-                        )
-                        .find_map(|result| (result.frame == saddle).then(|| bind(result)).flatten())
+                for (sample, &point) in samples.iter_mut().zip(step.irc.iter().skip(1)) {
+                    sample.point = point;
+                }
+                Some(ProfileIrc {
+                    result: Arc::clone(result),
+                    samples,
                 })
+            };
+            resolved.and_then(bind).or_else(|| {
+                // A multistep figure can refer to more than one saved calculation.
+                // Require its saddle geometry as well as its trace to match.
+                let saddle = ts.geometry.as_ref()?.frame.hash();
+                transient
+                    .iter()
+                    .rev()
+                    .chain(
+                        doc.science
+                            .results
+                            .iter()
+                            .rev()
+                            .map(|stored| &stored.result),
+                    )
+                    .find_map(|result| (result.frame == saddle).then(|| bind(result)).flatten())
             })
-            .collect()
+        })
     }
 }
 

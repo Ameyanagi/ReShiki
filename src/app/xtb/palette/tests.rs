@@ -982,6 +982,7 @@ fn the_palette_follows_the_selected_molecule() {
         !app.xtb_can_show(),
         "the selected molecule's result is shown"
     );
+    let other_size = app.xtb_sizes(&app.xtb_shown().unwrap());
     app.tab.selected = vec![water];
     let shown = app.xtb_shown().expect("water again");
     assert!(std::sync::Arc::ptr_eq(&shown.stored.result, &first));
@@ -989,6 +990,12 @@ fn the_palette_follows_the_selected_molecule() {
     assert!(app.xtb_step_preview().is_none());
     assert!(app.xtb_outcome().is_none());
 
+    let water_size = app.xtb_sizes(&shown);
+    assert_eq!(
+        app.tab.xtb.palette.sizes.borrow().as_ref().unwrap().bytes,
+        [Some(water_size), Some(other_size)],
+        "switching results keeps the previous size available"
+    );
     app.tab.selected = vec![other];
     send(&mut app, XtbAction::Run);
     event(
@@ -1221,6 +1228,27 @@ fn a_step_with_another_configuration_asks_first() {
     assert_eq!(model(&app.tab.doc), f32s(&start));
     palette(&mut app, Action::UseStepAnyway);
     assert_eq!(model(&app.tab.doc), f32s(&mirrored));
+}
+
+#[test]
+fn optimization_summary_reuses_only_the_same_pair_of_frames() {
+    let (mut app, _) = water(CalcTask::Optimize);
+    event(&mut app, path(&[&START, &MIDDLE, &MOVED]));
+    let shown = app.xtb_shown().unwrap();
+    assert!(shown.metrics().grid.get().is_none());
+    let expected = results::summary_grid_rows(&shown.stored.result, shown.input, shown.frame);
+    assert_eq!(shown.grid(), expected);
+    let mut next = app.xtb_shown().unwrap();
+    assert_eq!(next.metrics().grid.get(), Some(&expected));
+    let mut stretched = Arc::clone(next.input);
+    Arc::make_mut(&mut stretched).positions_angstrom[1][0] += 0.3;
+    next.input = &stretched;
+    assert!(next.metrics().grid.get().is_none());
+    assert_eq!(
+        next.grid(),
+        results::summary_grid_rows(&next.stored.result, next.input, next.frame)
+    );
+    assert_ne!(next.grid(), expected);
 }
 
 #[test]

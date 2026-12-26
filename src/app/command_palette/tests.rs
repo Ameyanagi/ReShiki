@@ -2833,6 +2833,44 @@ fn studio_search_offers_linked_and_blank_tabs() {
 
 #[cfg(not(feature = "desktop-lite"))]
 #[test]
+fn studio_search_explains_read_only_frames_before_running_edits() {
+    use crate::app::studio3d::{Action as Studio, Preset, prepare_import};
+    let mut app = app();
+    let xyz = "2\nFirst\nH 0 0 0\nH 0.74 0 0\n2\nSecond\nH 0 0 0\nH 0.76 0 0\n";
+    let _ = app.studio3d_action(Studio::OpenNewTab);
+    let _ = app.studio3d_action(Studio::ImportedFile(
+        app.tab.id,
+        prepare_import("pair.xyz".into(), xyz).map(Some),
+    ));
+    let _ = app.studio3d_action(Studio::ScrubTrajectory(1));
+    let _ = app.update(Message::SelectAll);
+    let _ = app.update(Message::Copy(false));
+    let blocked = |app: &App, name| app.command_unavailable(&app.commands.items[row(app, name)]);
+    open(&mut app);
+    for name in ["Delete", "Paste atoms"] {
+        assert!(
+            blocked(&app, name).is_some_and(|reason| reason.contains("working structure")),
+            "{name}"
+        );
+    }
+    for name in ["Measure", "Copy atoms", "Copy XYZ"] {
+        assert_eq!(blocked(&app, name), None);
+    }
+    let _ = app.update(Message::Commands(Action::Close));
+    let _ = app.studio3d_action(Studio::ReturnToWorkingStructure);
+    let _ = app.update(Message::SelectAll);
+    open(&mut app);
+    for name in ["Delete", "Paste atoms"] {
+        assert_eq!(blocked(&app, name), None);
+    }
+    let _ = app.update(Message::Commands(Action::Close));
+    let _ = app.studio3d_action(Studio::LoadPreset(Preset::Silicon));
+    open(&mut app);
+    assert!(blocked(&app, "Paste atoms").unwrap().contains("slab"));
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
 fn studio_search_excludes_drawing_catalog_and_dynamic_insertions() {
     let mut app = app();
     run(&mut app, "New blank Studio");
@@ -2900,7 +2938,10 @@ fn studio_file_aliases_capture_the_active_structure_and_setup() {
         let _ = app.update(Message::Studio3d(Studio::SavedStudioDoc(
             app.tab.id,
             1,
-            Ok(Some("Studio Audit.rsk3d".into())),
+            Ok(Some((
+                "Studio Audit.rsk3d".into(),
+                crate::app::files::watch::Fingerprint::exact(b"saved"),
+            ))),
         )));
         assert!(!app.dirty(), "{alias} saved the Studio setup");
     }

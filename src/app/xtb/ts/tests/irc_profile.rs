@@ -402,14 +402,15 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
             full
         );
         if full {
-            assert!(
-                snapshot
-                    .texts
-                    .iter()
-                    .any(|text| text.contains("frame 1 / 3")
-                        && text.contains("toward reactant")
-                        && text.contains("kcal/mol"))
-            );
+            let label = "At the transition state · frame 2 of 3";
+            assert!(snapshot.texts.iter().any(|text| text == label));
+            let readout = nodes
+                .iter()
+                .find(|n| n.id == "xtb-animate-irc-play")
+                .and_then(|n| n.value.as_deref())
+                .unwrap();
+            assert!(readout.starts_with(label));
+            assert!(readout.contains("frame 2 / 3") && readout.contains("kcal/mol"));
         }
         let action = ui
             .activate(reopened.xtb_inspector_palette().unwrap(), "xtb-path-neb")

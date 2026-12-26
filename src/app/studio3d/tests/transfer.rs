@@ -557,9 +557,67 @@ fn studio_save_suggestions_keep_formula_case_and_counts() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+async fn save_studio_to_disk(app: &mut App) {
+    use iced::futures::StreamExt;
+    let task = app.save_studio3d_document(false, None);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn studio_save_protects_external_edits_and_refreshes_its_baseline() {
+    use super::super::InputField;
+    use crate::app::Pending;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ethanol.rsk3d");
+    let studio = super::Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = StudioDocument::from_studio(&studio)
+        .to_json_pretty()
+        .unwrap();
+    let (mut app, _) = App::new();
+    std::fs::write(&path, &original).unwrap();
+    app.open_studio3d_from_file(path.clone(), original.clone());
+    let id = app.tab.id;
+    let _ = app.studio3d_action(Action::InputField(InputField::Method, "PBE0".into()));
+    assert!(app.dirty());
+    let external = original.replace("Ethanol", "External edit");
+    assert_ne!(external, original);
+    std::fs::write(&path, &external).unwrap();
+    app.pending = Some(Pending::CloseTab(id));
+    save_studio_to_disk(&mut app).await;
+    assert!(
+        app.status.contains("File changed on disk"),
+        "{}",
+        app.status
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+    assert!(app.pending.is_none() && app.dirty());
+    assert_eq!(app.tab.id, id);
+    assert!(
+        app.tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .status
+            .contains("Save As")
+    );
+    std::fs::write(&path, original).unwrap();
+    for method in ["PBE0", "B3LYP"] {
+        let _ = app.studio3d_action(Action::InputField(InputField::Method, method.into()));
+        save_studio_to_disk(&mut app).await;
+        assert!(!app.dirty());
+        assert!(std::fs::read_to_string(&path).unwrap().contains(method));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
 async fn studio_save_reuses_the_exact_opened_path_for_both_suffixes() {
-    use iced::futures::StreamExt;
     for name in [
         "Lu corrected studio.rsk3d",
         "Lu corrected studio.rsk3d.json",
@@ -579,13 +637,7 @@ async fn studio_save_reuses_the_exact_opened_path_for_both_suffixes() {
         };
         app.open_studio3d_from_file(opened, text);
         assert_eq!(app.tab.display_path(), Some(path.as_path()));
-        let task = app.save_studio3d_document(false, None);
-        let mut stream = iced_runtime::task::into_stream(task).unwrap();
-        while let Some(action) = stream.next().await {
-            if let iced_runtime::Action::Output(message) = action {
-                let _ = app.update(message);
-            }
-        }
+        save_studio_to_disk(&mut app).await;
         let saved = std::fs::read_to_string(&path).unwrap();
         StudioDocument::from_json(&saved).unwrap();
         assert_eq!(app.tab.display_path(), Some(path.as_path()));
@@ -3057,6 +3109,72 @@ fn a_new_flat_molecule_reusing_deleted_ids_does_not_receive_the_old_edit() {
     assert_eq!(doc.atom(methyl).unwrap().element, "C", "{}", app.status);
     assert!(!doc.models[0].contains(methyl));
     assert!(doc.atoms.iter().any(|a| a.element == "O"));
+}
+
+#[test]
+fn linked_formula_titles_follow_atom_edits_without_renaming_saved_or_custom_structures() {
+    use super::super::{Tool, ViewportEvent};
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let carbon = doc.add_atom("C", Point::default());
+    let other = doc.add_atom("C", Point::new(doc.drawing_style.bond_length_world, 0.));
+    doc.add_bond(carbon, other, 1, "plain");
+    app.set_selection(vec![carbon]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.name(), "C₂H₆");
+    for (action, title) in [
+        (Action::RemoveHydrogens, "C₂"),
+        (Action::AddHydrogens, "C₂H₆"),
+        (Action::Undo, "C₂"),
+        (Action::Redo, "C₂H₆"),
+        (Action::RemoveHydrogens, "C₂"),
+        (Action::SelectAtomFromList(1), "C₂"),
+        (Action::DeleteSelected, "C"),
+        (Action::Undo, "C₂"),
+        (Action::SetTool(Tool::Erase), "C₂"),
+        (
+            Action::Viewport(ViewportEvent::ClickAtom {
+                index: 1,
+                additive: false,
+                alt: false,
+            }),
+            "C",
+        ),
+        (Action::Undo, "C₂"),
+    ] {
+        let _ = app.studio3d_action(action);
+        let structure = &app.tab.studio3d.as_ref().unwrap().structure;
+        assert_eq!(structure.formula_unicode(), title);
+        assert_eq!(app.tab.name(), title);
+    }
+    let _ = app.studio3d_action(Action::SetTool(Tool::Select));
+    let _ = app.studio3d_action(Action::SelectAtomFromList(1));
+    let _ = app.studio3d_action(Action::SetAtomIsotopeInput("13".into()));
+    let _ = app.studio3d_action(Action::ApplyAtomProperties);
+    let s = &app.tab.studio3d.as_ref().unwrap().structure;
+    assert_ne!(s.name, "C₂");
+    assert_eq!(s.name, s.formula_unicode());
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(app.tab.name(), "C₂");
+    let _ = app.studio3d_action(Action::SubstituteSelected("N".into()));
+    let s = &app.tab.studio3d.as_ref().unwrap().structure;
+    assert!(s.formula_unicode().contains('N'));
+    assert_eq!(s.name, s.formula_unicode());
+    assert!(App::studio3d_default_filename(&s.name).contains('N'));
+
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.saved_path = Some("sample.rsk3d".into());
+    let title = studio.structure.name.clone();
+    studio.selection = vec![1];
+    let _ = app.studio3d_action(Action::DeleteSelected);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(studio.structure.name, title);
+    studio.saved_path = None;
+    studio.structure.name = "Sample A".into();
+    let _ = app.studio3d_action(Action::AddHydrogens);
+    assert_eq!(app.tab.name(), "Sample A");
 }
 
 #[test]

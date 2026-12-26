@@ -223,8 +223,11 @@ atoms. Hydrogens already drawn as atoms keep their identities and isotope
 labels. Check the approximate starting geometry before calculating.
 The inspector also offers **Open in ReShiki 3D…**.
 To start from scratch, press **⌘K** on Mac or **Ctrl+K** elsewhere,
-then choose **New blank Studio**. Use **Place carbon** for a quick start
-or **Choose element** to place a different atom at the origin.
+then choose **New blank Studio**. The tab opens on an empty black canvas.
+Choose an element on the left, then click the canvas or use the placement
+button to put it at the origin. **Starter structure…** and **Import…**
+are in the top toolbar. The moon button at the bottom switches to a light
+canvas.
 Each saved Studio document has its own tab, save path and Undo history.
 On desktop, reopening the same file takes you to its existing tab with
 your edits intact. **File → Open** brings the document to the front.
@@ -548,6 +551,10 @@ use the same JSON format. Studio saves the working structure and input
 settings, including the calculation task, force threshold, step count and
 temperature. Worker commands, device preferences and local paths stay on
 this machine. Export a trajectory separately to keep every frame.
+
+On desktop, **Save** checks whether the Studio file has changed on disk
+since you opened or last saved it. If it has, Studio leaves both versions
+intact. Choose **Save As** and a different name to keep your edits.
 
 In a browser, **Save** updates a file opened with write access. With
 another file open through the browser picker, **Save As** offers a download

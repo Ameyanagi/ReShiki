@@ -2139,6 +2139,7 @@ fn studio_commands(studio: &studio3d::Studio, can_paste: bool) -> Vec<Command> {
         }
     };
     let atoms = available(studio.has_atoms(), "Add or import atoms first");
+    let edit_block = studio.preview_edit_block();
     let mut list = document_commands(true);
     list.push(blank_studio());
     list.push(send(
@@ -2189,9 +2190,9 @@ fn studio_commands(studio: &studio3d::Studio, can_paste: bool) -> Vec<Command> {
             "backspace remove",
             Message::Delete,
         )
-        .need(available(
-            studio.has_selection(),
-            "Select one or more atoms first",
+        .need(edit_block.map_or_else(
+            || available(studio.has_selection(), "Select one or more atoms first"),
+            Need::Blocked,
         )),
         send(
             "Undo",
@@ -2220,7 +2221,13 @@ fn studio_commands(studio: &studio3d::Studio, can_paste: bool) -> Vec<Command> {
             "clipboard cluster",
             Message::Paste,
         )
-        .need(available(can_paste, "Copy atoms from a Studio tab first")),
+        .need(if can_paste {
+            edit_block
+                .or_else(|| studio.paste_target_block())
+                .map_or(Need::Nothing, Need::Blocked)
+        } else {
+            Need::Blocked("Copy atoms from a Studio tab first")
+        }),
         send(
             "Copy XYZ",
             Edit,

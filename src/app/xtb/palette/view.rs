@@ -363,7 +363,7 @@ impl App {
         if let Some(warning) = results::warning(result, shown.info) {
             content = content.push(alert(true, warning.into(), String::new(), vec![]));
         }
-        if let Some(warning) = results::structure_warning(result, shown.input, shown.frame) {
+        if let Some(warning) = shown.metrics().warning.clone() {
             content = content.push(alert(true, warning, String::new(), vec![]));
         }
         // Play and the slider never scroll away.
@@ -418,7 +418,7 @@ fn log<'a>(
 ) -> Element<'a, Message> {
     let log = results::log_with_ts(
         &shown.stored.result,
-        shown.input,
+        shown.metrics().warning.clone(),
         shown.frame,
         shown.info,
         method,

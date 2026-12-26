@@ -422,6 +422,7 @@ pub(super) struct State {
     properties: Option<PropertyReceipt>,
     whole_properties: Option<PropertyReceipt>,
     classes: RefCell<ClassCache>,
+    alignment: RefCell<Option<(PropertyKey, usize)>>,
     composition: RefCell<CompositionCache>,
     identity_scope: RefCell<identity::ScopeCache>,
     isotope_envelope: RefCell<Option<isotope_envelope::Cache>>,
@@ -1976,7 +1977,26 @@ impl App {
         if self.tab.selected.len() <= 1 {
             return self.tab.selected.len();
         }
-        reshiki::editing::groups(&self.tab.doc, &self.tab.selected).len()
+        // Hover and zoom rebuild the toolbar without changing which selected
+        // objects move together. Include non-atom IDs in the selection key.
+        let mut cache = self.tab.inspector_ui.alignment.borrow_mut();
+        if let Some((key, count)) = cache.as_ref()
+            && key.epoch == self.tab.file_epoch
+            && key.revision == self.tab.revision
+            && key.atoms == self.tab.selected
+        {
+            return *count;
+        }
+        let count = reshiki::editing::groups(&self.tab.doc, &self.tab.selected).len();
+        *cache = Some((
+            PropertyKey {
+                epoch: self.tab.file_epoch,
+                revision: self.tab.revision,
+                atoms: self.tab.selected.clone(),
+            },
+            count,
+        ));
+        count
     }
 
     fn has_selected_ring(&self) -> bool {
@@ -2045,15 +2065,10 @@ impl App {
 
     /// Centroids, dummy atoms and semantic attachment points for the
     /// selected atoms; the rules match the right-click menu.
-    fn attachment_points(&self) -> Element<'_, Message> {
-        let atoms = self
-            .tab
-            .doc
-            .atoms
+    fn attachment_points(&self, selected: &[&reshiki::document::Atom]) -> Element<'_, Message> {
+        let atoms = selected
             .iter()
-            .filter(|a| {
-                self.tab.selected.contains(&a.id) && a.element != "*" && a.centroid.is_empty()
-            })
+            .filter(|a| a.element != "*" && a.centroid.is_empty())
             .count();
         let centroid = (2..=300).contains(&atoms);
         let attachment = centroid && atoms == self.tab.selected.len();
@@ -2278,7 +2293,7 @@ impl App {
                 ));
             }
             if !atoms.is_empty() {
-                details = details.push(card(container(self.attachment_points()).padding(12)));
+                details = details.push(card(container(self.attachment_points(&atoms)).padding(12)));
             }
             details
         };
@@ -3447,7 +3462,7 @@ impl App {
                 link,
                 text("3D models").size(11),
                 models,
-                self.profile_animation_controls(figure),
+                self.profile_animation_controls(id, figure),
                 profile::zero_controls(figure, "placed-energy-profile", |index| {
                     profile::edit_message(id, profile::Edit::SetZero(index))
                 })

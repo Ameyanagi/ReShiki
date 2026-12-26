@@ -36,6 +36,9 @@ impl Viewport<'_> {
         let dark = self.canvas_theme.is_dark();
         let accent = theme.palette().primary;
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
+        if self.plain_canvas {
+            return vec![frame.into_geometry()];
+        }
         draw_backdrop_dots(&mut frame, bounds.size(), dark);
 
         let turning =

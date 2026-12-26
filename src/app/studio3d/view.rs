@@ -127,7 +127,7 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
         156.0,
     );
 
-    let preset_picker = starter_picker("studio3d-starter", studio.active_preset);
+    let preset_picker = starter_picker(studio.active_preset);
 
     let energy_badge: Element<'_, Action> = if !studio.show_working
         && let Some(res) = &studio.compute_result
@@ -267,9 +267,9 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
         .into()
 }
 
-fn starter_picker(id: &'static str, preset: Option<Preset>) -> Element<'static, Action> {
+fn starter_picker(preset: Option<Preset>) -> Element<'static, Action> {
     accessibility::select(
-        id,
+        "studio3d-starter",
         "Starter structure",
         Preset::ALL.to_vec(),
         preset.map_or("", Preset::label),
@@ -494,6 +494,7 @@ pub(super) fn viewport(
         analysis.polyhedra.clone()
     };
     Viewport {
+        plain_canvas: studio.plain_canvas(),
         structure,
         measurement_structure: if studio.selection.len() >= 2 {
             studio.displayed_structure()
@@ -738,6 +739,9 @@ fn viewport_area(
 
 // Lay out against the canvas's actual allocation, even before a resize notification.
 fn viewport_controls(studio: &Studio) -> Element<'_, Action> {
+    if studio.plain_canvas() {
+        return Space::new().into();
+    }
     responsive(move |size| viewport_hud(studio, size.width)).into()
 }
 
@@ -1145,13 +1149,9 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
         .padding(12)
         .width(Length::Fill)
         .height(Length::Fill);
-    if studio.pending_cluster.is_some() {
-        overlay_col = overlay_col.push(Space::new().height(Length::Fill));
-    } else if n_atoms == 0 && !matches!(studio.tool, Tool::Atom | Tool::Fragment) {
-        overlay_col = overlay_col.push(container(empty_start()).center(Length::Fill));
-    } else {
-        overlay_col = overlay_col.push(Space::new().height(Length::Fill));
-        if n_atoms == 0 {
+    overlay_col = overlay_col.push(Space::new().height(Length::Fill));
+    if studio.pending_cluster.is_none() {
+        if n_atoms == 0 && matches!(studio.tool, Tool::Atom | Tool::Fragment) {
             let target = if studio.tool == Tool::Atom {
                 studio
                     .active_geometry
@@ -1176,7 +1176,7 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
                 )
                 .center_x(Length::Fill),
             );
-        } else if studio.tool == Tool::Measure {
+        } else if n_atoms > 0 && studio.tool == Tool::Measure {
             // Leave room for the lower-left axis triad, also on narrow canvases.
             overlay_col = overlay_col.push(
                 container(measurement_picker(studio))
@@ -1190,57 +1190,6 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
         overlay_col.push(row![Space::new().width(Length::Fill), cam_bar].align_y(Alignment::End));
 
     overlay_col.into()
-}
-
-fn empty_start() -> Element<'static, Action> {
-    let hint = "Choose an element, then click in the viewport to place it.";
-    container(
-        column![
-            text("Start a structure").size(15).font(semibold()),
-            accessibility::static_text(
-                "studio3d-empty-hint",
-                hint,
-                text(hint).size(11.5).style(muted_text)
-            ),
-            row![
-                accessible_button(
-                    "studio3d-empty-carbon",
-                    "Place carbon",
-                    text("Place carbon").size(12)
-                )
-                .padding([7, 12])
-                .style(crate::appearance::primary)
-                .on_press(Action::SetActiveElement("C".into())),
-                accessible_button(
-                    "studio3d-empty-element",
-                    "Choose element",
-                    text("Choose element").size(12)
-                )
-                .padding([7, 12])
-                .style(secondary)
-                .on_press(Action::SetPeriodicPicker(Some("studio3d-empty-element"))),
-            ]
-            .spacing(8),
-            row![
-                starter_picker("studio3d-empty-starter", None),
-                accessible_button(
-                    "studio3d-empty-import",
-                    "Import structure",
-                    text("Import…").size(12)
-                )
-                .padding([7, 12])
-                .style(secondary)
-                .on_press(Action::ImportFile),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(10)
-        .align_x(Alignment::Center),
-    )
-    .padding(16)
-    .style(hud_card)
-    .into()
 }
 
 fn measurement_picker(studio: &Studio) -> Element<'_, Action> {

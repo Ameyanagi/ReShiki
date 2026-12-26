@@ -632,6 +632,7 @@ pub(super) type GroupPreview = (
 );
 
 pub(super) struct Viewport<'a> {
+    pub plain_canvas: bool,
     pub structure: &'a Structure,
     pub measurement_structure: &'a Structure,
     pub state_id: u64,

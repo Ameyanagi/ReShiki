@@ -7,6 +7,8 @@ use super::{
     App, Camera3d, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio,
     StudioDocument, TabId, compute::TrajectoryFrame, is_studio3d_path, plural,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::app::files::watch;
 use iced::Task;
 use std::path::{Path, PathBuf};
 
@@ -186,9 +188,15 @@ impl App {
             Ok(Some(path)) => {
                 #[cfg(target_arch = "wasm32")]
                 let (path, handle) = path;
+                #[cfg(not(target_arch = "wasm32"))]
+                let (path, fingerprint) = path;
                 let mut tab_clean = false;
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
                     studio.saved_path = Some(path.clone());
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        studio.saved_fingerprint = Some(fingerprint);
+                    }
                     studio.saved_state_id = saved_state_id;
                     if let Some(setup) = setup {
                         studio.saved_setup = setup;
@@ -290,6 +298,10 @@ impl App {
         };
         let mut studio = doc.into_studio();
         studio.saved_path = Some(path.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            studio.saved_fingerprint = Some(watch::Fingerprint::exact(text.as_bytes()));
+        }
         studio.mark_saved();
         studio.status = format!("Opened {}", path.display());
         self.add_imported_studio(studio);
@@ -384,6 +396,12 @@ impl App {
                 imported.saved_state_id = 0;
                 imported
             } else {
+                // An asynchronous import can finish while the pointer is down.
+                // Commit that move as its own edit before replacing the atoms.
+                app.end_studio_gesture();
+                let Some(studio) = &mut app.tab.studio3d else {
+                    return;
+                };
                 studio.begin_replacement();
                 studio.structure = structure;
                 studio.active_preset = None;
@@ -653,6 +671,8 @@ impl App {
             .then(|| studio.saved_path.clone())
             .flatten();
         #[cfg(not(target_arch = "wasm32"))]
+        let baseline = existing_path.clone().zip(studio.saved_fingerprint);
+        #[cfg(not(target_arch = "wasm32"))]
         let other_paths: Vec<_> = self
             .tabs
             .background
@@ -761,8 +781,9 @@ impl App {
                                 .into(),
                         );
                     }
+                    watch::before_save(&path, baseline)?;
                     reshiki::storage::write_saved(&path, json.as_bytes())?;
-                    Ok(Some(path))
+                    Ok(Some((path, watch::Fingerprint::exact(json.as_bytes()))))
                 }
             },
             move |res| Message::Studio3d(Action::SavedStudioDoc(tab_id, saved_state_id, res)),
@@ -1493,7 +1514,14 @@ mod tests {
         let id = app.tab.studio3d.as_ref().unwrap().state_id;
         let _ = app.save_studio3d_document(true, None);
         let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Xyz));
-        let _ = app.finish_studio3d_save(tab, id, Ok(Some("delayed.rsk3d".into())));
+        let _ = app.finish_studio3d_save(
+            tab,
+            id,
+            Ok(Some((
+                "delayed.rsk3d".into(),
+                watch::Fingerprint::exact(b"saved"),
+            ))),
+        );
         assert!(app.dirty());
         let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
         assert!(!app.dirty());

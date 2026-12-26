@@ -54,7 +54,7 @@ use viewport::{Camera3d, LabelMode, RenderStyle};
 pub(super) use viewport::{Tool, ViewportEvent};
 
 #[cfg(not(target_arch = "wasm32"))]
-type StudioSave = PathBuf;
+type StudioSave = (PathBuf, super::files::watch::Fingerprint);
 #[cfg(target_arch = "wasm32")]
 type StudioSave = (PathBuf, wasm_bindgen::JsValue);
 
@@ -776,7 +776,11 @@ pub(super) struct Studio {
     // Each job carries its own starting geometry ID in the completion message.
     compute_source_state_id: Option<u64>,
     pre_apply_structure: Option<Structure>,
+    // The header can temporarily use a blank drawing tab for Studio.
+    drawing_canvas: Option<reshiki::canvas_theme::CanvasTheme>,
     saved_path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    saved_fingerprint: Option<super::files::watch::Fingerprint>,
     pending_imports: usize,
     input: InputConfig,
     sterimol_axis: Option<(usize, usize)>,
@@ -1022,6 +1026,14 @@ impl Studio {
         input::generate_files(&self.structure, &self.input, &self.compute)
     }
 
+    fn plain_canvas(&self) -> bool {
+        !self.has_atoms()
+            && self.structure.cell.is_none()
+            && self.tool == Tool::Select
+            && self.pending_cluster.is_none()
+            && self.reference_overlay.is_none()
+    }
+
     pub(super) fn has_atoms(&self) -> bool {
         !self.structure.atoms.is_empty()
     }
@@ -1184,7 +1196,10 @@ impl Studio {
             compute_is_worker: false,
             compute_source_state_id: None,
             pre_apply_structure: None,
+            drawing_canvas: None,
             saved_path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            saved_fingerprint: None,
             pending_imports: 0,
             input,
             sterimol_axis: None,
@@ -1507,17 +1522,23 @@ impl Studio {
             })
     }
 
+    pub(super) fn preview_edit_block(&self) -> Option<&'static str> {
+        self.previewing().then(|| {
+            if self.mode_preview() {
+                "Return to the working structure before editing."
+            } else {
+                "To edit, apply this frame or return to working structure."
+            }
+        })
+    }
+
     fn block_preview_edit(&mut self) -> bool {
-        if !self.previewing() {
+        let Some(reason) = self.preview_edit_block() else {
             return false;
-        }
+        };
         self.context_menu = None;
         self.mlip_models_open = false;
-        self.status = if self.mode_preview() {
-            "Return to the working structure before editing.".into()
-        } else {
-            "To edit, apply this frame or return to working structure.".into()
-        };
+        self.status = reason.into();
         true
     }
 
@@ -2016,6 +2037,13 @@ impl App {
             })
     }
 
+    fn start_blank_studio(&mut self) {
+        let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+        studio.drawing_canvas = Some(self.tab.doc.canvas_theme);
+        self.tab.doc.canvas_theme = reshiki::canvas_theme::CanvasTheme::Dark;
+        self.tab.studio3d = Some(Box::new(studio));
+    }
+
     pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
         if crate::branding::LITE {
             return None;
@@ -2306,13 +2334,7 @@ impl App {
                     return Task::none();
                 }
                 if want_studio && self.tab.reusable() {
-                    self.tab.studio3d = Some(Box::new(Studio::new(
-                        None,
-                        Structure::empty(),
-                        None,
-                        None,
-                        [1; 3],
-                    )));
+                    self.start_blank_studio();
                     self.tabs.last_3d_tab = Some(self.tab.id);
                     if self.tabs.last_2d_tab == Some(self.tab.id) {
                         self.tabs.last_2d_tab = None;
@@ -2320,7 +2342,9 @@ impl App {
                     return Task::none();
                 }
                 if !want_studio && self.tab.reusable_studio3d() {
-                    self.tab.studio3d = None;
+                    if let Some(theme) = self.tab.studio3d.take().and_then(|s| s.drawing_canvas) {
+                        self.tab.doc.canvas_theme = theme;
+                    }
                     self.tool = super::Tool::Select;
                     self.sync_typography();
                     self.error = false;
@@ -2330,29 +2354,15 @@ impl App {
                     }
                     return Task::none();
                 }
+                self.add_tab();
                 if want_studio {
-                    self.add_tab();
-                    self.tab.studio3d = Some(Box::new(Studio::new(
-                        None,
-                        Structure::empty(),
-                        None,
-                        None,
-                        [1; 3],
-                    )));
-                } else {
-                    self.add_tab();
+                    self.start_blank_studio();
                 }
                 Task::none()
             }
             Action::OpenNewTab => {
                 self.add_tab();
-                self.tab.studio3d = Some(Box::new(Studio::new(
-                    None,
-                    Structure::empty(),
-                    None,
-                    None,
-                    [1; 3],
-                )));
+                self.start_blank_studio();
                 Task::none()
             }
             Action::OpenLinkedFromSelection => {
@@ -3093,13 +3103,16 @@ impl App {
                         | Action::SetTempInput(_)
                 );
                 let opener = studio.periodic_picker_opener;
+                let picked = matches!(other, Action::PickPeriodicElement(..));
                 handle_studio_local_action(studio, other);
                 let focus = match (opener, studio.periodic_picker_opener) {
                     (previous, Some(id)) if previous != Some(id) => {
                         Some(periodic_element_id(studio.picker_symbol().unwrap_or("H")))
                     }
-                    (Some("studio3d-empty-element"), None)
-                        if studio.structure.atoms.is_empty() && studio.tool == Tool::Atom =>
+                    (Some(_), None)
+                        if picked
+                            && studio.structure.atoms.is_empty()
+                            && studio.tool == Tool::Atom =>
                     {
                         Some("studio3d-place-origin".to_owned())
                     }
@@ -3378,6 +3391,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         }
     }
     let previous_geometry = studio.geometry_state_id;
+    let edited_isotope = matches!(action, Action::ApplyAtomProperties);
     let preserve_group = matches!(
         action,
         Action::Undo
@@ -3424,6 +3438,16 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 .iter()
                 .zip(&studio.structure.atoms)
                 .any(|(a, b)| a.element != b.element);
+        // Linked drawings start with a formula title. Compare the old formula
+        // only on composition edits, so camera and drag events stay cheap.
+        if (atom_identities_changed || edited_isotope)
+            && studio.origin.is_some()
+            && studio.saved_path.is_none()
+            && studio.structure.name == previous.structure.name
+            && previous.structure.name == previous.structure.formula_unicode()
+        {
+            studio.structure.name = studio.structure.formula_unicode();
+        }
         if atom_identities_changed {
             studio.sterimol_axis = None;
             studio.buried_center_atom = None;
@@ -3567,7 +3591,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if studio.image_owner != owner || studio.selection.as_slice() != [target] {
                 return;
             }
-            let named_by_formula = studio.named_by_formula();
             if let Some(root) = studio.try_edit(|s| s.attach_copied_group(&group, target)) {
                 for site in studio.structure.atoms.iter_mut().skip(root) {
                     if let Some(structure::GroupSource::Copied { edit, .. }) =
@@ -3575,9 +3598,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     {
                         *edit = studio.geometry_state_id;
                     }
-                }
-                if named_by_formula {
-                    studio.structure.name = studio.structure.formula_unicode();
                 }
                 // The new scene already includes every atom in its bounds.
                 if studio.camera.preview_fit.is_some() {
@@ -4086,11 +4106,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     *selected = bond;
                     let excess_h = studio.structure.excess_phosphine_h(bond);
                     if let Some(h) = excess_h {
-                        let named_by_formula = studio.named_by_formula();
                         studio.structure.delete_atoms(&[h]);
-                        if named_by_formula {
-                            studio.structure.name = studio.structure.formula_unicode();
-                        }
                         for i in studio
                             .selection
                             .iter_mut()

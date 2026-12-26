@@ -2381,14 +2381,17 @@ async fn studio_periodic_table_focus(backend: &str) {
     let _ = app.studio3d_action(Action::OpenNewTab);
     let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Build));
 
-    // Choosing the first element replaces the empty-state opener with the
-    // placement action. Enter can now place the atom without a pointer.
-    ui.focus(&app, "studio3d-empty-element");
+    // The rail picker moves focus to the first placement on an empty canvas.
+    ui.focus(&app, "studio3d-periodic-table");
     for target in ["studio3d-element-C", "studio3d-place-origin"] {
         let task = app.update(ui.activate_focused(&app));
         ui.run_task(&mut app, task).await;
         ui.assert_focused(&app, target);
     }
+
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    assert!(app.tab.studio3d.as_ref().unwrap().has_atoms());
 
     for opener in ["studio3d-periodic-table", "studio3d-build-table"] {
         let _ = app.studio3d_action(Action::SetActiveElement("C".into()));

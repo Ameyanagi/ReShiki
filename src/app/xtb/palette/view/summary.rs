@@ -271,7 +271,7 @@ pub(super) fn summary<'a>(
         .width(Length::Fill)
     };
     let mut metrics = results::key_numbers(result, shown.info);
-    let mut rows = results::summary_grid_rows(result, shown.input, shown.frame);
+    let mut rows = shown.grid();
     let tables = (!previous)
         .then(|| tables(shown, inspector, label_width))
         .flatten();

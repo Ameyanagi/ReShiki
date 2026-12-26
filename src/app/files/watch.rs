@@ -26,7 +26,7 @@ const RETRY: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 
 mod fingerprint;
-pub(super) use fingerprint::Fingerprint;
+pub(in crate::app) use fingerprint::Fingerprint;
 
 /// Save preflight must work even for drawings above the automatic reload limit.
 fn file_fingerprint(file: &File) -> io::Result<Checksum> {
@@ -447,7 +447,7 @@ impl App {
 }
 
 /// Check on the writing thread even if the notification is still in flight.
-pub(super) fn before_save(
+pub(in crate::app) fn before_save(
     path: &Path,
     baseline: Option<(PathBuf, Fingerprint)>,
 ) -> Result<(), String> {

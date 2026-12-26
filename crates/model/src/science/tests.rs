@@ -907,6 +907,32 @@ fn identical_geometries_keep_their_own_results() {
 }
 
 #[test]
+fn individual_storage_sizes_match_the_file_with_interleaved_molecules_and_methods() {
+    let (mut doc, [a, b]) = water_pair();
+    for (atom, import) in [(a, true), (b, true), (a, false), (a, true), (b, false)] {
+        let start = launch(&doc, atom, 0, 1).unwrap();
+        let data = result(&start.frame, Task::Hessian, true);
+        add_result(&mut doc, &start, if import { imported(data) } else { data });
+    }
+    let pins = doc.orbital_pins();
+    for keep_full in [false, true] {
+        for row in &mut doc.science.results {
+            row.keep_full = keep_full;
+        }
+        let saved = doc.science.saved_with_pins(&pins);
+        for (index, row) in saved.results.iter().enumerate() {
+            let (bytes, extra) = doc.science.saved_result_size(index, &pins).unwrap();
+            assert_eq!(bytes, serde_json::to_vec_pretty(row).unwrap().len());
+            assert_eq!(extra > 0, matches!(row.result.settings, Settings::Xtb(_)));
+        }
+        assert_eq!(
+            doc.science.saved_result_size(saved.results.len(), &pins),
+            None
+        );
+    }
+}
+
+#[test]
 fn attachment_ids_reuse_the_smallest_free_id() {
     let (mut doc, [a, b]) = water_pair();
     let start = launch(&doc, a, 0, 1).unwrap();

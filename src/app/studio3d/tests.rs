@@ -426,7 +426,10 @@ fn save_close_pending_completes_and_cancels_cleanly() {
     let _ = app.studio3d_action(super::Action::SavedStudioDoc(
         studio_id,
         saved_state_id,
-        Ok(Some(std::path::PathBuf::from("caffeine.rsk3d.json"))),
+        Ok(Some((
+            "caffeine.rsk3d.json".into(),
+            crate::app::files::watch::Fingerprint::exact(b"saved"),
+        ))),
     ));
     assert!(app.pending.is_none());
     assert_eq!(app.strip().count(), 1);
@@ -3422,6 +3425,66 @@ fn closing_studio_cancels_clean_and_compute_workers() {
     assert!(clean.flag.load(Ordering::Relaxed));
     #[cfg(not(target_arch = "wasm32"))]
     assert!(compute.xtb.is_cancelled() && clean.xtb.is_cancelled());
+}
+
+#[tokio::test]
+async fn new_studio_opens_on_a_clear_black_canvas() {
+    use crate::app::{App, Message, drawing_polish_qa::Ui};
+    use reshiki::canvas_theme::CanvasTheme;
+
+    let size = iced::Size::new(1240., 800.);
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.recovered.clear();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    app.tab.doc.canvas_theme = CanvasTheme::Light;
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Dark);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Light);
+    let _ = app.studio3d_action(super::Action::OpenNewTab);
+    assert!(!app.dirty());
+    let output = std::env::var_os("RESHIKI_STUDIO_START_QA").map(std::path::PathBuf::from);
+    let pixels = ui.capture_rgba(&app, output.as_deref());
+    let controls = ui.semantics(&app);
+    let control = |id: &str| {
+        controls
+            .nodes
+            .iter()
+            .find(|node| node.id == id && node.enabled)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .bounds
+    };
+    // Measure between Studio controls. The largest leaf in the full app
+    // layout can be a transparent layer covering the toolbar as well.
+    let rail = control("studio3d-rail-element-C");
+    let toolbar = control("studio3d-import");
+    let left = (rail.x + rail.width) as usize + 32;
+    let right = control("studio3d-tab-Build").x as usize - 12;
+    let top = (toolbar.y + toolbar.height) as usize + 12;
+    let bottom = control("studio3d-theme").y as usize - 12;
+    assert!(right > left + 400 && bottom > top + 400);
+    for y in top..bottom {
+        let row = y * size.width as usize;
+        assert!(
+            pixels.as_chunks::<4>().0[row + left..row + right]
+                .iter()
+                .all(|pixel| *pixel == [0, 0, 0, 255]),
+            "unexpected marks on row {y}"
+        );
+    }
+    control("studio3d-starter");
+    control("studio3d-periodic-table");
+    let _ = app.studio3d_action(super::Action::ToggleCanvasTheme);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Light);
+    let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Ethanol));
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "studio3d-fit")
+    );
 }
 
 #[test]
