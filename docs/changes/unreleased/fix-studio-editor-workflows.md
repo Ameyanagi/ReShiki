@@ -15,7 +15,9 @@ issues: []
 - **Edit in 3D** stays visible below the Properties tabs while you scroll in 2D, 3D and Both views.
 - **Edit in 3D** follows a picked atom or bond into Studio and reveals hidden hydrogens in that selection. If a picked atom was deleted there, Studio clears the old selection before you can edit the wrong atom.
 - The Properties panel reuses molecule and crystal information across rows while drawing the inspector.
-- Updating a drawing from Studio brings an offscreen selection back into view and preserves a visible close-up.
+- **Update 2D model** keeps the selected atom, bond or 3D frame when you add or remove atoms in Studio. It brings an offscreen selection back into view and preserves a visible close-up.
+- Selecting a large linked model or switching between **3D** and **Both** takes fewer passes over the drawing.
+- Desktop autosave encodes Studio drafts in the background. If a draft cannot be opened, it stays in **Review** while readable drafts open in their own tabs.
 - In Studio, drawing commands such as **Import SVG**, **Paste Picture** and drawing exports now tell you to switch to a drawing tab.
 - The header switch returns to the linked drawing or Studio tab even after you visit another molecule.
 - Undoing a deletion in 2D restores the link to the original Studio tab. A newly drawn molecule stays separate even if it looks identical.
@@ -39,3 +41,7 @@ issues: []
 ![The second water frame shows the preview distance of 1.250 Å](images/studio-release/measure-after.png)
 
 [Previous import showing one frame and a distance of 0.960 Å](images/studio-release/measure-before.png)
+
+![After Update 2D model, carbon 3 stays selected and both views are visible at 200% zoom](images/studio-release/return-after.png)
+
+[Before the fix, the same update left both views offscreen](images/studio-release/return-before.png)
