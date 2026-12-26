@@ -45,33 +45,46 @@ AXTB_CRATES = {
 REGISTRY_CRATES = ("gemm-common", "private-gemm-x86", "faer-traits")
 EXCLUDED_MEDIA = ("docs/images/", "website/public/media/")
 DIST_ENV = {
-    "macOS (Apple Silicon and Intel)": {
+    "macOS (Apple Silicon)": {
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
+        "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
+        "CARGO_PROFILE_DIST_STRIP": "symbols",
+        "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
+        "MACOSX_DEPLOYMENT_TARGET": "14.0",
+    },
+    "macOS (Intel)": {
         "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "3",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "symbols",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
         "MACOSX_DEPLOYMENT_TARGET": "14.0",
     },
     "Linux arm64": {
-        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "off",
     },
     "Linux x64": {
-        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "off",
     },
     "Windows x64": {
-        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
     },
     "Windows arm64": {
-        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
@@ -336,12 +349,15 @@ def build_instructions(root):
     for platform, environment in DIST_ENV.items():
         if platform.startswith("Windows"):
             exports = "\n".join(f"$env:{name} = '{value}'" for name, value in environment.items())
+            exports += "\n$env:CARGO_BUILD_JOBS = '2'"
             exports += "\n$env:RUSTFLAGS = '-C target-feature=+crt-static'"
             shell = "powershell"
         else:
             exports = "\n".join(
                 f"export {name}={shlex.quote(value)}" for name, value in environment.items()
             )
+            if platform != "macOS (Intel)":
+                exports += "\nexport CARGO_BUILD_JOBS=2"
             shell = "sh"
         settings.append(f"**{platform}**\n\n```{shell}\n{exports}\n```")
     dist_environment = "\n\n".join(settings)

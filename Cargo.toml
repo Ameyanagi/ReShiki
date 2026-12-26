@@ -341,27 +341,46 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# The packaging profile keeps symbols separate from local builds. CI uses
-# parallel codegen and no cross-crate LTO on all six targets.
+# Desktop packages favor size. Intel Mac releases override these settings
+# to keep compilation within the build runner's time limit.
 [profile.dist]
 inherits = "release"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
+opt-level = "s"
+
+# Keep calculations, 3D surfaces and drawing optimized for speed.
+[profile.dist.package]
+axtb = { opt-level = 3 }
+axtb-base = { opt-level = 3 }
+axtb-d4 = { opt-level = 3 }
+axtb-driver = { opt-level = 3 }
+axtb-gfnff = { opt-level = 3 }
+axtb-gxtb = { opt-level = 3 }
+axtb-solvation = { opt-level = 3 }
+faer = { opt-level = 3 }
+gemm-common = { opt-level = 3 }
+gemm-f32 = { opt-level = 3 }
+gemm-f64 = { opt-level = 3 }
+private-gemm-x86 = { opt-level = 3 }
+reshiki-mlip = { opt-level = 3 }
+reshiki-model = { opt-level = 3 }
+reshiki-process-heap = { opt-level = 3 }
+i_overlay = { opt-level = 3 }
+iced_tiny_skia = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+nazuchem-n2s = { opt-level = 3 }
 
 # Keep Lite out of both the full release and installer output directories.
 [profile.lite]
 inherits = "release"
+lto = "thin"
+codegen-units = 4
 opt-level = "s"
 debug = 0
-
-# Favor size in the application and its command handling. Cargo's package
-# override otherwise keeps the local symbol table in the Mac executable.
-[profile.lite.package.reshiki-lite]
-opt-level = "z"
 strip = "symbols"
-
-[profile.lite.package.reshiki-agent]
-opt-level = "z"
 
 # A name lookup starts a fresh worker. Keep unpacking and parsing fast.
 [profile.lite.package.miniz_oxide]

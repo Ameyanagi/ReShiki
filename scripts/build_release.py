@@ -93,6 +93,13 @@ def host_target():
     raise ValueError("rustc did not report its host target")
 
 
+def packaging_jobs(target):
+    """Limit concurrent compilers during ThinLTO packaging."""
+    if target != "x86_64-apple-darwin" and "CARGO_BUILD_JOBS" not in os.environ:
+        return ["--jobs", "2"]
+    return []
+
+
 def target_directory():
     """Respect Cargo configuration, including a target directory on another drive."""
     result = run(
@@ -917,7 +924,13 @@ def main():
         "reshiki",
         "--target",
         target,
+        *packaging_jobs(target),
     ]
+    if target == "x86_64-apple-darwin":
+        # Match the release workflow when packaging locally on an Intel Mac.
+        command.extend(
+            ["--config", "profile.dist.lto=false", "--config", "profile.dist.opt-level=3"]
+        )
     if features:
         command.extend(["--features", ",".join(features)])
     run(command, cwd=ROOT)

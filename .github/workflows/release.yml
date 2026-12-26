@@ -286,10 +286,9 @@ jobs:
       # stripped build, and build_release.py splits Linux symbols into reshiki.debug.
       CARGO_PROFILE_DIST_STRIP: ${{ startsWith(matrix.artifact, 'macos') && 'symbols' || 'none' }}
       CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: ${{ startsWith(matrix.artifact, 'linux') && 'off' || 'packed' }}
-      # Apple Silicon spent 126 minutes compiling in run 48753535976.
-      # Windows ARM64 packaging took 68 minutes in Checks run 48889318668.
-      # Use parallel codegen on all six targets and match the offline rebuild.
-      CARGO_PROFILE_DIST_LTO: "false"
+      # Keep Intel Mac builds within their existing time budget.
+      CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}
+      CARGO_PROFILE_DIST_OPT_LEVEL: ${{ matrix.artifact == 'macos-x64' && '3' || 's' }}
       CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"
     steps:
       - *actions_runtime

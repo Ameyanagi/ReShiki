@@ -400,13 +400,28 @@ Build runners are macOS 15 on Apple Silicon and Intel, Windows Server 2022 x64, 
 Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Python 3.12. On Windows, use `python` instead of `python3`. Archives are written to `dist/releases/`.
 
 `scripts/build_release.py` uses Cargo's `dist` profile and writes to
-`target/<target>/dist/`. By default it inherits `release` and uses fat link-time
-optimization (LTO) and one codegen unit. The Release builds workflow and the
-Windows package checks use the same overrides on every target,
-`CARGO_PROFILE_DIST_LTO=false` and `CARGO_PROFILE_DIST_CODEGEN_UNITS=16`.
-These settings allow parallel compilation and keep optimization within each
-crate. They reduce memory pressure on hosted runners. The corresponding source
-archive records the settings for rebuilding each target offline.
+`target/<target>/dist/`. On Linux and Windows (x64 and ARM64) and Apple
+Silicon, Full uses ThinLTO and 16 codegen units. Most crates use `s` to
+reduce size. The numerical kernels, 3D model and rasterizer stay at level 3
+for speed. The Windows package checks use the same profile as releases.
+Only Apple Silicon passes `-Wl,-O1` to Apple's linker.
+
+On those five targets, both desktop packaging scripts default to two
+Cargo jobs to limit memory use. Set `CARGO_BUILD_JOBS` to change the limit.
+For a direct Cargo build on one of these hosts, run
+
+```sh
+cargo build --locked --profile dist --jobs 2 --features xtb --bin reshiki
+```
+
+Intel Mac packaging keeps the existing Full settings of 16 codegen units,
+`lto=false` and optimization level 3 to stay within its build time budget.
+The source archive lists the platform-specific environment variables for
+offline rebuilds, including the macOS deployment target and Windows CRT.
+
+The Nix flake uses `dist` on Linux and Apple Silicon. It caps Cargo at two
+jobs and respects a lower Nix core limit. The flake builds the default
+features, which exclude xTB.
 
 Shipped executables carry no symbols. Published builds keep line tables in a separate symbol file for crash reports: `reshiki.dSYM` on macOS, `reshiki.pdb` on Windows and `reshiki.debug` on Linux, next to the binary in `target/<target>/dist/`. The Release builds workflow uploads them as the `symbols-<platform>` workflow artifact, not as a release download. Cargo strips macOS builds itself. In CI, Windows builds are not stripped, because the MSVC linker then writes no PDB, and `scripts/build_release.py` splits the Linux symbols off with `objcopy`. The Python wheel is stripped too. Never set `panic = "abort"`: the app recovers from panics.
 
