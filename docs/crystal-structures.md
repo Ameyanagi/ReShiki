@@ -459,6 +459,11 @@ Single structures and trajectories both retain isotope labels such as
 the isotopes. Studio uses the labelled masses for density and the
 molecular center of mass. The [point group estimate](#check-the-point-group-of-a-cluster) also distinguishes isotopes.
 
+In a repeated crystal, **All elements** and **Heteroatoms** prioritize the
+original cell’s visible labels. Studio hides labels on repeated copies when
+they would overlap another label. Zoom in or rotate to make room for more
+labels. The atoms remain available for picking.
+
 For a **Single** calculation, the toolbar and **Calculation Results** show
 the engine's energy in eV. **Local Preview** reports a strain energy from its
 simple force model. Compare energies only within the same calculation method
