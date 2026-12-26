@@ -774,7 +774,7 @@ jobs:
     timeout-minutes: 120
     env:
       RUSTFLAGS: -C target-feature=+crt-static
-      CARGO_PROFILE_DIST_LTO: "false"
+      CARGO_PROFILE_DIST_LTO: "thin"
       CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"
       CARGO_PROFILE_DIST_STRIP: none
       CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: packed

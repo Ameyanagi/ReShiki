@@ -100,11 +100,14 @@ def main():
         )
         print(f"ReShiki Lite passed with {len(packages)} packages and no Full-only components.")
         return
-    system, arch = release.release_platform(release.host_target())
+    target = release.host_target()
+    system, arch = release.release_platform(target)
     formats = dict.fromkeys(args.format or ["portable"])
     if "dmg" in formats and system != "macos":
         parser.error("--format dmg requires macOS")
-    executable, packages = cargo("build", *COMMAND, "--profile", "lite")
+    executable, packages = cargo(
+        "build", *COMMAND, "--profile", "lite", *release.packaging_jobs(target)
+    )
     if executable is None:
         raise ValueError("Cargo did not link the ReShiki Lite executable")
     source = Path(executable)
