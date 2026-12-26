@@ -1922,6 +1922,122 @@ async fn studio_worker_setup_reveals_command_and_keeps_edit_keys_in_the_field() 
     }
 }
 
+#[tokio::test]
+async fn studio_filtered_atom_pages_keep_their_indices_and_tab() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(1280., 960.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::NaCl),
+            Action::SetRepeat(0, 4),
+            Action::SetRepeat(1, 4),
+            Action::SetRepeat(2, 2),
+            Action::BakeSupercell,
+            Action::SelectPage(InspectorPage::Build),
+            Action::SetAtomFilter("cL".into()),
+            Action::SelectAllAtoms,
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    };
+    let first = open(&mut app);
+    let second = open(&mut app);
+    let picks = |app: &App| app.tab.studio3d.as_ref().unwrap().accessibility_context().1;
+    ui.focus(&app, "studio3d-atoms-next");
+    let _ = app.update(ui.activate_focused(&app));
+    let snapshot = ui.snapshot(&app);
+    let rows: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.id.starts_with("studio3d-atom-"))
+        .collect();
+    assert_eq!(rows.len(), 28);
+    assert!(rows.iter().all(|n| n.checked == Some(true)));
+    let id = &rows[0].id;
+    let index = id
+        .strip_prefix("studio3d-atom-")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    ui.focus(&app, id);
+    let queued = ui.activate_focused(&app);
+    app.select_tab(app.tab_index(first).unwrap());
+    let _ = app.update(queued.clone());
+    assert_eq!(picks(&app).len(), 256);
+    app.select_tab(app.tab_index(second).unwrap());
+    let _ = app.update(queued);
+    assert_eq!(picks(&app).len(), 256);
+    ui.focus(&app, id);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_eq!(picks(&app), [index]);
+}
+
+#[tokio::test]
+async fn studio_lattice_ownership_tiny_skia() {
+    studio_lattice_ownership("tiny-skia").await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a wgpu adapter"]
+async fn studio_lattice_ownership_wgpu() {
+    studio_lattice_ownership("wgpu").await;
+}
+
+async fn studio_lattice_ownership(backend: &str) {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(1280., 1100.);
+    let mut ui = Ui::with_backend(size, Some(backend)).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Silicon),
+            Action::SelectPage(InspectorPage::Cell),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    };
+    let first = open(&mut app);
+    let second = open(&mut app);
+    let bake = "studio3d-action-Bake supercell";
+    let context = |app: &App| app.tab.studio3d.as_ref().unwrap().accessibility_context();
+    for id in [
+        bake,
+        "studio3d-field-a (Å)",
+        "studio3d-action-Apply cell",
+        "studio3d-cell-reduce",
+    ] {
+        app.select_tab(app.tab_index(first).unwrap());
+        ui.focus(&app, id);
+        let queued = (id == bake).then(|| ui.activate_focused(&app));
+        app.select_tab(app.tab_index(second).unwrap());
+        let leaked = ui
+            .snapshot(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == id && node.focused);
+        if let Some(message) = queued {
+            let before = context(&app);
+            let _ = app.update(message);
+            assert_eq!(context(&app), before, "supercell applied to the wrong tab");
+        }
+        assert!(!leaked, "focus leaked across tabs for {id}");
+    }
+    let before = context(&app);
+    ui.focus(&app, bake);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_ne!(context(&app), before);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
 async fn studio_ssh_controls_discard_focus_and_delayed_activation_on_tab_switch() {

@@ -20,6 +20,7 @@ pub(in super::super) struct ViewCache {
     engine_input: Cached<u64, super::super::compute::EngineInput>,
     group: Cached<(u64, [usize; 2]), Result<Arc<CopiedGroup>, String>>,
     atom: Cached<AtomCacheKey, Arc<AtomAnalysis>>,
+    atom_matches: Cached<(u64, String), Arc<[usize]>>,
     frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
     frame_matches_working: Cached<(u64, u64, usize), bool>,
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
@@ -124,6 +125,39 @@ impl Studio {
             Some(start) => (start.geometry_state_id, &start.structure),
             None => (self.geometry_state_id, &self.structure),
         }
+    }
+
+    /// Unfiltered pages index the structure directly. Cache only indices,
+    /// so coordinate edits and pick highlights always use the live atoms.
+    pub(super) fn filtered_atom_indices(&self) -> Option<Arc<[usize]>> {
+        use std::fmt::Write as _;
+        let filter = self.atom_filter.trim();
+        if filter.is_empty() {
+            return None;
+        }
+        let key = (self.geometry_state_id, filter.to_ascii_lowercase());
+        Some(cached(&self.view_cache.atom_matches, key, || {
+            let numeric = filter.bytes().all(|b| b.is_ascii_digit());
+            let mut number = String::new();
+            self.structure
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, atom)| {
+                    let matches = if numeric {
+                        number.clear();
+                        let _ = write!(number, "{}", i + 1);
+                        number.contains(filter)
+                    } else {
+                        atom.element
+                            .as_bytes()
+                            .windows(filter.len())
+                            .any(|part| part.eq_ignore_ascii_case(filter.as_bytes()))
+                    };
+                    matches.then_some(i)
+                })
+                .collect()
+        }))
     }
 
     pub(super) fn atom_analysis(&self, index: usize) -> Arc<AtomAnalysis> {
@@ -365,6 +399,30 @@ mod tests {
     use super::*;
     use crate::app::studio3d::{Action, ViewportEvent, handle_studio_local_action, view};
     use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
+
+    #[test]
+    fn atom_table_reuses_matches_and_refreshes_after_replacement_and_undo() {
+        let mut studio = Studio::new(None, Structure::preset(Preset::NaCl), None, None, [2, 1, 1]);
+        assert!(studio.filtered_atom_indices().is_none());
+        studio.atom_filter = " L ".into();
+        let chlorine = studio.filtered_atom_indices().unwrap();
+        assert_eq!(chlorine.len(), 4);
+        studio.atom_filter = "l".into();
+        studio.selection = vec![2, 0];
+        assert!(Arc::ptr_eq(
+            &chlorine,
+            &studio.filtered_atom_indices().unwrap()
+        ));
+        handle_studio_local_action(&mut studio, Action::LoadPreset(Preset::Silicon));
+        assert!(studio.filtered_atom_indices().unwrap().is_empty());
+        handle_studio_local_action(&mut studio, Action::Undo);
+        assert_eq!(studio.filtered_atom_indices().unwrap(), chlorine);
+        handle_studio_local_action(&mut studio, Action::BakeSupercell);
+        studio.atom_filter = "1".into();
+        let rows = studio.filtered_atom_indices().unwrap();
+        assert_eq!(rows.first(), Some(&0));
+        assert!(rows.contains(&9));
+    }
 
     #[test]
     fn coordinate_slider_reuses_analysis_until_release() {

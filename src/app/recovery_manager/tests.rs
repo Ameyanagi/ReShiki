@@ -689,6 +689,7 @@ fn untitled(document: Document, studio3d_json: Option<&str>) -> Snapshot {
 #[test]
 fn blank_drafts_are_only_those_with_nothing_drawn() {
     use reshiki::document::Annotation;
+    let is_blank = |snapshot: &Snapshot| test_draft(snapshot.clone()).1.blank;
     assert!(is_blank(&untitled(Document::default(), None)));
     assert!(is_blank(&untitled(
         Document::default(),
@@ -733,6 +734,27 @@ fn blank_drafts_are_only_those_with_nothing_drawn() {
         !is_blank(&untitled(Document::default(), Some("not json"))),
         "An unreadable 3D draft is kept for review"
     );
+}
+
+#[tokio::test]
+async fn discovery_counts_studio_sites_and_rechecks_studio_only_edits_before_discard() {
+    let mut snapshot = untitled(
+        Document::default(),
+        Some(
+            r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[{"element":"H"},{"element":"O"}]}}"#,
+        ),
+    );
+    let (_directory, draft) = test_draft(snapshot.clone());
+    assert_eq!(draft.atoms, 2);
+    assert!(!draft.blank);
+    let path = draft.path.clone();
+    snapshot.studio3d_json = Some(snapshot.studio3d_json.unwrap().replace("O", "N"));
+    let changed = serde_json::to_vec(&snapshot).unwrap();
+    std::fs::write(&path, &changed).unwrap();
+    let outcome = discard(vec![draft]).await;
+    assert!(outcome.removed.is_empty());
+    assert!(outcome.errors[0].contains("changed"));
+    assert_eq!(std::fs::read(path).unwrap(), changed);
 }
 
 #[tokio::test]

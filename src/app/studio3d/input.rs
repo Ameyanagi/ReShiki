@@ -243,24 +243,6 @@ impl InputConfig {
         }
     }
 
-    pub(super) fn sync_from_structure(&mut self, structure: &Structure) {
-        self.charge.clear();
-        self.multiplicity.clear();
-        self.sync_format(structure);
-    }
-
-    pub(super) fn sync_format(&mut self, structure: &Structure) {
-        if structure.cell.is_some()
-            && !self.format.is_periodic_code()
-            && self.format != InputFormat::AseMlip
-            && self.format != InputFormat::ExtXyz
-        {
-            self.format = InputFormat::Vasp;
-        } else if structure.cell.is_none() && self.format.is_periodic_code() {
-            self.format = InputFormat::Gaussian;
-        }
-    }
-
     // Store only explicit overrides. Derived values follow the current geometry
     // even when Undo or Redo restores a different set of atoms or charges.
     pub(super) fn electronic_state(

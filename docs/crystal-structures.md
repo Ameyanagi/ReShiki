@@ -489,6 +489,18 @@ from its starting fractional position in the selected cell. This excludes
 uniform cell deformation and does not accumulate motion across successive
 frames.
 
+**Analyze → Structure Overlay & RMSD** uses the same rule for crystals.
+Choose a reference with a unit cell and the same atoms in the same order.
+The ghost shows the nearest copy of each reference site. For molecules,
+choose a reference without a unit cell to fit the two poses by rotation
+and translation. Hiding hydrogens also hides their bonds in the ghost.
+
+**Export GIF** and **PNG sequence** in Analyze keep the same camera scale
+throughout the animation. For vibrations, choose the mode and amplitude in
+Compute first. Longer trajectories use 60 evenly spaced frames, including
+both endpoints. Without a vibration or trajectory, the turntable rotates
+around the vertical axis of the current view.
+
 **Apply cell** keeps fractional positions, bond orders and the full
 precision of cell parameters you leave untouched. Applying the unchanged
 cell preserves the space group and running calculations. In Build,
@@ -551,6 +563,12 @@ use the same JSON format. Studio saves the working structure and input
 settings, including the calculation task, force threshold, step count and
 temperature. Worker commands, device preferences and local paths stay on
 this machine. Export a trajectory separately to keep every frame.
+
+When you switch between **Molecule** and **Periodic**, Studio remembers
+the input program for each mode while the tab is open. For example, if
+you choose ORCA for a molecule and QE for its unit cell, switching back
+to **Molecule** restores ORCA. ASE / MLIP and extXYZ work in both modes
+and stay selected. The file stores the active choice.
 
 On desktop, **Save** checks whether the Studio file has changed on disk
 since you opened or last saved it. If it has, Studio leaves both versions

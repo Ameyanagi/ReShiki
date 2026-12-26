@@ -293,6 +293,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
 - `src/app/studio3d/view/compute/orbitals.rs`: A separate single point for the currently displayed molecular geometry.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
+- `src/app/studio3d/view/inspector.rs`: Isolate inspector focus, presses, menus and queued actions by Studio tab.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
 - `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.

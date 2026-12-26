@@ -1199,23 +1199,13 @@ fn atom_table(studio: &Studio) -> Element<'_, Action> {
     ]
     .spacing(4);
 
-    let filter = studio.atom_filter.trim().to_ascii_lowercase();
     let atoms = &studio.structure.atoms;
-    // Bound the number of native controls even when all 10,000 atoms
-    // match a search. The unexpanded table only needs its first eight.
     const PAGE_SIZE: usize = 100;
     let expanded = studio.atom_table_page.is_some();
-    let matches = atoms
-        .iter()
-        .enumerate()
-        .filter(|(index, atom)| {
-            filter.is_empty()
-                || atom.element.to_ascii_lowercase().contains(&filter)
-                || (index + 1).to_string().contains(&filter)
-        })
-        .take(if expanded { atoms.len() } else { 8 })
-        .collect::<Vec<_>>();
-    let pages = matches.len().div_ceil(PAGE_SIZE);
+    let matches = studio.filtered_atom_indices();
+    let count = matches.as_ref().map_or(atoms.len(), |rows| rows.len());
+    let visible = if expanded { count } else { count.min(8) };
+    let pages = visible.div_ceil(PAGE_SIZE);
     let page = studio
         .atom_table_page
         .unwrap_or_default()
@@ -1254,7 +1244,7 @@ fn atom_table(studio: &Studio) -> Element<'_, Action> {
             .align_y(Alignment::Center),
         );
     }
-    if filter.is_empty() && atoms.len() > 8 {
+    if matches.is_none() && atoms.len() > 8 {
         let label = if expanded {
             "Show fewer atoms".to_owned()
         } else {
@@ -1274,7 +1264,25 @@ fn atom_table(studio: &Studio) -> Element<'_, Action> {
         );
     }
     let mut rows = column![].spacing(2);
-    for (idx, atom) in matches.into_iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+    // Small picks are cheaper to scan directly. For large selections,
+    // index the picks once instead of scanning them for each visible row.
+    let selected = (studio.selection.len() > 8).then(|| {
+        let mut flags = vec![false; atoms.len()];
+        for &index in &studio.selection {
+            if let Some(picked) = flags.get_mut(index) {
+                *picked = true;
+            }
+        }
+        flags
+    });
+    for row in (page * PAGE_SIZE..visible).take(PAGE_SIZE) {
+        let Some(idx) = matches
+            .as_ref()
+            .map_or(Some(row), |rows| rows.get(row).copied())
+        else {
+            break;
+        };
+        let Some(atom) = atoms.get(idx) else { continue };
         let coords = if frac_mode
             && let Some(cell) = &studio.structure.cell
             && let Some(f) = cell.fractional(atom.xyz)
@@ -1284,7 +1292,10 @@ fn atom_table(studio: &Studio) -> Element<'_, Action> {
             atom.xyz
         };
         let z0 = |v: f64| if v.abs() < 0.005 { 0.0 } else { v };
-        let selected = studio.selection.contains(&idx);
+        let selected = selected.as_ref().map_or_else(
+            || studio.selection.contains(&idx),
+            |flags| flags.get(idx) == Some(&true),
+        );
         rows = rows.push(
             button(
                 format!("studio3d-atom-{idx}"),

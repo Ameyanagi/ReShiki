@@ -421,6 +421,19 @@ impl App {
         command.is_some_and(|c| self.command_unavailable(c).is_some())
     }
 
+    // Commands with the same requirement share a check for this target only.
+    // Running a command still checks the live selection again.
+    fn cached_unavailable(
+        &self,
+        need: Need,
+        target: &Target,
+        cache: &mut HashMap<Need, Option<&'static str>>,
+    ) -> Option<&'static str> {
+        *cache
+            .entry(need)
+            .or_insert_with(|| self.need_unavailable(need, target))
+    }
+
     fn need_unavailable(&self, need: Need, target: &Target) -> Option<&'static str> {
         let selection_unavailable = || {
             self.tab
@@ -772,9 +785,7 @@ impl App {
         let normalized = (normalized != typed).then_some(normalized.as_str());
         let mut availability = HashMap::new();
         let mut is_blocked = |need| {
-            availability
-                .entry(need)
-                .or_insert_with(|| self.need_unavailable(need, &target))
+            self.cached_unavailable(need, &target, &mut availability)
                 .is_some()
         };
         // A blocked scale or flip keeps its explanation first, followed by the
@@ -1278,19 +1289,9 @@ impl App {
         search: Element<'a, Message>,
         list: Element<'a, Message>,
         detail: Element<'a, Message>,
+        keys: usize,
     ) -> Element<'a, Message> {
         let counts = self.commands.categories();
-        let query = if self.help_open {
-            &self.help.query
-        } else {
-            &self.commands.query
-        };
-        let keys = search::rank(
-            super::help::workspace_entries(self.commands.studio),
-            query,
-            self.help_contextual(),
-        )
-        .len();
         let active = if self.help_open {
             Some(Category::Keys)
         } else {
@@ -1429,6 +1430,8 @@ impl App {
         }
         let state = &self.commands;
         let target = self.command_target();
+        let mut availability = HashMap::new();
+        let mut unavailable = |need| self.cached_unavailable(need, &target, &mut availability);
         let current = state.current();
         let name = match current {
             Some(command) => format!(
@@ -1437,7 +1440,7 @@ impl App {
                 if state.results.len() == 1 { "" } else { "s" },
                 self.command_result_title(command),
                 command.category.label(),
-                self.need_unavailable(command.need, &target)
+                unavailable(command.need)
                     .map(|reason| format!(", unavailable: {reason}"))
                     .unwrap_or_default()
             ),
@@ -1499,7 +1502,7 @@ impl App {
                 &self.command_result_title(command),
                 query,
                 position == state.selected,
-                self.need_unavailable(command.need, &target),
+                unavailable(command.need),
                 Message::Commands(Action::Run(index)),
             ));
         }
@@ -1527,12 +1530,18 @@ impl App {
                     entry,
                     &self.command_result_title(command),
                     &command.detail,
-                    self.need_unavailable(command.need, &target),
+                    unavailable(command.need),
                     None,
                 )
             })
             .unwrap_or_else(|| Space::new().into());
-        self.palette_surface(base, search.into(), list.into(), detail)
+        let keys = search::rank(
+            super::help::workspace_entries(state.studio),
+            &state.query,
+            self.help_contextual(),
+        )
+        .len();
+        self.palette_surface(base, search.into(), list.into(), detail, keys)
     }
 }
 

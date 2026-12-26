@@ -409,7 +409,7 @@ impl App {
                 studio.show_polyhedra = studio.structure.has_polyhedra();
                 studio.atom_table_fractional = studio.structure.cell.is_some();
                 studio.sync_cell_inputs();
-                studio.input.sync_from_structure(&studio.structure);
+                studio.sync_input_format();
                 studio.compute.sync_for_structure(&studio.structure);
                 studio.camera = Camera3d::for_structure(&studio.structure);
                 studio
@@ -892,17 +892,7 @@ impl App {
         let tab_id = self.tab.id;
         let stem = sanitize_stem(&studio.structure.name);
         let spec = match super::analyze::AnimationExportSpec::from_studio(
-            &studio.structure,
-            studio.compute_result.as_ref(),
-            studio.active_mode_for_export(),
-            studio.camera,
-            studio.render_style,
-            studio.look,
-            studio.show_bond_orders,
-            studio.show_hydrogens,
-            studio.show_cell,
-            studio.repeat,
-            studio.copy_opacity,
+            studio,
             self.tab.doc.canvas_theme,
             self.tab.doc.color_theme,
         ) {
@@ -926,7 +916,7 @@ impl App {
                     return Ok(None);
                 };
                 let path = file.path().to_path_buf();
-                let frames = spec.frame_coords.len();
+                let frames = spec.frame_count();
                 let bytes = reshiki::task::spawn_blocking(move || {
                     super::analyze::encode_animation_gif(&spec)
                 })
@@ -963,17 +953,7 @@ impl App {
         let tab_id = self.tab.id;
         let stem = sanitize_stem(&studio.structure.name);
         let spec = match super::analyze::AnimationExportSpec::from_studio(
-            &studio.structure,
-            studio.compute_result.as_ref(),
-            studio.active_mode_for_export(),
-            studio.camera,
-            studio.render_style,
-            studio.look,
-            studio.show_bond_orders,
-            studio.show_hydrogens,
-            studio.show_cell,
-            studio.repeat,
-            studio.copy_opacity,
+            studio,
             self.tab.doc.canvas_theme,
             self.tab.doc.color_theme,
         ) {
@@ -1525,6 +1505,96 @@ mod tests {
         assert!(app.dirty());
         let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
         assert!(!app.dirty());
+    }
+
+    #[test]
+    fn switching_periodicity_preserves_input_programs_and_unrelated_edits() {
+        use super::super::InputField;
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
+        app.tab.studio3d.as_mut().unwrap().mark_saved();
+        let _ = app.studio3d_action(Action::SetPeriodic(true));
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().input.format,
+            InputFormat::Vasp
+        );
+        let _ = app.studio3d_action(Action::Undo);
+        let molecule = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(molecule.input.format, InputFormat::Orca);
+        assert!(!molecule.is_dirty());
+        let _ = app.studio3d_action(Action::Redo);
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::QuantumEspresso));
+        app.tab.studio3d.as_mut().unwrap().mark_saved();
+        let _ = app.studio3d_action(Action::SetPeriodic(false));
+        let molecule = app.tab.studio3d.as_ref().unwrap();
+        assert!(molecule.structure.cell.is_none());
+        assert_eq!(molecule.input.format, InputFormat::Orca);
+        let _ = app.studio3d_action(Action::Undo);
+        let crystal = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(crystal.input.format, InputFormat::QuantumEspresso);
+        assert!(!crystal.is_dirty());
+        let _ = app.studio3d_action(Action::Redo);
+        let _ = app.studio3d_action(Action::SetPeriodic(true));
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().input.format,
+            InputFormat::QuantumEspresso
+        );
+        let _ = app.studio3d_action(Action::InputField(InputField::Encut, "650".into()));
+        let _ = app.studio3d_action(Action::Undo);
+        let molecule = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(molecule.input.format, InputFormat::Orca);
+        assert_eq!(molecule.input.encut_ev, "650");
+    }
+
+    #[test]
+    fn undo_restores_a_cluster_program_and_fractional_view_on_a_crystal() {
+        let (mut app, _) = App::new();
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Ethanol),
+            Action::SetPeriodic(true),
+            Action::SetAtomTableFractional(true),
+            Action::SetInputFormat(InputFormat::Orca),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        let crystal = app.tab.studio3d.as_mut().unwrap();
+        crystal.mark_saved();
+        let view = crystal.camera;
+        let _ = app.studio3d_action(Action::SetPeriodic(false));
+        assert!(app.tab.studio3d.as_ref().unwrap().structure.cell.is_none());
+        let _ = app.studio3d_action(Action::Undo);
+        let crystal = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(crystal.input.format, InputFormat::Orca);
+        assert_eq!(crystal.camera, view);
+        assert!(crystal.atom_table_fractional);
+        assert!(!crystal.is_dirty());
+    }
+
+    #[test]
+    fn undo_and_redo_restore_the_view_of_each_imported_structure() {
+        use super::super::ViewportEvent;
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Silicon));
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::Orbit(35., 20., false)));
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::Pan(80., -60.)));
+        let original = app.tab.studio3d.as_ref().unwrap().camera;
+        let xyz = prepare_import("hydrogen.xyz".into(), b"2\nH2\nH 0 0 0\nH 0.74 0 0\n").unwrap();
+        let _ = app.studio3d_action(Action::ImportedFile(app.tab.id, Ok(Some(xyz))));
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::Pan(-15., 25.)));
+        let imported = app.tab.studio3d.as_ref().unwrap().camera;
+        assert_ne!(original, imported);
+        let _ = app.studio3d_action(Action::Undo);
+        let crystal = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(crystal.camera, original);
+        assert!(crystal.atom_table_fractional);
+        let _ = app.studio3d_action(Action::Redo);
+        let molecule = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(molecule.camera, imported);
+        assert!(!molecule.atom_table_fractional);
     }
 
     #[test]

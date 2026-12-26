@@ -12,6 +12,7 @@ mod compute;
 #[cfg(test)]
 mod hud_tests;
 mod input;
+mod inspector;
 
 use super::icons::{StudioGlyph, StudioIcon};
 use super::structure::{Preset, SmartSelectKind};
@@ -1564,11 +1565,7 @@ fn inspector_panel<'a>(
         )
     }));
 
-    let atom_clipboard = || {
-        let scope = studio.viewport_scope();
-        clusters::controls(studio, copied_atoms)
-            .map(move |input| Action::CellInput(scope, Box::new(input)))
-    };
+    let atom_clipboard = || clusters::controls(studio, copied_atoms);
     let body: Element<'_, Action> = match studio.page {
         InspectorPage::Build => build_page(studio, clipboard, atom_clipboard()),
         InspectorPage::Cell => column![atom_clipboard(), cell_page(studio)]
@@ -1588,11 +1585,14 @@ fn inspector_panel<'a>(
             .height(Length::Fill),
     ];
 
-    container(content)
-        .width(width)
-        .height(Length::Fill)
-        .style(panel)
-        .into()
+    inspector::for_tab(
+        studio.viewport_scope(),
+        container(content)
+            .width(width)
+            .height(Length::Fill)
+            .style(panel)
+            .into(),
+    )
 }
 
 fn status_bar(

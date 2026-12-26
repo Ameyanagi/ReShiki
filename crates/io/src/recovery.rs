@@ -57,6 +57,8 @@ pub struct Draft {
     pub source: Option<PathBuf>,
     pub saved_at: u64,
     pub atoms: usize,
+    /// No authored drawing or Studio content was found in this snapshot.
+    pub blank: bool,
     identity: [u8; 32],
 }
 
@@ -68,19 +70,65 @@ pub struct Discovery {
 
 impl Draft {
     fn from_candidate(candidate: Candidate) -> Self {
-        let atoms = candidate
-            .snapshot
-            .studio3d_json
-            .as_deref()
-            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-            .and_then(|v| v.get("structure")?.get("atoms")?.as_array().map(Vec::len))
-            .unwrap_or(candidate.snapshot.document.atoms.len());
+        // Only the lengths matter. IgnoredAny consumes each item without
+        // constructing an atom, bond or calculation result in memory.
+        use serde::de::IgnoredAny;
+        #[derive(Deserialize)]
+        struct Studio {
+            #[serde(default)]
+            format: String,
+            structure: Structure,
+        }
+        #[derive(Deserialize)]
+        struct Structure {
+            atoms: Vec<IgnoredAny>,
+            cell: Option<IgnoredAny>,
+            #[serde(default)]
+            bonds: Vec<IgnoredAny>,
+            #[serde(default)]
+            constraints: Vec<IgnoredAny>,
+        }
+        let doc = &candidate.snapshot.document;
+        let (atoms, studio_blank) = match candidate.snapshot.studio3d_json.as_deref() {
+            None => (doc.atoms.len(), true),
+            Some(json) => match serde_json::from_str::<Studio>(json) {
+                Ok(studio) => {
+                    let structure = studio.structure;
+                    (
+                        structure.atoms.len(),
+                        studio.format == "reshiki.studio3d.v1"
+                            && structure.atoms.is_empty()
+                            && structure.cell.is_none()
+                            && structure.bonds.is_empty()
+                            && structure.constraints.is_empty(),
+                    )
+                }
+                // Keep unrecognized drafts for review.
+                Err(_) => (doc.atoms.len(), false),
+            },
+        };
+        let blank = studio_blank
+            && doc.atoms.is_empty()
+            && doc.bonds.is_empty()
+            && doc.annotations.is_empty()
+            && doc.molecule_names.is_empty()
+            && doc.property_captions.is_empty()
+            && doc.compound_numbers.is_empty()
+            && doc.arrows.is_empty()
+            && doc.arrow_labels.is_empty()
+            && doc.graphics.is_empty()
+            && doc.groups.is_empty()
+            && doc.reactions.is_empty()
+            && doc.models.is_empty()
+            && doc.seats.is_empty()
+            && doc.science.is_empty();
         Self {
             identity: candidate.identity,
             path: candidate.path,
             source: candidate.snapshot.source,
             saved_at: candidate.snapshot.saved_at,
             atoms,
+            blank,
         }
     }
 
@@ -538,50 +586,52 @@ impl Recovery {
 /// permanent-delete fallback when the Trash is unavailable.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn discard(candidate: &Candidate) -> Result<(), String> {
-    if !candidate.available() {
-        return Err("The draft belongs to a running ReShiki instance".into());
-    }
-    let metadata = match std::fs::symlink_metadata(&candidate.path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.to_string()),
-    };
-    if !metadata.is_file() {
-        return Err("The recovery draft is no longer a regular file".into());
-    }
-    // Do not discard a draft replaced or edited after the offer was made.
-    let bytes = crate::storage::read(&candidate.path).map_err(|error| error.to_string())?;
-    let mut current: Snapshot =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    current.document.validate()?;
-    current.document.migrate();
-    if current.saved_at != candidate.snapshot.saved_at
-        || current.source != candidate.snapshot.source
-        || current.document != candidate.snapshot.document
-    {
-        return Err("The recovery draft changed; reopen ReShiki to review it again".into());
-    }
-    if !candidate.available() {
-        return Err("The draft belongs to a running ReShiki instance".into());
-    }
-    #[cfg(windows)]
-    {
-        reshiki_windows::trash_recovery_draft(&candidate.path)
-    }
-    #[cfg(not(windows))]
-    {
-        let context = trash::TrashContext::new();
-        #[cfg(target_os = "macos")]
-        let context = {
-            use trash::macos::{DeleteMethod, TrashContextExtMacos};
-            let mut context = context;
-            // Use the filesystem API, with no Finder automation permission.
-            context.set_delete_method(DeleteMethod::NsFileManager);
-            context
+    candidate.source().discard()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Source {
+    /// Trash the exact file reviewed during discovery without reloading it.
+    pub fn discard(&self) -> Result<(), String> {
+        if !self.available() {
+            return Err("The draft belongs to a running ReShiki instance".into());
+        }
+        let metadata = match std::fs::symlink_metadata(&self.path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.to_string()),
         };
-        context
-            .delete(&candidate.path)
-            .map_err(|error| error.to_string())
+        if !metadata.is_file() {
+            return Err("The recovery draft is no longer a regular file".into());
+        }
+        // Discovery already validated these exact bytes. A second document
+        // decode would also miss edits confined to embedded Studio data if
+        // only the drawing were compared.
+        if !self.matches_path(&self.path) {
+            return Err("The recovery draft changed; reopen ReShiki to review it again".into());
+        }
+        if !self.available() {
+            return Err("The draft belongs to a running ReShiki instance".into());
+        }
+        #[cfg(windows)]
+        {
+            reshiki_windows::trash_recovery_draft(&self.path)
+        }
+        #[cfg(not(windows))]
+        {
+            let context = trash::TrashContext::new();
+            #[cfg(target_os = "macos")]
+            let context = {
+                use trash::macos::{DeleteMethod, TrashContextExtMacos};
+                let mut context = context;
+                // Use the filesystem API, with no Finder automation permission.
+                context.set_delete_method(DeleteMethod::NsFileManager);
+                context
+            };
+            context
+                .delete(&self.path)
+                .map_err(|error| error.to_string())
+        }
     }
 }
 pub fn remove(path: &Path) -> Result<(), String> {

@@ -5,7 +5,7 @@
 
 use super::compute::TrajectoryFrame;
 #[cfg(not(target_arch = "wasm32"))]
-use super::compute::{ComputeResult, VibrationalMode};
+use super::compute::VibrationalMode;
 use super::structure::{
     Atom3, Bond3, Structure, add3, cross3, dot3, element_mass, is_metal_element, len3, scale3, sub3,
 };
@@ -807,14 +807,12 @@ pub(super) struct OverlayAlignment {
     pub heavy_rmsd_ang: Option<f64>,
     pub max_dev_ang: f64,
     pub max_dev_atom: Option<(usize, String)>,
-    /// Reference coordinates rigidly transformed into the current structure's frame for ghost display.
+    /// Ghost positions in the current frame, using the nearest images for crystals.
     pub reference_in_current_frame: Vec<[f64; 3]>,
-    /// Current structure coordinates rigidly transformed onto the reference frame (for "Apply aligned pose").
+    /// Rigidly aligned pose for molecules. Crystals have no pose to apply.
     pub current_in_reference_frame: Vec<[f64; 3]>,
     /// Reference bonds for wireframe overlay rendering.
     pub reference_bonds: Vec<Bond3>,
-    /// Reference elements for ghost display.
-    pub reference_elements: Vec<String>,
 }
 
 fn mat3_mul_vec(r: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
@@ -859,49 +857,83 @@ pub(super) fn compute_overlay_alignment(
         }
     }
     let n = current.atoms.len();
-    let fit_indices: Vec<usize> = if heavy_only {
-        let heavy: Vec<usize> = current
-            .atoms
-            .iter()
-            .zip(&reference.atoms)
-            .enumerate()
-            .filter_map(|(i, (a, b))| (a.element != "H" && b.element != "H").then_some(i))
-            .collect();
-        if heavy.is_empty() {
-            (0..n).collect()
+    let (reference_in_current_frame, current_in_reference_frame, fit_atoms, reference_bonds) =
+        if let (Some(cell), Some(initial)) = (current.cell, reference.cell) {
+            let displacement = cell.site_displacements_from(initial);
+            let ghosts = current
+                .atoms
+                .iter()
+                .zip(&reference.atoms)
+                .map(|(now, old)| Some(sub3(now.xyz, displacement(now.xyz, old.xyz)?)))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("Could not compare sites. Check the reference lattice.")?;
+            // Each site may have wrapped independently. Only draw bonds that
+            // remain direct in the selected images, never lines across the box.
+            let (direct, _) = reference.drawing_bonds(
+                Some(cell),
+                |i, atom| ghosts.get(i).copied().unwrap_or(atom.xyz),
+                |i| Some(i as u64),
+            );
+            (ghosts, Vec::new(), n, direct.into_owned())
+        } else if current.cell.is_some() != reference.cell.is_some() {
+            return Err(
+                "Choose a reference with a unit cell for a crystal, or without one for a molecule."
+                    .into(),
+            );
         } else {
-            heavy
-        }
-    } else {
-        (0..n).collect()
-    };
+            let fit_indices: Vec<usize> = if heavy_only {
+                let heavy: Vec<usize> = current
+                    .atoms
+                    .iter()
+                    .zip(&reference.atoms)
+                    .enumerate()
+                    .filter_map(|(i, (a, b))| (a.element != "H" && b.element != "H").then_some(i))
+                    .collect();
+                if heavy.is_empty() {
+                    (0..n).collect()
+                } else {
+                    heavy
+                }
+            } else {
+                (0..n).collect()
+            };
 
-    let mobile_fit: Vec<[f64; 3]> = fit_indices
-        .iter()
-        .filter_map(|&i| current.atoms.get(i).map(|a| a.xyz))
-        .collect();
-    let ref_fit: Vec<[f64; 3]> = fit_indices
-        .iter()
-        .filter_map(|&i| reference.atoms.get(i).map(|a| a.xyz))
-        .collect();
+            let mobile_fit: Vec<[f64; 3]> = fit_indices
+                .iter()
+                .filter_map(|&i| current.atoms.get(i).map(|a| a.xyz))
+                .collect();
+            let ref_fit: Vec<[f64; 3]> = fit_indices
+                .iter()
+                .filter_map(|&i| reference.atoms.get(i).map(|a| a.xyz))
+                .collect();
 
-    let fit = reshiki::materials3d::kabsch_align(&mobile_fit, &ref_fit)
-        .ok_or_else(|| "Could not align structures (check finite coordinates).".to_owned())?;
+            let fit =
+                reshiki::materials3d::kabsch_align(&mobile_fit, &ref_fit).ok_or_else(|| {
+                    "Could not align structures (check finite coordinates).".to_owned()
+                })?;
 
-    // Transform all current atoms into reference frame: x' = R * x + t.
-    let current_in_reference_frame: Vec<[f64; 3]> = current
-        .atoms
-        .iter()
-        .map(|a| add3(mat3_mul_vec(fit.rotation, a.xyz), fit.translation))
-        .collect();
+            // Transform all current atoms into reference frame: x' = R * x + t.
+            let current_in_reference_frame: Vec<[f64; 3]> = current
+                .atoms
+                .iter()
+                .map(|a| add3(mat3_mul_vec(fit.rotation, a.xyz), fit.translation))
+                .collect();
 
-    // Inverse transform maps reference into current frame: y' = R^T * (y - t).
-    let rt = mat3_transpose(fit.rotation);
-    let reference_in_current_frame: Vec<[f64; 3]> = reference
-        .atoms
-        .iter()
-        .map(|a| mat3_mul_vec(rt, sub3(a.xyz, fit.translation)))
-        .collect();
+            // Inverse transform maps reference into current frame: y' = R^T * (y - t).
+            let rt = mat3_transpose(fit.rotation);
+            let reference_in_current_frame: Vec<[f64; 3]> = reference
+                .atoms
+                .iter()
+                .map(|a| mat3_mul_vec(rt, sub3(a.xyz, fit.translation)))
+                .collect();
+
+            (
+                reference_in_current_frame,
+                current_in_reference_frame,
+                fit_indices.len(),
+                reference.bonds.clone(),
+            )
+        };
 
     let mut all_sq = 0.0_f64;
     let mut heavy_sq = 0.0_f64;
@@ -932,15 +964,14 @@ pub(super) fn compute_overlay_alignment(
 
     Ok(OverlayAlignment {
         matched_atoms: n,
-        fit_atoms: fit_indices.len(),
+        fit_atoms,
         all_rmsd_ang,
         heavy_rmsd_ang,
         max_dev_ang: max_dev,
         max_dev_atom,
         reference_in_current_frame,
         current_in_reference_frame,
-        reference_bonds: reference.bonds.clone(),
-        reference_elements: reference.atoms.iter().map(|a| a.element.clone()).collect(),
+        reference_bonds,
     })
 }
 
@@ -1563,6 +1594,7 @@ pub(super) fn compute_hbonds(
 #[derive(Debug, Clone)]
 pub(super) struct AnimationExportSpec {
     pub base_structure: Structure,
+    turntable: bool,
     pub frame_coords: Vec<Vec<[f64; 3]>>,
     pub frame_cells: Vec<Option<Lattice>>,
     pub camera: Camera3d,
@@ -1581,27 +1613,19 @@ pub(super) struct AnimationExportSpec {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AnimationExportSpec {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn from_studio(
-        structure: &Structure,
-        compute_result: Option<&ComputeResult>,
-        active_mode: Option<usize>,
-        camera: Camera3d,
-        render_style: RenderStyle,
-        look: Look,
-        show_bond_orders: bool,
-        show_hydrogens: bool,
-        show_cell: bool,
-        repeat: [u8; 3],
-        copy_opacity: f32,
+        studio: &super::Studio,
         canvas_theme: CanvasTheme,
         color_theme: ColorTheme,
     ) -> Result<Self, String> {
+        let structure = &studio.structure;
+        let compute_result = studio.compute_result.as_ref();
+        let mut turntable = false;
         let mut frame_coords = Vec::new();
         let mut frame_cells = Vec::new();
 
         if let Some(res) = compute_result
-            && let Some(mode_idx) = active_mode
+            && let Some(mode_idx) = studio.active_mode_for_export()
             && let Some(mode) = res.modes.get(mode_idx)
         {
             // Render 16 smooth sinusoidal frames of the active vibrational mode.
@@ -1612,7 +1636,8 @@ impl AnimationExportSpec {
             let cell = res.current_frame().and_then(|f| f.cell).or(structure.cell);
             let steps = 16_usize;
             for s in 0..steps {
-                let amp = (2.0 * PI * (s as f64) / (steps as f64)).sin() * 0.45;
+                let amp = (2.0 * PI * (s as f64) / (steps as f64)).sin()
+                    * f64::from(studio.mode_amplitude);
                 let displaced = displaced_coords(&base_coords, mode, amp);
                 frame_coords.push(displaced);
                 frame_cells.push(cell);
@@ -1622,37 +1647,36 @@ impl AnimationExportSpec {
         {
             // Subsample smoothly to at most 60 frames so GIFs stay snappy and compact.
             let total = res.frames.len();
-            let stride = (total / 60).max(1);
-            for (i, frame) in res.frames.iter().enumerate() {
-                if i % stride == 0 || i + 1 == total {
+            let count = total.min(60);
+            for sample in 0..count {
+                let index = (sample * (total - 1) + (count - 1) / 2) / (count - 1);
+                if let Some(frame) = res.frames.get(index) {
                     frame_coords.push(frame.coords.clone());
                     frame_cells.push(frame.cell.or(structure.cell));
                 }
             }
         } else if !structure.atoms.is_empty() {
-            // Turntable 360° spin of the current structure when no trajectory is loaded.
-            let coords: Vec<[f64; 3]> = structure.atoms.iter().map(|a| a.xyz).collect();
-            let steps = 24_usize;
-            for _ in 0..steps {
-                frame_coords.push(coords.clone());
-                frame_cells.push(structure.cell);
-            }
+            // A stationary trajectory or a zero-amplitude mode is still
+            // a calculation result. Only spin when there is no such result.
+            turntable = true;
         } else {
             return Err("Add atoms or run a trajectory before exporting an animation.".into());
         }
 
         Ok(Self {
             base_structure: structure.clone(),
+            turntable,
             frame_coords,
             frame_cells,
-            camera,
-            render_style,
-            look,
-            show_bond_orders,
-            show_hydrogens,
-            show_cell,
-            repeat,
-            copy_opacity,
+            camera: studio.camera,
+            render_style: studio.render_style,
+            look: studio.look,
+            show_bond_orders: studio.show_bond_orders,
+            show_hydrogens: studio.show_hydrogens
+                || structure.atoms.iter().all(|a| a.element == "H"),
+            show_cell: studio.show_cell,
+            repeat: studio.repeat,
+            copy_opacity: studio.copy_opacity,
             canvas_theme,
             color_theme,
             side_px: 480,
@@ -1660,12 +1684,71 @@ impl AnimationExportSpec {
         })
     }
 
-    fn is_turntable(&self) -> bool {
-        if self.frame_coords.len() < 2 {
-            return false;
+    pub(super) fn frame_count(&self) -> usize {
+        if self.turntable {
+            24
+        } else {
+            self.frame_coords.len()
         }
-        let first = self.frame_coords.first();
-        self.frame_coords.iter().all(|c| Some(c) == first)
+    }
+
+    fn frame_document(&self, index: usize) -> reshiki::document::Document {
+        let rotation = if self.turntable {
+            let half_angle = std::f32::consts::PI * index as f32 / self.frame_count() as f32;
+            super::viewport::quat_mul(
+                [half_angle.cos(), 0., half_angle.sin(), 0.],
+                self.camera.rotation,
+            )
+        } else {
+            self.camera.rotation
+        };
+        self.base_structure.to_reshiki_document(RenderSceneOptions {
+            coords_override: self.frame_coords.get(index).map(Vec::as_slice),
+            cell_override: self.frame_cells.get(index).copied().flatten(),
+            rotation,
+            repeat: self.repeat,
+            copy_opacity: self.copy_opacity,
+            show_cell: self.show_cell,
+            show_hydrogens: self.show_hydrogens,
+            show_bond_orders: self.show_bond_orders,
+            style: self.render_style.to_model3d_style(),
+            look: self.look,
+            labels: models3d::Labels::None,
+            perspective: self.camera.perspective,
+            canvas_theme: self.canvas_theme,
+            color_theme: self.color_theme,
+        })
+    }
+
+    // Keep a single camera for every frame. Include motion away from the
+    // initial center as well as changing atom radii, cells and periodic copies.
+    // This pass runs in the encoder worker and retains just one geometry.
+    fn framing(&self) -> Result<models3d::InteractionFrame, String> {
+        let mut first = self.geometry(0)?.1;
+        if !self.turntable {
+            let mut reach = first.reach;
+            for index in 1..self.frame_count() {
+                let next = self.geometry(index)?.1;
+                let offset = sub3(next.center.map(f64::from), first.center.map(f64::from));
+                reach = reach.max(next.reach + len3(offset) as f32);
+            }
+            first.scale *= first.reach / reach;
+            first.reach = reach;
+        }
+        Ok(first.frame())
+    }
+
+    fn geometry(
+        &self,
+        index: usize,
+    ) -> Result<(reshiki::document::Document, models3d::InteractionGeometry), String> {
+        let doc = self.frame_document(index);
+        let geometry = doc
+            .models
+            .first()
+            .and_then(|model| models3d::interaction_geometry(&doc, model))
+            .ok_or_else(|| format!("Could not project animation frame {}", index + 1))?;
+        Ok((doc, geometry))
     }
 }
 
@@ -1682,39 +1765,26 @@ fn displaced_coords(base: &[[f64; 3]], mode: &VibrationalMode, amp: f64) -> Vec<
 
 /// Renders one animation frame to straight-alpha RGBA bytes (`side × side × 4`).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn render_animation_frame_rgba(
+fn render_animation_frame_rgba(
     spec: &AnimationExportSpec,
     frame_idx: usize,
+    framing: models3d::InteractionFrame,
 ) -> Result<Vec<u8>, String> {
-    let mut rotation = spec.camera.rotation;
-    if spec.is_turntable() {
-        let angle = 2.0 * std::f32::consts::PI * (frame_idx as f32)
-            / (spec.frame_coords.len().max(1) as f32);
-        let q_spin = [0.0, (angle * 0.5).sin(), 0.0, (angle * 0.5).cos()];
-        rotation = quat_mul(q_spin, rotation);
-    }
-
-    let coords_override = spec.frame_coords.get(frame_idx).map(Vec::as_slice);
-    let cell_override = spec.frame_cells.get(frame_idx).copied().flatten();
-    let opts = RenderSceneOptions {
-        coords_override,
-        cell_override,
-        rotation,
-        repeat: spec.repeat,
-        copy_opacity: spec.copy_opacity,
-        show_cell: spec.show_cell,
-        show_hydrogens: spec.show_hydrogens,
-        show_bond_orders: spec.show_bond_orders,
-        style: spec.render_style.to_model3d_style(),
-        look: spec.look,
-        labels: models3d::Labels::None,
-        perspective: spec.camera.perspective,
-        canvas_theme: spec.canvas_theme,
-        color_theme: spec.color_theme,
-    };
-    let doc = spec.base_structure.to_reshiki_document(opts);
-    let svg_bytes = reshiki_io::export::drawing(&doc, "svg")?;
-    let svg = String::from_utf8(svg_bytes).map_err(|e| format!("Invalid SVG UTF-8: {e}"))?;
+    let (doc, mut geometry) = spec.geometry(frame_idx)?;
+    geometry.set_frame(framing);
+    let primitives = doc
+        .models
+        .first()
+        .and_then(|model| geometry.primitives(&doc, model))
+        .ok_or_else(|| format!("Could not draw animation frame {}", frame_idx + 1))?;
+    let (lo, hi) = geometry.bounds;
+    let svg = reshiki::scene::svg_part_on(
+        &primitives,
+        lo,
+        hi,
+        spec.canvas_theme,
+        Some(spec.canvas_theme.background()),
+    );
     let tree = reshiki_io::export::parse_svg(svg)?;
     let size = u32::from(spec.side_px);
     let mut pixmap =
@@ -1742,20 +1812,11 @@ pub(super) fn render_animation_frame_rgba(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-    ]
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>, String> {
-    if spec.frame_coords.is_empty() {
+    if spec.frame_count() == 0 {
         return Err("No frames available to export.".into());
     }
+    let framing = spec.framing()?;
     let side = spec.side_px;
     let mut out = Vec::new();
     {
@@ -1764,8 +1825,8 @@ pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>
         encoder
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| format!("GIF repeat failed: {e}"))?;
-        for idx in 0..spec.frame_coords.len() {
-            let mut rgba = render_animation_frame_rgba(spec, idx)?;
+        for idx in 0..spec.frame_count() {
+            let mut rgba = render_animation_frame_rgba(spec, idx, framing)?;
             let mut frame = gif::Frame::from_rgba_speed(side, side, &mut rgba, 15);
             frame.delay = spec.delay_cs;
             frame.dispose = gif::DisposalMethod::Background;
@@ -1804,14 +1865,15 @@ pub(super) fn write_animation_png_sequence(
     dir: &Path,
     stem: &str,
 ) -> Result<(usize, PathBuf), String> {
-    if spec.frame_coords.is_empty() {
+    if spec.frame_count() == 0 {
         return Err("No frames available to export.".into());
     }
-    let out_dir = pick_non_colliding_png_dir(dir, stem, spec.frame_coords.len());
+    let framing = spec.framing()?;
+    let out_dir = pick_non_colliding_png_dir(dir, stem, spec.frame_count());
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("Could not create folder: {e}"))?;
     let side = u32::from(spec.side_px);
-    for idx in 0..spec.frame_coords.len() {
-        let rgba = render_animation_frame_rgba(spec, idx)?;
+    for idx in 0..spec.frame_count() {
+        let rgba = render_animation_frame_rgba(spec, idx, framing)?;
         let path = out_dir.join(format!("{stem}_{:04}.png", idx + 1));
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -1828,7 +1890,7 @@ pub(super) fn write_animation_png_sequence(
             .write_image_data(&rgba)
             .map_err(|e| format!("PNG write failed: {e}"))?;
     }
-    Ok((spec.frame_coords.len(), out_dir))
+    Ok((spec.frame_count(), out_dir))
 }
 
 #[cfg(test)]
@@ -1927,6 +1989,35 @@ mod tests {
     }
 
     #[test]
+    fn overlay_periodic_shift_uses_the_nearest_reference_image() {
+        let reference = Structure::preset(Preset::NaCl);
+        let mut current = reference.clone();
+        let cell = current.cell.unwrap();
+        let first = current.atoms.first_mut().unwrap();
+        first.xyz = add3(first.xyz, cell.vectors[0]);
+        let overlay = compute_overlay_alignment(&current, &reference, false).unwrap();
+        assert!(overlay.all_rmsd_ang < 1e-9, "{}", overlay.all_rmsd_ang);
+        assert!(overlay.max_dev_ang < 1e-9);
+        for (atom, ghost) in current.atoms.iter().zip(overlay.reference_in_current_frame) {
+            assert!(len3(sub3(atom.xyz, ghost)) < 1e-9);
+        }
+        let mut strained = cell;
+        strained.vectors[0][0] *= 1.2;
+        current.cell = Some(strained);
+        for atom in &mut current.atoms {
+            atom.xyz = strained.cartesian(cell.fractional(atom.xyz).unwrap());
+        }
+        let uniform = compute_overlay_alignment(&current, &reference, true).unwrap();
+        assert!(uniform.max_dev_ang < 1e-9);
+        current.atoms.first_mut().unwrap().xyz[1] += 0.2;
+        let moved = compute_overlay_alignment(&current, &reference, true).unwrap();
+        assert!((moved.max_dev_ang - 0.2).abs() < 1e-9);
+        assert!((moved.all_rmsd_ang - 0.2 / 8_f64.sqrt()).abs() < 1e-9);
+        current.cell = None;
+        assert!(compute_overlay_alignment(&current, &reference, false).is_err());
+    }
+
+    #[test]
     fn overlay_alignment_handles_rigid_motion_and_local_perturbation() {
         let base = Structure::preset(Preset::Ethanol);
         // Apply a 90° rotation about Z plus translation.
@@ -1991,27 +2082,80 @@ mod tests {
     }
 
     #[test]
+    fn turntable_keeps_the_slab_normal_upright() {
+        let mut studio = super::super::Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [1; 3],
+        );
+        let cell = studio.structure.cell.unwrap();
+        studio.camera.slab_side(cell).unwrap();
+        let spec =
+            AnimationExportSpec::from_studio(&studio, CanvasTheme::Light, ColorTheme::Publication)
+                .unwrap();
+        let mut camera = studio.camera;
+        for i in 0..spec.frame_count() {
+            camera.rotation = spec.frame_document(i).models[0].rotation;
+            if i == 0 {
+                assert_eq!(camera.rotation, studio.camera.rotation);
+            }
+            let up = camera.rotate_vec(cell.surface_normal().unwrap());
+            assert!(len3(sub3(up, [0., 1., 0.])) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn exported_stretch_keeps_atom_size_and_changes_separation() {
+        let mut pair = Structure::empty();
+        pair.add_atom("O", [-1.0, 0., 0.], None);
+        pair.add_atom("O", [1.0, 0., 0.], None);
+        let mut studio =
+            super::super::Studio::new(None, pair, None, Some([1., 0., 0., 0.]), [1; 3]);
+        studio.camera.perspective = 0.;
+        studio.look = Look::Flat;
+        let mut spec =
+            AnimationExportSpec::from_studio(&studio, CanvasTheme::Light, ColorTheme::Publication)
+                .unwrap();
+        spec.turntable = false;
+        spec.frame_coords = vec![
+            vec![[-1., 0., 0.], [1., 0., 0.]],
+            vec![[-2., 0., 0.], [2., 0., 0.]],
+        ];
+        spec.frame_cells = vec![None; 2];
+        spec.side_px = 240;
+        let framing = spec.framing().unwrap();
+        let bounds = |idx| {
+            let pixels = render_animation_frame_rgba(&spec, idx, framing).unwrap();
+            let mut left = 120;
+            let mut right = 0;
+            for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let x = i % 240;
+                if x < 120 && pixel[0].saturating_sub(pixel[2]) > 55 {
+                    left = left.min(x as i32);
+                    right = right.max(x as i32);
+                }
+            }
+            assert!(right > left);
+            (right - left, 239 - left - right)
+        };
+        let (d1, sep1) = bounds(0);
+        let (d2, sep2) = bounds(1);
+        assert!(
+            (d1 - d2).abs() <= 2 && (sep2 - 2 * sep1).abs() <= 3,
+            "diameters {d1} {d2}, separations {sep1} {sep2}"
+        );
+    }
+
+    #[test]
     fn animation_gif_and_png_sequence_export_produce_valid_images() {
         let ethanol = Structure::preset(Preset::Ethanol);
-        let mut spec = AnimationExportSpec::from_studio(
-            &ethanol,
-            None,
-            None,
-            Camera3d::default(),
-            RenderStyle::BallAndStick,
-            Look::Flat,
-            true,
-            true,
-            false,
-            [1, 1, 1],
-            0.34,
-            CanvasTheme::Light,
-            ColorTheme::Publication,
-        )
-        .expect("animation spec");
-        // Keep test fast with 3 frames at 128px.
-        spec.frame_coords.truncate(3);
-        spec.frame_cells.truncate(3);
+        let studio = super::super::Studio::new(None, ethanol, None, None, [1; 3]);
+        let mut spec =
+            AnimationExportSpec::from_studio(&studio, CanvasTheme::Light, ColorTheme::Publication)
+                .unwrap();
+        assert_eq!(spec.frame_count(), 24);
         spec.side_px = 128;
 
         let gif_bytes = encode_animation_gif(&spec).expect("encode gif");
@@ -2025,12 +2169,12 @@ mod tests {
         while dec.read_next_frame().expect("next gif frame").is_some() {
             decoded_frames += 1;
         }
-        assert_eq!(decoded_frames, 3);
+        assert_eq!(decoded_frames, 24);
 
         let dir = tempfile::tempdir().expect("tempdir");
         let (count, out_dir) =
             write_animation_png_sequence(&spec, dir.path(), "ethanol").expect("write pngs");
-        assert_eq!(count, 3);
+        assert_eq!(count, 24);
         assert_eq!(out_dir, dir.path());
         let first_png = std::fs::read(dir.path().join("ethanol_0001.png")).expect("read png 1");
         assert!(first_png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
@@ -2038,7 +2182,7 @@ mod tests {
         // A second export to the same directory writes to a fresh subfolder instead of overwriting.
         let (count2, out_dir2) =
             write_animation_png_sequence(&spec, dir.path(), "ethanol").expect("write pngs 2");
-        assert_eq!(count2, 3);
+        assert_eq!(count2, 24);
         assert_eq!(out_dir2, dir.path().join("ethanol_frames"));
         assert!(out_dir2.join("ethanol_0001.png").exists());
     }

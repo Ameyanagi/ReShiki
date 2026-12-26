@@ -878,16 +878,11 @@ impl TrajectoryFrame {
         if self.coords.is_empty() || self.coords.len() != start.coords.len() {
             return None;
         }
-        let minimum_image = reshiki::materials3d::minimum_image_search(Some(cell.vectors));
+        let displacement = cell.site_displacements_from(initial);
         let mut sum_sq = 0.;
         let mut max = 0_f64;
         for (&now, &old) in self.coords.iter().zip(&start.coords) {
-            let reference = if cell == initial {
-                old
-            } else {
-                cell.cartesian(initial.fractional(old)?)
-            };
-            let d = len3(minimum_image(sub3(now, reference)));
+            let d = len3(displacement(now, old)?);
             sum_sq += d * d;
             max = max.max(d);
         }

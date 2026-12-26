@@ -14,6 +14,55 @@ use super::structure::{FragmentKind, Lattice, Preset, Structure};
 use super::{Studio, StudioDocument};
 
 #[test]
+fn smart_selection_preserves_seed_order_across_components_and_duplicates() {
+    use super::SmartSelectKind;
+    let mut structure = Structure::preset(Preset::Ethanol);
+    let isolated = structure.add_atom("C", [20., 0., 0.], None);
+    let seeds = [1, isolated, 1, 0, usize::MAX];
+    let (molecule, _) = structure
+        .smart_select(&seeds, SmartSelectKind::Molecule)
+        .unwrap();
+    assert_eq!(molecule, [1, isolated, 0, 2, 3, 4, 5, 6, 7, 8]);
+    let (carbon, _) = structure
+        .smart_select(&seeds, SmartSelectKind::SameElement)
+        .unwrap();
+    assert_eq!(carbon, [1, isolated, 0]);
+    let (local, _) = structure
+        .smart_select(&[1, 1], SmartSelectKind::SameElement)
+        .unwrap();
+    assert_eq!(local, [1, 0]);
+}
+
+#[test]
+fn analysis_pins_follow_atom_identity_across_undo_and_redo() {
+    use super::{Action, handle_studio_local_action as act};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let pins = |s: &Studio| (s.sterimol_axis, s.buried_center_atom);
+    studio.selection = vec![0, 1];
+    act(&mut studio, Action::NudgeSelected([0.1, 0., 0.]));
+    act(&mut studio, Action::SetSterimolFromSelection);
+    act(&mut studio, Action::SetBuriedCenterAtom(2));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), (Some((0, 1)), Some(2)));
+    act(&mut studio, Action::SwapSterimolAxis);
+    act(&mut studio, Action::Redo);
+    let swapped = (Some((1, 0)), Some(2));
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::DeleteSelected);
+    assert_eq!(pins(&studio), (None, None));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::LoadPreset(Preset::Ethanol));
+    assert_eq!(pins(&studio), (None, None));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::ToggleShowCell);
+    act(&mut studio, Action::ClearSelection);
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), (None, None));
+}
+
+#[test]
 fn supercell_bakes_nacl_2x2x2_to_64_atoms() {
     let mut s = Structure::preset(Preset::NaCl);
     assert_eq!(s.atoms.len(), 8);
@@ -1587,7 +1636,7 @@ fn box_and_lasso_selection_region_and_shortcuts_work() {
     assert_eq!(app.tab.studio3d.as_ref().unwrap().selection, vec![0, 1]);
     let _ = app.studio3d_action(super::Action::Viewport(
         super::ViewportEvent::SelectRegion {
-            indices: vec![1, 2, 3],
+            indices: vec![1, 2, 2, 3, 1],
             additive: true,
         },
     ));

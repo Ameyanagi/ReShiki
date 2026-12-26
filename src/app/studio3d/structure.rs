@@ -419,6 +419,23 @@ impl Lattice {
         }
     }
 
+    /// Compare corresponding sites in this cell, excluding uniform strain.
+    /// Prepare the image search once for the whole structure or frame.
+    pub(super) fn site_displacements_from(
+        self,
+        initial: Self,
+    ) -> impl Fn([f64; 3], [f64; 3]) -> Option<[f64; 3]> {
+        let minimum_image = reshiki::materials3d::minimum_image_search(Some(self.vectors));
+        move |now, old| {
+            let reference = if self == initial {
+                old
+            } else {
+                self.cartesian(initial.fractional(old)?)
+            };
+            Some(minimum_image(sub3(now, reference)))
+        }
+    }
+
     /// Exact Wigner–Seitz minimum-image displacement vector for arbitrary triclinic,
     /// hexagonal, or heavily skewed lattices (reduces the basis before searching).
     pub(super) fn minimum_image(&self, p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
@@ -1265,6 +1282,15 @@ impl std::fmt::Display for Preset {
 }
 
 impl Structure {
+    pub(super) fn same_atom_order(&self, other: &Self) -> bool {
+        self.atoms.len() == other.atoms.len()
+            && self
+                .atoms
+                .iter()
+                .zip(&other.atoms)
+                .all(|(a, b)| a.element == b.element)
+    }
+
     /// Blank standalone 3D workspace ready for building from scratch or loading a preset.
     pub(super) fn empty() -> Self {
         Self {

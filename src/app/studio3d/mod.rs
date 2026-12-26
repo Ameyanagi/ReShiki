@@ -604,6 +604,11 @@ struct CalculationSnapshot {
 struct StudioSnapshot {
     calculation: Option<CalculationSnapshot>,
     replaced_input: Option<Box<InputConfig>>,
+    camera: Camera3d,
+    atom_table_fractional: bool,
+    input_format: InputFormat,
+    molecular_format: InputFormat,
+    periodic_format: InputFormat,
     structure: Structure,
     active_preset: Option<Preset>,
     interaction_frame: Option<InteractionFrame>,
@@ -783,6 +788,10 @@ pub(super) struct Studio {
     saved_fingerprint: Option<super::files::watch::Fingerprint>,
     pending_imports: usize,
     input: InputConfig,
+    // Tab-local choices for automatic format switches. Only the active
+    // program belongs to the saved calculation setup.
+    molecular_format: InputFormat,
+    periodic_format: InputFormat,
     sterimol_axis: Option<(usize, usize)>,
     show_sterimol_axes: bool,
     buried_center_atom: Option<usize>,
@@ -909,19 +918,19 @@ impl Studio {
         self.reference_overlay_rev = self.reference_overlay_rev.wrapping_add(1);
     }
 
-    fn active_sterimol_overlay(&self) -> Option<analyze::SterimolResult> {
+    fn active_sterimol_overlay(&self) -> Option<Arc<analyze::SterimolResult>> {
         if !self.show_sterimol_axes {
             return None;
         }
         let (a, b) = self.effective_sterimol_pair()?;
-        self.sterimol_result(a, b).map(|r| (*r).clone())
+        self.sterimol_result(a, b)
     }
 
-    fn active_reference_overlay(&self) -> Option<analyze::OverlayAlignment> {
+    fn active_reference_overlay(&self) -> Option<Arc<analyze::OverlayAlignment>> {
         if !self.show_reference_overlay {
             return None;
         }
-        self.overlay_alignment_result()?.ok().map(|r| (*r).clone())
+        self.overlay_alignment_result()?.ok()
     }
 
     pub(super) fn active_mode_for_export(&self) -> Option<usize> {
@@ -1064,7 +1073,9 @@ impl Studio {
         }
         camera.fit(&structure, repeat, viewport_size);
         let mut input = InputConfig::default();
-        input.sync_from_structure(&structure);
+        if structure.cell.is_some() {
+            input.format = InputFormat::Vasp;
+        }
         let mut compute = ComputeConfig::default();
         compute.sync_for_structure(&structure);
         let cell_inputs = format_cell_inputs(structure.cell.as_ref());
@@ -1202,6 +1213,8 @@ impl Studio {
             saved_fingerprint: None,
             pending_imports: 0,
             input,
+            molecular_format: InputFormat::Gaussian,
+            periodic_format: InputFormat::Vasp,
             sterimol_axis: None,
             show_sterimol_axes: false,
             buried_center_atom: None,
@@ -1304,6 +1317,11 @@ impl Studio {
         StudioSnapshot {
             calculation: None,
             replaced_input: None,
+            camera: self.camera,
+            atom_table_fractional: self.atom_table_fractional,
+            input_format: self.input.format,
+            molecular_format: self.molecular_format,
+            periodic_format: self.periodic_format,
             structure: self.structure.clone(),
             active_preset: self.active_preset,
             interaction_frame: self.interaction_frame,
@@ -1354,6 +1372,10 @@ impl Studio {
         if self.context_menu.is_some() || self.periodic_picker_opener.is_some() {
             return false;
         }
+        let action = match action {
+            Action::CellInput(_, input) => input.as_ref(),
+            action => action,
+        };
         match action {
             Action::ViewportInput(_, event) | Action::Viewport(event) => match event {
                 ViewportEvent::Orbit(..)
@@ -1387,17 +1409,37 @@ impl Studio {
     fn restore_snapshot(&mut self, snap: StudioSnapshot) {
         let structure_changed = self.geometry_state_id != snap.geometry_state_id;
         let periodicity_changed = self.structure.cell.is_some() != snap.structure.cell.is_some();
+        // Pins are independent of edit history while they still refer to
+        // the same sites. Even a same-formula import replaces those sites.
+        if snap.replaced_input.is_some()
+            || (structure_changed && !self.structure.same_atom_order(&snap.structure))
+        {
+            self.sterimol_axis = snap.sterimol_axis;
+            self.buried_center_atom = snap.buried_center_atom;
+        }
         self.structure = snap.structure;
         self.active_preset = snap.active_preset;
         self.interaction_frame = snap.interaction_frame;
         self.bond_anchor = None;
         if periodicity_changed {
             self.compute.sync_for_structure(&self.structure);
-            self.input.sync_format(&self.structure);
+        }
+        // Mode changes and imports refit the camera. Ordinary atom edits
+        // should keep the user's current pan, zoom and coordinate display.
+        if periodicity_changed || snap.replaced_input.is_some() {
+            self.camera = snap.camera;
+            self.atom_table_fractional = snap.atom_table_fractional;
+            self.active_input_file = 0;
         }
         if let Some(input) = snap.replaced_input {
             self.input = *input;
-            self.active_input_file = 0;
+            self.molecular_format = snap.molecular_format;
+            self.periodic_format = snap.periodic_format;
+        } else if periodicity_changed {
+            // The Input panel also allows a molecular program on a crystal.
+            // Restore the actual choice, even when it differs from the default.
+            self.remember_input_format();
+            self.input.format = snap.input_format;
         }
         self.repeat = snap.repeat;
         self.copy_opacity = snap.copy_opacity;
@@ -1405,8 +1447,6 @@ impl Studio {
         self.show_polyhedra = snap.show_polyhedra;
         // The snapshot owns both the indices and their original atom order.
         self.selection = snap.selection;
-        self.sterimol_axis = snap.sterimol_axis;
-        self.buried_center_atom = snap.buried_center_atom;
         self.hover = None;
         self.state_id = snap.state_id;
         self.geometry_state_id = snap.geometry_state_id;
@@ -1636,14 +1676,7 @@ impl Studio {
         structure_changed: bool,
         invalidate_compute: bool,
     ) {
-        let atom_identities_changed = before.structure.atoms.len() != self.structure.atoms.len()
-            || before
-                .structure
-                .atoms
-                .iter()
-                .zip(&self.structure.atoms)
-                .any(|(a, b)| a.element != b.element);
-        if atom_identities_changed {
+        if !before.structure.same_atom_order(&self.structure) {
             self.sterimol_axis = None;
             self.buried_center_atom = None;
         }
@@ -1659,11 +1692,37 @@ impl Studio {
         }
     }
 
+    fn remember_input_format(&mut self) {
+        let format = self.input.format;
+        if InputFormat::MOLECULAR.contains(&format) {
+            self.molecular_format = format;
+        } else if format.is_periodic_code() {
+            self.periodic_format = format;
+        }
+    }
+
+    // ASE and extXYZ work in both modes. Only switch incompatible programs.
+    fn sync_input_format(&mut self) {
+        let format = self.input.format;
+        let next = if self.structure.cell.is_some() && InputFormat::MOLECULAR.contains(&format) {
+            self.periodic_format
+        } else if self.structure.cell.is_none() && format.is_periodic_code() {
+            self.molecular_format
+        } else {
+            return;
+        };
+        self.remember_input_format();
+        self.input.format = next;
+        self.active_input_file = 0;
+    }
+
     // Replacing a structure resets its electronic overrides. Ordinary geometry
     // edits deliberately leave the current input settings alone.
     fn begin_replacement(&mut self) {
         let mut before = self.snapshot();
         before.replaced_input = Some(Box::new(self.input.clone()));
+        self.input.charge.clear();
+        self.input.multiplicity.clear();
         self.record_undo(before, true, true);
         self.selection.clear();
         self.sterimol_axis = None;
@@ -3430,14 +3489,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             .as_ref()
             .or(studio.undo_stack.last())
     {
-        let atom_identities_changed = previous.structure.atoms.len()
-            != studio.structure.atoms.len()
-            || previous
-                .structure
-                .atoms
-                .iter()
-                .zip(&studio.structure.atoms)
-                .any(|(a, b)| a.element != b.element);
+        let atom_identities_changed = !previous.structure.same_atom_order(&studio.structure);
         // Linked drawings start with a formula title. Compare the old formula
         // only on composition edits, so camera and drag events stay cheap.
         if (atom_identities_changed || edited_isotope)
@@ -4226,7 +4278,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.atom_table_fractional = preset.is_periodic();
             studio.compute_result = None;
             studio.sync_cell_inputs();
-            studio.input.sync_from_structure(&studio.structure);
+            studio.sync_input_format();
             studio.compute.sync_for_structure(&studio.structure);
             if let Some(first) = studio.structure.atoms.first() {
                 studio.dope_from_input = first.element.clone();
@@ -4257,7 +4309,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
             studio.sync_selection_inputs();
             studio.sync_cell_inputs();
-            studio.input.sync_format(&studio.structure);
+            studio.sync_input_format();
             studio.compute.sync_for_structure(&studio.structure);
             studio.fit_camera();
         }
@@ -4487,7 +4539,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     studio.show_adsorption_sites = false;
                     studio.sync_cell_inputs();
                     studio.compute.sync_for_structure(&studio.structure);
-                    studio.input.sync_format(&studio.structure);
+                    studio.sync_input_format();
                     studio.fit_camera();
                     studio.status = format!(
                         "Interface ({}×{}/{}×{} · {:.2}% strain)",
@@ -4609,7 +4661,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(placed) = studio.try_edit(|s| s.pack_solvent(kind, count)) {
                 studio.sync_selection_inputs();
                 studio.sync_cell_inputs();
-                studio.input.sync_format(&studio.structure);
+                studio.sync_input_format();
                 studio.compute.sync_for_structure(&studio.structure);
                 studio.fit_camera();
                 studio.status =
@@ -5216,7 +5268,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.repeat = [1, 1, 1];
                 studio.atom_table_fractional = false;
                 studio.sync_cell_inputs();
-                studio.input.sync_format(&studio.structure);
+                studio.sync_input_format();
                 studio.compute.sync_for_structure(&studio.structure);
                 studio.fit_camera();
                 studio.status =
@@ -5258,7 +5310,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.repeat = [1, 1, 1];
                 studio.atom_table_fractional = false;
                 studio.sync_cell_inputs();
-                studio.input.sync_format(&studio.structure);
+                studio.sync_input_format();
                 studio.compute.sync_for_structure(&studio.structure);
                 studio.fit_camera();
                 studio.status = format!("Built polymer chain: {name} ({atoms} atoms)");
@@ -5379,7 +5431,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                             studio.repeat = [1, 1, 1];
                             studio.atom_table_fractional = false;
                             studio.sync_cell_inputs();
-                            studio.input.sync_format(&studio.structure);
+                            studio.sync_input_format();
                             studio.compute.sync_for_structure(&studio.structure);
                             studio.fit_camera();
                             studio.status = format!(

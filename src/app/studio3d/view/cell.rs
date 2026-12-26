@@ -21,9 +21,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             studio.periodic_picker_opener,
         )
     });
-    let scope = studio.viewport_scope();
-    let mut col =
-        column![builder.map(move |input| Action::CellInput(scope, Box::new(input)))].spacing(10);
+    let mut col = column![builder].spacing(10);
 
     if let Some(cell) = &studio.structure.cell {
         let slab_vacuum = studio.analysis().slab_vacuum;
@@ -167,9 +165,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
         let supercell = section_card(studio, "Supercell Builder", supercell_card.into());
 
         let slab_card: Element<'_, Action> = if let Some((vacuum, bottom)) = slab_vacuum {
-            let scope = studio.viewport_scope();
             slab_controls(studio, vacuum, bottom)
-                .map(move |input| Action::CellInput(scope, Box::new(input)))
         } else {
             // Distinct crystallographic Miller presets: cubic uses (211) instead of duplicate (001).
             let cur_hkl = studio.miller_indices();

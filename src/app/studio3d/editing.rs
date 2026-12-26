@@ -44,11 +44,9 @@ impl Studio {
     }
 
     fn extend_selection(&mut self, indices: Vec<usize>) {
-        for index in indices {
-            if !self.selection.contains(&index) {
-                self.selection.push(index);
-            }
-        }
+        let mut seen: std::collections::HashSet<_> = self.selection.iter().copied().collect();
+        self.selection
+            .extend(indices.into_iter().filter(|i| seen.insert(*i)));
     }
 
     pub(super) fn add_valence(&mut self, index: usize) {

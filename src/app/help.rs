@@ -287,7 +287,7 @@ impl App {
                 selected_detail(Some(entry), entry.name, entry.description, unavailable, run)
             })
             .unwrap_or_else(|| Space::new().into());
-        self.palette_surface(base, search.into(), list.into(), detail)
+        self.palette_surface(base, search.into(), list.into(), detail, results.len())
     }
 }
 

@@ -446,3 +446,40 @@ fn coordinate_import_during_a_move_keeps_new_atoms_after_escape() {
     assert_eq!(studio(&app).structure, water);
     assert!(studio(&app).has_trajectory());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn animation_export_tracks_amplitude_and_samples_both_ends_of_long_paths() {
+    use super::super::{analyze::AnimationExportSpec, compute::VibrationalMode};
+    let mut app = imported(WATER);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    let spec = |tab: &Studio| {
+        AnimationExportSpec::from_studio(tab, CanvasTheme::Light, ColorTheme::default()).unwrap()
+    };
+    let result = tab.compute_result.as_mut().unwrap();
+    result.active_frame = 0;
+    result.modes.push(VibrationalMode {
+        freq_cm1: 100.,
+        ir_intensity_km_mol: None,
+        displacements: vec![[0.; 3], [1., 0., 0.], [0.; 3]],
+    });
+    for amplitude in [1.5, 0.] {
+        tab.mode_amplitude = amplitude;
+        let animation = spec(tab);
+        assert_eq!(animation.frame_count(), 16);
+        assert!((animation.frame_coords[4][1][0] - 0.96 - f64::from(amplitude)).abs() < 1e-9);
+    }
+    let result = tab.compute_result.as_mut().unwrap();
+    result.modes.clear();
+    let mut frame = result.frames[0].clone();
+    result.frames = (0..119)
+        .map(|i| {
+            frame.coords[0][0] = i as f64;
+            frame.clone()
+        })
+        .collect();
+    let animation = spec(tab);
+    assert_eq!(animation.frame_coords.len(), 60);
+    assert_eq!(animation.frame_coords[0][0][0], 0.);
+    assert_eq!(animation.frame_coords[59][0][0], 118.);
+}

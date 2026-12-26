@@ -11,6 +11,7 @@ use reshiki::document::{Document, Point};
 use reshiki::graphics::{BracketSides, Graphic, GraphicKind, GraphicStyle, PathCommand};
 use reshiki::line_icons::{GRID, Icon};
 use reshiki::scientific::SymbolKind;
+use std::cell::OnceCell;
 use std::sync::{LazyLock, OnceLock};
 
 /// The Tabler Icons release the library comes from; see licenses/tabler-icons.
@@ -69,10 +70,11 @@ pub enum Action {
 #[derive(Default)]
 pub struct State {
     pub query: String,
-    pub filter: Filter,
+    filter: Filter,
     pub armed: Option<Choice>,
     /// Newest first.
-    pub recent: Vec<Choice>,
+    recent: Vec<Choice>,
+    grid: OnceCell<Grid>,
     scroll: f32,
     height: f32,
 }
@@ -282,6 +284,11 @@ fn ranked(query: &str, choices: Vec<Choice>) -> Vec<Choice> {
     found.into_iter().map(|(_, c)| c).collect()
 }
 
+struct Grid {
+    rows: Vec<Row>,
+    count: usize,
+}
+
 enum Row {
     Heading(String),
     /// Up to a row of icons, and whether they are the recent ones.
@@ -322,6 +329,21 @@ impl State {
             Filter::Conditions => conditions.collect(),
             Filter::Category(c) => lib.category(c),
         }
+    }
+
+    // Scroll, focus and hover only change which tiles are displayed.
+    fn grid(&self) -> &Grid {
+        self.grid.get_or_init(|| {
+            let rows = self.rows();
+            let count = rows
+                .iter()
+                .map(|row| match row {
+                    Row::Tiles(choices, false) => choices.len(),
+                    Row::Tiles(_, true) | Row::Heading(_) => 0,
+                })
+                .sum();
+            Grid { rows, count }
+        })
     }
 
     /// What the grid shows: recent icons and the conditions first, then each
@@ -467,6 +489,7 @@ impl App {
     }
 
     fn icon_grid_to_top(&mut self) -> Task<Message> {
+        self.icons.grid.take();
         self.icons.scroll = 0.;
         iced::widget::operation::snap_to(GRID_ID, iced::widget::operation::RelativeOffset::START)
     }
@@ -493,6 +516,9 @@ impl App {
         recent.retain(|c| *c != choice);
         recent.insert(0, choice);
         recent.truncate(RECENT);
+        if self.icons.filter == Filter::All && self.icons.query.trim().is_empty() {
+            self.icons.grid.take();
+        }
         self.status = format!(
             "Placed {} · Click for another · Esc closes",
             choice.name().to_lowercase()
@@ -515,18 +541,7 @@ impl App {
         let lib = library();
         let mut filters = vec![Filter::All, Filter::Conditions];
         filters.extend((0..lib.categories.len()).map(Filter::Category));
-        let rows = state.rows();
-        let count: usize = (rows.iter())
-            .map(|r| match r {
-                Row::Tiles(c, _) => c.len(),
-                Row::Heading(_) => 0,
-            })
-            .sum::<usize>()
-            - if state.query.trim().is_empty() && state.filter == Filter::All {
-                state.recent.len()
-            } else {
-                0
-            };
+        let Grid { rows, count } = state.grid();
         // Only the rows near the view are built; spaces stand in for the rest.
         let (top, bottom) = (
             state.scroll - MARGIN,

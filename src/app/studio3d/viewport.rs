@@ -387,7 +387,7 @@ fn normalize_quat(q: [f32; 4]) -> [f32; 4] {
     }
 }
 
-fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(super) fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
         a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
         a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
@@ -675,8 +675,8 @@ pub(super) struct Viewport<'a> {
     pub copied_group: Option<GroupPreview>,
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
-    pub reference_overlay: Option<super::analyze::OverlayAlignment>,
-    pub sterimol_overlay: Option<super::analyze::SterimolResult>,
+    pub reference_overlay: Option<Arc<super::analyze::OverlayAlignment>>,
+    pub sterimol_overlay: Option<Arc<super::analyze::SterimolResult>>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
 }

@@ -733,10 +733,7 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
                 .style(code_surface),
         );
     }
-    // Ignore actions queued just before a tab switch, including a remote
-    // submission triggered by the previous tab's keyboard focus.
-    let scope = studio.viewport_scope();
-    Element::from(card).map(move |input| Action::CellInput(scope, Box::new(input)))
+    card.into()
 }
 
 fn preview(studio: &Studio) -> Element<'_, Action> {

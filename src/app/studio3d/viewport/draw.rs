@@ -1683,14 +1683,18 @@ fn draw_reference_overlay(
         Color::from_rgba8(217, 119, 6, 0.75)
     };
 
-    let pts: Vec<Point> = overlay
+    let show_h = vp.effective_show_hydrogens();
+    let pts: Vec<_> = overlay
         .reference_in_current_frame
         .iter()
-        .map(|&xyz| projection.project_world(xyz).0)
+        .zip(&vp.structure.atoms)
+        .map(|(&xyz, atom)| {
+            (show_h || atom.element != "H").then(|| projection.project_world(xyz).0)
+        })
         .collect();
 
     for b in &overlay.reference_bonds {
-        if let (Some(&pa), Some(&pb)) = (pts.get(b.a), pts.get(b.b)) {
+        if let (Some(&Some(pa)), Some(&Some(pb))) = (pts.get(b.a), pts.get(b.b)) {
             frame.stroke(
                 &Path::line(pa, pb),
                 Stroke::default()
@@ -1701,12 +1705,9 @@ fn draw_reference_overlay(
         }
     }
 
-    for (i, &p) in pts.iter().enumerate() {
-        let is_h = overlay.reference_elements.get(i).is_some_and(|e| e == "H");
-        if is_h && !vp.effective_show_hydrogens() {
-            continue;
-        }
-        let r = if is_h { 3.2 } else { 5.0 };
+    for (i, (point, atom)) in pts.into_iter().zip(&vp.structure.atoms).enumerate() {
+        let Some(p) = point else { continue };
+        let r = if atom.element == "H" { 3.2 } else { 5.0 };
         frame.fill(&Path::circle(p, r), node_fill);
         frame.stroke(
             &Path::circle(p, r),

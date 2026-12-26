@@ -9,8 +9,9 @@ const ROW: f32 = 28.;
 const TREE: &str = "github-tree";
 const TRUNCATED: &str = "Only part of this repository is listed";
 
-pub(in crate::app::github) struct Row<'a> {
-    pub(in crate::app::github) entry: &'a Entry,
+#[derive(Debug)]
+pub(in crate::app::github) struct Row {
+    pub(in crate::app::github) entry: Entry,
     pub(in crate::app::github) depth: usize,
     pub(in crate::app::github) open: bool,
     /// The folders and files listed in a folder.
@@ -26,37 +27,55 @@ pub(super) fn on_screen(view: Option<(f32, f32)>, len: usize) -> std::ops::Range
 }
 
 impl Picker {
-    /// Folders first, then files, each by name, the open folders' below
-    /// them.
-    pub(in crate::app::github) fn rows(&self) -> Vec<Row<'_>> {
-        let Some((entries, _)) = &self.whole else {
-            return Vec::new();
+    pub(super) fn set_listing(&mut self, listing: Option<(Vec<Entry>, bool)>) {
+        self.whole = listing;
+        self.tree_rows.take();
+    }
+
+    pub(super) fn set_open(&mut self, path: String, open: bool) {
+        let changed = if open {
+            self.opened.insert(path)
+        } else {
+            self.opened.remove(&path)
         };
-        let mut children: HashMap<&str, Vec<&Entry>> = HashMap::new();
-        for entry in entries.iter().filter(|e| e.folder || gh::listed(&e.name)) {
-            children.entry(parent(&entry.name)).or_default().push(entry);
+        if changed {
+            self.tree_rows.take();
         }
-        for listed in children.values_mut() {
-            listed.sort_by_cached_key(|entry| (!entry.folder, last(&entry.name).to_lowercase()));
-        }
-        let mut rows = Vec::new();
-        let mut stack: Vec<(&Entry, usize)> = (children.get("").into_iter().flatten().rev())
-            .map(|entry| (*entry, 0))
-            .collect();
-        while let Some((entry, depth)) = stack.pop() {
-            let below = children.get(entry.name.as_str()).filter(|_| entry.folder);
-            let open = entry.folder && self.opened.contains(&entry.name);
-            rows.push(Row {
-                entry,
-                depth,
-                open,
-                items: below.map_or(0, Vec::len),
-            });
-            if open {
-                stack.extend(below.into_iter().flatten().rev().map(|e| (*e, depth + 1)));
+    }
+
+    /// Selection, scrolling, dates and previews do not change row order.
+    pub(in crate::app::github) fn rows(&self) -> &[Row] {
+        self.tree_rows.get_or_init(|| {
+            let Some((entries, _)) = &self.whole else {
+                return Vec::new();
+            };
+            let mut children: HashMap<&str, Vec<&Entry>> = HashMap::new();
+            for entry in entries.iter().filter(|e| e.folder || gh::listed(&e.name)) {
+                children.entry(parent(&entry.name)).or_default().push(entry);
             }
-        }
-        rows
+            for listed in children.values_mut() {
+                listed
+                    .sort_by_cached_key(|entry| (!entry.folder, last(&entry.name).to_lowercase()));
+            }
+            let mut rows = Vec::new();
+            let mut stack: Vec<(&Entry, usize)> = (children.get("").into_iter().flatten().rev())
+                .map(|entry| (*entry, 0))
+                .collect();
+            while let Some((entry, depth)) = stack.pop() {
+                let below = children.get(entry.name.as_str()).filter(|_| entry.folder);
+                let open = entry.folder && self.opened.contains(&entry.name);
+                rows.push(Row {
+                    entry: entry.clone(),
+                    depth,
+                    open,
+                    items: below.map_or(0, Vec::len),
+                });
+                if open {
+                    stack.extend(below.into_iter().flatten().rev().map(|e| (*e, depth + 1)));
+                }
+            }
+            rows
+        })
     }
 
     /// Scrolls the tree so the selected row shows.
@@ -73,16 +92,17 @@ impl Picker {
         let Some(draft) = &self.new_item else {
             return Task::none();
         };
-        let mut path = draft.parent.as_str();
+        let folder = draft.parent.clone();
+        let mut path = folder.as_str();
         while !path.is_empty() {
-            self.opened.insert(path.to_owned());
+            self.set_open(path.to_owned(), true);
             path = parent(path);
         }
-        let at = self.draft_row(&self.rows()).map(|(at, _, _)| at);
+        let at = self.draft_row(self.rows()).map(|(at, _, _)| at);
         at.map_or_else(Task::none, |at| self.reveal_tree_index(at))
     }
 
-    fn draft_row<'a>(&'a self, rows: &[Row<'_>]) -> Option<(usize, usize, &'a NewItem)> {
+    fn draft_row<'a>(&'a self, rows: &[Row]) -> Option<(usize, usize, &'a NewItem)> {
         let draft = self.new_item.as_ref().filter(|_| self.can_create())?;
         if draft.parent.is_empty() {
             return Some((0, 0, draft));
@@ -122,7 +142,7 @@ impl App {
         };
         let signed_in = self.github.client().is_some();
         let rows = picker.rows();
-        let draft = picker.draft_row(&rows);
+        let draft = picker.draft_row(rows);
         let len = rows.len() + usize::from(draft.is_some());
         let range = on_screen(picker.tree_view, len);
         // The rows off screen are only room to scroll.
@@ -200,13 +220,8 @@ fn note<'a>(line: &'static str) -> Element<'a, Message> {
 
 /// Chevron, icon, name, the format of a file other than a drawing, and who
 /// changed it when, muted at the end. Signed out, names and formats only.
-fn tree_row<'a>(
-    picker: &'a Picker,
-    at: usize,
-    row: &Row<'a>,
-    signed_in: bool,
-) -> Element<'a, Message> {
-    let entry = row.entry;
+fn tree_row<'a>(picker: &'a Picker, at: usize, row: &Row, signed_in: bool) -> Element<'a, Message> {
+    let entry = &row.entry;
     let name = last(&entry.name);
     let chevron = match (entry.folder, row.open) {
         (false, _) => "",
