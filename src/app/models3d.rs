@@ -1427,7 +1427,9 @@ impl App {
     pub(super) fn flat_studio_action(&self) -> Option<Element<'_, Message>> {
         let (atoms, index) = self.structure_controls()?;
         if self.tab.optimization.is_some()
-            || index.is_some_and(|i| self.tab.doc.models[i].display != Display::TwoD)
+            || index
+                .and_then(|i| self.tab.doc.models.get(i))
+                .is_some_and(|model| model.display != Display::TwoD)
             || self.pending(&atoms).is_some()
             || !self.only_chemical_atoms_selected()
         {

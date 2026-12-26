@@ -1354,8 +1354,6 @@ impl App {
                 hydrogen_studio_indices.push(h);
             }
         }
-        let mut model_frame_order = placed_studio_indices;
-        model_frame_order.extend(hydrogen_studio_indices);
         let skeletal_count = placed.len();
         let implicit_h_count = hydrogens.len();
         let field = models3d::ForceField::Mmff94s;
@@ -1367,9 +1365,9 @@ impl App {
             model.sites = model
                 .atoms
                 .iter()
-                .zip(&model_frame_order)
+                .zip(&placed_studio_indices)
                 .filter_map(|(placed, &index)| {
-                    let label = &structure.atoms[index].label;
+                    let label = &structure.atoms.get(index)?.label;
                     (!label.is_empty()).then(|| models3d::Site {
                         id: placed.id,
                         label: label.clone(),
@@ -1384,14 +1382,11 @@ impl App {
             model
         } else {
             let mut model = Model3d::new(&self.tab.doc, placed, hydrogens, field);
-            sync_drawing_seed_metadata(
-                &mut model,
-                &structure,
-                &model_frame_order[..skeletal_count],
-                false,
-            );
+            sync_drawing_seed_metadata(&mut model, &structure, &placed_studio_indices, false);
             model
         };
+        let mut model_frame_order = placed_studio_indices;
+        model_frame_order.extend(hydrogen_studio_indices);
         structure.record_slab(&mut model);
         model.rotation = rotation;
         model.style = model_style;
