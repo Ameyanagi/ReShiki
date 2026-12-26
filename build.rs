@@ -114,6 +114,12 @@ fn main() -> anyhow::Result<()> {
     if bin == "reshiki-lite" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-exported_symbol,_main");
     }
+    // Enable Apple's linker optimizations for the size-optimized Mac packages.
+    if env::var("TARGET").as_deref() == Ok("aarch64-apple-darwin")
+        && env::var("OPT_LEVEL").as_deref() == Ok("s")
+    {
+        println!("cargo:rustc-link-arg-bin={bin}=-Wl,-O1");
+    }
     // These resources are read only when their tools open.
     let out = PathBuf::from(env::var_os("OUT_DIR").context("Missing build output directory")?);
     let pack = |directory: &str, name: &str| {
