@@ -329,15 +329,34 @@ impl FigurePlan {
                     let rest = reshiki::editing::drag_selection(base, &kept)?;
                     let moving = scene::drag_component(base, &part)?;
                     let stationary = scene::drag_component(base, &rest)?;
-                    if moving.iter().any(splits_layer)
-                        && stationary_overlaps_removed_split(base, &selected, false, None, camera)
-                    {
-                        return None;
-                    }
+                    let (stationary, after) = if part.models.is_empty() {
+                        if moving.iter().any(splits_layer)
+                            && stationary_overlaps_removed_split(
+                                base, &selected, false, None, camera,
+                            )
+                        {
+                            return None;
+                        }
+                        (stationary, None)
+                    } else {
+                        // Orbital meshes can come from outside the drawing. Keep
+                        // their existing rigid-fragment and overlap checks unless
+                        // the surface travels with a self-contained volume.
+                        if part.models.iter().any(|model| model.volume.is_none())
+                            && moving
+                                .iter()
+                                .any(|p| matches!(p, Primitive::Surface { .. }))
+                        {
+                            return None;
+                        }
+                        // Verify the extracted model against the original paint order.
+                        // Keep ink on opposite sides of its raster layer separate.
+                        split_layer_bands(base, stationary, &moving, &cache.plots)?
+                    };
                     let footprint = layout(&part, &moving);
                     (
                         ScenePart::from_scene(&rest, stationary.into()),
-                        None,
+                        after.map(|ink| Rc::new(ScenePart::from_ink(ink.into()))),
                         moving,
                         footprint,
                     )
@@ -551,17 +570,22 @@ fn pure_translation(
 }
 
 fn independent_artwork(doc: &Document, ids: &[u64]) -> Option<Document> {
-    independent_part(doc, ids, false)
+    independent_part(doc, ids, PartUse::RigidDrag)
 }
 
-fn independent_part(doc: &Document, ids: &[u64], source_atom: bool) -> Option<Document> {
+enum PartUse {
+    RigidDrag,
+    Edit,
+    PlotSource,
+}
+
+fn independent_part(doc: &Document, ids: &[u64], usage: PartUse) -> Option<Document> {
     let part = reshiki::editing::drag_selection(doc, ids)?;
     let members: HashSet<_> = ids.iter().copied().collect();
     let selected = |id| members.contains(&id);
     let source_can_move = !part.atoms.is_empty() || !part.arrows.is_empty();
-    // Moving a model's linked 2D atoms can leave its independently placed
-    // frame behind. The model fragment handles that case. Resting-state badges
-    // likewise have their own placement outside the retained document ink.
+    // A frame follows a rigid drag only when every linked atom moves.
+    // Resting-state badges have their own placement outside the retained ink.
     if ids.is_empty()
         || part.graphics.iter().any(|g| g.cycle.is_some())
         || (doc.graphics.iter().any(|g| g.cycle.is_some())
@@ -573,11 +597,19 @@ fn independent_part(doc: &Document, ids: &[u64], source_atom: bool) -> Option<Do
             if !atoms.iter().copied().any(selected) {
                 return false;
             }
-            // A visible surface, cube or panel can read calculation data
-            // beyond the extracted component. Paint it in the full scene.
-            let calculated_frame = model.display != reshiki::models3d::Display::TwoD
-                && (model.surface.is_some() || model.volume.is_some() || !model.panels.is_empty());
-            !source_atom || !atoms.iter().copied().all(selected) || calculated_frame
+            if !atoms.iter().copied().all(selected) {
+                return true;
+            }
+            match usage {
+                PartUse::RigidDrag => model.display != reshiki::models3d::Display::Both,
+                PartUse::Edit => true,
+                PartUse::PlotSource => {
+                    model.display != reshiki::models3d::Display::TwoD
+                        && (model.surface.is_some()
+                            || model.volume.is_some()
+                            || !model.panels.is_empty())
+                }
+            }
         })
         || part.atoms.iter().any(|a| a.resting_state)
         || doc.graphics.iter().any(|g| {
@@ -592,7 +624,9 @@ fn independent_part(doc: &Document, ids: &[u64], source_atom: bool) -> Option<Do
                     .chain(&l.end)
                     .flat_map(|t| t.ids())
                     .any(|id| selected(id) != selected(g.id))
-            }) || (!source_atom && source_can_move && plot_source_moves(doc, g, selected))
+            }) || (!matches!(usage, PartUse::PlotSource)
+                && source_can_move
+                && plot_source_moves(doc, g, selected))
         })
     {
         return None;

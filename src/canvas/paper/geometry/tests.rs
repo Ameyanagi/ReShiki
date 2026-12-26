@@ -17,7 +17,8 @@ async fn mixed_scene_retains_vectors_around_live_tiles_in_paint_order() {
     let bounds = Rectangle::with_size(Size::new(320., 240.));
     let mut doc = Document::default();
     let id = doc.add_atom("N", World::new(100., 100.));
-    let markers = Rc::new(Markers::new(&doc, &[id]));
+    let selected = Rc::new(Markers::new(&doc, &[id]));
+    let empty = Rc::new(Markers::default());
     let mut model = reshiki::models3d::Model3d::new(
         &doc,
         vec![reshiki::models3d::Placed {
@@ -60,6 +61,8 @@ async fn mixed_scene_retains_vectors_around_live_tiles_in_paint_order() {
                 if step > 0 {
                     camera.center = camera.center.offset(7., -3.);
                 }
+                // Change selection after the first pan has created a margin.
+                let markers = if step == 2 { &empty } else { &selected };
                 // The same scene must keep its vector layers when live raster
                 // sampling switches from turning quality back to resting.
                 doc.models[0].turning = step < 3;
@@ -102,7 +105,10 @@ async fn mixed_scene_retains_vectors_around_live_tiles_in_paint_order() {
                     )
                 };
                 let (live, _) = render(None);
-                let (cold, _) = render(Some(&mut retained));
+                let (cold, rebuilt) = render(Some(&mut retained));
+                if matches!(step, 2 | 3) {
+                    assert_eq!(rebuilt, 0, "selection after a pan must retain document ink");
+                }
                 let (warm, drawn) = render(Some(&mut retained));
                 if theme == CanvasTheme::Light
                     && zoom == 1.
@@ -262,7 +268,15 @@ async fn adopt_reuses_identical_stationary_raster_runs_and_rejects_changed_runs(
     let base_shot = draw(Some(&mut resting), &selected, &base);
     assert_eq!(base_shot, draw(None, &selected, &base));
     let unselected = draw(Some(&mut resting), &empty, &base);
+    assert_eq!(
+        crate::canvas::render::DRAWN_PRIMITIVES.get(),
+        0,
+        "clearing a selection must retain both vector bands"
+    );
     assert!(unselected != base_shot && unselected == draw(None, &empty, &base));
+    let selected_again = draw(Some(&mut resting), &selected, &base);
+    assert_eq!(crate::canvas::render::DRAWN_PRIMITIVES.get(), 0);
+    assert_eq!(selected_again, base_shot);
     let [rest_top, rest_bottom] = raster(&resting) else {
         panic!("expected two resting raster runs");
     };

@@ -1069,6 +1069,71 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
 }
 
 #[tokio::test]
+async fn moving_linked_atoms_retains_the_complete_model_between_pointer_events() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let fixture = placed_figures();
+    let mut cube = placed_cube_figure();
+    for with_volume in [true, false] {
+        if !with_volume {
+            cube.models[0].volume = None;
+        }
+        let mut doc = fixture.clone();
+        let at = World::new(1260., -470.);
+        reshiki::editing::append_preserving_layout(&mut doc, &cube, at);
+        let ids = doc.models.last().unwrap().linked_ids(&doc);
+        let start = doc.atom(ids[0]).unwrap().position;
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        canvas.selected = &ids;
+        canvas.camera = Camera {
+            center: at,
+            zoom: 1.,
+        };
+        let bounds = Rectangle::with_size(iced::Size::new(900., 620.));
+        let gesture = || Gesture::Move {
+            start,
+            ids: ids.clone(),
+            clicked: ids.clone(),
+        };
+        let warm = warm_drag_work(&canvas, &renderer, bounds, gesture, [12., 18., 24.], |dx| {
+            start.offset(dx, 9.)
+        });
+        for (dx, work, routes) in warm {
+            assert_eq!(
+                routes,
+                [0, 1, 0, 0, 0],
+                "volume={with_volume}, dx={dx}, work={work:?}"
+            );
+            assert_eq!(&work[..6], &[0; 6]);
+        }
+        let state = State {
+            gesture: Some(gesture()),
+            cursor: Some(canvas.camera.screen(start.offset(24., 9.), bounds)),
+            ..Default::default()
+        };
+        let retained = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+        let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
+        let changed = retained
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(full.as_chunks::<4>().0)
+            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
+            .count();
+        assert!(
+            changed < 900 * 620 / 1000,
+            "volume={with_volume}, {changed} pixels changed"
+        );
+    }
+}
+
+#[tokio::test]
 async fn busy_cube_drag_reuses_only_its_frame_until_contact() {
     let mut renderer = <Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),

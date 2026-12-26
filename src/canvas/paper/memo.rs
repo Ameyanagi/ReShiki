@@ -163,6 +163,13 @@ impl Preview {
         })
     }
 
+    pub(super) fn into_model_move(self, id: u64) -> Option<reshiki::document::Document> {
+        let GestureKey::ModelView(_, previous) = self.inputs.gesture else {
+            return None;
+        };
+        (self.draft.direct_translation && previous == id).then(|| self.draft.preview.into_owned())
+    }
+
     pub(super) fn into_translation(self, ids: &[u64]) -> Option<reshiki::document::Document> {
         let GestureKey::Move(_, previous) = self.inputs.gesture else {
             return None;
