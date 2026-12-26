@@ -16,6 +16,7 @@ issues: []
 - **Edit in 3D** follows a picked atom or bond into Studio and reveals hidden hydrogens in that selection. If a picked atom was deleted there, Studio clears the old selection before you can edit the wrong atom.
 - The Properties panel reuses molecule and crystal information across rows while drawing the inspector.
 - **Update 2D model** keeps the selected atom, bond or 3D frame when you add or remove atoms in Studio. It brings an offscreen selection back into view and preserves a visible close-up.
+- Small XYZ molecules open at an angle that helps separate hydrogen labels in 2D. Short bonds to hydrogen are easier to see and select without changing the molecule’s coordinates.
 - Selecting a large linked model or switching between **3D** and **Both** takes fewer passes over the drawing.
 - Desktop autosave encodes Studio drafts in the background. If a draft cannot be opened, it stays in **Review** while readable drafts open in their own tabs.
 - In Studio, drawing commands such as **Import SVG**, **Paste Picture** and drawing exports now tell you to switch to a drawing tab.
@@ -45,3 +46,11 @@ issues: []
 ![After Update 2D model, carbon 3 stays selected and both views are visible at 200% zoom](images/studio-release/return-after.png)
 
 [Before the fix, the same update left both views offscreen](images/studio-release/return-before.png)
+
+![Water with both O–H bonds visible after flattening the opening view](images/studio-release/xyz-water-after.png)
+
+[Before the fix, water lost both bond lines](images/studio-release/xyz-water-before.png)
+
+![Caffeine with distinct hydrogen labels on all three methyl groups](images/studio-release/xyz-caffeine-after.png)
+
+[Before the fix, hydrogen labels overlapped in caffeine](images/studio-release/xyz-caffeine-before.png)

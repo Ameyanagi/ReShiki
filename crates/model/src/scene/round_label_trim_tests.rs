@@ -46,6 +46,61 @@ fn paints(p: Point, primitive: &Primitive) -> bool {
 }
 
 #[test]
+fn projected_water_bonds_show_and_the_visible_hydrogen_labels_are_pickable() {
+    let mut doc = Document::default();
+    let o = doc.add_atom("O", Point::default());
+    doc.atom_mut(o).unwrap().no_implicit = true;
+    // Default molecular scale, with the O–H bonds tilted out of the page.
+    for (y, z) in [(17.91, 11.65), (-21.20, -2.62)] {
+        let h = doc.add_atom("H", Point::new(-15.54, y));
+        let atom = doc.atom_mut(h).unwrap();
+        atom.depth = z;
+        atom.no_implicit = true;
+        doc.add_bond(o, h, 1, "plain");
+    }
+    let before = doc.clone();
+    for bond in &doc.bonds {
+        let (start, end) = bond_segment(&doc, bond, None).expect("visible projected O–H bond");
+        assert!(start.distance(end) >= 2. * doc.drawing_style.line_width());
+        let h = doc.atom(bond.b).unwrap();
+        let (lo, hi) = atom_label_ink_bounds(h, &doc).unwrap();
+        assert_eq!(atom_label_hit(&doc, lo.lerp(hi, 0.5), 0.), Some(h.id));
+        let mid = start.lerp(end, 0.5);
+        assert_eq!(atom_label_hit(&doc, mid, 0.), None);
+        assert!(primitives(&doc).iter().any(|part| paints(mid, part)));
+        assert!(matches!(
+            crate::arrow_anchors::pick(&doc, mid, 0.25),
+            Some(crate::arrow_anchors::Pick::Bond { .. })
+        ));
+    }
+    assert_eq!(doc, before);
+}
+
+#[test]
+fn flat_hydrogens_and_metal_hydrides_stay_on_their_sites() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("O", Point::default());
+    let h = doc.add_atom("H", Point::new(22., 0.));
+    doc.atom_mut(h).unwrap().no_implicit = true;
+    doc.add_bond(a, h, 1, "plain");
+    let bounds = atom_label_ink_bounds(doc.atom(h).unwrap(), &doc).unwrap();
+    assert!((bounds.0.lerp(bounds.1, 0.5).x - 22.).abs() < 0.5);
+    doc.atom_mut(h).unwrap().depth = 8.;
+    doc.atom_mut(a).unwrap().element = "Ru".into();
+    assert_eq!(
+        atom_label_ink_bounds(doc.atom(h).unwrap(), &doc),
+        Some(bounds)
+    );
+    doc.atom_mut(a).unwrap().element = "B".into();
+    let b = doc.add_atom("B", Point::new(44., 0.));
+    doc.add_bond(h, b, 1, "plain");
+    assert_eq!(
+        atom_label_ink_bounds(doc.atom(h).unwrap(), &doc),
+        Some(bounds)
+    );
+}
+
+#[test]
 fn missing_round_glyph_connector_survives_scene_joins_and_rail_retrim() {
     for joined in [false, true] {
         let doc = peroxide(joined);

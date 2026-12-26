@@ -1218,6 +1218,16 @@ fn normal_2d_keeps_existing_authored_and_legacy_native_positions() {
     }
 }
 
+fn expected_flat_projection(mut expected: Document) -> Document {
+    let model = expected.models[0].clone();
+    let atoms = model.linked_ids(&expected);
+    let centre = reshiki::editing::center(&expected, &atoms);
+    models3d::lay_out_flat(&mut expected, &model);
+    let projected = reshiki::editing::center(&expected, &atoms);
+    expected.translate(&atoms, centre.x - projected.x, centre.y - projected.y);
+    expected
+}
+
 #[test]
 fn explicit_camera_flatten_keeps_projected_hydride_positions() {
     let xyz = include_str!("../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
@@ -1228,12 +1238,7 @@ fn explicit_camera_flatten_keeps_projected_hydride_positions() {
     let model = app.tab.doc.models[0].clone();
     let mut expected = app.tab.doc.clone();
     fold_imported_model_hydrogens(&mut expected, 0, &model);
-    let model = expected.models[0].clone();
-    let atoms = model.linked_ids(&expected);
-    let centre = reshiki::editing::center(&expected, &atoms);
-    models3d::lay_out_flat(&mut expected, &model);
-    let projected = reshiki::editing::center(&expected, &atoms);
-    expected.translate(&atoms, centre.x - projected.x, centre.y - projected.y);
+    let expected = expected_flat_projection(expected);
     let _ = app.update(Message::Models3d(Action::Flatten));
     for atom in expected.atoms.iter().filter(|atom| atom.element == "H") {
         let actual = app.tab.doc.atom(atom.id).unwrap();
@@ -1261,8 +1266,8 @@ fn manual_export_imported_cluster_from_normal_2d_action() {
     }
     app.tab.path = Some(input.into());
     app.tab.selected = vec![app.tab.doc.atoms[0].id];
-    let original_atoms = app.tab.doc.atoms.clone();
-    let original_positions = app.tab.doc.models[0].frame_positions();
+    let original = app.tab.doc.clone();
+    let original_positions = original.models[0].frame_positions();
     let start = frames(&app);
     for action in [
         Commands::Open,
@@ -1278,7 +1283,12 @@ fn manual_export_imported_cluster_from_normal_2d_action() {
         app.tab.doc.models[0].drawn.is_some(),
         "normal action must run the converter"
     );
-    assert_ne!(app.tab.doc.atoms, original_atoms);
+    if models3d::can_draw_coordination_diagram(&original, &original.models[0]) {
+        assert_ne!(app.tab.doc.atoms, original.atoms);
+    } else {
+        // Plain XYZ imports already use this projection at the default scale.
+        assert_eq!(app.tab.doc.atoms, expected_flat_projection(original).atoms);
+    }
     assert_eq!(app.tab.doc.models[0].frame_positions(), original_positions);
     assert_eq!(frames(&app), start + 1);
     let doc = &app.tab.doc;

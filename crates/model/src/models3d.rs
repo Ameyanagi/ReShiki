@@ -1092,7 +1092,65 @@ impl Model3d {
             .filter(|atom| atom.element != "H")
             .map(|atom| atom.position)
             .collect();
-        drawing_rotation(&heavy, &drawn)
+        let opening = drawing_rotation(&heavy, &drawn);
+        // Plain XYZ drawings keep explicit hydrogens. A broadside view of
+        // the heavy atoms can project a methyl hydrogen onto its carbon.
+        // Try nearby angles only for small, nonmetallic molecules, keeping
+        // the search below 204,000 pairs even in a crowded projection.
+        if !self.file_geometry
+            || !self.hydrogens.is_empty()
+            || points.len() > 128
+            || heavy.len() < 2
+            || heavy.len() == points.len()
+            || points
+                .iter()
+                .any(|(symbol, _)| crate::joining::coordination_metal_element(symbol))
+        {
+            return opening;
+        }
+        let scale = flat_scale(doc, self) / doc.drawing_style.font_size();
+        let mut projected: Vec<(Point, f32)> = Vec::with_capacity(points.len());
+        let mut crowding = |rotation| {
+            projected.clear();
+            let mut cost = 0.;
+            for &(element, position) in &points {
+                let [x, y, _] = rotate(rotation, sub(position, center));
+                let site = Point::new(x * scale, y * scale);
+                // A skeletal carbon needs room for its bond ends, other
+                // atoms need the height of the letter as well.
+                let radius = if element == "C" {
+                    BOND_ROOM / 2.
+                } else {
+                    LABEL_HEIGHT / 2.
+                };
+                for &(other, r) in &projected {
+                    let gap = r + radius;
+                    if (site.x - other.x).abs() < gap && (site.y - other.y).abs() < gap {
+                        cost += (gap - site.distance(other)).max(0.).powi(2);
+                    }
+                }
+                projected.push((site, radius));
+            }
+            cost
+        };
+        let mut best = (crowding(opening), opening);
+        // A quarter-radian step costs less than a tenth of a label
+        // height of overlap. Prefer the original face for small gains.
+        for x in -2..=2 {
+            for y in -2..=2 {
+                let (dx, dy) = (x as f32 * 0.25, y as f32 * 0.25);
+                let penalty = 0.1 * (dx * dx + dy * dy);
+                if penalty == 0. || penalty >= best.0 {
+                    continue;
+                }
+                let rotation = turn(opening, dx * 100., dy * 100., false);
+                let score = crowding(rotation) + penalty;
+                if score < best.0 {
+                    best = (score, rotation);
+                }
+            }
+        }
+        best.1
     }
 
     /// The atoms a crystal's 2D drawing labels, with their positions and

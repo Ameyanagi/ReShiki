@@ -114,6 +114,8 @@ Each change, including one slider drag, is one Undo step.
 
 Models newly imported from crystal and XYZ files keep their imported geometry, including plain XYZ models without a cell or site labels. They do not show the changed-structure message, **Update model** or **Regenerate conformer**; their appearance controls remain available.
 
+On opening a small XYZ molecule with explicit hydrogens, ReShiki can tilt the view to separate labels in 2D. A terminal H label can move slightly outward to show a short projected bond. The 3D coordinates stay the same.
+
 For a plain XYZ file, adding, removing or changing an ordinary bond between imported atoms keeps the coordinates. A wedge or hash, or a bond to an outside atom, removes the model. If the imported model contains several fragments, such as an ion pair, calculations use the entire model. [Open multi-frame files](/guide/calculation-files/#open-a-file-with-several-frames).
 
 Older saved `.rsk` drawings can lack both a chemistry fingerprint and import provenance. ReShiki uses their current chemistry as a baseline and permits **Update model** and **Regenerate conformer**, unless a unit cell or file atom sites identify imported geometry. A plain XYZ model saved without those markers is indistinguishable from a generated model. Regeneration can replace its original coordinates, but happens only as an explicit action that can be undone. Reopen the original XYZ file to retain its import provenance.

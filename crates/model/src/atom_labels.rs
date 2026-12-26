@@ -368,7 +368,7 @@ pub(crate) fn appendage_position(
 /// The atoms at the other end of the visible bonds leaving an atom, in bond
 /// order. A pass over every label lends its `graph`; without one this scans
 /// every bond.
-fn visible_neighbors<'d>(
+pub(crate) fn visible_neighbors<'d>(
     atom: &Atom,
     doc: &'d Document,
     graph: Option<&Graph<'d>>,

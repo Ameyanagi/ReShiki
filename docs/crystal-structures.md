@@ -50,9 +50,16 @@ seen a little from above); otherwise a slight tilt off looking down _c_ or
 down the body diagonal, as for a rhombohedral primitive cell. Rutile's Ti no
 longer sits behind O. The drawing is at the theme’s molecular scale (1.54 Å per bond
 length) or larger, so the shortest cell edge is at least 8 label heights and
-a bond between two labels, as CO₂'s C=O, at least 2.4. A plain XYZ file
-without a cell opens as a 3D model. If atom labels still overlap in the best
-view, an import note suggests **Look along** or **Show as 3D**; all labels stay.
+a bond between two labels, as CO₂'s C=O, at least 2.4. If crystal labels
+still overlap, an import note suggests **Look along** or **Show as 3D**.
+All labels stay in the drawing.
+
+A plain XYZ file without a cell opens as a 3D model. For small molecules
+with explicit hydrogens, ReShiki can tilt the opening view to separate
+the labels in 2D. This adjustment applies to molecules of up to 128 atoms
+and skips coordination metals. A terminal H label can sit slightly farther
+along a short projected bond to leave room for the line. The atom positions
+and distances in the 3D model stay unchanged.
 
 **Show as 3D** shows the model in that same view: drag inside the frame to turn
 it, double-click to come back to the opening view, and use **Properties → 3D
