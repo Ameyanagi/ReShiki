@@ -360,12 +360,14 @@ axtb-gxtb = { opt-level = 3 }
 axtb-solvation = { opt-level = 3 }
 faer = { opt-level = 3 }
 gemm-common = { opt-level = 3 }
+gemm-f32 = { opt-level = 3 }
 gemm-f64 = { opt-level = 3 }
 private-gemm-x86 = { opt-level = 3 }
 reshiki-mlip = { opt-level = 3 }
 reshiki-model = { opt-level = 3 }
 reshiki-process-heap = { opt-level = 3 }
 i_overlay = { opt-level = 3 }
+iced_tiny_skia = { opt-level = 3 }
 tiny-skia = { opt-level = 3 }
 tiny-skia-path = { opt-level = 3 }
 miniz_oxide = { opt-level = 3 }

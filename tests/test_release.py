@@ -527,7 +527,7 @@ class ReleaseTests(unittest.TestCase):
             patch("build_release.verify_archive"),
             patch("build_release.run") as run,
             patch("sys.argv", ["build_release.py", "--target", target]),
-            patch.dict(os.environ, RELEASE_TAG="v1.2.3"),
+            patch.dict(os.environ, RELEASE_TAG="v1.2.3", clear=True),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             main()
@@ -602,6 +602,8 @@ class ReleaseTests(unittest.TestCase):
                     "reshiki",
                     "--target",
                     target,
+                    "--jobs",
+                    "2",
                     "--features",
                     "xtb",
                 ],
@@ -677,6 +679,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(dist["opt-level"], "s")
         self.assertNotIn("reshiki", dist["package"])
         for name in AXTB_PACKAGES | {
+            "gemm-f32",
+            "gemm-f64",
+            "iced_tiny_skia",
             "reshiki-model",
             "reshiki-mlip",
             "tiny-skia",
