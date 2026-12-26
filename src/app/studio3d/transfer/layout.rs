@@ -86,10 +86,14 @@ pub(super) fn separate_fragments(
     }
     let mut movable = HashSet::new();
     let mut obstacles = Vec::new();
+    let mut linked = Vec::new();
     for group in reshiki::molecule_names::components(doc, doc.atoms.iter().map(|a| a.id)) {
         if group.iter().all(|id| added.contains(id)) {
             movable.extend(group);
         } else {
+            if group.iter().any(|id| existing.contains(id)) {
+                linked.push(obstacles.len());
+            }
             obstacles.push(group);
         }
     }
@@ -101,6 +105,7 @@ pub(super) fn separate_fragments(
     reshiki::atom_labels::refresh::refresh_hydrogens(before, doc);
     obstacles.extend(doc.annotations.iter().map(|a| vec![a.id]));
     obstacles.extend(doc.arrows.iter().map(|a| vec![a.id]));
+    let first_graphic = obstacles.len();
     obstacles.extend(doc.graphics.iter().map(|g| vec![g.id]));
     obstacles.push(movable.iter().copied().collect());
     let offset = |paper: &Document| {
@@ -109,12 +114,48 @@ pub(super) fn separate_fragments(
             return 0.;
         };
         let gap = paper.drawing_style.bond_length_world;
-        let mut occupied: Vec<_> = bounds
-            .into_iter()
-            .flatten()
-            .chain(frame)
-            .filter(|(lo, hi)| left.y < hi.y + gap && right.y > lo.y - gap)
-            .collect();
+        // An outline around the linked molecule is usable space. Keep the
+        // side strokes as obstacles, so a paste that cannot fit still clears
+        // the far border. Check each layout against its own retained ink.
+        let (ink, graphics) = bounds.split_at(first_graphic);
+        let mut occupied: Vec<_> = ink.iter().flatten().copied().chain(frame).collect();
+        for (graphic, extent) in paper.graphics.iter().zip(graphics) {
+            let Some((mut lo, hi)) = *extent else {
+                continue;
+            };
+            let simple_frame = graphic.kind.panel_capable()
+                && graphic.axis_x.y == 0.
+                && graphic.axis_y.x == 0.
+                && graphic.text.is_none()
+                && graphic
+                    .panel
+                    .as_ref()
+                    .map_or(graphic.style.fill.is_none(), |panel| {
+                        panel.dividers.is_empty() && panel.titles.is_empty()
+                    });
+            if simple_frame
+                && !linked.is_empty()
+                && linked.iter().all(|&i| {
+                    ink[i].is_some_and(|(a, b)| {
+                        graphic.frame_contains(a) && graphic.frame_contains(b)
+                    })
+                })
+            {
+                let stroke = graphic.style.width();
+                let corner = if graphic.kind == reshiki::graphics::GraphicKind::RoundedRectangle {
+                    graphic.corner_radius()
+                } else {
+                    0.
+                };
+                let inset = stroke + gap.max(corner);
+                if left.y >= lo.y + inset && right.y <= hi.y - inset {
+                    occupied.push((lo, Point::new(lo.x + stroke, hi.y)));
+                    lo.x = hi.x - stroke;
+                }
+            }
+            occupied.push((lo, hi));
+        }
+        occupied.retain(|(lo, hi)| left.y < hi.y + gap && right.y > lo.y - gap);
         occupied.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
         let mut dx = 0.;
         for (lo, hi) in occupied {

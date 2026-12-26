@@ -2597,6 +2597,52 @@ fn linked_paste_keeps_two_octanes_apart_and_undo_restores_the_original_chain() {
 }
 
 #[test]
+fn linked_paste_uses_free_space_in_a_figure_frame_and_clears_its_border_if_full() {
+    use reshiki::graphics::{Graphic, GraphicKind};
+    for edge in [900., 220.] {
+        let (mut app, [a, ..]) = linked_chain();
+        let doc = &mut app.tab.doc;
+        for (left, right) in [(-100., edge), (155., 190.)] {
+            doc.graphics.push(Graphic::dragged(
+                doc.next_id(),
+                GraphicKind::Rectangle,
+                Point::new(left, -120.),
+                Point::new(right, 120.),
+                Default::default(),
+                Default::default(),
+                false,
+            ));
+        }
+        let before = doc.clone();
+        app.set_selection(vec![a]);
+        for action in [
+            Action::OpenLinkedFromSelection,
+            Action::ClearSelection,
+            Action::CopyCluster,
+            Action::PasteCluster,
+            Action::SendTo2d,
+        ] {
+            let _ = app.studio3d_action(action);
+            assert!(!app.error, "{}", app.status);
+        }
+        let doc = &app.tab.doc;
+        assert_eq!(doc.atoms.len(), 8);
+        assert_eq!(doc.graphics, before.graphics);
+        let ids = reshiki::molecule_names::component(doc, doc.atoms[4].id);
+        let (left, right) = reshiki::scene::selections_ink_bounds(doc, &[ids])[0].unwrap();
+        let gap = doc.drawing_style.bond_length_world - 0.001;
+        assert!(left.x >= doc.graphics[1].bounds().1.x + gap, "{left:?}");
+        if edge == 900. {
+            assert!(right.x + gap <= edge, "{right:?} outside the frame");
+        } else {
+            assert!(left.x >= doc.graphics[0].bounds().1.x + gap, "{left:?}");
+        }
+        let _ = app.update(crate::app::Message::Undo);
+        assert_eq!(app.tab.doc, before);
+    }
+}
+
+#[test]
 fn cross_tab_paste_clears_labels_and_the_original_drawing_after_flattening() {
     use reshiki::models3d::{self, Drawn, Layout};
     let (mut app, _) = copy_linked_octane();
@@ -2614,6 +2660,17 @@ fn cross_tab_paste_clears_labels_and_the_original_drawing_after_flattening() {
     doc.atom_mut(o).unwrap().position.x = 21.;
     doc.models[0].drawn = Some(saved.kept(doc, &doc.models[0]));
     doc.models[0].layout = Layout::View;
+    let mut panel = reshiki::graphics::Graphic::dragged(
+        doc.next_id(),
+        reshiki::graphics::GraphicKind::RoundedRectangle,
+        Point::new(-200., -220.),
+        Point::new(800., 220.),
+        Default::default(),
+        Default::default(),
+        false,
+    );
+    panel.panel = Some(Default::default());
+    doc.graphics.push(panel);
     app.set_selection(vec![o]);
     for action in [
         Action::OpenLinkedFromSelection,
@@ -2632,11 +2689,11 @@ fn cross_tab_paste_clears_labels_and_the_original_drawing_after_flattening() {
         }
         assert_eq!(doc.atom(o).unwrap().position.x, right);
         let (_, hi) = reshiki::scene::atom_label_bounds(doc.atom(o).unwrap(), doc).unwrap();
-        assert!(
-            doc.atoms[2..]
-                .iter()
-                .all(|a| a.position.x - hi.x >= doc.drawing_style.bond_length_world - 0.001)
-        );
+        let gap = doc.drawing_style.bond_length_world - 0.001;
+        for atom in &doc.atoms[2..] {
+            assert!(atom.position.x >= hi.x + gap);
+            assert!(doc.graphics[0].frame_contains(atom.position));
+        }
     }
 }
 
