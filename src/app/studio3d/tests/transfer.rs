@@ -2508,6 +2508,9 @@ fn flat_edit_in_3d_targets_the_whole_clicked_molecule_and_reuses_its_atoms() {
 fn copy_linked_octane() -> (App, Document) {
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    app.viewport = iced::Size::new(860., 580.);
+    app.tab.camera.zoom = 1.;
+    app.tab.camera.center = Point::new(128., 10.);
     let doc = &mut app.tab.doc;
     let length = doc.drawing_style.bond_length_world;
     let ids: Vec<_> = (0..8)
@@ -2573,6 +2576,16 @@ fn linked_paste_keeps_two_octanes_apart_and_undo_restores_the_original_chain() {
         pose
     );
     let updated = doc.clone();
+    let (lo, hi) = reshiki::scene::selection_bounds(doc, &doc.models[0].linked_atoms).unwrap();
+    let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+    for point in [lo, hi] {
+        assert!(
+            iced::Rectangle::with_size(paper.size()).contains(app.tab.camera.screen(point, paper)),
+            "{point:?} outside drawing"
+        );
+    }
+    assert_eq!(app.tab.camera.zoom, 1.);
+    assert_eq!(app.tab.selected, [before.atoms[0].id]);
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, before);
     let _ = app.update(Message::Redo);

@@ -636,7 +636,7 @@ impl App {
 
     // The drawing may have been used to edit another molecule while Studio
     // was open. Keep an atom, bond or frame pick only on the returned model.
-    fn select_updated_model(&mut self, index: usize) {
+    fn select_updated_model(&mut self, index: usize, added_fragments: bool) {
         let Some(model) = self.tab.doc.models.get(index) else {
             return;
         };
@@ -645,16 +645,24 @@ impl App {
                 let members: HashSet<_> = model.linked_atoms.iter().copied().collect();
                 self.tab.selected.iter().all(|id| members.contains(id))
             });
+        // Show a separate paste, even if the original pick is already in
+        // view. A manually parked frame may be far from the new drawing.
+        let frame_pick = self.selected_model_view().is_some();
+        let reveal = added_fragments && model.display != Display::ThreeD && !frame_pick;
         let bounds = if !retained {
             self.set_selection(model.linked_ids(&self.tab.doc));
             reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
-        } else if model.display == Display::ThreeD || self.selected_model_view().is_some() {
+        } else if reveal && model.manual_frame {
+            reshiki::scene::drawing_selection_bounds(&self.tab.doc, &model.linked_atoms, None)
+        } else if reveal {
+            reshiki::scene::selection_bounds(&self.tab.doc, &model.linked_atoms)
+        } else if model.display == Display::ThreeD || frame_pick {
             models3d::frame(&self.tab.doc, model)
         } else {
             reshiki::scene::drawing_selection_bounds(&self.tab.doc, &self.tab.selected, None)
         };
         let Some((lo, hi)) = bounds else { return };
-        if retained {
+        if retained && !reveal {
             // Keep a close-up of the picked atom or frame. In Both mode the
             // other view can be on a different part of the sheet.
             let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
@@ -1056,7 +1064,7 @@ impl App {
                         }
                     }
                     if !self.error {
-                        self.select_updated_model(model_idx);
+                        self.select_updated_model(model_idx, false);
                         if let Some(origin) = self
                             .studio3d_for_tab_mut(studio_tab_id)
                             .and_then(|s| s.origin.as_mut())
@@ -1189,7 +1197,7 @@ impl App {
             self.error = false;
             self.commit_model(before, false);
             if !self.error {
-                self.select_updated_model(model_idx);
+                self.select_updated_model(model_idx, false);
                 let refreshed = LinkedModel::capture(&self.tab.doc, model_idx);
                 if let Some(studio) = self.studio3d_for_tab_mut(studio_tab_id)
                     && let Some(origin) = &mut studio.origin
@@ -1587,7 +1595,7 @@ impl App {
             model.depth_fade = old.depth_fade;
             model.perspective = old.perspective;
         }
-        if !is_periodic && !existing.is_empty() {
+        let added_fragments = !is_periodic && !existing.is_empty() && {
             let frame = previous
                 .filter(|m| m.manual_frame && m.display == Display::Both)
                 .and_then(|m| models3d::frame_with_panels(&before, m));
@@ -1598,8 +1606,8 @@ impl App {
                 &existing,
                 drawn.as_mut(),
                 frame,
-            );
-        }
+            )
+        };
         model.drawn = drawn.map(|drawing| drawing.kept(&self.tab.doc, &model));
         self.tab.doc.models.insert(inserted_model_idx, model);
         if let Some(center) = previous.and_then(|m| models3d::frame_origin(&before, m)) {
@@ -1644,7 +1652,7 @@ impl App {
             {
                 self.select_model_view(*anchor);
             }
-            self.select_updated_model(inserted_model_idx);
+            self.select_updated_model(inserted_model_idx, added_fragments);
         }
         if was_empty_unnamed && !structure.name.trim().is_empty() {
             self.tab.untitled_name = Some(structure.name.clone());

@@ -432,6 +432,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ToggleLabels
                 | Action::LabelMode(..)
                 | Action::LabelMenu(..)
+                | Action::Moving(..)
+                | Action::Resizing(..)
                 | Action::Move(..)
                 | Action::Resize(..)
                 | Action::ResetPosition
@@ -790,6 +792,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SwapSterimolAxis
                 | Action::ToggleSterimolAxes
                 | Action::SetBuriedCenterAtom(..)
+                | Action::UnpinBuriedCenter
+                | Action::ToggleBuriedVolume
+                | Action::AlignBuriedVolume
                 | Action::SetBuriedRadius(..)
                 | Action::ToggleBuriedIncludeH
                 | Action::SnapshotReferenceOverlay

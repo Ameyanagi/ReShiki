@@ -688,6 +688,25 @@ mod hover_controls {
     }
 
     #[tokio::test]
+    async fn nmr_drag_refreshes_the_control_bounds_on_release() {
+        use crate::app::nmr::Action as Nmr;
+        let mut app = app(Document::default());
+        let _ = work(app.update(Message::Nmr(Nmr::Open))).await;
+        let position = iced::Point::new(80., 120.);
+        let size = iced::Size::new(420., 360.);
+        for event in [
+            Nmr::Moving(position),
+            Nmr::Resizing(size),
+            Nmr::RenderedSize(size),
+        ] {
+            assert_eq!(work(app.update(Message::Nmr(event))).await, (0, 0));
+        }
+        for event in [Nmr::Move(position), Nmr::Resize(size)] {
+            assert_eq!(work(app.update(Message::Nmr(event))).await.1, 1);
+        }
+    }
+
+    #[tokio::test]
     async fn menu_pointer_handoff_skips_refresh_but_submenu_hover_still_collects() {
         use super::super::super::context_menu::{Action as MenuAction, Page};
 

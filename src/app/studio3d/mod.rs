@@ -426,6 +426,9 @@ pub enum Action {
     SwapSterimolAxis,
     ToggleSterimolAxes,
     SetBuriedCenterAtom(usize),
+    UnpinBuriedCenter,
+    ToggleBuriedVolume,
+    AlignBuriedVolume,
     SetBuriedRadius(f64),
     ToggleBuriedIncludeH,
     SnapshotReferenceOverlay,
@@ -812,6 +815,7 @@ pub(super) struct Studio {
     buried_center_atom: Option<usize>,
     buried_radius_a: f64,
     buried_include_h: bool,
+    show_buried_volume: bool,
     reference_overlay: Option<analyze::ReferenceOverlay>,
     reference_overlay_rev: u64,
     show_reference_overlay: bool,
@@ -1263,6 +1267,7 @@ impl Studio {
             buried_center_atom: None,
             buried_radius_a: 3.5,
             buried_include_h: true,
+            show_buried_volume: false,
             reference_overlay: None,
             reference_overlay_rev: 0,
             show_reference_overlay: true,
@@ -2804,11 +2809,32 @@ impl App {
                 }
                 Task::none()
             }
-            Action::FitCamera => {
+            Action::FitCamera | Action::AlignBuriedVolume => {
                 let width = self.studio_inspector_width();
                 if let Some(studio) = &mut self.tab.studio3d {
-                    handle_studio_local_action(studio, Action::FitCamera);
-                    if let Some(positions) = studio
+                    handle_studio_local_action(studio, action);
+                    if studio.page == InspectorPage::Analyze && studio.show_buried_volume {
+                        studio.fit_whole_cell();
+                        let vp = view::viewport(
+                            studio,
+                            self.tab.doc.canvas_theme,
+                            self.tab.doc.color_theme,
+                        );
+                        if let Some(vb) = &vp.buried_volume {
+                            // Fit both the model and the sphere, including an off-center site.
+                            let corners: [_; 8] = std::array::from_fn(|i| {
+                                let offset = [1, 2, 4].map(|mask| {
+                                    if i & mask == 0 {
+                                        -vb.sphere_radius_a
+                                    } else {
+                                        vb.sphere_radius_a
+                                    }
+                                });
+                                add3(vb.origin, studio.camera.unrotate_vec(offset))
+                            });
+                            studio.camera = vp.fit_preview(studio.viewport_size, &corners);
+                        }
+                    } else if let Some(positions) = studio
                         .pending_cluster
                         .as_ref()
                         .filter(|_| {
@@ -5127,6 +5153,25 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if idx < studio.structure.atoms.len() {
                 studio.buried_center_atom = Some(idx);
                 studio.status = format!("Set %Vbur center to atom #{}", idx + 1);
+            }
+        }
+        Action::UnpinBuriedCenter => {
+            studio.buried_center_atom = None;
+            studio.status = "Buried volume follows the first selected atom".into();
+        }
+        Action::ToggleBuriedVolume => {
+            studio.show_buried_volume = !studio.show_buried_volume;
+        }
+        Action::AlignBuriedVolume => {
+            if let Some(vb) = studio.buried_volume_result() {
+                let [_, north, toward_viewer] = vb.axes;
+                studio.camera.look_with_up(toward_viewer, north);
+                studio.show_buried_volume = true;
+                studio.fit_whole_cell();
+                studio.status = format!(
+                    "View aligned to the buried volume map at {}",
+                    vb.center_label
+                );
             }
         }
         Action::SetBuriedRadius(r) => {

@@ -560,6 +560,16 @@ pub(super) fn viewport(
         } else {
             None
         },
+        buried_volume: if studio.page == InspectorPage::Analyze
+            && studio.show_buried_volume
+            && !dragging
+            && mode.is_none()
+            && !studio.mode_animating
+        {
+            studio.buried_volume_result()
+        } else {
+            None
+        },
         sterimol_overlay: if preview_coords.is_none() && mode.is_none() && !studio.mode_animating {
             studio.active_sterimol_overlay()
         } else {

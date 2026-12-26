@@ -1,4 +1,6 @@
 //! The native model image and Studio overlays share one screen projection.
+pub(super) mod buried;
+
 use super::{
     Camera3d, DragMode, ElementPlacement, LabelMode, Lattice, ProjectedAtom, Projection,
     RenderStyle, Structure, Tool, Viewport, ViewportState, add3, len3, scale3, sub3,
@@ -220,9 +222,10 @@ impl Viewport<'_> {
                 }
             }
 
-            // The image hides bond accents and selection fills inside a sphere.
-            // Draw guides and their label backgrounds in the next layer.
-            if let Some(pose) = self.shaded_pose(state, scene) {
+            // Order the model, the translucent volume and the labels separately.
+            // The volume tests its front surfaces against the painted pose.
+            let pose = self.shaded_pose(state, scene);
+            if let Some(pose) = &pose {
                 pose.image.draw_tiled(
                     &mut frame,
                     projection.screen(pose.lo.x, pose.lo.y),
@@ -232,6 +235,13 @@ impl Viewport<'_> {
                 );
             }
             layers.push(frame.into_geometry());
+            if let (Some(volume), Some(pose)) = (&self.buried_volume, &pose) {
+                let mut overlay = Frame::new(renderer, bounds.size());
+                state
+                    .buried
+                    .draw(&mut overlay, volume, &projection, pose, dark, turning);
+                layers.push(overlay.into_geometry());
+            }
             frame = guides;
 
             // Draw the exact pose Apply will commit, including isolated metal

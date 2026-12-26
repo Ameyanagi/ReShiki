@@ -332,14 +332,17 @@ impl Camera3d {
     /// Look down a, then roll in camera space until the reciprocal c axis
     /// points up. The direct c vector may have an in-plane component.
     pub(super) fn slab_side(&mut self, cell: Lattice) -> Result<(), String> {
-        let normal = cell.surface_normal()?;
-        self.look_along_direction(cell.vectors[0]);
-        let [x, y, _] = self.rotate_vec(normal);
+        self.look_with_up(cell.vectors[0], cell.surface_normal()?);
+        Ok(())
+    }
+
+    pub(super) fn look_with_up(&mut self, direction: [f64; 3], up: [f64; 3]) {
+        self.look_along_direction(direction);
+        let [x, y, _] = self.rotate_vec(up);
         let half_roll = (0.5 * x.atan2(y)) as f32;
         let roll = [half_roll.cos(), 0., 0., half_roll.sin()];
         self.rotation = normalize_quat(quat_mul(roll, self.rotation));
         self.perspective = 0.;
-        Ok(())
     }
 
     pub(super) fn look_along_direction(&mut self, dir: [f64; 3]) {
@@ -485,6 +488,8 @@ struct CachedNativeScene {
 #[derive(Clone)]
 struct ShadedPose {
     key: u64,
+    // Only the %Vbur overlay needs the opaque geometry of this exact pose.
+    occluders: Option<Arc<[models3d::surface::visible::Occluder]>>,
     image: crate::canvas::ModelImage,
     lo: reshiki::document::Point,
 }
@@ -569,15 +574,16 @@ impl Projection {
             })
     }
 
-    fn perspective_factor(&self, rot_z: f64) -> f64 {
+    fn camera_distance(&self) -> Option<f64> {
         let perspective = self.camera.perspective;
-        if perspective > 0.005 {
-            let cam_z =
-                f64::from(self.scene.reach * (1.2 + 9.0 * (1.0 - perspective.clamp(0.0, 0.45))));
-            cam_z / (cam_z - rot_z).max(0.25)
-        } else {
-            1.0
-        }
+        (perspective > 0.005).then(|| {
+            f64::from(self.scene.reach * (1.2 + 9.0 * (1.0 - perspective.clamp(0.0, 0.45))))
+        })
+    }
+
+    fn perspective_factor(&self, rot_z: f64) -> f64 {
+        self.camera_distance()
+            .map_or(1., |cam_z| cam_z / (cam_z - rot_z).max(0.25))
     }
 
     fn pixels_per_angstrom(&self, rot_z: f64) -> f64 {
@@ -627,6 +633,7 @@ pub struct ViewportState {
     attached_fragment: RefCell<Option<CachedFragment>>,
     pose: RefCell<Option<ShadedPose>>,
     scene_cache: RefCell<Option<Arc<CachedNativeScene>>>,
+    buried: draw::buried::State,
 }
 
 pub(super) type GroupPreview = (
@@ -679,6 +686,7 @@ pub(super) struct Viewport<'a> {
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
     pub reference_overlay: Option<Arc<super::analyze::OverlayAlignment>>,
+    pub buried_volume: Option<Arc<super::analyze::BuriedVolumeResult>>,
     pub sterimol_overlay: Option<Arc<super::analyze::SterimolResult>>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
@@ -881,7 +889,12 @@ impl Viewport<'_> {
         self.camera.rotation.map(f32::to_bits).hash(&mut h);
         self.displacement_key().hash(&mut h);
         let key = h.finish();
-        if let Some(pose) = state.pose.borrow().as_ref().filter(|p| p.key == key) {
+        if let Some(pose) = state
+            .pose
+            .borrow()
+            .as_ref()
+            .filter(|p| p.key == key && (self.buried_volume.is_none() || p.occluders.is_some()))
+        {
             return Some(pose.clone());
         }
         let mut model = model.clone();
@@ -890,7 +903,11 @@ impl Viewport<'_> {
         for (i, atom) in model.atoms.iter_mut().enumerate() {
             atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
         }
-        let mut prims = scene.geometry.primitives(&scene.doc, &model)?;
+        let mut occluders = self.buried_volume.as_ref().map(|_| Vec::new());
+        let mut prims =
+            scene
+                .geometry
+                .primitives_with_occluders(&scene.doc, &model, occluders.as_mut())?;
         let (lo, hi) = (scene.lo, scene.hi);
         // Cap Studio crystallographic a/b/c cell axis labels (and their matching `Primitive::Halo`)
         // to refined UI size (~15 px fitted) and nudge them slightly outward from the cell center
@@ -951,6 +968,7 @@ impl Viewport<'_> {
         }
         let pose = ShadedPose {
             key,
+            occluders: occluders.map(Arc::from),
             image: if turning || self.animating {
                 image.turning()
             } else {

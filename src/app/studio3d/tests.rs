@@ -34,6 +34,58 @@ fn smart_selection_preserves_seed_order_across_components_and_duplicates() {
 }
 
 #[test]
+fn match_buried_map_uses_the_reported_axes_and_keeps_the_working_structure() {
+    use super::{Action, InspectorPage, ViewportEvent, handle_studio_local_action as act, view};
+    use std::sync::Arc;
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    let overlay =
+        |s: &Studio| view::viewport(s, Default::default(), Default::default()).buried_volume;
+    let first = studio.buried_volume_result().unwrap();
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::AlignBuriedVolume);
+    assert!(Arc::ptr_eq(&first, &overlay(&studio).unwrap()));
+    assert!(studio.camera.is_ortho());
+    for (i, axis) in first.axes.iter().enumerate() {
+        let v = studio.camera.rotate_vec(*axis);
+        assert!((v[i] - 1.).abs() < 1e-5);
+    }
+    act(
+        &mut studio,
+        Action::Viewport(ViewportEvent::Orbit(5., 11., false)),
+    );
+    act(&mut studio, Action::Viewport(ViewportEvent::EndOrbit));
+    assert!(Arc::ptr_eq(&first, &overlay(&studio).unwrap()));
+    act(&mut studio, Action::SetBuriedCenterAtom(2));
+    act(&mut studio, Action::SelectAtomFromList(0));
+    let oxygen = overlay(&studio).unwrap();
+    assert_eq!(oxygen.center_label, "O3");
+    act(&mut studio, Action::UnpinBuriedCenter);
+    assert_eq!(overlay(&studio).unwrap().center_atom, 0);
+    act(&mut studio, Action::ToggleBuriedIncludeH);
+    let no_h = overlay(&studio).unwrap();
+    assert!(no_h.percent_buried < first.percent_buried);
+    act(&mut studio, Action::SetBuriedRadius(4.3));
+    let expanded = overlay(&studio).unwrap();
+    assert_eq!(expanded.sphere_radius_a, 4.3);
+    assert!(expanded.percent_buried < no_h.percent_buried);
+    assert!(!studio.is_dirty() && !studio.can_undo());
+    act(&mut studio, Action::SelectPage(InspectorPage::Compute));
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    assert!(Arc::ptr_eq(&expanded, &overlay(&studio).unwrap()));
+    studio.selection = vec![0, 1];
+    act(&mut studio, Action::SlideBondLength(1.94));
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::EndSliderDrag);
+    assert!(!Arc::ptr_eq(&expanded, &overlay(&studio).unwrap()));
+    act(&mut studio, Action::Undo);
+    assert_eq!(expanded, overlay(&studio).unwrap());
+    act(&mut studio, Action::ToggleBuriedVolume);
+    assert!(overlay(&studio).is_none());
+}
+
+#[test]
 fn analysis_pins_follow_atom_identity_across_undo_and_redo() {
     use super::{Action, handle_studio_local_action as act};
     let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);

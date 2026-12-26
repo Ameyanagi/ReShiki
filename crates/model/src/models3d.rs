@@ -1880,6 +1880,18 @@ impl InteractionGeometry {
     /// interaction frame fixed so moving one atom cannot move all the others.
     /// Rebuild the geometry when a coordinate edit invalidates its orbital.
     pub fn primitives(&self, doc: &Document, model: &Model3d) -> Option<Vec<Primitive>> {
+        self.primitives_with_occluders(doc, model, None)
+    }
+
+    /// Collect the opaque atom discs and bond rails of this pose for depth-tested
+    /// overlays. Coordinates are projected Å about the model center, with screen
+    /// Y down and Z toward the viewer. All three axes use the perspective factor.
+    pub fn primitives_with_occluders(
+        &self,
+        doc: &Document,
+        model: &Model3d,
+        occluders: Option<&mut Vec<surface::visible::Occluder>>,
+    ) -> Option<Vec<Primitive>> {
         let mut rotated = Vec::with_capacity(self.sites.len());
         let mut symbols = Vec::with_capacity(self.sites.len());
         for site in &self.sites {
@@ -1915,7 +1927,7 @@ impl InteractionGeometry {
             orbital_snapshot: None,
         };
         let mut out = vec![];
-        paint_model(doc, model, view, 1., &mut out)?;
+        paint_model(doc, model, view, 1., &mut out, occluders)?;
         Some(out)
     }
 }
@@ -4618,7 +4630,7 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
 fn push_model(doc: &Document, model: &Model3d, out: &mut Vec<Primitive>) -> Option<()> {
     let view = View::new(doc, model)?;
     let bounds = view.bounds();
-    paint_model(doc, model, view, 1., out)?;
+    paint_model(doc, model, view, 1., out, None)?;
     out.extend(cube_legend(doc, model, bounds));
     Some(())
 }
@@ -4794,7 +4806,7 @@ pub(crate) fn push_orbital_picture(
     }
     view.origin = centre;
     view.scale *= scale;
-    paint_model(doc, model, view, scale, out)
+    paint_model(doc, model, view, scale, out, None)
 }
 
 fn paint_model(
@@ -4803,6 +4815,7 @@ fn paint_model(
     mut view: View<'_>,
     snapshot_scale: f32,
     out: &mut Vec<Primitive>,
+    mut occluders: Option<&mut Vec<surface::visible::Occluder>>,
 ) -> Option<()> {
     // The 2D → 3D morph, eased as in the prototype; hydrogens fade in.
     let grown = model.morph.filter(|m| *m < 1.).map_or(1., |m| {
@@ -5288,6 +5301,56 @@ fn paint_model(
             fade(z),
         );
         let wire = rgb(mix(base, BLACK, if symbol == "C" { 0.35 } else { 0.1 }));
+        // Capture the same visible sites and individual rails, including their
+        // offsets, as the paint pass. A centerline would fill double-bond gaps.
+        if let Some(solids) = occluders.as_deref_mut()
+            && alpha >= 1.
+        {
+            use surface::visible::Occluder;
+            let project = |p: [f32; 3], r: f32| {
+                let [x, y, z] = p;
+                let f = view.project(p).1;
+                let top = z + r;
+                let rise = top * view.project([x, y, top]).1 - z * f;
+                ([x * f, -y * f, z * f], f * r, rise)
+            };
+            match item {
+                Item::Atom(i) => {
+                    let (center, radius, depth) =
+                        project(*rotated.get(i)?, style.atom_radius(symbol));
+                    let radius = if style == Style::Wireframe {
+                        view.wire / view.scale
+                    } else {
+                        radius
+                    };
+                    solids.push(Occluder::Ball {
+                        center,
+                        radius,
+                        depth,
+                    });
+                }
+                Item::Bond(s, o, rail) => {
+                    let start = zip3(*rotated.get(s)?, rail.offset, |p, t| p + t);
+                    let end = zip3(*rotated.get(o)?, rail.offset, |p, t| p + t);
+                    let middle = zip3(start, end, |p, q| (p + q) * 0.5);
+                    let r = style.bond_radius() * rail.radius_scale;
+                    let (a, wa, da) = project(start, r);
+                    let (b, wb, db) = project(middle, r);
+                    let half = if style == Style::Wireframe {
+                        [view.wire * rail.radius_scale * 0.5 / view.scale; 2]
+                    } else {
+                        [wa, wb]
+                    };
+                    solids.push(Occluder::Stick {
+                        a,
+                        b,
+                        half,
+                        depth: [da, db],
+                    });
+                }
+                _ => {}
+            }
+        }
         let primitive = match item {
             Item::Face(_, face) => face.paint(base, line, model.polyhedra),
             Item::Label(i) => {

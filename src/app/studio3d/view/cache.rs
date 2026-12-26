@@ -81,6 +81,7 @@ pub(in super::super) struct ViewCache {
     buried_volume: Cached<(u64, usize, u64, bool), Option<Arc<BuriedVolumeResult>>>,
     overlay_alignment: Cached<(u64, u64, bool), Result<Arc<OverlayAlignment>, String>>,
     geometry_series: Cached<(u64, u64, Vec<usize>), Option<Arc<GeometrySeries>>>,
+    rdf_pairs: Cached<u64, Arc<[String]>>,
     rdf: Cached<(u64, u64, String), Option<Arc<RdfSeries>>>,
     msd: Cached<(u64, u64), Option<Arc<MsdSeries>>>,
     hbonds: Cached<(u64, u64, usize), Option<Arc<HBondSeries>>>,
@@ -400,8 +401,12 @@ impl Studio {
         })
     }
 
-    pub(super) fn buried_volume_result(&self, center: usize) -> Option<Arc<BuriedVolumeResult>> {
+    pub(in super::super) fn buried_volume_result(&self) -> Option<Arc<BuriedVolumeResult>> {
         let (id, s) = self.analysis_source();
+        let center = self
+            .buried_center_atom
+            .filter(|&i| i < s.atoms.len())
+            .or_else(|| analyze::default_buried_center(s, &self.selection))?;
         let key = (
             id,
             center,
@@ -442,6 +447,13 @@ impl Studio {
         let key = (id, self.compute_result_rev, self.selection.clone());
         cached(&self.view_cache.geometry_series, key, || {
             analyze::compute_geometry_series(s, frames, &self.selection).map(Arc::new)
+        })
+    }
+
+    pub(super) fn rdf_pairs(&self) -> Arc<[String]> {
+        let (id, s) = self.analysis_source();
+        cached(&self.view_cache.rdf_pairs, id, || {
+            analyze::rdf_pair_options(s).into()
         })
     }
 
@@ -870,6 +882,51 @@ mod tests {
         assert!(!studio.show_working_symmetry());
         handle_studio_local_action(&mut studio, Action::SelectMode(0));
         assert!(studio.show_working_symmetry());
+    }
+
+    #[test]
+    fn collapsed_analyze_cards_skip_geometry_and_overlay_calculations() {
+        use crate::app::studio3d::analyze::{ReferenceOverlay, TrajectoryPlotMode};
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        studio.selection = vec![0, 1];
+        studio.set_reference_overlay(Some(ReferenceOverlay {
+            label: "Original".into(),
+            structure: studio.structure.clone(),
+        }));
+        studio.trajectory_plot_mode = TrajectoryPlotMode::Rdf;
+        for title in [
+            "Molecular & Steric Descriptors",
+            "Structure Overlay & RMSD",
+            "Trajectory & MD Analysis",
+        ] {
+            studio.collapsed_sections.insert(title);
+        }
+        for open in [false, true] {
+            if open {
+                studio.collapsed_sections.clear();
+            }
+            drop(view::analyze_page(&studio));
+            let cache = &studio.view_cache;
+            assert_eq!(cache.descriptors.borrow().is_some(), open);
+            assert_eq!(cache.sterimol.borrow().is_some(), open);
+            assert_eq!(cache.buried_volume.borrow().is_some(), open);
+            assert_eq!(cache.overlay_alignment.borrow().is_some(), open);
+            assert_eq!(cache.rdf_pairs.borrow().is_some(), open);
+            assert_eq!(cache.rdf.borrow().is_some(), open);
+        }
+    }
+
+    #[test]
+    fn rdf_options_follow_structure_replacement_and_undo() {
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let pairs = studio.rdf_pairs();
+        assert!(pairs.iter().any(|pair| pair == "C–O"));
+        studio.selection = vec![0, 1];
+        assert!(Arc::ptr_eq(&pairs, &studio.rdf_pairs()));
+        handle_studio_local_action(&mut studio, Action::LoadPreset(Preset::Caffeine));
+        assert!(studio.rdf_pairs().iter().any(|pair| pair == "N–O"));
+        handle_studio_local_action(&mut studio, Action::Undo);
+        assert_eq!(pairs, studio.rdf_pairs());
     }
 
     #[test]

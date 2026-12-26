@@ -1698,6 +1698,11 @@ impl App {
                     | Edit::RelaxDragTarget { .. }
                     | Edit::RelaxRotate { .. }
             ) | Message::ContextMenu(context_menu::Action::Pointer)
+                | Message::Nmr(
+                    nmr::Action::Moving(_)
+                        | nmr::Action::Resizing(_)
+                        | nmr::Action::RenderedSize(_)
+                )
         ) || matches!((&message, self.tab.studio3d.as_deref()),
                 (Message::Studio3d(action), Some(studio))
                     if !self.view_open && !self.status_style_open && studio.defer_control_refresh(action));

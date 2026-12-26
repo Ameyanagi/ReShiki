@@ -75,14 +75,14 @@ pub(super) fn separate_fragments(
     existing: &HashSet<u64>,
     saved: Option<&mut Drawn>,
     frame: Option<(Point, Point)>,
-) {
+) -> bool {
     let added: HashSet<_> = ids
         .iter()
         .copied()
         .filter(|id| !existing.contains(id))
         .collect();
     if added.is_empty() || added.len() == ids.len() {
-        return;
+        return false;
     }
     let mut movable = HashSet::new();
     let mut obstacles = Vec::new();
@@ -94,7 +94,7 @@ pub(super) fn separate_fragments(
         }
     }
     if movable.is_empty() {
-        return;
+        return false;
     }
     // A newly bonded oxygen can read OH only after the edit is reconciled.
     // Measure the label that will actually be visible after the commit.
@@ -153,6 +153,7 @@ pub(super) fn separate_fragments(
             }
         }
     }
+    true
 }
 
 /// Plan against one 2D layout at a time. A saved drawing can face in the

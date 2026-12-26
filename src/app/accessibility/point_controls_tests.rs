@@ -2817,6 +2817,71 @@ async fn studio_periodic_table_focus(backend: &str) {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in Studio Analyze controls and native accessibility regression"]
+async fn studio_buried_volume_controls_follow_keyboard_changes() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(1080., 854.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Analyze),
+        Action::SelectAtomFromList(0),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let map = "studio3d-buried-map";
+    let pin = "studio3d-buried-pin";
+    let align = "studio3d-buried-align";
+    let volume = "studio3d-buried-volume";
+    let h = "studio3d-buried-h";
+    let more = "studio3d-buried-increase";
+    let less = "studio3d-buried-decrease";
+    let initial = node(&mut ui, &app, map);
+    assert_eq!(initial.role, reshiki::accessibility::Role::Image);
+    assert!(initial.name.contains("Northwest") && initial.name.contains("southeast"));
+    assert!(initial.visible_bounds.is_some());
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(false));
+    activate(&mut ui, &mut app, align);
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(true));
+    activate(&mut ui, &mut app, volume);
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(false));
+    activate(&mut ui, &mut app, pin);
+    let _ = app.studio3d_action(Action::SelectAtomFromList(2));
+    assert_eq!(node(&mut ui, &app, map).name, initial.name);
+    activate(&mut ui, &mut app, pin);
+    let oxygen = node(&mut ui, &app, map).name;
+    assert!(oxygen.contains("O3"));
+    activate(&mut ui, &mut app, h);
+    assert_eq!(node(&mut ui, &app, h).checked, Some(false));
+    assert_ne!(node(&mut ui, &app, map).name, oxygen);
+    activate(&mut ui, &mut app, more);
+    assert!(node(&mut ui, &app, map).name.contains("3.6 Å"));
+    activate(&mut ui, &mut app, less);
+    assert!(node(&mut ui, &app, map).name.contains("3.5 Å"));
+    for (limit, id) in [(6., more), (2., less)] {
+        let _ = app.studio3d_action(Action::SetBuriedRadius(limit));
+        assert!(!node(&mut ui, &app, id).enabled);
+        assert!(matches!(ui.activate(&app, id), operation::Outcome::None));
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in Studio keyboard and linked drawing regression"]
 async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
     use crate::app::studio3d::Action;

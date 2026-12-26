@@ -584,6 +584,40 @@ least one nonzero value, 1 to 12 layers and 4 to 30 Å of vacuum.
 On a bulk crystal, **Vacuum** adds space along c and cuts the bonds
 across the faces you separate.
 
+### Visualize buried volume
+
+Open **Analyze → Molecular & Steric Descriptors → Buried Volume**.
+Select an atom in the viewport to center the sphere. With several atoms
+selected, the first pick sets the center. With no selection, Studio uses
+the first metal atom or, if there is no metal, the first atom. Choose
+**Pin selected atom** to keep that center while inspecting other atoms.
+**Unpin center** makes it follow the selection again.
+
+- Adjust the sphere radius from 2 to 6 Å with the slider or use **−** and
+  **+** for 0.1 Å steps. The initial radius is 3.5 Å. **Include H** controls
+  whether hydrogen contributes to the calculation, independently of the
+  viewport’s hydrogen display.
+- **Buried** is the percentage of the sphere occupied by neighboring atoms.
+  **Free** is the remaining percentage. Studio uses van der Waals radii
+  scaled by 1.17, excludes the center atom and includes nearby periodic
+  images in a crystal. Overlaps count once.
+- The map looks through the sphere. Dark blue indicates an empty path and
+  yellow a fully occupied path. The four percentages measure the occupied
+  volume within each quadrant. Paths near the rim are shorter, so averaging
+  pixel colors does not give the volume percentage.
+- Turn on **3D volume** to see the occupied region in amber inside the teal
+  sphere. The near side tints atoms and bonds inside it. Parts sticking out
+  toward you keep their original colors. Solid curves mark the near side
+  and dashed curves mark the far side. **Match map** turns on the overlay
+  and aligns the camera with the map. Orbit to inspect the shape from other
+  angles. The quadrant labels stay fixed as you rotate. Use **Fit** to bring
+  the sphere back into view.
+
+The map faces away from the average direction of nearby atoms. Changing the
+center, radius or hydrogen setting can change this direction. Choose
+**Match map** again to align with the new map. The overlay is a viewing
+aid on the Analyze tab and is omitted from the 2D drawing and exports.
+
 ### Put the vacuum above a slab
 
 1. Open a slab such as **Pt(111) + CO**. In **Cell → Surface Slab & Wrapping**,
