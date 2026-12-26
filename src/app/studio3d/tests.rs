@@ -3542,6 +3542,74 @@ async fn new_studio_opens_on_a_clear_black_canvas() {
 }
 
 #[test]
+fn studio_rejects_drawing_menu_actions_before_starting_io() {
+    use super::Action;
+    use crate::app::macos_menu::{Command, Dispatch, resolve};
+
+    let (mut app, _) = crate::app::App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let hidden = app.tab.doc.clone();
+    let original = app.tab.studio3d.as_ref().unwrap().structure.clone();
+    let dispatch = |app: &mut crate::app::App, command| {
+        let Dispatch::Messages(messages) = resolve(app, command) else {
+            panic!("Expected messages for {command:?}")
+        };
+        for message in messages {
+            let _ = app.update(message);
+        }
+    };
+    for command in [
+        Command::ImportSvg,
+        Command::ImportStructureOrName,
+        Command::PastePicture,
+        Command::Cut,
+        Command::CopyAsImage,
+        Command::Print,
+        Command::ExportPanel,
+        Command::ExportPng,
+        Command::ExportSvg,
+        Command::ExportMol,
+        Command::ExportAgain,
+        Command::ExportQcInput,
+        Command::PageSetup,
+        Command::CopyAsSmiles,
+        Command::CopyAsPng,
+        Command::Duplicate,
+        Command::CheckDrawing,
+        Command::NameMolecule,
+        Command::PredictNmr,
+        Command::RedrawStereoBonds,
+        Command::ReactionRoles,
+        Command::AtomMaps,
+        Command::BringToFront,
+    ] {
+        app.tab.studio3d.as_mut().unwrap().status.clear();
+        dispatch(&mut app, command);
+        assert_eq!(app.tab.reading_files, 0, "{command:?}");
+        assert!(!app.tab.clipboard_busy && !app.copy_as_busy, "{command:?}");
+        assert!(app.figure_exporting.is_none(), "{command:?}");
+        assert_eq!(app.tab.doc, hidden, "{command:?}");
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.structure, original);
+        assert!(
+            studio.status.contains("drawing tab"),
+            "{command:?}: {}",
+            studio.status
+        );
+    }
+    dispatch(&mut app, Command::ImportFile);
+    assert_eq!(app.tab.reading_files, 1);
+    let _ = app.studio3d_action(Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    dispatch(&mut app, Command::ImportSvg);
+    assert_eq!(app.tab.reading_files, 1);
+    dispatch(&mut app, Command::PastePicture);
+    assert!(app.tab.clipboard_busy);
+}
+
+#[test]
 fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
     use crate::app::{Message, tabs};
     use reshiki::document::Point;

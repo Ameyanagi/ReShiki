@@ -593,19 +593,35 @@ impl App {
         let Some(model) = self.tab.doc.models.get(index) else {
             return;
         };
-        if self.tab.selected == model.linked_atoms {
-            return;
-        }
-        let members: HashSet<_> = model.linked_atoms.iter().copied().collect();
-        if self.tab.selected.is_empty() || self.tab.selected.iter().any(|id| !members.contains(id))
-        {
+        let retained = !self.tab.selected.is_empty()
+            && (self.tab.selected == model.linked_atoms || {
+                let members: HashSet<_> = model.linked_atoms.iter().copied().collect();
+                self.tab.selected.iter().all(|id| members.contains(id))
+            });
+        let bounds = if !retained {
             self.set_selection(model.linked_ids(&self.tab.doc));
-            if let Some((lo, hi)) =
-                reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+            reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+        } else if model.display == Display::ThreeD || self.selected_model_view().is_some() {
+            models3d::frame(&self.tab.doc, model)
+        } else {
+            reshiki::scene::drawing_selection_bounds(&self.tab.doc, &self.tab.selected, None)
+        };
+        let Some((lo, hi)) = bounds else { return };
+        if retained {
+            // Keep a close-up of the picked atom or frame. In Both mode the
+            // other view can be on a different part of the sheet.
+            let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
+            let start = self.tab.camera.screen(lo, paper);
+            let end = self.tab.camera.screen(hi, paper);
+            if end.x >= 0.
+                && end.y >= 0.
+                && start.x < self.uncovered_paper_width(paper.width)
+                && start.y < paper.height
             {
-                self.reveal_placed_figure(lo, hi);
+                return;
             }
         }
+        self.reveal_placed_figure(lo, hi);
     }
 
     /// Send the active 3D tab's structure back into its linked 2D tab or an open 2D tab,

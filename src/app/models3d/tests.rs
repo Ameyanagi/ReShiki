@@ -2623,6 +2623,31 @@ async fn crystal_controls_offer_the_same_settings_in_every_display() -> Result<(
             }
         }
     }
+    // Only a charge on the selected crystal should enable its controls.
+    let mut app = crystal();
+    let other = app.tab.doc.add_atom("K", Point::new(500., 0.));
+    app.tab.doc.atom_mut(other).unwrap().charge = 1;
+    let site = app.tab.doc.models[0].atoms.last().unwrap().id;
+    for charge in [0, -1, 0] {
+        app.tab.doc.atom_mut(site).unwrap().charge = charge;
+        let size = iced::Size::new(288., 1800.);
+        let mut ui = iced_runtime::UserInterface::build(
+            app.structure_section().ok_or("No crystal controls")?,
+            size,
+            Default::default(),
+            &mut renderer,
+        );
+        let mut collect = reshiki::accessibility::Collect::new(iced::Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        assert_eq!(
+            collect
+                .snapshot()
+                .nodes
+                .iter()
+                .any(|node| node.id == "structure-charges-show"),
+            charge != 0
+        );
+    }
     Ok(())
 }
 

@@ -509,14 +509,9 @@ impl App {
         #[cfg(test)]
         MODEL_SELECTIONS.set(MODEL_SELECTIONS.get() + 1);
         if let Some(atom) = self.selected_model_view() {
-            let (index, model) = self
-                .tab
-                .doc
-                .models
-                .iter()
-                .enumerate()
-                .find(|(_, m)| m.contains(atom))?;
-            return Some((model.linked_ids(&self.tab.doc), Some(index)));
+            // selected_model_view already verified these IDs in drawing order.
+            let index = self.tab.doc.models.iter().position(|m| m.contains(atom))?;
+            return Some((self.tab.selected.clone(), Some(index)));
         }
         let atoms = models3d::selected_molecule(&self.tab.doc, &self.tab.selected)?;
         let members: std::collections::HashSet<_> = atoms.iter().copied().collect();
@@ -1616,13 +1611,21 @@ impl App {
             );
         }
         // A crystal's ion charges, hidden in 2D unless asked for.
-        let charged = |m: &&models3d::Model3d| {
-            m.cell.is_some()
-                && m.atoms
-                    .iter()
-                    .any(|a| self.tab.doc.atom(a.id).is_some_and(|a| a.charge != 0))
-        };
-        if let Some(model) = model.filter(charged) {
+        if let Some(model) = model.filter(|model| {
+            if model.cell.is_none() {
+                return false;
+            }
+            // Avoid a linear document lookup for every site in a neutral crystal.
+            let charged: std::collections::HashSet<_> = self
+                .tab
+                .doc
+                .atoms
+                .iter()
+                .filter(|atom| atom.charge != 0)
+                .map(|atom| atom.id)
+                .collect();
+            model.atoms.iter().any(|site| charged.contains(&site.id))
+        }) {
             body = body.push(text("Ion charges").size(12)).push(
                 row(
                     [(false, "Hide", "hide"), (true, "Show", "show")].map(|(shown, label, id)| {
@@ -1664,7 +1667,7 @@ impl App {
             return None;
         }
         let enabled = !self.tab.busy && self.tab.optimization.is_none();
-        let stale = self.stale_model().is_some();
+        let stale = self.model_stale(index);
         let set = move |setting| enabled.then_some(Message::Models3d(Action::Set(setting)));
         let choice = |id: String, name: &str, label: &'static str, active: bool, setting| {
             accessible_command(format!("model-{id}"), name, label)

@@ -130,6 +130,54 @@ fn assert_return_visible(app: &App) {
 }
 
 #[test]
+fn studio_return_reveals_the_existing_pick_without_fitting_both_views() {
+    for frame in [true, false] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.viewport = iced::Size::new(800., 600.);
+        let (mut doc, _, [c, n]) = two_models(reshiki::models3d::Display::Both);
+        doc.models[1].offset.x += 1800.;
+        app.tab.doc = doc;
+        if frame {
+            assert!(app.select_model_view(c));
+        } else {
+            app.set_selection(vec![n]);
+        }
+        let selected = app.tab.selected.clone();
+        let target = if frame {
+            reshiki::models3d::frame(&app.tab.doc, &app.tab.doc.models[1]).unwrap()
+        } else {
+            reshiki::scene::drawing_selection_bounds(&app.tab.doc, &[n], None).unwrap()
+        };
+        app.tab.camera.center = Point::new(-2000., -1000.);
+        app.tab.camera.zoom = 1.;
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SetRenderStyle(super::super::RenderStyle::Stick));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.selected, selected);
+        assert_eq!(app.selected_model_view(), frame.then_some(c));
+        assert_eq!(app.tab.camera.zoom, 1.);
+        let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+        let visible = iced::Rectangle::with_size(paper.size());
+        for point in [target.0, target.1] {
+            assert!(
+                visible.contains(app.tab.camera.screen(point, paper)),
+                "offscreen pick, frame={frame}"
+            );
+        }
+        // A deliberate close-up should survive the return, even if clipped.
+        let center = target.0.offset(1., 1.);
+        app.tab.camera.center = center;
+        app.tab.camera.zoom = 10.;
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.camera.center, center);
+        assert_eq!(app.tab.camera.zoom, 10.);
+    }
+}
+
+#[test]
 fn returning_to_a_different_model_reveals_it_without_zooming_in() {
     let (mut app, _) = App::new();
     app.tab.busy = false;

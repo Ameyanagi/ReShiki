@@ -2316,13 +2316,42 @@ impl App {
             | Message::Accessibility(_)
             | Message::Autosaved(..)
             | Message::Tick => None,
+            // Native menu commands can bypass the drawing-only controls.
+            // Reject requests here, leaving completions for other tabs alone.
+            Message::Imports(super::import::Action::ChooseSvg)
+            | Message::PastePicture
+            | Message::Inspector(super::InspectorTab::Import | super::InspectorTab::Export)
+            | Message::Printing(super::printing::Action::Start(_))
+            | Message::Copy(true)
+            | Message::CopyImage
+            | Message::CopyImageOn(..)
+            | Message::CopyForOffice
+            | Message::Export(_)
+            | Message::ExportAgain
+            | Message::ExportFigure(..)
+            | Message::ExportSelectionFigure(..)
+            | Message::QcExport(super::qc_export::Action::Open)
+            | Message::Pages(super::pages::Action::Open)
+            | Message::CopyAs(_)
+            | Message::CopyChemicalText
+            | Message::Duplicate
+            | Message::Analyze
+            | Message::Stereo(super::stereo::Action::Redraw)
+            | Message::Naming(super::naming::Action::Generate)
+            | Message::Nmr(super::nmr::Action::Open)
+            | Message::Reaction(super::reactions::Action::Open)
+            | Message::Mapping(super::reaction_mapping::Action::Open)
+            | Message::ObjectToolbar(super::object_toolbar::Action::Layer(_)) => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.status = "Switch to a drawing tab to use this command".into();
+                }
+                Some(Task::none())
+            }
             // Ignore 2D-canvas-only edits and shortcuts while viewing a 3D tab.
             Message::Canvas(_)
             | Message::Tool(_)
             | Message::Element(_)
             | Message::Shortcut(_)
-            | Message::Copy(true)
-            | Message::CopyImage
             | Message::Group
             | Message::Ungroup
             | Message::InvertSelection
