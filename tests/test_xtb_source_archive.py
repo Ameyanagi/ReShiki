@@ -407,10 +407,11 @@ directory = "vendored-crates"
                     if platform.startswith("Windows")
                     else (f"export {key}={value}" for key, value in environment.items())
                 )
-                self.assertIn(
-                    "\n".join(lines),
-                    instructions,
-                )
+                exports = "\n".join(lines)
+                if platform == "macOS (Apple Silicon)":
+                    exports += "\nexport CARGO_BUILD_JOBS=2"
+                self.assertIn(exports, instructions)
+            self.assertEqual(instructions.count("export CARGO_BUILD_JOBS="), 1)
             self.assertIn("$env:RUSTFLAGS = '-C target-feature=+crt-static'", instructions)
             self.assertIn("signing certificate or signing secrets are required", instructions)
             self.assertIn(

@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_lite import lite_archive, lite_build
+from build_lite import main as lite_main
 from build_release import (
     archive,
     bundle_metadata,
@@ -31,7 +32,6 @@ from build_release import (
     main,
     notices,
     numeric_version,
-    packaging_jobs,
     release_platform,
     verify_binary,
     version,
@@ -45,12 +45,33 @@ AXTB_DRIVER = dict(name="axtb-driver", version="0.2.0", source=axtb_locked_sourc
 
 class ReleaseTests(unittest.TestCase):
     def test_apple_silicon_packaging_limits_jobs_unless_configured(self):
-        with patch.dict(os.environ, clear=True):
-            self.assertEqual(packaging_jobs("aarch64-apple-darwin"), ["--jobs", "2"])
-            self.assertEqual(packaging_jobs("x86_64-apple-darwin"), [])
-            self.assertEqual(packaging_jobs("aarch64-unknown-linux-gnu"), [])
-            os.environ["CARGO_BUILD_JOBS"] = "1"
-            self.assertEqual(packaging_jobs("aarch64-apple-darwin"), [])
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch("build_release.ROOT", Path(temporary)),
+            patch("build_release.version", return_value="1.2.3"),
+            patch("build_release.platform.system", return_value="Darwin"),
+            patch("sys.argv", ["package"]),
+        ):
+            for package in (main, lite_main):
+                for target, env, jobs in (
+                    ("aarch64-apple-darwin", {}, "2"),
+                    ("aarch64-apple-darwin", {"CARGO_BUILD_JOBS": "1"}, None),
+                    ("x86_64-apple-darwin", {}, None),
+                ):
+                    with (
+                        self.subTest(script=package.__module__, target=target, env=env),
+                        patch.dict(os.environ, env, clear=True),
+                        patch("build_release.host_target", return_value=target),
+                        patch("build_release.run", side_effect=FileNotFoundError("cargo")) as run,
+                    ):
+                        with self.assertRaises(FileNotFoundError):
+                            package()
+                        command = run.call_args.args[0]
+                        self.assertEqual(command[:2], ["cargo", "build"])
+                        if jobs is None:
+                            self.assertNotIn("--jobs", command)
+                        else:
+                            self.assertEqual(command[command.index("--jobs") + 1], jobs)
 
     def test_lite_xz_keeps_the_portable_directory_and_executable(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -349,6 +349,8 @@ def build_instructions(root):
             exports = "\n".join(
                 f"export {name}={shlex.quote(value)}" for name, value in environment.items()
             )
+            if platform == "macOS (Apple Silicon)":
+                exports += "\nexport CARGO_BUILD_JOBS=2"
             shell = "sh"
         settings.append(f"**{platform}**\n\n```{shell}\n{exports}\n```")
     dist_environment = "\n\n".join(settings)
@@ -384,8 +386,7 @@ used by the website are excluded. Use the full repository to build the website.
 ## Release profile settings
 
 Run the exports for your platform in the same shell as the rebuild command.
-These settings match the desktop release workflow. On Apple Silicon, also
-run `export CARGO_BUILD_JOBS=2` to match the packaging script's job limit.
+These settings match the desktop release workflow.
 
 {dist_environment}
 
