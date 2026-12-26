@@ -1,5 +1,6 @@
-//! Tolman, Chem. Rev. 1977, 77, 313–348, eq 2. Evaluate the current
-//! conformer with Studio's unscaled Bondi radii. No torsions are minimized.
+//! Estimate the Tolman cone angle of the current phosphine conformer.
+//! Use unscaled Bondi radii without minimizing torsions.
+//! See Tolman, Chem. Rev. 1977, 77, 313–348, eq 2.
 use super::{
     Contributors, Structure,
     analyze::{bondi_vdw_radius, norm3, orthonormal_basis},
