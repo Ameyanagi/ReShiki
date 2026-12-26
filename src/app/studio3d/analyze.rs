@@ -23,10 +23,10 @@ use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
-// Bondi van der Waals radii (Å) — standard values used by Sterimol & SambVca
+// Bondi-based van der Waals radii (Å), with 1.90 Å for unlisted elements
 // ---------------------------------------------------------------------------
 
-fn norm3(v: [f64; 3]) -> [f64; 3] {
+pub(super) fn norm3(v: [f64; 3]) -> [f64; 3] {
     let l = len3(v);
     if l > 1e-12 {
         scale3(v, 1.0 / l)
@@ -411,7 +411,7 @@ pub(super) struct SterimolResult {
     pub b5_tip_xyz: [f64; 3],
 }
 
-fn orthonormal_basis(axis: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+pub(super) fn orthonormal_basis(axis: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     let ref_v = if axis[0].abs() < 0.85 {
         [1.0, 0.0, 0.0]
     } else {
@@ -627,6 +627,7 @@ pub(super) fn compute_buried_volume(
     sphere_radius_a: f64,
     vdw_scale: f64,
     include_hydrogens: bool,
+    contributors: Option<&super::Contributors>,
 ) -> Option<BuriedVolumeResult> {
     let center = structure.atoms.get(center_atom)?;
     if !(1.0..=10.0).contains(&sphere_radius_a) || !vdw_scale.is_finite() || vdw_scale <= 0.0 {
@@ -637,6 +638,12 @@ pub(super) fn compute_buried_volume(
     // Collect ligand atoms whose scaled vdW sphere can intersect the coordination sphere.
     // For periodic cells, wrap displacements into the centered unit cell and enumerate all
     // periodic images within sphere_radius + max_vdw so atoms across cell boundaries count.
+    // Membership belongs to a source site, including all its periodic
+    // images. Filter before building the map axes or testing occupancy.
+    let contributors = structure.atoms.iter().enumerate().filter(|(i, atom)| {
+        (include_hydrogens || atom.element != "H")
+            && contributors.is_none_or(|set| set.includes(*i))
+    });
     let mut lig_atoms: Vec<([f64; 3], f64)> = Vec::new();
     let mut avg_dir = [0.0; 3];
     if let Some(cell) = structure.cell.filter(|c| c.volume() > 1e-6) {
@@ -645,20 +652,15 @@ pub(super) fn compute_buried_volume(
         let h_a = vol / len3(cross3(vb, vc)).max(1e-9);
         let h_b = vol / len3(cross3(vc, va)).max(1e-9);
         let h_c = vol / len3(cross3(va, vb)).max(1e-9);
-        let max_vdw = structure
-            .atoms
-            .iter()
-            .filter(|a| include_hydrogens || a.element != "H")
-            .map(|a| bondi_vdw_radius(&a.element) * vdw_scale)
+        let max_vdw = contributors
+            .clone()
+            .map(|(_, a)| bondi_vdw_radius(&a.element) * vdw_scale)
             .fold(0.0_f64, f64::max);
         let max_cut = sphere_radius_a + max_vdw;
         let na = ((max_cut / h_a) + 0.5).ceil().clamp(1.0, 8.0) as i32;
         let nb = ((max_cut / h_b) + 0.5).ceil().clamp(1.0, 8.0) as i32;
         let nc = ((max_cut / h_c) + 0.5).ceil().clamp(1.0, 8.0) as i32;
-        for (i, atom) in structure.atoms.iter().enumerate() {
-            if !include_hydrogens && atom.element == "H" {
-                continue;
-            }
+        for (i, atom) in contributors {
             let rad = bondi_vdw_radius(&atom.element) * vdw_scale;
             let cut = sphere_radius_a + rad;
             let Some(frac) = cell.fractional(sub3(atom.xyz, c_xyz)) else {
@@ -688,11 +690,8 @@ pub(super) fn compute_buried_volume(
             }
         }
     } else {
-        for (i, atom) in structure.atoms.iter().enumerate() {
+        for (i, atom) in contributors {
             if i == center_atom {
-                continue;
-            }
-            if !include_hydrogens && atom.element == "H" {
                 continue;
             }
             let rel = sub3(atom.xyz, c_xyz);
@@ -1998,7 +1997,7 @@ mod tests {
             (&periodic, 1, 6., false),
             (&periodic, 0, 4.9, true),
         ] {
-            let result = compute_buried_volume(structure, center, radius, 1.17, h).unwrap();
+            let result = compute_buried_volume(structure, center, radius, 1.17, h, None).unwrap();
             let [east, north, _] = result.axes;
             let mut buried = [0_usize; 4];
             let mut total = [0_usize; 4];
@@ -2040,7 +2039,7 @@ mod tests {
     fn buried_volume_increases_with_ligand_bulk() {
         let mut bare = Structure::empty();
         let ru = bare.add_atom("Ru", [0.0, 0.0, 0.0], None);
-        let vb0 = compute_buried_volume(&bare, ru, 3.5, 1.17, true).expect("bare vbur");
+        let vb0 = compute_buried_volume(&bare, ru, 3.5, 1.17, true, None).expect("bare vbur");
         assert!(vb0.percent_buried.abs() < 1e-6);
 
         let mut co_complex = bare.clone();
@@ -2050,7 +2049,7 @@ mod tests {
             FragmentKind::Carbonyl,
             None,
         );
-        let vb_co = compute_buried_volume(&co_complex, ru, 3.5, 1.17, true).expect("CO vbur");
+        let vb_co = compute_buried_volume(&co_complex, ru, 3.5, 1.17, true, None).expect("CO vbur");
 
         let mut pme3_complex = bare;
         let _ = pme3_complex.attach_fragment_with_site(
@@ -2059,7 +2058,8 @@ mod tests {
             FragmentKind::PMe3,
             None,
         );
-        let vb_pme3 = compute_buried_volume(&pme3_complex, ru, 3.5, 1.17, true).expect("PMe3 vbur");
+        let vb_pme3 =
+            compute_buried_volume(&pme3_complex, ru, 3.5, 1.17, true, None).expect("PMe3 vbur");
 
         assert!(vb_co.percent_buried > 5.0 && vb_co.percent_buried < 30.0);
         assert!(
@@ -2346,12 +2346,13 @@ mod tests {
         periodic.add_atom("C", [9.0, 5.0, 5.0], None);
         periodic.cell = Lattice::from_parameters(10.0, 10.0, 10.0, 90.0, 90.0, 90.0);
         let vbur_periodic =
-            compute_buried_volume(&periodic, 0, 3.5, 1.17, true).expect("periodic vbur");
+            compute_buried_volume(&periodic, 0, 3.5, 1.17, true, None).expect("periodic vbur");
         // Same relative placement without cell wrapping (at x=-1.0, i.e. 1.5 Å away).
         let mut direct = Structure::empty();
         direct.add_atom("Fe", [0.5, 5.0, 5.0], None);
         direct.add_atom("C", [-1.0, 5.0, 5.0], None);
-        let vbur_direct = compute_buried_volume(&direct, 0, 3.5, 1.17, true).expect("direct vbur");
+        let vbur_direct =
+            compute_buried_volume(&direct, 0, 3.5, 1.17, true, None).expect("direct vbur");
         assert!(vbur_periodic.percent_buried > 5.0);
         assert!(
             (vbur_periodic.percent_buried - vbur_direct.percent_buried).abs() < 0.25,

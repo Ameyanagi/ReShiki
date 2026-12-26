@@ -3,6 +3,8 @@
 //! trajectory/MD analysis plots (Geometry, RDF/CN, MSD, H-Bonds), and animated export.
 
 mod buried;
+mod solid;
+mod tolman;
 
 use super::super::analyze::{
     GeometrySeries, HBondSeries, MsdSeries, RdfSeries, TrajectoryPlotMode,
@@ -190,6 +192,7 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
     }
 
     column![shape_strip, sterimol_col, buried::card(studio)]
+        .extend(tolman::card(studio))
         .spacing(10)
         .into()
 }
@@ -567,12 +570,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 } else {
                     let mut list = column![].spacing(2);
                     for &(d, h, a, da, ang) in hb.active_pairs.iter().take(6) {
-                        let sym = |i: usize| {
-                            studio.structure.atoms.get(i).map_or_else(
-                                || format!("#{}", i + 1),
-                                |at| format!("{}{}", at.display_symbol(), i + 1),
-                            )
-                        };
+                        let sym = |i: usize| studio.atom_label(i);
                         list = list.push(
                             text(format!(
                                 "{}–{}···{}   {da:.2} Å · {ang:.0}°",

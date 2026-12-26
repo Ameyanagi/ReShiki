@@ -687,6 +687,11 @@ pub(super) struct Viewport<'a> {
     pub force_vectors: Option<&'a [[f64; 3]]>,
     pub reference_overlay: Option<Arc<super::analyze::OverlayAlignment>>,
     pub buried_volume: Option<Arc<super::analyze::BuriedVolumeResult>>,
+    pub solid_angle: Option<Arc<super::solid::SolidAngle>>,
+    pub tolman_cone: Option<Arc<super::tolman::Cone>>,
+    pub buried_contributors: Option<&'a super::Contributors>,
+    pub picking_buried: bool,
+    pub buried_include_h: bool,
     pub sterimol_overlay: Option<Arc<super::analyze::SterimolResult>>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
@@ -707,6 +712,7 @@ struct EmptyPlacement {
 
 struct ProjectedAtom<'a> {
     index: usize,
+    source: usize,
     atom: &'a Atom3,
     center: Point,
     radius: f32,
@@ -714,6 +720,10 @@ struct ProjectedAtom<'a> {
 }
 
 impl Viewport<'_> {
+    fn shows_probe(&self) -> bool {
+        self.buried_volume.is_some() || self.solid_angle.is_some()
+    }
+
     fn active_cell(&self) -> Option<Lattice> {
         self.preview_cell.or(self.structure.cell)
     }
@@ -881,7 +891,8 @@ impl Viewport<'_> {
         let model = scene.doc.models.first()?;
         let orbiting = state.moved && matches!(state.drag, Some(DragMode::Orbit));
         let turning = orbiting
-            && self.buried_volume.is_none()
+            && !self.shows_probe()
+            && self.tolman_cone.is_none()
             && (model.surface.is_some() || scene.geometry.sites.len() >= LARGE_SCENE_SITES);
         let mut h = DefaultHasher::new();
         scene.key.hash(&mut h);
@@ -895,7 +906,7 @@ impl Viewport<'_> {
             .pose
             .borrow()
             .as_ref()
-            .filter(|p| p.key == key && (self.buried_volume.is_none() || p.occluders.is_some()))
+            .filter(|p| p.key == key && (!self.shows_probe() || p.occluders.is_some()))
         {
             return Some(pose.clone());
         }
@@ -905,7 +916,7 @@ impl Viewport<'_> {
         for (i, atom) in model.atoms.iter_mut().enumerate() {
             atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
         }
-        let mut occluders = self.buried_volume.as_ref().map(|_| Vec::new());
+        let mut occluders = self.shows_probe().then(Vec::new);
         let mut prims =
             scene
                 .geometry
@@ -1059,7 +1070,10 @@ impl Viewport<'_> {
         let mut projection =
             Projection::new(self.ensure_scene(state, turning)?, bounds, self.camera);
         let sites = &projection.scene.geometry.sites;
-        let count = if self.picks_copies() || self.label_mode != LabelMode::None {
+        let count = if self.picks_copies()
+            || self.buried_contributors.is_some()
+            || self.label_mode != LabelMode::None
+        {
             sites.len()
         } else {
             self.structure.atoms.len()
@@ -1098,17 +1112,20 @@ impl Viewport<'_> {
             .sites
             .iter()
             .enumerate()
-            .take(if label_copies {
-                projection.sites.len()
-            } else {
-                self.structure.atoms.len()
-            })
+            .take(
+                if label_copies || self.picking_buried || self.buried_contributors.is_some() {
+                    projection.sites.len()
+                } else {
+                    self.structure.atoms.len()
+                },
+            )
             .filter(|(_, site)| site.visible)
             .filter_map(move |(index, site)| {
                 let atom = self.structure.atoms.get(site.source)?;
                 let (center, radius, depth) = projection.atom_screen(index)?;
                 Some(ProjectedAtom {
                     index,
+                    source: site.source,
                     atom,
                     center,
                     radius,
@@ -1136,7 +1153,7 @@ impl Viewport<'_> {
     }
 
     fn picks_copies(&self) -> bool {
-        matches!(self.tool, Tool::Atom | Tool::Fragment | Tool::AddValence)
+        self.picking_buried || matches!(self.tool, Tool::Atom | Tool::Fragment | Tool::AddValence)
     }
 
     // Use the displayed image for placement guides, but edit its source just once.

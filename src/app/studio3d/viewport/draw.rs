@@ -1,5 +1,6 @@
 //! The native model image and Studio overlays share one screen projection.
 pub(super) mod buried;
+mod tolman;
 
 use super::{
     Camera3d, DragMode, ElementPlacement, LabelMode, Lattice, ProjectedAtom, Projection,
@@ -119,7 +120,8 @@ impl Viewport<'_> {
         if let Some(projection) = self.projection(state, bounds, turning) {
             let scene = &projection.scene;
             let light_halo = turning
-                && self.buried_volume.is_none()
+                && !self.shows_probe()
+                && self.tolman_cone.is_none()
                 && matches!(state.drag, Some(DragMode::Orbit))
                 && scene.geometry.sites.len() >= super::LARGE_SCENE_SITES;
             if !self.polyhedra.is_empty() {
@@ -141,11 +143,15 @@ impl Viewport<'_> {
 
             // Keep text in the foreground so guides do not cross atom labels.
             let mut guides = Frame::new(renderer, bounds.size());
+            if let Some(cone) = &self.tolman_cone {
+                tolman::draw(&mut frame, &mut guides, &projection, cone, dark);
+            }
             // Paint back to front, reusing these positions for sphere occlusion.
             let mut atoms: Vec<_> = self.visible_atoms(&projection).collect();
             atoms.sort_by(|a, b| a.depth.total_cmp(&b.depth));
             for &ProjectedAtom {
                 index: i,
+                source,
                 atom,
                 center: p,
                 radius: r,
@@ -194,13 +200,30 @@ impl Viewport<'_> {
                         light_halo,
                     );
                 }
-                if self.selection.contains(&i) {
+                if let Some(set) = self
+                    .buried_contributors
+                    .filter(|set| set.marked(source, &atom.element, self.buried_include_h))
+                {
+                    let color = if set.exclude {
+                        Color::from_rgb8(222, 89, 96)
+                    } else {
+                        Color::from_rgb8(226, 148, 36)
+                    };
+                    frame.stroke(
+                        &Path::circle(p, r + if self.picking_buried { 4. } else { 2.5 }),
+                        Stroke::default()
+                            .with_color(color)
+                            .with_width(if self.picking_buried { 2.5 } else { 1.35 }),
+                    );
+                } else if self.selection.contains(&i) {
                     frame.fill(&Path::circle(p, r + 5.0), Color { a: 0.14, ..accent });
                     frame.stroke(
                         &Path::circle(p, r + 2.8),
                         Stroke::default().with_color(accent).with_width(2.2),
                     );
-                } else if !turning && self.hover == Some(i) {
+                } else if !turning
+                    && self.hover == Some(if self.picking_buried { source } else { i })
+                {
                     frame.stroke(
                         &Path::circle(p, r + 2.6),
                         Stroke::default()
@@ -229,10 +252,15 @@ impl Viewport<'_> {
                         self.canvas_theme,
                     )
                 };
-                if let Some(volume) = &self.buried_volume {
+                if let Some(overlay) = self
+                    .buried_volume
+                    .as_ref()
+                    .map(buried::Overlay::Volume)
+                    .or_else(|| self.solid_angle.as_ref().map(buried::Overlay::Shadow))
+                {
                     state.buried.draw(
                         [&mut frame, &mut guides],
-                        volume,
+                        overlay,
                         &projection,
                         &pose,
                         dark,
@@ -322,19 +350,21 @@ impl Viewport<'_> {
             }
 
             // Keep the next site label clear of the current measurement.
-            let measurement =
-                if self.selection.len() >= 2 && matches!(self.tool, Tool::Measure | Tool::Select) {
-                    draw_measurement_overlay(&mut frame, self, &projection, accent, dark)
-                } else {
-                    None
-                };
+            let measurement = if !self.picking_buried
+                && self.selection.len() >= 2
+                && matches!(self.tool, Tool::Measure | Tool::Select)
+            {
+                draw_measurement_overlay(&mut frame, self, &projection, accent, dark)
+            } else {
+                None
+            };
             let preview_bounds = preview_label.map(|(base, tag)| {
                 let pos =
                     site_tag_position(self, base, tag, frame.size(), &projection, measurement);
                 draw_ghost_tag(&mut frame, pos, tag, dark)
             });
 
-            if (2..=4).contains(&self.selection.len()) {
+            if !self.picking_buried && (2..=4).contains(&self.selection.len()) {
                 self.draw_pick_order(&mut frame, &atoms, accent, [measurement, preview_bounds]);
             }
 

@@ -597,10 +597,27 @@ the first metal atom or, if there is no metal, the first atom. Choose
   **+** for 0.1 Å steps. The initial radius is 3.5 Å. **Include H** controls
   whether hydrogen contributes to the calculation, independently of the
   viewport’s hydrogen display.
+- To inspect one ligand, start with the metal as the center. Choose
+  **Pick ligand**, then click any atom of that ligand or enter its atom
+  number. Studio follows the bonds up to the center and other metals.
+  Click again to remove the group or click another ligand to add it.
+  **Pick atom** lets you refine the set one atom at a time. **Done** or
+  **Esc** ends picking and keeps the filter.
+- **Include only** counts the picked sites. **Exclude** counts the other
+  sites. Choose either before or after picking. Removing the last pick
+  temporarily restores all surrounding atoms. The center and rule stay
+  fixed until you finish picking. **Done** with no picks or **Reset**
+  restores the previous center rule.
+- The filter applies to all periodic images of a site. Turning off
+  **Include H** hides H from the filter list and rings without forgetting
+  the picks. To reuse an ordinary selection, pin the center first, select
+  the atoms, and choose **Use selection**.
 - **Buried** is the percentage of the sphere occupied by neighboring atoms.
   **Free** is the remaining percentage. Studio uses van der Waals radii
   scaled by 1.17, excludes the center atom and includes nearby periodic
-  images in a crystal. Overlaps count once.
+  images in a crystal. Overlaps count once. All three steric analyses use
+  the same Bondi-based table. Elements missing from the table use 1.90 Å
+  before scaling. Only buried volume applies the 1.17 multiplier.
 - The map looks through the sphere. Dark blue indicates an empty path and
   yellow a fully occupied path. The four percentages measure the occupied
   volume within each quadrant. Paths near the rim are shorter, so averaging
@@ -619,9 +636,75 @@ adjust the radius. These controls leave the structure and its Undo history
 unchanged.
 
 The map faces away from the average direction of nearby atoms. Changing the
-center, radius or hydrogen setting can change this direction. Choose
+center, filters, radius or hydrogen setting can change this direction. Choose
 **Match map** again to align with the new map. The overlay is a viewing
 aid on the Analyze tab and is omitted from the 2D drawing and exports.
+
+### Measure the solid angle
+
+Choose **Solid angle** beside **Buried volume** in the same panel.
+Both views share the center, ligand or atom picks and **Include H**.
+For one ligand, use the metal as center, choose **Pick ligand** and click
+a site on that ligand. Choose **Include only**, then **Done**.
+
+- **Ω** measures the directions blocked by the included atoms in steradians.
+  **Blocked (%G)** is 100 × Ω / (4π). **Open** is the rest of the sphere.
+  Overlapping shadows count once. Gaps between arms stay open.
+- **Equiv. cone** gives the full opening angle of a circular cone with
+  this same solid angle. It describes how much is covered. It does not
+  give an enclosing cone or a Tolman estimate.
+- The two equal-area disks show the front and back hemispheres. Amber marks
+  blocked directions and blue marks open directions. **View front** or
+  **View back** turns on **3D shadow** and aligns the camera. Orbit to
+  inspect the near hemisphere. The 3.5 Å display sphere sets the size of
+  the overlay only. Even an atom beyond it casts a shadow.
+- Studio uses the current coordinates, unscaled Bondi-based radii and
+  explicit hydrogens when **Include H** is on. It includes the donor and omits the
+  center. For a periodic molecule it follows the bonds of the center’s
+  finite complex across cell boundaries. Isolate a molecule first for an
+  extended network. If the center is inside another atom’s van der Waals
+  sphere, select a different center or exclude that atom.
+- Studio integrates the exposed boundaries of the atom shadows on a unit
+  sphere. Map resolution does not affect the numbers. Radius conventions
+  vary between programs. Match them when comparing results with
+  [Solid-G](https://xray.chem.wisc.edu/solid-g/) or
+  [MORFEUS](https://digital-chemistry-laboratory.github.io/morfeus/solid_angle.html).
+
+### Measure a phosphorus ligand’s cone angle
+
+Open **Analyze → Molecular & Steric Descriptors → Tolman cone angle** in
+a structure containing phosphorus. If there are several donors, select
+one P atom or use **Pick ligand** in Buried Volume to isolate a phosphine.
+Studio needs three separate substituents attached to P by single bonds.
+Rings within one arm are fine. Linked arms and extended periodic networks
+do not have three independent half-angles.
+
+- **Standard 2.28 Å** places a virtual metal on the M–P axis, 2.28 Å from
+  phosphorus. **M–P** uses the metal position in your structure. Neither
+  option moves any atom. For a free phosphine, Studio estimates the axis
+  from the sum of the three unit bond vectors pointing away from P. For an
+  import missing an M–P bond, select the metal and P together to set the axis.
+- **3D cone** shows the angle on the molecule. The three amber spheres
+  show one limiting atom per arm. More than one atom on the same arm
+  can give the same angle. Each dot marks a point of tangency.
+  **Side view** aligns the axis vertically and puts the
+  first contact in the screen plane. The other contacts may overlap in
+  projection. Orbit to see them separately.
+- The estimate uses the current conformation. For each arm Studio finds
+  the widest tangent from the apex to any atom’s van der Waals sphere.
+  It doubles the mean of the three half-angles, following
+  [Tolman’s equation 2](https://doi.org/10.1021/cr60307a002).
+  An asymmetric arm can project beyond that average cone.
+- Each arm uses its full set of atoms, including explicit H, and unscaled
+  Bondi-based radii. Ligand picks can choose the donor. The sphere radius affects
+  only buried volume. **Include H** affects buried volume and solid angle.
+  The Tolman estimate always includes explicit H. Add missing hydrogens
+  before comparing ligands. The card shows how many H atoms were included,
+  even when other atoms determine the angles. Studio does not minimize
+  torsions, so the estimate can differ from historical tabulated values.
+- Newly placed PMe₃ groups use tetrahedral methyl hydrogens staggered about
+  each P–C bond. Saved and imported coordinates stay as supplied. To compare
+  an older structure, check the hydrogen positions as well as the M–P distance.
 
 ### Put the vacuum above a slab
 

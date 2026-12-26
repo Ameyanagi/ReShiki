@@ -17,7 +17,7 @@ mod inspector;
 use super::icons::{StudioGlyph, StudioIcon};
 use super::structure::{Preset, SmartSelectKind};
 use super::viewport::{RenderStyle, Tool, Viewport, ViewportEvent};
-use super::{Action, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
+use super::{Action, BuriedPick, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{
     SEGMENT_MARGIN, control, disclosure, error_text, inspector_tabs, muted_text, panel, segment,
@@ -527,7 +527,13 @@ pub(super) fn viewport(
         selection: &studio.selection,
         hover: studio.hover,
         bond_anchor: studio.bond_anchor,
-        tool: studio.tool,
+        // While picking, a click identifies a site and a drag orbits. Keep
+        // the user's editing tool intact for when the picker closes.
+        tool: if studio.buried_pick.is_some() {
+            Tool::Measure
+        } else {
+            studio.tool
+        },
         active_element: &studio.active_element,
         active_geometry: studio.active_geometry,
         active_fragment: studio.active_fragment,
@@ -560,7 +566,36 @@ pub(super) fn viewport(
         } else {
             None
         },
+        picking_buried: studio.buried_pick.is_some(),
+        buried_include_h: studio.buried_include_h,
+        buried_contributors: if studio.page == InspectorPage::Analyze && !dragging {
+            studio.active_contributors()
+        } else {
+            None
+        },
+        tolman_cone: if studio.page == InspectorPage::Analyze
+            && studio.show_tolman_cone
+            && !dragging
+            && mode.is_none()
+            && !studio.mode_animating
+        {
+            studio.tolman_cone().and_then(Result::ok)
+        } else {
+            None
+        },
+        solid_angle: if studio.page == InspectorPage::Analyze
+            && studio.solid_angle_mode
+            && studio.show_solid_shadow
+            && !dragging
+            && mode.is_none()
+            && !studio.mode_animating
+        {
+            studio.solid_angle_result().ok()
+        } else {
+            None
+        },
         buried_volume: if studio.page == InspectorPage::Analyze
+            && !studio.solid_angle_mode
             && studio.show_buried_volume
             && !dragging
             && mode.is_none()
@@ -852,7 +887,15 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
         );
     }
 
-    if matches!(studio.tool, Tool::Select | Tool::BoxSelect | Tool::Lasso) {
+    if let Some(kind) = studio.buried_pick {
+        let hint = match kind {
+            BuriedPick::Ligand => "Pick a ligand atom · Esc to finish",
+            BuriedPick::Atom => "Pick atoms · Esc to finish",
+        };
+        hud_left_row = hud_left_row
+            .push(v_divider())
+            .push(text(hint).size(11).font(semibold()));
+    } else if matches!(studio.tool, Tool::Select | Tool::BoxSelect | Tool::Lasso) {
         let sel_mode = container(
             row([
                 ("Rotate", Tool::Select),
@@ -1192,7 +1235,7 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
                 )
                 .center_x(Length::Fill),
             );
-        } else if n_atoms > 0 && studio.tool == Tool::Measure {
+        } else if n_atoms > 0 && (studio.tool == Tool::Measure || studio.buried_pick.is_some()) {
             // Leave room for the lower-left axis triad, also on narrow canvases.
             overlay_col = overlay_col.push(
                 container(measurement_picker(studio))
@@ -1223,6 +1266,21 @@ fn measurement_picker(studio: &Studio) -> Element<'_, Action> {
         |(i, atom)| format!("Pick {} #{}", atom.display_symbol(), i + 1),
     );
     let action = target.map(|(i, _)| Action::SelectAtomFromList(i));
+    let last = if studio.buried_pick.is_some() {
+        accessible_button(
+            "studio3d-buried-finish",
+            "Finish picking atoms for steric analysis",
+            text("Done").size(11.5),
+        )
+        .on_press(Action::PickBuried(None))
+    } else {
+        accessible_button(
+            "studio3d-measure-clear",
+            "Clear measurement",
+            text("Clear").size(11.5),
+        )
+        .on_press_maybe((!studio.selection.is_empty()).then_some(Action::ClearSelection))
+    };
     container(
         row![
             text(format!("Atom # (1–{})", atoms.len())).size(11.5),
@@ -1247,14 +1305,7 @@ fn measurement_picker(studio: &Studio) -> Element<'_, Action> {
             .padding([5, 8])
             .style(secondary)
             .on_press_maybe(action),
-            accessible_button(
-                "studio3d-measure-clear",
-                "Clear measurement",
-                text("Clear").size(11.5)
-            )
-            .padding([5, 8])
-            .style(control(false))
-            .on_press_maybe((!studio.selection.is_empty()).then_some(Action::ClearSelection)),
+            last.padding([5, 8]).style(control(false)),
         ]
         .align_y(Alignment::Center)
         .spacing(6)

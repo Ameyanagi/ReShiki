@@ -1,6 +1,6 @@
 //! Clip analytic ligand surfaces to the sampling sphere and to the opaque
 //! molecular model. All positions are in rotated, camera-relative Å.
-use crate::{Ligand, dot3};
+use crate::{Ligand, dot3, solid::Coverage};
 use iced_core::Rectangle;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -28,6 +28,13 @@ pub struct Probe {
     pub dark: bool,
 }
 
+/// Either clip the molecular volumes or paint the angular coverage on
+/// the outward-facing surface. Both use the model's actual depth buffer.
+pub enum Contents<'a> {
+    Volume(&'a mut (dyn Iterator<Item = Ligand> + Send)),
+    Shadow(&'a Coverage),
+}
+
 impl Probe {
     /// Rasterize the sphere while the UI thread paints the opaque model.
     /// Both use the same pose. The caller can then composite the result
@@ -35,7 +42,7 @@ impl Probe {
     pub fn render_while(
         &self,
         resolution: u32,
-        ligands: &mut (dyn Iterator<Item = Ligand> + Send),
+        contents: Contents<'_>,
         solids: &[Occluder],
         paint_model: impl FnOnce(),
     ) -> (image::RgbaImage, DepthImage) {
@@ -43,7 +50,7 @@ impl Probe {
         {
             let mut result = None;
             rayon::in_place_scope(|scope| {
-                scope.spawn(|_| result = Some(self.render(resolution, ligands, solids)));
+                scope.spawn(|_| result = Some(self.render(resolution, contents, solids)));
                 paint_model();
             });
             result.expect("the scoped surface draw has finished")
@@ -51,7 +58,7 @@ impl Probe {
         #[cfg(target_arch = "wasm32")]
         {
             paint_model();
-            self.render(resolution, ligands, solids)
+            self.render(resolution, contents, solids)
         }
     }
 
@@ -59,7 +66,7 @@ impl Probe {
     fn render(
         &self,
         resolution: u32,
-        ligands: &mut dyn Iterator<Item = Ligand>,
+        contents: Contents<'_>,
         solids: &[Occluder],
     ) -> (image::RgbaImage, DepthImage) {
         let Self {
@@ -73,7 +80,13 @@ impl Probe {
         let width = (plane.width * scale).ceil() as u32;
         let height = (plane.height * scale).ceil() as u32;
         let depth = model_depth(plane, width, height, solids);
-        let mut spheres: Vec<_> = ligands.map(|(c, r2)| (c, r2, c[2] + r2.sqrt())).collect();
+        let (mut spheres, shadow): (Vec<_>, _) = match contents {
+            Contents::Volume(ligands) => (
+                ligands.map(|(c, r2)| (c, r2, c[2] + r2.sqrt())).collect(),
+                None,
+            ),
+            Contents::Shadow(coverage) => (Vec::new(), Some(coverage)),
+        };
         spheres.sort_unstable_by(|a, b| b.2.total_cmp(&a.2));
         let mut texture = image::RgbaImage::new(width, height);
         let stride = width as usize * 4;
@@ -104,7 +117,14 @@ impl Probe {
                         f64::NEG_INFINITY
                     };
                     *out = Ray::new(u, v, inv_camera)
-                        .sample(center, radius, &active, dark, f64::from(scale), opaque)
+                        .sample(
+                            (center, radius),
+                            &active,
+                            shadow,
+                            dark,
+                            f64::from(scale),
+                            opaque,
+                        )
                         .0;
                 }
             }
@@ -221,9 +241,9 @@ impl Ray {
 
     fn sample(
         &self,
-        center: [f64; 3],
-        r: f64,
+        (center, r): ([f64; 3], f64),
         spheres: &[([f64; 3], f64, f64)],
+        shadow: Option<&Coverage>,
         dark: bool,
         scale: f64,
         opaque: f64,
@@ -237,7 +257,15 @@ impl Ray {
         // An exposed part of the molecule can be in front of the ligand
         // while still inside the probe. It sees only the glass shell.
         let mut nearest = back.max(opaque);
+        let normal = scale3(
+            sub3(add3(self.origin, scale3(self.direction, front)), center),
+            1. / r,
+        );
         let mut surface = None;
+        if shadow.is_some_and(|coverage| coverage.covered(normal)) {
+            nearest = front;
+            surface = Some((center, r));
+        }
         for &(atom, r2, top) in spheres {
             if top <= nearest {
                 break;
@@ -288,10 +316,6 @@ impl Ray {
         };
         // Reflect a soft light on the *front* of the glass, including over
         // ligand surfaces. A lighter tint keeps element colors distinguishable.
-        let normal = scale3(
-            sub3(add3(self.origin, scale3(self.direction, front)), center),
-            1. / r,
-        );
         let shine = dot3(normal, [-0.47, 0.66, 0.586]).max(0.).powi(38);
         let glass = 0.055 + 0.14 * (1. - normal[2]).clamp(0., 1.).powi(3) + shine * 0.30;
         if opaque > back && surface.is_some() {
@@ -341,16 +365,16 @@ mod tests {
                 inv_camera,
                 dark: true,
             };
-            let (pixels, _) = probe.render(size, &mut ligands.into_iter(), &[]);
+            let (pixels, _) = probe.render(size, Contents::Volume(&mut ligands.into_iter()), &[]);
             let (w, h) = pixels.dimensions();
             let scale = f64::from(size as f32 / plane.width);
             for (i, j, pixel) in pixels.enumerate_pixels() {
                 let u = f64::from(plane.x + (i as f32 + 0.5) * plane.width / w as f32);
                 let v = f64::from(-plane.y - (j as f32 + 0.5) * plane.height / h as f32);
                 let expected = Ray::new(u, v, inv_camera).sample(
-                    center,
-                    3.5,
+                    (center, 3.5),
                     &all,
+                    None,
                     true,
                     scale,
                     f64::NEG_INFINITY,
@@ -361,11 +385,34 @@ mod tests {
     }
 
     #[test]
+    fn angular_shadow_is_directional_and_respects_opaque_atoms_in_front() {
+        use crate::solid::Cap;
+        let coverage = Coverage::new(vec![Cap::from_sphere([0., 0., 5.], 1.7).unwrap()]);
+        for inv_camera in [0., 0.06] {
+            let sample = |x, z| {
+                Ray::new(x, 0., inv_camera).sample(
+                    ([0.; 3], 3.5),
+                    &[],
+                    Some(&coverage),
+                    true,
+                    50.,
+                    z,
+                )
+            };
+            let front = sample(0., 0.);
+            let gap = sample(2.5, 0.);
+            assert!(front[0] > front[2] && front[3] > 0);
+            assert!(gap[2] > gap[0] && gap[3] > 0);
+            assert_eq!(sample(0., 3.6), image::Rgba([0; 4]));
+        }
+    }
+
+    #[test]
     fn the_shell_surrounds_the_model_and_never_tints_atoms_in_front() {
         for inv_camera in [0., 0.08] {
             let ray = Ray::new(0., 0., inv_camera);
             let ligand = [([0., 0., 0.], 1., 1.)];
-            let sample = |z| ray.sample([0.; 3], 3., &ligand, true, 50., z);
+            let sample = |z| ray.sample(([0.; 3], 3.), &ligand, None, true, 50., z);
             // Looking through the ligand at a ball within it.
             let inside = sample(0.4);
             assert!(inside[0] > inside[2] && inside[3] > 0 && inside[3] < 255);
@@ -416,13 +463,13 @@ mod tests {
         for inv_camera in [0., 0.08] {
             let center = [0.; 3];
             let ray = Ray::new(0., 0., inv_camera);
-            let empty = ray.sample(center, 3., &[], true, 50., f64::NEG_INFINITY);
+            let empty = ray.sample((center, 3.), &[], None, true, 50., f64::NEG_INFINITY);
             // Only the nearest, clipped part of a ligand enters the probe.
             for z in [-3.5, 3.5] {
                 let pixel = ray.sample(
-                    center,
-                    3.,
+                    (center, 3.),
                     &[([0., 0., z], 1., z + 1.)],
+                    None,
                     true,
                     50.,
                     f64::NEG_INFINITY,
@@ -432,9 +479,9 @@ mod tests {
             for z in [-4.1, 4.1] {
                 assert_eq!(
                     ray.sample(
-                        center,
-                        3.,
+                        (center, 3.),
                         &[([0., 0., z], 1., z + 1.)],
+                        None,
                         true,
                         50.,
                         f64::NEG_INFINITY

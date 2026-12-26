@@ -475,6 +475,51 @@ impl Structure {
         }
     }
 
+    /// Follow the same inferred boundary bonds as the viewport, without
+    /// committing them to the document just to inspect a ligand.
+    pub(in super::super) fn with_displayed_bonds(&self) -> Cow<'_, Self> {
+        if self.cell.is_some() && self.crossings.is_none() {
+            let mut structure = self.clone();
+            structure.store_periodic_bonds();
+            Cow::Owned(structure)
+        } else {
+            Cow::Borrowed(self)
+        }
+    }
+
+    /// Unwrap the finite component around a displayed site for steric
+    /// analysis. Keep the site's current image and the document atom IDs.
+    /// Call on the displayed bond graph. In molecule mode disconnected
+    /// fragments already have their intended relative coordinates.
+    pub(in super::super) fn complex_positions(
+        &self,
+        anchor: usize,
+    ) -> Result<Vec<Option<[f64; 3]>>, &'static str> {
+        let Some(cell) = self.cell else {
+            return Ok(self.atoms.iter().map(|atom| Some(atom.xyz)).collect());
+        };
+        for component in self.stored_components() {
+            let Some(&(_, reference)) = component.sites.iter().find(|&&(i, _)| i == anchor) else {
+                continue;
+            };
+            if component.extended {
+                return Err(
+                    "Isolate a finite complex before measuring angles in a periodic network.",
+                );
+            }
+            let mut positions = vec![None; self.atoms.len()];
+            for (i, shift) in component.sites {
+                if let (Some(site), Some(atom)) = (positions.get_mut(i), self.atoms.get(i)) {
+                    let offset =
+                        cell.cartesian(sub3(shift.map(f64::from), reference.map(f64::from)));
+                    *site = Some(add3(atom.xyz, offset));
+                }
+            }
+            return Ok(positions);
+        }
+        Err("Choose an atom in a finite molecule.")
+    }
+
     fn stored_components(&self) -> impl Iterator<Item = reshiki::materials3d::PeriodicComponent> {
         let links = self
             .bonded_images()

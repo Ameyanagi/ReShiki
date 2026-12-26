@@ -7,14 +7,23 @@ use super::super::{
     },
     compute::{ComputeResult, ComputeTask},
     input::{GeneratedFile, InputConfig},
+    solid,
     structure::{CopiedGroup, CopiedGroupPlan, Polyhedron},
-    zmatrix,
+    tolman, zmatrix,
 };
 use reshiki::materials3d::InterfaceMatchPreview;
 use std::{cell::RefCell, sync::Arc};
 
 type Cached<K, V> = RefCell<Option<(K, V)>>;
 type AtomCacheKey = (u64, usize, Option<(FragmentKind, Option<usize>)>);
+type BuriedKey = (u64, usize, u64, bool, Option<super::super::Contributors>);
+type SolidKey = (u64, usize, bool, Option<super::super::Contributors>);
+type TolmanKey = (
+    u64,
+    Option<(usize, Option<usize>)>,
+    Option<super::super::Contributors>,
+    bool,
+);
 
 #[derive(PartialEq)]
 struct InputPreviewKey {
@@ -79,7 +88,9 @@ pub(in super::super) struct ViewCache {
     descriptors: Cached<u64, Option<Arc<MolecularDescriptors>>>,
     sterimol: Cached<(u64, usize, usize), Option<Arc<SterimolResult>>>,
     buried_center: Cached<u64, Option<usize>>,
-    buried_volume: Cached<(u64, usize, u64, bool), Option<Arc<BuriedVolumeResult>>>,
+    buried_volume: Cached<BuriedKey, Option<Arc<BuriedVolumeResult>>>,
+    solid_angle: Cached<SolidKey, Result<Arc<solid::SolidAngle>, String>>,
+    tolman: Cached<TolmanKey, tolman::Outcome>,
     overlay_alignment: Cached<(u64, u64, bool), Result<Arc<OverlayAlignment>, String>>,
     geometry_series: Cached<(u64, u64, Vec<usize>), Option<Arc<GeometrySeries>>>,
     rdf_pairs: Cached<u64, Arc<[String]>>,
@@ -402,10 +413,12 @@ impl Studio {
         })
     }
 
-    pub(in super::super) fn buried_volume_result(&self) -> Option<Arc<BuriedVolumeResult>> {
+    pub(in super::super) fn steric_center(&self) -> Option<usize> {
         let (id, s) = self.analysis_source();
-        let center = self
-            .buried_center_atom
+        self.buried_contributors
+            .as_ref()
+            .map(|set| set.center)
+            .or(self.buried_center_atom)
             .filter(|&i| i < s.atoms.len())
             .or_else(|| {
                 self.selection
@@ -417,12 +430,33 @@ impl Studio {
                 cached(&self.view_cache.buried_center, id, || {
                     analyze::default_buried_center(s)
                 })
-            })?;
+            })
+    }
+
+    pub(in super::super) fn solid_angle_result(&self) -> Result<Arc<solid::SolidAngle>, String> {
+        let (id, s) = self.analysis_source();
+        let center = self.steric_center().ok_or("Choose a center.")?;
+        let key = (
+            id,
+            center,
+            self.buried_include_h,
+            self.active_contributors().cloned(),
+        );
+        cached(&self.view_cache.solid_angle, key, || {
+            solid::measure(s, center, self.buried_include_h, self.active_contributors())
+                .map(Arc::new)
+        })
+    }
+
+    pub(in super::super) fn buried_volume_result(&self) -> Option<Arc<BuriedVolumeResult>> {
+        let (id, s) = self.analysis_source();
+        let center = self.steric_center()?;
         let key = (
             id,
             center,
             self.buried_radius_a.to_bits(),
             self.buried_include_h,
+            self.active_contributors().cloned(),
         );
         cached(&self.view_cache.buried_volume, key, || {
             analyze::compute_buried_volume(
@@ -431,8 +465,38 @@ impl Studio {
                 self.buried_radius_a,
                 1.17,
                 self.buried_include_h,
+                self.active_contributors(),
             )
             .map(Arc::new)
+        })
+    }
+
+    pub(in super::super) fn tolman_cone(&self) -> tolman::Outcome {
+        let (id, s) = self.analysis_source();
+        let phosphorus = |i: usize| s.atoms.get(i).is_some_and(|a| a.element == "P");
+        let metal = |i: usize| {
+            s.atoms
+                .get(i)
+                .is_some_and(|a| super::super::structure::is_metal_element(&a.element))
+        };
+        let selected = match self.selection.as_slice() {
+            &[m, p] | &[p, m] if phosphorus(p) && metal(m) => Some((p, Some(m))),
+            &[.., p] if phosphorus(p) => Some((p, None)),
+            _ => None,
+        };
+        let key = (
+            id,
+            selected,
+            self.active_contributors().cloned(),
+            self.tolman_observed,
+        );
+        cached(&self.view_cache.tolman, key, || {
+            tolman::for_selection(
+                s,
+                selected,
+                self.active_contributors(),
+                self.tolman_observed,
+            )
         })
     }
 
@@ -921,6 +985,8 @@ mod tests {
             assert_eq!(cache.descriptors.borrow().is_some(), open);
             assert_eq!(cache.sterimol.borrow().is_some(), open);
             assert_eq!(cache.buried_volume.borrow().is_some(), open);
+            assert_eq!(cache.tolman.borrow().is_some(), open);
+            assert!(cache.solid_angle.borrow().is_none());
             assert_eq!(cache.overlay_alignment.borrow().is_some(), open);
             assert_eq!(cache.rdf_pairs.borrow().is_some(), open);
             assert_eq!(cache.rdf.borrow().is_some(), open);

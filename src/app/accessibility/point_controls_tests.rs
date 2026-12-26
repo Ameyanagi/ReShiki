@@ -2817,6 +2817,90 @@ async fn studio_periodic_table_focus(backend: &str) {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in Studio ligand picking through native controls"]
+async fn studio_buried_ligand_picker_keeps_focus_and_exits_without_clearing_the_center() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(990., 708.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ferrocene),
+        Action::SelectPage(InspectorPage::Analyze),
+        Action::SelectAtomFromList(0),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        let tree = ui.snapshot(app);
+        assert!(tree.duplicate_ids.is_empty());
+        tree.nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let pick = "studio3d-buried-ligand";
+    let map = "studio3d-buried-map";
+    let initial = node(&mut ui, &app, map).name;
+    assert!(!node(&mut ui, &app, "studio3d-buried-selection").enabled);
+    activate(&mut ui, &mut app, pick);
+    assert_eq!(node(&mut ui, &app, pick).checked, Some(true));
+    let _ = app.studio3d_action(Action::SetMeasurementAtom("2".into()));
+    activate(&mut ui, &mut app, "studio3d-measure-pick");
+    assert!(
+        node(&mut ui, &app, "studio3d-buried-count")
+            .name
+            .contains("Fe1 fixed · 10 picked")
+    );
+    let picked = node(&mut ui, &app, map).name;
+    assert!(picked.contains("Included only"));
+
+    activate(&mut ui, &mut app, "studio3d-steric-solid");
+    let solid = node(&mut ui, &app, "studio3d-solid-map").name;
+    assert!(solid.contains("Fe1") && solid.contains("Included only"));
+    let count = "studio3d-solid-count";
+    assert_eq!(node(&mut ui, &app, count).name, "10 atoms · 5 H included");
+    for id in ["studio3d-solid-front", "studio3d-solid-back"] {
+        activate(&mut ui, &mut app, id);
+        assert_eq!(
+            node(&mut ui, &app, "studio3d-solid-shadow").checked,
+            Some(true)
+        );
+        assert_eq!(node(&mut ui, &app, "studio3d-solid-map").name, solid);
+    }
+    activate(&mut ui, &mut app, "studio3d-buried-h");
+    assert_eq!(node(&mut ui, &app, count).name, "5 atoms · 0 H included");
+    let heavy_scope = node(&mut ui, &app, "studio3d-buried-scope").name;
+    assert!(heavy_scope.contains("Included only"));
+    assert!(
+        !heavy_scope.contains('H') && heavy_scope.ends_with("+1"),
+        "{heavy_scope}"
+    );
+    activate(&mut ui, &mut app, "studio3d-steric-volume");
+    assert_eq!(
+        node(&mut ui, &app, "studio3d-buried-h").checked,
+        Some(false)
+    );
+    activate(&mut ui, &mut app, "studio3d-buried-h");
+    assert_eq!(node(&mut ui, &app, map).name, picked);
+    activate(&mut ui, &mut app, "studio3d-buried-exclude");
+    assert!(node(&mut ui, &app, map).name.contains("Excluded"));
+    let _ = app.update(Message::Escape);
+    assert_eq!(node(&mut ui, &app, pick).checked, Some(false));
+    assert!(node(&mut ui, &app, map).name.contains("Excluded"));
+    activate(&mut ui, &mut app, "studio3d-buried-reset");
+    assert_eq!(node(&mut ui, &app, map).name, initial);
+    assert!(node(&mut ui, &app, "studio3d-buried-pin").enabled);
+}
+
+#[tokio::test]
 #[ignore = "Opt-in Studio Analyze controls and native accessibility regression"]
 async fn studio_buried_volume_controls_follow_keyboard_changes() {
     use crate::app::studio3d::{Action, InspectorPage, Preset};

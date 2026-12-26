@@ -22,6 +22,7 @@ impl Studio {
     }
 
     pub(super) fn activate_palette(&mut self, palette: BuildPalette) {
+        self.set_buried_pick(None);
         self.build_palette = palette;
         match palette {
             BuildPalette::Element => {

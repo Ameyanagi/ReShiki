@@ -798,6 +798,16 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetBuriedRadius(..)
                 | Action::SlideBuriedRadius(..)
                 | Action::ToggleBuriedIncludeH
+                | Action::PickBuried(..)
+                | Action::UseBuriedSelection
+                | Action::ExcludeBuriedPicks(..)
+                | Action::ResetBuriedPicks
+                | Action::SetSolidAngleMode(..)
+                | Action::ToggleSolidShadow
+                | Action::AlignSolidAngle { .. }
+                | Action::ToggleTolmanCone
+                | Action::AlignTolmanCone
+                | Action::SetTolmanObserved(..)
                 | Action::SnapshotReferenceOverlay
                 | Action::ImportReferenceOverlay
                 | Action::SetReferenceFromFrame0

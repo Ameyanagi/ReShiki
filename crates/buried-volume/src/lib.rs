@@ -1,7 +1,8 @@
-//! Numerical kernels for the Studio buried volume inspector and viewport.
+//! Numerical kernels for Studio's buried volume and solid angle views.
 //! The sampled percentages and depth map share exactly the same grid.
 #![forbid(unsafe_code)]
 
+pub mod solid;
 pub mod surface;
 
 const N: usize = 33;

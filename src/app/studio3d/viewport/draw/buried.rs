@@ -1,12 +1,16 @@
-//! Translucent ligand surfaces clipped to the %Vbur sphere. The overlay
+//! Clipped buried volume or angular shadows on a sphere. The overlay
 //! never changes the molecular scene, atom picking or exports.
 use super::super::ShadedPose;
 use super::{
     Color, Frame, Path, Point, Projection, Rectangle, Size, Stroke, add3, canvas, scale3, sub3,
 };
-use crate::app::studio3d::{analyze::BuriedVolumeResult, structure::dot3};
+use crate::app::studio3d::{
+    analyze::BuriedVolumeResult,
+    solid::{DISPLAY_RADIUS, SolidAngle},
+    structure::dot3,
+};
 use iced::widget::image::Handle;
-use reshiki_buried_volume::surface::Probe;
+use reshiki_buried_volume::surface::{Contents, Probe};
 use std::{
     cell::RefCell,
     sync::{Arc, Weak},
@@ -15,8 +19,15 @@ use std::{
 #[derive(Default)]
 pub(in super::super) struct State(RefCell<Option<Surface>>);
 
+pub(super) enum Overlay<'a> {
+    Volume(&'a Arc<BuriedVolumeResult>),
+    Shadow(&'a Arc<SolidAngle>),
+}
+
 struct Surface {
-    source: Weak<BuriedVolumeResult>,
+    // The weak key only identifies the cached analysis. Do not retain
+    // its grid or shadows after Studio replaces the result.
+    source: Weak<dyn std::any::Any>,
     pose: u64,
     arcs: [Vec<(Point, Point)>; 2],
     image: Handle,
@@ -26,15 +37,18 @@ impl State {
     pub(super) fn draw(
         &self,
         [frame, guides]: [&mut Frame; 2],
-        volume: &Arc<BuriedVolumeResult>,
+        overlay: Overlay<'_>,
         projection: &Projection,
         pose: &ShadedPose,
         dark: bool,
         draw_model: impl FnOnce(&mut Frame),
     ) {
-        let r = volume.sphere_radius_a;
+        let (point, r, axes) = match overlay {
+            Overlay::Volume(v) => (v.origin, v.sphere_radius_a, v.axes),
+            Overlay::Shadow(s) => (s.origin, DISPLAY_RADIUS, s.axes),
+        };
         let camera = projection.camera;
-        let center = camera.rotate_vec(sub3(volume.origin, projection.scene.center));
+        let center = camera.rotate_vec(sub3(point, projection.scene.center));
         let origin = projection.project_world(projection.scene.center).0;
         let px = projection.pixels_per_angstrom(0.) as f32;
 
@@ -57,7 +71,10 @@ impl State {
         if !rect.intersects(&Rectangle::with_size(frame.size())) {
             return draw_model(frame);
         }
-        let source = Arc::downgrade(volume);
+        let source: Weak<dyn std::any::Any> = match overlay {
+            Overlay::Volume(v) => Arc::<BuriedVolumeResult>::downgrade(v),
+            Overlay::Shadow(s) => Arc::<SolidAngle>::downgrade(s),
+        };
         let mut cached = self.0.borrow_mut();
         let surface = if let Some(surface) = cached
             .as_ref()
@@ -75,12 +92,24 @@ impl State {
                 inv_camera: projection.camera_distance().map_or(0., f64::recip),
                 dark,
             };
+            let mut ligands;
+            let shadow;
+            let contents = match overlay {
+                Overlay::Volume(v) => {
+                    ligands = v
+                        .ligands
+                        .iter()
+                        .map(|&(offset, r2)| (add3(center, camera.rotate_vec(offset)), r2));
+                    Contents::Volume(&mut ligands)
+                }
+                Overlay::Shadow(s) => {
+                    shadow = s.coverage.rotated(|normal| camera.rotate_vec(normal));
+                    Contents::Shadow(&shadow)
+                }
+            };
             let (texture, depth) = probe.render_while(
                 512,
-                &mut volume
-                    .ligands
-                    .iter()
-                    .map(|&(offset, r2)| (add3(center, camera.rotate_vec(offset)), r2)),
+                contents,
                 pose.occluders.as_deref().unwrap_or_default(),
                 || draw_model(frame),
             );
@@ -88,7 +117,7 @@ impl State {
 
             // Solid arcs on the near hemisphere, faint dashes on the far
             // side. An atom outside the sphere can hide both.
-            let [east, north, z] = volume.axes.map(|axis| camera.rotate_vec(axis));
+            let [east, north, z] = axes.map(|axis| camera.rotate_vec(axis));
             let mut arcs: [Vec<(Point, Point)>; 2] = Default::default();
             for (u, v) in [(east, z), (north, z), (east, north)] {
                 let mut previous = None;
@@ -325,7 +354,7 @@ mod tests {
             let mut guides = Frame::new(&renderer, size);
             state.draw(
                 [&mut frame, &mut guides],
-                vp.buried_volume.as_ref().unwrap(),
+                Overlay::Volume(vp.buried_volume.as_ref().unwrap()),
                 &projection,
                 &vp.shaded_pose(&viewport, &projection.scene).unwrap(),
                 false,

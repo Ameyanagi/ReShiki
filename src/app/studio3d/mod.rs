@@ -1,5 +1,6 @@
 //! Studio tabs, undo history and action dispatch for molecular and crystal editing.
 mod analyze;
+mod buried;
 pub(super) mod cif;
 mod cluster;
 mod compute;
@@ -12,8 +13,10 @@ mod jobs;
 mod particles;
 mod persistence;
 mod polymer;
+mod solid;
 mod structure;
 mod surface;
+mod tolman;
 mod transfer;
 mod view;
 mod viewport;
@@ -25,6 +28,8 @@ mod orbital;
 use super::document_tab::{DocumentTab, TabId};
 use super::{App, Message};
 pub use analyze::TrajectoryPlotMode;
+pub use buried::BuriedPick;
+use buried::Contributors;
 use cluster::PendingCluster;
 pub use cluster::TransformAxis;
 use compute::{
@@ -421,7 +426,7 @@ pub enum Action {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SavedInput(TabId, Result<Option<PathBuf>, String>),
     SavedStudioDoc(TabId, u64, Result<Option<StudioSave>, String>),
-    // Analyze tab: Sterimol, Buried Volume, Structure Overlay & Trajectory Analysis
+    // Analyze tab: steric descriptors, structure overlay and trajectories
     SetSterimolFromSelection,
     SwapSterimolAxis,
     ToggleSterimolAxes,
@@ -432,6 +437,18 @@ pub enum Action {
     SetBuriedRadius(f64),
     SlideBuriedRadius(f64),
     ToggleBuriedIncludeH,
+    PickBuried(Option<BuriedPick>),
+    UseBuriedSelection,
+    ExcludeBuriedPicks(bool),
+    ResetBuriedPicks,
+    SetSolidAngleMode(bool),
+    ToggleSolidShadow,
+    AlignSolidAngle {
+        back: bool,
+    },
+    ToggleTolmanCone,
+    AlignTolmanCone,
+    SetTolmanObserved(bool),
     SnapshotReferenceOverlay,
     ImportReferenceOverlay,
     ImportedReferenceOverlay(TabId, Result<Option<persistence::StudioImport>, String>),
@@ -631,6 +648,7 @@ struct StudioSnapshot {
     selection: Vec<usize>,
     sterimol_axis: Option<(usize, usize)>,
     buried_center_atom: Option<usize>,
+    buried_contributors: Option<Contributors>,
     state_id: u64,
     geometry_state_id: u64,
 }
@@ -815,9 +833,15 @@ pub(super) struct Studio {
     sterimol_axis: Option<(usize, usize)>,
     show_sterimol_axes: bool,
     buried_center_atom: Option<usize>,
+    buried_contributors: Option<Contributors>,
+    buried_pick: Option<BuriedPick>,
     buried_radius_a: f64,
     buried_include_h: bool,
     show_buried_volume: bool,
+    solid_angle_mode: bool,
+    show_solid_shadow: bool,
+    show_tolman_cone: bool,
+    tolman_observed: bool,
     reference_overlay: Option<analyze::ReferenceOverlay>,
     reference_overlay_rev: u64,
     show_reference_overlay: bool,
@@ -1267,9 +1291,15 @@ impl Studio {
             sterimol_axis: None,
             show_sterimol_axes: false,
             buried_center_atom: None,
+            buried_contributors: None,
+            buried_pick: None,
             buried_radius_a: 3.5,
             buried_include_h: true,
             show_buried_volume: false,
+            solid_angle_mode: false,
+            show_solid_shadow: false,
+            show_tolman_cone: false,
+            tolman_observed: false,
             reference_overlay: None,
             reference_overlay_rev: 0,
             show_reference_overlay: true,
@@ -1385,6 +1415,7 @@ impl Studio {
             selection: self.selection.clone(),
             sterimol_axis: self.sterimol_axis,
             buried_center_atom: self.buried_center_atom,
+            buried_contributors: self.active_contributors().cloned(),
             state_id: self.state_id,
             geometry_state_id: self.geometry_state_id,
         }
@@ -1478,6 +1509,7 @@ impl Studio {
         {
             self.sterimol_axis = snap.sterimol_axis;
             self.buried_center_atom = snap.buried_center_atom;
+            self.buried_contributors = snap.buried_contributors;
         }
         self.structure = snap.structure;
         self.active_preset = snap.active_preset;
@@ -1766,6 +1798,8 @@ impl Studio {
         if !before.structure.same_atom_order(&self.structure) {
             self.sterimol_axis = None;
             self.buried_center_atom = None;
+            self.buried_contributors = None;
+            self.buried_pick = None;
         }
         self.push_undo_snapshot(before);
         self.allocate_state_id(structure_changed);
@@ -1827,6 +1861,8 @@ impl Studio {
         self.selection.clear();
         self.sterimol_axis = None;
         self.buried_center_atom = None;
+        self.buried_contributors = None;
+        self.buried_pick = None;
         self.bond_anchor = None;
         self.hover = None;
         self.select_input_file(0);
@@ -2160,14 +2196,15 @@ impl App {
         let active = self.tab.id;
         let mut restore_focus = false;
         for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
-            if let Some(studio) = &mut tab.studio3d
-                && matches!(
+            if let Some(studio) = &mut tab.studio3d {
+                studio.set_buried_pick(None);
+                if matches!(
                     studio.periodic_picker_opener,
                     Some(particles::TABLE_ID | "studio3d-build-table")
-                )
-            {
-                studio.periodic_picker_opener = None;
-                restore_focus |= tab.id == active;
+                ) {
+                    studio.periodic_picker_opener = None;
+                    restore_focus |= tab.id == active;
+                }
             }
         }
         restore_focus
@@ -2345,6 +2382,9 @@ impl App {
                     if studio.periodic_picker_opener.is_some() {
                         return Some(self.studio3d_action(Action::SetPeriodicPicker(None)));
                     }
+                    if studio.buried_pick.is_some() && studio.context_menu.is_none() {
+                        return Some(self.studio3d_action(Action::PickBuried(None)));
+                    }
                     let had_overlay_or_sel = studio.context_menu.is_some()
                         || studio.bond_anchor.is_some()
                         || !studio.selection.is_empty();
@@ -2469,6 +2509,7 @@ impl App {
         // The old inspector no longer owns a slider release. Keep its last
         // accepted value, ending any preview and its Undo group here.
         studio.active_slider = None;
+        studio.set_buried_pick(None);
         studio.hover = None;
         studio.context_menu = None;
         if studio.dragging_snapshot.is_some() {
@@ -2815,30 +2856,52 @@ impl App {
                 }
                 Task::none()
             }
-            Action::FitCamera | Action::AlignBuriedVolume => {
+            Action::FitCamera
+            | Action::AlignBuriedVolume
+            | Action::AlignTolmanCone
+            | Action::AlignSolidAngle { .. } => {
                 let width = self.studio_inspector_width();
                 if let Some(studio) = &mut self.tab.studio3d {
                     handle_studio_local_action(studio, action);
-                    if studio.page == InspectorPage::Analyze && studio.show_buried_volume {
+                    if studio.page == InspectorPage::Analyze
+                        && (studio.show_tolman_cone
+                            || if studio.solid_angle_mode {
+                                studio.show_solid_shadow
+                            } else {
+                                studio.show_buried_volume
+                            })
+                    {
                         studio.fit_whole_cell();
                         let vp = view::viewport(
                             studio,
                             self.tab.doc.canvas_theme,
                             self.tab.doc.color_theme,
                         );
-                        if let Some(vb) = &vp.buried_volume {
-                            // Fit both the model and the sphere, including an off-center site.
-                            let corners: [_; 8] = std::array::from_fn(|i| {
-                                let offset = [1, 2, 4].map(|mask| {
-                                    if i & mask == 0 {
-                                        -vb.sphere_radius_a
-                                    } else {
-                                        vb.sphere_radius_a
-                                    }
-                                });
-                                add3(vb.origin, studio.camera.unrotate_vec(offset))
-                            });
-                            studio.camera = vp.fit_preview(studio.viewport_size, &corners);
+                        // Fit both analysis guides along with the model, including
+                        // an off-center site or a virtual metal beyond the ligand.
+                        let mut guides = Vec::new();
+                        if let Some((origin, radius)) = vp
+                            .buried_volume
+                            .as_ref()
+                            .map(|vb| (vb.origin, vb.sphere_radius_a))
+                            .or_else(|| {
+                                vp.solid_angle
+                                    .as_ref()
+                                    .map(|angle| (angle.origin, solid::DISPLAY_RADIUS))
+                            })
+                        {
+                            guides.extend((0..8).map(|i| {
+                                let offset = [1, 2, 4]
+                                    .map(|mask| if i & mask == 0 { -radius } else { radius });
+                                add3(origin, studio.camera.unrotate_vec(offset))
+                            }));
+                        }
+                        if let Some(cone) = &vp.tolman_cone {
+                            guides.push(cone.apex);
+                            guides.extend_from_slice(&cone.rim);
+                        }
+                        if !guides.is_empty() {
+                            studio.camera = vp.fit_preview(studio.viewport_size, &guides);
                         }
                     } else if let Some(positions) = studio
                         .pending_cluster
@@ -3344,7 +3407,7 @@ impl App {
                 // Selecting an atom rebuilds the measurement controls. Keep the
                 // number field ready for the next endpoint after Return or Pick.
                 if matches!(other, Action::SelectAtomFromList(_))
-                    && studio.tool == Tool::Measure
+                    && (studio.tool == Tool::Measure || studio.buried_pick.is_some())
                     && !studio.measurement_atom.is_empty()
                 {
                     result_focus = Some("studio3d-measure-number".to_owned());
@@ -3552,6 +3615,36 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         }
         action => action,
     };
+    // Picking contributors borrows atom clicks without changing the active
+    // editing tool or the ordinary selection. Drags still turn the model.
+    if let Some(kind) = studio.buried_pick {
+        match &action {
+            Action::Viewport(
+                ViewportEvent::ClickAtom { index, .. }
+                | ViewportEvent::DoubleClickAtom { index, .. },
+            )
+            | Action::SelectAtomFromList(index) => {
+                studio.pick_contributor(*index, kind);
+                studio.measurement_atom.clear();
+                return;
+            }
+            Action::Viewport(ViewportEvent::ClickEmpty { .. }) => {
+                studio.set_buried_pick(None);
+                studio.status = "Finished picking atoms".into();
+                return;
+            }
+            Action::SelectPage(_)
+            | Action::SetTool(_)
+            | Action::ToggleSection("Molecular & Steric Descriptors")
+            | Action::Undo
+            | Action::Redo
+            | Action::ClearSelection
+            | Action::Viewport(ViewportEvent::ContextMenu { .. }) => {
+                studio.set_buried_pick(None);
+            }
+            _ => {}
+        }
+    }
     // Keyboard, tool rail, context menu and viewport commands share the same
     // boundary. Selection, measurement and camera navigation remain available.
     if studio.previewing() {
@@ -3705,6 +3798,8 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         if atom_identities_changed {
             studio.sterimol_axis = None;
             studio.buried_center_atom = None;
+            studio.buried_contributors = None;
+            studio.buried_pick = None;
             // Keep the substrate title useful after removing the starter CO,
             // even if a different adsorbate is placed later.
             let s = &mut studio.structure;
@@ -5156,15 +5251,64 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::ToggleSterimolAxes => {
             studio.show_sterimol_axes = !studio.show_sterimol_axes;
         }
+        Action::SetSolidAngleMode(solid) => {
+            studio.solid_angle_mode = solid;
+            studio.status = if solid {
+                "Solid angle · Unscaled radii · No distance cutoff"
+            } else {
+                "Buried volume · Scaled radii inside the probe"
+            }
+            .into();
+        }
+        Action::ToggleSolidShadow => {
+            studio.show_solid_shadow = !studio.show_solid_shadow;
+        }
+        Action::AlignSolidAngle { back } => {
+            if let Ok(angle) = studio.solid_angle_result() {
+                let [_, north, forward] = angle.axes;
+                studio
+                    .camera
+                    .look_with_up(if back { forward.map(|v| -v) } else { forward }, north);
+                studio.solid_angle_mode = true;
+                studio.show_solid_shadow = true;
+                studio.fit_whole_cell();
+                studio.status = if back {
+                    "Showing the back hemisphere"
+                } else {
+                    "Showing the front hemisphere"
+                }
+                .into();
+            }
+        }
+        Action::ToggleTolmanCone => {
+            studio.show_tolman_cone = !studio.show_tolman_cone;
+        }
+        Action::SetTolmanObserved(observed) => {
+            studio.tolman_observed = observed;
+            studio.status = if observed {
+                "Using the measured metal–phosphorus distance"
+            } else {
+                "Using the standard 2.28 Å distance"
+            }
+            .into();
+        }
+        Action::AlignTolmanCone => {
+            if let Some(Ok(cone)) = studio.tolman_cone() {
+                studio.camera.look_with_up(cone.side, cone.axis);
+                studio.show_tolman_cone = true;
+                studio.fit_whole_cell();
+                studio.status = "View aligned with the cone axis".into();
+            }
+        }
         Action::SetBuriedCenterAtom(idx) => {
             if idx < studio.structure.atoms.len() {
                 studio.buried_center_atom = Some(idx);
-                studio.status = format!("Set %Vbur center to atom #{}", idx + 1);
+                studio.status = format!("Set analysis center to atom #{}", idx + 1);
             }
         }
         Action::UnpinBuriedCenter => {
             studio.buried_center_atom = None;
-            studio.status = "Buried volume follows the first selected atom".into();
+            studio.status = "Center follows the first selected atom".into();
         }
         Action::ToggleBuriedVolume => {
             studio.show_buried_volume = !studio.show_buried_volume;
@@ -5173,6 +5317,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(vb) = studio.buried_volume_result() {
                 let [_, north, toward_viewer] = vb.axes;
                 studio.camera.look_with_up(toward_viewer, north);
+                studio.solid_angle_mode = false;
                 studio.show_buried_volume = true;
                 studio.fit_whole_cell();
                 studio.status = format!(
@@ -5188,6 +5333,37 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.active_slider = Some(SliderKind::BuriedRadius);
             }
             studio.buried_radius_a = r.clamp(2.0, 6.0);
+        }
+        Action::PickBuried(kind) => {
+            studio.set_buried_pick(kind);
+            studio.measurement_atom.clear();
+            studio.status = match kind {
+                Some(BuriedPick::Ligand) => "Click an atom to toggle its ligand · Esc to finish",
+                Some(BuriedPick::Atom) => "Click atoms to add or remove them · Esc to finish",
+                None => "Finished picking atoms",
+            }
+            .into();
+        }
+        Action::UseBuriedSelection => studio.use_buried_selection(),
+        Action::ExcludeBuriedPicks(exclude) => {
+            if let Some(group) = &mut studio.buried_contributors {
+                group.exclude = exclude;
+                let label = if exclude {
+                    "Excluding"
+                } else {
+                    "Including only"
+                };
+                studio.status = if group.count == 0 {
+                    "Using all surrounding atoms until you pick a site".into()
+                } else {
+                    format!("{label} {} picked", group.count)
+                };
+            }
+        }
+        Action::ResetBuriedPicks => {
+            studio.buried_pick = None;
+            studio.buried_contributors = None;
+            studio.status = "Using all surrounding atoms".into();
         }
         Action::ToggleBuriedIncludeH => {
             studio.buried_include_h = !studio.buried_include_h;

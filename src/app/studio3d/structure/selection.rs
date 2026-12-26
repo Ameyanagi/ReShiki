@@ -3,6 +3,17 @@ use super::{Lattice, SmartSelectKind, Structure, bfs_component, dot3, is_metal_e
 use std::collections::{HashMap, HashSet, VecDeque};
 
 impl Structure {
+    /// The component containing the picked atom with all metal contacts
+    /// and the measurement center cut. This works for chelates and for
+    /// imported structures without explicit metal-to-ligand bonds.
+    pub(in super::super) fn buried_ligand(&self, seed: usize, center: usize) -> Vec<usize> {
+        let mut graph = self.nonmetal_adjacency(self.with_displayed_bonds().adjacency());
+        for neighbors in &mut graph {
+            neighbors.retain(|&i| i != center);
+        }
+        bfs_component(&graph, seed, None).into_iter().collect()
+    }
+
     /// Smart Selection: select chemical groups, ligands, rings, molecules, slab layers,
     /// adsorbates, or topological shells from the current ordered selection seed.
     pub(in super::super) fn smart_select(
