@@ -4116,6 +4116,114 @@ fn standalone_studio_sends_to_last_drawing_and_keeps_the_other_one_clean() {
     assert!(!app.strip().find(|t| t.id == first).unwrap().dirty());
 }
 
+fn linked_chain() -> (App, [u64; 4]) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let ids = [(0., "C"), (42., "C"), (84., "C"), (126., "O")]
+        .map(|(x, element)| app.tab.doc.add_atom(element, Point::new(x, 0.)));
+    for pair in ids.windows(2) {
+        app.tab.doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    (app, ids)
+}
+
+#[test]
+fn edit_in_3d_follows_the_picked_bond_instead_of_the_previous_atom() {
+    use crate::{app::Message, canvas::Edit};
+    let (mut app, [a, b, c, oxygen]) = linked_chain();
+    let drawing = app.tab.id;
+    app.set_selection(vec![oxygen]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let linked = app.tab.id;
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(Message::Canvas(Edit::ContextMenu {
+        position: iced::Point::new(120., 120.),
+        at: Point::new(21., 0.),
+        selected: vec![a, b],
+        hit: vec![a, b],
+    }));
+    assert!(app.selected_bond().is_some());
+    let edit = app.main_context_menu_action("Edit in 3D").unwrap();
+    let _ = app.update(edit);
+    assert_eq!(app.tab.id, linked);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    let sources = s
+        .selection
+        .iter()
+        .map(|&i| s.structure.atoms[i].source)
+        .collect::<Vec<_>>();
+    assert_eq!(sources, [Some(a), Some(b)]);
+    let length = s
+        .structure
+        .measure_distance(s.selection[0], s.selection[1])
+        .unwrap();
+    assert_eq!(s.bond_length_input, format!("{length:.3}"));
+    let _ = app.update(Message::Delete);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    let left = s
+        .structure
+        .atoms
+        .iter()
+        .filter_map(|a| a.source)
+        .collect::<Vec<_>>();
+    assert_eq!(left, [c, oxygen]);
+}
+
+#[test]
+fn missing_drawing_pick_clears_the_previous_studio_selection() {
+    let (mut app, [a, b, _, oxygen]) = linked_chain();
+    let drawing = app.tab.id;
+    app.set_selection(vec![b]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let linked = app.tab.id;
+    let _ = app.studio3d_action(Action::DeleteSelected);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    let before = s.structure.clone();
+    let last = s
+        .structure
+        .atoms
+        .iter()
+        .position(|x| x.source == Some(oxygen))
+        .unwrap();
+    for pick in [vec![b], vec![a, b]] {
+        let _ = app.studio3d_action(Action::SelectAtomFromList(last));
+        app.select_tab(app.tab_index(drawing).unwrap());
+        app.set_selection(pick);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert_eq!(app.tab.id, linked);
+        let s = app.tab.studio3d.as_ref().unwrap();
+        assert!(s.selection.is_empty());
+        assert!(s.status.contains("no longer"));
+        let _ = app.studio3d_action(Action::DeleteSelected);
+        assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, before);
+    }
+}
+
+#[test]
+fn edit_in_3d_distinguishes_a_picked_bond_from_a_whole_molecule() {
+    use crate::{app::Message, canvas::Edit};
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    let _ = app.update(Message::Canvas(Edit::SelectBond(b, a, Point::new(21., 0.))));
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    let sources = s
+        .selection
+        .iter()
+        .map(|&i| s.structure.atoms[i].source)
+        .collect::<Vec<_>>();
+    assert_eq!(sources, [Some(b), Some(a)]);
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.set_selection(vec![a, b]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().selection, [0]);
+}
+
 #[test]
 fn edit_in_3d_resumes_the_linked_session_before_and_after_send() {
     let (mut app, _) = App::new();

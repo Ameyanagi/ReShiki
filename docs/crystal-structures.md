@@ -225,9 +225,11 @@ In Properties, **Edit in 3D** stays below the tabs as you scroll, whether
 the molecule is shown in 2D, 3D or both.
 
 Choose **Edit in 3D** again to return to the same linked tab with its
-constraints, calculations and Undo history intact. Selecting one atom
-in the drawing also selects it in Studio if it still exists. A changed
-source opens separately so you can keep working on either version.
+constraints, calculations and Undo history intact. Picking an atom, a
+bond or part of the molecule in the drawing selects the matching atoms
+in Studio. If any are missing, Studio clears the selection. Opening a
+3D frame or a whole molecule keeps your previous Studio selection.
+A changed source opens separately so you can keep working on either version.
 Studio starts in Select mode when you return through the drawing.
 The header switch takes you between a drawing and its linked Studio tab.
 If several Studio tabs link to the drawing, it prefers the last Studio tab

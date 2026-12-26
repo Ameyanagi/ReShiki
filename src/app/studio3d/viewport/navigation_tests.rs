@@ -85,6 +85,47 @@ fn compact_slab_fit_keeps_the_repeated_cell_between_the_controls() {
 }
 
 #[test]
+fn reopening_a_picked_drawing_atom_reveals_it_without_resetting_the_camera() {
+    use crate::app::App;
+    use reshiki::document::Point as World;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let c = app.tab.doc.add_atom("C", World::default());
+    let o = app.tab.doc.add_atom("O", World::new(42., 0.));
+    app.tab.doc.add_bond(c, o, 1, "plain");
+    app.set_selection(vec![c]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let linked = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let size = Size::new(580., 410.);
+    studio.viewport_size = size;
+    studio.camera.pan = [1500., -1400.];
+    studio.camera.zoom = 2.5;
+    let original = studio.camera;
+    let mut previous = None;
+    for _ in 0..2 {
+        app.select_tab(app.tab_index(drawing).unwrap());
+        app.set_selection(vec![o]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert_eq!(app.tab.id, linked);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        let vp = view::viewport(studio, CanvasTheme::Light, ColorTheme::default());
+        let projection = vp
+            .projection(&ViewportState::default(), Rectangle::with_size(size), false)
+            .unwrap();
+        let (point, _, _) = projection.atom_screen(studio.selection[0]).unwrap();
+        assert!(fit_area(size).contains(point), "oxygen at {point:?}");
+        assert_eq!(studio.camera.zoom, original.zoom);
+        assert_eq!(studio.camera.rotation, original.rotation);
+        if let Some(camera) = previous {
+            assert_eq!(studio.camera, camera);
+        }
+        previous = Some(studio.camera);
+    }
+}
+
+#[test]
 fn scrolling_keeps_the_target_under_the_pointer_in_a_panned_view() {
     for (preset, repeat, size) in [
         (Preset::Caffeine, [1; 3], Size::new(940., 730.)),

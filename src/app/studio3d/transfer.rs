@@ -175,15 +175,34 @@ impl LinkedModel {
 }
 
 impl Studio {
-    fn select_drawing_atom(&mut self, picked: Option<u64>) {
-        if let Some(id) = picked
-            && let Some(index) = self
+    fn select_drawing_atoms(&mut self, picked: &[u64]) {
+        let indices = match picked {
+            [] => return,
+            [id] => self
                 .structure
                 .atoms
                 .iter()
-                .position(|a| a.source == Some(id))
-        {
-            self.select_atom(index);
+                .position(|a| a.source == Some(*id))
+                .map(|i| vec![i]),
+            _ => {
+                // The pick order determines the bond direction and measurement order.
+                let sources: HashMap<_, _> = self
+                    .structure
+                    .atoms
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, atom)| Some((atom.source?, i)))
+                    .collect();
+                picked.iter().map(|id| sources.get(id).copied()).collect()
+            }
+        };
+        if let Some(indices) = indices {
+            self.selection = indices;
+            self.sync_selection_inputs();
+        } else {
+            // Never leave a previous or partial pick armed for Delete.
+            self.selection.clear();
+            self.status = "The drawing selection is no longer in Studio".into();
         }
     }
 
@@ -464,9 +483,17 @@ impl App {
                 .and_then(|(_, index)| *index)
                 .or_else(|| (self.tab.selected.is_empty() && !doc.models.is_empty()).then_some(0))
         };
-        let picked = match self.tab.selected.as_slice() {
-            [id] if clicked.is_none() && self.selected_model_view().is_none() => Some(*id),
-            _ => None,
+        // Reopening a frame or the entire molecule resumes Studio's selection.
+        // An explicitly picked bond still counts on a two-atom molecule.
+        let picked = if selection.as_ref().is_some_and(|(ids, _)| {
+            self.selected_model_view().is_none()
+                && (self.tab.selected.len() == 1
+                    || self.tab.selected.len() < ids.len()
+                    || self.selected_bond().is_some())
+        }) {
+            self.tab.selected.clone()
+        } else {
+            Vec::new()
         };
         // Resume an Edit in 3D session without losing constraints, history
         // or calculations. Standalone Studio documents stay independent.
@@ -495,7 +522,18 @@ impl App {
                 // resume placement or deletion on the next viewport click.
                 studio.tool = super::Tool::Select;
                 studio.bond_anchor = None;
-                studio.select_drawing_atom(picked);
+                studio.select_drawing_atoms(&picked);
+                if !picked.is_empty()
+                    && !studio.selection.is_empty()
+                    && let Some(pan) = super::view::viewport(
+                        studio,
+                        self.tab.doc.canvas_theme,
+                        self.tab.doc.color_theme,
+                    )
+                    .drawing_pick_pan(studio.viewport_size)
+                {
+                    studio.camera.pan = pan;
+                }
             }
             return;
         }
@@ -582,7 +620,7 @@ impl App {
             copied_sites: HashMap::new(),
             copied_wedges: Vec::new(),
         });
-        studio.select_drawing_atom(picked);
+        studio.select_drawing_atoms(&picked);
         self.add_tab();
         self.tab.studio3d = Some(Box::new(studio));
     }

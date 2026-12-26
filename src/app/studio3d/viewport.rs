@@ -950,6 +950,42 @@ impl Viewport<'_> {
         Some(pose)
     }
 
+    /// When returning from the drawing, keep the current camera unless
+    /// the picked atoms are outside the part of the canvas clear of controls.
+    pub(super) fn drawing_pick_pan(&self, size: Size) -> Option<[f32; 2]> {
+        if self.camera.zoom <= 1. && self.camera.pan == [0.; 2] {
+            return None;
+        }
+        let scene = self.ensure_scene(&ViewportState::default(), false)?;
+        let projection = Projection::new(scene, Rectangle::with_size(size), self.camera);
+        let area = fit_area(size);
+        let mut points = self
+            .selection
+            .iter()
+            .filter_map(|&i| Some(projection.project_world(self.atom_xyz(i)?).0));
+        let first = points.next()?;
+        let (mut lo, mut hi) = (first, first);
+        for p in points {
+            lo.x = lo.x.min(p.x);
+            lo.y = lo.y.min(p.y);
+            hi.x = hi.x.max(p.x);
+            hi.y = hi.y.max(p.y);
+        }
+        if area.contains(lo) && area.contains(hi) {
+            return None;
+        }
+        // At high zoom a whole bond may not fit. Keep its first pick in view.
+        let target = if hi.x - lo.x <= area.width && hi.y - lo.y <= area.height {
+            Point::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5)
+        } else if area.contains(first) {
+            return None;
+        } else {
+            first
+        };
+        let delta = area.center() - target;
+        Some([self.camera.pan[0] + delta.x, self.camera.pan[1] + delta.y])
+    }
+
     // Fit is explicit. Selecting another site or rotating the molecule
     // must never move the camera to follow a changing group preview.
     pub(super) fn fit_preview(&self, size: Size, positions: &[[f64; 3]]) -> Camera3d {
