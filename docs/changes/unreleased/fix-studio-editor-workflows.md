@@ -10,6 +10,8 @@ issues: []
 - Studio documents keep calculation input settings. Replacing a structure clears results from the previous molecule, and Undo restores its charge and spin settings.
 - Switching between **2D**, **3D** and **Both** keeps the display buttons in keyboard reach. Hovering over a selected 3D model reuses its frame and the last pointer hit.
 - **Edit in 3D** stays visible below the Properties tabs while you scroll in 2D, 3D and Both views.
+- **Edit in 3D** follows a picked atom or bond into Studio. If a picked atom was deleted there, Studio clears the old selection before you can edit the wrong atom.
+- The Properties panel reuses molecule and crystal information across rows while drawing the inspector.
 - Updating a drawing from Studio brings an offscreen selection back into view and preserves a visible close-up.
 - In Studio, drawing commands such as **Import SVG**, **Paste Picture** and drawing exports now tell you to switch to a drawing tab.
 - The header switch returns to the linked drawing or Studio tab even after you visit another molecule.

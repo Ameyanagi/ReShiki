@@ -43,6 +43,10 @@ pub(crate) struct Key {
 pub(super) struct ViewSelection {
     model: std::cell::OnceCell<Option<(Vec<u64>, Option<usize>)>>,
     frame: std::cell::OnceCell<Option<u64>>,
+    pub(super) property_target: std::cell::OnceCell<Option<Vec<u64>>>,
+    pub(super) selected_atoms: std::cell::OnceCell<Vec<u64>>,
+    pub(super) chemical_atoms: std::cell::OnceCell<Vec<u64>>,
+    pub(super) special_scope: std::cell::OnceCell<bool>,
 }
 
 #[cfg(test)]
@@ -434,7 +438,12 @@ impl App {
                 job.current == self.model_key()
                     && (job.target.is_some() || ids.len() == atoms.len())
                     && !atoms.is_empty()
-                    && atoms.iter().all(|id| ids.contains(id))
+                    // The normal selection and job share drawing order. A rebuild
+                    // can also target a subset, for example after an attachment.
+                    && (ids == atoms || {
+                        let members: std::collections::HashSet<_> = ids.iter().copied().collect();
+                        atoms.iter().all(|id| members.contains(id))
+                    })
             })
             .map(|job| {
                 job.target

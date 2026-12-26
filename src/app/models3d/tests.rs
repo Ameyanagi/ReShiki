@@ -622,6 +622,12 @@ fn cancelling_and_stale_results_say_so() {
     let (mut app, atoms, _) = drawing();
     show(&mut app, Display::ThreeD);
     assert_eq!(app.pending(&atoms), Some(Display::ThreeD));
+    let mut reversed = atoms.clone();
+    reversed.reverse();
+    assert_eq!(app.pending(&reversed), Some(Display::ThreeD));
+    assert_eq!(app.pending(&atoms[..1]), None);
+    reversed[0] = app.tab.doc.atoms[3].id;
+    assert_eq!(app.pending(&reversed), None);
     show(&mut app, Display::TwoD);
     assert!(app.tab.model_job.is_none());
     assert!(app.status.contains("canceled"), "{}", app.status);

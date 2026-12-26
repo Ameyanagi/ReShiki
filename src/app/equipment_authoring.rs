@@ -324,6 +324,8 @@ impl App {
             && self.updates.idle()
             && !self.tab.drawing_edit_active()
             && self.tab.cycle_inputs.proposal.is_none()
+            && !self.tab.doc.graphics.is_empty()
+            && !self.tab.selected.is_empty()
             && Draft::from_selection(&self.tab.doc, &self.tab.selected).is_ok()
     }
 

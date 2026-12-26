@@ -704,10 +704,15 @@ impl App {
         if self.tab.selected.is_empty() {
             return None;
         }
+        let selected = || reshiki::editing::analysis_atoms(&self.tab.doc, &self.tab.selected);
+        let atoms = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => view.selected_atoms.get_or_init(selected).clone(),
+            None => selected(),
+        };
         Some(PropertyKey {
             revision: self.tab.revision,
             epoch: self.tab.file_epoch,
-            atoms: reshiki::editing::analysis_atoms(&self.tab.doc, &self.tab.selected),
+            atoms,
         })
     }
 
@@ -731,18 +736,24 @@ impl App {
     }
 
     fn whole_property_key(&self) -> PropertyKey {
-        PropertyKey {
-            revision: self.tab.revision,
-            epoch: self.tab.file_epoch,
-            // Illustration molecules are pictures, not part of the chemistry.
-            atoms: self
-                .tab
+        // Illustration molecules are pictures, not part of the chemistry.
+        let chemical = || {
+            self.tab
                 .doc
                 .atoms
                 .iter()
                 .filter(|a| a.purpose.is_chemical())
                 .map(|a| a.id)
-                .collect(),
+                .collect()
+        };
+        let atoms = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => view.chemical_atoms.get_or_init(chemical).clone(),
+            None => chemical(),
+        };
+        PropertyKey {
+            revision: self.tab.revision,
+            epoch: self.tab.file_epoch,
+            atoms,
         }
     }
 
@@ -1719,11 +1730,13 @@ impl App {
             if whole {
                 return self.whole_property_key().atoms;
             }
+            let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
             self.tab
-                .selected
+                .doc
+                .atoms
                 .iter()
-                .copied()
-                .filter(|id| self.tab.doc.atom(*id).is_some())
+                .filter(|a| selected.contains(&a.id))
+                .map(|a| a.id)
                 .collect::<Vec<_>>()
         });
         // Ordinary molecules beside a crystal keep their chemistry analysis, and
@@ -1737,7 +1750,9 @@ impl App {
                     .style(muted_text)
             ]
             .spacing(8);
-            for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &ids) {
+            for note in reshiki::models3d::crystal::import_notes_with(&self.tab.doc, &ids, |i| {
+                self.model_stale(i)
+            }) {
                 body = body.push(text(note).size(11).style(muted_text));
             }
             return container(body).padding(10).into();
@@ -1824,7 +1839,9 @@ impl App {
         }
         let scope = self.property_request_key().atoms;
         if !(whole && scope.is_empty()) {
-            for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &scope) {
+            for note in reshiki::models3d::crystal::import_notes_with(&self.tab.doc, &scope, |i| {
+                self.model_stale(i)
+            }) {
                 body = body.push(text(note).size(11).style(muted_text));
             }
         }
