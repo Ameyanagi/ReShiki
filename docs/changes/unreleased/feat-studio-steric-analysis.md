@@ -6,14 +6,19 @@ issues: []
 - In 3D Studio, open **Analyze** to map buried volume around an atom. **Pick ligand**, **Pick atom** and **Use selection** let you include or exclude parts of the structure while keeping the center fixed. **Match map** aligns the view with the quadrants. The model stays sharp while you rotate it or adjust the radius.
 - Switch to **Solid angle** to see how much of the view from the center is blocked. Compare the two hemispheres or rotate the 3D shadow. The angle uses the whole ligand, including atoms beyond the buried-volume sphere.
 - **Tolman cone angle** estimates the angle of a three-arm phosphorus ligand in its current conformation. Compare the standard 2.28 Å distance with the structure’s metal–phosphorus distance. **Side view** shows the atoms that set the angle, including explicit hydrogens.
+- With **Include H** off, the picker counts the selected heavy atoms and shows how many hydrogens it left out. Turn it back on to restore those hydrogens.
 - Picking a ligand or atom stays active when you fit the view, copy or save. New PMe₃ fragments have tetrahedral methyl groups. Existing coordinates stay unchanged.
 
 ![A 3.5 Å sphere and depth map for one selected phosphine](images/studio-steric-analysis/buried.png)
 
 [Solid angle and the two hemispheres](images/studio-steric-analysis/solid.png) · [Phosphine cone and contact atoms](images/studio-steric-analysis/cone.png)
 
-- **Update 2D model** makes room for separately pasted fragments and keeps attached groups in place. Undoing the first placement in a blank drawing restores its title.
+[Previous selection count](images/studio-steric-analysis/picks-before.png) · [Five carbons counted and five hydrogens left out](images/studio-steric-analysis/picks-after.png)
+
+- **Update 2D model** makes room for separately pasted fragments inside a figure frame when they fit. Attached groups stay in place. Undoing the first placement in a blank drawing restores its title.
 - Free ends of plain bonds stay round when you extend a chain or add a branch. The canvas and exported figures keep sharp joins and spacing around atom labels.
+
+[Pasted chain outside the frame](images/studio-steric-analysis/panel-before.png) · [Both chains inside the frame](images/studio-steric-analysis/panel-after.png)
 
 ![Round outer ends and a sharp central join in propane](images/studio-steric-analysis/chain-after.png)
 
