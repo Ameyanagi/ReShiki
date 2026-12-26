@@ -341,27 +341,21 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# The packaging profile keeps symbols separate from local builds. CI uses
-# parallel codegen and no cross-crate LTO on all six targets.
+# Keep packaged binaries and their symbols separate from local release builds.
+# The release workflow limits cross-crate LTO to Apple Silicon.
 [profile.dist]
 inherits = "release"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 
 # Keep Lite out of both the full release and installer output directories.
 [profile.lite]
 inherits = "release"
+lto = "thin"
+codegen-units = 16
 opt-level = "s"
 debug = 0
-
-# Favor size in the application and its command handling. Cargo's package
-# override otherwise keeps the local symbol table in the Mac executable.
-[profile.lite.package.reshiki-lite]
-opt-level = "z"
 strip = "symbols"
-
-[profile.lite.package.reshiki-agent]
-opt-level = "z"
 
 # A name lookup starts a fresh worker. Keep unpacking and parsing fast.
 [profile.lite.package.miniz_oxide]

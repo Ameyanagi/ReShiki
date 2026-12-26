@@ -31,6 +31,7 @@ from build_release import (
     main,
     notices,
     numeric_version,
+    packaging_jobs,
     release_platform,
     verify_binary,
     version,
@@ -43,6 +44,14 @@ AXTB_DRIVER = dict(name="axtb-driver", version="0.2.0", source=axtb_locked_sourc
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_apple_silicon_packaging_limits_jobs_unless_configured(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertEqual(packaging_jobs("aarch64-apple-darwin"), ["--jobs", "2"])
+            self.assertEqual(packaging_jobs("x86_64-apple-darwin"), [])
+            self.assertEqual(packaging_jobs("aarch64-unknown-linux-gnu"), [])
+            os.environ["CARGO_BUILD_JOBS"] = "1"
+            self.assertEqual(packaging_jobs("aarch64-apple-darwin"), [])
+
     def test_lite_xz_keeps_the_portable_directory_and_executable(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -627,9 +636,15 @@ class ReleaseTests(unittest.TestCase):
     def test_published_builds_use_target_codegen_and_release_symbol_settings(self):
         root = Path(__file__).resolve().parents[1]
         manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-        self.assertEqual(
-            manifest["profile"]["dist"], {"inherits": "release", "lto": "fat", "codegen-units": 1}
-        )
+        for name in ("dist", "lite"):
+            profile = manifest["profile"][name]
+            self.assertEqual(profile["inherits"], "release")
+            self.assertEqual(profile["lto"], "thin")
+            self.assertEqual(profile["codegen-units"], 16)
+        lite = manifest["profile"]["lite"]
+        self.assertEqual(lite["opt-level"], "s")
+        for package, settings in lite["package"].items():
+            self.assertNotEqual(settings.get("opt-level"), "z", package)
         # Tests and local runs keep the faster release profile.
         self.assertNotIn("lto", manifest["profile"]["release"])
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -647,12 +662,13 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(workflow.count(setting), 1, setting)
         checks = (root / ".github/workflows/checks.yml").read_text(encoding="utf-8")
         windows = checks.split("  xtb-windows-packages:", 1)[1].split("    steps:", 1)[0]
-        for setting in (
-            'CARGO_PROFILE_DIST_LTO: "false"',
-            'CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"',
-        ):
-            self.assertEqual(workflow.count(setting), 1, setting)
-            self.assertIn(setting, windows)
+        self.assertIn(
+            "CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-arm64' && 'thin' || 'false' }}",
+            workflow,
+        )
+        self.assertIn('CARGO_PROFILE_DIST_LTO: "false"', windows)
+        for build in (workflow, windows):
+            self.assertEqual(build.count('CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"'), 1)
         for path in (
             "target/${{ matrix.target }}/dist/reshiki.dSYM",
             "target/${{ matrix.target }}/dist/reshiki.pdb",

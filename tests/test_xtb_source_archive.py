@@ -476,8 +476,8 @@ directory = "vendored-crates"
         ]
         self.assertTrue(build_steps, "No desktop build steps found")
         platforms = {
-            "macos-arm64": "macOS (Apple Silicon and Intel)",
-            "macos-x64": "macOS (Apple Silicon and Intel)",
+            "macos-arm64": "macOS (Apple Silicon)",
+            "macos-x64": "macOS (Intel)",
             "linux-arm64": "Linux arm64",
             "linux-x64": "Linux x64",
             "windows-x64": "Windows x64",
@@ -533,11 +533,9 @@ directory = "vendored-crates"
                 changed = workflow.replace(original, f"      CARGO_PROFILE_DIST_LTO: {value}", 1)
                 environment = workflow_environment(workflow_job(changed, "build"), 6, "macos-arm64")
                 self.assertEqual(environment["CARGO_PROFILE_DIST_LTO"], shlex.split(value)[0])
-                if value == "false":
+                # No single literal matches both Apple Silicon and the other targets.
+                with self.assertRaises(AssertionError):
                     self.assert_dist_environment_matches_release_workflow(changed)
-                else:
-                    with self.assertRaises(AssertionError):
-                        self.assert_dist_environment_matches_release_workflow(changed)
 
     def test_dist_environment_applies_step_deployment_target_over_literal_job_value(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")

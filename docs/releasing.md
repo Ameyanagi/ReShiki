@@ -400,13 +400,15 @@ Build runners are macOS 15 on Apple Silicon and Intel, Windows Server 2022 x64, 
 Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Python 3.12. On Windows, use `python` instead of `python3`. Archives are written to `dist/releases/`.
 
 `scripts/build_release.py` uses Cargo's `dist` profile and writes to
-`target/<target>/dist/`. By default it inherits `release` and uses fat link-time
-optimization (LTO) and one codegen unit. The Release builds workflow and the
-Windows package checks use the same overrides on every target,
-`CARGO_PROFILE_DIST_LTO=false` and `CARGO_PROFILE_DIST_CODEGEN_UNITS=16`.
-These settings allow parallel compilation and keep optimization within each
-crate. They reduce memory pressure on hosted runners. The corresponding source
-archive records the settings for rebuilding each target offline.
+`target/<target>/dist/`. The profile inherits `release` and defaults to ThinLTO
+with 16 codegen units. Apple Silicon releases use these settings. Both desktop
+packaging scripts default to two Cargo jobs on Apple Silicon. Set
+`CARGO_BUILD_JOBS` to change the limit.
+
+Intel Mac, Linux and Windows releases use `CARGO_PROFILE_DIST_LTO=false`
+with 16 codegen units to keep optimization within each crate. The Windows
+package checks use the same settings. The corresponding source archive
+lists the settings for rebuilding each target offline.
 
 Shipped executables carry no symbols. Published builds keep line tables in a separate symbol file for crash reports: `reshiki.dSYM` on macOS, `reshiki.pdb` on Windows and `reshiki.debug` on Linux, next to the binary in `target/<target>/dist/`. The Release builds workflow uploads them as the `symbols-<platform>` workflow artifact, not as a release download. Cargo strips macOS builds itself. In CI, Windows builds are not stripped, because the MSVC linker then writes no PDB, and `scripts/build_release.py` splits the Linux symbols off with `objcopy`. The Python wheel is stripped too. Never set `panic = "abort"`: the app recovers from panics.
 

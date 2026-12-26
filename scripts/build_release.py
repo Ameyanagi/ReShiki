@@ -93,6 +93,13 @@ def host_target():
     raise ValueError("rustc did not report its host target")
 
 
+def packaging_jobs(target):
+    """Limit concurrent compilers on the 7 GiB Apple Silicon runner."""
+    if target == "aarch64-apple-darwin" and "CARGO_BUILD_JOBS" not in os.environ:
+        return ["--jobs", "2"]
+    return []
+
+
 def target_directory():
     """Respect Cargo configuration, including a target directory on another drive."""
     result = run(
@@ -917,6 +924,7 @@ def main():
         "reshiki",
         "--target",
         target,
+        *packaging_jobs(target),
     ]
     if features:
         command.extend(["--features", ",".join(features)])

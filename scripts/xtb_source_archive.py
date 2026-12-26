@@ -45,7 +45,14 @@ AXTB_CRATES = {
 REGISTRY_CRATES = ("gemm-common", "private-gemm-x86", "faer-traits")
 EXCLUDED_MEDIA = ("docs/images/", "website/public/media/")
 DIST_ENV = {
-    "macOS (Apple Silicon and Intel)": {
+    "macOS (Apple Silicon)": {
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
+        "CARGO_PROFILE_DIST_STRIP": "symbols",
+        "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
+        "MACOSX_DEPLOYMENT_TARGET": "14.0",
+    },
+    "macOS (Intel)": {
         "CARGO_PROFILE_DIST_LTO": "false",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "symbols",
@@ -377,7 +384,8 @@ used by the website are excluded. Use the full repository to build the website.
 ## Release profile settings
 
 Run the exports for your platform in the same shell as the rebuild command.
-These settings match the desktop release workflow.
+These settings match the desktop release workflow. On Apple Silicon, also
+run `export CARGO_BUILD_JOBS=2` to match the packaging script's job limit.
 
 {dist_environment}
 

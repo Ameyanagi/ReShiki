@@ -286,10 +286,9 @@ jobs:
       # stripped build, and build_release.py splits Linux symbols into reshiki.debug.
       CARGO_PROFILE_DIST_STRIP: ${{ startsWith(matrix.artifact, 'macos') && 'symbols' || 'none' }}
       CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: ${{ startsWith(matrix.artifact, 'linux') && 'off' || 'packed' }}
-      # Apple Silicon spent 126 minutes compiling in run 48753535976.
-      # Windows ARM64 packaging took 68 minutes in Checks run 48889318668.
-      # Use parallel codegen on all six targets and match the offline rebuild.
-      CARGO_PROFILE_DIST_LTO: "false"
+      # Apple Silicon uses two Cargo jobs and 16 codegen units for ThinLTO.
+      # Keep the other five targets in sync with their offline rebuild settings.
+      CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-arm64' && 'thin' || 'false' }}
       CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"
     steps:
       - *actions_runtime
