@@ -105,7 +105,12 @@ impl EditPlan {
         let ids: Vec<_> = ids.into_iter().collect();
         // The rigid plan already checks model links, plot sources, table
         // membership, cycles and leaders at the boundary of a selected band.
-        let part = independent_part(&source, &ids, plots.is_some())?;
+        let usage = if plots.is_some() {
+            PartUse::PlotSource
+        } else {
+            PartUse::Edit
+        };
+        let part = independent_part(&source, &ids, usage)?;
         if part.graphics.iter().any(|g| {
             g.table.is_some()
                 || g.panel.is_some()

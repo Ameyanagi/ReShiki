@@ -1,4 +1,4 @@
-//! Retain the paper's static selection markers and tessellated scene together.
+//! Retain selection markers separately from the paper's tessellated scene.
 //!
 //! Panning reuses the tessellation, shifted: the first pan at a zoom level
 //! tessellates half a view beyond each edge, so later pans within that margin
@@ -35,9 +35,8 @@ struct Bands {
 
 struct Entry {
     scene: Rc<[Primitive]>,
-    markers: Rc<Markers>,
+    markers: Option<MarkerLayer>,
     view: View,
-    nmr_ids: Vec<u64>,
     center: World,
     /// How far the view can pan, in pixels, before the edges need tessellating.
     margin: Vector,
@@ -45,6 +44,12 @@ struct Entry {
     layers: Vec<Layer>,
     raster: Vec<models3d::PreparedRun>,
     outline: Vec<layered::RetainedGeometry>,
+}
+
+struct MarkerLayer {
+    source: Rc<Markers>,
+    nmr_ids: Vec<u64>,
+    geometry: Vec<layered::RetainedGeometry>,
 }
 
 #[cfg(test)]
@@ -137,8 +142,8 @@ impl SceneGeometryCache {
         let chunks: Vec<_> = scene
             .chunk_by(|a, b| models3d::is_model(a) == models3d::is_model(b))
             .collect();
-        // Interior bands carry no markers or outline: the first band holds
-        // the selection and the tail is rebuilt with it.
+        // Only adopt interior bands. Removing a figure can change the
+        // first and last runs at the boundary of the fragment.
         let last = chunks.len().saturating_sub(1);
         let mut interior = entry
             .layers
@@ -212,16 +217,21 @@ impl SceneGeometryCache {
             frame: frame.key(),
             reviewing_pair,
         };
-        let same = self.entry.as_ref().filter(|entry| {
-            Rc::ptr_eq(&entry.scene, &scene)
-                && Rc::ptr_eq(&entry.markers, &markers)
-                && entry.view == view
-                && entry.nmr_ids == nmr_ids
-        });
+        let same = self
+            .entry
+            .as_ref()
+            .filter(|entry| Rc::ptr_eq(&entry.scene, &scene) && entry.view == view);
         let shift = same.map(|entry| entry.shift(camera));
         let reuse = same.zip(shift).is_some_and(|(entry, shift)| {
             shift.x.abs() <= entry.margin.x && shift.y.abs() <= entry.margin.y
         });
+        let retain = |layer: layered::Frame<'_>| {
+            layer
+                .finish()
+                .into_iter()
+                .map(|geometry| geometry.cache(Group::unique(), None))
+                .collect()
+        };
         if !reuse {
             // A drag can cross the entire viewport, including a single atom
             // with no selection outline. A resting canvas expands on first pan.
@@ -250,15 +260,8 @@ impl SceneGeometryCache {
                 height: bounds.height + 2. * margin.y,
                 ..bounds
             };
-            let retain = |layer: layered::Frame<'_>| {
-                layer
-                    .finish()
-                    .into_iter()
-                    .map(|geometry| geometry.cache(Group::unique(), None))
-                    .collect()
-            };
             let mut layers = Vec::new();
-            // View/selection changes need new vector geometry, but an unchanged
+            // View changes need new vector geometry, but an unchanged
             // immutable scene keeps each raster run's bounds and content hashes.
             let mut raster = self
                 .entry
@@ -275,9 +278,6 @@ impl SceneGeometryCache {
                 .unwrap_or_default()
                 .into_iter();
             let mut vector = frame.layer(margin);
-            if !reviewing_pair {
-                markers.draw_selection(&mut vector, camera, wide, nmr_ids);
-            }
             let mut start = 0;
             let mut band = 0;
             for run in scene.chunk_by(|a, b| models3d::is_model(a) == models3d::is_model(b)) {
@@ -299,7 +299,7 @@ impl SceneGeometryCache {
                     raster_index += 1;
                     vector = frame.layer(margin);
                 } else {
-                    // Only a band after a raster run, never the marker band.
+                    // Only an interior band after a raster run.
                     reused = bands.next().flatten().filter(|_| !layers.is_empty());
                     if reused.is_none() {
                         draw_primitives(&mut vector, run, camera, wide, 0.);
@@ -322,9 +322,8 @@ impl SceneGeometryCache {
             self.entry = Some(Entry {
                 outline,
                 scene: scene.clone(),
-                markers: markers.clone(),
+                markers: None,
                 view,
-                nmr_ids: nmr_ids.to_vec(),
                 center: camera.center,
                 margin,
                 layers,
@@ -333,6 +332,35 @@ impl SceneGeometryCache {
         }
         if let Some(entry) = self.entry.as_mut() {
             let shift = entry.shift(camera);
+            if !reviewing_pair && markers.has_selection_ink() {
+                if entry.markers.as_ref().is_none_or(|layer| {
+                    !Rc::ptr_eq(&layer.source, &markers) || layer.nmr_ids != nmr_ids
+                }) {
+                    // The document may already have panned inside its margin.
+                    // Rebuild highlights in the original camera, then shift both once.
+                    let wide = Rectangle {
+                        width: bounds.width + 2. * entry.margin.x,
+                        height: bounds.height + 2. * entry.margin.y,
+                        ..bounds
+                    };
+                    let mut layer = frame.layer(entry.margin);
+                    let original = Camera {
+                        center: entry.center,
+                        ..camera
+                    };
+                    markers.draw_with_nmr(&mut layer, original, wide, true, nmr_ids);
+                    entry.markers = Some(MarkerLayer {
+                        source: markers,
+                        nmr_ids: nmr_ids.to_vec(),
+                        geometry: retain(layer),
+                    });
+                }
+                if let Some(layer) = &entry.markers {
+                    frame.retained(&layer.geometry, shift);
+                }
+            } else {
+                entry.markers = None;
+            }
             for layer in &entry.layers {
                 match layer {
                     Layer::Retained { geometry, .. } => frame.retained(geometry, shift),
@@ -364,15 +392,17 @@ impl SceneGeometryCache {
         self.entry
             .iter()
             .flat_map(|entry| {
-                entry
-                    .layers
-                    .iter()
-                    .filter_map(|layer| match layer {
-                        Layer::Retained { geometry, .. } => Some(geometry),
-                        Layer::Raster { .. } => None,
-                    })
-                    .flatten()
-                    .chain(&entry.outline)
+                entry.markers.iter().flat_map(|m| &m.geometry).chain(
+                    entry
+                        .layers
+                        .iter()
+                        .filter_map(|layer| match layer {
+                            Layer::Retained { geometry, .. } => Some(geometry),
+                            Layer::Raster { .. } => None,
+                        })
+                        .flatten()
+                        .chain(&entry.outline),
+                )
             })
             .filter_map(|geometry| {
                 let layered::RetainedGeometry::Primary(cache) = geometry else {
