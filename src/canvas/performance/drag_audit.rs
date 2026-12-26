@@ -1120,8 +1120,10 @@ async fn moving_linked_atoms_retains_the_complete_model_between_pointer_events()
         let retained = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
         let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
         let changed = retained
-            .chunks_exact(4)
-            .zip(full.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(full.as_chunks::<4>().0)
             .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
             .count();
         assert!(
