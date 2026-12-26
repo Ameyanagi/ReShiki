@@ -136,7 +136,7 @@ pub(super) fn separate_fragments(
             if simple_frame
                 && !linked.is_empty()
                 && linked.iter().all(|&i| {
-                    ink[i].is_some_and(|(a, b)| {
+                    ink.get(i).copied().flatten().is_some_and(|(a, b)| {
                         graphic.frame_contains(a) && graphic.frame_contains(b)
                     })
                 })

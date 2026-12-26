@@ -82,7 +82,7 @@ impl Studio {
             );
             return;
         }
-        let indices = match kind {
+        let mut indices = match kind {
             BuriedPick::Ligand => {
                 if is_metal_element(&atom.element) {
                     self.status =
@@ -95,30 +95,44 @@ impl Studio {
         };
         // Toggle by the atoms that actually contribute. A whole-ligand pick
         // still remembers its H atoms when Include H is turned back on.
-        let eligible = |i: usize| self.buried_include_h || self.structure.atoms[i].element != "H";
+        let eligible = |i: usize| {
+            self.buried_include_h
+                || self
+                    .structure
+                    .atoms
+                    .get(i)
+                    .is_some_and(|a| a.element != "H")
+        };
         if !indices.iter().copied().any(eligible) {
             self.status = "Turn on Include H to pick a hydrogen atom".into();
             return;
         }
-        let add = indices.iter().any(|&i| eligible(i) && !group.picked[i]);
+        let add = indices
+            .iter()
+            .any(|&i| eligible(i) && group.picked.get(i) == Some(&false));
+        // When the last heavy atom is removed individually, clear only this
+        // ligand's hidden H picks, keeping other selected ligands intact.
+        if kind == BuriedPick::Atom
+            && !add
+            && !self.buried_include_h
+            && group
+                .picked
+                .iter()
+                .enumerate()
+                .any(|(i, &on)| on && !eligible(i))
+        {
+            let ligand = self.structure.buried_ligand(index, center);
+            if !ligand
+                .iter()
+                .any(|&i| i != index && eligible(i) && group.picked.get(i) == Some(&true))
+            {
+                indices = ligand;
+            }
+        }
         let mask = Arc::make_mut(&mut group.picked);
         for i in indices {
             if let Some(picked) = mask.get_mut(i) {
                 *picked = add;
-            }
-        }
-        // Removing a ligand's last heavy atom individually should not leave
-        // its invisible H atoms as a filter. Leave other ligands untouched.
-        if kind == BuriedPick::Atom
-            && !add
-            && !self.buried_include_h
-            && mask.iter().enumerate().any(|(i, &on)| on && !eligible(i))
-        {
-            let ligand = self.structure.buried_ligand(index, center);
-            if !ligand.iter().any(|&i| eligible(i) && mask[i]) {
-                for i in ligand {
-                    mask[i] = false;
-                }
             }
         }
         group.count = mask.iter().filter(|&&b| b).count();
