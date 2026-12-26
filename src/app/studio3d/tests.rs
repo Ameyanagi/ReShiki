@@ -523,9 +523,8 @@ fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
     let drafts = store.discover().drafts;
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].atoms, 24, "Draft metadata reports 3D atom count");
-    let cand = drafts[0].load().expect("load candidate");
     let (mut app2, _) = crate::app::App::new();
-    app2.restore_candidate(cand);
+    crate::app::recovery_manager::restore_test_draft(&mut app2, drafts[0].clone());
     let restored = app2.tab.studio3d.as_ref().expect("restored 3D Studio tab");
     assert_eq!(restored.suggested_filename(), "my_mol.rsk3d.json");
     assert_eq!(restored.look, super::Look::Glossy);

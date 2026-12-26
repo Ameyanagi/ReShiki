@@ -528,7 +528,7 @@ pub enum Action {
 
 /// Serializable ReShiki 3D Studio document (`.rsk3d` or `.rsk3d.json`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct StudioDocument {
+pub(super) struct StudioDocument {
     format: String,
     #[serde(default)]
     setup: Option<InputSetup>,
@@ -571,7 +571,7 @@ impl StudioDocument {
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
 
-    fn from_json(text: &str) -> Result<Self, String> {
+    pub(super) fn from_json(text: &str) -> Result<Self, String> {
         let mut doc: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if doc.format != Self::FORMAT_ID {
             return Err(format!(
@@ -860,7 +860,7 @@ impl Studio {
         self.saved_path.as_ref()
     }
 
-    pub(super) fn to_recovery_json(&self) -> Option<String> {
+    pub(super) fn recovery_snapshot(&self) -> Box<StudioDocument> {
         // Recovery must retain unwrapped edits even when a normal save is blocked.
         let mut doc = StudioDocument::from_studio(self);
         // Discovery can recognize an untouched canvas without knowing the
@@ -878,7 +878,12 @@ impl Studio {
                 doc.setup = None;
             }
         }
-        serde_json::to_string(&doc).ok()
+        Box::new(doc)
+    }
+
+    #[cfg(test)]
+    pub(super) fn to_recovery_json(&self) -> Option<String> {
+        serde_json::to_string(&self.recovery_snapshot()).ok()
     }
 
     pub(super) fn begin_import(&mut self) {

@@ -1,10 +1,10 @@
 //! Review abandoned drawings before restoring or discarding them.
-use super::{App, Message};
+use super::{App, Message, studio3d::StudioDocument};
 use iced::{
     Task,
     keyboard::{Key, Modifiers},
 };
-use reshiki::recovery::{Candidate, Discovery, Draft, Recovery, Replacement};
+use reshiki::recovery::{Discovery, Draft, Recovery, Replacement};
 use std::{collections::BTreeSet, path::PathBuf};
 
 mod view;
@@ -62,9 +62,32 @@ pub struct Found {
 
 #[derive(Debug, Clone, Default)]
 pub struct Loaded {
-    candidates: Vec<Candidate>,
+    candidates: Vec<(Draft, Contents)>,
     protected: Vec<PathBuf>,
     errors: Vec<String>,
+}
+
+/// A Studio draft must decode as Studio. Its empty companion drawing is
+/// never a usable fallback, even when the outer snapshot is valid.
+#[derive(Debug, Clone)]
+enum Contents {
+    Drawing(Box<reshiki::document::Document>),
+    Studio(Box<StudioDocument>),
+}
+
+impl Contents {
+    fn load(draft: &Draft) -> Result<Self, String> {
+        let snapshot = draft.load()?.snapshot;
+        match snapshot.studio3d_json {
+            None => Ok(Self::Drawing(Box::new(snapshot.document))),
+            Some(_) if crate::branding::LITE => {
+                Err("Full ReShiki restores 3D Studio drafts".into())
+            }
+            Some(json) => StudioDocument::from_json(&json)
+                .map(|doc| Self::Studio(Box::new(doc)))
+                .map_err(|error| format!("Could not read the 3D Studio draft · {error}")),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,23 +308,35 @@ impl App {
                 self.status = "Recovery postponed · Drafts kept · Try again".into();
                 return Task::none();
             }
-            let mut errors = loaded.errors;
+            let errors = loaded.errors;
+            // Only failed offers can be retried. Remove the others from both
+            // the visible rows and the selection that enables Restore selected.
+            let handled: BTreeSet<_> = loaded
+                .protected
+                .iter()
+                .chain(loaded.candidates.iter().map(|(draft, _)| &draft.path))
+                .collect();
             self.recovered
-                .retain(|draft| !loaded.protected.contains(&draft.path));
+                .retain(|draft| !handled.contains(&draft.path));
+            self.recovery_manager
+                .selected
+                .retain(|path| !handled.contains(path));
             let mut count = 0;
             // Hydration preserves newest-first discovery order. Install oldest
             // first so the newest is the front tab, just like synchronous restore.
-            for candidate in loaded.candidates.into_iter().rev() {
-                if !candidate.available() {
-                    self.recovered.retain(|draft| draft.path != candidate.path);
+            for (draft, contents) in loaded.candidates.into_iter().rev() {
+                if !draft.available() {
                     continue;
                 }
-                if crate::branding::LITE && candidate.snapshot.studio3d_json.is_some() {
-                    errors.push("Full ReShiki restores 3D Studio drafts".into());
-                    continue;
+                let original = draft.source();
+                match contents {
+                    Contents::Drawing(document) => {
+                        self.restore_drawing_candidate(*document, draft.source.as_deref(), original)
+                    }
+                    Contents::Studio(doc) => {
+                        self.restore_studio3d_candidate(*doc, draft.source.as_deref(), original)
+                    }
                 }
-                self.recovered.retain(|draft| draft.path != candidate.path);
-                self.restore_candidate(candidate);
                 count += 1;
             }
             if errors.is_empty() {
@@ -320,8 +355,16 @@ impl App {
                     self.error = false;
                 }
             } else {
+                let summary = if count == 0 {
+                    "Restore failed".into()
+                } else {
+                    format!(
+                        "Recovered {count} {} · Save to keep a copy",
+                        plural(count, "draft", "drafts")
+                    )
+                };
                 self.status = format!(
-                    "Restore failed · {} · Drafts kept · Try again",
+                    "{summary} · {} · Drafts kept · Try again",
                     errors.join("; ")
                 );
                 self.error = true;
@@ -525,8 +568,8 @@ async fn load(drafts: Vec<Draft>) -> Loaded {
                 loaded.protected.push(draft.path);
                 continue;
             }
-            match draft.load() {
-                Ok(candidate) => loaded.candidates.push(candidate),
+            match Contents::load(&draft) {
+                Ok(contents) => loaded.candidates.push((draft, contents)),
                 Err(error) => loaded.errors.push(format!("{}: {error}", title(&draft))),
             }
         }
@@ -664,6 +707,14 @@ pub(super) fn run_test_task(app: &mut App, task: Task<Message>) {
     tokio::runtime::Runtime::new()
         .unwrap()
         .block_on(finish_test_task(app, task));
+}
+
+#[cfg(test)]
+pub(super) fn restore_test_draft(app: &mut App, draft: Draft) {
+    app.recovered = vec![draft];
+    let task = app.restore_recovered();
+    run_test_task(app, task);
+    assert!(!app.error, "{}", app.status);
 }
 
 #[cfg(test)]

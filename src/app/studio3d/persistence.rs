@@ -165,16 +165,10 @@ impl App {
     /// Restore a 3D Studio tab from an autosaved recovery snapshot.
     pub(in crate::app) fn restore_studio3d_candidate(
         &mut self,
-        json: &str,
+        doc: StudioDocument,
         source: Option<&std::path::Path>,
         original: reshiki::recovery::Source,
-    ) -> bool {
-        if crate::branding::LITE {
-            return false;
-        }
-        let Ok(doc) = StudioDocument::from_json(json) else {
-            return false;
-        };
+    ) {
         let mut studio = doc.into_studio();
         // Recovered unsaved work must remain dirty until explicitly saved.
         studio.saved_state_id = 0;
@@ -195,7 +189,6 @@ impl App {
         self.tab.revision = self.tab.revision.wrapping_add(1);
         self.recover_candidate(original);
         self.tab.forget_unsaved();
-        true
     }
 
     pub(in crate::app) fn finish_studio3d_save(
@@ -1649,7 +1642,7 @@ mod tests {
                 "An edited Studio appearance must survive discovery"
             );
             let (mut reopened, _) = App::new();
-            reopened.restore_candidate(offer.load().unwrap());
+            crate::app::recovery_manager::restore_test_draft(&mut reopened, offer);
             let recovered = reopened.tab.studio3d.as_ref().unwrap();
             assert_eq!(recovered.look, studio.look);
             assert_eq!(recovered.render_style, studio.render_style);
@@ -1675,7 +1668,7 @@ mod tests {
         let (_dir, offer) = draft(&studio);
         assert!(!offer.blank);
         let (mut app, _) = App::new();
-        app.restore_candidate(offer.load().unwrap());
+        crate::app::recovery_manager::restore_test_draft(&mut app, offer);
         assert_eq!(app.tab.studio3d.as_ref().unwrap().input, studio.input);
         assert!(app.dirty());
         studio.input.extra.clear();

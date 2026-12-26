@@ -509,6 +509,57 @@ async fn dismiss_during_discovery_or_restore_ignores_delayed_receipts() {
 }
 
 #[tokio::test]
+async fn unreadable_studio_drafts_stay_in_review_instead_of_opening_empty_drawings() {
+    let (directory, store, mut app) = seeded();
+    let bad = write_draft(
+        directory.path(),
+        "studio",
+        &untitled(Document::default(), Some("not json")),
+    );
+    let original = std::fs::read(&bad).unwrap();
+    app.recovered = store.discover().drafts;
+    let _ = act(&mut app, Action::Show);
+    let _ = act(&mut app, Action::Toggle(bad.clone()));
+    let task = act(&mut app, Action::RestoreSelected);
+    finish_test_task(&mut app, task).await;
+    assert!(app.error && app.status.contains("Studio"), "{}", app.status);
+    assert!(app.recovery_manager.open());
+    assert_eq!(app.recovered.len(), 3);
+    assert_eq!(app.strip().count(), 1);
+    assert!(app.tab.untitled_name.is_none());
+    assert_eq!(std::fs::read(&bad).unwrap(), original);
+
+    // Restore one drawing alongside the unreadable draft. Only the latter
+    // should still be checked for a retry.
+    let drawing = app
+        .recovered
+        .iter()
+        .find(|d| d.path != bad)
+        .unwrap()
+        .path
+        .clone();
+    let _ = act(&mut app, Action::Toggle(drawing));
+    let task = act(&mut app, Action::RestoreSelected);
+    finish_test_task(&mut app, task).await;
+    assert_eq!(app.recovered.len(), 2);
+    assert_eq!(app.recovery_manager.selected, BTreeSet::from([bad.clone()]));
+    assert!(
+        app.error && app.status.contains("Recovered 1 draft"),
+        "{}",
+        app.status
+    );
+    let _ = act(&mut app, Action::Toggle(bad.clone()));
+    assert!(app.recovery_manager.selected.is_empty());
+
+    let task = act(&mut app, Action::RestoreAll);
+    finish_test_task(&mut app, task).await;
+    assert_eq!(app.recovered.len(), 1);
+    assert_eq!(app.recovered[0].path, bad);
+    assert_eq!(app.strip().count(), 2);
+    assert_eq!(std::fs::read(bad).unwrap(), original);
+}
+
+#[tokio::test]
 async fn changed_draft_is_retained_and_never_restored_or_discarded() {
     let (_directory, store, mut app) = seeded();
     let path = app.recovered[0].path.clone();
@@ -661,7 +712,12 @@ async fn dismiss_keeps_a_delayed_preserved_source_receipt_from_reviving_the_bann
     let mut changed = candidate.snapshot.clone();
     changed.document.add_atom("S", Point::default());
     let bytes = serde_json::to_vec(&changed).unwrap();
-    app.restore_candidate(candidate);
+    let original = candidate.source();
+    app.restore_drawing_candidate(
+        candidate.snapshot.document,
+        candidate.snapshot.source.as_deref(),
+        original,
+    );
     let autosaves = app.start_autosave();
     std::fs::write(&path, &bytes).unwrap();
     let _ = app.update(Message::DismissRecovery);
