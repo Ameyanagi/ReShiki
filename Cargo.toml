@@ -341,12 +341,35 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# Apple Silicon packages opt into ThinLTO with .cargo/dist-macos-arm64.toml.
-# The other release targets keep optimization within each crate.
+# Desktop packages favor size. Intel Mac releases override these settings
+# to keep compilation within the build runner's time limit.
 [profile.dist]
 inherits = "release"
-lto = false
+lto = "thin"
 codegen-units = 16
+opt-level = "s"
+
+# Keep calculations, 3D surfaces and drawing optimized for speed.
+[profile.dist.package]
+axtb = { opt-level = 3 }
+axtb-base = { opt-level = 3 }
+axtb-d4 = { opt-level = 3 }
+axtb-driver = { opt-level = 3 }
+axtb-gfnff = { opt-level = 3 }
+axtb-gxtb = { opt-level = 3 }
+axtb-solvation = { opt-level = 3 }
+faer = { opt-level = 3 }
+gemm-common = { opt-level = 3 }
+gemm-f64 = { opt-level = 3 }
+private-gemm-x86 = { opt-level = 3 }
+reshiki-mlip = { opt-level = 3 }
+reshiki-model = { opt-level = 3 }
+reshiki-process-heap = { opt-level = 3 }
+i_overlay = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+nazuchem-n2s = { opt-level = 3 }
 
 # Keep Lite out of both the full release and installer output directories.
 [profile.lite]

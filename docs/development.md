@@ -78,9 +78,10 @@ cargo build --locked -p reshiki-lite --bin reshiki-lite --profile lite --no-defa
 
 The `lite` profile uses ThinLTO and 4 codegen units. It favors smaller code
 in the app and faster code in the rasterizer, decompressor and name parser.
-On Apple Silicon the packaging script defaults to two Cargo jobs to limit
-memory use. Set `CARGO_BUILD_JOBS` to change that limit. For the direct
-Cargo command above, add `--jobs 2` to use the same limit.
+On Linux and Windows (x64 and ARM64) and Apple Silicon, the packaging
+script defaults to two Cargo jobs to limit memory use. Set `CARGO_BUILD_JOBS`
+to change that limit. Add `--jobs 2` to the direct Cargo command above to
+use the same limit.
 
 Build this package alone. Cargo merges features across the packages in one
 command, so a build together with full ReShiki can bring its features into

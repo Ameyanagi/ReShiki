@@ -408,17 +408,15 @@ directory = "vendored-crates"
                     else (f"export {key}={value}" for key, value in environment.items())
                 )
                 exports = "\n".join(lines)
-                if platform == "macOS (Apple Silicon)":
+                if platform.startswith("Windows"):
+                    exports += "\n$env:CARGO_BUILD_JOBS = '2'"
+                elif platform != "macOS (Intel)":
                     exports += "\nexport CARGO_BUILD_JOBS=2"
                 self.assertIn(exports, instructions)
-            self.assertEqual(instructions.count("export CARGO_BUILD_JOBS="), 1)
+            self.assertEqual(instructions.count("export CARGO_BUILD_JOBS="), 3)
+            self.assertEqual(instructions.count("$env:CARGO_BUILD_JOBS = '2'"), 2)
             self.assertIn("$env:RUSTFLAGS = '-C target-feature=+crt-static'", instructions)
             self.assertIn("signing certificate or signing secrets are required", instructions)
-            self.assertIn(
-                "cargo build --config .cargo/dist-macos-arm64.toml --profile dist "
-                "--locked --offline --features xtb --bin reshiki",
-                instructions,
-            )
             self.assertIn(
                 "cargo build --profile dist --locked --offline --features xtb --bin reshiki",
                 instructions,
@@ -539,7 +537,7 @@ directory = "vendored-crates"
                 changed = workflow.replace(original, f"      CARGO_PROFILE_DIST_LTO: {value}", 1)
                 environment = workflow_environment(workflow_job(changed, "build"), 6, "macos-arm64")
                 self.assertEqual(environment["CARGO_PROFILE_DIST_LTO"], shlex.split(value)[0])
-                # No single literal matches both Apple Silicon and the other targets.
+                # No single literal matches both the Intel Mac and the other targets.
                 with self.assertRaises(AssertionError):
                     self.assert_dist_environment_matches_release_workflow(changed)
 

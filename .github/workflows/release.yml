@@ -286,9 +286,9 @@ jobs:
       # stripped build, and build_release.py splits Linux symbols into reshiki.debug.
       CARGO_PROFILE_DIST_STRIP: ${{ startsWith(matrix.artifact, 'macos') && 'symbols' || 'none' }}
       CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: ${{ startsWith(matrix.artifact, 'linux') && 'off' || 'packed' }}
-      # Apple Silicon uses two Cargo jobs and 16 codegen units for ThinLTO.
-      # Keep the other five targets in sync with their offline rebuild settings.
-      CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-arm64' && 'thin' || 'false' }}
+      # Keep Intel Mac builds within their existing time budget.
+      CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}
+      CARGO_PROFILE_DIST_OPT_LEVEL: ${{ matrix.artifact == 'macos-x64' && '3' || 's' }}
       CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"
     steps:
       - *actions_runtime

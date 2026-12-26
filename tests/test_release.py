@@ -17,6 +17,7 @@ import tomllib
 import unittest
 import zipfile
 from contextlib import redirect_stdout
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -44,41 +45,46 @@ AXTB_DRIVER = dict(name="axtb-driver", version="0.2.0", source=axtb_locked_sourc
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_apple_silicon_packaging_limits_jobs_unless_configured(self):
+    def test_packaging_uses_target_settings_and_respects_cargo_build_jobs(self):
+        targets = {
+            "aarch64-apple-darwin": "Darwin",
+            "x86_64-apple-darwin": "Darwin",
+            "aarch64-unknown-linux-gnu": "Linux",
+            "x86_64-unknown-linux-gnu": "Linux",
+            "aarch64-pc-windows-msvc": "Windows",
+            "x86_64-pc-windows-msvc": "Windows",
+        }
         with (
             tempfile.TemporaryDirectory() as temporary,
             patch("build_release.ROOT", Path(temporary)),
             patch("build_release.version", return_value="1.2.3"),
-            patch("build_release.platform.system", return_value="Darwin"),
             patch("sys.argv", ["package"]),
         ):
-            for package in (main, lite_main):
-                for target, env, jobs in (
-                    ("aarch64-apple-darwin", {}, "2"),
-                    ("aarch64-apple-darwin", {"CARGO_BUILD_JOBS": "1"}, None),
-                    ("x86_64-apple-darwin", {}, None),
+            environments = ({}, {"CARGO_BUILD_JOBS": "1"})
+            for (target, system), package, env in product(
+                targets.items(), (main, lite_main), environments
+            ):
+                intel_mac = target == "x86_64-apple-darwin"
+                with (
+                    self.subTest(script=package.__module__, target=target, env=env),
+                    patch.dict(os.environ, env, clear=True),
+                    patch("build_release.platform.system", return_value=system),
+                    patch("build_release.host_target", return_value=target),
+                    patch("build_release.run", side_effect=FileNotFoundError("cargo")) as run,
                 ):
-                    with (
-                        self.subTest(script=package.__module__, target=target, env=env),
-                        patch.dict(os.environ, env, clear=True),
-                        patch("build_release.host_target", return_value=target),
-                        patch("build_release.run", side_effect=FileNotFoundError("cargo")) as run,
-                    ):
-                        with self.assertRaises(FileNotFoundError):
-                            package()
-                        command = run.call_args.args[0]
-                        self.assertEqual(command[:2], ["cargo", "build"])
-                        if package is main and target == "aarch64-apple-darwin":
-                            self.assertEqual(
-                                command[command.index("--config") + 1],
-                                ".cargo/dist-macos-arm64.toml",
-                            )
-                        else:
-                            self.assertNotIn("--config", command)
-                        if jobs is None:
-                            self.assertNotIn("--jobs", command)
-                        else:
-                            self.assertEqual(command[command.index("--jobs") + 1], jobs)
+                    with self.assertRaises(FileNotFoundError):
+                        package()
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[:2], ["cargo", "build"])
+                    if package is main and intel_mac:
+                        self.assertIn("profile.dist.lto=false", command)
+                        self.assertIn("profile.dist.opt-level=3", command)
+                    else:
+                        self.assertNotIn("--config", command)
+                    if env or intel_mac:
+                        self.assertNotIn("--jobs", command)
+                    else:
+                        self.assertEqual(command[command.index("--jobs") + 1], "2")
 
     def test_lite_xz_keeps_the_portable_directory_and_executable(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -665,20 +671,26 @@ class ReleaseTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
         dist = manifest["profile"]["dist"]
-        self.assertEqual(dist, {"inherits": "release", "lto": False, "codegen-units": 16})
-        apple = tomllib.loads((root / ".cargo/dist-macos-arm64.toml").read_text(encoding="utf-8"))
-        mac = apple["profile"]["dist"]
-        self.assertEqual(mac["lto"], "thin")
-        self.assertEqual(mac["opt-level"], "s")
-        for name in AXTB_PACKAGES | {"reshiki-model", "reshiki-mlip", "tiny-skia"}:
-            self.assertEqual(mac["package"][name]["opt-level"], 3, name)
+        self.assertEqual(dist["inherits"], "release")
+        self.assertEqual(dist["lto"], "thin")
+        self.assertEqual(dist["codegen-units"], 16)
+        self.assertEqual(dist["opt-level"], "s")
+        self.assertNotIn("reshiki", dist["package"])
+        for name in AXTB_PACKAGES | {
+            "reshiki-model",
+            "reshiki-mlip",
+            "tiny-skia",
+            "private-gemm-x86",
+        }:
+            self.assertEqual(dist["package"][name]["opt-level"], 3, name)
         lite = manifest["profile"]["lite"]
         self.assertEqual(lite["inherits"], "release")
         self.assertEqual(lite["lto"], "thin")
         self.assertEqual(lite["codegen-units"], 4)
         self.assertEqual(lite["opt-level"], "s")
-        for package, settings in lite["package"].items():
-            self.assertNotEqual(settings.get("opt-level"), "z", package)
+        for profile in (dist, lite):
+            for package, settings in profile["package"].items():
+                self.assertNotEqual(settings.get("opt-level"), "z", package)
         # Tests and local runs keep the faster release profile.
         self.assertNotIn("lto", manifest["profile"]["release"])
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
@@ -697,10 +709,14 @@ class ReleaseTests(unittest.TestCase):
         checks = (root / ".github/workflows/checks.yml").read_text(encoding="utf-8")
         windows = checks.split("  xtb-windows-packages:", 1)[1].split("    steps:", 1)[0]
         self.assertIn(
-            "CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-arm64' && 'thin' || 'false' }}",
+            "CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}",
             workflow,
         )
-        self.assertIn('CARGO_PROFILE_DIST_LTO: "false"', windows)
+        self.assertIn(
+            "CARGO_PROFILE_DIST_OPT_LEVEL: ${{ matrix.artifact == 'macos-x64' && '3' || 's' }}",
+            workflow,
+        )
+        self.assertIn('CARGO_PROFILE_DIST_LTO: "thin"', windows)
         for build in (workflow, windows):
             self.assertEqual(build.count('CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"'), 1)
         for path in (

@@ -34,7 +34,6 @@ from check_runtime_dependencies import (
 from license_notices import dependency_metadata, write_notices
 
 ROOT = Path(__file__).resolve().parents[1]
-MACOS_ARM64_CONFIG = ".cargo/dist-macos-arm64.toml"
 XTB_SYSTEMS = {"macos", "linux", "windows"}
 XTB_FIXTURES = ROOT / "tests/fixtures/xtb"
 XTB_HEADER = struct.Struct("<8sHHI")
@@ -95,8 +94,8 @@ def host_target():
 
 
 def packaging_jobs(target):
-    """Limit concurrent compilers on the 7 GiB Apple Silicon runner."""
-    if target == "aarch64-apple-darwin" and "CARGO_BUILD_JOBS" not in os.environ:
+    """Limit concurrent compilers during ThinLTO packaging."""
+    if target != "x86_64-apple-darwin" and "CARGO_BUILD_JOBS" not in os.environ:
         return ["--jobs", "2"]
     return []
 
@@ -927,8 +926,11 @@ def main():
         target,
         *packaging_jobs(target),
     ]
-    if target == "aarch64-apple-darwin":
-        command.extend(["--config", MACOS_ARM64_CONFIG])
+    if target == "x86_64-apple-darwin":
+        # Match the release workflow when packaging locally on an Intel Mac.
+        command.extend(
+            ["--config", "profile.dist.lto=false", "--config", "profile.dist.opt-level=3"]
+        )
     if features:
         command.extend(["--features", ",".join(features)])
     run(command, cwd=ROOT)

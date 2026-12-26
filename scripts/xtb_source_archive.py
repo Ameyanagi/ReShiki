@@ -21,7 +21,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from build_release import MACOS_ARM64_CONFIG, checksum, version
+from build_release import checksum, version
 from check_agent_dependencies import (
     AXTB_PACKAGES,
     AXTB_SOURCE,
@@ -47,6 +47,7 @@ EXCLUDED_MEDIA = ("docs/images/", "website/public/media/")
 DIST_ENV = {
     "macOS (Apple Silicon)": {
         "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "symbols",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
@@ -54,31 +55,36 @@ DIST_ENV = {
     },
     "macOS (Intel)": {
         "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "3",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "symbols",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
         "MACOSX_DEPLOYMENT_TARGET": "14.0",
     },
     "Linux arm64": {
-        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "off",
     },
     "Linux x64": {
-        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "off",
     },
     "Windows x64": {
-        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
     },
     "Windows arm64": {
-        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_LTO": "thin",
+        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
@@ -343,13 +349,14 @@ def build_instructions(root):
     for platform, environment in DIST_ENV.items():
         if platform.startswith("Windows"):
             exports = "\n".join(f"$env:{name} = '{value}'" for name, value in environment.items())
+            exports += "\n$env:CARGO_BUILD_JOBS = '2'"
             exports += "\n$env:RUSTFLAGS = '-C target-feature=+crt-static'"
             shell = "powershell"
         else:
             exports = "\n".join(
                 f"export {name}={shlex.quote(value)}" for name, value in environment.items()
             )
-            if platform == "macOS (Apple Silicon)":
+            if platform != "macOS (Intel)":
                 exports += "\nexport CARGO_BUILD_JOBS=2"
             shell = "sh"
         settings.append(f"**{platform}**\n\n```{shell}\n{exports}\n```")
@@ -392,15 +399,6 @@ These settings match the desktop release workflow.
 
 ## Rebuild as shipped
 
-On Apple Silicon, load the compiler settings for the application and its
-numerical libraries.
-
-```sh
-cargo build --config {MACOS_ARM64_CONFIG} --profile dist --locked --offline --features xtb --bin reshiki
-```
-
-On all other platforms, use the standard distribution profile.
-
 ```sh
 cargo build --profile dist --locked --offline --features xtb --bin reshiki
 ```
@@ -417,8 +415,6 @@ crates in `axtb-source/third_party/`.
 The staged ReShiki manifest excludes `axtb-source/`
 from the ReShiki workspace so the fork crates inherit their own workspace
 settings. Cargo updates `Cargo.lock` for the path patches while offline.
-On Apple Silicon, add `--config {MACOS_ARM64_CONFIG}` after `cargo build`
-in the command below.
 
 ```sh
 {command}
