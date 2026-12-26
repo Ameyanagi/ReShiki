@@ -78,6 +78,44 @@ fn hovering_a_linked_view_reuses_the_outline_until_the_model_moves() {
 }
 
 #[test]
+fn both_view_hover_and_press_share_picking_without_reusing_a_stale_target() {
+    use crate::canvas::hit::selection_hit_cached;
+    let (mut doc, ids) = drawing();
+    models3d::set_display(&mut doc, 0, Display::Both);
+    let mut state = State::default();
+    let mut view = canvas(&doc, &ids);
+    view.selected_model_view = Some(ids[0]);
+    let center = frame_center(&view);
+    let p = view.camera.world(center, BOUNDS);
+    let cursor = mouse::Cursor::Available(center);
+    assert_eq!(
+        view.mouse_interaction(&state, BOUNDS, cursor),
+        mouse::Interaction::Grab
+    );
+    let radius = view.camera.world_len(PICK_RADIUS_PX);
+    {
+        let _frame = crate::canvas::cache::Frame::begin(&state.scene, &doc);
+        let mut cache = state.scene.borrow_mut();
+        assert_eq!(selection_hit_cached(&doc, p, radius, &mut cache).ids, ids);
+        let retained = cache.model_hit.as_ref().unwrap().2.ids.as_ptr();
+        assert_eq!(selection_hit_cached(&doc, p, radius, &mut cache).ids, ids);
+        assert_eq!(cache.model_hit.as_ref().unwrap().2.ids.as_ptr(), retained);
+        selection_hit_cached(&doc, p, radius * 2., &mut cache);
+        assert_eq!(cache.model_hit.as_ref().unwrap().1, radius * 2.);
+    }
+    let _ = view.update(&mut state, &PRESS, BOUNDS, cursor);
+    assert!(matches!(state.gesture, Some(Gesture::Turn(_))));
+    let mut cache = state.scene.borrow_mut();
+    assert_eq!(cache.turn_model(&doc, &ids), Some(0));
+    assert_eq!(cache.turn_model(&doc, &ids[..1]), None);
+    assert_eq!(cache.turn_model(&doc, &ids), Some(0));
+    doc.models[0].offset.x += 500.;
+    let moved = selection_hit_cached(&doc, p, radius, &mut cache);
+    assert_eq!(moved.model(), None);
+    assert_eq!(moved.ids, hit_selection(&doc, p, radius));
+}
+
+#[test]
 fn cached_model_hits_follow_paint_order_edits_and_hidden_frames() {
     use crate::canvas::{cache::SceneCache, hit::selection_hit_cached};
     use std::rc::Rc;
@@ -424,7 +462,7 @@ fn crystal_copies_select_the_model_without_becoming_editable_atoms() {
     assert_eq!(hit_selection(&doc, copy, 2.), atoms);
     assert_eq!(
         canvas(&doc, &atoms).turn_target(&State::default(), copy),
-        Some((atoms.clone(), atoms.clone())),
+        Some((0, atoms.clone())),
         "the copied part of the selected model still turns the whole model"
     );
     let mut erased = doc.clone();

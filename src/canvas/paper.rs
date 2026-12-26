@@ -637,7 +637,7 @@ impl MoleculeCanvas<'_> {
         }
         let nmr_cache = (cached_camera.is_some() && translation.is_none()).then_some(&state.scene);
         self.draw_nmr_assignments(frame, preview, selected, bounds, nmr_cache);
-        self.draw_outdated_models(frame, preview, bounds);
+        self.draw_outdated_models(state, frame, preview, bounds);
         self.draw_path_animation_bars(frame, state, bounds);
         draw_bond_changes(frame, preview, &self.bond_changes, self.camera, bounds);
         self.draw_editor_markers(frame, preview, bounds);

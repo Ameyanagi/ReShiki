@@ -207,18 +207,25 @@ impl MoleculeCanvas<'_> {
     pub(super) fn outdated_frames<'a>(
         &'a self,
         preview: &'a Document,
+        state: &State,
     ) -> impl Iterator<Item = (World, World)> + 'a {
+        let frames = (!self.outdated_models.is_empty() && std::ptr::eq(preview, self.doc))
+            .then(|| state.scene.borrow_mut().model_frames(self.doc));
         self.outdated_models.iter().filter_map(move |atoms| {
-            let model = preview.models.iter().find(|model| {
+            let (index, model) = preview.models.iter().enumerate().find(|(_, model)| {
                 model.display != reshiki::models3d::Display::TwoD
                     && model.linked_atoms.as_slice() == *atoms
             })?;
-            reshiki::models3d::frame(preview, model)
+            frames.as_ref().map_or_else(
+                || reshiki::models3d::frame(preview, model),
+                |frames| frames.main(index),
+            )
         })
     }
 
     pub(super) fn draw_outdated_models(
         &self,
+        state: &State,
         frame: &mut layered::Frame<'_>,
         preview: &Document,
         bounds: Rectangle,
@@ -229,7 +236,7 @@ impl MoleculeCanvas<'_> {
             Some((lo, hi, g.path_animation.is_some()))
         });
         let models = self
-            .outdated_frames(preview)
+            .outdated_frames(preview, state)
             .map(|(lo, hi)| (lo, hi, false));
         for (lo, hi, titled) in models.chain(figures) {
             let lo = self.camera.screen(lo, bounds);

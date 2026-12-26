@@ -197,8 +197,8 @@ impl MoleculeCanvas<'_> {
 
     /// The selected model that a drag at `p` turns: inside its frame, not at
     /// its edge, with its molecule the selection, and no Alt or copy key.
-    /// Also returns what a click there selects.
-    pub(super) fn turn_target(&self, state: &State, p: World) -> Option<(Vec<u64>, Vec<u64>)> {
+    /// Return the model index and raw hit. Expand groups only on a press.
+    pub(super) fn turn_target(&self, state: &State, p: World) -> Option<(usize, Vec<u64>)> {
         // Cursor interaction is queried repeatedly for one frame. A drawing
         // without a shown model cannot turn, regardless of its selection.
         if !(self.tool.selects()
@@ -214,12 +214,13 @@ impl MoleculeCanvas<'_> {
             return None;
         }
         let pad = self.camera.world_len(FRAME_PADDING_PX);
-        if self.selected.is_empty() || !state.scene.borrow_mut().model_frames(self.doc).near(p, pad)
-        {
+        let mut cache = state.scene.borrow_mut();
+        let frames = cache.model_frames(self.doc);
+        if self.selected.is_empty() || !frames.near(p, pad) {
             return None;
         }
-        let selected = models3d::whole_molecule(self.doc, self.selected)?;
-        let model = models3d::model_of(self.doc, *selected.first()?)?;
+        let index = cache.turn_model(self.doc, self.selected)?;
+        let model = self.doc.models.get(index)?;
         if model.display == models3d::Display::TwoD {
             return None;
         }
@@ -232,26 +233,19 @@ impl MoleculeCanvas<'_> {
         }
         // The padded interior is part of the visible selection frame too;
         // its edge has already been reserved for moving before this runs.
-        let (lo, hi) = models3d::frame(self.doc, model)?;
+        let (lo, hi) = frames.main(index)?;
         if p.x < lo.x - pad || p.x > hi.x + pad || p.y < lo.y - pad || p.y > hi.y + pad {
             return None;
         }
-        let atoms = model.linked_ids(self.doc);
         let hit = hit_selection_cached(
             self.doc,
             p,
             self.camera.world_len(PICK_RADIUS_PX),
-            &mut state.scene.borrow_mut(),
+            &mut cache,
         );
-        let clicked = if hit.is_empty() {
-            atoms.clone()
-        } else {
-            self.doc.expand_groups(&hit)
-        };
-        (selected.len() == atoms.len()
-            && (atoms == selected || atoms.iter().all(|id| selected.contains(id)))
-            && (hit.is_empty() || hit.first().is_some_and(|id| model.contains(*id))))
-        .then_some((atoms, clicked))
+        hit.first()
+            .is_none_or(|id| model.contains(*id))
+            .then_some((index, hit))
     }
 
     pub(super) fn press_turn(
@@ -260,8 +254,15 @@ impl MoleculeCanvas<'_> {
         p: World,
         point: Point,
     ) -> Option<Action<Edit>> {
-        let (atoms, clicked) = self.turn_target(state, p)?;
-        let rotation = models3d::model_of(self.doc, *atoms.first()?)?.rotation;
+        let (index, hit) = self.turn_target(state, p)?;
+        let model = self.doc.models.get(index)?;
+        let rotation = model.rotation;
+        let atoms = model.linked_ids(self.doc);
+        let clicked = if hit.is_empty() {
+            atoms.clone()
+        } else {
+            self.doc.expand_groups(&hit)
+        };
         state.gesture = Some(super::Gesture::Turn(Turn {
             atoms,
             clicked,

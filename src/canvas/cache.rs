@@ -34,6 +34,8 @@ pub(super) struct SceneCache {
     object_outlines: Option<Rc<super::markers::Markers>>,
     spectrum_frames: Option<Rc<[super::hit::SpectrumFrame]>>,
     model_frames: Option<Rc<super::hit::ModelFrames>>,
+    pub(super) model_hit: Option<(super::World, f32, super::hit::SelectionHit)>,
+    turn_model: Option<Option<usize>>,
     model_outline: Option<(u64, SelectionBox)>,
     model_fonts: usize,
     whole: bool,
@@ -170,6 +172,7 @@ impl SceneCache {
         if changed || self.model_fonts != fonts {
             self.model_fonts = fonts;
             self.model_frames = None;
+            self.model_hit = None;
             self.model_outline = None;
         }
         if changed {
@@ -196,6 +199,7 @@ impl SceneCache {
             self.stretch_key = None;
             self.ids.clear();
             self.selection = None;
+            self.turn_model = None;
             self.markers = None;
             self.object_outlines = None;
             self.hover = None;
@@ -313,6 +317,7 @@ impl SceneCache {
         if self.ids != ids {
             self.ids = ids.to_vec();
             self.selection = None;
+            self.turn_model = None;
             self.markers = None;
             self.object_outlines = None;
             self.copy = None;
@@ -684,6 +689,20 @@ impl SceneCache {
         self.model_frames
             .get_or_insert_with(|| Rc::new(super::hit::ModelFrames::new(doc)))
             .clone()
+    }
+
+    // The whole-molecule and live-link checks depend on selection, not
+    // on the pointer position, modifiers or which frame has focus.
+    pub fn turn_model(&mut self, doc: &Document, ids: &[u64]) -> Option<usize> {
+        self.selected(doc, ids);
+        *self.turn_model.get_or_insert_with(|| {
+            let selected = reshiki::models3d::whole_molecule(doc, ids)?;
+            let first = *selected.first()?;
+            let index = doc.models.iter().position(|model| model.contains(first))?;
+            let model = doc.models.get(index)?;
+            // Both lists follow drawing order, including after a source edit.
+            (model.linked_ids(doc) == selected).then_some(index)
+        })
     }
 
     pub fn model_outline(
