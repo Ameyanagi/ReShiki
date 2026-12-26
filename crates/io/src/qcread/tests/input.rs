@@ -1,6 +1,6 @@
 use super::{Position, cross, sub, unit};
 use crate::qcread::{
-    Error, Format, Job, JobKind, read, read_orca_with_xyz,
+    Error, Format, Job, JobKind, detect, read, read_orca_with_xyz,
     tests::{fixture, open},
 };
 use reshiki_qcdata::ANGSTROM_PER_BOHR;
@@ -849,4 +849,112 @@ fn gamess_cart_reads_bohr_and_explicit_charge_and_spin() {
     {
         close(*a, *b);
     }
+}
+
+#[test]
+fn turbomole_requires_a_leading_coord_token() {
+    let text = "\u{feff}# molecule\r\n\r\n $CoOrD\tBoHr\r\n0 0 0 he\r\n$END";
+    assert_eq!(detect("job.in", text), Some(Format::TurbomoleCoord));
+    assert_eq!(detect("coord.xyz", text), Some(Format::Xyz));
+    for other in [
+        "$coords",
+        "$coordination",
+        "# $coord",
+        "log\n$coord",
+        "unrelated",
+    ] {
+        assert_eq!(detect("coord", other), None, "{other}");
+    }
+}
+
+#[test]
+fn turbomole_reads_bohr_by_default_and_keeps_frozen_atoms() {
+    let text = "$coord\n0 0 0 o f\n1.5D+00 -2d-1 1 h F\n$end\n";
+    let file = read("job/coord", text.as_bytes()).unwrap();
+    assert_eq!(file.format.name(), "Turbomole coord");
+    assert!(!file.format.has_results());
+    assert!(file.program.is_none());
+    let step = &one_job(&file.jobs, 2, 0, 2).steps[0];
+    assert!(step.cell.is_none());
+    assert_eq!(step.frame.numbers, [8, 1]);
+    assert_eq!(
+        step.frame.positions_angstrom[1],
+        [1.5, -0.2, 1.].map(|v| v * ANGSTROM_PER_BOHR)
+    );
+    assert_eq!(file.warnings.len(), 2);
+    assert!(file.warnings[0].contains("neutral") && file.warnings[0].contains("lowest spin"));
+    assert!(file.warnings[1].contains("frozen"));
+    let explicit = text.replace("$coord", "$coord bohr");
+    assert_eq!(read("oh.coord", explicit.as_bytes()).unwrap(), file);
+}
+
+#[test]
+fn turbomole_angs_preserves_cartesian_coordinates_and_atom_order() {
+    let text = "\u{feff}# hydrogen chloride\r\n $COORD ANGS\r\n -0.25 0 1 cl\r\n 1 0 1 h\r\n $End";
+    let file = read("hcl.COORD", text.as_bytes()).unwrap();
+    let frame = &one_job(&file.jobs, 2, 0, 1).steps[0].frame;
+    assert_eq!(frame.numbers, [17, 1]);
+    assert_eq!(frame.positions_angstrom, [[-0.25, 0., 1.], [1., 0., 1.]]);
+    assert_eq!(file.warnings.len(), 1);
+}
+
+#[test]
+fn turbomole_refuses_external_fractional_periodic_and_extra_groups() {
+    for options in ["file=other", "frac", "nm", "bohr angs"] {
+        let text = format!("$coord {options}\n0 0 0 he\n$end");
+        assert!(
+            matches!(read("coord", text.as_bytes()), Err(Error::Unsupported(_))),
+            "{options}"
+        );
+    }
+    for group in [
+        "$periodic 3",
+        "$cell",
+        "$lattice",
+        "$coord",
+        "$user-defined",
+    ] {
+        let text = format!("$coord\n0 0 0 he\n{group}\n$end");
+        assert!(
+            matches!(read("coord", text.as_bytes()), Err(Error::Unsupported(_))),
+            "{group}"
+        );
+    }
+}
+
+#[test]
+fn turbomole_rejects_incomplete_or_invalid_coordinates_without_returning_a_partial_frame() {
+    for row in [
+        "0 0 0",
+        "0 0 0 Xx",
+        "NaN 0 0 h",
+        "0 inf 0 h",
+        "0 0 1 h x",
+        "0 0 1 h f f",
+    ] {
+        let text = format!("$coord\n0 0 0 he\n{row}\n$end");
+        assert!(
+            matches!(read("coord", text.as_bytes()), Err(Error::Invalid(message)) if message.starts_with("Line 3:")),
+            "{row}"
+        );
+    }
+    for text in [
+        "$coord\n$end",
+        "$coord\n0 0 0 he",
+        "$coord\n0 0 0 he\n$end\n$cell",
+    ] {
+        assert!(
+            matches!(read("coord", text.as_bytes()), Err(Error::Invalid(_))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn turbomole_enforces_the_frame_atom_limit() {
+    let rows = "0 0 0 he\n".repeat(reshiki_qcdata::MAX_FRAME_ATOMS + 1);
+    let text = format!("$coord\n{rows}$end");
+    assert!(
+        matches!(read("coord", text.as_bytes()), Err(Error::Unsupported(message)) if message.contains("atoms"))
+    );
 }

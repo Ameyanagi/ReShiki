@@ -64,6 +64,7 @@ By default, the new drawing keeps the chosen geometry, charge, spin multiplicity
 
 - For an ORCA input that uses `* xyzfile`, select the `.inp` and its named `.xyz` file together. ReShiki uses the files you select. When names repeat, select the matching pair from the same folder.
 - Open Q-Chem or CP2K files, Quantum ESPRESSO inputs or outputs, and VASP `OUTCAR` or `vasprun.xml` files for their geometry. Periodic readers keep the last complete cell and positions. Check the status bar for the number of geometries read and any assumed charge or spin.
+- Open a Turbomole `coord`, `.coord` or `.tmol` file with a single Cartesian `$coord` group ending in `$end`. Coordinates default to bohr. Use `$coord angs` for angstroms. ReShiki assumes neutral charge and the lowest spin state and ignores frozen atom flags. Periodic cells, fractional coordinates and references to other files are unsupported.
 - Gaussian translation vectors and supported periodic cells open as [crystal structures](/developer/crystal-structures/). A cell stays with its geometry when you save the drawing.
 
 ### ORCA checkpoints

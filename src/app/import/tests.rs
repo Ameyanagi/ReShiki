@@ -1497,6 +1497,9 @@ async fn drive(app: &mut App, task: Task<Message>) {
 #[test]
 fn new_qc_file_names_route_to_open_without_breaking_crystals_or_native_drops() {
     let qc = paths(&[
+        "coord",
+        "water.coord",
+        "water.tmol",
         "qchem.in",
         "si.pw",
         "si.pwi",
@@ -1532,6 +1535,7 @@ fn new_qc_file_names_route_to_open_without_breaking_crystals_or_native_drops() {
 
     // Crystal/XYZ names and single native drops preserve existing routing.
     for name in [
+        "coord.xyz",
         "OUTCAR.xyz",
         "POSCAR",
         "CONTCAR",

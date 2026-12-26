@@ -1,6 +1,6 @@
-//! Geometry sections of Gaussian, ORCA and GAMESS input files.
+//! Geometry sections of Gaussian, ORCA, GAMESS and Turbomole input files.
 use super::{Error, Format, Job, JobKind, QcFile, Step, element, frame};
-use reshiki_qcdata::{ANGSTROM_PER_BOHR, Frame};
+use reshiki_qcdata::{ANGSTROM_PER_BOHR, Frame, MAX_FRAME_ATOMS};
 use std::collections::HashMap;
 
 type Line<'a> = (usize, &'a str);
@@ -1148,6 +1148,84 @@ fn gamess_basis<'a>(
         atom_line,
         "The GAMESS inline basis is missing its terminating blank line",
     ))
+}
+
+/// Detection also runs on a file prefix before the reader strips the BOM.
+pub(super) fn coord_lines(text: &str) -> impl Iterator<Item = Line<'_>> {
+    lines(text.trim_start_matches('\u{feff}'))
+        .filter(|(_, row)| !row.is_empty() && !row.starts_with('#'))
+}
+
+/// One inline, nonperiodic Turbomole `$coord` group.
+pub(super) fn turbomole_coord(text: &str) -> Result<QcFile, Error> {
+    let mut rows = coord_lines(text);
+    let (line, header) = rows
+        .next()
+        .ok_or_else(|| Error::Invalid("Missing $coord".into()))?;
+    let mut options = header.split_ascii_whitespace().skip(1);
+    let scale = match (options.next(), options.next()) {
+        (None, None) => ANGSTROM_PER_BOHR,
+        (Some(unit), None) if unit.eq_ignore_ascii_case("bohr") => ANGSTROM_PER_BOHR,
+        (Some(unit), None) if unit.eq_ignore_ascii_case("angs") => 1.,
+        _ => {
+            return Err(Error::Unsupported(format!(
+                "Line {line}: Turbomole $coord requires inline Cartesian coordinates in bohr or angs"
+            )));
+        }
+    };
+    let mut atoms = Vec::new();
+    let mut positions = Vec::new();
+    let mut frozen = false;
+    loop {
+        let (line, row) = rows
+            .next()
+            .ok_or_else(|| Error::Invalid("The Turbomole $coord group is missing $end".into()))?;
+        if row.eq_ignore_ascii_case("$end") {
+            if atoms.is_empty() {
+                return Err(Error::at(line, "The Turbomole $coord group has no atoms"));
+            }
+            break;
+        }
+        if row.starts_with('$') {
+            return Err(Error::Unsupported(format!(
+                "Line {line}: Only a single nonperiodic Turbomole $coord group followed by $end is supported"
+            )));
+        }
+        if atoms.len() == MAX_FRAME_ATOMS {
+            return Err(Error::Unsupported(format!(
+                "Turbomole geometries are limited to {MAX_FRAME_ATOMS} atoms"
+            )));
+        }
+        let mut fields = row.split_ascii_whitespace();
+        let (Some(x), Some(y), Some(z), Some(symbol)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(Error::at(line, "Expected x y z and an element symbol"));
+        };
+        if let Some(flag) = fields.next() {
+            if !flag.eq_ignore_ascii_case("f") || fields.next().is_some() {
+                return Err(Error::at(
+                    line,
+                    "Only the optional frozen atom flag f may follow the element",
+                ));
+            }
+            frozen = true;
+        }
+        atoms.push(element(symbol).ok_or_else(|| Error::at(line, "Unknown element in $coord"))?);
+        positions.push(cartesian([x, y, z], line)?.map(|value| value * scale));
+    }
+    if let Some((line, _)) = rows.next() {
+        return Err(Error::at(line, "Unexpected data after Turbomole $end"));
+    }
+    let frame = frame(&atoms, positions, 0, super::lowest_multiplicity(&atoms, 0))?;
+    let mut file = geometry(Format::TurbomoleCoord, geometry_job(frame, ""));
+    file.warnings
+        .push("Assumed neutral charge and the lowest spin state".into());
+    if frozen {
+        file.warnings
+            .push("Ignored Turbomole frozen atom flags".into());
+    }
+    Ok(file)
 }
 
 #[cfg(test)]
