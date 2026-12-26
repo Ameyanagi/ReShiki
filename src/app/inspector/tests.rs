@@ -1084,6 +1084,132 @@ fn attachment_composition_is_counted_once_per_drawing_and_selection() {
 }
 
 #[test]
+fn attachment_composition_of_the_drawing_leaves_out_illustrations() {
+    use reshiki::{attachments::Kind, document::Point, purpose::Purpose};
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let ring = reshiki::editing::ring(doc, Point::default(), 6, false, 42.);
+    let point = reshiki::attachments::add(doc, &ring, Kind::MultiCenter).unwrap();
+    let picture = reshiki::editing::ring(doc, Point::new(300., 0.), 5, false, 42.);
+    let picture_point = reshiki::attachments::add(doc, &picture, Kind::MultiCenter).unwrap();
+    let formula = |app: &App, selected: &[u64]| {
+        let atoms = app.property_request_key().atoms;
+        let (properties, _) = app.molecular_composition(&atoms, selected).unwrap();
+        properties.display_formula
+    };
+    assert_eq!(formula(&app, &[]), "C₁₁H₂₂");
+
+    let mut illustrated = picture.clone();
+    illustrated.push(picture_point);
+    reshiki::purpose::set(&mut app.tab.doc, &illustrated, Purpose::Illustration);
+    app.tab.revision += 1;
+    let before = app.tab.doc.clone();
+    assert_eq!(formula(&app, &[]), "C₆H₁₂");
+    // The status and the panel agree.
+    let _ = app.show_molecular_properties();
+    assert!(app.status.contains("C₆H₁₂"), "{}", app.status);
+    assert!(app.requested_molecular_properties(), "the card is shown");
+    drop(app.view());
+    let shown = app.tab.inspector_ui.composition.borrow().shown.clone();
+    let (panel, _, atoms) = shown.unwrap();
+    assert_eq!((panel.as_str(), atoms), ("C₆H₁₂", 6));
+    assert_eq!(app.tab.doc, before);
+    assert!(app.tab.doc.atom(point).is_some());
+
+    // Nor does a picture with bonds from crystal distances block the card.
+    let distances = |app: &mut App, derived| {
+        for bond in &mut app.tab.doc.bonds {
+            bond.distance_derived = derived && picture.contains(&bond.a);
+        }
+        app.tab.revision += 1;
+    };
+    distances(&mut app, true);
+    let _ = app.show_molecular_properties();
+    assert!(app.status.contains("C₆H₁₂"), "{}", app.status);
+    app.tab.inspector_ui.composition.take();
+    drop(app.view());
+    let shown = app.tab.inspector_ui.composition.borrow().shown.clone();
+    assert_eq!(shown.expect("the card's formula").0, "C₆H₁₂");
+    distances(&mut app, false);
+
+    // Choosing the picture itself still counts it, as without attachments.
+    app.set_selection(illustrated.clone());
+    assert_eq!(formula(&app, &illustrated), "C₅H₁₀");
+    assert!(app.special_molecular_scope());
+
+    // With only the picture's attachment left, the drawing is an ordinary one.
+    app.set_selection(vec![]);
+    app.tab.doc.atoms.retain(|atom| atom.id != point);
+    app.tab.revision += 1;
+    app.tab.busy = false;
+    app.tab.analysis = None;
+    let _ = app.show_molecular_properties();
+    assert!(app.status.contains("C₆H₁₂"), "{}", app.status);
+    assert!(!app.special_molecular_scope());
+    assert_eq!(
+        app.next_property_request(),
+        Some(app.whole_property_key()),
+        "the panel calculates the full properties"
+    );
+    app.set_selection(illustrated);
+    assert!(app.special_molecular_scope());
+
+    // Without any chemistry the summary does not count the picture instead.
+    app.set_selection(vec![]);
+    reshiki::purpose::set(&mut app.tab.doc, &ring, Purpose::Illustration);
+    distances(&mut app, true);
+    assert_eq!(app.property_summary(), "Whole drawing");
+}
+
+#[test]
+fn selection_outside_an_attachment_uses_ordinary_properties() {
+    use reshiki::{attachments::Kind, document::Point, purpose::Purpose};
+
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let atom = doc.add_atom("N", Point::default());
+    let ring = reshiki::editing::ring(doc, Point::new(300., 0.), 5, false, 42.);
+    let point = reshiki::attachments::add(doc, &ring, Kind::MultiCenter).unwrap();
+
+    for purpose in [Purpose::Illustration, Purpose::Chemistry] {
+        reshiki::purpose::set(&mut app.tab.doc, &ring, purpose);
+        app.tab.revision += 1;
+        app.tab.busy = false;
+        app.tab.analysis = None;
+        app.inspector_open = true;
+        app.inspector_tab = InspectorTab::Properties;
+        app.appearance.drawing_focus = false;
+
+        // Selecting an unrelated atom stays outside attachment scope and
+        // skips whole-drawing background work when a chemical attachment exists.
+        app.set_selection(vec![atom]);
+        assert!(!app.attachments_in_scope(&app.tab.selected));
+        assert!(!app.special_molecular_scope());
+        assert_eq!(
+            app.next_property_request(),
+            Some(if purpose.is_chemical() {
+                app.property_request_key()
+            } else {
+                app.whole_property_key()
+            })
+        );
+
+        // Selecting the centroid or all of its target members stays in attachment scope.
+        for selection in [vec![point], ring.clone()] {
+            app.set_selection(selection);
+            assert!(app.attachments_in_scope(&app.tab.selected));
+            assert!(app.special_molecular_scope());
+            assert!(app.next_property_request().is_none());
+        }
+
+        // Whole drawing only enters attachment scope when the attachment is chemical.
+        app.set_selection(vec![]);
+        assert_eq!(app.attachments_in_scope(&[]), purpose.is_chemical());
+        assert_eq!(app.special_molecular_scope(), purpose.is_chemical());
+    }
+}
+
+#[test]
 fn selected_2d_crystal_opens_structure() {
     use reshiki::models3d::Display;
     let (mut app, _) = App::new();

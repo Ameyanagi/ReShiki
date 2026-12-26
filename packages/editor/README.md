@@ -39,11 +39,10 @@ writes the editor to `dist/editor`, its workers for [heavy jobs](#workers) to
 
 ## Editor
 
-The editor is the desktop app's window, drawn into a page element with
-WebGPU, or WebGL2 where the browser has no WebGPU. It fills the element, so
-give the element a size of at least 1040 × 680 CSS pixels, the desktop window
-minimum. At narrower widths, the tool palette and 300 px inspector leave
-little or no room to draw. The bare imports below work with a bundler or the
+The editor fills a page element using WebGPU or WebGL2. Give the full editor
+at least 1040 × 680 CSS pixels so the palette and inspector leave room for
+the drawing. An editable canvas on a [phone](#phone-layout) gets a compact
+layout. The bare imports below work with a bundler or the
 [import map in the plain HTML recipe](#plain-html-page).
 
 ```js
@@ -575,11 +574,66 @@ window. <http://localhost:8080/examples/api.html> calls the JavaScript API from
 the page's own buttons, and <http://localhost:8080/examples/iframe.html> shows
 two editors in iframes. `PORT` picks another port.
 
-The same editor-only page runs at <https://reshiki.com/demo/>, packaged by
-`scripts/package_web_demo.sh` with a dismissible note that it is a browser
-preview, not the full app. The list below is what it leaves out; point people
-to the [desktop app](https://reshiki.com/guide/install/) whenever they can use
-it.
+The [public demo](https://reshiki.com/demo/) uses the same editor.
+`scripts/package_web_demo.sh` adds seven editable examples and offline support.
+Save your drawing separately to keep your edits. The offline copy holds only the
+demo's own files.
+
+#### Use the demo offline
+
+Offline support belongs to the packaged demo. The npm package and your own
+embedded editors do not install a service worker.
+
+- **First visit:** wait for **2D ready offline. Tools download as needed.** The
+  editor and examples then open without a connection.
+- **Tools on demand:** naming and other larger jobs download one shared worker
+  when they need it. On desktop, opening a drawing can start such a job
+  automatically. These downloads are not kept for offline use.
+- **All tools:** choose **Keep all tools offline**, which shows the download
+  size. On a phone, open **Examples & tools** first. Wait for **All tools ready
+  offline** before you disconnect.
+- **Updates:** a new version takes over after you close every demo tab. If you
+  kept all tools, or an earlier demo version saved them, the update installs
+  only after it has saved all of them too.
+- **Failed saves:** reconnect and choose **Retry**. If the bar asks you to close
+  all demo tabs, save your work first.
+
+Limits:
+
+- Without the saved tools, naming needs a connection. You can still save .rsk
+  files.
+- A cached editor can ask for tools that a newer release has removed from the
+  server. Save your work, close all demo tabs and reopen the demo to update.
+- Fonts for Chinese, Japanese and Korean text can need a connection even after
+  you save all tools.
+- To remove the offline copy, clear the site's data in your browser. Save your
+  drawings first.
+
+### Phone layout
+
+On a phone, tap **Open editor** in the demo to start the download. Try
+[aspirin](https://reshiki.com/demo/open.html?example=aspirin). Choose **Atom**,
+pick an element and tap an atom to replace it. **Undo** reverses the edit.
+Use two fingers to move or zoom the drawing. In **Select**, double-tap empty
+space to fit the whole drawing on screen. With any tool, you can also
+choose **Fit drawing** from the top-left menu.
+
+Choose **Select** and tap **Properties** to see the formula, molecular weight
+and exact mass. Clear the selection to check the whole drawing, or select
+atoms to check just that fragment. ReShiki recalculates implicit hydrogens
+at cut bonds. The drawing stays unchanged.
+
+Use the top-left menu to open **Properties** from any drawing tool, switch
+drawings, save a ReShiki file or export PNG.
+Use the [desktop app](https://reshiki.com/guide/install/) for the full set
+of tools.
+
+For embedded editors, the compact layout requires a coarse primary pointer
+and a screen with a short side under 600 CSS pixels. It applies when the
+editor's shorter side is also under 600 CSS pixels. A narrow iframe on a
+desktop or tablet keeps the full layout. Read-only views keep their own
+controls. The demo's download prompt belongs to the page. Calling `mount()`
+still starts the editor immediately.
 
 ### What the browser editor leaves out
 
@@ -623,6 +677,11 @@ cd packages/editor
 bun test
 ```
 
-Pull request CI runs these tests, after Clippy for wasm32, in the **Browser
-build (wasm32)** job of the Checks workflow; see
+Pull request CI runs these tests after Clippy for wasm32 in the **Browser
+build (wasm32)** job of the Checks workflow. See
 [Development](../../docs/development.md#ci).
+
+To check the packaged demo with Playwright and Chromium, run
+`node browser-tests/phone.mjs /path/to/unpacked/demo` from this package.
+The test simulates touch input, rotation and narrow screens. For startup time
+and gesture performance, measure on the target device.

@@ -333,6 +333,9 @@ impl App {
     }
 
     pub(super) fn workspace(&self) -> Element<'_, Message> {
+        if self.phone_layout() {
+            return self.phone_workspace();
+        }
         if let Some(studio_body) = self.studio3d_body() {
             // Keep file results above Studio's own bottom status bar.
             let studio = iced::widget::Stack::with_children([studio_body])
@@ -353,6 +356,29 @@ impl App {
         {
             return self.theme_generator_workspace();
         }
+        self.drawing_workspace()
+    }
+
+    /// The drawing with what floats over it, reporting its size.
+    pub(super) fn drawing_paper(&self) -> Element<'_, Message> {
+        let scope = self.canvas_scope();
+        let drawing = self
+            .drawing_canvas()
+            .map(move |edit| Message::CanvasInput(scope, edit));
+        let canvas = self.with_star_prompt(self.with_model_notice(drawing));
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+        let canvas = self.with_agent_banner(canvas);
+        self.with_drop_overlay(
+            sensor(super::atom_text::canvas_anchor(
+                self.with_context_menu(self.with_inline_text(canvas)),
+            ))
+            .on_show(Message::Viewport)
+            .on_resize(Message::Viewport)
+            .into(),
+        )
+    }
+
+    fn drawing_workspace(&self) -> Element<'_, Message> {
         let background = |element| {
             if self.label_click_through() {
                 // Only the drawing stays live; a click anywhere else commits.
@@ -366,22 +392,7 @@ impl App {
             }
         };
         let mut content = column![background(self.command_bar())];
-        let scope = self.canvas_scope();
-        let drawing = self
-            .drawing_canvas()
-            .map(move |edit| Message::CanvasInput(scope, edit));
-        let canvas = self.with_star_prompt(self.with_model_notice(drawing));
-        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
-        let canvas = self.with_agent_banner(canvas);
-        let paper = self.with_drop_overlay(
-            sensor(super::atom_text::canvas_anchor(
-                self.with_context_menu(self.with_inline_text(canvas)),
-            ))
-            .on_show(Message::Viewport)
-            .on_resize(Message::Viewport)
-            .into(),
-        );
-        let paper = iced::widget::Stack::with_children([paper])
+        let paper = iced::widget::Stack::with_children([self.drawing_paper()])
             .extend(self.file_feedback_view().map(background));
         let overlay = self.inspector_overlay_width() > 0.;
         // Cover only the paper, leaving the context bar and bottom dock interactive.
@@ -435,7 +446,11 @@ impl App {
             pointer: Some(&self.canvas_pointer),
             selection_scope: self.canvas_scope(),
             inspector_overlay_width: self.inspector_overlay_width(),
-            selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
+            phone: self.phone_layout(),
+            selection_inspector_inset: if self.compact_inspector()
+                && !self.inspector_open
+                && !self.phone_layout()
+            {
                 self.inspector_preferred_width
                     .min(self.max_inspector_width())
                     + INSPECTOR_REVEAL_MARGIN
@@ -4850,7 +4865,7 @@ fn tip(theme: &Theme) -> container::Style {
     }
 }
 /// The context row's tool name and the short form a short row uses.
-fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
+pub(super) fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     let name = match tool {
         Tool::Select => return ("Select / move".into(), "Select".into()),
         Tool::Lasso => return ("Lasso select".into(), "Lasso".into()),

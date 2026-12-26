@@ -71,6 +71,14 @@ impl MoleculeCanvas<'_> {
                 })
         ) {
             state.touch = Default::default();
+            state.blank_tap = None;
+        }
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
+                | Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+        ) {
+            state.blank_tap = None;
         }
         if let Event::Window(iced::window::Event::RedrawRequested(now)) = event
             && state

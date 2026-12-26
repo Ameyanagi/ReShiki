@@ -1348,6 +1348,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ModifiersChanged(..)
         | Message::WindowSize(..)
         | Message::Star(..)
+        | Message::Phone(..)
         | Message::CopyFrame(..)
         | Message::StyleMenu(..)
         | Message::ObjectToolbar(..)

@@ -377,3 +377,109 @@ async fn prompt_widgets_keep_existing_answers_and_export_ownership() {
     );
     assert_eq!(app.tab.doc, drawing);
 }
+
+#[tokio::test]
+#[ignore = "requires a renderer"]
+async fn a_short_phone_keeps_the_answers_and_the_file_name_in_reach() {
+    let phone = |size: Size| {
+        let (mut app, _) = App::with_startup(crate::session::Arguments {
+            phone: true,
+            ..Default::default()
+        });
+        app.tab.busy = false;
+        let _ = app.update(Message::WindowSize(size));
+        app
+    };
+    let reachable = |snapshot: &reshiki::accessibility::Snapshot, id: &str, size: Size| {
+        let control = node(snapshot, id);
+        visible(control);
+        assert!(control.bounds.height >= 40., "{id} at {size:?}");
+        assert!(control.bounds.width >= 40., "{id} at {size:?}");
+        assert!(control.bounds.x >= 0. && control.bounds.y >= 0.);
+        assert!(control.bounds.x + control.bounds.width <= size.width + 0.02);
+        assert!(control.bounds.y + control.bounds.height <= size.height + 0.02);
+    };
+    let download = |app: &App| Prompt::Download {
+        name: "aspirin.png".into(),
+        action: Download::Export {
+            tab: app.tab.id,
+            export: crate::app::figure_export::Prepared::new(
+                vec![1],
+                "png",
+                None,
+                vec![],
+                crate::app::figure_export::Kind::Figure,
+            ),
+        },
+    };
+
+    // The name keeps the keyboard, on a phone the soft one, while that
+    // keyboard shortens the window and when it goes again.
+    for (open, typing) in [
+        (Size::new(740., 260.), Size::new(740., 219.)),
+        (Size::new(740., 400.), Size::new(740., 100.)),
+        (Size::new(360., 640.), Size::new(360., 226.)),
+    ] {
+        let mut app = phone(open);
+        app.prompt = Some(download(&app));
+        let mut ui = Ui::new(open).await;
+        let mut focus = operation::focusable::focus::<()>(Id::new("download-name"));
+        ui.inspect(&app, &mut focus);
+        for size in [open, typing, open] {
+            let _ = app.update(Message::WindowSize(size));
+            ui.size = size;
+            let snapshot = ui.snapshot(&app);
+            for id in ["prompt-download", "prompt-close"] {
+                reachable(&snapshot, id, size);
+            }
+            let typed = ui.event(
+                &app,
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character("x".into()),
+                    modified_key: Key::Character("x".into()),
+                    physical_key: keyboard::key::Physical::Code(Code::KeyX),
+                    location: keyboard::Location::Standard,
+                    modifiers: Modifiers::empty(),
+                    text: Some("x".into()),
+                    repeat: false,
+                }),
+                mouse::Cursor::Unavailable,
+            );
+            assert!(
+                matches!(typed.as_slice(), [Message::DownloadName(name)] if name.contains('x')),
+                "{size:?}: {typed:?}"
+            );
+        }
+        let _ = app.update(Message::WindowSize(typing));
+        ui.size = typing;
+        assert_eq!(answer(ui.click(&app, "prompt-download")), Answer::Save);
+    }
+
+    let size = Size::new(740., 219.);
+    let mut app = phone(size);
+    let mut ui = Ui::new(size).await;
+    for (prompt, answers) in [
+        (
+            Prompt::Save("Scheme.rsk".into()),
+            &["prompt-dont-save", "prompt-cancel", "prompt-save"][..],
+        ),
+        (
+            Prompt::KeepFormat("cdxml"),
+            &["prompt-cancel", "prompt-keep-format", "prompt-save"][..],
+        ),
+        (
+            Prompt::Notice {
+                title: "Notice".into(),
+                text: "The drawing contains information this format cannot keep. ".repeat(100),
+                then: Box::new(Message::Fit),
+            },
+            &["prompt-ok"][..],
+        ),
+    ] {
+        app.prompt = Some(prompt);
+        let snapshot = ui.snapshot(&app);
+        for id in answers.iter().chain(&["prompt-close"]) {
+            reachable(&snapshot, id, size);
+        }
+    }
+}

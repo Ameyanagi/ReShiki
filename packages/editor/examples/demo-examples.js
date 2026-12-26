@@ -4,7 +4,7 @@ const DIRTY = "This tab has unsaved changes. Save your drawing or open a new bla
 const SWITCHED =
   "The active tab changed while loading the example, so nothing was replaced. Switch to a blank tab and try again.";
 
-export function setupExamples(editor) {
+export function setupExamples(editor, { onOpen } = {}) {
   const select = document.getElementById("demo-example");
   const button = document.getElementById("demo-open-example");
   const status = document.getElementById("demo-example-status");
@@ -38,7 +38,8 @@ export function setupExamples(editor) {
         name: `${slug}.rsk`,
         protectUnsaved: true,
       });
-      await editor.focus();
+      onOpen?.(slug);
+      await editor.focus({ preventScroll: true });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       status.textContent = /unsaved|drawing changed/i.test(detail)

@@ -1,13 +1,15 @@
 <!doctype html>
 <!-- The reshiki.com/demo/ page: the editor with a loading screen, a row to
-     get started (examples, guide and desktop app), and a notice on phones.
-     demo-examples.js opens the examples, including open.html?example=aspirin links.
-     scripts/package_web_demo.sh publishes it as demo/index.html, with
-     demo.webmanifest and demo-sw.js beside it for installing and offline use. -->
-<html lang="en">
+     get started (examples, guide and desktop app), and an opt-in start screen
+     on phones. demo-examples.js opens the examples, including
+     open.html?example=aspirin links. scripts/package_web_demo.sh publishes it
+     as demo/index.html, with demo.webmanifest and demo-sw.js beside it for
+     installing and offline use. Every visit keeps the editor offline. The
+     larger tools download as needed, or all at once from #demo-offline-tools. -->
+<html lang="en" data-demo-build="">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>ReShiki editor</title>
     <meta
       name="description"
@@ -30,17 +32,29 @@
     <link rel="icon" href="/favicon.png" type="image/png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="./demo.webmanifest" />
-    <!-- Fetch the modules and the WebAssembly at once instead of one after the
-         other. Phones wait for "Continue anyway" before downloading any of them. -->
-    <link rel="modulepreload" media="(min-width: 601px)" href="../src/editor.js" />
-    <link rel="modulepreload" media="(min-width: 601px)" href="../src/fonts.js" />
-    <link rel="modulepreload" media="(min-width: 601px)" href="../dist/editor/reshiki.js" />
+    <!-- Fetch the modules and the WebAssembly at once on larger screens.
+         Narrow screens and coarse landscape phones wait for a tap first. -->
+    <link
+      rel="modulepreload"
+      media="(min-width: 601px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 601px) and (pointer: fine)"
+      href="../src/editor.js"
+    />
+    <link
+      rel="modulepreload"
+      media="(min-width: 601px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 601px) and (pointer: fine)"
+      href="../src/fonts.js"
+    />
+    <link
+      rel="modulepreload"
+      media="(min-width: 601px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 601px) and (pointer: fine)"
+      href="../dist/editor/reshiki.js"
+    />
     <link
       id="demo-wasm"
       rel="preload"
       as="fetch"
       crossorigin
-      media="(min-width: 601px)"
+      media="(min-width: 601px) and (min-device-width: 600px) and (min-device-height: 600px), (min-width: 601px) and (pointer: fine)"
       href="../dist/editor/reshiki_bg.wasm"
       data-bytes="0"
       data-gzip-bytes="0"
@@ -50,7 +64,9 @@
       body {
         margin: 0;
         height: 100%;
+        height: var(--demo-vh, 100dvh);
         overflow: hidden;
+        overscroll-behavior: none;
         background: #fff;
         color: #202124;
         font:
@@ -60,6 +76,8 @@
       body {
         display: flex;
         flex-direction: column;
+        box-sizing: border-box;
+        padding-top: env(safe-area-inset-top);
       }
       a {
         color: #c2410c;
@@ -79,10 +97,13 @@
         align-items: center;
         justify-content: flex-end;
         gap: 8px;
-        padding: 6px 8px 6px 16px;
+        padding: 6px max(8px, env(safe-area-inset-right)) 6px max(16px, env(safe-area-inset-left));
         background: #fff4ed;
         border-bottom: 1px solid #f3d3c2;
         font-size: 13px;
+      }
+      #demo-menu-toggle {
+        display: none;
       }
       #demo-preview {
         display: flex;
@@ -91,7 +112,10 @@
         align-items: center;
         gap: 4px 20px;
       }
-      /* The phone screen has its own links until "Continue anyway". */
+      .demo-preview-links {
+        display: contents;
+      }
+      /* The phone screen has its own links until the user taps to open. */
       body:has(#demo-phone:not([hidden])) #demo-notice,
       #demo-notice[hidden],
       #demo-preview[hidden] {
@@ -123,7 +147,14 @@
         min-height: 30px;
         padding: 2px 6px;
       }
-      :is(#demo-example, #demo-open-example, #demo-offline-retry, #demo-example-retry) {
+      :is(
+        #demo-menu-toggle,
+        #demo-example,
+        #demo-open-example,
+        #demo-offline-tools,
+        #demo-offline-retry,
+        #demo-example-retry
+      ) {
         box-sizing: border-box;
         min-height: 30px;
         padding: 3px 10px;
@@ -134,19 +165,38 @@
         font-size: 13px;
         line-height: 1.45;
       }
-      :is(#demo-open-example, #demo-offline-retry, #demo-example-retry):enabled:hover {
+      :is(
+          #demo-menu-toggle,
+          #demo-open-example,
+          #demo-offline-tools,
+          #demo-offline-retry,
+          #demo-example-retry
+        ):enabled:hover {
         background: #f8f9fa;
       }
       /* Its own row, so a message shows even after the row above is closed.
          Empty, it has no height but stays a live region. */
       #demo-example-message {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
+        gap: 6px 8px;
+        padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
         background: #fff4ed;
         font-size: 13px;
       }
+      #demo-example-message:has(#demo-example-status:not(:empty)) {
+        border-bottom: 1px solid #f3d3c2;
+      }
+      #demo-example-status {
+        flex: 1;
+        min-width: 0;
+      }
       #demo-example-status:not(:empty) {
         padding: 8px 16px;
+      }
+      #demo-example-retry {
+        margin-inline-end: 8px;
       }
       @media (pointer: coarse), (max-width: 600px) {
         :is(#demo-notice, #demo-example-message) :is(select, button) {
@@ -154,19 +204,125 @@
           min-height: 44px;
         }
       }
-      /* Phones keep the short row; ?example= links still work there. */
-      @media (max-width: 600px) {
+      /* Narrow viewports and coarse phones (matching src/web.rs phone()) keep a
+         compact top bar after starting, folding examples and links until tapped
+         so the canvas and bottom toolbar stay unobstructed. */
+      @media (max-width: 600px),
+        (pointer: coarse) and (max-device-width: 599px),
+        (pointer: coarse) and (max-device-height: 599px) {
+        body:has(#demo-loading) #demo-notice {
+          display: none;
+        }
+        body[data-keyboard-open]
+          #demo-notice:not([data-menu-open]):not(:has(#demo-offline-retry:not([hidden]))) {
+          display: none;
+        }
         #demo-notice {
-          padding-block: 0;
+          flex-wrap: wrap;
+          justify-content: flex-start;
+          gap: 6px 8px;
+          padding: 4px max(8px, env(safe-area-inset-right)) 4px max(12px, env(safe-area-inset-left));
+        }
+        #demo-menu-toggle {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+          /* Two short lines leave the offline status room beside the button. */
+          width: min-content;
+          line-height: 1.2;
+        }
+        #demo-notice:has(#demo-preview[hidden]) #demo-menu-toggle {
+          display: none;
+        }
+        #demo-offline {
+          flex: 1 1 120px;
+          min-width: 0;
+          line-height: 1.3;
+          color: #5f6368;
+        }
+        #demo-offline-retry,
+        #demo-close {
+          flex-shrink: 0;
+        }
+        #demo-notice:not([data-menu-open]) #demo-preview {
+          display: none;
+        }
+        #demo-preview {
+          order: 10;
+          flex: 0 0 100%;
+          flex-direction: column;
+          align-items: stretch;
+          gap: 8px;
+          padding: 8px 0 4px;
+          border-top: 1px solid #f3d3c2;
+          max-height: calc(var(--demo-vh, 100dvh) - 104px);
+          overflow-y: auto;
         }
         #demo-examples {
-          display: none;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+        #demo-examples label {
+          flex-basis: 100%;
+        }
+        #demo-example {
+          flex: 1 1 160px;
+          min-width: 0;
+          font-size: 16px;
+        }
+        #demo-open-example {
+          flex-shrink: 0;
+        }
+        .demo-preview-links {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 4px 16px;
+        }
+        .demo-preview-links a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+        #demo-example-status:not(:empty) {
+          padding: 6px 12px;
+        }
+      }
+      @media (pointer: coarse) and (max-device-width: 599px) and (max-height: 500px),
+        (pointer: coarse) and (max-device-height: 599px) and (max-height: 500px) {
+        #demo-notice {
+          padding-top: 2px;
+          padding-bottom: 2px;
+        }
+        :is(#demo-notice, #demo-example-message) :is(select, button) {
+          min-width: 36px;
+          min-height: 36px;
+        }
+        #demo-menu-toggle {
+          width: auto;
+        }
+        #demo-examples label {
+          flex-basis: auto;
+        }
+        .demo-preview-links a,
+        #demo-links a {
+          min-height: 36px;
+        }
+        #demo-loading h1 {
+          margin-bottom: 6px;
+          font-size: 18px;
+        }
+        #demo-loading p {
+          margin: 6px 0;
         }
       }
       main {
         position: relative;
         flex: 1;
         min-height: 0;
+        box-sizing: border-box;
+        padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
       }
       #editor {
         width: 100%;
@@ -177,9 +333,10 @@
         position: absolute;
         inset: 0;
         display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 16px;
+        overflow-y: auto;
+        box-sizing: border-box;
+        padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom))
+          max(16px, env(safe-area-inset-left));
         background: #fff;
         text-align: center;
       }
@@ -187,6 +344,8 @@
         display: none;
       }
       #demo-loading > div {
+        margin: auto;
+        width: 100%;
         max-width: 360px;
       }
       #demo-loading h1 {
@@ -210,10 +369,21 @@
       }
       #demo-loading .demo-actions button {
         min-height: 44px;
-        padding: 6px 18px;
+        padding: 8px 20px;
         border: 1px solid #dadce0;
         border-radius: 6px;
         background: #fff;
+        color: inherit;
+      }
+      #demo-loading .demo-actions #demo-start {
+        border-color: #c2410c;
+        background: #c2410c;
+        color: #fff;
+        font-weight: 600;
+      }
+      #demo-loading .demo-actions #demo-start:hover {
+        border-color: #9a3412;
+        background: #9a3412;
       }
       #demo-links {
         display: flex;
@@ -240,6 +410,15 @@
   </head>
   <body>
     <div id="demo-notice" hidden>
+      <button
+        id="demo-menu-toggle"
+        type="button"
+        aria-expanded="false"
+        aria-controls="demo-preview"
+        aria-label="Examples & tools, including offline tools"
+      >
+        Examples &amp;&nbsp;tools
+      </button>
       <div id="demo-preview" role="group" aria-label="Get started">
         <fieldset id="demo-examples" disabled>
           <label for="demo-example">Try an example</label>
@@ -255,15 +434,21 @@
           </select>
           <button id="demo-open-example" type="button">Open example</button>
         </fieldset>
-        <a href="https://reshiki.com/guide/first-molecule/" target="_blank" rel="noopener"
-          >Drawing guide</a
-        >
-        <span>
-          Browser preview.
-          <a href="https://reshiki.com/guide/install/" target="_blank" rel="noopener"
-            >Download the desktop app</a
+        <div class="demo-preview-links">
+          <a href="https://reshiki.com/guide/first-molecule/" target="_blank" rel="noopener"
+            >Drawing guide</a
           >
-        </span>
+          <span>
+            Browser preview.
+            <a href="https://reshiki.com/guide/install/" target="_blank" rel="noopener"
+              >Download the desktop app</a
+            >
+          </span>
+          <!-- Shown once drawing works offline and the tools are not saved. -->
+          <button id="demo-offline-tools" type="button" data-tools-gzip-bytes="0" hidden>
+            Keep all tools offline
+          </button>
+        </div>
       </div>
       <span id="demo-offline" role="status"></span>
       <button
@@ -298,16 +483,21 @@
             </p></noscript
           >
           <div id="demo-phone" hidden>
-            <p>ReShiki is made for a computer: on a phone its panels leave no room to draw.</p>
-            <p class="demo-actions"><button type="button">Continue anyway</button></p>
+            <p>
+              Open a drawing or try an example. On phones, use the bottom toolbar for quick 2D
+              edits. Files stay on your device, and wider screens show the full editor.
+            </p>
+            <p class="demo-actions">
+              <button id="demo-start" type="button">Open editor</button>
+            </p>
           </div>
           <div id="demo-progress" hidden>
             <progress aria-label="Loading the editor"></progress>
             <p class="demo-small">Loading the editor…</p>
           </div>
           <p id="demo-estimate" class="demo-small">
-            Your first visit downloads the editor. The remaining files then download in the
-            background so you can draw offline.
+            Your first visit downloads the editor and keeps 2D drawing available offline. Larger
+            tools download as needed.
           </p>
           <div id="demo-failed" hidden>
             <p class="demo-error" role="alert"></p>
@@ -322,33 +512,96 @@
       </div>
     </main>
     <script>
-      {
-        const notice = document.getElementById("demo-notice");
-        notice.hidden = false;
-        // Closing lasts until the page reloads, so each visit offers the examples.
-        document.getElementById("demo-close").addEventListener("click", () => {
-          // Offline progress can open the row again, without the examples and links.
-          notice.hidden = document.getElementById("demo-preview").hidden = true;
-          document.getElementById("demo-example-status").textContent = "";
-          document.getElementById("demo-example-retry").hidden = true;
-        });
-      }
+      document.getElementById("demo-notice").hidden = false;
     </script>
     <script type="module">
       const wasm = document.getElementById("demo-wasm");
+      const notice = document.getElementById("demo-notice");
+      const preview = document.getElementById("demo-preview");
+      const menuToggle = document.getElementById("demo-menu-toggle");
+      const editorHost = document.getElementById("editor");
       const loading = document.getElementById("demo-loading");
       const phone = document.getElementById("demo-phone");
+      const startButton = document.getElementById("demo-start");
       const progress = document.getElementById("demo-progress");
       const bar = progress.querySelector("progress");
       const label = progress.querySelector("p");
       const failed = document.getElementById("demo-failed");
       const offline = document.getElementById("demo-offline");
       const retry = document.getElementById("demo-offline-retry");
+      const toolsButton = document.getElementById("demo-offline-tools");
       const estimatedBytes = Number(wasm.dataset.gzipBytes);
       if (estimatedBytes > 0) {
+        const toolsSize = `${Math.round(Number(toolsButton.dataset.toolsGzipBytes) / 1e6)} MB`;
         document.getElementById("demo-estimate").textContent =
-          `Your first visit downloads about ${Math.round(estimatedBytes / 1e6)} MB (compressed). The remaining files then download in the background so you can draw offline.`;
+          `Your first visit downloads about ${Math.round(estimatedBytes / 1e6)} MB (compressed) and keeps 2D drawing available offline. Larger tools (${toolsSize}) download as needed.`;
+        toolsButton.textContent = `Keep all tools offline (${toolsSize})`;
       }
+
+      const requestedSlug = new URLSearchParams(location.search).get("example");
+      const requestedOption = requestedSlug
+        ? [...document.getElementById("demo-example").options].find(
+            (option) => option.value === requestedSlug,
+          )
+        : undefined;
+      if (requestedOption) {
+        startButton.textContent = `Open ${requestedOption.textContent.trim()}`;
+      }
+
+      let activeEditor;
+      function setMenu(open, focusEditor = false) {
+        notice.toggleAttribute("data-menu-open", open);
+        menuToggle.setAttribute("aria-expanded", String(open));
+        menuToggle.textContent = open ? "Done" : "Examples &\u00a0tools";
+        menuToggle.setAttribute(
+          "aria-label",
+          open ? "Back to drawing" : "Examples & tools, including offline tools",
+        );
+        if (!open && focusEditor) void activeEditor?.focus({ preventScroll: true });
+      }
+
+      menuToggle.addEventListener("click", () => {
+        const open = !notice.hasAttribute("data-menu-open");
+        setMenu(open, !open);
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && notice.hasAttribute("data-menu-open")) {
+          setMenu(false, true);
+        }
+      });
+      editorHost.addEventListener("pointerdown", () => {
+        if (notice.hasAttribute("data-menu-open")) setMenu(false);
+      });
+      // Closing lasts until the page reloads, so each visit offers the examples.
+      document.getElementById("demo-close").addEventListener("click", () => {
+        // Offline progress can open the row again, without the examples and links.
+        notice.hidden = preview.hidden = true;
+        document.getElementById("demo-example-status").textContent = "";
+        document.getElementById("demo-example-retry").hidden = true;
+        setMenu(false, true);
+      });
+
+      const autoStartMedia = matchMedia(wasm.media);
+      function syncViewport() {
+        const vv = window.visualViewport;
+        if (autoStartMedia.matches || !vv) {
+          document.documentElement.style.removeProperty("--demo-vh");
+          document.body.removeAttribute("data-keyboard-open");
+          return;
+        }
+        const scale = vv.scale > 0 ? vv.scale : 1;
+        const layoutHeight = vv.height * scale;
+        const keyboard = layoutHeight < window.innerHeight * 0.78;
+        if (keyboard) {
+          document.documentElement.style.setProperty("--demo-vh", `${Math.round(layoutHeight)}px`);
+        } else {
+          document.documentElement.style.removeProperty("--demo-vh");
+        }
+        document.body.toggleAttribute("data-keyboard-open", keyboard);
+      }
+      window.visualViewport?.addEventListener("resize", syncViewport);
+      autoStartMedia.addEventListener("change", syncViewport);
+      syncViewport();
 
       // The WebAssembly as a Response that reports its progress as it streams.
       // The packaged page knows the file's size; a compressed response's
@@ -377,15 +630,31 @@
         return new Response(counted, { headers: { "Content-Type": "application/wasm" } });
       }
 
-      function showOffline(text) {
-        document.getElementById("demo-notice").hidden = false;
-        offline.textContent = text;
+      // A tool that failed to load stays on show over routine offline progress.
+      let offlineStatus = "";
+      let toolHint = "";
+      function setStatus(text) {
+        offlineStatus = text;
+        offline.textContent = toolHint || offlineStatus;
+      }
+      function setToolHint(text) {
+        toolHint = text;
+        if (text) notice.hidden = false;
+        setStatus(offlineStatus);
       }
 
-      // Ask a worker to save any of its files the browser has evicted. Resolves
-      // to "ready" once it holds them all, or false. Workers from before the
-      // examples send true instead.
-      function ensureOffline(worker) {
+      // For a message that needs attention, even if the row was closed.
+      function showOffline(text) {
+        notice.hidden = false;
+        toolHint = "";
+        setStatus(text);
+      }
+
+      // Ask a worker to save any of its files the browser has evicted, or with
+      // "save-all" every tool too. Resolves to "ready" (all tools), "drawing"
+      // (the editor), "tools-failed" (the editor, but not the chosen tools) or
+      // false. Workers from before the examples send true instead.
+      function askWorker(worker, request) {
         return new Promise((resolve) => {
           const { port1, port2 } = new MessageChannel();
           const finish = (saved) => {
@@ -394,58 +663,178 @@
             resolve(saved);
           };
           // A stopped worker, or one from before this message, never replies.
-          // Five minutes leaves room for a slow download of the whole demo.
+          // Five minutes leaves room for a slow download.
           const timer = setTimeout(finish, 5 * 60_000, false);
           port1.onmessage = ({ data }) => finish(data);
-          worker.postMessage("ensure-offline", [port2]);
+          // A replaced worker may never reply either.
+          reached(worker, []).then(() => finish(false));
+          worker.postMessage(request, [port2]);
         });
       }
 
-      // Keep the packaged demo for offline visits. A first install fills the
-      // release's whole cache; later visits check that it is still there.
-      async function saveOffline() {
-        if (document.activeElement === retry) document.getElementById("demo-close").focus();
-        retry.hidden = true;
+      function reached(worker, states) {
+        return new Promise((resolve) => {
+          const check = () => {
+            if (states.includes(worker.state) || worker.state === "redundant")
+              resolve(worker.state);
+          };
+          worker.addEventListener("statechange", check);
+          check();
+        });
+      }
+
+      // Ask the update that waits for every demo tab to close, if there is one.
+      // A newer update can replace it meanwhile, so ask again until one stays.
+      async function askUpdate(registration, request) {
+        for (;;) {
+          if (registration.installing) {
+            await reached(registration.installing, ["installed", "activating", "activated"]);
+          }
+          const worker = registration.waiting;
+          if (!worker) return;
+          const held = await askWorker(worker, request);
+          // It takes over early if the other demo tabs close while it answers.
+          if (worker === registration.waiting || worker === registration.active) {
+            return { worker, held };
+          }
+        }
+      }
+
+      // Ask the worker in charge, and its replacement if one takes over.
+      async function askActive(registration, request) {
+        while (registration.active) {
+          const worker = registration.active;
+          const held = await askWorker(worker, request);
+          if (worker === registration.active) return { worker, held };
+        }
+        return { held: false };
+      }
+
+      // Keep the packaged editor for offline visits, and with `all` every tool.
+      // A first install fills the release's cache; later visits check that it
+      // is still there. A release keeps the tools if the one before it did.
+      let retryAll = false;
+      async function saveOffline(all) {
+        if (document.activeElement === retry || document.activeElement === toolsButton) {
+          document.getElementById("demo-close").focus();
+        }
+        retry.hidden = toolsButton.hidden = true;
+        retryAll = all;
+        const saving = all ? "Saving all tools for offline use…" : "Saving for offline use…";
         try {
           const workers = navigator.serviceWorker;
           const found = await workers.getRegistration("./");
           // A worker for the whole site also matches, but holds no demo files.
           const saved = found && found.scope === new URL("./", location.href).href && found.active;
-          if (!saved) showOffline("Saving for offline use…");
+          // A closed row stays closed on later visits unless this fails.
+          if (saved && !all) setStatus(saving);
+          else showOffline(saving);
           const registering = workers.register("./demo-sw.js", { scope: "./" });
+          let registration = found;
+          let updating;
           if (saved) {
             // The saved release keeps working whether or not an update does.
-            registering.catch(console.error);
-            // A closed row stays closed unless this fails.
-            offline.textContent = "Saving for offline use…";
-            const held = await ensureOffline(saved);
-            if (!held) throw new Error("The offline copy is incomplete.");
-            // An older worker stays in charge until every demo tab closes.
-            offline.textContent =
-              held === "ready"
-                ? "Ready offline"
-                : "Save your work and close all demo tabs to update offline examples.";
-            return;
+            updating = registering.catch(console.error);
+          } else {
+            registration = await registering;
+            const first = registration.active ?? registration.waiting ?? registration.installing;
+            if (!first || (await reached(first, ["activated"])) !== "activated") {
+              throw new Error("The offline copy did not install.");
+            }
           }
-          const { active, waiting, installing } = await registering;
-          const worker = active ?? waiting ?? installing;
-          await new Promise((resolve, reject) => {
-            const check = () => {
-              if (worker?.state === "activated") resolve();
-              else if (!worker || worker.state === "redundant") {
-                reject(new Error("The offline copy did not install."));
-              }
-            };
-            worker?.addEventListener("statechange", check);
-            check();
-          });
-          // Success does not reopen a closed row. Only a failure does.
-          offline.textContent = "Ready offline";
+          let worker, held;
+          if (all) {
+            // Save the newest release's tools. Those of an older one may be
+            // gone from the server, and an update would replace them anyway.
+            await updating;
+            await registration.update().catch(console.error);
+            ({ worker, held } =
+              (await askUpdate(registration, "save-all")) ??
+              (await askActive(registration, "save-all")));
+          } else {
+            ({ worker, held } = await askActive(registration, "ensure-offline"));
+          }
+          // An update may hold what the active release does not: the chosen
+          // tools, or even the editor once an evicted release has left the
+          // server. It takes over only when every demo tab is closed.
+          const incomplete = !held || held === "tools-failed";
+          if (
+            worker === registration.active &&
+            (incomplete || (held === "drawing" && registration.waiting))
+          ) {
+            // Registering can replace the update that waits now.
+            await updating;
+            const update = await askUpdate(registration, "ensure-offline");
+            if (update && (update.held === "ready" || update.worker === registration.active)) {
+              ({ worker, held } = update);
+            } else if (worker !== registration.active) {
+              ({ worker, held } = await askActive(registration, "ensure-offline"));
+            } else if (!held && update?.held) {
+              showOffline(
+                "Update saved. Save your work, then close all demo tabs to use it offline.",
+              );
+              return;
+            }
+          }
+          if (!held) throw new Error("The offline copy is incomplete.");
+          if (held === "tools-failed") {
+            retryAll = true;
+            showOffline("2D ready offline. Other tools not saved.");
+            retry.hidden = false;
+          } else if (held === "drawing") {
+            setStatus("2D ready offline. Tools download as needed.");
+            toolsButton.hidden = false;
+          } else if (held !== "ready") {
+            // An older worker stays in charge until every demo tab closes.
+            setStatus("Save your work and close all demo tabs to update offline examples.");
+          } else if (worker !== registration.active) {
+            showOffline(
+              "Tools saved. Save your work, then close all demo tabs to use them offline.",
+            );
+          } else {
+            setStatus("All tools ready offline");
+          }
         } catch (error) {
           console.error(error);
-          showOffline("Could not save for offline use");
+          showOffline(all ? "Could not save all tools offline" : "Could not save for offline use");
           retry.hidden = false;
         }
+      }
+
+      // Each tool runs in a worker that downloads as needed. If one cannot load,
+      // say so until one does or the connection returns.
+      async function toolStarted(ready) {
+        if (ready) return setToolHint("");
+        if (!navigator.onLine) {
+          return setToolHint("Some tools are not saved offline. Reconnect to use them.");
+        }
+        const failed =
+          "A tool could not load. Try again, or save your work and close all demo tabs.";
+        setToolHint(failed);
+        // An older release's tools may be gone from the server. Say when the
+        // update that replaces them is ready.
+        try {
+          const registration = await navigator.serviceWorker.getRegistration("./");
+          await registration?.update().catch(console.error);
+          if (registration?.installing) {
+            await reached(registration.installing, ["installed", "activating", "activated"]);
+          }
+          if (registration?.waiting && toolHint === failed) {
+            setToolHint("ReShiki was updated. Save your work, close all demo tabs, then reopen.");
+          }
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      // editor.js's own worker, watched until it starts. worker-handler.js
+      // first sends null when ready, or its error.
+      function toolWorker() {
+        const worker = new Worker(new URL("../src/worker.js", import.meta.url), { type: "module" });
+        new Promise((resolve) => {
+          worker.addEventListener("message", ({ data }) => resolve(data === null), { once: true });
+          worker.addEventListener("error", () => resolve(false), { once: true });
+        }).then(toolStarted);
+        return worker;
       }
 
       async function loadExamples() {
@@ -455,7 +844,7 @@
         status.textContent = "";
         try {
           const { setupExamples } = await import("./demo-examples.js");
-          const opening = setupExamples(window.editor);
+          const opening = setupExamples(window.editor, { onOpen: () => setMenu(false) });
           document.getElementById("demo-examples").disabled = false;
           await opening;
         } catch (error) {
@@ -476,7 +865,7 @@
               "This browser has neither WebGPU nor WebGL 2, which the editor draws with. Try a current Chrome, Edge, Firefox or Safari.",
             );
           }
-          const [{ mount }, { default: load }, module] = await Promise.all([
+          const [{ initEditor, mount }, { default: load, setWorker }, module] = await Promise.all([
             import("../src/editor.js"),
             // The same module editor.js imports, so it holds the instance this
             // starts. mount() without a module then finds it already loaded and
@@ -485,19 +874,23 @@
             download(wasm.href),
           ]);
           await load({ module_or_path: module });
+          // The unpackaged example has no offline file list or service worker.
+          const packaged =
+            "serviceWorker" in navigator &&
+            /\/demo\/(index\.html|open\.html)?$/.test(location.pathname);
+          if (packaged) {
+            // Setting the worker stops running jobs, so do it before mount().
+            // That does not set it again once initEditor() has run.
+            await initEditor();
+            setWorker(toolWorker, true);
+          }
           // The page's title follows the drawing's, as the desktop window's does.
-          window.editor = await mount(document.getElementById("editor"), { title: true });
+          window.editor = activeEditor = await mount(editorHost, { title: true });
           loading.remove();
           void loadExamples();
           // Registering after the editor starts keeps the worker's downloads
-          // from competing with it. The unpackaged example has no file list,
-          // so it registers nothing.
-          if (
-            "serviceWorker" in navigator &&
-            /\/demo\/(index\.html|open\.html)?$/.test(location.pathname)
-          ) {
-            saveOffline();
-          }
+          // from competing with it.
+          if (packaged) saveOffline(false);
         } catch (error) {
           console.error(error);
           progress.hidden = true;
@@ -507,13 +900,15 @@
         }
       }
 
-      retry.addEventListener("click", saveOffline);
+      window.addEventListener("online", () => setToolHint(""));
+      retry.addEventListener("click", () => saveOffline(retryAll));
+      toolsButton.addEventListener("click", () => saveOffline(true));
       failed.querySelector("button").addEventListener("click", () => location.reload());
-      if (matchMedia(wasm.media).matches) {
+      if (autoStartMedia.matches) {
         start();
       } else {
         phone.hidden = false;
-        phone.querySelector("button").addEventListener("click", start);
+        startButton.addEventListener("click", start, { once: true });
       }
     </script>
   </body>

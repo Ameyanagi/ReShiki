@@ -137,18 +137,20 @@ pub(crate) fn selection_with_diagrams(
     part
 }
 
-fn selection_part(doc: &Document, ids: &[u64]) -> Document {
+/// The IDs covered by `ids` after table, generic, attachment and abbreviation
+/// expansion, matching [`selection`] without cloning the drawing.
+pub fn selection_ids(doc: &Document, ids: &[u64]) -> Vec<u64> {
     let ids = crate::graphics::table::with_contents(doc, ids);
     let ids = crate::generic::selection(doc, &ids);
     let ids = crate::attachments::selection(doc, &ids);
-    let ids: HashSet<_> = doc
-        .expand_abbreviation_selection(&ids)
+    doc.expand_abbreviation_selection(&ids)
+}
+
+fn selection_part(doc: &Document, ids: &[u64]) -> Document {
+    let ids = selection_ids(doc, ids);
+    let mut ids: HashSet<_> = crate::molecule_names::include_annotations(doc, &ids)
         .into_iter()
         .collect();
-    let mut ids: HashSet<_> =
-        crate::molecule_names::include_annotations(doc, &ids.iter().copied().collect::<Vec<_>>())
-            .into_iter()
-            .collect();
     crate::arrow_labels::include_labels(doc, &mut ids);
     crate::shape_text::include_texts(doc, &mut ids);
     let mut part = doc.clone();

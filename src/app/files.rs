@@ -2110,6 +2110,10 @@ impl super::App {
     /// Show the opened drawing as it was saved, unless that view shows none
     /// of it (or of its pages): then it stays fitted.
     fn restore_view(&mut self, view: reshiki::document::View) {
+        // A view saved in a larger window shows only part of it on a phone.
+        if self.phone_layout() {
+            return;
+        }
         let camera = crate::canvas::Camera {
             center: view.center,
             // The range the camera itself keeps; reveals go down to 0.001.
@@ -2376,7 +2380,7 @@ impl super::App {
                 name: suggested_name,
                 action: super::prompt::Download::Drawing,
             });
-            return iced::widget::operation::focus("download-name");
+            return self.focus_download_name();
         }
         self.file_io.saving = true;
         self.file_io.saving_tab = Some(self.tab.id);

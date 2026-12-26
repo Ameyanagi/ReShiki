@@ -114,22 +114,29 @@ hashed src/xtb.js
 hashed src/editor.js
 hashed src/demo-examples.js
 
-# These files start the editor. The worker downloads in the background
-# and the editor requests CJK fonts on demand.
+# These files start the editor. The worker downloads on first use, or when the
+# visitor keeps all tools offline. The editor requests CJK fonts on demand.
 # Estimate transfer with deterministic gzip -9, after hashing rewrites imports.
 # The host may choose another encoding, so the page labels this an estimate.
-estimate=0
-for file in "$demo"/src/editor.*.js "$demo"/src/fonts.*.js "$demo"/src/initialization.*.js "$demo"/src/xtb.*.js \
-  "$demo"/dist/editor/reshiki.*.js "$demo"/dist/editor/reshiki_bg.*.wasm; do
-  compressed=$(gzip -9nc "$file" | wc -c | tr -d ' ')
-  estimate=$((estimate + compressed))
-done
-ESTIMATE=$estimate perl -pi -e 's/data-gzip-bytes="0"/data-gzip-bytes="$ENV{ESTIMATE}"/' "$demo/index.html"
-if ! grep -q "data-gzip-bytes=\"$estimate\"" "$demo/index.html"; then
-  echo "The demo page no longer accepts the first-load gzip estimate" >&2
+gzip_bytes() {
+  local file total=0
+  for file in "$@"; do
+    total=$((total + $(gzip -9nc "$file" | wc -c)))
+  done
+  echo "$total"
+}
+estimate=$(gzip_bytes "$demo"/src/editor.*.js "$demo"/src/fonts.*.js "$demo"/src/initialization.*.js \
+  "$demo"/src/xtb.*.js "$demo"/dist/editor/reshiki.*.js "$demo"/dist/editor/reshiki_bg.*.wasm)
+tools=$(gzip_bytes "$demo"/src/worker*.js "$demo"/dist/worker/*)
+ESTIMATE=$estimate TOOLS=$tools perl -pi -e 's/data-gzip-bytes="0"/data-gzip-bytes="$ENV{ESTIMATE}"/;
+  s/data-tools-gzip-bytes="0"/data-tools-gzip-bytes="$ENV{TOOLS}"/' "$demo/index.html"
+if ! grep -q "data-gzip-bytes=\"$estimate\"" "$demo/index.html" \
+  || ! grep -q "data-tools-gzip-bytes=\"$tools\"" "$demo/index.html"; then
+  echo "The demo page no longer accepts the gzip estimates" >&2
   exit 1
 fi
-echo "Editor first load: $estimate bytes (gzip -9 estimate; excludes the background worker and CJK fonts)"
+echo "Editor first load: $estimate bytes (gzip -9 estimate; excludes the tools and CJK fonts)"
+echo "All offline tools: $tools bytes more"
 
 # Build the classic service worker from the current release's files only,
 # before --previous adds older hashed files. The build ID changes whenever
@@ -151,6 +158,13 @@ build_id=$(
     printf '%s  examples/demo-sw.js\n' "$(shasum -a 256 "$package/examples/demo-sw.js" | awk '{print $1}')"
   ) | shasum -a 256 | cut -c1-16
 )
+# Two releases can load the same modules, so mark which page belongs to which.
+# The service worker saves only the page with its own build ID.
+BUILD=$build_id perl -pi -e 's/data-demo-build=""/data-demo-build="$ENV{BUILD}"/' "$demo/index.html"
+if ! grep -q "data-demo-build=\"$build_id\"" "$demo/index.html"; then
+  echo "The demo page no longer accepts the build ID" >&2
+  exit 1
+fi
 
 {
   printf 'const BUILD = "%s";\n' "$build_id"

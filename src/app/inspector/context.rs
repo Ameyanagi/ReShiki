@@ -98,15 +98,8 @@ impl App {
                         .selected
                         .iter()
                         .all(|id| target.selection.contains(id))
-                    && if self.tab.selected.is_empty() {
-                        target.atoms.len() == self.tab.doc.atoms.len()
-                            && self
-                                .tab
-                                .doc
-                                .atoms
-                                .iter()
-                                .all(|atom| target.atoms.contains(&atom.id))
-                    } else {
+                    && {
+                        // Without a selection, the drawing less its illustrations.
                         let atoms = self.property_request_key().atoms;
                         target.atoms.len() == atoms.len()
                             && atoms.iter().all(|id| target.atoms.contains(id))

@@ -41,10 +41,12 @@ impl App {
     }
 
     /// A caption click has a blank drawing target. Keep the point for input and
-    /// snapping, but don't paint the crosshair over the selected text.
+    /// snapping, but don't paint the crosshair over the selected text. On a
+    /// phone a tap on empty paper leaves no crosshair until a key uses the point.
     pub(super) fn keyboard_marker_visible(&self) -> bool {
         let drawing = &self.tab.keyboard_drawing;
-        if !drawing.shown() {
+        let blank = matches!(drawing.target(), Target::Blank(_));
+        if !drawing.shown() || (blank && drawing.pointed() && self.phone_layout()) {
             return false;
         }
         let (Target::Blank(point), [id]) = (drawing.target(), self.tab.selected.as_slice()) else {
@@ -172,6 +174,7 @@ impl App {
             || self.numbering_open()
             || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
+            || self.phone.sheet.is_some()
             || self.commands.open
             || self.updates.open
             || self.github_dialog()
