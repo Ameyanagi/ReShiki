@@ -404,6 +404,8 @@ Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Pyth
 Silicon, Full uses ThinLTO and 16 codegen units. Both Full and Lite use
 optimization level 3 for the app and its dependencies to prioritize runtime
 speed. The Windows package checks use the same profile as releases.
+On Apple Silicon, both desktop binaries also pass `-Wl,-O1` to Apple's
+linker at level 3. This reduces executable size after Rust optimization.
 
 On those five targets, both desktop packaging scripts default to two
 Cargo jobs to limit memory use. Set `CARGO_BUILD_JOBS` to change the limit.

@@ -114,6 +114,13 @@ fn main() -> anyhow::Result<()> {
     if bin == "reshiki-lite" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-exported_symbol,_main");
     }
+    // Apple ld has its own optimization switch. This shrinks the final
+    // executable while rustc still compiles the app at level 3.
+    if env::var("TARGET").as_deref() == Ok("aarch64-apple-darwin")
+        && env::var("OPT_LEVEL").as_deref() == Ok("3")
+    {
+        println!("cargo:rustc-link-arg-bin={bin}=-Wl,-O1");
+    }
     // These resources are read only when their tools open.
     let out = PathBuf::from(env::var_os("OUT_DIR").context("Missing build output directory")?);
     let pack = |directory: &str, name: &str| {
