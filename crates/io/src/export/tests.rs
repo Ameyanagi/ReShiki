@@ -2360,10 +2360,9 @@ fn an_opaque_mo_diagram_exports_opaque_vectors_and_pdf() {
 }
 
 #[test]
-fn a_drawing_without_mo_diagrams_exports_the_svg_main_wrote() {
-    // `scene::svg` on main, before MO levels were grouped, of this reaction
-    // drawn in skeletal carbons: bonds, joins and arrows, and no text, whose
-    // baselines would depend on the machine's fonts.
+fn a_skeletal_reaction_preserves_bond_caps_joins_and_arrows_without_mo_groups() {
+    // Export this reaction as skeletal carbons with round chain ends. Omit
+    // text so the reference is independent of the machine's font metrics.
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/chemdraw-arrows/reaction-source.rsk"

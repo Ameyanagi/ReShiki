@@ -4654,11 +4654,10 @@ fn continues(scene: BondScene<'_, '_>, b: &Bond, id: u64) -> bool {
             .across_open_side(b, id)
             .is_some_and(|other| other.color == b.color && stroked(scene, other))
 }
-/// A plain bond's joined outline from `first` to `last` as a butt-ended
-/// line, plus the part of the outline's mitre that end leaves open where the
-/// line cannot continue into its neighbour's (a wedge, or a shortened
-/// corner). Where another color meets, the line starts past the corner and
-/// the corner stays filled.
+/// Keep the plain line editable. Fill the round tip at a free end or
+/// the part of a mitre left open where the line cannot continue into
+/// its neighbour (a wedge or a shortened corner). Where another color
+/// meets, the line starts past the corner and the corner stays filled.
 fn stroked_outline(
     scene: BondScene<'_, '_>,
     b: &Bond,
