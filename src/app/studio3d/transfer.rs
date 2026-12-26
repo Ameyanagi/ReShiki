@@ -197,6 +197,15 @@ impl Studio {
             }
         };
         if let Some(indices) = indices {
+            // A drawing pick must be visible before the next Studio edit.
+            if !self.show_hydrogens
+                && indices
+                    .iter()
+                    .filter_map(|&i| self.structure.atoms.get(i))
+                    .any(|atom| atom.element == "H")
+            {
+                self.show_hydrogens = true;
+            }
             self.selection = indices;
             self.sync_selection_inputs();
         } else {

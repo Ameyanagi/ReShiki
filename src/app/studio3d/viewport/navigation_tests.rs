@@ -85,6 +85,51 @@ fn compact_slab_fit_keeps_the_repeated_cell_between_the_controls() {
 }
 
 #[test]
+fn drawing_picks_reveal_hidden_hydrogens_only_when_selected() {
+    use crate::app::App;
+    use reshiki::document::Point as World;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let carbon = app.tab.doc.add_atom("C", World::default());
+    let oxygen = app.tab.doc.add_atom("O", World::new(42., 0.));
+    let hydrogen = app.tab.doc.add_atom("H", World::new(84., 0.));
+    app.tab.doc.add_bond(carbon, oxygen, 1, "plain");
+    app.tab.doc.add_bond(oxygen, hydrogen, 1, "plain");
+    app.set_selection(vec![carbon]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let linked = app.tab.id;
+    let _ = app.studio3d_action(Action::ToggleHydrogens);
+    for ids in [vec![oxygen], vec![hydrogen], vec![oxygen, hydrogen]] {
+        app.select_tab(app.tab_index(drawing).unwrap());
+        app.set_selection(ids.clone());
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert_eq!(app.tab.id, linked);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.selection.len(), ids.len());
+        let vp = view::viewport(studio, CanvasTheme::Light, ColorTheme::default());
+        let projection = vp
+            .projection(
+                &ViewportState::default(),
+                Rectangle::with_size(studio.viewport_size),
+                false,
+            )
+            .unwrap();
+        for (&index, id) in studio.selection.iter().zip(&ids) {
+            assert_eq!(studio.structure.atoms[index].source, Some(*id));
+            assert!(
+                projection.scene.geometry.sites[index].visible,
+                "Invisible pick {id}"
+            );
+        }
+        assert_eq!(studio.show_hydrogens, ids.contains(&hydrogen));
+        if studio.show_hydrogens {
+            let _ = app.studio3d_action(Action::ToggleHydrogens);
+        }
+    }
+}
+
+#[test]
 fn reopening_a_picked_drawing_atom_reveals_it_without_resetting_the_camera() {
     use crate::app::App;
     use reshiki::document::Point as World;
