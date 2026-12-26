@@ -3658,3 +3658,198 @@ fn standalone_studio_sends_to_last_drawing_and_keeps_the_other_one_clean() {
     assert_eq!(app.tab.doc.models.len(), 1);
     assert!(!app.strip().find(|t| t.id == first).unwrap().dirty());
 }
+
+#[test]
+fn edit_in_3d_resumes_the_linked_session_before_and_after_send() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(30., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::ToggleFreezeSelected);
+    let history = app.tab.studio3d.as_ref().unwrap().undo_stack.len();
+    assert!(history > 0);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.set_selection(vec![b]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.id, studio);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(s.structure.atoms[s.selection[0]].source, Some(b));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let _ = app.studio3d_action(Action::OpenLinkedModel(a));
+    assert_eq!(app.tab.id, studio);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(s.structure.frozen_count(), 1);
+    assert_eq!(s.undo_stack.len(), history);
+    assert_eq!(app.strip().count(), 2);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.tab.doc.models[0].atoms[0].xyz[0] += 0.5;
+    let _ = app.studio3d_action(Action::OpenLinkedModel(a));
+    assert_ne!(app.tab.id, studio);
+    assert_eq!(app.strip().count(), 3);
+}
+
+#[test]
+fn studio_updates_keep_newer_drawing_appearance_and_send_explicit_changes() {
+    use reshiki::models3d::{Look, Style};
+    for rebuild in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let studio = app.tab.id;
+        app.tab
+            .studio3d
+            .as_mut()
+            .unwrap()
+            .structure
+            .add_atom("C", [0.; 3], None);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let model = &mut app.tab.doc.models[0];
+        model.style = Style::Wireframe;
+        model.look = Look::Glossy;
+        model.rotation = [0., 1., 0., 0.];
+        let before = model.clone();
+        app.select_tab(app.tab_index(studio).unwrap());
+        if rebuild {
+            app.tab
+                .studio3d
+                .as_mut()
+                .unwrap()
+                .structure
+                .attach_fragment(Some(0), super::super::structure::FragmentKind::Hydroxyl);
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        let sent = &app.tab.doc.models[0];
+        assert_eq!(sent.style, before.style);
+        assert_eq!(sent.look, before.look);
+        assert_eq!(sent.rotation, before.rotation);
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(Action::SetRenderStyle(super::super::RenderStyle::Stick));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models[0].style, Style::Stick);
+        assert_eq!(app.tab.doc.models[0].look, Look::Glossy);
+        let _ = app.update(crate::app::Message::Undo);
+        assert_eq!(app.tab.doc.models[0].style, Style::Wireframe);
+    }
+}
+
+#[tokio::test]
+async fn undo_in_drawing_changes_update_to_send_copy_until_redo() {
+    use crate::app::{Message, drawing_polish_qa::Ui};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(30., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let update = "studio3d-update-2d-model";
+    ui.activate(&mut app, update);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    app.select_tab(app.tab_index(studio).unwrap());
+    assert!(ui.semantics(&app).nodes.iter().any(|n| n.id == update));
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.models.is_empty());
+    app.select_tab(app.tab_index(studio).unwrap());
+    let tree = ui.semantics(&app);
+    assert!(!tree.nodes.iter().any(|n| n.id == update));
+    let copy = tree
+        .nodes
+        .iter()
+        .find(|n| n.id == "studio3d-send-to-2d")
+        .unwrap();
+    assert!(copy.name.contains("separate copy") && copy.visible_bounds.is_some());
+    if let Some(dir) = std::env::var_os("RESHIKI_STUDIO_TRANSFER_QA") {
+        ui.capture(
+            &app,
+            Some(&std::path::PathBuf::from(dir).join("after-undo.png")),
+        );
+    }
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(Message::Redo);
+    app.select_tab(app.tab_index(studio).unwrap());
+    ui.activate(&mut app, update);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.models.len(), 1);
+}
+
+#[test]
+fn edit_in_3d_uses_current_drawing_after_bond_element_and_attachment_edits() {
+    for edit in ["double bond", "element", "attachment"] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let drawing = app.tab.id;
+        let a = app.tab.doc.add_atom("C", Point::default());
+        let b = app.tab.doc.add_atom("C", Point::new(30., 0.));
+        app.tab.doc.add_bond(a, b, 1, "plain");
+        app.set_selection(vec![a, b]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let old_studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models[0].hydrogens.len(), 6);
+        let before = app.tab.doc.clone();
+        reshiki::models3d::set_display(&mut app.tab.doc, 0, reshiki::models3d::Display::TwoD);
+        let doc = &mut app.tab.doc;
+        let hydrogens = match edit {
+            "double bond" => {
+                doc.bonds[0].order = 2;
+                4
+            }
+            "element" => {
+                doc.atom_mut(b).unwrap().element = "N".into();
+                5
+            }
+            _ => {
+                let c = doc.add_atom("O", Point::new(60., 0.));
+                doc.add_bond(b, c, 1, "plain");
+                6
+            }
+        };
+        app.changed(before);
+        let original = app.tab.doc.clone();
+        assert!(original.models[0].is_stale(&original), "{edit}");
+        app.set_selection(vec![a]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let fresh = app.tab.id;
+        assert_ne!(fresh, old_studio);
+        let s = &app.tab.studio3d.as_ref().unwrap().structure;
+        assert_eq!(
+            s.atoms.iter().filter(|atom| atom.element == "H").count(),
+            hydrogens,
+            "{edit}"
+        );
+        for atom in &original.atoms {
+            assert!(
+                s.atoms
+                    .iter()
+                    .any(|site| site.source == Some(atom.id) && site.element == atom.element),
+                "{edit}"
+            );
+        }
+        app.select_tab(app.tab_index(drawing).unwrap());
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert_eq!(app.tab.id, fresh, "{edit}");
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1, "{edit} {}", app.status);
+        assert_eq!(app.tab.doc.models[0].hydrogens.len(), hydrogens);
+        assert!(!app.tab.doc.models[0].is_stale(&app.tab.doc));
+        assert_eq!(app.tab.doc.atoms.len(), original.atoms.len());
+        let _ = app.update(crate::app::Message::Undo);
+        assert_eq!(app.tab.doc, original);
+    }
+}

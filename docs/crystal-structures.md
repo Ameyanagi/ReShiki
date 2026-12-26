@@ -222,6 +222,20 @@ drawing, Studio adds the implicit and fixed-count hydrogens to their parent
 atoms. Hydrogens already drawn as atoms keep their identities and isotope
 labels. Check the approximate starting geometry before calculating.
 The inspector also offers **Open in ReShiki 3D…**.
+
+Choose **Edit in 3D** again to return to the same linked tab with its
+constraints, calculations and Undo history intact. Selecting one atom
+in the drawing also selects it in Studio if it still exists. A changed
+source opens separately so you can keep working on either version.
+Studio starts in Select mode when you return through the drawing.
+A standalone Studio document stays independent of tabs opened from
+the drawing.
+
+If you changed an element, added an atom or changed a bond in 2D,
+Studio builds a new starting geometry from the current drawing.
+Review the geometry and relax it before using it in a calculation.
+The old model remains in the drawing until you apply the update.
+
 To start from scratch, press **⌘K** on Mac or **Ctrl+K** elsewhere,
 then choose **New blank Studio**. The tab opens on an empty black canvas.
 Choose an element on the left, then click the canvas or use the placement
@@ -255,6 +269,14 @@ the same frozen atoms and constraints. Studio shows a reminder next to
 the transfer button and again in the drawing after a successful transfer.
 
 ![Save reminder beside Update 2D model](images/studio-transfer-reminder/both-update.png)
+
+If you change the model style, lighting or rotation in the drawing,
+Studio keeps those choices when you send geometry back. Changing a
+setting in Studio updates that setting in the drawing.
+
+If you undo the first update in the drawing, Studio shows **Send 2D copy**
+while the linked model is missing. Redo in the drawing restores the link
+if you have not sent a copy.
 
 Studio inserts a separate model if the source chemistry, hydrogen
 attachments, coordinates or cell have changed in the drawing. It also
@@ -875,6 +897,9 @@ separate choices for molecules and periodic cells in each tab.
   this option when no compatible native model is installed.
 
 ### Exporting a calculation
+
+Long input files show 100 lines at a time. Use **Previous** and **Next**
+to review the other pages. Copy and Save include the entire file.
 
 Use **Input → Preview & Export → Save bundle** when a calculation
 produces several files. The browser downloads a ZIP archive. On desktop,

@@ -635,6 +635,8 @@ struct Origin {
     tab: TabId,
     file_epoch: u64,
     model: Option<transfer::LinkedModel>,
+    opened_from_drawing: bool,
+    last_view: transfer::StudioView,
     /// Maps each `Model3d` frame atom slot `k` to its Studio atom index `model_frame_order[k]`.
     model_frame_order: Vec<usize>,
     original_nuclei: Vec<(String, Option<u16>)>,
@@ -2118,8 +2120,14 @@ impl App {
         let studio = self.tab.studio3d.as_ref()?;
         let destination = self
             .studio_send_target(studio.origin.as_ref())
-            .and_then(|idx| self.strip().nth(idx))
-            .map(|tab| tab.name());
+            .and_then(|idx| self.strip().nth(idx));
+        let can_update = destination.is_some_and(|tab| {
+            studio
+                .origin
+                .as_ref()
+                .and_then(|o| o.model.as_ref())
+                .is_some_and(|link| link.source_current(&tab.doc, tab.revision))
+        });
         let sources = if studio.choosing_neb_source() {
             self.neb_sources()
         } else {
@@ -2131,8 +2139,8 @@ impl App {
                 self.tab.doc.canvas_theme,
                 self.tab.doc.color_theme,
                 self.studio_inspector_width(),
-                studio.origin.is_some() && destination.is_some(),
-                destination,
+                can_update,
+                destination.map(|tab| tab.name()),
                 &self.settings.mlip,
                 self.studio_group.as_ref(),
                 self.studio_cluster.as_ref().map(|c| c.0.atoms.len()),

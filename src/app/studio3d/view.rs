@@ -189,6 +189,8 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
 
     let (send_id, send_label) = if linked {
         ("studio3d-update-2d-model", "Update 2D model")
+    } else if studio.origin.is_some() && destination.is_some() {
+        ("studio3d-send-to-2d", "Send 2D copy")
     } else {
         ("studio3d-send-to-2d", "Send to 2D")
     };
@@ -197,6 +199,9 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
     // Keep Export input styled consistently across tabs.
     let has_atoms = !studio.structure.atoms.is_empty();
     let send_hint = match destination {
+        Some(name) if !linked && studio.origin.is_some() => {
+            format!("Source changed · Send a separate copy to {name}")
+        }
         Some(name) => format!("{send_label} · {name}"),
         None => "Send to a new drawing".into(),
     };

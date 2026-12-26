@@ -96,12 +96,11 @@ impl Model3d {
     /// Every current component touched by a surviving source link, including
     /// additions and all fragments after a split. This is the Update target.
     pub fn chemistry_ids(&self, doc: &Document) -> Vec<u64> {
-        let mut component = HashSet::new();
-        for id in &self.linked_atoms {
-            if !component.contains(id) {
-                component.extend(crate::molecule_names::component(doc, *id));
-            }
-        }
+        let mut component: HashSet<_> =
+            crate::molecule_names::components(doc, self.linked_atoms.iter().copied())
+                .into_iter()
+                .flatten()
+                .collect();
         let mut ids: Vec<_> = self
             .linked_atoms
             .iter()

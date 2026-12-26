@@ -1587,6 +1587,7 @@ impl Structure {
     }
 
     pub(super) fn from_document_2d(doc: &Document, atom_ids: &[u64]) -> Option<Self> {
+        let atom_ids: HashSet<_> = atom_ids.iter().copied().collect();
         let selected: Vec<&reshiki::document::Atom> = doc
             .atoms
             .iter()

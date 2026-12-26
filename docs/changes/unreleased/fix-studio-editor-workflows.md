@@ -7,6 +7,8 @@ issues: []
 - Studio prevents duplicate SSH submissions while a job or batch is being sent. Changing tabs clears focus from the remote submission controls. Checking the queue preserves the submission receipt.
 - 3D Studio distinguishes a trajectory preview from the working structure. Measurements follow the preview, and applying a frame supports Undo and Redo.
 - Studio documents keep calculation input settings. Replacing a structure clears results from the previous molecule, and Undo restores its charge and spin settings.
+- **Edit in 3D** returns to the linked Studio tab when the source still matches. After a 2D edit, Studio uses the current atoms, bonds and hydrogen counts. Undoing the first update in the drawing changes the transfer button to **Send 2D copy**.
+- Gaussian and ORCA transition-state exports use the selected calculation settings. Switching programs keeps custom job settings when no matching preset exists. Long input previews support paging.
 - Studio preserves linked drawing styles and identifies the drawing that will receive **Send to 2D**. The browser can import Studio structures and download calculation bundles as ZIP files.
 - Studio reuses calculations while you drag coordinate sliders.
 - Browser Save updates writable Studio files. If another tab has a file open through the browser picker, Save As offers a download to protect it. Downloads keep unsaved changes marked, and embedded drawing APIs reject Studio tabs to prevent blank saves.

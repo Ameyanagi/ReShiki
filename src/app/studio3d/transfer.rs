@@ -16,11 +16,56 @@ enum Update {
     Rebuild { index: Option<usize>, ids: Vec<u64> },
 }
 
+// Compare each control with its value at the last transfer. A drawing
+// may have been restyled or rotated while its Studio tab stayed open.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StudioView {
+    style: models3d::Style,
+    look: models3d::Look,
+    rotation: [f32; 4],
+    repeat: [u8; 3],
+    copy_opacity: f32,
+}
+
+impl StudioView {
+    fn capture(studio: &Studio) -> Self {
+        Self {
+            style: studio.render_style.to_model3d_style(),
+            look: studio.look,
+            rotation: studio.camera.rotation,
+            repeat: studio.repeat.map(|r| r.clamp(1, 4)),
+            copy_opacity: studio.copy_opacity,
+        }
+    }
+
+    fn merge(&mut self, last: Self, drawing: &Model3d) {
+        if self.style == last.style {
+            self.style = drawing.style;
+        }
+        if self.look == last.look {
+            self.look = drawing.look;
+        }
+        if self.rotation == last.rotation {
+            self.rotation = drawing.rotation;
+        }
+        if self.repeat == last.repeat {
+            self.repeat = drawing.repeat;
+        }
+        if self.copy_opacity == last.copy_opacity {
+            self.copy_opacity = drawing.copy_opacity;
+        }
+    }
+}
+
 /// Drawing-side state at the last successful transfer. Camera, style and
 /// display changes do not invalidate a link.
 #[derive(Debug, Clone)]
 pub(super) struct LinkedModel {
     index: Option<usize>,
+    source_check: std::cell::Cell<Option<(u64, bool)>>,
+    // A drawing edited since its last conformer owns the live sites. Keep
+    // the old frame separately to verify it before replacing that model.
+    rebuild_sites: Option<Vec<u64>>,
     sources: Vec<Option<u64>>,
     // Implicit H bonds live only on the conformer, outside the drawing fingerprint.
     hydrogen_parents: Vec<u64>,
@@ -61,6 +106,8 @@ impl LinkedModel {
         };
         Some(Self {
             index: Some(index),
+            source_check: Default::default(),
+            rebuild_sites: None,
             sources,
             drawing,
             hydrogen_parents: model.hydrogens.iter().map(|h| h.parent).collect(),
@@ -71,6 +118,33 @@ impl LinkedModel {
         })
     }
 
+    fn unchanged_flat(&self, doc: &Document, ids: &[u64]) -> bool {
+        let live: HashSet<_> = doc.atoms.iter().map(|a| a.id).collect();
+        ids.iter().all(|id| live.contains(id))
+            && models3d::generated_fingerprint(doc, ids) == self.chemistry
+    }
+
+    // The context bar is rebuilt on every orbit. Recheck the drawing only
+    // when it changes. The actual send always verifies the live source.
+    pub(super) fn source_current(&self, doc: &Document, revision: u64) -> bool {
+        if self.sources.is_empty() {
+            return false;
+        }
+        if let Some((seen, current)) = self.source_check.get()
+            && seen == revision
+        {
+            return current;
+        }
+        let current = if self.index.is_some() {
+            self.unchanged_index(doc).is_some()
+        } else {
+            let ids = self.sources.iter().flatten().copied().collect::<Vec<_>>();
+            self.unchanged_flat(doc, &ids)
+        };
+        self.source_check.set(Some((revision, current)));
+        current
+    }
+
     fn unchanged_index(&self, doc: &Document) -> Option<usize> {
         // Removing another model can shift this one's index.
         let matches = |m: &Model3d| m.frame_sources() == self.sources;
@@ -79,7 +153,11 @@ impl LinkedModel {
             .filter(|&i| doc.models.get(i).is_some_and(matches))
             .or_else(|| doc.models.iter().position(matches))?;
         let model = doc.models.get(index)?;
-        (!model.is_stale(doc)
+        (model.is_stale(doc) == self.rebuild_sites.is_some()
+            && self
+                .rebuild_sites
+                .as_ref()
+                .is_none_or(|ids| *ids == model.chemistry_ids(doc))
             && model
                 .hydrogens
                 .iter()
@@ -93,6 +171,18 @@ impl LinkedModel {
 }
 
 impl Studio {
+    fn select_drawing_atom(&mut self, picked: Option<u64>) {
+        if let Some(id) = picked
+            && let Some(index) = self
+                .structure
+                .atoms
+                .iter()
+                .position(|a| a.source == Some(id))
+        {
+            self.select_atom(index);
+        }
+    }
+
     /// Direct single/dative bond in donor-first order for the Dative checkbox.
     pub(super) fn selected_dative_bond(&self) -> Option<(usize, super::structure::Bond3)> {
         let [a, b] = self.selection[..] else {
@@ -312,7 +402,7 @@ impl App {
     /// A frame click targets that model even when the selection spans several.
     pub(super) fn open_linked_studio3d_tab(&mut self, clicked: Option<u64>) {
         let doc = &self.tab.doc;
-        let selection = self.selected_model();
+        let selection = clicked.is_none().then(|| self.selected_model()).flatten();
         let index = if let Some(atom) = clicked {
             doc.models.iter().position(|model| model.contains(atom))
         } else {
@@ -321,13 +411,68 @@ impl App {
                 .and_then(|(_, index)| *index)
                 .or_else(|| (self.tab.selected.is_empty() && !doc.models.is_empty()).then_some(0))
         };
+        let picked = match self.tab.selected.as_slice() {
+            [id] if clicked.is_none() && self.selected_model_view().is_none() => Some(*id),
+            _ => None,
+        };
+        // Resume an Edit in 3D session without losing constraints, history
+        // or calculations. Standalone Studio documents stay independent.
+        let existing = self.strip().position(|tab| {
+            let Some(origin) = tab.studio3d.as_ref().and_then(|s| s.origin.as_ref()) else {
+                return false;
+            };
+            if !origin.opened_from_drawing
+                || origin.tab != self.tab.id
+                || origin.file_epoch != self.tab.file_epoch
+            {
+                return false;
+            }
+            let Some(link) = &origin.model else {
+                return false;
+            };
+            match (index, link.index) {
+                (Some(i), Some(_)) => link.unchanged_index(doc) == Some(i),
+                (None, None) if clicked.is_none() => selection.as_ref().is_some_and(|(ids, _)| {
+                    link.sources.iter().flatten().eq(ids) && link.unchanged_flat(doc, ids)
+                }),
+                _ => false,
+            }
+        });
+        if let Some(tab) = existing {
+            self.select_tab(tab);
+            if let Some(studio) = &mut self.tab.studio3d {
+                // Coming back from a drawing is a selection gesture. Never
+                // resume placement or deletion on the next viewport click.
+                studio.tool = super::Tool::Select;
+                studio.bond_anchor = None;
+                studio.select_drawing_atom(picked);
+            }
+            return;
+        }
         let (structure, model, rotation, repeat) = if let Some(index) = index
-            && let Some(structure) = Structure::from_document_model(doc, index)
             && let Some(model) = doc.models.get(index)
         {
+            let mut link = LinkedModel::capture(doc, index);
+            let structure = if model.is_stale(doc) {
+                // Do not mix current bond orders with the previous conformer's
+                // elements or hydrogen count. Start from the live drawing.
+                let ids = model.chemistry_ids(doc);
+                let structure = Structure::from_document_2d(doc, &ids);
+                if let Some(link) = &mut link {
+                    link.rebuild_sites = Some(ids);
+                }
+                structure
+            } else {
+                Structure::from_document_model(doc, index)
+            };
+            let Some(structure) = structure else {
+                self.status = "Could not open this structure in 3D".into();
+                self.error = true;
+                return;
+            };
             (
                 structure,
-                LinkedModel::capture(doc, index),
+                link,
                 Some(model.rotation),
                 model.repeat.map(|r| r.clamp(1, 4)),
             )
@@ -338,6 +483,8 @@ impl App {
             let link = LinkedModel {
                 styled_bonds: LinkedModel::styled_bonds(doc),
                 index: None,
+                source_check: Default::default(),
+                rebuild_sites: None,
                 sources: ids.iter().copied().map(Some).collect(),
                 drawing: layout::drawing_sites(
                     doc,
@@ -358,18 +505,7 @@ impl App {
             self.error = true;
             return;
         };
-        let origin = Origin {
-            tab: self.tab.id,
-            file_epoch: self.tab.file_epoch,
-            model,
-            model_frame_order: (0..structure.atoms.len()).collect(),
-            original_nuclei: Origin::nuclei(&structure),
-            original_bonds: Origin::bonds(&structure),
-            fixed_h: HashMap::new(),
-            copied_sites: HashMap::new(),
-            copied_wedges: Vec::new(),
-        };
-        let mut studio = Studio::new(Some(origin), structure, None, rotation, repeat);
+        let mut studio = Studio::new(None, structure, None, rotation, repeat);
         if let Some(model) = index.and_then(|i| doc.models.get(i)) {
             studio.render_style = match model.style {
                 models3d::Style::Stick => super::RenderStyle::Stick,
@@ -382,19 +518,20 @@ impl App {
             studio.look = model.look;
             studio.copy_opacity = model.copy_opacity;
         }
-        // A frame's representative ID is not a pick. Carry over an actual
-        // single-atom selection when opening the molecule from its drawing.
-        if clicked.is_none()
-            && self.selected_model_view().is_none()
-            && let [id] = self.tab.selected.as_slice()
-            && let Some(index) = studio
-                .structure
-                .atoms
-                .iter()
-                .position(|a| a.source == Some(*id))
-        {
-            studio.select_atom(index);
-        }
+        studio.origin = Some(Origin {
+            tab: self.tab.id,
+            file_epoch: self.tab.file_epoch,
+            model,
+            opened_from_drawing: true,
+            last_view: StudioView::capture(&studio),
+            model_frame_order: (0..studio.structure.atoms.len()).collect(),
+            original_nuclei: Origin::nuclei(&studio.structure),
+            original_bonds: Origin::bonds(&studio.structure),
+            fixed_h: HashMap::new(),
+            copied_sites: HashMap::new(),
+            copied_wedges: Vec::new(),
+        });
+        studio.select_drawing_atom(picked);
         self.add_tab();
         self.tab.studio3d = Some(Box::new(studio));
     }
@@ -421,11 +558,7 @@ impl App {
         structure.store_periodic_bonds();
         let bonds = Origin::bonds(&structure);
         let camera = studio.camera;
-        let rotation = camera.rotation;
-        let render_style = studio.render_style;
-        let look = studio.look;
-        let repeat = studio.repeat;
-        let copy_opacity = studio.copy_opacity;
+        let studio_view = StudioView::capture(studio);
         let mut origin = studio.origin.clone();
         let bonds_changed = origin.as_ref().is_some_and(|o| o.original_bonds != bonds);
 
@@ -475,14 +608,15 @@ impl App {
                 return None;
             }
             let doc = &self.tab.doc;
-            let ids: Vec<_> = linked.sources.iter().flatten().copied().collect();
+            let ids = linked
+                .rebuild_sites
+                .clone()
+                .unwrap_or_else(|| linked.sources.iter().flatten().copied().collect());
             let members: HashSet<_> = ids.iter().copied().collect();
             let index = if linked.index.is_some() {
                 Some(linked.unchanged_index(doc)?)
             } else {
-                if ids.iter().any(|&id| doc.atom(id).is_none())
-                    || models3d::generated_fingerprint(doc, &ids) != linked.chemistry
-                {
+                if !linked.unchanged_flat(doc, &ids) {
                     return None;
                 }
                 None
@@ -494,6 +628,7 @@ impl App {
                 .filter_map(|a| Some((a.source?, a.copy_edit()?)))
                 .collect::<HashMap<_, _>>();
             let rebuild = model.is_none()
+                || linked.rebuild_sites.is_some()
                 || copied != orig.copied_sites
                 || structure
                     .atoms
@@ -677,6 +812,23 @@ impl App {
             }
         });
 
+        let previous = match &update {
+            Some(Update::Geometry(i) | Update::Rebuild { index: Some(i), .. }) => {
+                self.tab.doc.models.get(*i)
+            }
+            _ => None,
+        };
+        let mut view = studio_view;
+        if let (Some(source), Some(model)) = (&origin, previous) {
+            view.merge(source.last_view, model);
+        }
+        let StudioView {
+            style: model_style,
+            look,
+            rotation,
+            repeat,
+            copy_opacity,
+        } = view;
         let before = self.tab.doc.clone();
         // A typed CH3 keeps its carbon ID when a hydrogen is replaced. Count
         // only folded H, since drawn hydrogens already have their own bonds.
@@ -685,12 +837,6 @@ impl App {
             && structure.cell.is_none()
             && (bonds_changed || matches!(update, Update::Rebuild { .. }))
         {
-            let previous = match update {
-                Update::Geometry(i) | Update::Rebuild { index: Some(i), .. } => {
-                    before.models.get(*i)
-                }
-                Update::Rebuild { index: None, .. } => None,
-            };
             let mut old_counts = HashMap::<u64, u32>::new();
             if let Some(model) = previous {
                 let sources = model.geometry_sources();
@@ -727,17 +873,11 @@ impl App {
         if let Some(Update::Geometry(model_idx)) = update
             && let Some(mut model) = before.models.get(model_idx).cloned()
         {
-            // Studio previews thermal ellipsoids as balls. Preserve the drawing's
-            // displacement style unless a different representation was chosen.
-            if model.style != models3d::Style::Ellipsoids
-                || render_style != super::RenderStyle::BallAndStick
-            {
-                model.style = render_style.to_model3d_style();
-            }
+            model.style = model_style;
             model.look = look;
             model.rotation = rotation;
             if structure.cell.is_some() {
-                model.repeat = repeat.map(|r| r.clamp(1, 4));
+                model.repeat = repeat;
                 model.copy_opacity = copy_opacity;
             }
             // Returning to the drawing after inspecting a model must not
@@ -758,6 +898,13 @@ impl App {
                         if !self.error {
                             self.status = "Updated linked 3D model appearance".into();
                         }
+                    }
+                    if !self.error
+                        && let Some(origin) = self
+                            .studio3d_for_tab_mut(studio_tab_id)
+                            .and_then(|s| s.origin.as_mut())
+                    {
+                        origin.last_view = studio_view;
                     }
                     return;
                 }
@@ -890,6 +1037,7 @@ impl App {
                     && let Some(origin) = &mut studio.origin
                 {
                     origin.model = refreshed;
+                    origin.last_view = studio_view;
                     origin.original_bonds = bonds;
                 }
                 self.status = format!(
@@ -1205,12 +1353,12 @@ impl App {
         };
         if let Some(lattice) = structure.cell {
             model = model.with_cell(&self.tab.doc, Some(lattice.to_cell(crossing)), Vec::new());
-            model.repeat = repeat.map(|r| r.clamp(1, 4));
+            model.repeat = repeat;
             model.copy_opacity = copy_opacity;
         }
         structure.record_slab(&mut model);
         model.rotation = rotation;
-        model.style = render_style.to_model3d_style();
+        model.style = model_style;
         model.look = look;
         model.size = 190.0;
         let inserted_model_idx = replace.unwrap_or(self.tab.doc.models.len());
@@ -1376,6 +1524,8 @@ impl App {
                 tab: dest_tab_id,
                 file_epoch: dest_epoch,
                 model: linked_model,
+                opened_from_drawing: origin.as_ref().is_some_and(|o| o.opened_from_drawing),
+                last_view: studio_view,
                 model_frame_order,
                 original_nuclei: Origin::nuclei(&structure),
                 original_bonds: bonds,
