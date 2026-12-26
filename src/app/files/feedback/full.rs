@@ -228,6 +228,11 @@ fn installed() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{
+        atom_text,
+        results::{Owner, async_result},
+        updates,
+    };
     use reshiki::document::Point;
 
     fn follow_up(app: &App) -> Option<&FollowUp> {
@@ -321,6 +326,79 @@ mod tests {
         app.begin_file_epoch();
         app.full_opened(request, missing());
         assert!(matches!(follow_up(&app), Some(FollowUp::Open)));
+    }
+
+    fn not_installed(app: &App) -> Message {
+        let request = Request {
+            path: "/tmp/water.rsk".into(),
+            drawing: Some((app.tab.id, app.tab.file_epoch)),
+        };
+        let result = Message::FileFeedback(Action::FullOpened(request, Err(Failure::NotInstalled)));
+        assert_eq!(async_result(&result), Some(Owner::App));
+        Message::Tab(app.tab.id, Box::new(result))
+    }
+
+    #[test]
+    fn a_late_answer_keeps_its_install_guide_behind_about() {
+        for switched in [false, true] {
+            let (mut app, _) = App::new();
+            app.tab.busy = false;
+            let answer = not_installed(&app);
+            if switched {
+                app.add_tab();
+            }
+            let front = app.tab.id;
+            let _ = app.update(Message::Updates(updates::Action::Show(true)));
+
+            let _ = app.update(answer);
+            assert!(app.updates.open);
+            assert_eq!(app.tab.id, front);
+            assert!(matches!(follow_up(&app), Some(FollowUp::InstallGuide)));
+
+            // About still owns input, including the message's own buttons.
+            for input in [Action::Activate, Action::Dismiss, Action::OpenInFull] {
+                let _ = app.update(Message::FileFeedback(input));
+                assert!(app.updates.open);
+                assert!(matches!(follow_up(&app), Some(FollowUp::InstallGuide)));
+            }
+
+            let _ = app.update(Message::Escape);
+            assert!(!app.updates.open);
+            assert!(matches!(follow_up(&app), Some(FollowUp::InstallGuide)));
+        }
+    }
+
+    #[test]
+    fn a_late_answer_keeps_its_install_guide_behind_an_atom_label_edit() {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let atom = app.tab.doc.add_atom("O", Point::new(0., 0.));
+        let answer = not_installed(&app);
+        let _ = app.update(Message::AtomText(atom_text::Action::Begin(Some(atom))));
+        let _ = app.update(Message::AtomText(atom_text::Action::Input("NH2".into())));
+        let draft = |app: &App| {
+            app.tab
+                .atom_text
+                .as_ref()
+                .map(|state| state.editor.text().trim_end().to_owned())
+        };
+        assert_eq!(draft(&app).as_deref(), Some("NH2"));
+        let doc = app.tab.doc.clone();
+
+        let _ = app.update(answer);
+        assert!(matches!(follow_up(&app), Some(FollowUp::InstallGuide)));
+
+        // The draft still owns input, including the message's own buttons.
+        for input in [Action::Activate, Action::Dismiss, Action::OpenInFull] {
+            let _ = app.update(Message::FileFeedback(input));
+            assert!(matches!(follow_up(&app), Some(FollowUp::InstallGuide)));
+        }
+        assert_eq!(draft(&app).as_deref(), Some("NH2"));
+        assert_eq!(app.tab.doc, doc);
+
+        let _ = app.update(Message::Escape);
+        assert!(app.tab.atom_text.is_none());
+        assert!(matches!(follow_up(&app), Some(FollowUp::InstallGuide)));
     }
 
     #[tokio::test]

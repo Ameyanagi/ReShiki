@@ -108,6 +108,9 @@ enum Completion {
     /// Agent(Request), answered before tab routing and modal gates.
     #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     Agent,
+    /// FileFeedback(FullOpened), delivered before the modal gates.
+    #[cfg(feature = "desktop-lite")]
+    FullOpened,
 }
 
 impl Completion {
@@ -158,6 +161,8 @@ impl Completion {
             Self::MacFiles => Owner::App,
             #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Self::Agent => Owner::App,
+            #[cfg(feature = "desktop-lite")]
+            Self::FullOpened => Owner::App,
         }
     }
 }
@@ -278,6 +283,8 @@ fn admission(completion: Completion) -> Admission {
         Completion::MacFiles => NOWHERE,
         #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         Completion::Agent => NOWHERE,
+        #[cfg(feature = "desktop-lite")]
+        Completion::FullOpened => NOWHERE,
     }
 }
 
@@ -1313,6 +1320,10 @@ fn completion(message: &Message) -> Option<Completion> {
                     Completion::Export
                 },
             )
+        }
+        #[cfg(feature = "desktop-lite")]
+        Message::FileFeedback(super::files::feedback::Action::FullOpened(..)) => {
+            Some(Completion::FullOpened)
         }
         Message::ExportReady(export) | Message::SaveExport(_, export) => Some(match export.kind {
             super::figure_export::Kind::Figure => Completion::FigureExport,

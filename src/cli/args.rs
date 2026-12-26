@@ -5,6 +5,7 @@
 //! options, and syntax errors are usage errors (exit 2) found before anything
 //! is read or run.
 use super::{
+    PROGRAM,
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
@@ -1717,7 +1718,7 @@ fn unknown_command(name: &str) -> String {
         return "skill needs full ReShiki. ReShiki Lite has no MCP server for agents to use."
             .into();
     }
-    format!("unknown command `{name}`; run `reshiki --cli help`")
+    format!("unknown command `{name}`; run `{PROGRAM} --cli help`")
 }
 
 /// The usage message for an option `command` does not take: a file command's
@@ -2301,9 +2302,8 @@ fn export_input(options: &Options) -> Result<Command, String> {
         return Err(format!("{} is available only for ORCA", template.name));
     }
     let job = match option_text("--job", options.job.as_deref())? {
-        Some(text) => {
-            Job::parse(text).ok_or("Unknown --job. See reshiki --cli help export-input.")?
-        }
+        Some(text) => Job::parse(text)
+            .ok_or_else(|| format!("Unknown --job. See {PROGRAM} --cli help export-input."))?,
         None => template.job,
     };
     let path = |flag, value: Option<&OsStr>| {

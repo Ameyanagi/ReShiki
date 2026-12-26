@@ -246,6 +246,13 @@ impl App {
             self.discard_generic_expansion(*source, *epoch);
             return Break(Task::none());
         }
+        // Only sets the file message, which stays inert behind an open modal.
+        #[cfg(feature = "desktop-lite")]
+        if let Message::FileFeedback(action @ super::files::feedback::Action::FullOpened(..)) =
+            message
+        {
+            return Break(self.file_feedback_action(action));
+        }
         if let Message::Autosaved(key, result) = message {
             return Break(self.autosaved(key, result));
         }

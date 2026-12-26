@@ -1,8 +1,8 @@
 //! Deterministic agent documentation from the live CLI and operation contracts.
 use super::{
-    MCP_USAGE,
+    MCP_USAGE, PROGRAM,
     commands::{self, COMMANDS, CommandSpec, DOCUMENTED_COMMANDS},
-    help,
+    edition_help, help,
 };
 use reshiki_agent::stability::NOTICE;
 use reshiki_agent::{
@@ -57,14 +57,14 @@ Generated from ReShiki's command help, tool catalog and schemas.\n\n\
     ] {
         row(&mut text, &[code(name), version.to_string()]);
     }
-    text.push_str(
+    text.push_str(&format!(
         "\n## Proposal\n\n\
-`reshiki --cli schema proposal` prints this schema. The `compose` tool publishes a shorter form: \
+`{PROGRAM} --cli schema proposal` prints this schema. The `compose` tool publishes a shorter form: \
 without `explanation` and `replace_ids`, which it fills in, with repeated parts stated once \
 under `$defs`, and with `sketch` as a plain object whose fields the `schema` tool returns \
 (name `sketch`). `compose` reads both forms.\n\n\
 <details>\n<summary>Proposal JSON Schema</summary>\n\n",
-    );
+    ));
     fence(&mut text, "json", &format!("{:#}", reshiki_agent::schema()));
     text.push_str("</details>\n");
     text
@@ -77,10 +77,13 @@ pub(in crate::cli) fn command_sections(text: &mut String, heading: &str) {
 
 fn command_sections_for(text: &mut String, heading: &str, commands: &'static [CommandSpec]) {
     text.push_str(&format!("{heading} Overview\n\n"));
-    let overview = format!("{NOTICE}\n{}", commands::overview_for(commands));
+    let overview = format!(
+        "{NOTICE}\n{}",
+        edition_help(&commands::overview_for(commands))
+    );
     fence(text, "text", &overview);
     for spec in commands {
-        text.push_str(&format!("{heading} reshiki --cli {}\n\n", spec.name));
+        text.push_str(&format!("{heading} {PROGRAM} --cli {}\n\n", spec.name));
         if spec.name == "help" {
             text.push_str("Prints the [overview](#overview).\n\n");
         } else {

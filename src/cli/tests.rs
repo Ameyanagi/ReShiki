@@ -68,7 +68,7 @@ async fn help_prints_the_experimental_usage_to_stdout() {
         assert!(out.starts_with("Experimental:"), "{name}: {out}");
         assert_eq!(
             out.lines().nth(1),
-            Some("Usage: reshiki --cli <command> [options]")
+            Some(format!("Usage: {PROGRAM} --cli <command> [options]").as_str())
         );
         assert!(err.is_empty(), "{name}: {err}");
     }
@@ -76,31 +76,23 @@ async fn help_prints_the_experimental_usage_to_stdout() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn help_describes_one_command() {
-    for (topic, usage) in [
-        ("convert", "Usage: reshiki --cli convert "),
-        ("render", "Usage: reshiki --cli render "),
-        ("render-orbital", "Usage: reshiki --cli render-orbital "),
-        ("compose", "Usage: reshiki --cli compose "),
-        ("analyze", "Usage: reshiki --cli analyze "),
-        ("predict-nmr", "Usage: reshiki --cli predict-nmr "),
-        #[cfg(feature = "xtb")]
-        ("calculate", "Usage: reshiki --cli calculate "),
-        ("read-output", "Usage: reshiki --cli read-output "),
-        ("export-input", "Usage: reshiki --cli export-input "),
-        ("name", "Usage: reshiki --cli name "),
-        #[cfg(feature = "xtb")]
-        ("calc", "Usage: reshiki --cli calc "),
-        ("info", "Usage: reshiki --cli info"),
-        ("tools", "Usage: reshiki --cli tools"),
-        ("schema", "Usage: reshiki --cli schema NAME"),
-        #[cfg(not(feature = "desktop-lite"))]
-        ("skill", "Usage: reshiki --cli skill -o FOLDER"),
-        ("help", "Usage: reshiki --cli <command> [options]"),
-    ] {
+    for spec in commands::COMMANDS {
+        let topic = spec.name;
+        let usage = match topic {
+            "help" => "<command> [options]",
+            "schema" => "schema NAME",
+            "skill" => "skill -o FOLDER",
+            _ => topic,
+        };
         let (code, out, err) = call(&["help", topic]).await;
         assert_eq!(code, SUCCESS, "{topic}");
         assert!(out.starts_with("Experimental:"), "{topic}: {out}");
-        assert!(out.lines().nth(1).unwrap().starts_with(usage), "{out}");
+        let prefix = format!("Usage: {PROGRAM} --cli {usage}");
+        let line = out.lines().nth(1).unwrap();
+        assert!(
+            line == prefix || line.starts_with(&format!("{prefix} ")),
+            "{out}"
+        );
         assert!(err.is_empty(), "{topic}: {err}");
     }
     let (_, out, _) = call(&["help", "convert"]).await;
@@ -116,21 +108,20 @@ async fn help_describes_one_command() {
 async fn help_shows_the_examples() {
     let (_, out, _) = call(&["help"]).await;
     for example in [
-        "reshiki --cli convert --smiles 'CCO' -o ethanol.mol",
-        "reshiki --cli convert scheme.rsk -o figure.pdf",
-        "reshiki --cli render scheme.rsk -o preview.png",
-        "reshiki --cli analyze --smiles 'c1ccccc1O'",
-        "reshiki --cli name --smiles 'CC(=O)O'",
-        "reshiki --cli compose proposal.json -o scheme.svg",
+        "convert --smiles 'CCO' -o ethanol.mol",
+        "convert scheme.rsk -o figure.pdf",
+        "render scheme.rsk -o preview.png",
+        "analyze --smiles 'c1ccccc1O'",
+        "name --smiles 'CC(=O)O'",
+        "compose proposal.json -o scheme.svg",
     ] {
         assert!(
-            out.contains(&format!("\n  {example}\n")),
+            out.contains(&format!("\n  {PROGRAM} --cli {example}\n")),
             "{example}: {out}"
         );
         // Every example parses.
         let tokens: Vec<&str> = example
             .split(' ')
-            .skip(2)
             .map(|token| token.trim_matches('\''))
             .collect();
         assert!(parsed(&tokens).is_ok(), "{example}");
@@ -148,7 +139,7 @@ async fn help_takes_at_most_one_known_command() {
     assert!(out.is_empty());
     assert_eq!(
         err,
-        "reshiki: unknown command `x`; run `reshiki --cli help`\n"
+        format!("reshiki: unknown command `x`; run `{PROGRAM} --cli help`\n")
     );
 }
 
@@ -298,6 +289,8 @@ async fn json_help_lists_every_command_and_option_in_order() {
         "each command appears exactly once"
     );
     for (command, spec) in commands.iter().zip(commands::COMMANDS) {
+        let prefix = format!("{PROGRAM} --cli {}", spec.name);
+        assert!(command["usage"].as_str().unwrap().starts_with(&prefix));
         let options = command["options"].as_array().unwrap();
         assert_eq!(options.len(), spec.options.len(), "{}", spec.name);
         for (option, spec) in options.iter().zip(spec.options) {
@@ -341,7 +334,7 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
                 .iter()
                 .all(|command| command["name"] != name)
         );
-        assert!(!reference.contains(&format!("### reshiki --cli {name}\n")));
+        assert!(!reference.contains(&format!("### {PROGRAM} --cli {name}\n")));
         for query in [vec!["help", name], vec!["help", "--json", name]] {
             let (code, out, _) = call(&query).await;
             assert_eq!(code, USAGE);
@@ -636,13 +629,15 @@ async fn no_command_prints_usage_to_stderr() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_commands_point_to_help() {
-    let (code, out, err) = call(&["bogus"]).await;
-    assert_eq!(code, USAGE);
-    assert!(out.is_empty());
-    assert_eq!(
-        err,
-        "reshiki: unknown command `bogus`; run `reshiki --cli help`\n"
-    );
+    for token in ["bogus", "reshiki --cli"] {
+        let (code, out, err) = call(&[token]).await;
+        assert_eq!(code, USAGE);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            format!("reshiki: unknown command `{token}`; run `{PROGRAM} --cli help`\n")
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3622,11 +3617,11 @@ async fn usage_errors_exit_2_before_any_work() {
         ),
         (
             &["help", "--json", "x"],
-            "unknown command `x`; run `reshiki --cli help`".into(),
+            format!("unknown command `x`; run `{PROGRAM} --cli help`"),
         ),
         (
             &["help", "--to"],
-            "unknown command `--to`; run `reshiki --cli help`".into(),
+            format!("unknown command `--to`; run `{PROGRAM} --cli help`"),
         ),
         (
             &["help", "--", "convert"],
@@ -4279,7 +4274,8 @@ fn assert_help_golden(actual: &str, golden: &str, case: &str) {
             .split_inclusive('\n')
             .filter(|line| !line.starts_with("  skill "))
             .collect::<String>()
-            .replace("reshiki --mcp", "full ReShiki's --mcp");
+            .replace("reshiki --mcp", "full ReShiki's --mcp")
+            .replace("reshiki --cli", "reshiki-lite --cli");
     }
     assert_eq!(actual, golden, "{case}");
 }
@@ -4711,7 +4707,7 @@ fn export_input_rejects_invalid_options_before_reading() {
         ),
         (
             &["--job", "invalid"],
-            "Unknown --job. See reshiki --cli help export-input.",
+            &format!("Unknown --job. See {PROGRAM} --cli help export-input."),
         ),
         (&["--template", "0"], "--template must be from 1 to 3"),
         (&["--template", "4"], "--template must be from 1 to 3"),

@@ -1,6 +1,6 @@
 //! The command grammar and help text for `reshiki --cli`.
 use super::{
-    ERROR_PREFIX, FAILURE, SUCCESS, USAGE, USAGE_PREFIX, WARNING_PREFIX,
+    ERROR_PREFIX, FAILURE, SUCCESS, USAGE, USAGE_PREFIX, WARNING_PREFIX, edition_help,
     heap::{DEFAULT_HEAP_MIB, HEAP_MIB, HEAP_VARIABLE},
     input_formats, io,
     mcp_usage::{HEAP_MEANING, HEAP_UNIT, heap_environment_help},
@@ -1542,7 +1542,8 @@ pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
                 })
                 .collect();
             json!({
-                "name": spec.name, "summary": spec.summary, "usage": one_line(spec.usage),
+                "name": spec.name, "summary": edition_help(spec.summary),
+                "usage": one_line(&edition_help(spec.usage)),
                 "tools": spec.tools, "operand": operand, "options": options,
             })
         })
@@ -1550,7 +1551,7 @@ pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
     Map::from_iter([
         ("notice".into(), json!(NOTICE)),
         ("guide_url".into(), json!(GUIDE_URL)),
-        ("usage".into(), json!(OVERVIEW_USAGE)),
+        ("usage".into(), json!(edition_help(OVERVIEW_USAGE))),
         ("commands".into(), json!(commands)),
         ("options_rule".into(), json!(options_rule)),
         (

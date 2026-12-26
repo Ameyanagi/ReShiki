@@ -69,9 +69,10 @@ fn the_agent_api_versions_are_current() {
 #[test]
 fn help_is_verbatim_and_commands_and_tools_keep_catalog_order() {
     let reference = agent_reference();
+    let prefix = format!("### {PROGRAM} --cli ");
     let headings: Vec<_> = reference
         .lines()
-        .filter_map(|line| line.strip_prefix("### reshiki --cli "))
+        .filter_map(|line| line.strip_prefix(&prefix))
         .collect();
     assert_eq!(
         headings,
@@ -82,7 +83,7 @@ fn help_is_verbatim_and_commands_and_tools_keep_catalog_order() {
     let mut remaining = reference.as_str();
     for spec in COMMANDS {
         let (_, rest) = remaining
-            .split_once(&format!("### reshiki --cli {}\n\n", spec.name))
+            .split_once(&format!("{prefix}{}\n\n", spec.name))
             .expect("command in help order");
         let body = help(Some(spec));
         if body == help(None) {

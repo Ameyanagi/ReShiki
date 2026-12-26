@@ -89,6 +89,12 @@ pub const SUCCESS: i32 = 0;
 pub const FAILURE: i32 = 1;
 pub const USAGE: i32 = 2;
 
+const PROGRAM: &str = if cfg!(feature = "desktop-lite") {
+    "reshiki-lite"
+} else {
+    "reshiki"
+};
+
 const WARNING_PREFIX: &str = "reshiki: warning: ";
 const ERROR_PREFIX: &str = "reshiki: error: ";
 const USAGE_PREFIX: &str = "reshiki: ";
@@ -327,12 +333,7 @@ async fn run_command(
 }
 
 fn version(out: &mut dyn Write) -> std::io::Result<()> {
-    let command = if cfg!(feature = "desktop-lite") {
-        "reshiki-lite"
-    } else {
-        "reshiki"
-    };
-    writeln!(out, "{command} {}", crate::updates::CURRENT_VERSION)?;
+    writeln!(out, "{PROGRAM} {}", crate::updates::CURRENT_VERSION)?;
     #[cfg(feature = "xtb")]
     {
         use reshiki_xtb_worker::{AXTB_LICENSE, AXTB_REV, AXTB_SOURCE, AXTB_VERSION};
@@ -351,11 +352,18 @@ fn help(topic: Option<&'static commands::CommandSpec>) -> String {
         None => commands::overview(),
         Some(spec) => (spec.body)(),
     };
-    let text = format!("{NOTICE}\n{body}");
+    format!("{NOTICE}\n{}", edition_help(&body))
+}
+
+/// The shared help examples use Full's executable. Adapt only help text,
+/// never command arguments, filenames or other user input.
+fn edition_help(text: &str) -> std::borrow::Cow<'_, str> {
     if cfg!(feature = "desktop-lite") {
-        text.replace("reshiki --mcp", "full ReShiki's --mcp")
+        text.replace("reshiki --cli", "reshiki-lite --cli")
+            .replace("reshiki --mcp", "full ReShiki's --mcp")
+            .into()
     } else {
-        text
+        text.into()
     }
 }
 

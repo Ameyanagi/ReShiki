@@ -484,7 +484,7 @@ jobs:
       - name: Test the shared naming corpus in one libtest process
         # Preserve the shared LazyLock baseline.
         run: "cargo test --locked --no-default-features -p reshiki --lib naming::s2n_harness::"
-      - name: Test Lite drawing, chemical names and saved orbitals
+      - name: Test Lite drawing, chemical names, saved orbitals and CLI help
         if: runner.os == 'Linux'
         # --test it also builds target/debug/reshiki as Lite. The metafile step
         # below puts the full application back for the later steps.
@@ -492,7 +492,10 @@ jobs:
           cargo test --locked --no-default-features --features reshiki/desktop-lite
           -p reshiki -p reshiki-io --lib --bin reshiki --test it --
           drawing_mode_tests:: desktop_lite_ lite_opens_predict compatibility::
-          files::feedback::full:: only_lite_offers
+          files::feedback::full:: only_lite_offers app::gates::result_tests::
+          cli::tests::help_ cli::tests::json_help_ discovery_outputs_match_the_contract_goldens
+          help_is_verbatim_and_commands_and_tools_keep_catalog_order
+          unknown_commands_point_to_help export_input_rejects_invalid_options_before_reading
           version_prints_the_app_version_and_exits a_2d_edit_preserves_full_models_orbitals_and_reaction_paths_on_save
           worker_parse_round_trip_keeps_parent_locants_in_smiles_order
           one_insert_resolves_and_commits_structure_and_verified_caption_together cli::tests::render_orbital_
