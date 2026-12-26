@@ -288,7 +288,6 @@ jobs:
       CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: ${{ startsWith(matrix.artifact, 'linux') && 'off' || 'packed' }}
       # Keep Intel Mac builds within their existing time budget.
       CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}
-      CARGO_PROFILE_DIST_OPT_LEVEL: ${{ matrix.artifact == 'macos-x64' && '3' || 's' }}
       CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"
     steps:
       - *actions_runtime

@@ -928,9 +928,7 @@ def main():
     ]
     if target == "x86_64-apple-darwin":
         # Match the release workflow when packaging locally on an Intel Mac.
-        command.extend(
-            ["--config", "profile.dist.lto=false", "--config", "profile.dist.opt-level=3"]
-        )
+        command.extend(["--config", "profile.dist.lto=false"])
     if features:
         command.extend(["--features", ",".join(features)])
     run(command, cwd=ROOT)

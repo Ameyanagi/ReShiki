@@ -341,63 +341,21 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# Desktop packages favor size. Intel Mac releases override these settings
-# to keep compilation within the build runner's time limit.
+# Optimize both desktop editions for runtime speed. Intel Mac releases
+# disable cross-crate LTO to stay within the runner's build time limit.
 [profile.dist]
 inherits = "release"
 lto = "thin"
 codegen-units = 16
-opt-level = "s"
-
-# Keep calculations, 3D surfaces and drawing optimized for speed.
-[profile.dist.package]
-axtb = { opt-level = 3 }
-axtb-base = { opt-level = 3 }
-axtb-d4 = { opt-level = 3 }
-axtb-driver = { opt-level = 3 }
-axtb-gfnff = { opt-level = 3 }
-axtb-gxtb = { opt-level = 3 }
-axtb-solvation = { opt-level = 3 }
-faer = { opt-level = 3 }
-gemm-common = { opt-level = 3 }
-gemm-f32 = { opt-level = 3 }
-gemm-f64 = { opt-level = 3 }
-private-gemm-x86 = { opt-level = 3 }
-reshiki-mlip = { opt-level = 3 }
-reshiki-model = { opt-level = 3 }
-reshiki-process-heap = { opt-level = 3 }
-i_overlay = { opt-level = 3 }
-iced_tiny_skia = { opt-level = 3 }
-tiny-skia = { opt-level = 3 }
-tiny-skia-path = { opt-level = 3 }
-miniz_oxide = { opt-level = 3 }
-nazuchem-n2s = { opt-level = 3 }
+opt-level = 3
 
 # Keep Lite out of both the full release and installer output directories.
 [profile.lite]
 inherits = "release"
 lto = "thin"
 codegen-units = 4
-opt-level = "s"
+opt-level = 3
 debug = 0
-strip = "symbols"
-
-# A name lookup starts a fresh worker. Keep unpacking and parsing fast.
-[profile.lite.package.miniz_oxide]
-opt-level = 3
-
-[profile.lite.package.nazuchem-n2s]
-opt-level = 2
-
-# Lite draws every frame on the CPU, so keep its rasterizer fast.
-[profile.lite.package.iced_tiny_skia]
-opt-level = 3
-
-[profile.lite.package.tiny-skia]
-opt-level = 3
-
-[profile.lite.package.tiny-skia-path]
-opt-level = 3
 
 # Keep interactive geometry within its worker deadline in development builds,
 # using the same optimized solver crates (ETKDG, MMFF/UFF, model) as numerical tests.

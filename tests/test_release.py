@@ -37,7 +37,7 @@ from build_release import (
     verify_binary,
     version,
 )
-from check_agent_dependencies import AXTB_LICENSE, AXTB_PACKAGES, AXTB_SOURCE, axtb_locked_source
+from check_agent_dependencies import AXTB_LICENSE, AXTB_SOURCE, axtb_locked_source
 from sign_macos import is_macho, private_run
 
 AXTB_REV = "a" * 40
@@ -78,7 +78,6 @@ class ReleaseTests(unittest.TestCase):
                     self.assertEqual(command[:2], ["cargo", "build"])
                     if package is main and intel_mac:
                         self.assertIn("profile.dist.lto=false", command)
-                        self.assertIn("profile.dist.opt-level=3", command)
                     else:
                         self.assertNotIn("--config", command)
                     if env or intel_mac:
@@ -676,27 +675,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(dist["inherits"], "release")
         self.assertEqual(dist["lto"], "thin")
         self.assertEqual(dist["codegen-units"], 16)
-        self.assertEqual(dist["opt-level"], "s")
-        self.assertNotIn("reshiki", dist["package"])
-        for name in AXTB_PACKAGES | {
-            "gemm-f32",
-            "gemm-f64",
-            "iced_tiny_skia",
-            "reshiki-model",
-            "reshiki-mlip",
-            "tiny-skia",
-            "private-gemm-x86",
-        }:
-            self.assertEqual(dist["package"][name]["opt-level"], 3, name)
         lite = manifest["profile"]["lite"]
         self.assertEqual(lite["inherits"], "release")
         self.assertEqual(lite["lto"], "thin")
         self.assertEqual(lite["codegen-units"], 4)
-        self.assertEqual(lite["opt-level"], "s")
         for profile in (dist, lite):
-            for package, settings in profile["package"].items():
-                self.assertNotEqual(settings.get("opt-level"), "z", package)
-        # Tests and local runs keep the faster release profile.
+            self.assertEqual(profile["opt-level"], 3)
+            for package, settings in profile.get("package", {}).items():
+                self.assertEqual(settings.get("opt-level", 3), 3, package)
+        # Keep cross-crate LTO specific to packaging.
         self.assertNotIn("lto", manifest["profile"]["release"])
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertNotIn("/release/reshiki", workflow)
@@ -717,12 +704,9 @@ class ReleaseTests(unittest.TestCase):
             "CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}",
             workflow,
         )
-        self.assertIn(
-            "CARGO_PROFILE_DIST_OPT_LEVEL: ${{ matrix.artifact == 'macos-x64' && '3' || 's' }}",
-            workflow,
-        )
         self.assertIn('CARGO_PROFILE_DIST_LTO: "thin"', windows)
         for build in (workflow, windows):
+            self.assertNotIn("CARGO_PROFILE_DIST_OPT_LEVEL", build)
             self.assertEqual(build.count('CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"'), 1)
         for path in (
             "target/${{ matrix.target }}/dist/reshiki.dSYM",

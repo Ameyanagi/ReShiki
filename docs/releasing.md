@@ -401,10 +401,9 @@ Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Pyth
 
 `scripts/build_release.py` uses Cargo's `dist` profile and writes to
 `target/<target>/dist/`. On Linux and Windows (x64 and ARM64) and Apple
-Silicon, Full uses ThinLTO and 16 codegen units. Most crates use `s` to
-reduce size. The numerical kernels, 3D model and rasterizer stay at level 3
-for speed. The Windows package checks use the same profile as releases.
-Only Apple Silicon passes `-Wl,-O1` to Apple's linker.
+Silicon, Full uses ThinLTO and 16 codegen units. Both Full and Lite use
+optimization level 3 for the app and its dependencies to prioritize runtime
+speed. The Windows package checks use the same profile as releases.
 
 On those five targets, both desktop packaging scripts default to two
 Cargo jobs to limit memory use. Set `CARGO_BUILD_JOBS` to change the limit.

@@ -47,7 +47,6 @@ EXCLUDED_MEDIA = ("docs/images/", "website/public/media/")
 DIST_ENV = {
     "macOS (Apple Silicon)": {
         "CARGO_PROFILE_DIST_LTO": "thin",
-        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "symbols",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
@@ -55,7 +54,6 @@ DIST_ENV = {
     },
     "macOS (Intel)": {
         "CARGO_PROFILE_DIST_LTO": "false",
-        "CARGO_PROFILE_DIST_OPT_LEVEL": "3",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "symbols",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
@@ -63,28 +61,24 @@ DIST_ENV = {
     },
     "Linux arm64": {
         "CARGO_PROFILE_DIST_LTO": "thin",
-        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "off",
     },
     "Linux x64": {
         "CARGO_PROFILE_DIST_LTO": "thin",
-        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "off",
     },
     "Windows x64": {
         "CARGO_PROFILE_DIST_LTO": "thin",
-        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
     },
     "Windows arm64": {
         "CARGO_PROFILE_DIST_LTO": "thin",
-        "CARGO_PROFILE_DIST_OPT_LEVEL": "s",
         "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
