@@ -408,6 +408,38 @@ fn png_resolution_rows_and_the_export_tab_change_the_preferences() {
     assert!(!app.error, "{}", app.status);
 }
 
+#[test]
+fn settings_only_renders_visible_preview_rows_and_matching_search_results() {
+    let mut app = app();
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));
+    assert!(app.settings.rendering.is_none());
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("journal".into())));
+    assert!(app.settings.rendering.is_none());
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("preview".into())));
+    assert_eq!(app.settings.rendering, Some(app.preview_key()));
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("close-ups".into())));
+    assert_eq!(
+        app.settings.rendering_close_ups,
+        Some(app.close_up_key(app.preview_key().0))
+    );
+}
+
+#[test]
+fn identical_preview_settings_share_pixels_and_never_show_a_different_drawing() {
+    let mut app = app();
+    let _ = app.update(Message::Inspector(super::super::InspectorTab::Export));
+    let key = app.preview_key();
+    let preview = Preview::render(&app.tab.doc, key.1).unwrap();
+    assert_eq!(preview.pictures[0].id(), preview.pictures[1].id());
+    let _ = app.update(Message::Settings(Action::Preview(key, Ok(preview))));
+    assert!(app.current_preview().is_some());
+    app.tab.file_epoch += 1;
+    assert!(app.current_preview().is_none());
+}
+
 /// Pictures render once per drawing and choice while Settings or the Export
 /// tab shows them; close-ups once per drawing, only while Settings does.
 #[test]
@@ -1378,7 +1410,8 @@ fn export_panel_background_defaults_and_explicit_swatch_keep_settings_independen
     assert_eq!(app.export_picture_background(), Background::White);
     assert_eq!(
         app.preview_key().1,
-        [(Paper::Transparent, None), (Paper::Color([255; 3]), None)]
+        [(Paper::Color([255; 3]), None); 2],
+        "the Export inspector only shows the exported picture"
     );
     let _ = app.update(Message::InspectorAction(Inspector::ExportBackground(Some(
         Background::Black,

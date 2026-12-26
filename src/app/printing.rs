@@ -11,6 +11,7 @@ pub struct Ticket {
 #[derive(Debug, Clone)]
 pub enum Action {
     Start(Scope),
+    InvalidSnapshot(Ticket, String),
     Prepared(Ticket, Result<Prepared, String>),
     Finished(Ticket, Result<Outcome, String>),
 }
@@ -53,7 +54,9 @@ fn completion_status(outcome: Outcome, browser: bool) -> &'static str {
 impl App {
     /// A closed drawing no longer needs its pending print dialog or status.
     pub(super) fn discard_print_result(&mut self, action: Action) {
-        if let Action::Prepared(ticket, _) | Action::Finished(ticket, _) = action
+        if let Action::InvalidSnapshot(ticket, _)
+        | Action::Prepared(ticket, _)
+        | Action::Finished(ticket, _) = action
             && self.printing.active == Some(ticket.serial)
         {
             self.printing.active = None;
@@ -94,29 +97,26 @@ impl App {
                     self.status = "Export a page PDF to print on this system".into();
                     return Task::none();
                 }
-                // The applied pages, as the canvas shows them: typed page
-                // settings print once applied, as page PDFs do.
+                if scope == Scope::Selection && self.tab.selected.is_empty() {
+                    self.error = true;
+                    self.status = "Select drawing objects to print.".into();
+                    return Task::none();
+                }
+                if self.tab.doc.object_ids().next().is_none() {
+                    self.error = true;
+                    self.status = "There is nothing to print.".into();
+                    return Task::none();
+                }
+                // Capture the applied pages and selection now. Validation, layout
+                // and the full-scene overflow check run with the print renderer.
                 let source = self.tab.doc.clone();
-                let snapshot = match reshiki::printing::snapshot(&source, &self.tab.selected, scope)
-                {
-                    Ok(doc) => doc,
-                    Err(error) => {
-                        // Page setup opens to fix it, keeping what is typed there.
-                        if source.page_layout.is_none()
-                            && !source.all_ids().is_empty()
-                            && (scope == Scope::Document || !self.tab.selected.is_empty())
-                        {
-                            if self.tab.pages.editor.is_some() {
-                                self.inspector_open = true;
-                                self.inspector_tab = super::InspectorTab::Pages;
-                            } else {
-                                let _ = self.page_action(super::pages::Action::Open);
-                            }
-                        }
-                        self.error = true;
-                        self.status = error;
-                        return Task::none();
-                    }
+                let ids = (scope == Scope::Selection).then(|| self.tab.selected.clone());
+                let snapshot = move || {
+                    reshiki::printing::snapshot_from(
+                        std::borrow::Cow::Owned(source),
+                        ids.as_deref().unwrap_or_default(),
+                        scope,
+                    )
                 };
                 self.printing.next = self.printing.next.wrapping_add(1);
                 let ticket = Ticket {
@@ -129,29 +129,53 @@ impl App {
                 self.status = "Preparing print preview…".into();
                 let title = print_title(self.tab.path.as_deref(), scope);
                 #[cfg(target_arch = "wasm32")]
-                let prepare = {
-                    let engine = self.engine.clone();
-                    Task::perform(
-                        async move {
-                            // Let the busy status paint before serialization or a local fallback.
-                            crate::web::after_paint().await;
-                            reshiki::printing::prepare_browser(&engine, snapshot, title).await
-                        },
-                        move |result| Message::Printing(Action::Prepared(ticket, result)),
-                    )
-                };
-                #[cfg(not(target_arch = "wasm32"))]
-                let prepare = Task::perform(
+                let engine = self.engine.clone();
+                return Task::perform(
                     async move {
-                        reshiki::task::spawn_blocking(move || {
-                            reshiki::printing::prepare(snapshot, title)
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            crate::web::after_paint().await;
+                            match snapshot() {
+                                Ok(doc) => Action::Prepared(
+                                    ticket,
+                                    reshiki::printing::prepare_browser(&engine, doc, title).await,
+                                ),
+                                Err(error) => Action::InvalidSnapshot(ticket, error),
+                            }
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        reshiki::task::spawn_blocking(move || match snapshot() {
+                            Ok(doc) => {
+                                Action::Prepared(ticket, reshiki::printing::prepare(doc, title))
+                            }
+                            Err(error) => Action::InvalidSnapshot(ticket, error),
                         })
                         .await
-                        .map_err(|e| e.to_string())?
+                        .unwrap_or_else(|error| Action::Prepared(ticket, Err(error.to_string())))
                     },
-                    move |result| Message::Printing(Action::Prepared(ticket, result)),
+                    Message::Printing,
                 );
-                return prepare;
+            }
+            Action::InvalidSnapshot(ticket, error) => {
+                if self.printing.active != Some(ticket.serial) {
+                    return Task::none();
+                }
+                self.printing.active = None;
+                if ticket.epoch != self.tab.file_epoch || ticket.revision != self.tab.revision {
+                    return Task::none();
+                }
+                // Keep any typed page settings. A background failure may
+                // report its error but must not open a panel in another tab.
+                if self.tab.doc.page_layout.is_none() && self.tabs.temporary_depth == 0 {
+                    if self.tab.pages.editor.is_some() {
+                        self.inspector_open = true;
+                        self.inspector_tab = super::InspectorTab::Pages;
+                    } else {
+                        let _ = self.page_action(super::pages::Action::Open);
+                    }
+                }
+                self.error = true;
+                self.status = error;
             }
             Action::Prepared(ticket, result) => {
                 if self.printing.active != Some(ticket.serial) {

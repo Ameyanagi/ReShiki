@@ -19,7 +19,7 @@ fn ticket(app: &App, serial: u64) -> Ticket {
 #[test]
 fn background_and_closed_print_results_release_only_their_job() {
     for closed in [false, true] {
-        for prepared in [false, true] {
+        for step in ["layout", "prepare", "finish"] {
             let mut app = ready();
             let id = app.tab.id;
             let ticket = ticket(&app, 1);
@@ -28,10 +28,10 @@ fn background_and_closed_print_results_release_only_their_job() {
                 let _ = app.close_active_tab();
             }
             let front = super::super::tabs::tests::Front::new(&mut app);
-            let action = if prepared {
-                Action::Prepared(ticket, Err("Printer unavailable".into()))
-            } else {
-                Action::Finished(ticket, Err("Printer unavailable".into()))
+            let action = match step {
+                "layout" => Action::InvalidSnapshot(ticket, "Printer unavailable".into()),
+                "prepare" => Action::Prepared(ticket, Err("Printer unavailable".into())),
+                _ => Action::Finished(ticket, Err("Printer unavailable".into())),
             };
             let _ = app.update(Message::Tab(id, Box::new(Message::Printing(action))));
             assert!(app.printing.active.is_none());
@@ -209,8 +209,9 @@ fn print_title_names_document_and_selection_scopes() {
     );
 }
 
-#[test]
-fn document_and_selection_starts_validate_scope_and_gate_page_setup() {
+#[tokio::test]
+async fn document_and_selection_starts_validate_scope_and_gate_page_setup() {
+    use iced::futures::StreamExt;
     if !reshiki::printing::available() {
         for scope in [Scope::Document, Scope::Selection] {
             let mut app = ready();
@@ -270,12 +271,41 @@ fn document_and_selection_starts_validate_scope_and_gate_page_setup() {
     app.tab.doc.add_atom("N", Point::new(5000., 0.));
     app.tab.selected = app.tab.doc.all_ids();
     let task = app.print_action(Action::Start(Scope::Selection));
-    assert_eq!(task.units(), 0);
+    assert_eq!(app.status, "Preparing print preview…");
+    assert!(!app.inspector_open || app.inspector_tab != super::super::InspectorTab::Pages);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(Message::Printing(action)) = action {
+            assert!(matches!(action, Action::InvalidSnapshot(..)));
+            let _ = app.print_action(action);
+        }
+    }
     assert!(app.printing.active.is_none());
     assert!(app.error);
     assert!(app.inspector_open);
     assert_eq!(app.inspector_tab, super::super::InspectorTab::Pages);
     assert!(app.tab.pages.editor.is_some());
+}
+
+#[test]
+fn old_print_layout_errors_leave_the_current_drawing_and_page_editor_alone() {
+    let mut app = ready();
+    let earlier = ticket(&app, 1);
+    app.printing.active = Some(1);
+    app.tab.revision += 1;
+    app.status = "Edited drawing".into();
+    let _ = app.print_action(Action::InvalidSnapshot(earlier, "Too large".into()));
+    assert_eq!(app.status, "Edited drawing");
+    assert!(app.printing.active.is_none());
+    assert!(app.tab.pages.editor.is_none());
+
+    let current = ticket(&app, 2);
+    app.printing.active = Some(2);
+    let _ = app.print_action(Action::InvalidSnapshot(earlier, "Too large".into()));
+    assert_eq!(app.printing.active, Some(2));
+    assert!(app.tab.pages.editor.is_none());
+    app.discard_print_result(Action::InvalidSnapshot(current, "Too large".into()));
+    assert!(app.printing.active.is_none());
 }
 
 #[test]

@@ -81,7 +81,7 @@ pub(in crate::app::xtb) struct Vibration {
     key: Key,
     geometries: Arc<[EnergyProfileGeometry]>,
     /// Each phase's positions (Å) and the mode's displacement vector.
-    positions: Arc<[Vec<[f64; 3]>]>,
+    pub(in crate::app::xtb) positions: Arc<[Vec<[f64; 3]>]>,
     vector: Arc<[f64]>,
     /// The widest phase's reach (Å), with room for the arrows past it.
     reach: f32,
@@ -740,7 +740,7 @@ impl Viewer {
         let arrows = self.arrows.as_ref().and_then(|arrows| {
             crate::app::xtb::vibrations::arrows(
                 doc,
-                0,
+                doc.models.first()?,
                 arrows.positions.get(self.frame)?,
                 &arrows.vector,
                 arrows.amplitude,

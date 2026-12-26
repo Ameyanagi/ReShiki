@@ -421,7 +421,11 @@ impl App {
             format
         };
         let selection = (origin == Origin::Selection).then(|| self.tab.selected.clone());
-        let doc = self.tab.xtb.orbitals.save_snapshot(self.tab.doc.clone());
+        let doc = self
+            .tab
+            .xtb
+            .orbitals
+            .export_snapshot(self.tab.doc.clone(), selection.as_deref());
         let engine = self.engine.clone();
         let mut stem = self.export_stem();
         if selection.is_some() {

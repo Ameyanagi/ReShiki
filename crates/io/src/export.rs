@@ -898,19 +898,24 @@ pub struct CloseUps {
 
 /// The PNG export of `doc` at each of `dpis`, cut to a square `side` points
 /// across around `focus`, a point of the drawing: the same pixels at each
-/// setting as the exported file has there.
+/// setting as the exported file has there. With no focus point, center the
+/// crop on the drawing's bounds.
 pub fn png_close_ups(
     doc: &Document,
     background: Background,
-    focus: crate::document::Point,
+    focus: impl Into<Option<crate::document::Point>>,
     side: f32,
     dpis: &[u32],
 ) -> Result<CloseUps, String> {
     doc.validate()?;
     let (doc, paper) = background.apply(doc);
     let doc = doc.as_ref();
-    let tree = parse_svg(scene::svg_on(doc, paper))?;
-    let (lo, _) = scene::bounds(&scene::primitives(doc));
+    let drawing = scene::primitives(doc);
+    let (lo, hi) = scene::bounds(&drawing);
+    let focus = focus
+        .into()
+        .unwrap_or_else(|| crate::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.));
+    let tree = parse_svg(scene::svg_of(doc, drawing, paper))?;
     // Inches per drawing unit.
     let scale = crate::style::DEFAULT.points_per_world() / 72.;
     let side = side / 72.;

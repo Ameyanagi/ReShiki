@@ -1211,7 +1211,7 @@ impl App {
         // - Molecules arrive as crisp, directly editable 2D skeletal structures (heavy atoms + drawing bonds)
         //   with their full 3D conformer and explicit hydrogens attached in `Model3d`.
         // - Periodic crystals arrive as rotatable 3D models with unit cell + supercell repeats preserved.
-        let was_empty_unnamed = self.tab.doc.atoms.is_empty()
+        let was_empty_unnamed = self.tab.doc.object_ids().next().is_none()
             && self.tab.path.is_none()
             && self.tab.untitled_name.is_none();
         let center = structure.center_of_mass();
@@ -1635,6 +1635,8 @@ impl App {
         }
         if was_empty_unnamed && !structure.name.trim().is_empty() {
             self.tab.untitled_name = Some(structure.name.clone());
+            self.tab.studio_placement_name =
+                self.tab.history.snapshot_id(false).map(|id| (id, None));
         }
 
         // Link the originating 3D Studio tab to this newly inserted 2D model so subsequent

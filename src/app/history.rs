@@ -27,6 +27,15 @@ impl App {
         };
         if changed {
             self.xtb_mo_cancel_pending();
+            if let Some((id, name)) = &mut self.tab.studio_placement_name
+                && Some(*id) == restored
+                && self.tab.path.is_none()
+            {
+                std::mem::swap(name, &mut self.tab.untitled_name);
+                if let Some(inverse) = self.tab.history.snapshot_id(!redo) {
+                    *id = inverse;
+                }
+            }
             // The canvas brightness is view state, which history leaves alone,
             // as is the calculation level.
             self.tab.doc.canvas_theme = before.canvas_theme;

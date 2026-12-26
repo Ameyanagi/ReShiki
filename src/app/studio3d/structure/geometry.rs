@@ -1205,26 +1205,26 @@ impl Structure {
         pg
     }
 
+    pub(in super::super) fn coordinate_frozen(&self, atoms: &[usize]) -> bool {
+        self.constraints
+            .iter()
+            .any(|c| c.scan.is_none() && c.matches_coordinate(atoms))
+    }
+
     /// Toggle an internal coordinate freeze (Bond / Angle / Dihedral) for Gaussian/ORCA export.
     pub(in super::super) fn toggle_internal_freeze(&mut self, atoms: &[usize]) -> bool {
         if !(2..=4).contains(&atoms.len()) {
             return false;
         }
-        if let Some(pos) = self
-            .constraints
-            .iter()
-            .position(|c| c.atoms == atoms && c.scan.is_none())
-        {
-            self.constraints.remove(pos);
-            false
-        } else {
-            self.constraints.retain(|c| c.atoms != atoms);
+        let freeze = !self.coordinate_frozen(atoms);
+        self.constraints.retain(|c| !c.matches_coordinate(atoms));
+        if freeze {
             self.constraints.push(InternalConstraint {
                 atoms: atoms.to_vec(),
                 scan: None,
             });
-            true
         }
+        freeze
     }
 
     /// Register or update a 1D relaxed PES scan on the selected Bond / Angle / Dihedral.
@@ -1241,7 +1241,7 @@ impl Structure {
         {
             return false;
         }
-        self.constraints.retain(|c| c.atoms != atoms);
+        self.constraints.retain(|c| !c.matches_coordinate(atoms));
         self.constraints.push(InternalConstraint {
             atoms: atoms.to_vec(),
             scan: Some((steps.clamp(1, 200), step_size)),

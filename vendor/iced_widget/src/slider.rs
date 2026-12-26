@@ -154,7 +154,8 @@ where
     }
 
     /// Sets the release message of the [`Slider`].
-    /// This is called when the mouse is released from the slider.
+    /// Sent at the end of a drag or an arrow-key edit, and after a wheel
+    /// step or reset that changed the value.
     ///
     /// Typically, the user's interaction with the slider is finished when this message is produced.
     /// This is useful if you need to spawn a long-running task from the slider's result, where
@@ -254,6 +255,7 @@ where
     ) {
         let state = tree.state.downcast_mut::<State>();
 
+        let mut release = false;
         let mut update = || {
             let current_value = self.value;
 
@@ -326,6 +328,9 @@ where
                     shell.publish((self.on_change)(new_value));
 
                     self.value = new_value;
+                    true
+                } else {
+                    false
                 }
             };
 
@@ -338,7 +343,7 @@ where
                         cursor.position_over(layout.bounds())
                     {
                         if state.keyboard_modifiers.command() {
-                            let _ = self.default.map(change);
+                            release = self.default.is_some_and(change);
                             state.is_dragging = false;
                         } else {
                             let _ = locate(cursor_position).map(change);
@@ -354,9 +359,7 @@ where
                 | Event::Touch(touch::Event::FingerLifted { .. })
                 | Event::Touch(touch::Event::FingerLost { .. }) => {
                     if state.is_dragging {
-                        if let Some(on_release) = self.on_release.clone() {
-                            shell.publish(on_release);
-                        }
+                        release = true;
                         state.is_dragging = false;
                     }
                 }
@@ -381,31 +384,39 @@ where
                             mouse::ScrollDelta::Pixels { x: _, y } => y,
                         };
 
-                        if *delta < 0.0 {
-                            let _ = decrement(current_value).map(change);
+                        let next = if *delta < 0.0 {
+                            decrement(current_value)
+                        } else if *delta > 0.0 {
+                            increment(current_value)
                         } else {
-                            let _ = increment(current_value).map(change);
-                        }
+                            return;
+                        };
+                        release = next.is_some_and(change);
 
                         shell.capture_event();
                     }
                 }
                 Event::Keyboard(keyboard::Event::KeyPressed {
-                    key, ..
-                }) => {
-                    if cursor.is_over(layout.bounds()) {
-                        match key {
-                            Key::Named(key::Named::ArrowUp) => {
-                                let _ = increment(current_value).map(change);
-                                shell.capture_event();
-                            }
-                            Key::Named(key::Named::ArrowDown) => {
-                                let _ = decrement(current_value).map(change);
-                                shell.capture_event();
-                            }
-                            _ => (),
-                        }
+                    key: Key::Named(key),
+                    ..
+                }) if cursor.is_over(layout.bounds()) => {
+                    let next = match key {
+                        key::Named::ArrowUp => increment(current_value),
+                        key::Named::ArrowDown => decrement(current_value),
+                        _ => return,
+                    };
+                    if next.is_some_and(change) && self.on_release.is_some() {
+                        state.editing_key = Some(*key);
                     }
+                    shell.capture_event();
+                }
+                Event::Keyboard(keyboard::Event::KeyReleased {
+                    key: Key::Named(key),
+                    ..
+                }) if state.editing_key == Some(*key) => {
+                    state.editing_key = None;
+                    release = true;
+                    shell.capture_event();
                 }
                 Event::Keyboard(keyboard::Event::ModifiersChanged(
                     modifiers,
@@ -417,6 +428,10 @@ where
         };
 
         update();
+
+        if release && let Some(message) = &self.on_release {
+            shell.publish(message.clone());
+        }
 
         let current_status = if state.is_dragging {
             Status::Dragged
@@ -570,6 +585,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct State {
     is_dragging: bool,
+    editing_key: Option<key::Named>,
     keyboard_modifiers: keyboard::Modifiers,
 }
 

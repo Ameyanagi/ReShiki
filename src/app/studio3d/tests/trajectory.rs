@@ -41,6 +41,30 @@ fn pick(index: usize) -> Action {
 }
 
 #[test]
+fn queued_trajectory_frames_keep_the_electronic_state_at_the_time_of_queueing() {
+    use super::super::{InputField, InspectorPage};
+    let mut app = imported(WATER);
+    for action in [
+        Action::SelectPage(InspectorPage::Input),
+        Action::InputField(InputField::Charge, "1".into()),
+        Action::InputField(InputField::Multiplicity, "2".into()),
+        Action::BatchAddTrajectory,
+        Action::InputField(InputField::Charge, String::new()),
+        Action::InputField(InputField::Multiplicity, String::new()),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    assert_eq!(studio(&app).batch_queue.len(), 2);
+    for (index, x) in [(0, 0.), (1, 1.)] {
+        let _ = app.studio3d_action(Action::BatchLoadEntry(index));
+        let s = studio(&app);
+        assert!(s.status.contains("Loaded job"), "{}", s.status);
+        assert_eq!(s.structure.atoms[0].xyz[0], x);
+        assert_eq!(s.input.electronic_state(&s.structure), Ok((1, 2)));
+    }
+}
+
+#[test]
 fn annotation_status_copy_and_apply_follow_the_same_water_frame() {
     let mut app = imported(WATER);
     let _ = app.studio3d_action(Action::SetTool(Tool::Measure));

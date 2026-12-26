@@ -5,7 +5,7 @@ use super::super::{
         self, BuriedVolumeResult, GeometrySeries, HBondSeries, MolecularDescriptors, MsdSeries,
         OverlayAlignment, RdfSeries, SterimolResult,
     },
-    compute::ComputeTask,
+    compute::{ComputeResult, ComputeTask},
     input::{GeneratedFile, InputConfig},
     structure::{CopiedGroup, CopiedGroupPlan, Polyhedron},
     zmatrix,
@@ -55,6 +55,14 @@ impl InputPreview {
     }
 }
 
+pub(super) struct ModeLabel {
+    pub number: String,
+    pub frequency: String,
+    pub intensity: String,
+    pub name: String,
+    pub imaginary: bool,
+}
+
 #[derive(Default)]
 pub(in super::super) struct ViewCache {
     neb_geometry: Cached<(u64, u64), Result<(), String>>,
@@ -65,6 +73,8 @@ pub(in super::super) struct ViewCache {
     atom_matches: Cached<(u64, String), Arc<[usize]>>,
     frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
     frame_matches_working: Cached<(u64, u64, usize), bool>,
+    displacement: Cached<(u64, usize), Option<(f64, f64)>>,
+    mode_labels: Cached<u64, Arc<[ModeLabel]>>,
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
     descriptors: Cached<u64, Option<Arc<MolecularDescriptors>>>,
     sterimol: Cached<(u64, usize, usize), Option<Arc<SterimolResult>>>,
@@ -242,6 +252,54 @@ impl Studio {
     pub(in super::super) fn engine_input(&self) -> super::super::compute::EngineInput {
         let (id, s) = self.analysis_source();
         cached(&self.view_cache.engine_input, id, || s.engine_input())
+    }
+
+    // These describe stored calculation frames, independent of the moving
+    // preview, its camera and the selected atoms.
+    pub(super) fn frame_displacement(&self, result: &ComputeResult) -> Option<(f64, f64)> {
+        cached(
+            &self.view_cache.displacement,
+            (self.compute_result_rev, result.active_frame),
+            || {
+                result
+                    .current_frame()?
+                    .displacements_from(result.frames.first()?)
+            },
+        )
+    }
+
+    pub(super) fn mode_labels(&self, result: &ComputeResult) -> Arc<[ModeLabel]> {
+        cached(
+            &self.view_cache.mode_labels,
+            self.compute_result_rev,
+            || {
+                result
+                    .modes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, mode)| {
+                        let number = (i + 1).to_string();
+                        let imaginary = mode.freq_cm1 < -10.0;
+                        let frequency = format!(
+                            "{:>8.1} cm⁻¹{}",
+                            mode.freq_cm1,
+                            if imaginary { " · Imaginary" } else { "" }
+                        );
+                        let intensity = mode
+                            .ir_intensity_km_mol
+                            .map_or_else(|| "—".into(), |v| format!("{v:.1} km/mol"));
+                        let name = format!("Mode {number} · {} · {intensity}", frequency.trim());
+                        ModeLabel {
+                            number,
+                            frequency,
+                            intensity,
+                            name,
+                            imaginary,
+                        }
+                    })
+                    .collect()
+            },
+        )
     }
 
     pub(super) fn frame_polyhedra(
@@ -688,6 +746,44 @@ mod tests {
         };
         let result = run_local_calculation(&studio.structure, &config);
         (studio, result)
+    }
+
+    #[test]
+    fn playback_reuses_mode_labels_and_scrubbing_updates_frame_displacements() {
+        use crate::app::studio3d::compute::VibrationalMode;
+        let (mut studio, mut result) = symmetry_preview(Preset::Ethanol);
+        result.task = ComputeTask::Frequencies;
+        result.modes.push(VibrationalMode {
+            freq_cm1: -75.,
+            ir_intensity_km_mol: Some(8.),
+            displacements: vec![[0.1, 0., 0.]; studio.structure.atoms.len()],
+        });
+        let mut frame = result.frames[0].clone();
+        frame.coords[0][0] += 0.5;
+        result.frames.push(frame);
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result.clone()));
+        let labels = |s: &Studio| s.mode_labels(s.compute_result.as_ref().unwrap());
+        let shift = |s: &Studio| {
+            s.frame_displacement(s.compute_result.as_ref().unwrap())
+                .unwrap()
+                .0
+        };
+        let first = labels(&studio);
+        assert_eq!(
+            first[0].name,
+            "Mode 1 · -75.0 cm⁻¹ · Imaginary · 8.0 km/mol"
+        );
+        assert!(shift(&studio) < 1e-6);
+        studio.mode_phase = 0.3;
+        studio.compute_result.as_mut().unwrap().active_frame = 1;
+        assert!(Arc::ptr_eq(&first, &labels(&studio)));
+        assert!(shift(&studio) > 0.01);
+        result.modes[0].freq_cm1 = 920.;
+        result.active_frame = 1;
+        result.frames[1] = result.frames[0].clone();
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+        assert_eq!(labels(&studio)[0].name, "Mode 1 · 920.0 cm⁻¹ · 8.0 km/mol");
+        assert!(shift(&studio) < 1e-6);
     }
 
     #[test]

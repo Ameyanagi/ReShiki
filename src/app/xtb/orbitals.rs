@@ -285,14 +285,27 @@ impl Orbitals {
     }
 
     /// Keep session rows with placed figures in the copy being written.
-    pub(in crate::app) fn save_snapshot(&self, mut doc: Document) -> Document {
+    pub(in crate::app) fn save_snapshot(&self, doc: Document) -> Document {
+        self.export_snapshot(doc, None)
+    }
+
+    pub(in crate::app) fn export_snapshot(
+        &self,
+        mut doc: Document,
+        selection: Option<&[u64]>,
+    ) -> Document {
         if self.computed.is_empty() {
             return doc;
         }
-        // Resolve all figures before pinning, while they still select the
-        // same results as the drawing in this session.
+        // Expand tables, attachments and abbreviations just as the exporter
+        // does. Resolve the retained figures before pinning changes any result.
+        let selected = selection.map(|ids| {
+            reshiki::editing::selection_ids(&doc, ids)
+                .into_iter()
+                .collect()
+        });
         let pins: Vec<_> = doc
-            .orbital_pins_by_result()
+            .orbital_pins_in(selected.as_ref())
             .flat_map(|(stored_index, orbital)| {
                 let stored = &doc.science.results[stored_index];
                 let rows = science::figure_rows(&doc.science, orbital);

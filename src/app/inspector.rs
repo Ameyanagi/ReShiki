@@ -2771,9 +2771,7 @@ impl App {
         use crate::appearance::Dpi;
         let open = self.tab.inspector_ui.resolution_menu;
         let preview = self
-            .settings
-            .preview
-            .as_ref()
+            .current_preview()
             .and_then(|(_, preview)| preview.as_ref().ok());
         let label =
             |dpi: Dpi| preview.map_or_else(|| format!("{} dpi", dpi.get()), |p| p.describe(dpi));
@@ -2897,9 +2895,7 @@ impl App {
     /// What Export writes: the picture on its background, with its size.
     fn export_picture(&self, figure: FigureFormat) -> Element<'_, Message> {
         let preview = self
-            .settings
-            .preview
-            .as_ref()
+            .current_preview()
             .and_then(|(_, preview)| preview.as_ref().ok());
         let size = preview.map(|p| match figure {
             FigureFormat::Png => format!(

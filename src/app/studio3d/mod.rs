@@ -430,7 +430,6 @@ pub enum Action {
     ToggleBuriedIncludeH,
     SnapshotReferenceOverlay,
     ImportReferenceOverlay,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedReferenceOverlay(TabId, Result<Option<persistence::StudioImport>, String>),
     SetReferenceFromFrame0,
     ClearReferenceOverlay,
@@ -442,7 +441,7 @@ pub enum Action {
     ExportAnimationGif,
     ExportAnimationPngs,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ExportedAnimation(TabId, Result<Option<String>, String>),
+    ExportFinished(TabId, Result<Option<String>, String>),
     // Conformer Search & NEB / Transition-State Reaction Paths
     SetConformerStarts(String),
     SetConformerWindow(String),
@@ -456,7 +455,6 @@ pub enum Action {
     SetNebProduct,
     ImportNebProduct,
     Import2dTsResult(TabId, u64),
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedNebProduct(TabId, Result<Option<persistence::StudioImport>, String>),
     SwapNebEndpoints,
     ClearNebEndpoints,
@@ -763,7 +761,6 @@ pub(super) struct Studio {
     coord_end1_mode: CoordMoveMode,
     coord_end2_mode: CoordMoveMode,
     relax_after_edit: bool,
-    pending_slider_constraint: Option<InternalConstraint>,
     atom_coord_inputs: [String; 3],
     atom_magmom_input: String,
     atom_isotope_input: String,
@@ -1222,7 +1219,6 @@ impl Studio {
             coord_end1_mode: CoordMoveMode::Fixed,
             coord_end2_mode: CoordMoveMode::Group,
             relax_after_edit: false,
-            pending_slider_constraint: None,
             atom_coord_inputs: ["0.000".into(), "0.000".into(), "0.000".into()],
             atom_magmom_input: "0.0".into(),
             atom_isotope_input: String::new(),
@@ -1458,6 +1454,14 @@ impl Studio {
 
     fn restore_snapshot(&mut self, snap: StudioSnapshot) {
         let structure_changed = self.geometry_state_id != snap.geometry_state_id;
+        // Loading the same geometry from the queue only changed charge and
+        // spin. Later edits to the shared job settings are independent.
+        if !structure_changed && let Some(input) = &snap.replaced_input {
+            self.input.charge.clone_from(&input.charge);
+            self.input.multiplicity.clone_from(&input.multiplicity);
+            self.select_input_file(0);
+            return;
+        }
         let periodicity_changed = self.structure.cell.is_some() != snap.structure.cell.is_some();
         // Pins are independent of edit history while they still refer to
         // the same sites. Even a same-formula import replaces those sites.
@@ -1755,16 +1759,20 @@ impl Studio {
             self.sterimol_axis = None;
             self.buried_center_atom = None;
         }
-        self.undo_stack.push(before);
-        if self.undo_stack.len() > 64 {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
+        self.push_undo_snapshot(before);
         self.allocate_state_id(structure_changed);
         self.active_slider = None;
         if invalidate_compute {
             self.invalidate_compute();
         }
+    }
+
+    fn push_undo_snapshot(&mut self, before: StudioSnapshot) {
+        self.undo_stack.push(before);
+        if self.undo_stack.len() > 64 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
     }
 
     fn remember_input_format(&mut self) {
@@ -2604,9 +2612,11 @@ impl App {
                 }
                 Task::none()
             }
-            Action::ImportFile => self.pick_studio3d_import(),
+            Action::ImportFile => self.pick_studio3d_import(persistence::ImportTarget::Document),
             Action::ImportedFile(tab_id, result) => self.handle_studio3d_import(tab_id, result),
-            Action::ImportReferenceOverlay => self.pick_reference_overlay_import(),
+            Action::ImportReferenceOverlay => {
+                self.pick_studio3d_import(persistence::ImportTarget::Reference)
+            }
             Action::ImportedReferenceOverlay(tab_id, result) => {
                 self.handle_reference_overlay_import(tab_id, result);
                 Task::none()
@@ -2685,7 +2695,9 @@ impl App {
                 self.open_neb_tab(path);
                 Task::none()
             }
-            Action::ImportNebProduct => self.pick_neb_product_import(),
+            Action::ImportNebProduct => {
+                self.pick_studio3d_import(persistence::ImportTarget::NebProduct)
+            }
             Action::Import2dTsResult(tab, row) => {
                 self.import_2d_ts_result_into_studio(tab, row);
                 Task::none()
@@ -2766,12 +2778,12 @@ impl App {
                 }
                 Task::none()
             }
-            Action::ExportedAnimation(tab_id, result) => {
+            Action::ExportFinished(tab_id, result) => {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
                     match result {
                         Ok(Some(msg)) => studio.status = msg,
                         Ok(None) => {}
-                        Err(err) => studio.status = format!("Animation export failed: {err}"),
+                        Err(err) => studio.status = format!("Export failed: {err}"),
                     }
                 }
                 Task::none()
@@ -3257,7 +3269,18 @@ impl App {
                 // A slider has already committed its edit by the time the drag ends.
                 let released = matches!(other, Action::EndSliderDrag);
                 let constraint = match other {
-                    Action::EndSliderDrag => studio.pending_slider_constraint,
+                    Action::EndSliderDrag
+                        if matches!(
+                            studio.active_slider,
+                            Some(
+                                SliderKind::BondLength
+                                    | SliderKind::BondAngle
+                                    | SliderKind::Dihedral
+                            )
+                        ) =>
+                    {
+                        studio.current_selection_constraint()
+                    }
                     Action::ApplyBondLength | Action::ApplyBondAngle | Action::ApplyDihedral => {
                         studio.current_selection_constraint()
                     }
@@ -3299,6 +3322,9 @@ impl App {
                     Action::ApplyQcTemplate(_)
                         | Action::SetQcJob(_)
                         | Action::InputField(..)
+                        | Action::BatchLoadEntry(_)
+                        | Action::Undo
+                        | Action::Redo
                         | Action::SetDirectCoords(_)
                         | Action::SetComputeTask(_)
                         | Action::SetFmaxInput(_)
@@ -3688,6 +3714,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             | Action::SlideDihedral(_)
             | Action::SetCopyOpacity(_)
             | Action::EndSliderDrag
+            | Action::Viewport(ViewportEvent::HoverAtom(_))
     ) {
         studio.active_slider = None;
     }
@@ -4292,10 +4319,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.coord_end1_mode = CoordMoveMode::Group;
             }
         }
-        Action::EndSliderDrag => {
-            studio.active_slider = None;
-            studio.pending_slider_constraint = None;
-        }
+        Action::EndSliderDrag => studio.active_slider = None,
         Action::SetSelectedBond(reshiki::bonds::DATIVE) => {
             if let Some((index, mut bond)) = studio.selected_dative_bond()
                 && bond.order == 1
@@ -5611,7 +5635,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     structure: studio.structure.clone(),
                     energy_ev,
                     rel_kcal: None,
-                    status: "Queued".into(),
+                    charge: studio.input.charge.clone(),
+                    multiplicity: studio.input.multiplicity.clone(),
                 });
                 studio.status = format!("Queued '{name}' ({} in batch)", studio.batch_queue.len());
             }
@@ -5648,7 +5673,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                         structure: st,
                         energy_ev: frame.energy_ev,
                         rel_kcal,
-                        status: "Queued".into(),
+                        charge: studio.input.charge.clone(),
+                        multiplicity: studio.input.multiplicity.clone(),
                     });
                     added += 1;
                 }
@@ -5665,13 +5691,29 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::BatchLoadEntry(idx) => {
             if let Some(entry) = studio.batch_queue.get(idx) {
-                if entry.structure == studio.structure {
+                let same_geometry = entry.structure == studio.structure;
+                if same_geometry
+                    && entry.charge == studio.input.charge
+                    && entry.multiplicity == studio.input.multiplicity
+                {
                     studio.status = "No change".into();
-                } else {
-                    let entry = entry.clone();
-                    studio.replace_structure(entry.structure);
-                    studio.status = format!("Loaded batch entry '{}'", entry.name);
+                    return;
                 }
+                let charge = entry.charge.clone();
+                let multiplicity = entry.multiplicity.clone();
+                studio.status = format!("Loaded job {} '{}'", idx + 1, entry.name);
+                if same_geometry {
+                    // Input edits have their own dirty check. Keep the saved
+                    // geometry state and any live calculation on this molecule.
+                    let mut before = studio.geometry_snapshot();
+                    before.replaced_input = Some(Box::new(studio.input.clone()));
+                    studio.push_undo_snapshot(before);
+                    studio.select_input_file(0);
+                } else {
+                    studio.replace_structure(entry.structure.clone());
+                }
+                studio.input.charge = charge;
+                studio.input.multiplicity = multiplicity;
             }
         }
         Action::BatchRemoveEntry(idx) => {
@@ -5709,7 +5751,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ImportedReferenceOverlay(..)
         | Action::ExportAnimationGif
         | Action::ExportAnimationPngs
-        | Action::ExportedAnimation(..)
+        | Action::ExportFinished(..)
         | Action::ExportConformersXyz
         | Action::PreviewNebIdpp
         | Action::CaptureNebTab(..)

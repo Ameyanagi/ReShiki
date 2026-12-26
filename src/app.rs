@@ -1471,6 +1471,9 @@ impl App {
         }
         // Vibration playback changes the pose only. Leave the edit pipeline
         // and pending gestures alone between user actions.
+        if let Message::Xtb(xtb::Action::Vibrations(tick @ xtb::VibrationsAction::Tick)) = message {
+            return self.xtb_vibrations_action(tick);
+        }
         if let Message::Studio3d(action @ studio3d::Action::ModeTick(..)) = message {
             let tick = self.studio3d_action(action);
             // The selection readout follows the displaced atoms during playback.

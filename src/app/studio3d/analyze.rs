@@ -1692,20 +1692,22 @@ impl AnimationExportSpec {
         }
     }
 
+    fn rotation(&self, index: usize) -> [f32; 4] {
+        if !self.turntable {
+            return self.camera.rotation;
+        }
+        let half_angle = std::f32::consts::PI * index as f32 / self.frame_count() as f32;
+        super::viewport::quat_mul(
+            [half_angle.cos(), 0., half_angle.sin(), 0.],
+            self.camera.rotation,
+        )
+    }
+
     fn frame_document(&self, index: usize) -> reshiki::document::Document {
-        let rotation = if self.turntable {
-            let half_angle = std::f32::consts::PI * index as f32 / self.frame_count() as f32;
-            super::viewport::quat_mul(
-                [half_angle.cos(), 0., half_angle.sin(), 0.],
-                self.camera.rotation,
-            )
-        } else {
-            self.camera.rotation
-        };
         self.base_structure.to_reshiki_document(RenderSceneOptions {
             coords_override: self.frame_coords.get(index).map(Vec::as_slice),
             cell_override: self.frame_cells.get(index).copied().flatten(),
-            rotation,
+            rotation: self.rotation(index),
             repeat: self.repeat,
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
@@ -1720,22 +1722,37 @@ impl AnimationExportSpec {
         })
     }
 
-    // Keep a single camera for every frame. Include motion away from the
-    // initial center as well as changing atom radii, cells and periodic copies.
-    // This pass runs in the encoder worker and retains just one geometry.
-    fn framing(&self) -> Result<models3d::InteractionFrame, String> {
-        let mut first = self.geometry(0)?.1;
+    // The GIF and PNG encoders consume one frame at a time. A turntable
+    // changes only the pose, so keep its projected sites, bonds and cell copies.
+    fn frames(&self) -> Result<impl Iterator<Item = Result<Vec<u8>, String>> + '_, String> {
+        if self.frame_count() == 0 {
+            return Err("No frames available to export.".into());
+        }
+        let (mut doc, mut geometry) = self.geometry(0)?;
         if !self.turntable {
-            let mut reach = first.reach;
+            // Fit motion about the initial center, including changing cells
+            // and periodic copies, without retaining the whole trajectory.
+            let mut reach = geometry.reach;
             for index in 1..self.frame_count() {
                 let next = self.geometry(index)?.1;
-                let offset = sub3(next.center.map(f64::from), first.center.map(f64::from));
+                let offset = sub3(next.center.map(f64::from), geometry.center.map(f64::from));
                 reach = reach.max(next.reach + len3(offset) as f32);
             }
-            first.scale *= first.reach / reach;
-            first.reach = reach;
+            geometry.scale *= geometry.reach / reach;
+            geometry.reach = reach;
         }
-        Ok(first.frame())
+        let framing = geometry.frame();
+        Ok((0..self.frame_count()).map(move |index| {
+            if self.turntable {
+                if let Some(model) = doc.models.first_mut() {
+                    model.rotation = self.rotation(index);
+                }
+            } else if index > 0 {
+                (doc, geometry) = self.geometry(index)?;
+                geometry.set_frame(framing);
+            }
+            render_animation_frame_rgba(self, index, &doc, &geometry)
+        }))
     }
 
     fn geometry(
@@ -1768,14 +1785,13 @@ fn displaced_coords(base: &[[f64; 3]], mode: &VibrationalMode, amp: f64) -> Vec<
 fn render_animation_frame_rgba(
     spec: &AnimationExportSpec,
     frame_idx: usize,
-    framing: models3d::InteractionFrame,
+    doc: &reshiki::document::Document,
+    geometry: &models3d::InteractionGeometry,
 ) -> Result<Vec<u8>, String> {
-    let (doc, mut geometry) = spec.geometry(frame_idx)?;
-    geometry.set_frame(framing);
     let primitives = doc
         .models
         .first()
-        .and_then(|model| geometry.primitives(&doc, model))
+        .and_then(|model| geometry.primitives(doc, model))
         .ok_or_else(|| format!("Could not draw animation frame {}", frame_idx + 1))?;
     let (lo, hi) = geometry.bounds;
     let svg = reshiki::scene::svg_part_on(
@@ -1813,10 +1829,7 @@ fn render_animation_frame_rgba(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>, String> {
-    if spec.frame_count() == 0 {
-        return Err("No frames available to export.".into());
-    }
-    let framing = spec.framing()?;
+    let frames = spec.frames()?;
     let side = spec.side_px;
     let mut out = Vec::new();
     {
@@ -1825,8 +1838,8 @@ pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>
         encoder
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| format!("GIF repeat failed: {e}"))?;
-        for idx in 0..spec.frame_count() {
-            let mut rgba = render_animation_frame_rgba(spec, idx, framing)?;
+        for (idx, pixels) in frames.enumerate() {
+            let mut rgba = pixels?;
             let mut frame = gif::Frame::from_rgba_speed(side, side, &mut rgba, 15);
             frame.delay = spec.delay_cs;
             frame.dispose = gif::DisposalMethod::Background;
@@ -1865,15 +1878,12 @@ pub(super) fn write_animation_png_sequence(
     dir: &Path,
     stem: &str,
 ) -> Result<(usize, PathBuf), String> {
-    if spec.frame_count() == 0 {
-        return Err("No frames available to export.".into());
-    }
-    let framing = spec.framing()?;
+    let frames = spec.frames()?;
     let out_dir = pick_non_colliding_png_dir(dir, stem, spec.frame_count());
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("Could not create folder: {e}"))?;
     let side = u32::from(spec.side_px);
-    for idx in 0..spec.frame_count() {
-        let rgba = render_animation_frame_rgba(spec, idx, framing)?;
+    for (idx, pixels) in frames.enumerate() {
+        let rgba = pixels?;
         let path = out_dir.join(format!("{stem}_{:04}.png", idx + 1));
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -2107,6 +2117,33 @@ mod tests {
     }
 
     #[test]
+    fn rotating_a_repeated_cell_matches_individually_projected_frames() {
+        let studio = super::super::Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [2, 1, 1],
+        );
+        let mut spec =
+            AnimationExportSpec::from_studio(&studio, CanvasTheme::Dark, ColorTheme::Publication)
+                .unwrap();
+        spec.side_px = 72;
+        let framing = spec.geometry(0).unwrap().1.frame();
+        let mut frames = spec.frames().unwrap();
+        for index in 0..spec.frame_count() {
+            let pixels = frames.next().unwrap().unwrap();
+            if [0, 5, 12, 23].contains(&index) {
+                let (doc, mut geometry) = spec.geometry(index).unwrap();
+                geometry.set_frame(framing);
+                let expected = render_animation_frame_rgba(&spec, index, &doc, &geometry).unwrap();
+                assert!(pixels == expected, "frame {index} changed");
+            }
+        }
+        assert!(frames.next().is_none());
+    }
+
+    #[test]
     fn exported_stretch_keeps_atom_size_and_changes_separation() {
         let mut pair = Structure::empty();
         pair.add_atom("O", [-1.0, 0., 0.], None);
@@ -2125,9 +2162,9 @@ mod tests {
         ];
         spec.frame_cells = vec![None; 2];
         spec.side_px = 240;
-        let framing = spec.framing().unwrap();
-        let bounds = |idx| {
-            let pixels = render_animation_frame_rgba(&spec, idx, framing).unwrap();
+        let mut frames = spec.frames().unwrap();
+        let mut bounds = || {
+            let pixels = frames.next().unwrap().unwrap();
             let mut left = 120;
             let mut right = 0;
             for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -2140,8 +2177,8 @@ mod tests {
             assert!(right > left);
             (right - left, 239 - left - right)
         };
-        let (d1, sep1) = bounds(0);
-        let (d2, sep2) = bounds(1);
+        let (d1, sep1) = bounds();
+        let (d2, sep2) = bounds();
         assert!(
             (d1 - d2).abs() <= 2 && (sep2 - 2 * sep1).abs() <= 3,
             "diameters {d1} {d2}, separations {sep1} {sep2}"

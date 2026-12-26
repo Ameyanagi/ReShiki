@@ -576,7 +576,7 @@ fn completion(message: &Message) -> Option<Completion> {
             match action {
                 Action::ImportedFile(..)
                 | Action::ImportedReferenceOverlay(..)
-                | Action::ExportedAnimation(..)
+                | Action::ExportFinished(..)
                 | Action::ImportedNebProduct(..)
                 | Action::EnsembleFinished(..)
                 | Action::HpcSubmitted(..)
@@ -887,7 +887,9 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Printing(action) => {
             use super::printing::Action;
             match action {
-                Action::Prepared(..) | Action::Finished(..) => Some(Completion::Printing),
+                Action::InvalidSnapshot(..) | Action::Prepared(..) | Action::Finished(..) => {
+                    Some(Completion::Printing)
+                }
                 Action::Start(..) => None,
             }
         }

@@ -992,6 +992,33 @@ fn snapshot_reach_does_not_depend_on_decoding() {
 }
 
 #[test]
+fn a_legacy_orbital_snapshot_matches_the_original_canvas_and_palette_only() {
+    use crate::canvas_theme::ColorTheme;
+    let mut doc = tests::ethylene();
+    let launch = science::launch(&doc, doc.atoms[0].id, 0, 1).unwrap();
+    let result = energy_result(&launch.frame);
+    place(&mut doc.models[0], &result);
+    science::attach(&mut doc, &launch, vec![], result).unwrap();
+    doc.color_theme = ColorTheme::Vesta;
+    doc.canvas_theme = CanvasTheme::Dark;
+    let view = view_signature(&doc, &doc.models[0]);
+    doc.models[0].surface.as_mut().unwrap().snapshot = Some(Snapshot {
+        view,
+        phase_colors: None,
+        esp_limit: None,
+        reach: 3.,
+        shapes: String::new(),
+    });
+    doc.color_theme = ColorTheme::Publication;
+    doc.canvas_theme = CanvasTheme::Light;
+    let (_, canvas, colors) = matching_snapshot(&doc, &doc.models[0]).unwrap();
+    assert_eq!(canvas, CanvasTheme::Dark);
+    assert_eq!(colors, ColorTheme::Vesta.orbital_phases(canvas));
+    doc.models[0].rotation = [0., 1., 0., 0.];
+    assert!(matching_snapshot(&doc, &doc.models[0]).is_none());
+}
+
+#[test]
 fn view_signature_preserves_existing_snapshot_signatures() {
     let mut doc = tests::ethylene();
     let launch = science::launch(&doc, doc.atoms[0].id, 0, 1).unwrap();

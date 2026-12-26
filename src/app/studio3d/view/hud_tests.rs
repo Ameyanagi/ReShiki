@@ -516,6 +516,190 @@ fn escape_dismisses_the_table_without_losing_the_selected_site() {
 }
 
 #[tokio::test]
+async fn long_reference_names_leave_clear_reachable_and_comparisons_explain_save_scope() {
+    use super::super::compute::ComputeTask;
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let size = Size::new(306., 2400.);
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    studio
+        .load_reference_overlay(
+            "ethanol_conformer_00015_optimized_with_frozen_bond_scan_reference_geometry.xyz".into(),
+            studio.structure.clone(),
+        )
+        .unwrap();
+    studio
+        .collapsed_sections
+        .insert("Molecular & Steric Descriptors");
+    studio.compute.task = ComputeTask::Neb;
+    let mlip = MlipState::default();
+    let mut ui = UserInterface::build(
+        analyze::analyze_page(&studio),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut labels = HudText::default();
+    ui.operate(&renderer, &mut labels);
+    let clear = labels.0.iter().find(|(s, _)| s == "Clear").unwrap().1;
+    let name = labels
+        .0
+        .iter()
+        .find(|(s, _)| s.ends_with("_geometry.xyz"))
+        .unwrap()
+        .1;
+    assert!(
+        name.height > clear.height && name.x + name.width < clear.x,
+        "{name:?}, {clear:?}"
+    );
+    assert!(
+        clear.width >= 20. && clear.is_within(&Rectangle::with_size(size)),
+        "{clear:?}"
+    );
+    let mut actions = Vec::new();
+    let _ = ui.update(
+        &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(clear.center()),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut actions,
+    );
+    assert!(matches!(&*actions, [Action::ClearReferenceOverlay]));
+    assert!(
+        labels
+            .0
+            .iter()
+            .any(|(label, _)| label.contains("Save excludes this reference"))
+    );
+    let mut ui = UserInterface::build(
+        compute::compute_page(&studio, &mlip),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut labels = HudText::default();
+    ui.operate(&renderer, &mut labels);
+    assert!(
+        labels
+            .0
+            .iter()
+            .any(|(label, _)| label.contains("Save excludes both endpoints"))
+    );
+}
+
+#[tokio::test]
+async fn reversed_coordinate_picks_show_unfreeze() {
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    for (i, kind) in ["bond", "angle", "dihedral"].iter().enumerate() {
+        let atoms = &[0, 1, 2, 8][..i + 2];
+        assert!(studio.structure.toggle_internal_freeze(atoms));
+        studio.selection = atoms.iter().rev().copied().collect();
+        let mut ui = UserInterface::build(
+            build_page(&studio, None, Space::new().into()),
+            Size::new(340., 2400.),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let expected = format!("Unfreeze {kind}");
+        assert!(
+            labels.0.iter().any(|(label, _)| label == &expected),
+            "{expected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn coordinate_slider_finishes_keyboard_and_wheel_edits_only_on_change() {
+    use iced::keyboard::{
+        self, Key, Modifiers,
+        key::{Code, Named, Physical},
+    };
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let slider: Element<'_, Action> = iced::widget::slider(1_f32..=4., 2., Action::SlideBondLength)
+        .on_release(Action::EndSliderDrag)
+        .into();
+    let mut ui = UserInterface::build(slider, Size::new(240., 22.), Cache::new(), &mut renderer);
+    let press = |repeat| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::ArrowUp),
+            modified_key: Key::Named(Named::ArrowUp),
+            physical_key: Physical::Code(Code::ArrowUp),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat,
+        })
+    };
+    let release = Event::Keyboard(keyboard::Event::KeyReleased {
+        key: Key::Named(Named::ArrowUp),
+        modified_key: Key::Named(Named::ArrowUp),
+        physical_key: Physical::Code(Code::ArrowUp),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+    });
+    let wheel = |x, y| {
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x, y },
+        })
+    };
+    let mut send = |events: &[Event]| {
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            events,
+            mouse::Cursor::Available(iced::Point::new(60., 6.)),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        actions
+    };
+    assert!(matches!(
+        send(&[press(false), press(true), release.clone()]).as_slice(),
+        [
+            Action::SlideBondLength(3.),
+            Action::SlideBondLength(4.),
+            Action::EndSliderDrag
+        ]
+    ));
+    assert!(send(&[press(false), release]).is_empty());
+    assert!(
+        send(&[
+            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
+            wheel(0., 1.)
+        ])
+        .is_empty()
+    );
+    assert!(matches!(
+        send(&[wheel(0., -1.)]).as_slice(),
+        [Action::SlideBondLength(3.), Action::EndSliderDrag]
+    ));
+    assert!(send(&[wheel(1., 0.)]).is_empty());
+}
+
+#[tokio::test]
 async fn studio_measurement_accepts_numbered_keyboard_picks_across_atom_pages() {
     use crate::app::studio3d::handle_studio_local_action;
     use iced::advanced::widget::operation;

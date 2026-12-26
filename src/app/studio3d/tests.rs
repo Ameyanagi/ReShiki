@@ -399,6 +399,40 @@ fn undo_during_an_atom_move_keeps_the_position_at_key_down_for_redo() {
 }
 
 #[test]
+fn hovering_the_canvas_during_a_slider_edit_keeps_one_undo_step() {
+    use super::{Action, handle_studio_local_action as act, viewport::ViewportEvent};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    studio.selection = vec![0, 1];
+    let original = studio.structure.clone();
+    act(&mut studio, Action::SlideBondLength(1.65));
+    act(
+        &mut studio,
+        Action::Viewport(ViewportEvent::HoverAtom(Some(2))),
+    );
+    act(&mut studio, Action::SlideBondLength(1.7));
+    act(&mut studio, Action::EndSliderDrag);
+    assert_eq!(studio.undo_stack.len(), 1);
+    act(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, original);
+}
+
+#[test]
+fn changing_picks_discards_an_unfinished_slider_relaxation() {
+    use super::{Action, App};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.selection = vec![0, 1];
+    studio.relax_after_edit = true;
+    let _ = app.studio3d_action(Action::SlideBondLength(1.65));
+    assert!(app.tab.studio3d.as_ref().unwrap().active_slider.is_some());
+    let _ = app.studio3d_action(Action::SelectAtomFromList(2));
+    let _ = app.studio3d_action(Action::EndSliderDrag);
+    assert!(!app.tab.studio3d.as_ref().unwrap().clean_job.running());
+}
+
+#[test]
 fn slider_drags_group_into_one_undo_step_and_track_saved_fields() {
     let mut studio = Studio::new(
         None,
@@ -3092,8 +3126,28 @@ fn normal_mode_playback_pauses_without_editing_structure() {
     let start = iced::time::Instant::now();
     let _ = app.studio3d_action(super::Action::ModeTick(tab, start));
     let revision = app.tab.studio3d.as_ref().unwrap().compute_result_rev;
+    let _ = app.studio3d_action(super::Action::SelectAtomFromList(0));
+    let initial = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .geometry_readout()
+        .unwrap();
     let later = start + std::time::Duration::from_millis(50);
-    let _ = app.studio3d_action(super::Action::ModeTick(tab, later));
+    let _ = app.update(crate::app::Message::Studio3d(super::Action::ModeTick(
+        tab, later,
+    )));
+    assert_ne!(
+        app.tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .geometry_readout()
+            .unwrap(),
+        initial,
+        "a single selected atom reports its displaced position",
+    );
     let phase = app.tab.studio3d.as_ref().unwrap().mode_phase;
     assert!(phase > 0.0);
     assert_eq!(

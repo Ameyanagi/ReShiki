@@ -15,6 +15,13 @@ use std::path::{Path, PathBuf};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod bundle_tests;
 
+#[derive(Clone, Copy)]
+pub(super) enum ImportTarget {
+    Document,
+    Reference,
+    NebProduct,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum StudioImport {
     Native {
@@ -123,6 +130,34 @@ impl InputSetup {
             && self.fmax == compute.fmax_input
             && self.steps == compute.steps_input
             && self.temperature == compute.temp_k_input
+    }
+}
+
+impl Studio {
+    pub(super) fn load_reference_overlay(
+        &mut self,
+        label: String,
+        structure: Structure,
+    ) -> Result<(), String> {
+        if structure.atoms.is_empty() {
+            return Err("Choose a reference with at least one atom.".into());
+        }
+        // Use the same alignment as the ghost and the RMSD card. Keep the
+        // previous comparison if the chosen file has different sites.
+        let previous = self.reference_overlay.take();
+        self.set_reference_overlay(Some(super::analyze::ReferenceOverlay {
+            label: label.clone(),
+            structure,
+        }));
+        if !self.structure.atoms.is_empty()
+            && let Some(Err(error)) = self.overlay_alignment_result()
+        {
+            self.set_reference_overlay(previous);
+            return Err(error);
+        }
+        self.show_reference_overlay = true;
+        self.status = format!("Loaded reference overlay: {label}");
+        Ok(())
     }
 }
 
@@ -359,24 +394,30 @@ impl App {
         }
     }
 
-    pub(super) fn pick_studio3d_import(&mut self) -> Task<Message> {
+    pub(super) fn pick_studio3d_import(&mut self, target: ImportTarget) -> Task<Message> {
+        let title = match target {
+            ImportTarget::Document => "Open 3D or Crystal Structure",
+            ImportTarget::Reference => "Open Reference Structure for Overlay",
+            ImportTarget::NebProduct => "Open Product Structure for NEB / TS Path",
+        };
+        let mut extensions = vec![
+            "rsk3d", "json", "xyz", "extxyz", "vasp", "poscar", "contcar", "pdb", "ent",
+        ];
+        if !matches!(target, ImportTarget::NebProduct) {
+            extensions.push("cif");
+        }
         let tab_id = self.tab.id;
         #[cfg(target_arch = "wasm32")]
-        let handles = self.browser_file_handles();
+        // Only opening a document can make the chosen file a save destination.
+        let handles = matches!(target, ImportTarget::Document).then(|| self.browser_file_handles());
         if let Some(studio) = &mut self.tab.studio3d {
             studio.begin_import();
         }
         Task::perform(
             async move {
                 let mut files = crate::app::files::pick(
-                    "Open 3D or Crystal Structure",
-                    Some((
-                        "3D Structures",
-                        &[
-                            "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
-                            "pdb", "ent",
-                        ],
-                    )),
+                    title,
+                    Some(("3D Structures", &extensions)),
                     false,
                     import_limit,
                 )
@@ -389,7 +430,7 @@ impl App {
                         .await
                         .map_err(|e| e.to_string())??;
                 #[cfg(target_arch = "wasm32")]
-                if let Some(handle) = file.handle
+                if let (Some(handle), Some(handles)) = (file.handle, handles)
                     && let StudioImport::Native { path, text, .. } = imported
                 {
                     let file = crate::app::files::BrowserFile::check(handle, handles).await?;
@@ -402,10 +443,12 @@ impl App {
                 Ok(Some(imported))
             },
             move |res| {
-                Message::Tab(
-                    tab_id,
-                    Box::new(Message::Studio3d(Action::ImportedFile(tab_id, res))),
-                )
+                let action = match target {
+                    ImportTarget::Document => Action::ImportedFile(tab_id, res),
+                    ImportTarget::Reference => Action::ImportedReferenceOverlay(tab_id, res),
+                    ImportTarget::NebProduct => Action::ImportedNebProduct(tab_id, res),
+                };
+                Message::Tab(tab_id, Box::new(Message::Studio3d(action)))
             },
         )
     }
@@ -859,54 +902,6 @@ impl App {
         )
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn pick_reference_overlay_import(&mut self) -> Task<Message> {
-        let tab_id = self.tab.id;
-        if let Some(studio) = &mut self.tab.studio3d {
-            studio.begin_import();
-        }
-        Task::perform(
-            async move {
-                let mut files = crate::app::files::pick(
-                    "Open Reference Structure for Overlay",
-                    Some((
-                        "3D Structures",
-                        &[
-                            "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
-                            "pdb", "ent",
-                        ],
-                    )),
-                    false,
-                    import_limit,
-                )
-                .await?;
-                let Some(file) = files.pop() else {
-                    return Ok(None);
-                };
-                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map(Some)
-            },
-            move |res| {
-                Message::Tab(
-                    tab_id,
-                    Box::new(Message::Studio3d(Action::ImportedReferenceOverlay(
-                        tab_id, res,
-                    ))),
-                )
-            },
-        )
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn pick_reference_overlay_import(&mut self) -> Task<Message> {
-        if let Some(studio) = &mut self.tab.studio3d {
-            studio.status = "Reference file import is desktop-only".into();
-        }
-        Task::none()
-    }
-
     pub(super) fn handle_reference_overlay_import(
         &mut self,
         tab_id: TabId,
@@ -918,37 +913,35 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
-                Ok(Some(StudioImport::Native {path, text, ..})) => {
+                Ok(Some(StudioImport::Native { path, text, .. })) => {
                     let label = path
                         .file_name()
                         .and_then(|s| s.to_str())
                         .unwrap_or("reference.rsk3d")
                         .to_owned();
-                    serde_json::from_str::<StudioDocument>(&text)
+                    StudioDocument::from_json(&text)
                         .map(|doc| (label, doc.structure))
                         .map_err(|e| format!("Invalid .rsk3d document: {e}"))
                 }
                 Ok(Some(StudioImport::Coordinates(coords))) => {
                     Ok((coords.structure.name.clone(), coords.structure))
                 }
-                Ok(Some(StudioImport::Cif(_))) => {
-                    Err("Load a Cartesian structure (.xyz, .pdb, .vasp, .rsk3d) for overlay comparison.".into())
+                Ok(Some(StudioImport::Cif(file))) => {
+                    let target = super::cif::Target::Reference {
+                        tab: tab_id,
+                        periodic: studio.structure.cell.is_some(),
+                    };
+                    app.cif_imports
+                        .push_back(super::cif::Dialog::new(file, target));
+                    return;
                 }
                 Ok(None) => return,
                 Err(err) => Err(err),
             };
-            match imported {
-                Ok((label, structure)) => {
-                    studio.set_reference_overlay(Some(super::analyze::ReferenceOverlay {
-                        label: label.clone(),
-                        structure,
-                    }));
-                    studio.show_reference_overlay = true;
-                    studio.status = format!("Loaded reference overlay: {label}");
-                }
-                Err(err) => {
-                    studio.status = format!("Reference overlay load failed: {err}");
-                }
+            if let Err(err) = imported
+                .and_then(|(label, structure)| studio.load_reference_overlay(label, structure))
+            {
+                studio.status = format!("Reference overlay load failed: {err}");
             }
         });
     }
@@ -1000,7 +993,7 @@ impl App {
             move |res| {
                 Message::Tab(
                     tab_id,
-                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                    Box::new(Message::Studio3d(Action::ExportFinished(tab_id, res))),
                 )
             },
         )
@@ -1058,7 +1051,7 @@ impl App {
             move |res| {
                 Message::Tab(
                     tab_id,
-                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                    Box::new(Message::Studio3d(Action::ExportFinished(tab_id, res))),
                 )
             },
         )
@@ -1068,52 +1061,6 @@ impl App {
     pub(super) fn export_studio3d_animation_pngs(&mut self) -> Task<Message> {
         if let Some(studio) = &mut self.tab.studio3d {
             studio.status = "PNG sequence export is desktop-only".into();
-        }
-        Task::none()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn pick_neb_product_import(&mut self) -> Task<Message> {
-        let tab_id = self.tab.id;
-        if let Some(studio) = &mut self.tab.studio3d {
-            studio.begin_import();
-        }
-        Task::perform(
-            async move {
-                let mut files = crate::app::files::pick(
-                    "Open Product Structure for NEB / TS Path",
-                    Some((
-                        "3D Structures",
-                        &[
-                            "rsk3d", "json", "xyz", "extxyz", "vasp", "poscar", "contcar", "pdb",
-                            "ent",
-                        ],
-                    )),
-                    false,
-                    import_limit,
-                )
-                .await?;
-                let Some(file) = files.pop() else {
-                    return Ok(None);
-                };
-                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map(Some)
-            },
-            move |res| {
-                Message::Tab(
-                    tab_id,
-                    Box::new(Message::Studio3d(Action::ImportedNebProduct(tab_id, res))),
-                )
-            },
-        )
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn pick_neb_product_import(&mut self) -> Task<Message> {
-        if let Some(studio) = &mut self.tab.studio3d {
-            studio.status = "Product file import is desktop-only".into();
         }
         Task::none()
     }
@@ -1186,7 +1133,7 @@ impl App {
             move |res| {
                 Message::Tab(
                     tab_id,
-                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                    Box::new(Message::Studio3d(Action::ExportFinished(tab_id, res))),
                 )
             },
         )
@@ -1246,7 +1193,7 @@ impl App {
             move |res| {
                 Message::Tab(
                     tab_id,
-                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                    Box::new(Message::Studio3d(Action::ExportFinished(tab_id, res))),
                 )
             },
         )
@@ -1418,14 +1365,19 @@ fn bundle_conflict(name: &str) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_input_bundle(folder: &Path, files: &[super::input::GeneratedFile]) -> Result<(), String> {
+pub(super) fn check_input_destination(folder: &Path, name: &str) -> Result<(), String> {
+    match folder.join(name).symlink_metadata() {
+        Ok(_) => Err(bundle_conflict(name)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not check {name}. {e}")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_input_bundle(folder: &Path, files: &[GeneratedFile]) -> Result<(), String> {
     // A folder picker never asks permission to replace individual files.
     for file in files {
-        match folder.join(&file.name).symlink_metadata() {
-            Ok(_) => return Err(bundle_conflict(&file.name)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Could not check {}. {e}", file.name)),
-        }
+        check_input_destination(folder, &file.name)?;
     }
     // A different NEB image count changes the final POSCAR's name. Don't mix
     // geometries from two runs, even if the old INCAR was already moved.
@@ -1448,7 +1400,7 @@ fn write_input_bundle(folder: &Path, files: &[super::input::GeneratedFile]) -> R
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn publish_input_files(folder: &Path, files: &[super::input::GeneratedFile]) -> Result<(), String> {
+pub(super) fn publish_input_files(folder: &Path, files: &[GeneratedFile]) -> Result<(), String> {
     use std::io::{ErrorKind, Write};
 
     // Single-structure and NEB previews list different files first. Claim
@@ -1490,7 +1442,7 @@ fn sanitize_stem(name: &str) -> String {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
-fn loading_an_unsupported_studio_format_keeps_the_neb_product() {
+fn loading_an_unsupported_studio_format_keeps_the_reference_and_neb_product() {
     let (mut app, _) = App::new();
     let _ = app.studio3d_action(Action::OpenNewTab);
     let studio = app.tab.studio3d.as_mut().unwrap();
@@ -1499,7 +1451,27 @@ fn loading_an_unsupported_studio_format_keeps_the_neb_product() {
     let mut doc = StudioDocument::from_studio(studio);
     doc.format = "unsupported".into();
     let file = prepare_import("product.rsk3d".into(), doc.to_json_pretty().unwrap()).unwrap();
-    app.handle_neb_product_import(app.tab.id, Ok(Some(file)));
+    studio.set_reference_overlay(Some(super::analyze::ReferenceOverlay {
+        label: "Original".into(),
+        structure: original.clone(),
+    }));
+    studio.begin_import();
+    let tab = app.tab.id;
+    app.handle_reference_overlay_import(tab, Ok(Some(file.clone())));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(
+        studio
+            .status
+            .contains("Unsupported 3D Studio document format"),
+        "{}",
+        studio.status
+    );
+    assert_eq!(
+        studio.reference_overlay.as_ref().unwrap().structure,
+        original
+    );
+    assert_eq!(studio.pending_imports, 0);
+    app.handle_neb_product_import(tab, Ok(Some(file)));
     let studio = app.tab.studio3d.as_ref().unwrap();
     assert_eq!(studio.neb_product.as_ref(), Some(&original));
     assert!(

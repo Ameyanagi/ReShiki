@@ -183,7 +183,6 @@ impl Studio {
                     .is_none_or(|s| self.structure != s.structure)
             {
                 self.record_slider(kind, before);
-                self.pending_slider_constraint = Some(coordinate);
                 match coordinate {
                     Bond { .. } => self.bond_length_input = format!("{value:.3}"),
                     Angle { .. } => self.bond_angle_input = format!("{value:.1}"),

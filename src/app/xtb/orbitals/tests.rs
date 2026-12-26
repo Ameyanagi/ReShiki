@@ -1232,6 +1232,26 @@ fn editable_clipboard_snapshot_copies_cached_rows_for_the_selected_diagram() {
 }
 
 #[test]
+fn exporting_an_unrelated_selection_skips_orbitals_but_a_diagram_keeps_its_source_rows() {
+    let mut app = tab_with_mo_diagram();
+    let levels = rerun_diagram(&mut app);
+    let graphic = app.tab.doc.graphics[0].id;
+    let key = app.tab.doc.graphics[0].mo.as_ref().unwrap().result.clone();
+    reply_with_rerun_rows(&mut app, key, &levels, &[3, 4]);
+    let orbitals = &app.tab.xtb.orbitals;
+    let doc = &app.tab.doc;
+    let partial = orbitals.export_snapshot(doc.clone(), Some(&[doc.atoms[0].id]));
+    assert!(rerun_rows(&partial).is_empty());
+    assert!(Arc::ptr_eq(
+        &partial.science.results.last().unwrap().result,
+        &doc.science.results.last().unwrap().result,
+    ));
+    let diagram = orbitals.export_snapshot(doc.clone(), Some(&[graphic]));
+    assert_eq!(rerun_rows(&diagram), [3, 4]);
+    assert!(rerun_rows(doc).is_empty());
+}
+
+#[test]
 fn save_snapshot_requires_a_current_attachment_and_matching_geometry() {
     let mut app = tab_with_mo_diagram();
     let levels = rerun_diagram(&mut app);

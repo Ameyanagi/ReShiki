@@ -934,12 +934,10 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         }
 
         // Keep the scrubber in place when stepping off the reference image.
-        if max_frame > 0
-            && let Some(first) = res.frames.first()
-        {
+        if max_frame > 0 {
             let displacement = if res.active_frame == 0 {
                 "Reference".into()
-            } else if let Some((rms, max)) = frame.displacements_from(first) {
+            } else if let Some((rms, max)) = studio.frame_displacement(res) {
                 format!("{rms:.3} Å (max {max:.2} Å)")
             } else {
                 "—".into()
@@ -1024,9 +1022,12 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             res_col = res_col.push(conformer_ensemble_block(studio, ens, res.active_frame));
         } else if show_convergence_chart(res) {
             res_col = res_col.push(
-                canvas(ConvergenceChart { result: res })
-                    .width(Length::Fill)
-                    .height(106),
+                canvas(ConvergenceChart {
+                    result: res,
+                    source: (studio.image_owner, studio.compute_result_rev),
+                })
+                .width(Length::Fill)
+                .height(106),
             );
         }
         if !res.modes.is_empty() {
@@ -1175,34 +1176,28 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
         .get(studio.active_mode)
         .is_some_and(|mode| !mode.displacements.is_empty());
     let mut modes = column![].spacing(2);
-    for (i, mode) in result.modes.iter().enumerate() {
-        let imaginary = mode.freq_cm1 < -10.0;
-        let frequency = format!(
-            "{:>8.1} cm⁻¹{}",
-            mode.freq_cm1,
-            if imaginary { " · Imaginary" } else { "" }
-        );
-        let intensity = mode
-            .ir_intensity_km_mol
-            .map_or_else(|| "—".into(), |v| format!("{v:.1} km/mol"));
-        let name = format!("Mode {} · {} · {intensity}", i + 1, frequency.trim());
+    for (i, label) in studio.mode_labels(result).iter().enumerate() {
         let entry = row![
-            text((i + 1).to_string())
+            text(label.number.clone())
                 .width(28)
                 .size(11)
                 .style(muted_text),
-            text(frequency)
+            text(label.frequency.clone())
                 .width(Length::Fill)
                 .size(11)
-                .style(if imaginary { error_text } else { muted_text }),
-            text(intensity).size(11),
+                .style(if label.imaginary {
+                    error_text
+                } else {
+                    muted_text
+                }),
+            text(label.intensity.clone()).size(11),
         ]
         .align_y(Alignment::Center);
         modes = modes.push(
             result_button(
                 studio,
                 &format!("mode-{i}"),
-                name,
+                label.name.clone(),
                 entry,
                 Some(Action::SelectMode(i)),
             )
@@ -1525,11 +1520,12 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
             .style(secondary),
         );
     }
-    setup = setup.push(
-        text("Atoms match by number. Check the order of identical elements in both structures.")
-            .size(10.5)
-            .style(muted_text),
-    );
+    let hint = "Match atom numbers, even for identical elements.\nSave excludes both endpoints.";
+    setup = setup.push(reshiki::accessibility::static_text(
+        "studio3d-neb-save-scope",
+        hint,
+        text(hint).size(10.5).style(muted_text),
+    ));
     setup = setup.push(
         compute_button(
             studio,

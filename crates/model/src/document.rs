@@ -1061,10 +1061,22 @@ impl Document {
     pub fn orbital_pins_by_result(
         &self,
     ) -> impl Iterator<Item = (usize, &crate::models3d::surface::OrbitalRef)> {
+        self.orbital_pins_in(None)
+    }
+
+    /// Resolve rows against the original results, including for a selected
+    /// diagram whose source molecule is outside the exported selection.
+    pub fn orbital_pins_in<'a>(
+        &'a self,
+        selected: Option<&'a HashSet<u64>>,
+    ) -> impl Iterator<Item = (usize, &'a crate::models3d::surface::OrbitalRef)> {
         use crate::models3d::surface::draw::ready_result;
 
         self.models
             .iter()
+            .filter(move |model| {
+                selected.is_none_or(|ids| model.linked_atoms.iter().all(|id| ids.contains(id)))
+            })
             .flat_map(move |model| {
                 model.figures().filter_map(move |figure| {
                     let orbital = &figure.orbital;
@@ -1075,6 +1087,7 @@ impl Document {
             .chain(
                 self.graphics
                     .iter()
+                    .filter(move |g| selected.is_none_or(|ids| ids.contains(&g.id)))
                     .filter_map(|g| g.mo.as_deref())
                     .flat_map(move |mo| {
                         mo.pictures.iter().filter_map(move |picture| {

@@ -167,6 +167,9 @@ pub type PreviewKey = (Drawing, Pictures);
 /// The drawing revision and the paper used to compare PNG resolutions.
 pub type CloseUpKey = (Drawing, CanvasTheme);
 
+const PICTURE_ROW: &str = "Preview";
+const CLOSE_UP_ROW: &str = "Close-ups";
+
 /// The backgrounds of the copied and the exported picture, and the PNG
 /// resolution the exported one shows, while the Export tab is on PNG.
 pub type Pictures = [(Paper, Option<u32>); 2];
@@ -189,15 +192,22 @@ impl Preview {
     fn render(doc: &Document, pictures: Pictures) -> Result<Self, String> {
         let sample = doc.all_ids().is_empty().then(|| sample_structure(doc));
         let fit = ((PICTURE.0 * 2.) as u32, (PICTURE.1 * 2.) as u32);
-        let [copy, export] = pictures.map(|(paper, dpi)| {
+        let render = |(paper, dpi)| {
             reshiki::export::png_preview(sample.as_ref().unwrap_or(doc), paper, fit, dpi)
-        });
-        let (copy, export) = (copy?, export?);
+        };
         let handle =
             |p: reshiki::export::Fitted| image::Handle::from_rgba(p.pixels.0, p.pixels.1, p.rgba);
+        let export = render(pictures[1])?;
+        let size = export.size;
+        let export = handle(export);
+        let copy = if pictures[0] == pictures[1] {
+            export.clone()
+        } else {
+            handle(render(pictures[0])?)
+        };
         Ok(Self {
-            size: export.size,
-            pictures: [handle(copy), handle(export)],
+            size,
+            pictures: [copy, export],
             sample: sample.is_some(),
         })
     }
@@ -242,18 +252,12 @@ impl Preview {
 fn close_ups(doc: &Document, paper: CanvasTheme) -> Result<Vec<image::Handle>, String> {
     let sample = doc.all_ids().is_empty().then(|| sample_structure(doc));
     let doc = sample.as_ref().unwrap_or(doc);
-    let focus = match doc
+    let focus = doc
         .atoms
         .iter()
         .find(|atom| atom.element != "C")
         .or(doc.atoms.first())
-    {
-        Some(atom) => atom.position,
-        None => {
-            let (lo, hi) = reshiki::scene::bounds(&reshiki::scene::primitives(doc));
-            reshiki::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.)
-        }
-    };
+        .map(|atom| atom.position);
     let close_ups = reshiki::export::png_close_ups(
         doc,
         Paper::Color(paper.background()),
@@ -376,6 +380,8 @@ pub(super) struct State {
     pub(super) open: bool,
     section: Section,
     query: String,
+    /// Which preview rows passed the current nonempty search.
+    matching_previews: (bool, bool),
     /// While the color picker is open: the typed color, and whether it could
     /// not be read.
     color: Option<(String, bool)>,
@@ -460,13 +466,30 @@ impl App {
             Action::Mlip(action) => return self.mlip_settings_action(action),
             Action::Query(query) => {
                 settings.query = query;
+                let words: Vec<_> = settings
+                    .query
+                    .split_whitespace()
+                    .map(str::to_lowercase)
+                    .collect();
+                if !words.is_empty() {
+                    let mut matches = (false, false);
+                    for (group, items) in self.settings_groups(Section::CopyExport) {
+                        for item in items {
+                            let visible = match item.name {
+                                PICTURE_ROW => &mut matches.0,
+                                CLOSE_UP_ROW => &mut matches.1,
+                                _ => continue,
+                            };
+                            *visible = found(&words, Section::CopyExport, group, &item);
+                        }
+                    }
+                    self.settings.matching_previews = matches;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
-                if !LITE && settings.mlip.hardware.is_none() && !settings.mlip.probing_hardware {
-                    let words: Vec<_> = settings
-                        .query
-                        .split_whitespace()
-                        .map(str::to_lowercase)
-                        .collect();
+                if !LITE
+                    && self.settings.mlip.hardware.is_none()
+                    && !self.settings.mlip.probing_hardware
+                {
                     // A substring can match rows far below the visible search results.
                     // Only an explicit device search should start hardware detection.
                     if words.iter().any(|word| device_word(word))
@@ -711,23 +734,30 @@ impl App {
             && self.inspector_tab == super::InspectorTab::Export;
         let background = export_panel.then_some(self.export_tab_background).flatten();
         let png = export_panel && tab.inspector_ui.figure == super::inspector::FigureFormat::Png;
+        let export = (
+            background
+                .unwrap_or(a.export_background)
+                .paper(a.custom_background),
+            png.then(|| a.export_dpi.get()),
+        );
+        // Export shows only the exported picture. Reserve a separate copy
+        // preview for Settings, where both backgrounds appear side by side.
+        let copy = if export_panel {
+            export
+        } else {
+            (a.copy_background.paper(a.custom_background), None)
+        };
         (
             (tab.id, tab.file_epoch, tab.revision, tab.label_generation),
-            [
-                (
-                    background
-                        .unwrap_or(a.copy_background)
-                        .paper(a.custom_background),
-                    None,
-                ),
-                (
-                    background
-                        .unwrap_or(a.export_background)
-                        .paper(a.custom_background),
-                    png.then(|| a.export_dpi.get()),
-                ),
-            ],
+            [copy, export],
         )
+    }
+
+    pub(super) fn current_preview(&self) -> Option<&(PreviewKey, Result<Preview, String>)> {
+        self.settings
+            .preview
+            .as_ref()
+            .filter(|(key, _)| *key == self.preview_key())
     }
 
     fn close_up_key(&self, drawing: Drawing) -> CloseUpKey {
@@ -745,14 +775,25 @@ impl App {
     pub(super) fn render_png_preview(&mut self) -> Task<Message> {
         let key = self.preview_key();
         let close_up = self.close_up_key(key.0);
-        let export_tab = self.inspector_open && self.inspector_tab == super::InspectorTab::Export;
         let (doc, settings) = (&self.tab.doc, &mut self.settings);
+        let (pictures, tiles) = if !settings.open {
+            (
+                self.inspector_open && self.inspector_tab == super::InspectorTab::Export,
+                false,
+            )
+        } else if settings.query.trim().is_empty() {
+            let visible = settings.section == Section::CopyExport;
+            (visible, visible)
+        } else {
+            settings.matching_previews
+        };
         Task::batch([
             render_once(
                 &mut settings.rendering,
                 settings.preview.as_ref().map(|(key, _)| key),
                 key,
-                settings.open || export_tab,
+                // The resolution strip uses the whole picture's dimensions.
+                pictures || tiles,
                 doc,
                 move |doc| Preview::render(doc, key.1),
                 Action::Preview,
@@ -761,7 +802,7 @@ impl App {
                 &mut settings.rendering_close_ups,
                 settings.close_ups.as_ref().map(|(key, _)| key),
                 close_up,
-                settings.open,
+                tiles,
                 doc,
                 move |doc| close_ups(doc, close_up.1),
                 Action::CloseUps,
@@ -1280,7 +1321,7 @@ impl App {
                             ),
                         ),
                         Item::wide(
-                            "Preview",
+                            PICTURE_ROW,
                             "This drawing, as each one writes it.",
                             row![self.captioned_picture(false), self.captioned_picture(true)]
                                 .spacing(16),
@@ -1306,7 +1347,7 @@ impl App {
                             dpi_choices("settings-export-dpi", a.export_dpi, Action::ExportDpi),
                         ),
                         Item::wide(
-                            "Close-ups",
+                            CLOSE_UP_ROW,
                             "This drawing at each resolution.",
                             self.dpi_strip(),
                         ),
@@ -1515,7 +1556,7 @@ impl App {
     /// checkerboard where it is transparent. Just a preview: it does nothing
     /// when clicked, and takes no focus.
     pub(super) fn picture(&self, id: &str, exported: bool) -> Element<'_, Message> {
-        let content: Element<'_, Message> = match &self.settings.preview {
+        let content: Element<'_, Message> = match self.current_preview() {
             Some(((_, [(copy_paper, _), (export_paper, _)]), Ok(preview))) => {
                 let [copy, export] = &preview.pictures;
                 let (handle, paper) = if exported {
@@ -1563,7 +1604,7 @@ impl App {
     /// Export use it.
     fn dpi_strip(&self) -> Element<'_, Message> {
         let a = &self.appearance;
-        let preview = self.settings.preview.as_ref().map(|(_, preview)| preview);
+        let preview = self.current_preview().map(|(_, preview)| preview);
         let key = self.close_up_key(self.preview_key().0);
         let close_ups = self
             .settings

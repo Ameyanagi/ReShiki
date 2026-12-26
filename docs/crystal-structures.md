@@ -283,6 +283,8 @@ the **Studio file** as well. **Send to 2D** and **Update 2D model** keep
 the coordinates in the drawing. Reopen the Studio file to continue with
 the same frozen atoms and constraints. Studio shows a reminder next to
 the transfer button and again in the drawing after a successful transfer.
+When the first placement names a blank drawing, **Undo** also restores
+its original title. **Redo** brings back the molecule and its title.
 
 ![Save reminder beside Update 2D model](images/studio-transfer-reminder/both-update.png)
 
@@ -373,6 +375,11 @@ Mac) and scroll to change the placement depth. Each Studio tab remembers
 its own depth until you edit the structure.
 
 Use the **+** and **−** controls in the inspector to open or close sections.
+
+In **Measure & modify**, pick two, three or four atoms to edit a bond
+length, angle or dihedral. Picking the same atoms in reverse order selects
+the same coordinate. **Add scan** replaces a freeze on that coordinate.
+Freezing it again replaces the scan. **Undo** restores the previous setting.
 
 In the browser, **Clean** and **Local Preview** keep the cell and frozen
 atoms fixed. You can cancel while they run. Use the desktop app for
@@ -537,6 +544,14 @@ Choose a reference with a unit cell and the same atoms in the same order.
 The ghost shows the nearest copy of each reference site. For molecules,
 choose a reference without a unit cell to fit the two poses by rotation
 and translation. Hiding hydrogens also hides their bonds in the ghost.
+
+On desktop and in the browser, choose **Load file…** to compare a
+structure without changing where **Save** writes. For a CIF, select the
+block to compare. **Use crystal as reference** keeps the cell in Periodic
+mode. **Use isolated molecule** extracts the largest finite molecule in
+Molecule mode. If the atoms do not match, the previous reference stays
+in place and you can choose another block. The comparison reference
+stays in this tab. Keep its source file to reload it later.
 
 **Export GIF** and **PNG sequence** in Analyze keep the same camera scale
 throughout the animation. For vibrations, choose the mode and amplitude in
@@ -951,6 +966,10 @@ determine the electron count without POTCAR data. Check the charges on
 imported structures before exporting.
 
 To export a path, capture a reactant and product in **Compute → NEB / TS**.
+Use **Load product…** on desktop or in the browser to read a product
+from a separate structure file. This keeps the working molecule and its
+save destination intact. **Save** remembers the NEB task and leaves out
+the endpoints. Keep a separate copy of each structure to reopen the path.
 Choose **VASP** or **QE** in **Input** and select **NEB path**.
 Check the atom order and use the same cell and net charge at both ends.
 Studio keeps a hop from fractional x = 0.25 to 1.25, even though the two
@@ -980,6 +999,18 @@ With an empty queue, a QE path uses `neb.x -inp` with the saved path
 filename. A single structure uses `pw.x`. Adding a structure or individual
 images to the queue switches the script to separate jobs. Choose **Clear**
 in the queue to target the captured path again.
+
+For Gaussian, ORCA and GAMESS, set **Charge** and **Multiplicity** before
+choosing **+ Current**, **+ Frames** or **+ Images**. Each job keeps those
+values. A blank field stays on **Auto** for that structure. The current
+method, basis and resource settings apply to the whole batch. Select a job
+to load its structure and electronic state. To change a queued job, remove
+it and add the revised version.
+
+On desktop, choose **Export project…** to save the queued jobs. Studio
+checks every input and destination first. If a numbered job folder or
+`submit_batch.sh` already exists, choose another folder. Saving the Studio
+document does not save the queue.
 
 Save the inputs and supply the pseudopotentials on the machine that will
 run the calculation. Studio disables direct SSH submission for VASP and QE

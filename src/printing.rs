@@ -2,7 +2,6 @@
 //! document data remains owned by the editor.
 use crate::{
     document::{Document, Point},
-    pages::Layout,
     style::DEFAULT as STYLE,
 };
 use serde::Deserialize;
@@ -44,10 +43,20 @@ pub fn available() -> bool {
 /// A non-mutating snapshot; an unpaged drawing uses a centered A4 sheet.
 /// Selection printing uses one sheet with the document's paper and margins.
 pub fn snapshot(doc: &Document, ids: &[u64], scope: Scope) -> Result<Document, String> {
+    snapshot_from(std::borrow::Cow::Borrowed(doc), ids, scope)
+}
+
+/// Use the editor's owned copy directly when preparing a whole document in a worker.
+pub fn snapshot_from(
+    source: std::borrow::Cow<'_, Document>,
+    ids: &[u64],
+    scope: Scope,
+) -> Result<Document, String> {
+    let doc = source.as_ref();
     doc.validate()?;
     let selection = scope == Scope::Selection;
     if selection {
-        let available: HashSet<_> = doc.all_ids().into_iter().collect();
+        let available: HashSet<_> = doc.object_ids().collect();
         if ids.is_empty() || ids.iter().any(|id| !available.contains(id)) {
             return Err("Select drawing objects to print.".into());
         }
@@ -70,16 +79,13 @@ pub fn snapshot(doc: &Document, ids: &[u64], scope: Scope) -> Result<Document, S
         }
         part
     } else {
-        doc.clone()
+        source.into_owned()
     };
-    if result.all_ids().is_empty() {
+    if result.object_ids().next().is_none() {
         return Err("There is nothing to print.".into());
     }
     if selection || result.page_layout.is_none() {
-        let mut layout = result
-            .page_layout
-            .clone()
-            .unwrap_or_else(|| Layout::around(&result));
+        let mut layout = result.page_layout.clone().unwrap_or_default();
         layout.columns = 1;
         layout.rows = 1;
         let (lo, hi) = crate::scene::selection_bounds(&result, &result.all_ids())
@@ -240,6 +246,7 @@ mod transport_tests;
 #[cfg(test)]
 mod passive_tests {
     use super::*;
+    use crate::pages::Layout;
 
     #[test]
     fn selected_print_snapshot_preserves_linked_geometry() {

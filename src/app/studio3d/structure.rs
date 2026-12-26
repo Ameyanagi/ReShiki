@@ -243,6 +243,13 @@ pub(super) struct InternalConstraint {
     pub scan: Option<(u16, f64)>,
 }
 
+impl InternalConstraint {
+    // Reversing the whole pick preserves the coordinate, including a signed dihedral.
+    pub(super) fn matches_coordinate(&self, atoms: &[usize]) -> bool {
+        self.atoms == atoms || self.atoms.iter().rev().eq(atoms)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Bond3 {
     pub a: usize,

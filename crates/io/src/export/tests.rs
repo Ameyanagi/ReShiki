@@ -1503,6 +1503,26 @@ fn a_lower_chosen_resolution_steps_down_from_itself_and_errors_name_it() {
 }
 
 #[test]
+fn close_ups_of_an_atomless_drawing_center_on_its_actual_bounds() {
+    let mut doc = Document::default();
+    doc.annotations.push(crate::document::Annotation {
+        id: 1,
+        angle: 0.,
+        background: None,
+        position: crate::document::Point::new(310., -210.),
+        text: "Sample".into(),
+        format: Default::default(),
+    });
+    let (lo, hi) = scene::bounds(&scene::primitives(&doc));
+    let center = crate::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+    let background = Background::Canvas;
+    let automatic = png_close_ups(&doc, background, None, 12., &[150, 300]).unwrap();
+    let explicit = png_close_ups(&doc, background, center, 12., &[150, 300]).unwrap();
+    assert_eq!(automatic.size, explicit.size);
+    assert!(automatic.pixels == explicit.pixels);
+}
+
+#[test]
 fn close_ups_are_the_exported_pixels_at_each_resolution() {
     let [(_, doc), _] = parity_fixtures();
     let (lo, hi) = scene::bounds(&scene::primitives(&doc));

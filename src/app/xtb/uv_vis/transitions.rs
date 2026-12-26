@@ -2,7 +2,7 @@
 //! with its weight, a small level diagram with the excitation arrows, the
 //! state's NTO pairs, and every state in one list kept in step with the plot.
 use super::pictures::End;
-use super::{Action, ExcitedState, columns, ntos, orbital_name, pairs, state_name, strength};
+use super::{Action, Chart, ExcitedState, ntos, orbital_name, pairs, state_name, strength};
 use crate::app::App;
 use crate::app::Message;
 use crate::app::models3d::thumbnail::Thumbnail;
@@ -426,20 +426,22 @@ impl App {
     pub(super) fn xtb_uv_panel<'a>(
         &'a self,
         result: &'a Arc<CalcResult>,
-        (rows, widths): (&[Row], [f32; 4]),
+        chart: &Chart,
         selected: Option<usize>,
         hint: String,
         width: f32,
     ) -> (Element<'a, Message>, Element<'a, Message>) {
         let chosen = match selected.and_then(|i| Some((i, result.excited_states.get(i)?))) {
-            Some((index, state)) => self.xtb_uv_state(result, index, state, hint, width),
+            Some((index, state)) => {
+                self.xtb_uv_state(result, index, state, &chart.columns, hint, width)
+            }
             None => line("Click a stick or a state to see its orbitals.", Tone::Muted),
         };
         let detail = selected.and_then(|index| {
             missing_transition_orbitals(result, result.excited_states.get(index)?)
                 .then_some(NTO_EXPORT_HINT)
         });
-        (chosen, list(rows, widths, selected, detail))
+        (chosen, list(&chart.rows, chart.widths, selected, detail))
     }
 
     fn xtb_uv_state<'a>(
@@ -447,11 +449,11 @@ impl App {
         result: &'a Arc<CalcResult>,
         index: usize,
         state: &'a ExcitedState,
+        columns: &[orbital_levels::Column],
         hint: String,
         width: f32,
     ) -> Element<'a, Message> {
         let states = &result.excited_states;
-        let columns = columns(result);
         let mut heading = format!(
             "{} · {:.2} eV · {:.0} nm",
             state_name(states, index),
@@ -469,8 +471,8 @@ impl App {
         let mut orbitals = Column::new().spacing(5);
         for (config, weight) in &pairs {
             let (from, to) = (
-                orbital_name(&columns, config.from),
-                orbital_name(&columns, config.to),
+                orbital_name(columns, config.from),
+                orbital_name(columns, config.to),
             );
             let end = |o: reshiki::qcdata::OrbitalRef| {
                 End::Mo(o.spin.unwrap_or(Spin::Alpha), o.row_index())
@@ -489,7 +491,7 @@ impl App {
                 Tone::Muted,
             ));
         }
-        let ladders = ladders(state, &columns);
+        let ladders = ladders(state, columns);
         let orbitals: Element<'a, Message> = if ladders.is_empty() {
             orbitals.into()
         } else {

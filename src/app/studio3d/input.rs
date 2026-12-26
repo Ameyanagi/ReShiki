@@ -98,7 +98,7 @@ pub(super) struct GeneratedFile {
 }
 
 impl GeneratedFile {
-    fn new(name: impl Into<String>, text: String) -> Self {
+    pub(super) fn new(name: impl Into<String>, text: String) -> Self {
         Self {
             name: name.into(),
             text,

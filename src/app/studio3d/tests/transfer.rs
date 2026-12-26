@@ -4667,6 +4667,59 @@ fn studio_updates_keep_newer_drawing_appearance_and_send_explicit_changes() {
     }
 }
 
+#[test]
+fn first_studio_placement_undo_and_redo_restore_the_drawing_name() {
+    use crate::app::Message;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let mut ethanol = Structure::preset(Preset::Ethanol);
+    ethanol.name = "Ethanol".into();
+    app.tab.studio3d.as_mut().unwrap().structure = ethanol;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.name(), "Ethanol");
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.models.is_empty());
+    assert_eq!(app.tab.name(), "Untitled");
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.name(), "Ethanol");
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.name(), "Untitled");
+
+    // A different first placement must not inherit the undone one's name.
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let mut next = Structure::preset(Preset::Ethanol);
+    next.name = "Second sample".into();
+    app.tab.studio3d.as_mut().unwrap().structure = next;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.name(), "Second sample");
+    assert!(!app.tab.history.can_redo());
+}
+
+#[test]
+fn studio_placement_preserves_a_drawing_with_only_a_caption() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
+        angle: 0.,
+        id: app.tab.doc.next_id(),
+        position: Point::default(),
+        text: "Sample series".into(),
+        format: Default::default(),
+    });
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.tab.studio3d.as_mut().unwrap().structure = Structure::preset(Preset::Ethanol);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.annotations.len(), 1);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.name(), "Untitled");
+}
+
 #[tokio::test]
 async fn undo_in_drawing_changes_update_to_send_copy_until_redo() {
     use crate::app::{Message, drawing_polish_qa::Ui};

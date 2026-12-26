@@ -54,6 +54,8 @@ pub(super) struct DocumentTab {
     pub(super) office: Option<Binding>,
     /// Display name for an unsaved drawing, never a save destination.
     pub(super) untitled_name: Option<String>,
+    /// Name on the other side of the first Studio placement's undo or redo.
+    pub(super) studio_placement_name: Option<(reshiki::document::SnapshotId, Option<String>)>,
     // Selection and view.
     pub(super) selected: Vec<u64>,
     /// A pointer-picked bond and file epoch; endpoints still move and style.
@@ -262,6 +264,7 @@ impl DocumentTab {
             file_handle: None,
             office: None,
             untitled_name: None,
+            studio_placement_name: None,
             selected: vec![],
             selected_bond: None,
             selected_model_view: None,

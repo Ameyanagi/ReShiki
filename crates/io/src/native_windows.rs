@@ -205,8 +205,13 @@ pub fn print_snapshot(doc: &Document) -> Result<Vec<u8>, String> {
         .page_layout
         .as_ref()
         .ok_or("Missing print page layout")?;
-    let tree = crate::export::parse_svg(scene::svg_with_background(doc))?;
-    let (drawing_lo, _) = scene::bounds(&scene::primitives(doc));
+    let drawing = scene::primitives(doc);
+    let (drawing_lo, _) = scene::bounds(&drawing);
+    let tree = crate::export::parse_svg(scene::svg_of(
+        doc,
+        drawing,
+        Some(doc.canvas_theme.background()),
+    ))?;
     let scale = crate::style::DEFAULT.points_per_world();
     let mut primitives = Vec::new();
     for index in 0..layout.count() {

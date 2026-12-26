@@ -254,6 +254,16 @@ fn is(weak: &Weak<CalcResult>, result: &Arc<CalcResult>) -> bool {
     weak.strong_count() > 0 && weak.as_ptr() == Arc::as_ptr(result)
 }
 
+/// The IR and UV–Vis data are immutable. A plot can recognize its source
+/// across redraws without keeping a closed result alive.
+struct SpectrumSource<T>(Weak<T>);
+
+impl<T> PartialEq for SpectrumSource<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 /// What a run calculates and how: from the card, or a result's Recalculate.
 #[derive(Clone)]
 pub(crate) struct Request {

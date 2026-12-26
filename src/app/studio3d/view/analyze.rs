@@ -280,17 +280,29 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
         return col.into();
     };
 
+    let name = format!("Reference · {}", ref_ov.label);
     col = col.push(
         row![
-            text(format!("Ref: {}", ref_ov.label))
-                .size(11.0)
-                .font(semibold()),
-            Space::new().width(Length::Fill),
-            button(text("Clear").size(10.5))
-                .padding([3, 8])
-                .style(secondary)
-                .on_press(Action::ClearReferenceOverlay),
+            reshiki::accessibility::static_text(
+                "studio3d-overlay-name",
+                name.clone(),
+                text(name)
+                    .size(11.0)
+                    .font(semibold())
+                    .width(Length::Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ),
+            reshiki::accessibility::button(
+                "studio3d-overlay-clear",
+                "Clear reference overlay",
+                text("Clear").size(10.5),
+            )
+            .owner(studio.image_owner)
+            .padding([3, 8])
+            .style(secondary)
+            .on_press(Action::ClearReferenceOverlay),
         ]
+        .spacing(6)
         .align_y(Alignment::Center),
     );
 
@@ -307,7 +319,16 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
             Action::ToggleOverlayHeavyOnly,
         ));
     }
-    col = col.push(toggles);
+    let hint = "Save excludes this reference.";
+    col = col.push(
+        toggles
+            .push(reshiki::accessibility::static_text(
+                "studio3d-overlay-save-scope",
+                hint,
+                text(hint).size(10.5).width(Length::Fill).style(muted_text),
+            ))
+            .align_y(Alignment::Center),
+    );
 
     if let Some(aligned_res) = studio.overlay_alignment_result() {
         match aligned_res {

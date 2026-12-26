@@ -543,6 +543,20 @@ mod hover_controls {
     }
 
     #[tokio::test]
+    async fn vibration_controls_refresh_on_play_and_pause_but_not_each_pose() {
+        use crate::app::xtb::{self, VibrationsAction as Vibration};
+        let mut app = xtb::vibrations::tests::opened();
+        app.accessibility.window = Some(window::Id::unique());
+        let send =
+            |app: &mut App, action| app.update(Message::Xtb(xtb::Action::Vibrations(action)));
+        assert_eq!(work(send(&mut app, Vibration::Play(true))).await.1, 1);
+        assert!(app.xtb_vibrations_ticking());
+        assert_eq!(work(send(&mut app, Vibration::Tick)).await, (0, 0));
+        assert_eq!(work(send(&mut app, Vibration::Play(false))).await.1, 1);
+        assert!(!app.xtb_vibrations_ticking());
+    }
+
+    #[tokio::test]
     async fn studio_motion_collects_on_edit_boundaries_and_skips_camera_motion() {
         use crate::app::studio3d::{Action as StudioAction, Preset, Tool, ViewportEvent};
         let mut app = app(Document::default());
