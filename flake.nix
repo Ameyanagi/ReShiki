@@ -82,11 +82,20 @@
                     }
                   );
               })
-              {
-                lockFile = ./Cargo.lock;
-                allowBuiltinFetchGit = true;
-                outputHashes."cosmolkit-0.6.6" = "sha256-YirTp82lESNJcAAeNvY/mdGv9v/YuFpov99FsQyiC8c=";
-              };
+                {
+                  lockFile = ./Cargo.lock;
+                  allowBuiltinFetchGit = true;
+                  outputHashes."cosmolkit-0.6.6" = "sha256-YirTp82lESNJcAAeNvY/mdGv9v/YuFpov99FsQyiC8c=";
+                };
+            # The Cargo hook passes NIX_BUILD_CORES as -j. Keep a smaller
+            # user limit and cap parallel compilation during ThinLTO builds.
+            buildType = "dist";
+            preBuild = ''
+              if (( NIX_BUILD_CORES > 2 )); then
+                NIX_BUILD_CORES=2
+              fi
+            '';
+
             # The app relaunches itself for InChI, naming and geometry work;
             # the retired reshiki-inchi-helper must not ship.
             cargoBuildFlags = [

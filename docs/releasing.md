@@ -419,6 +419,10 @@ Intel Mac packaging keeps the existing Full settings of 16 codegen units,
 The source archive lists the platform-specific environment variables for
 offline rebuilds, including the macOS deployment target and Windows CRT.
 
+The Nix flake uses `dist` on Linux and Apple Silicon. It caps Cargo at two
+jobs and respects a lower Nix core limit. The flake builds the default
+features, which exclude xTB.
+
 Shipped executables carry no symbols. Published builds keep line tables in a separate symbol file for crash reports: `reshiki.dSYM` on macOS, `reshiki.pdb` on Windows and `reshiki.debug` on Linux, next to the binary in `target/<target>/dist/`. The Release builds workflow uploads them as the `symbols-<platform>` workflow artifact, not as a release download. Cargo strips macOS builds itself. In CI, Windows builds are not stripped, because the MSVC linker then writes no PDB, and `scripts/build_release.py` splits the Linux symbols off with `objcopy`. The Python wheel is stripped too. Never set `panic = "abort"`: the app recovers from panics.
 
 On macOS, run `python3 scripts/build_macos_app.py` for a development app. Add `--portable --release` for an optimized bundle in `dist/ReShiki.app`. Add `--xtb` to either command to include native xTB and the Metal and CPU MLIP engines. Both forms include one executable, the icon, license notices and an ad-hoc signature. Release signing replaces that signature.
