@@ -71,6 +71,7 @@ under `$defs`, and with `sketch` as a plain object whose fields the `schema` too
 }
 
 /// The overview and command help, with headings local to each reference.
+#[cfg(not(feature = "desktop-lite"))]
 pub(in crate::cli) fn command_sections(text: &mut String, heading: &str) {
     command_sections_for(text, heading, COMMANDS);
 }

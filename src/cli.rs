@@ -62,6 +62,7 @@ mod render;
 mod render_orbital;
 #[cfg(feature = "xtb")]
 mod scheme;
+#[cfg(not(feature = "desktop-lite"))]
 mod skill;
 #[cfg(any(feature = "xtb", test))]
 mod ts;
@@ -193,6 +194,7 @@ async fn run_command(
             writeln!(out, "{}", reshiki_agent::ops::schema::mechanism_proposal())
                 .map_err(CliError::Stdout)
         }
+        #[cfg(not(feature = "desktop-lite"))]
         Command::Skill(skill) => skill::run(skill, out),
         Command::Info => info(out, err).await,
         Command::Version => version(out).map_err(CliError::Stdout),

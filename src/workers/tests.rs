@@ -30,3 +30,9 @@ fn ordinary_arguments_do_not_run_workers() {
         assert_eq!(run(OsStr::new(flag)), None, "{flag}");
     }
 }
+
+#[cfg(feature = "desktop-lite")]
+#[test]
+fn desktop_lite_refuses_the_geometry_worker_without_opening_a_window() {
+    assert_eq!(run(OsStr::new(GEOMETRY_WORKER)), Some(1));
+}

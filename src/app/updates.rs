@@ -243,20 +243,6 @@ impl State {
 
 impl App {
     pub(super) fn update_action(&mut self, action: Action) -> Task<Message> {
-        if crate::branding::LITE
-            && !matches!(
-                action,
-                Action::Show(_)
-                    | Action::CopyVersion
-                    | Action::OpenAboutLink(_)
-                    | Action::OpenDataFolder
-                    | Action::OpenSettings
-                    | Action::Download
-                    | Action::Opened(_)
-            )
-        {
-            return Task::none();
-        }
         match action {
             Action::Show(open) => {
                 if !self.updates.restarting {
@@ -274,6 +260,56 @@ impl App {
                     }
                 }
             }
+            Action::Download => {
+                let release = (!crate::branding::LITE)
+                    .then(|| self.updates.latest.clone())
+                    .flatten();
+                return Task::perform(updates::open_release(release), |result| {
+                    Message::Updates(Action::Opened(result))
+                });
+            }
+            Action::Opened(result) => match result {
+                Ok(()) if crate::branding::LITE => self.updates.error = None,
+                Ok(()) => {}
+                Err(error) => self.updates.error = Some(Failure::Other(error)),
+            },
+            Action::OpenSettings => {
+                if !cfg!(target_arch = "wasm32") && !self.updates.restarting {
+                    self.updates.open = false;
+                    let section =
+                        (!crate::branding::LITE).then_some(super::settings_page::Section::Updates);
+                    return self.settings_action(super::settings_page::Action::Open(section));
+                }
+            }
+            Action::CopyVersion => {
+                self.updates.version_copied = true;
+                return iced::clipboard::write(State::version_report());
+            }
+            Action::OpenAboutLink(url) => {
+                return Task::perform(updates::open_url(url.into()), |result| {
+                    Message::Updates(Action::Opened(result))
+                });
+            }
+            Action::OpenDataFolder => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(folder) = self.updates.data_folder.clone() {
+                    let open = move || {
+                        // Nothing may have written there yet.
+                        std::fs::create_dir_all(&folder).and_then(|()| open::that(&folder))
+                    };
+                    return Task::perform(
+                        async move {
+                            reshiki::task::spawn_blocking(open)
+                                .await
+                                .map_err(|error| error.to_string())?
+                                .map_err(|error| format!("Could not open the data folder: {error}"))
+                        },
+                        |result| Message::Updates(Action::Opened(result)),
+                    );
+                }
+            }
+            // ReShiki Lite updates by hand. The compiler drops the arms below there.
+            _ if crate::branding::LITE => return Task::none(),
             Action::Poll => {
                 if let Some(receiver) = &mut self.updates.receiver {
                     while let Ok(progress) = receiver.try_recv() {
@@ -417,54 +453,6 @@ impl App {
                     self.updates.error = Some(Failure::Other(format!(
                         "Could not save update preferences: {error}"
                     )));
-                }
-            }
-            Action::Download => {
-                let release = (!crate::branding::LITE)
-                    .then(|| self.updates.latest.clone())
-                    .flatten();
-                return Task::perform(updates::open_release(release), |result| {
-                    Message::Updates(Action::Opened(result))
-                });
-            }
-            Action::Opened(result) => match result {
-                Ok(()) if crate::branding::LITE => self.updates.error = None,
-                Ok(()) => {}
-                Err(error) => self.updates.error = Some(Failure::Other(error)),
-            },
-            Action::OpenSettings => {
-                if !cfg!(target_arch = "wasm32") && !self.updates.restarting {
-                    self.updates.open = false;
-                    let section =
-                        (!crate::branding::LITE).then_some(super::settings_page::Section::Updates);
-                    return self.settings_action(super::settings_page::Action::Open(section));
-                }
-            }
-            Action::CopyVersion => {
-                self.updates.version_copied = true;
-                return iced::clipboard::write(State::version_report());
-            }
-            Action::OpenAboutLink(url) => {
-                return Task::perform(updates::open_url(url.into()), |result| {
-                    Message::Updates(Action::Opened(result))
-                });
-            }
-            Action::OpenDataFolder => {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(folder) = self.updates.data_folder.clone() {
-                    let open = move || {
-                        // Nothing may have written there yet.
-                        std::fs::create_dir_all(&folder).and_then(|()| open::that(&folder))
-                    };
-                    return Task::perform(
-                        async move {
-                            reshiki::task::spawn_blocking(open)
-                                .await
-                                .map_err(|error| error.to_string())?
-                                .map_err(|error| format!("Could not open the data folder: {error}"))
-                        },
-                        |result| Message::Updates(Action::Opened(result)),
-                    );
                 }
             }
         }
