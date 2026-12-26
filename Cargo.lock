@@ -3389,7 +3389,7 @@ dependencies = [
 [[package]]
 name = "nazuchem-ir"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/nazuchem?rev=bb56c8810369458b484f8f040a17b25d2209e3af#bb56c8810369458b484f8f040a17b25d2209e3af"
+source = "git+https://github.com/Ameyanagi/nazuchem?rev=0e656c72e7bdb56e87e7dfae319bbfad83950062#0e656c72e7bdb56e87e7dfae319bbfad83950062"
 dependencies = [
  "serde",
  "serde_json",
@@ -3399,7 +3399,7 @@ dependencies = [
 [[package]]
 name = "nazuchem-kernel"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/nazuchem?rev=bb56c8810369458b484f8f040a17b25d2209e3af#bb56c8810369458b484f8f040a17b25d2209e3af"
+source = "git+https://github.com/Ameyanagi/nazuchem?rev=0e656c72e7bdb56e87e7dfae319bbfad83950062#0e656c72e7bdb56e87e7dfae319bbfad83950062"
 dependencies = [
  "serde",
  "thiserror 2.0.20",
@@ -3409,8 +3409,9 @@ dependencies = [
 [[package]]
 name = "nazuchem-n2s"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/nazuchem?rev=bb56c8810369458b484f8f040a17b25d2209e3af#bb56c8810369458b484f8f040a17b25d2209e3af"
+source = "git+https://github.com/Ameyanagi/nazuchem?rev=0e656c72e7bdb56e87e7dfae319bbfad83950062#0e656c72e7bdb56e87e7dfae319bbfad83950062"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "nazuchem-ir",
  "nazuchem-kernel",
  "regex",
@@ -3420,8 +3421,9 @@ dependencies = [
 [[package]]
 name = "nazuchem-s2n"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/nazuchem?rev=bb56c8810369458b484f8f040a17b25d2209e3af#bb56c8810369458b484f8f040a17b25d2209e3af"
+source = "git+https://github.com/Ameyanagi/nazuchem?rev=0e656c72e7bdb56e87e7dfae319bbfad83950062#0e656c72e7bdb56e87e7dfae319bbfad83950062"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "nazuchem-ir",
  "nazuchem-kernel",
  "serde",

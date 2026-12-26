@@ -114,14 +114,20 @@ fn main() -> anyhow::Result<()> {
     if bin == "reshiki-lite" && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg-bin={bin}=-Wl,-exported_symbol,_main");
     }
-    // The icon library is stored deflated; the Icons tool inflates it on first use.
-    let icons = format!("{root}assets/icons/tabler-outline.tsv");
-    println!("cargo:rerun-if-changed={icons}");
+    // These resources are read only when their tools open.
     let out = PathBuf::from(env::var_os("OUT_DIR").context("Missing build output directory")?);
-    fs::write(
-        out.join("tabler-outline.tsv.deflate"),
-        miniz_oxide::deflate::compress_to_vec(&fs::read(&icons)?, 10),
-    )?;
+    let pack = |directory: &str, name: &str| {
+        let source = format!("{root}assets/{directory}/{name}");
+        println!("cargo:rerun-if-changed={source}");
+        fs::write(
+            out.join(format!("{name}.deflate")),
+            miniz_oxide::deflate::compress_to_vec(&fs::read(source)?, 10),
+        )
+    };
+    pack("icons", "tabler-outline.tsv")?;
+    if cfg!(feature = "desktop-lite") {
+        pack("examples", "shortcut-examples.rsk")?;
+    }
     // The browser editor runs InChI on the page's thread; give it the desktop
     // InChI worker's 32 MiB stack rather than wasm's default 1 MiB.
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {

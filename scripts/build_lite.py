@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -16,6 +17,11 @@ COMMAND += ("--features", "desktop-lite", "--message-format=json-render-diagnost
 # Only Full uses these packages: its GPU renderer, MCP server and xTB engine.
 FULL_ONLY = re.compile(r"reshiki|reshiki-mcp|rmcp|iced_wgpu|cryoglyph|naga|wgpu(-.+)?|axtb(-.+)?")
 ENGINE_FEATURES = {"reshiki-xtb-worker": {"engine", "mlip"}, "reshiki-mlip": {"engine"}}
+PACKED_DATA = {
+    "nazuchem-n2s": "compressed-tables",
+    "nazuchem-s2n": "compressed-tables",
+    "reshiki-model": "compressed-assets",
+}
 
 
 def package_name(package_id: str) -> str:
@@ -36,6 +42,8 @@ def lite_build(messages: str) -> tuple[str | None, set[str]]:
         features = set(message["features"])
         if FULL_ONLY.fullmatch(name) or features & ENGINE_FEATURES.get(name, set()):
             raise ValueError(f"ReShiki Lite cannot include {name} (features: {sorted(features)})")
+        if name in PACKED_DATA and PACKED_DATA[name] not in features:
+            raise ValueError(f"ReShiki Lite requires {name}/{PACKED_DATA[name]}")
         packages.add(message["package_id"])
         if name == message["target"]["name"] == "reshiki-lite" and "desktop-lite" in features:
             lite = message
@@ -49,18 +57,48 @@ def cargo(*command):
     return lite_build(result.stdout)
 
 
+def lite_archive(folder: Path, output_dir: Path, archive_format: str) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if archive_format == "dmg":
+        from installers import create_disk_image
+
+        output = output_dir / f"{folder.name}.dmg"
+        (folder / "Applications").symlink_to("/Applications")
+        create_disk_image(folder, output, volume_name="ReShiki Lite")
+        release.run(["hdiutil", "verify", "-quiet", output])
+        return output
+    if archive_format == "tar.xz":
+        output = output_dir / f"{folder.name}.tar.xz"
+        with tarfile.open(output, "w:xz", preset=6) as stream:
+            stream.add(folder, arcname=folder.name)
+        return output
+    return release.archive(folder, output_dir / folder.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=release.ROOT / "dist")
+    parser.add_argument(
+        "--format",
+        choices=("portable", "tar.xz", "dmg"),
+        default="portable",
+        help="Use the standard platform archive, a smaller tar.xz or a macOS disk image",
+    )
     parser.add_argument(
         "--check", action="store_true", help="Lint the isolated package without building an archive"
     )
     args = parser.parse_args()
     if args.check:
-        _, packages = cargo("clippy", *COMMAND, "--", "-D", "warnings")
+        # Lint the compressed model paths in the same Cargo invocation. Clippy
+        # otherwise checks only the Lite target, leaving its dependencies out.
+        _, packages = cargo(
+            "clippy", *COMMAND, "-p", "reshiki-model", "--lib", "--", "-D", "warnings"
+        )
         print(f"ReShiki Lite passed with {len(packages)} packages and no Full-only components.")
         return
     system, arch = release.release_platform(release.host_target())
+    if args.format == "dmg" and system != "macos":
+        parser.error("--format dmg requires macOS")
     executable, packages = cargo("build", *COMMAND, "--profile", "lite")
     if executable is None:
         raise ValueError("Cargo did not link the ReShiki Lite executable")
@@ -89,7 +127,7 @@ def main():
         release.verify_xtb_worker(binary, {"xtb": {"included": False}})
         release.verify_inchi_worker(binary, INCHI_VERSION)
         size = binary.stat().st_size
-        output = release.archive(folder, args.output / name)
+        output = lite_archive(folder, args.output, args.format)
     release.checksum(output)
     print(f"ReShiki Lite executable {size:,} bytes")
     print(f"{output} ({output.stat().st_size:,} bytes)")

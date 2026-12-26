@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_lite import lite_build
+from build_lite import lite_archive, lite_build
 from build_release import (
     archive,
     bundle_metadata,
@@ -43,6 +43,35 @@ AXTB_DRIVER = dict(name="axtb-driver", version="0.2.0", source=axtb_locked_sourc
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_lite_xz_keeps_the_portable_directory_and_executable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "reshiki-lite-1.2.3-linux-x64"
+            folder.mkdir()
+            binary = folder / "reshiki-lite"
+            binary.write_bytes(b"lite")
+            binary.chmod(0o755)
+            output = lite_archive(folder, root / "dist", "tar.xz")
+            self.assertEqual(output.name, f"{folder.name}.tar.xz")
+            with tarfile.open(output, "r:xz") as stream:
+                member = stream.getmember(f"{folder.name}/reshiki-lite")
+                if os.name != "nt":
+                    self.assertTrue(member.mode & 0o111)
+                self.assertEqual(member.size, 4)
+
+    @unittest.skipIf(os.name == "nt", "macOS staging uses a symlink")
+    def test_lite_disk_image_offers_applications_and_verifies_the_result(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "reshiki-lite-1.2.3-macos-arm64"
+            (folder / "ReShiki Lite.app").mkdir(parents=True)
+            with patch("installers.create_disk_image") as create, patch("build_release.run") as run:
+                output = lite_archive(folder, root / "dist", "dmg")
+            self.assertEqual(output.name, f"{folder.name}.dmg")
+            self.assertEqual(os.readlink(folder / "Applications"), "/Applications")
+            create.assert_called_once_with(folder, output, volume_name="ReShiki Lite")
+            run.assert_called_once_with(["hdiutil", "verify", "-quiet", output])
+
     def test_lite_package_requires_its_own_binary_and_excludes_full_components(self):
         workspace = "path+file:///work/ReShiki"
         registry = "registry+https://github.com/rust-lang/crates.io-index"
@@ -74,6 +103,19 @@ class ReleaseTests(unittest.TestCase):
         for messages in (library, artifact(lite_id, "reshiki-lite", [], "target/lite/x")):
             with self.assertRaisesRegex(ValueError, "Lite executable"):
                 lite_build(messages)
+        for package, feature in (
+            ("nazuchem-n2s", "compressed-tables"),
+            ("nazuchem-s2n", "compressed-tables"),
+            ("reshiki-model", "compressed-assets"),
+        ):
+            package_id = f"{registry}#{package}@0.3.0"
+            with self.subTest(package=package):
+                with self.assertRaisesRegex(ValueError, f"{package}/{feature}"):
+                    lite_build(binary + "\n" + artifact(package_id, "library"))
+                self.assertIn(
+                    package_id,
+                    lite_build(binary + "\n" + artifact(package_id, "library", [feature]))[1],
+                )
         axtb = "git+https://github.com/Ameyanagi/axtb?rev=1"
         for package_id, features in [
             # The root package's Lite test configuration must never ship.

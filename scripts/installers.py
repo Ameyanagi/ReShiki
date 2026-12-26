@@ -479,7 +479,7 @@ def mac_disk_image(folder, output_dir, signed=False):
 DISK_IMAGE_DELAYS_SECONDS = (5, 10, 20, 40)
 
 
-def create_disk_image(staging, output, *, sleep=time.sleep):
+def create_disk_image(staging, output, *, volume_name="ReShiki", sleep=time.sleep):
     # Creating an LZMA (ULMO) image straight from a folder has failed with "No
     # space left on device", so compress in a second step. (On macOS 27 the
     # direct image of the 0.16.0 app was also 27.5-28.5 MB against 25.7 MB.)
@@ -498,7 +498,7 @@ def create_disk_image(staging, output, *, sleep=time.sleep):
         for step in ("create", "convert"):
             for attempt, delay in enumerate((*DISK_IMAGE_DELAYS_SECONDS, None), start=1):
                 if step == "create":
-                    command = ["hdiutil", "create", "-volname", "ReShiki", "-srcfolder", staging]
+                    command = ["hdiutil", "create", "-volname", volume_name, "-srcfolder", staging]
                     command += ["-size", f"{megabytes}m", "-format", "UDZO", "-ov", zlib]
                 else:
                     # On hosted runners "convert" has failed at once with

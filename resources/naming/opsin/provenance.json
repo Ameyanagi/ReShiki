@@ -2,7 +2,7 @@
   "schema": 1,
   "nazuchem": {
     "repository": "https://github.com/Ameyanagi/nazuchem",
-    "rev": "bb56c8810369458b484f8f040a17b25d2209e3af"
+    "rev": "0e656c72e7bdb56e87e7dfae319bbfad83950062"
   },
   "opsin": {
     "repository": "https://github.com/dan2097/opsin",

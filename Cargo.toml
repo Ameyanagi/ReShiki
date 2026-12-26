@@ -13,7 +13,12 @@ license = "MIT OR Apache-2.0"
 default = []
 # Lite's behavior with the full dependency set, for tests. The shipped edition is
 # the reshiki-lite package in crates/lite, built with scripts/build_lite.py.
-desktop-lite = ["reshiki-io/desktop-lite"]
+desktop-lite = [
+  "reshiki-io/desktop-lite",
+  "reshiki-model/compressed-assets",
+  "nazuchem-n2s/compressed-tables",
+  "nazuchem-s2n/compressed-tables",
+]
 # Optional Python/RDKit development oracles, never part of release builds.
 rdkit-reference = [
   "reshiki-chemistry/rdkit-reference",
@@ -74,10 +79,10 @@ version = "0.18.0"
 [workspace.dependencies]
 # Pin axtb only here. The dependency audit checks the recorded copies.
 axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
-nazuchem-ir = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
-nazuchem-kernel = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
-nazuchem-n2s = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
-nazuchem-s2n = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
+nazuchem-ir = { git = "https://github.com/Ameyanagi/nazuchem", rev = "0e656c72e7bdb56e87e7dfae319bbfad83950062" }
+nazuchem-kernel = { git = "https://github.com/Ameyanagi/nazuchem", rev = "0e656c72e7bdb56e87e7dfae319bbfad83950062" }
+nazuchem-n2s = { git = "https://github.com/Ameyanagi/nazuchem", rev = "0e656c72e7bdb56e87e7dfae319bbfad83950062" }
+nazuchem-s2n = { git = "https://github.com/Ameyanagi/nazuchem", rev = "0e656c72e7bdb56e87e7dfae319bbfad83950062" }
 # Shared by the full app and crates/lite. Each edition adds its own renderer.
 iced = { version = "0.14", default-features = false, features = [
   "canvas",

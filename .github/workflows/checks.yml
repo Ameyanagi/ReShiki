@@ -489,8 +489,10 @@ jobs:
         # --test it also builds target/debug/reshiki as Lite. The metafile step
         # below puts the full application back for the later steps.
         run: >-
-          cargo test --locked --no-default-features --features reshiki/desktop-lite
-          -p reshiki -p reshiki-io --lib --bin reshiki --test it --
+          cargo test --locked --jobs 2 --no-default-features --features reshiki/desktop-lite
+          -p reshiki -p reshiki-io -p reshiki-model --lib --bin reshiki --test it --
+          packed_catalogue_preserves_every_source_byte packed_fallback_faces_match_the_original_fonts
+          every_built_in_piece_passes_its_check app::shortcut_examples::tests::
           drawing_mode_tests:: desktop_lite_ lite_opens_predict compatibility::
           files::feedback::full:: only_lite_offers app::gates::result_tests::
           cli::tests::help_ cli::tests::json_help_ discovery_outputs_match_the_contract_goldens

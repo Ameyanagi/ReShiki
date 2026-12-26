@@ -14,7 +14,13 @@ build = "../../build.rs"
 [features]
 # Required, and off by default: without it the library is empty and the binary is
 # skipped, so `--workspace` commands do not give Full the Lite data folder.
-desktop-lite = ["dep:iced", "reshiki-io/desktop-lite"]
+desktop-lite = [
+  "dep:iced",
+  "reshiki-io/desktop-lite",
+  "reshiki-model/compressed-assets",
+  "nazuchem-n2s/compressed-tables",
+  "nazuchem-s2n/compressed-tables",
+]
 
 [lib]
 # Full owns the name `reshiki`; src/main.rs imports this library under that name.

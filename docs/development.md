@@ -50,12 +50,24 @@ Use `--output DIR` to choose a different folder. Extract the archive and open
 **ReShiki Lite.app** on macOS or run `reshiki-lite` (`reshiki-lite.exe` on
 Windows). The Mac app has a local ad hoc signature.
 
+The default format is ZIP on macOS and Windows, and tar.gz on Linux.
+For a smaller download, pass `--format tar.xz` on any platform or
+`--format dmg` on macOS. The disk image includes an Applications shortcut.
+Both options compress the same verified build and take extra packaging time.
+
 Lite is its own package, `reshiki-lite` in `crates/lite/`. It compiles the
 same `src/` files and chemistry crates as full ReShiki, with a software
 renderer and without the GPU renderer, MCP server or xTB and MLIP engines.
 The script runs this build, then checks the compiled packages, version, InChI
 helper and absence of calculation engines before packaging. The
 archive's dependency notices list only the packages Cargo compiled.
+
+The Lite package also enables compression for the two Nazuchem naming tables,
+the equipment catalogue, the shortcut examples and the fallback fonts. All
+remain available offline.
+The first name parser in a process expands a shared 5.4 MB buffer. Equipment
+data expands on first use, and the fallback fonts load only when Arial is
+unavailable. The packaging check rejects a build missing these features.
 
 ```sh
 cargo build --locked -p reshiki-lite --bin reshiki-lite --profile lite --no-default-features --features desktop-lite

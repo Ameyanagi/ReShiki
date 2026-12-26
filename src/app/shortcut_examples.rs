@@ -6,7 +6,6 @@ use reshiki::{
     style::DEFAULT as STYLE,
 };
 
-const DRAWING: &str = include_str!("../../assets/examples/shortcut-examples.rsk");
 const NAME: &str = "Shortcut examples";
 
 /// A mapped reaction that opens at its review, one click from Orbitals along the path.
@@ -21,10 +20,10 @@ pub(crate) enum ScanExample {
 impl ScanExample {
     pub(crate) const ALL: [Self; 2] = [Self::Cycloaddition, Self::DielsAlder];
 
-    fn drawing(self) -> &'static str {
+    fn drawing(self) -> &'static [u8] {
         match self {
-            Self::Cycloaddition => include_str!("../../assets/examples/wh-ethylene-ethylene.rsk"),
-            Self::DielsAlder => include_str!("../../assets/examples/wh-butadiene-ethylene.rsk"),
+            Self::Cycloaddition => include_bytes!("../../assets/examples/wh-ethylene-ethylene.rsk"),
+            Self::DielsAlder => include_bytes!("../../assets/examples/wh-butadiene-ethylene.rsk"),
         }
     }
 
@@ -95,7 +94,15 @@ impl App {
     }
 
     pub(super) fn load_shortcut_examples(&mut self) -> Result<(), String> {
-        if !self.load_bundled(DRAWING, NAME, |_| {})? {
+        #[cfg(feature = "desktop-lite")]
+        let drawing = &miniz_oxide::inflate::decompress_to_vec(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/shortcut-examples.rsk.deflate"
+        )))
+        .map_err(|e| e.to_string())?;
+        #[cfg(not(feature = "desktop-lite"))]
+        let drawing = include_bytes!("../../assets/examples/shortcut-examples.rsk");
+        if !self.load_bundled(drawing, NAME, |_| {})? {
             return Ok(());
         }
         self.inspector_open = false;
@@ -112,7 +119,7 @@ impl App {
     /// Show an unedited open copy, or a new unsaved one. True when newly loaded.
     fn load_bundled(
         &mut self,
-        drawing: &str,
+        drawing: &[u8],
         name: &str,
         prepare: impl FnOnce(&mut Document),
     ) -> Result<bool, String> {
@@ -126,8 +133,7 @@ impl App {
         }
         // Share the native file reader's byte-slice deserializer. A separate
         // string reader duplicates the entire document parser in Wasm.
-        let mut doc: Document =
-            serde_json::from_slice(drawing.as_bytes()).map_err(|e| e.to_string())?;
+        let mut doc: Document = serde_json::from_slice(drawing).map_err(|e| e.to_string())?;
         doc.validate()?;
         reshiki::atom_labels::clear_computed(&mut doc);
         prepare(&mut doc);
