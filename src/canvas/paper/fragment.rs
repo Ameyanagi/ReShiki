@@ -11,7 +11,7 @@
 //! preview.
 use crate::canvas::{Camera, Rectangle, SelectionBox, World, cache::SceneCache, markers::Markers};
 use reshiki::document::Document;
-use reshiki::graphics::{Graphic, PathCommand};
+use reshiki::graphics::{Graphic, GraphicStyle, PathCommand};
 use reshiki::scene::{self, FigureTarget, Primitive};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -1000,6 +1000,24 @@ fn split_layer_bands(
     }
 }
 
+// The bond painter fills separate molecules' outlines in one path per ink.
+// Only opaque, plain fills can be separated at closed contour boundaries.
+fn bond_outlines(p: &Primitive) -> Option<(&GraphicStyle, &[PathCommand])> {
+    let Primitive::Path {
+        commands,
+        style,
+        filled: true,
+    } = p
+    else {
+        return None;
+    };
+    (style.width_pt == 0.
+        && style.fill == Some(style.stroke)
+        && style.effects.is_plain()
+        && !commands.is_empty())
+    .then_some((style, commands))
+}
+
 /// Find interior indices in `rest` where a removed layer-splitting primitive
 /// sat in `full`. Returns `None` if the interleaving is ambiguous.
 fn removed_layer_splits(
@@ -1007,7 +1025,7 @@ fn removed_layer_splits(
     rest: &[Primitive],
     moving: &[Primitive],
 ) -> Option<Vec<usize>> {
-    if full.len() != rest.len() + moving.len() {
+    if full.len() > rest.len() + moving.len() {
         return None;
     }
     let prefix = full.iter().zip(rest).take_while(|(a, b)| a == b).count();
@@ -1017,7 +1035,7 @@ fn removed_layer_splits(
         .zip(rest.iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    if prefix + suffix >= rest.len() {
+    if full.len() == rest.len() + moving.len() && prefix + suffix >= rest.len() {
         let lo = rest.len().saturating_sub(suffix);
         let hi = prefix.min(rest.len());
         let start = (lo..=hi).find(|&s| full.get(s..s + moving.len()) == Some(moving))?;
@@ -1033,23 +1051,50 @@ fn removed_layer_splits(
     let mut pending_split = false;
     for p in full {
         match (rest.get(r) == Some(p), moving.get(m) == Some(p)) {
-            (true, false) => {
-                if pending_split && r > 0 {
-                    if splits.last().copied() != Some(r) {
-                        splits.push(r);
-                    }
-                    pending_split = false;
-                }
-                r += 1;
-            }
             (false, true) => {
                 if splits_layer(p) && r > 0 {
                     pending_split = true;
                 }
                 m += 1;
+                continue;
             }
-            _ => return None,
+            (false, false) => {
+                // A shared fill consumes one path from each band. Match every
+                // contour in order, without guessing ownership or splitting a bond.
+                let (style, all) = bond_outlines(p)?;
+                let (rest_style, mut stationary) = bond_outlines(rest.get(r)?)?;
+                let (move_style, mut dragged) = bond_outlines(moving.get(m)?)?;
+                if style != rest_style || style != move_style {
+                    return None;
+                }
+                for outline in all.split_inclusive(|c| *c == PathCommand::Close) {
+                    if !matches!(outline, [PathCommand::Move(_), .., PathCommand::Close]) {
+                        return None;
+                    }
+                    match (
+                        stationary.strip_prefix(outline),
+                        dragged.strip_prefix(outline),
+                    ) {
+                        (Some(tail), None) => stationary = tail,
+                        (None, Some(tail)) => dragged = tail,
+                        _ => return None,
+                    }
+                }
+                if !stationary.is_empty() || !dragged.is_empty() {
+                    return None;
+                }
+                m += 1;
+            }
+            (true, true) => return None,
+            (true, false) => {}
         }
+        if pending_split {
+            if splits.last().copied() != Some(r) {
+                splits.push(r);
+            }
+            pending_split = false;
+        }
+        r += 1;
     }
     (r == rest.len() && m == moving.len()).then_some(splits)
 }
