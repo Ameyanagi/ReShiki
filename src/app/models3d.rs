@@ -37,6 +37,19 @@ pub(crate) struct Key {
     serial: u64,
 }
 
+/// Shared by the canvas, inspector and menus for one immutable view build.
+/// Edit handlers always resolve against the live drawing, including mid-gesture.
+#[derive(Default)]
+pub(super) struct ViewSelection {
+    model: std::cell::OnceCell<Option<(Vec<u64>, Option<usize>)>>,
+    frame: std::cell::OnceCell<Option<u64>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MODEL_SELECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Chemistry preparation is too expensive to repeat while drawing the panels.
 /// A tab's epoch distinguishes file loads that reuse a revision number.
 #[derive(Default)]
@@ -475,6 +488,18 @@ impl App {
 
     /// The selected molecule and the index of its model, if it has one.
     pub(super) fn selected_model(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        if let Some(view) = self.tab.view_selection.borrow().as_ref() {
+            return view
+                .model
+                .get_or_init(|| self.resolve_selected_model())
+                .clone();
+        }
+        self.resolve_selected_model()
+    }
+
+    fn resolve_selected_model(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        #[cfg(test)]
+        MODEL_SELECTIONS.set(MODEL_SELECTIONS.get() + 1);
         if let Some(atom) = self.selected_model_view() {
             let (index, model) = self
                 .tab

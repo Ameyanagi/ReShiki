@@ -611,6 +611,20 @@ impl App {
         )
     }
 
+    fn finish_cut(&mut self, ids: &[u64]) -> &'static str {
+        let before = self.tab.doc.clone();
+        let results = before.science.results.len();
+        self.tab.doc.delete(ids);
+        self.tab.selected.retain(|id| !ids.contains(id));
+        self.changed(before);
+        // Reconciliation removes results after their last linked atom is gone.
+        if self.tab.doc.science.results.len() < results {
+            "Selection cut · Calculation results removed from drawing · Undo to restore"
+        } else {
+            "Selection cut"
+        }
+    }
+
     pub(super) fn clipboard_written(
         &mut self,
         epoch: u64,
@@ -638,20 +652,15 @@ impl App {
         };
         let cut = !cut_ids.is_empty();
         let stale_cut = cut && (epoch != self.tab.file_epoch || revision != self.tab.revision);
-        if cut && !stale_cut {
-            let before = self.tab.doc.clone();
-            self.tab.doc.delete(&cut_ids);
-            self.tab.selected.retain(|id| !cut_ids.contains(id));
-            self.changed(before);
+        let action = if stale_cut {
+            "Drawing changed · Cut canceled · Previous selection copied".to_owned()
+        } else if cut {
+            let status = self.finish_cut(&cut_ids);
             self.sync_typography();
             self.sync_graphics();
             self.sync_arrows();
             self.sync_bonds();
-        }
-        let action = if stale_cut {
-            "Drawing changed · Cut canceled · Previous selection copied".to_owned()
-        } else if cut {
-            "Selection cut".to_owned()
+            status.to_owned()
         } else if publication {
             format!("Publication copy · {scope} · Pictures only")
         } else if outcome.image_only {
@@ -842,18 +851,12 @@ impl App {
             return Task::none();
         };
         let text = format!("{}{json}", editing::CLIPBOARD_PREFIX);
-        if cut {
-            let before = self.tab.doc.clone();
+        self.status = if cut {
             let ids = reshiki::shape_text::with_texts(
                 &self.tab.doc,
                 &reshiki::arrow_labels::with_labels(&self.tab.doc, &self.tab.selected),
             );
-            self.tab.doc.delete(&ids);
-            self.tab.selected.clear();
-            self.changed(before);
-        }
-        self.status = if cut {
-            "Selection cut"
+            self.finish_cut(&ids)
         } else {
             "Selection copied"
         }

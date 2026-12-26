@@ -1253,6 +1253,9 @@ impl App {
     ) {
         if committed.recorded {
             self.trim_histories(tabs::HISTORY_BYTES);
+            if committed.chemistry_changed {
+                self.reconcile_studio_sources(None, false);
+            }
             self.drawing_revised(committed.chemistry_changed);
             self.status = if unit_cell_removed {
                 CELL_REMOVED_NOTICE
@@ -1297,7 +1300,6 @@ impl App {
                 self.cancel_canvas_gesture();
             }
             self.tab.inspector_ui.clear_ms_measurement();
-            self.detach_deleted_studio_sources();
             self.tab.analysis = None;
             self.tab.chemistry_notice = None;
             self.tab.labels_dirty = true;
@@ -2088,6 +2090,13 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        self.tab.view_selection.replace(Some(Default::default()));
+        let view = self.build_view();
+        self.tab.view_selection.take();
+        view
+    }
+
+    fn build_view(&self) -> Element<'_, Message> {
         if self.read_only {
             return self.viewer();
         }

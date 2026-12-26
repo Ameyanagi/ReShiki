@@ -93,6 +93,7 @@ pub(super) struct DocumentTab {
     pub(super) seeded_model_job: Option<super::models3d::refine::SeededJob>,
     pub(super) model_failure: Option<super::models3d::ModelFailure>,
     pub(super) model_serial: u64,
+    pub(super) view_selection: std::cell::RefCell<Option<super::models3d::ViewSelection>>,
     pub(super) model_stale: std::cell::RefCell<super::models3d::StaleCache>,
     /// The revision, model and slider a 3D-model slider drag has reached;
     /// the drag is one Undo step until release, another slider or any other
@@ -289,6 +290,7 @@ impl DocumentTab {
             seeded_model_job: None,
             model_failure: None,
             model_serial: 0,
+            view_selection: Default::default(),
             model_stale: Default::default(),
             model_sliding: None,
             model_morph: None,

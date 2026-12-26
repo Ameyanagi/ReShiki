@@ -28,6 +28,15 @@ impl App {
     /// File epochs prevent recycled atom IDs from reviving an old frame pick.
     /// Source IDs remain selected for the linked inspector and calculation UI.
     pub(in crate::app) fn selected_model_view(&self) -> Option<u64> {
+        if let Some(view) = self.tab.view_selection.borrow().as_ref() {
+            return *view
+                .frame
+                .get_or_init(|| self.resolve_selected_model_view());
+        }
+        self.resolve_selected_model_view()
+    }
+
+    fn resolve_selected_model_view(&self) -> Option<u64> {
         let (atom, epoch) = self.tab.selected_model_view?;
         if epoch != self.tab.file_epoch {
             return None;

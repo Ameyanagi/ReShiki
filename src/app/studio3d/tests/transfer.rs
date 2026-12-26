@@ -3080,6 +3080,74 @@ fn studio_undo_restores_a_drawn_hydrogen_after_sending_its_deletion() {
 }
 
 #[test]
+fn undoing_a_drawing_deletion_resumes_the_flat_studio_edit() {
+    let (mut app, other, methyl) = open_ethyl_site(Point::new(30., 0.));
+    let studio = app.tab.id;
+    let drawing = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .origin
+        .as_ref()
+        .unwrap()
+        .tab;
+    let _ = app.studio3d_action(Action::ToggleFreezeSelected);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let before = app.tab.doc.clone();
+    app.tab.doc.delete(&[other, methyl]);
+    app.changed(before);
+    let empty = app.tab.doc.clone();
+    app.tab.doc.add_atom("N", Point::default());
+    app.changed(empty);
+    app.step_history(false);
+    app.step_history(false);
+    app.step_history(true);
+    app.step_history(false);
+    app.set_selection(vec![methyl]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.id, studio);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().structure.frozen_count(),
+        1
+    );
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.atoms.len(), 2, "{}", app.status);
+    assert!(app.tab.doc.models[0].contains(methyl));
+}
+
+#[test]
+fn only_redo_of_the_original_insertion_can_resume_a_removed_source() {
+    for redraw in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let drawing = app.tab.id;
+        let before = app.tab.doc.clone();
+        let atom = app.tab.doc.add_atom("O", Point::default());
+        app.changed(before);
+        app.set_selection(vec![atom]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        assert_ne!(studio, drawing);
+        app.select_tab(app.tab_index(drawing).unwrap());
+        app.step_history(false);
+        assert!(app.tab.doc.atoms.is_empty());
+        if redraw {
+            let before = app.tab.doc.clone();
+            assert_eq!(app.tab.doc.add_atom("O", Point::default()), atom);
+            app.changed(before);
+            app.step_history(false);
+        }
+        app.step_history(true);
+        app.set_selection(vec![atom]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert!(app.active_is_studio3d());
+        assert_eq!(app.tab.id == studio, !redraw);
+    }
+}
+
+#[test]
 fn a_new_flat_molecule_reusing_deleted_ids_does_not_receive_the_old_edit() {
     use super::super::structure::FragmentKind;
     let (mut app, other, methyl) = open_ethyl_site(Point::new(30., 0.));

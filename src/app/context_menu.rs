@@ -274,20 +274,23 @@ impl App {
         use Entry::{Hint, Separator};
         let command = Entry::command;
         let submenu = Entry::page;
-        let atoms = self
-            .tab
-            .doc
-            .atoms
-            .iter()
-            .any(|a| self.tab.selected.contains(&a.id));
-        let bonds = self
-            .tab
-            .doc
-            .bonds
-            .iter()
-            .any(|b| self.tab.selected.contains(&b.a) && self.tab.selected.contains(&b.b));
-        let tilt = crate::canvas::tilt::available(&self.tab.doc, &self.tab.selected);
-        let multiple = self.alignment_count() >= 2;
+        // Most submenus need none of the drawing-wide selection queries.
+        let selected = std::cell::LazyCell::new(|| {
+            self.tab
+                .selected
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let atoms = || self.tab.doc.atoms.iter().any(|a| selected.contains(&a.id));
+        let bonds = || {
+            self.tab
+                .doc
+                .bonds
+                .iter()
+                .any(|b| selected.contains(&b.a) && selected.contains(&b.b))
+        };
+        let tilt = || crate::canvas::tilt::available(&self.tab.doc, &self.tab.selected);
         match page {
             Page::Main if let Some(atom) = self.selected_model_view() => {
                 let mut entries = vec![
@@ -339,7 +342,7 @@ impl App {
             ])
             .collect(),
             Page::Main => {
-                let mut entries = self.main_entries(atoms, bonds, tilt);
+                let mut entries = self.main_entries(atoms(), bonds(), tilt());
                 if let Some(atom) = self.context_menu.as_ref().and_then(|menu| menu.model_hit) {
                     entries.insert(0, self.edit_in_3d_entry(Some(atom)));
                 }
@@ -347,22 +350,25 @@ impl App {
             }
             Page::CopyAs => self.copy_as_entries(),
             Page::CopyImageOn => self.copy_image_on_entries(),
-            Page::Tilt => vec![
-                Hint("3D tilt · selected objects"),
-                command("Drag to tilt", Message::Tool(Tool::Tilt), tilt),
-                Separator,
-                command("X −15°", Message::Transform(Transform::TiltX(-15.)), tilt),
-                command("X +15°", Message::Transform(Transform::TiltX(15.)), tilt),
-                command("Y −15°", Message::Transform(Transform::TiltY(-15.)), tilt),
-                command("Y +15°", Message::Transform(Transform::TiltY(15.)), tilt),
-                Separator,
-                command(
-                    "Emphasize front bonds",
-                    Message::InspectorAction(inspector::Action::DepthBonds),
-                    bonds && self.selected_model_view().is_none(),
-                ),
-                Hint("Labels stay upright"),
-            ],
+            Page::Tilt => {
+                let tilt = tilt();
+                vec![
+                    Hint("3D tilt · selected objects"),
+                    command("Drag to tilt", Message::Tool(Tool::Tilt), tilt),
+                    Separator,
+                    command("X −15°", Message::Transform(Transform::TiltX(-15.)), tilt),
+                    command("X +15°", Message::Transform(Transform::TiltX(15.)), tilt),
+                    command("Y −15°", Message::Transform(Transform::TiltY(-15.)), tilt),
+                    command("Y +15°", Message::Transform(Transform::TiltY(15.)), tilt),
+                    Separator,
+                    command(
+                        "Emphasize front bonds",
+                        Message::InspectorAction(inspector::Action::DepthBonds),
+                        bonds() && self.selected_model_view().is_none(),
+                    ),
+                    Hint("Labels stay upright"),
+                ]
+            }
             Page::Model => self.model_entries(),
             Page::Calculate => {
                 use super::xtb::{Action, CalcTask, Entry};
@@ -384,8 +390,8 @@ impl App {
                 .into_iter()
                 .map(|p| Entry::command(p.label(), Message::Purpose(p), true))
                 .collect(),
-            Page::Align => self.align_entries(atoms, multiple),
-            Page::Bonds => self.bond_entries(bonds),
+            Page::Align => self.align_entries(atoms(), self.alignment_count() >= 2),
+            Page::Bonds => self.bond_entries(bonds()),
             // Two objects can already make a lasting row or column.
             Page::AlignObjects => {
                 let mut entries = self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]);
@@ -1780,10 +1786,9 @@ impl App {
         Task::none()
     }
 
-    fn context_width(&self, page: Page) -> f32 {
+    fn context_width(&self, entries: &[Entry]) -> f32 {
         use super::workspace::{font_width, text_width};
-        let content = self
-            .context_entries(page)
+        let content = entries
             .iter()
             .filter_map(|entry| match entry {
                 Entry::Item {
@@ -1843,6 +1848,7 @@ impl App {
             );
         }
         let all_entries = self.context_entries(page);
+        let width = self.context_width(&all_entries);
         let pinned = if page == Page::Main {
             all_entries
                 .iter()
@@ -2015,7 +2021,7 @@ impl App {
         };
         let content = container(body)
             .padding(5)
-            .width(self.context_width(page))
+            .width(width)
             .style(|theme| {
                 crate::appearance::panel_surface(
                     theme,

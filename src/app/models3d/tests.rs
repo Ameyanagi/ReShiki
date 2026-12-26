@@ -21,6 +21,24 @@ fn drawing() -> (App, Vec<u64>, u64) {
     (app, vec![a, b, c], water)
 }
 
+#[test]
+fn a_view_resolves_the_selected_molecule_once_and_edits_see_live_selection() {
+    let (mut app, ethanol, water) = drawing();
+    app.inspector_open = true;
+    app.inspector_tab = crate::app::InspectorTab::Properties;
+    MODEL_SELECTIONS.set(0);
+    drop(app.view());
+    assert_eq!(MODEL_SELECTIONS.get(), 1);
+    assert_eq!(app.selected_model(), Some((ethanol, None)));
+    app.tab.selected = vec![water];
+    assert_eq!(app.selected_model(), Some((vec![water], None)));
+    MODEL_SELECTIONS.set(0);
+    drop(app.view());
+    assert_eq!(MODEL_SELECTIONS.get(), 1);
+    app.tab.selected.clear();
+    assert_eq!(app.selected_model(), None);
+}
+
 fn generated(app: &App) -> (Key, Arc<Optimized>) {
     let job = app.tab.model_job.as_ref().expect("a generation in flight");
     let n = job.prepared.ids().len();

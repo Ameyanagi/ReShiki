@@ -1045,6 +1045,51 @@ fn successful_picture_fallback_has_a_concise_status_and_retains_details() {
 }
 
 #[test]
+fn cut_warns_only_when_it_removes_results_and_undo_recovers_them() {
+    use reshiki::{
+        models3d::{ForceField, Model3d, Placed},
+        science,
+    };
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let id = doc.add_atom("O", Point::default());
+    let other = doc.add_atom("N", Point::new(120., 0.));
+    doc.models.push(Model3d::new(
+        doc,
+        vec![Placed { id, xyz: [0.; 3] }],
+        vec![],
+        ForceField::Mmff94s,
+    ));
+    let launch = science::launch(doc, id, 0, 1).unwrap();
+    let result = serde_json::from_value(serde_json::json!({
+        "frame": launch.frame.hash(), "task": "energy", "settings": {"imported": {}},
+        "provenance": {"program": "test", "source": {"imported": {
+            "format": "test", "file_name": "water.out", "job": 0
+        }}}, "status": "converged", "energy_hartree": -75.0,
+    }))
+    .unwrap();
+    science::attach(doc, &launch, vec![], result).unwrap();
+    let epoch = app.tab.file_epoch;
+    app.clipboard_written(epoch, app.tab.revision, vec![other], success());
+    assert!(!app.status.contains("Calculation results"));
+    let before = app.tab.doc.clone();
+    app.set_selection(vec![id]);
+    assert!(app.native_copy_snapshot().science.results.is_empty());
+    app.clipboard_written(epoch, app.tab.revision, vec![id], success());
+    assert!(app.tab.doc.science.results.is_empty());
+    assert!(
+        app.status.contains("Calculation results removed"),
+        "{}",
+        app.status
+    );
+    assert!(app.status.contains("Undo to restore"));
+    app.step_history(false);
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.doc.science.results.len(), 1);
+}
+
+#[test]
 fn cut_waits_for_success_and_refuses_stale_completion() {
     let (mut app, _) = App::new();
     let a = app.tab.doc.add_atom("C", Point::default());

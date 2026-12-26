@@ -5,7 +5,7 @@ mod layout;
 
 use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
 use reshiki::bonds::{BondPreset, DATIVE};
-use reshiki::document::Document;
+use reshiki::document::{Document, SnapshotId};
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 use reshiki::science::stereo_changes_strict;
 use std::collections::{HashMap, HashSet};
@@ -67,6 +67,9 @@ pub(super) struct LinkedModel {
     // the old frame separately to verify it before replacing that model.
     rebuild_sites: Option<Vec<u64>>,
     sources: Vec<Option<u64>>,
+    // A detached drawing can recycle IDs. Only its own history snapshot
+    // can put those IDs back into service for this Studio tab.
+    detached: Option<(SnapshotId, Vec<Option<u64>>)>,
     // Implicit H bonds live only on the conformer, outside the drawing fingerprint.
     hydrogen_parents: Vec<u64>,
     chemistry: String,
@@ -109,6 +112,7 @@ impl LinkedModel {
             source_check: Default::default(),
             rebuild_sites: None,
             sources,
+            detached: None,
             drawing,
             hydrogen_parents: model.hydrogens.iter().map(|h| h.parent).collect(),
             chemistry: model.source_chemistry(doc),
@@ -359,7 +363,11 @@ impl App {
     /// The drawing can recycle a deleted atom ID immediately. Invalidate the
     /// old link when its sites disappear, even if an identical molecule is
     /// drawn again before the next transfer.
-    pub(in crate::app) fn detach_deleted_studio_sources(&mut self) {
+    pub(in crate::app) fn reconcile_studio_sources(
+        &mut self,
+        restored: Option<SnapshotId>,
+        saved_for_redo: bool,
+    ) {
         let mut ids = None;
         for tab in &mut self.tabs.background {
             let Some(origin) = tab.studio3d.as_mut().and_then(|s| s.origin.as_mut()) else {
@@ -369,8 +377,15 @@ impl App {
                 && origin.file_epoch == self.tab.file_epoch
                 && let Some(link) = &mut origin.model
                 && link.index.is_none()
-                && !link.sources.is_empty()
             {
+                if link.sources.is_empty() {
+                    if let Some((_, sources)) =
+                        link.detached.take_if(|(id, _)| Some(*id) == restored)
+                    {
+                        link.sources = sources;
+                    }
+                    continue;
+                }
                 let live = ids.get_or_insert_with(|| {
                     self.tab
                         .doc
@@ -380,7 +395,12 @@ impl App {
                         .collect::<HashSet<_>>()
                 });
                 if link.sources.iter().flatten().any(|id| !live.contains(id)) {
-                    link.sources.clear();
+                    let sources = std::mem::take(&mut link.sources);
+                    link.detached = self
+                        .tab
+                        .history
+                        .snapshot_id(saved_for_redo)
+                        .map(|id| (id, sources));
                 }
             }
         }
@@ -486,6 +506,7 @@ impl App {
                 source_check: Default::default(),
                 rebuild_sites: None,
                 sources: ids.iter().copied().map(Some).collect(),
+                detached: None,
                 drawing: layout::drawing_sites(
                     doc,
                     structure
@@ -1337,25 +1358,40 @@ impl App {
         model_frame_order.extend(hydrogen_studio_indices);
         let skeletal_count = placed.len();
         let implicit_h_count = hydrogens.len();
-        let mut model = Model3d::new(
-            &self.tab.doc,
-            placed,
-            hydrogens,
-            models3d::ForceField::Mmff94s,
-        );
-        if let Some(skeletal) = model_frame_order.get(..skeletal_count) {
-            sync_drawing_seed_metadata(&mut model, &structure, skeletal, is_periodic);
-        }
-        model.display = if is_periodic {
-            Display::ThreeD
-        } else {
-            Display::TwoD
-        };
-        if let Some(lattice) = structure.cell {
-            model = model.with_cell(&self.tab.doc, Some(lattice.to_cell(crossing)), Vec::new());
+        let field = models3d::ForceField::Mmff94s;
+        let mut model = if let Some(lattice) = structure.cell {
+            // Crystal sites use drawing IDs. Keep them intact instead of freezing
+            // a generated molecule and fitting it before applying the Studio view.
+            let mut model = Model3d::unfitted(placed, hydrogens, field);
+            model.cell = Some(lattice.to_cell(crossing));
+            model.sites = model
+                .atoms
+                .iter()
+                .zip(&model_frame_order)
+                .filter_map(|(placed, &index)| {
+                    let label = &structure.atoms[index].label;
+                    (!label.is_empty()).then(|| models3d::Site {
+                        id: placed.id,
+                        label: label.clone(),
+                        adp: None,
+                        asymmetric: false,
+                    })
+                })
+                .collect();
+            model.display = Display::ThreeD;
             model.repeat = repeat;
             model.copy_opacity = copy_opacity;
-        }
+            model
+        } else {
+            let mut model = Model3d::new(&self.tab.doc, placed, hydrogens, field);
+            sync_drawing_seed_metadata(
+                &mut model,
+                &structure,
+                &model_frame_order[..skeletal_count],
+                false,
+            );
+            model
+        };
         structure.record_slab(&mut model);
         model.rotation = rotation;
         model.style = model_style;

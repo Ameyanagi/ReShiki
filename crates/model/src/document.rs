@@ -1970,8 +1970,14 @@ impl Document {
     }
 }
 
+/// Identity of one stored drawing snapshot. Independent of history depth,
+/// which can change when old frames are trimmed or a redo branch is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotId(u64);
+
 /// A stored snapshot never changes, so estimate its owned bytes once.
 struct HistoryFrame {
+    id: SnapshotId,
     document: Document,
     bytes: usize,
     operation: Option<&'static str>,
@@ -2058,7 +2064,10 @@ impl HistoryFrames {
         let bytes = frame_bytes(&document);
         shared.hold(&document);
         self.bytes += bytes;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         self.frames.push_back(HistoryFrame {
+            id: SnapshotId(NEXT.fetch_add(1, Ordering::Relaxed)),
             document,
             bytes,
             operation,
@@ -2340,6 +2349,11 @@ impl History {
     /// Undo plus redo frames.
     pub fn frames(&self) -> usize {
         self.undo.len() + self.redo.len()
+    }
+    /// Identify the exact snapshot the next undo or redo would restore.
+    pub fn snapshot_id(&self, redo: bool) -> Option<SnapshotId> {
+        let stack = if redo { &self.redo } else { &self.undo };
+        stack.frames.back().map(|frame| frame.id)
     }
     /// The drawing the next undo (or, with `redo`, the next redo) restores.
     pub fn peek(&self, redo: bool) -> Option<&Document> {
