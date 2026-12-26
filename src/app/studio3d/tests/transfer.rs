@@ -178,6 +178,110 @@ fn studio_return_reveals_the_existing_pick_without_fitting_both_views() {
 }
 
 #[test]
+fn first_flat_update_reveals_the_picked_atom_and_preserves_a_close_up() {
+    let (mut app, [a, _, _, _]) = linked_chain();
+    app.viewport = iced::Size::new(800., 600.);
+    app.set_selection(vec![a]);
+    let before = app.tab.doc.clone();
+    app.tab.camera.center = Point::new(-2000., -1000.);
+    app.tab.camera.zoom = 1.;
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.selected, [a]);
+    assert_eq!(app.tab.camera.zoom, 1.);
+    assert_return_visible(&app);
+    app.step_history(false);
+    assert_eq!(app.tab.doc, before);
+    app.step_history(true);
+    let center = app.tab.doc.atom(a).unwrap().position;
+    app.tab.camera.center = center;
+    app.tab.camera.zoom = 10.;
+    app.select_tab(app.tab_index(studio).unwrap());
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.attach_fragment(Some(4), super::super::structure::FragmentKind::Methyl);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.atoms.len(), 5, "{}", app.status);
+    assert_eq!(app.tab.selected, [a]);
+    assert_eq!(app.tab.camera.center, center);
+    assert_eq!(app.tab.camera.zoom, 10.);
+}
+
+#[test]
+fn rebuilding_a_linked_model_keeps_a_bond_or_frame_pick_and_reveals_it() {
+    use super::super::structure::FragmentKind;
+    for frame in [false, true] {
+        let (mut app, [a, b, _, _]) = linked_chain();
+        app.viewport = iced::Size::new(800., 600.);
+        app.set_selection(vec![a]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        if frame {
+            assert!(app.select_model_view(a));
+        } else {
+            app.set_selection(vec![a, b]);
+            app.tab.selected_bond = Some(((a, b), app.tab.file_epoch));
+        }
+        let before = app.tab.doc.clone();
+        app.tab.camera.center = Point::new(-2000., -1000.);
+        app.tab.camera.zoom = 1.;
+        app.select_tab(app.tab_index(studio).unwrap());
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        s.attach_fragment(Some(4), FragmentKind::Methyl);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.atoms.len(), 5, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        if frame {
+            assert_eq!(app.selected_model_view(), Some(a));
+            assert_eq!(app.tab.selected.len(), 5);
+        } else {
+            assert_eq!(app.selected_bond(), Some((a, b)));
+            assert_eq!(app.tab.selected, [a, b]);
+        }
+        assert_return_visible(&app);
+        assert_eq!(app.tab.camera.zoom, 1.);
+        app.step_history(false);
+        assert_eq!(app.tab.doc, before);
+    }
+}
+
+#[test]
+fn deleting_the_frame_anchor_in_studio_keeps_delete_scoped_to_the_frame() {
+    let (mut app, [a, _, _, oxygen]) = linked_chain();
+    app.set_selection(vec![a]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(app.select_model_view(oxygen));
+    app.select_tab(app.tab_index(studio).unwrap());
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let site = s
+        .atoms
+        .iter()
+        .position(|atom| atom.source == Some(oxygen))
+        .unwrap();
+    let mut remove = s.adjacency()[site]
+        .iter()
+        .copied()
+        .filter(|&i| s.atoms[i].element == "H")
+        .collect::<Vec<_>>();
+    remove.push(site);
+    s.delete_atoms(&remove);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(app.tab.doc.atom(oxygen).is_none(), "{}", app.status);
+    assert_eq!(app.selected_model_view(), Some(a));
+    let _ = app.update(crate::app::Message::Delete);
+    assert_eq!(app.tab.doc.atoms.len(), 3);
+    assert_eq!(
+        app.tab.doc.models[0].display,
+        reshiki::models3d::Display::TwoD
+    );
+}
+
+#[test]
 fn returning_to_a_different_model_reveals_it_without_zooming_in() {
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -2336,6 +2440,7 @@ fn linked_fragment_add_and_delete_update_one_model_with_one_undo_each() {
     let o = with_oh.atoms.iter().find(|a| a.element == "O").unwrap().id;
     assert!(with_oh.bond_between(c, o).is_some());
     assert_eq!(with_oh.models[0].hydrogens.len(), 1);
+    app.set_selection(vec![o]);
     app.select_tab(tab);
     app.tab
         .studio3d
@@ -2347,6 +2452,7 @@ fn linked_fragment_add_and_delete_update_one_model_with_one_undo_each() {
     assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
     assert_eq!(app.tab.doc.models[0].frame_sources(), [Some(c)]);
     assert!(app.tab.doc.atom(o).is_none());
+    assert_eq!(app.tab.selected, [c]);
     let _ = app.update(crate::app::Message::Undo);
     assert_eq!(app.tab.doc.models, with_oh.models);
     assert!(app.tab.doc.bond_between(c, o).is_some());

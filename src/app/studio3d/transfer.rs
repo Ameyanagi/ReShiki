@@ -667,6 +667,19 @@ impl App {
             {
                 return;
             }
+            // When the pick is completely offscreen, include its surroundings
+            // if the linked drawing and frame fit without changing zoom.
+            if let Some(model) = self.tab.doc.models.get(index)
+                && model.display == Display::Both
+                && let Some((start, end)) =
+                    reshiki::scene::selection_bounds(&self.tab.doc, &model.linked_atoms)
+                && (end.x - start.x) * self.tab.camera.zoom
+                    <= self.uncovered_paper_width(paper.width)
+                && (end.y - start.y) * self.tab.camera.zoom <= paper.height
+            {
+                self.pan_to_show(start, end);
+                return;
+            }
         }
         self.reveal_placed_figure(lo, hi);
     }
@@ -1210,6 +1223,12 @@ impl App {
         } else {
             self.tab.camera.center
         };
+        // A frame pick includes every linked atom. Remember it before the
+        // rebuild changes that list, so Delete will still hide just the frame.
+        let picked_frame = replace.and_then(|index| {
+            let atom = self.selected_model_view()?;
+            before.models.get(index)?.contains(atom).then_some(atom)
+        });
         let is_periodic = structure.cell.is_some();
         let style = &self.tab.doc.drawing_style;
         let base_scale = style.molecular_units_per_angstrom();
@@ -1587,14 +1606,25 @@ impl App {
                 shifted = Some((left.offset(dx, 0.), right.offset(dx, 0.)));
             }
         }
-        self.set_selection(new_ids);
         self.error = false;
         self.commit_model(before, false);
         if self.error {
             return;
         }
-        if let Some((lo, hi)) = shifted {
-            self.reveal_placed_figure(lo, hi);
+        if existing.is_empty() {
+            self.set_selection(new_ids);
+            if let Some((lo, hi)) = shifted {
+                self.reveal_placed_figure(lo, hi);
+            }
+        } else {
+            // The commit drops deleted IDs. Retain surviving drawing picks
+            // and reveal the updated model just as for geometry-only edits.
+            if let Some(atom) = picked_frame
+                && let Some(anchor) = new_ids.iter().find(|&&id| id == atom).or(new_ids.first())
+            {
+                self.select_model_view(*anchor);
+            }
+            self.select_updated_model(inserted_model_idx);
         }
         if was_empty_unnamed && !structure.name.trim().is_empty() {
             self.tab.untitled_name = Some(structure.name.clone());
