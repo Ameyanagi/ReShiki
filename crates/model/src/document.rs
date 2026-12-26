@@ -1460,6 +1460,23 @@ impl Document {
             return;
         }
         crate::atom_labels::clear_computed(self);
+        // Hydrogen labels stay until the edit's commit relabels its molecules.
+        for atom in &mut self.atoms {
+            if let Some(stereo) = &atom.stereo
+                && (affected(&atom.id) || stereo.neighbors.iter().any(&affected))
+            {
+                atom.stereo = None;
+            }
+        }
+        // A copied fragment can leave thousands of atoms outside the selection.
+        // Only captured bond stereo needs the neighborhood of that cut.
+        if !self
+            .bonds
+            .iter()
+            .any(|b| b.stereo_authoritative || b.stereo.is_some() || !b.stereo_atoms.is_empty())
+        {
+            return;
+        }
         // Even an unspecified captured alkene can become a new chemical case
         // when a substituent is edited. Coordinate-only edits do not enter here.
         let neighbors: HashSet<_> = self
@@ -1475,17 +1492,6 @@ impl Document {
                 }
             })
             .collect();
-        // Hydrogen labels stay until the edit's commit relabels its molecules.
-        for atom in &mut self.atoms {
-            if affected(&atom.id)
-                || atom
-                    .stereo
-                    .as_ref()
-                    .is_some_and(|s| s.neighbors.iter().any(&affected))
-            {
-                atom.stereo = None;
-            }
-        }
         for bond in &mut self.bonds {
             if affected(&bond.a)
                 || affected(&bond.b)
@@ -1501,25 +1507,30 @@ impl Document {
     }
     pub fn delete(&mut self, ids: &[u64]) {
         let ids = crate::graphics::table::with_contents(self, ids);
+        let ids = self
+            .expand_abbreviation_selection(&ids)
+            .into_iter()
+            .collect();
         self.delete_objects(&ids);
         crate::arrow_anchors::reconcile(self);
     }
     /// Prune an extracted drawing without repairing the surviving geometry.
     /// Return the removed IDs so selection can check the original model links.
     pub(crate) fn delete_preserving_layout(&mut self, ids: &[u64]) -> HashSet<u64> {
-        let removed = self.delete_objects(ids);
-        let retained = self.atoms.iter().map(|atom| (atom.id, atom.id)).collect();
-        for arrow in &mut self.arrows {
-            crate::arrow_anchors::remap(arrow, &retained);
+        // Extraction already supplies object IDs from this drawing. No need
+        // to sort them into drawing order and build the same set again.
+        let removed = self.abbreviation_selection_set(ids);
+        self.delete_objects(&removed);
+        if !self.arrows.is_empty() {
+            let retained = self.atoms.iter().map(|atom| (atom.id, atom.id)).collect();
+            for arrow in &mut self.arrows {
+                crate::arrow_anchors::remap(arrow, &retained);
+            }
         }
         removed
     }
-    fn delete_objects(&mut self, ids: &[u64]) -> HashSet<u64> {
+    fn delete_objects(&mut self, ids: &HashSet<u64>) {
         crate::models3d::crystal::mark_distance_bonds(self);
-        let ids: HashSet<_> = self
-            .expand_abbreviation_selection(ids)
-            .into_iter()
-            .collect();
         self.abbreviations
             .retain(|group| !group.members.iter().any(|id| ids.contains(id)));
         self.invalidate_chemistry_matching(|id| ids.contains(id));
@@ -1573,7 +1584,6 @@ impl Document {
         crate::reactions::prune(self);
         crate::generic::prune(self);
         crate::graphics::table::prune(self);
-        ids
     }
     pub fn translate(&mut self, ids: &[u64], dx: f32, dy: f32) {
         let ids = crate::graphics::table::with_contents(self, ids);

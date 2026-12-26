@@ -147,10 +147,8 @@ pub fn selection_ids(doc: &Document, ids: &[u64]) -> Vec<u64> {
 }
 
 fn selection_part(doc: &Document, ids: &[u64]) -> Document {
-    let ids = selection_ids(doc, ids);
-    let mut ids: HashSet<_> = crate::molecule_names::include_annotations(doc, &ids)
-        .into_iter()
-        .collect();
+    let mut ids: HashSet<_> = selection_ids(doc, ids).into_iter().collect();
+    crate::molecule_names::include_linked_annotations(doc, &mut ids);
     crate::arrow_labels::include_labels(doc, &mut ids);
     crate::shape_text::include_texts(doc, &mut ids);
     let mut part = doc.clone();

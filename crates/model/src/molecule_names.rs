@@ -243,6 +243,13 @@ pub fn label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a MoleculeName> {
 /// keeps ordinary editable text, without a dangling chemical association.
 pub fn include_annotations(doc: &Document, ids: &[u64]) -> Vec<u64> {
     let mut selected: HashSet<_> = ids.iter().copied().collect();
+    include_linked_annotations(doc, &mut selected);
+    doc.object_ids()
+        .filter(|id| selected.contains(id))
+        .collect()
+}
+
+pub(crate) fn include_linked_annotations(doc: &Document, selected: &mut HashSet<u64>) {
     let links = doc
         .molecule_names
         .iter()
@@ -262,10 +269,6 @@ pub fn include_annotations(doc: &Document, ids: &[u64]) -> Vec<u64> {
             selected.insert(annotation);
         }
     }
-    doc.all_ids()
-        .into_iter()
-        .filter(|id| selected.contains(id))
-        .collect()
 }
 
 #[cfg(test)]
