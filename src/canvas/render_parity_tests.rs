@@ -793,6 +793,7 @@ async fn retained_paper_scene_matches_live_layers_and_invalidates_draw_inputs() 
     let mut reviewing_pair = false;
     // A pan within the margin the first pan retained shifts that geometry.
     let shifted = 5;
+    let mut previous = Vec::new();
     for case in 0..13 {
         match case {
             0 => {}
@@ -882,19 +883,32 @@ async fn retained_paper_scene_matches_live_layers_and_invalidates_draw_inputs() 
         };
         let (live, _) = render(None);
         let (cold, drawn) = render(Some(&mut geometry));
+        // Selection, NMR halos and hiding markers for pair review must each
+        // change the image, even when no document primitive is redrawn.
+        if matches!(case, 1..=3) {
+            assert!(
+                cold != previous,
+                "case {case} did not update the highlights"
+            );
+        }
         // Shifted geometry was tessellated at other, algebraically equivalent
         // coordinates, so antialiased edges may differ by floating-point ulps.
         let same: fn(&str, &[u8], &[u8]) = if case == shifted {
             assert_eq!(drawn, 0, "case {case} must shift the retained scene");
             assert_close_pixels
         } else {
-            assert!(drawn > 0, "case {case} must invalidate the retained scene");
+            if matches!(case, 1 | 2 | 12) {
+                assert_eq!(drawn, 0, "case {case} must retain the drawing geometry");
+            } else {
+                assert!(drawn > 0, "case {case} must invalidate the retained scene");
+            }
             assert_same_pixels
         };
         same(&format!("case {case}: live/cold retained"), &live, &cold);
         let (warm, drawn) = render(Some(&mut geometry));
         assert_eq!(drawn, 0, "case {case} must reuse the retained scene");
         same(&format!("case {case}: live/warm retained"), &live, &warm);
+        previous = warm;
     }
 }
 

@@ -292,7 +292,7 @@ impl Markers {
     /// alone counts: a graphics-only selection has no atom markers, bonds or
     /// captions, and its key graphic would otherwise render as if de-selected
     /// instead of carrying the [`KEY`] treatment and badge.
-    fn has_selection_ink(&self) -> bool {
+    pub(super) fn has_selection_ink(&self) -> bool {
         !self.bonds.is_empty()
             || !self.atoms.is_empty()
             || !self.captions.is_empty()

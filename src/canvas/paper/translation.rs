@@ -113,6 +113,46 @@ impl MoleculeCanvas<'_> {
         state: &State,
         bounds: Rectangle,
     ) -> Option<Draft<'a>> {
+        if let Some(Gesture::MoveModelView { id, .. }) = &state.gesture {
+            // A standalone frame changes only its offset and manual placement.
+            // Keep the full solver for caption layout and attachment reconciliation.
+            if !base.compound_numbers.is_empty()
+                || !base.molecule_names.is_empty()
+                || !base.arrow_labels.is_empty()
+                || base.arrows.iter().any(|a| a.is_attached())
+                || base.graphics.iter().any(|g| g.text.is_some())
+                || self.graphics.profile_animation.is_some()
+            {
+                return None;
+            }
+            let mut draft = Draft::new(base);
+            if let Some(mut doc) = state
+                .scene
+                .borrow_mut()
+                .preview
+                .take()
+                .and_then(|previous| Rc::try_unwrap(previous).ok()?.into_model_move(*id))
+            {
+                // Apply the absolute pointer delta to the source, never the last frame.
+                for (model, source) in doc.models.iter_mut().zip(&base.models) {
+                    model.offset = source.offset;
+                    model.manual_frame = source.manual_frame;
+                }
+                draft.preview = Cow::Owned(doc);
+            }
+            #[cfg(test)]
+            let borrowed = matches!(draft.preview, Cow::Borrowed(_));
+            self.preview_model(&mut draft, state, bounds);
+            if draft.move_delta.is_none() {
+                return Some(Draft::new(base));
+            }
+            #[cfg(test)]
+            if borrowed {
+                super::TRANSLATION_COPIES.update(|n| n + 1);
+            }
+            draft.direct_translation = true;
+            return Some(draft);
+        }
         let Some(Gesture::Move { ids, start, .. }) = &state.gesture else {
             return None;
         };
@@ -292,6 +332,59 @@ mod tests {
             super::super::reconcile_preview(&mut expected, &base);
             assert_eq!(shown, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn model_frame_moves_reuse_one_copy_and_match_the_full_preview() {
+        use crate::canvas::{
+            Tool,
+            performance::{drag_audit::in_one_canvas_generation, placed_cube_figure},
+            tests::chain_canvas,
+        };
+        use iced::{
+            Renderer, Theme, advanced::renderer::Headless, keyboard::Modifiers, mouse,
+            widget::canvas::Program,
+        };
+        let renderer =
+            <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+                .await
+                .unwrap();
+        let doc = placed_cube_figure();
+        let id = doc.models[0].linked_ids(&doc)[0];
+        let start = reshiki::models3d::frame_origin(&doc, &doc.models[0]).unwrap();
+        let mut canvas = chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        canvas.camera.center = start;
+        let bounds = Rectangle::with_size(iced::Size::new(600., 400.));
+        let copies = in_one_canvas_generation(|| {
+            let mut state = State {
+                gesture: Some(Gesture::MoveModelView { id, start }),
+                ..Default::default()
+            };
+            super::super::TRANSLATION_COPIES.set(0);
+            for (dx, modifiers) in [
+                (21., Modifiers::empty()),
+                (39., Modifiers::SHIFT),
+                (-17., Modifiers::empty()),
+            ] {
+                let point = canvas.camera.screen(start.offset(dx, 11.), bounds);
+                state.cursor = Some(point);
+                state.modifiers = modifiers;
+                let _ = canvas.draw(
+                    &state,
+                    &renderer,
+                    &Theme::Light,
+                    bounds,
+                    mouse::Cursor::Available(point),
+                );
+                let expected = canvas.model_preview_document(&state, bounds);
+                let cache = state.scene.borrow();
+                let draft = &cache.preview.as_ref().unwrap().draft;
+                assert_eq!(draft.preview.as_ref(), &expected);
+            }
+            super::super::TRANSLATION_COPIES.get()
+        });
+        assert_eq!(copies, 1);
     }
 
     #[test]

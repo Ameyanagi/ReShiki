@@ -211,8 +211,10 @@ the drag measurements cover preview updates, not the mouse-release commit.
 - Unchanged scenes and selection bounds were reconstructed on each redraw and
   pointer query. Each canvas now retains one document snapshot, scene, and
   selection. Content equality invalidates derived data, including in-place edits,
-  style changes, loading, and undo/redo. Selection changes invalidate only its
-  bounds. Camera and viewport changes remap the cached world coordinates.
+  style changes, loading, and undo/redo. Selection changes refresh the bounds,
+  outlines and markers while reusing the drawing geometry. NMR assignments
+  update the marker layer. Camera and viewport changes remap the cached world
+  coordinates.
 - Glyph outlines were regenerated while panning and dragging. Position-independent
   outlines are keyed by text, font, size, zoom, weight, slant, and color. The cache
   has an eight MiB accounting budget for keys and path events, plus a 2,048-entry
