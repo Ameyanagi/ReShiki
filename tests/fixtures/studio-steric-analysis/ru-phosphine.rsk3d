@@ -1,0 +1,412 @@
+{
+  "format": "reshiki.studio3d.v1",
+  "setup": {
+    "input": {
+      "format": "Gaussian",
+      "preset_name": "Optimize + check minimum",
+      "qc_job": "opt-freq",
+      "method": "B3LYP-D3BJ",
+      "basis": "def2-SVP",
+      "metal_basis": "",
+      "excited_states": {
+        "n_states": 10,
+        "tda": false,
+        "triplets": false,
+        "nto_states": []
+      },
+      "refinement": null,
+      "cores": 8,
+      "memory_gb": 16,
+      "extra": "",
+      "builtin_keywords": false,
+      "solvation": "gas-phase",
+      "method_program": "gaussian",
+      "charge": "",
+      "multiplicity": "",
+      "kspacing": "0.25",
+      "encut_ev": "520",
+      "direct_coords": true
+    },
+    "task": "GeometryOpt",
+    "fmax": "0.05",
+    "steps": "40",
+    "temperature": "300"
+  },
+  "structure": {
+    "name": "Ru · PMe₃ and two carbonyls",
+    "display_formula": null,
+    "space_group": null,
+    "atoms": [
+      {
+        "element": "Ru",
+        "xyz": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "P",
+        "xyz": [
+          2.2,
+          0.0,
+          0.0
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "C",
+        "xyz": [
+          3.02,
+          -1.65,
+          0.0
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          4.101979847047154,
+          -1.518016627623719,
+          0.0
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          2.721557609391707,
+          -2.204044648761578,
+          -0.8899812732112216
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          2.721557609391706,
+          -2.2040446487615784,
+          0.8899812732112212
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "C",
+        "xyz": [
+          3.02,
+          0.8249999999999996,
+          -1.4289419162443238
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          4.101979847047154,
+          0.7590083138118592,
+          -1.3146409628893232
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          2.721557609391707,
+          1.8727687158741255,
+          -1.4637680202970662
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          2.721557609391706,
+          0.3312759328874519,
+          -2.3537492935082875
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "C",
+        "xyz": [
+          3.02,
+          0.8250000000000007,
+          1.4289419162443233
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          4.101979847047154,
+          0.7590083138118602,
+          1.3146409628893228
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          2.721557609391707,
+          0.3312759328874532,
+          2.3537492935082875
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          2.721557609391706,
+          1.8727687158741264,
+          1.4637680202970653
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "C",
+        "xyz": [
+          -0.7333333333333334,
+          -2.0741798914805396,
+          0.0
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "O",
+        "xyz": [
+          -1.1166666666666667,
+          -3.1584102892999124,
+          0.0
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "C",
+        "xyz": [
+          -0.7333333333333333,
+          1.0370899457402698,
+          -1.796292478040998
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "O",
+        "xyz": [
+          -1.1166666666666665,
+          1.5792051446499562,
+          -2.735263546107883
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      }
+    ],
+    "bonds": [
+      {
+        "a": 1,
+        "b": 2,
+        "order": 1
+      },
+      {
+        "a": 2,
+        "b": 3,
+        "order": 1
+      },
+      {
+        "a": 2,
+        "b": 4,
+        "order": 1
+      },
+      {
+        "a": 2,
+        "b": 5,
+        "order": 1
+      },
+      {
+        "a": 1,
+        "b": 6,
+        "order": 1
+      },
+      {
+        "a": 6,
+        "b": 7,
+        "order": 1
+      },
+      {
+        "a": 6,
+        "b": 8,
+        "order": 1
+      },
+      {
+        "a": 6,
+        "b": 9,
+        "order": 1
+      },
+      {
+        "a": 1,
+        "b": 10,
+        "order": 1
+      },
+      {
+        "a": 10,
+        "b": 11,
+        "order": 1
+      },
+      {
+        "a": 10,
+        "b": 12,
+        "order": 1
+      },
+      {
+        "a": 10,
+        "b": 13,
+        "order": 1
+      },
+      {
+        "a": 0,
+        "b": 1,
+        "order": 1
+      },
+      {
+        "a": 14,
+        "b": 15,
+        "order": 3
+      },
+      {
+        "a": 0,
+        "b": 14,
+        "order": 1
+      },
+      {
+        "a": 16,
+        "b": 17,
+        "order": 3
+      },
+      {
+        "a": 0,
+        "b": 16,
+        "order": 1
+      }
+    ],
+    "cell": null,
+    "notes": [],
+    "constraints": []
+  },
+  "repeat": [
+    1,
+    1,
+    1
+  ],
+  "copy_opacity": 0.34,
+  "render_style": "ball_and_stick",
+  "look": "flat",
+  "show_cell": true,
+  "show_polyhedra": false
+}

@@ -3,13 +3,7 @@ section: Fixes
 issues: []
 ---
 
-- Picking atoms in reverse now finds the same frozen bond, angle or dihedral. Adding a scan replaces the matching freeze. Keyboard and wheel adjustments finish each slider edit so **Undo** and **Relax after edit** work separately for each change.
-- Studio compares CIF blocks with the current structure and keeps the previous overlay if a block is incompatible. In the browser, **Load file…** for overlays and **Load product…** for NEB leave **Save** pointed at the original Studio file. Long reference names wrap beside **Clear**. Both panels explain which structures **Save** excludes.
-- Undoing the first Studio placement in a blank drawing also restores the drawing’s title.
-- Studio reuses the geometry throughout a turntable export. The drawing editor reuses page overflow warnings and shared preview images, and skips unused orbital data when exporting a selection. Desktop print preparation checks the drawing in the background.
 - New Studio tabs open on an empty black canvas. Choose an element on the left or use **Starter structure…** or **Import…** in the toolbar.
-- Vibration playback reuses mode labels and plots in 2D and Studio. Moving the Vibrations panel between the bottom dock and the inspector keeps the same frame and camera. UV–Vis reuses the spectrum curve and orbital labels as you browse transitions.
-- Studio keeps charge and multiplicity with each queued molecular job. **Export project…** checks the full batch before writing and preserves existing job folders and launch scripts.
 - Studio prevents duplicate SSH submissions while a job or batch is being sent. Changing tabs clears focus from the remote submission controls. Checking the queue preserves the submission receipt.
 - 3D Studio distinguishes a trajectory preview from the working structure. Measurements follow the preview, and applying a frame supports Undo and Redo.
 - Studio saves and recovers the model style and lighting you choose. Each has its own Undo step. **Save As** suggests the current filename, and recovered copies suggest the original filename.
