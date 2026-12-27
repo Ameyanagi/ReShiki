@@ -124,7 +124,7 @@ impl Ink {
             if doc.atom_visible(atom.id) {
                 anchors.insert(atom.id, atom.position);
                 // A ring centre holds a line end, not an atom to avoid.
-                if atom.attachment.is_none() {
+                if atom.attachment.is_none() || !reshiki::attachments::hidden(atom, doc) {
                     sites.push((atom.position, labels.bounds(atom)));
                 }
             } else if let Some(group) = doc.abbreviation_containing(atom.id)
