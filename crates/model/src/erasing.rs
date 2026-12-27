@@ -371,11 +371,7 @@ pub fn stroke(doc: &mut Document, from: Point, to: Point, radius: f32) {
         doc.delete(&crate::shape_text::with_texts(doc, &ids));
     }
     if !bonds.is_empty() {
-        let affected: Vec<_> = bonds.iter().flat_map(|(a, b)| [*a, *b]).collect();
-        doc.invalidate_chemistry(&affected);
-        doc.bonds.retain(|b| !bonds.contains(&(b.a, b.b)));
-        crate::ring_fills::prune(doc);
-        crate::generic::prune(doc);
+        doc.delete_bonds(&bonds);
     }
 }
 

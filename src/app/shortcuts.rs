@@ -897,6 +897,9 @@ impl App {
                     self.error = true;
                     return Task::none();
                 }
+                if self.style_ring_line(a, b, preset) {
+                    return Task::none();
+                }
                 self.tab.selected = vec![a, b];
                 self.tab
                     .key_object

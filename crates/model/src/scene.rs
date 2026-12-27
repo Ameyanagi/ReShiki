@@ -20,7 +20,8 @@ pub(crate) mod depth_field;
 pub(crate) mod graph;
 mod group_labels;
 pub(crate) mod haptic;
-pub use haptic::{contact_starts, label_view};
+pub use haptic::{contact_starts, label_view, restyle_ring_contact, ring_contacts};
+pub(crate) use haptic::{keep_released_rings, painted_rings};
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
 pub use model_preview::{

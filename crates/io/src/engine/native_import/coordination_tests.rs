@@ -178,6 +178,15 @@ fn ferrocene_keeps_ten_directed_edges_but_paints_two_centered_lines() -> anyhow:
     check_cp_lines(&cleaned, 2);
     assert_eq!(arrowheads(&cleaned), 0);
     assert_eq!(cleaned.bonds.iter().filter(|b| b.is_dative()).count(), 10);
+    // Rings that lose their metal keep their look and stay cyclopentadienide.
+    let mut released = cleaned;
+    released.delete(&[released.atoms[0].id]);
+    assert!(released.bonds.iter().all(|b| b.order == 4));
+    let expected = smiles::read("[cH-]1cccc1.[cH-]1cccc1")?.prepared.state;
+    assert_eq!(
+        smiles::write::write(&molecular::prepare(&released)?.state, Default::default())?.text,
+        smiles::write::write(&expected, Default::default())?.text
+    );
     let ions = imported("[Fe+2].[cH-]1cccc1.[cH-]1cccc1")?;
     assert!(!ions.bonds.iter().any(|b| b.is_dative()));
     Ok(())

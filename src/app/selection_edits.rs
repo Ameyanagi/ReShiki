@@ -341,9 +341,15 @@ impl App {
     }
     pub(super) fn delete_bond(&mut self, a: u64, b: u64) {
         let before = self.tab.doc.clone();
-        self.tab.doc.invalidate_chemistry(&[a, b]);
-        self.tab.doc.bonds.retain(|bond| !bond.connects(a, b));
-        reshiki::generic::prune(&mut self.tab.doc);
+        // A Cp ring's line takes its five contacts with it.
+        let removed: Vec<_> = reshiki::scene::ring_contacts(&before, a, b)
+            .into_iter()
+            .flatten()
+            .filter_map(|index| before.bonds.get(index))
+            .map(|bond| (bond.a, bond.b))
+            .chain([(a, b)])
+            .collect();
+        self.tab.doc.delete_bonds(&removed);
         self.tab.selected.clear();
         self.tab.selected_bond = None;
         self.tab

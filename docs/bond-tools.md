@@ -42,9 +42,10 @@ For ferrocene, each Cp ring can supply five explicit carbon-to-iron contacts.
 [Fe+2]12345678(<-[cH-]9c->1c->2c->3c->49)<-[cH-]1c->5c->6c->7c->81
 ```
 
-For Cp⁻ and Cp\*⁻ rings, ReShiki draws the five unstyled dative contacts as
-one solid line from the ring centroid to the metal. The molecular graph and SMILES
-retain the five individual bonds. Dot-separated ions have no specified
+For Cp⁻ and Cp\*⁻ rings, ReShiki draws the five dative contacts as one line
+from the ring centroid to the metal when they are all solid or all dashed in one
+color. Restyle, color or delete the line as one contact. The molecular graph and
+SMILES retain the five individual bonds. Dot-separated ions have no specified
 contacts and stay separate.
 The **j** shortcut creates a native multi-center attachment, which has
 different [exchange limits](generic-structures.md).

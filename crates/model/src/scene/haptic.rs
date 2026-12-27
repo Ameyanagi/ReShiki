@@ -4,6 +4,7 @@ use super::graph::Graph;
 use crate::{
     aromatic::Circle,
     attachments::cp::CpRing,
+    bonds::BondPreset,
     document::{Bond, Document, Point},
 };
 use std::{
@@ -37,6 +38,8 @@ pub(super) fn charge_offset(circle: &Circle, contact: Point) -> Point {
 /// A ring whose five contacts are painted as one line from its centre.
 struct Group {
     face: CpRing,
+    /// The painted line, still without its ring-centre end.
+    line: Bond,
     center: Point,
     /// The atom whose charge is painted inside the ring.
     charged: Option<u64>,
@@ -49,6 +52,75 @@ pub fn contact_starts(doc: &Document) -> HashMap<usize, Point> {
         .iter()
         .flat_map(|g| g.face.dative_bonds.map(|bond| (bond, g.center)))
         .collect()
+}
+
+/// The five contacts painted as one line with bond `a`–`b`, by bond index.
+pub fn ring_contacts(doc: &Document, a: u64, b: u64) -> Option<[usize; 5]> {
+    let (index, bond) = doc.bond_between(a, b)?;
+    if !bond.is_dative() {
+        return None;
+    }
+    groups(doc)
+        .into_iter()
+        .map(|g| g.face.dative_bonds)
+        .find(|bonds| bonds.contains(&index))
+}
+
+/// A ring drawn with a circle only because its contacts are grouped.
+pub(crate) struct PaintedRing {
+    ring: [u64; 5],
+    charged: Option<u64>,
+}
+
+pub(crate) fn painted_rings(doc: &Document) -> Vec<PaintedRing> {
+    groups(doc)
+        .into_iter()
+        .map(|g| PaintedRing {
+            ring: g.face.ring,
+            charged: g.charged,
+        })
+        .collect()
+}
+
+/// After an edit, rings that lost their metal keep the circle and the minus
+/// sign inside it instead of falling back to their stored double bonds.
+pub(crate) fn keep_released_rings(doc: &mut Document, rings: &[PaintedRing]) {
+    for PaintedRing { ring, charged } in rings {
+        let edges: Vec<_> = doc
+            .bonds
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| ring.contains(&b.a) && ring.contains(&b.b))
+            .map(|(index, _)| index)
+            .collect();
+        let bound = doc
+            .bonds
+            .iter()
+            .any(|b| b.is_dative() && ring.contains(&b.a));
+        if edges.len() != 5 || bound {
+            continue;
+        }
+        for index in edges {
+            if let Some(bond) = doc.bonds.get_mut(index) {
+                bond.order = 4;
+            }
+        }
+        if let Some(atom) = charged.and_then(|id| doc.atom_mut(id)) {
+            atom.display.center_charge_in_ring = true;
+        }
+    }
+}
+
+/// Restyles one contact of a ring's line. Only a solid or dashed line keeps
+/// its meaning there; other styles leave the contact alone.
+pub fn restyle_ring_contact(bond: &mut Bond, preset: BondPreset) -> bool {
+    use BondPreset as P;
+    match preset {
+        P::Single | P::Dative | P::SolidDative => P::Dative.apply(bond),
+        P::Dashed => P::Dashed.apply(bond),
+        _ => return false,
+    }
+    true
 }
 
 fn groups(doc: &Document) -> Vec<Group> {
@@ -93,6 +165,11 @@ fn groups(doc: &Document) -> Vec<Group> {
         {
             continue;
         }
+        // Contacts styled alike stay one line in that style.
+        let [first, ..] = face.dative_bonds;
+        let Some(line) = doc.bonds.get(first) else {
+            continue;
+        };
         let mut center = Point::default();
         // A second metal, an edited contact or a projected ring has its
         // own depiction. Never hide one of those bonds behind a group.
@@ -109,11 +186,12 @@ fn groups(doc: &Document) -> Vec<Group> {
                 if b.is_dative() {
                     b.a == id
                         && b.b == face.metal
-                        && b.display == "plain"
-                        && b.z_order == 0
+                        && matches!(b.display.as_str(), "plain" | "dashed")
+                        && b.display == line.display
+                        && b.z_order == line.z_order
                         && !b.projection
                         && b.highlight.is_none()
-                        && b.color == crate::palette::Color::Ink
+                        && b.color == line.color
                         && graph.bond_visible(b.a, b.b)
                 } else if face.ring.contains(&other) {
                     b.display == "plain" && !b.ring_arc && !b.projection
@@ -134,8 +212,19 @@ fn groups(doc: &Document) -> Vec<Group> {
             .find(|a| a.charge == -1)
             .filter(|a| !a.display.hide_charge && !a.marks.iter().any(|m| m.kind.charge()))
             .map(|a| a.id);
+        let display = if line.display == "plain" {
+            "solid"
+        } else {
+            &line.display
+        };
+        let line = Bond {
+            color: line.color,
+            z_order: line.z_order,
+            ..Bond::plain(0, face.metal, 5, display)
+        };
         groups.push(Group {
             face,
+            line,
             center,
             charged,
         });
@@ -156,6 +245,7 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
     let mut replaced = HashMap::new();
     for Group {
         face,
+        mut line,
         center,
         charged,
     } in groups(doc)
@@ -184,7 +274,8 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
             atom.attachment = Some(crate::attachments::Kind::MultiCenter);
             atom.centroid = face.ring.to_vec();
         }
-        copy.bonds.push(Bond::plain(anchor, metal, 5, "solid"));
+        line.a = anchor;
+        copy.bonds.push(line);
         replaced.extend(face.ring.into_iter().map(|id| (id, anchor)));
     }
     if let Cow::Owned(copy) = &mut drawing {
@@ -238,6 +329,25 @@ mod tests {
         let mut erased = doc.clone();
         crate::erasing::stroke(&mut erased, line, line, 4.);
         assert_eq!((erased.bonds.len(), erased.atoms.len()), (5, 6));
+        // Losing the line or the metal leaves the ring looking the same.
+        let mut stored = doc.clone();
+        for (bond, order) in stored.bonds.iter_mut().step_by(2).zip([1, 2, 1, 2, 1]) {
+            bond.order = order;
+        }
+        let mut without_metal = stored.clone();
+        without_metal.delete(&[fe]);
+        let mut without_line = stored.clone();
+        crate::erasing::stroke(&mut without_line, line, line, 4.);
+        for released in [&without_metal, &without_line] {
+            assert_eq!(released.bonds.len(), 5);
+            assert!(released.bonds.iter().all(|b| b.order == 4));
+            let painted = crate::aromatic::centered_charges(released);
+            assert_eq!((painted.len(), painted[0].1), (1, -1));
+        }
+        // A ring that loses an atom keeps its stored bonds.
+        let mut broken = stored.clone();
+        broken.delete(&[ring[2]]);
+        assert!(broken.bonds.iter().all(|b| b.order != 4));
         // The charge is inside the ring, so none is measured beside the atom.
         let charged = doc.atom(ring[0]).unwrap();
         assert!(crate::scene::atom_label_ink_bounds(charged, &doc).is_none());
@@ -414,6 +524,23 @@ mod tests {
         assert!(drawing(&hidden).1.is_empty());
         assert!(!doc.atom(ring[0]).unwrap().display.center_charge_in_ring);
         assert_eq!(doc.bonds.len(), 10);
+        // Contacts styled alike are painted as one line in that style.
+        let mut styled = doc.clone();
+        for bond in styled.bonds.iter_mut().filter(|b| b.is_dative()) {
+            assert!(restyle_ring_contact(bond, BondPreset::Dashed));
+            bond.z_order = 2;
+        }
+        let view = label_view(&styled);
+        let lines: Vec<_> = view.bonds.iter().filter(|b| b.is_dative()).collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!((lines[0].display.as_str(), lines[0].z_order), ("dashed", 2));
+        styled
+            .bonds
+            .iter_mut()
+            .find(|b| b.is_dative())
+            .unwrap()
+            .display = "plain".into();
+        assert!(matches!(label_view(&styled), Cow::Borrowed(_)));
         let mut tilted = doc.clone();
         tilted.atom_mut(fe).unwrap().depth = 12.;
         assert!(matches!(drawing(&tilted).0, Cow::Borrowed(_)));

@@ -958,9 +958,9 @@ impl App {
             }
         }
         if bonds {
-            for bond in &mut self.tab.doc.bonds {
-                if self.tab.selected.contains(&bond.a)
-                    && self.tab.selected.contains(&bond.b)
+            let picked = self.selected_bonds();
+            for (index, bond) in self.tab.doc.bonds.iter_mut().enumerate() {
+                if picked.contains(&index)
                     && !(hidden_panel_model_atoms.contains(&bond.a)
                         && hidden_panel_model_atoms.contains(&bond.b))
                     && visible_bonds.contains(&(bond.a, bond.b))
