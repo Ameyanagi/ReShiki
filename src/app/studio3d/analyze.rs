@@ -1562,11 +1562,13 @@ impl AnimationExportSpec {
             && let Some(mode) = res.modes.get(mode_idx)
         {
             // Render 16 smooth sinusoidal frames of the active vibrational mode.
-            let base_coords: Vec<[f64; 3]> = res
-                .current_frame()
-                .map(|f| f.coords.clone())
-                .unwrap_or_else(|| structure.atoms.iter().map(|a| a.xyz).collect());
-            let cell = res.current_frame().and_then(|f| f.cell).or(structure.cell);
+            let frame = studio.preview_frame(true).map(|(_, frame)| frame);
+            let base_coords = frame
+                .map(|f| std::borrow::Cow::Borrowed(f.coords.as_slice()))
+                .unwrap_or_else(|| {
+                    std::borrow::Cow::Owned(structure.atoms.iter().map(|a| a.xyz).collect())
+                });
+            let cell = frame.and_then(|f| f.cell).or(structure.cell);
             let steps = 16_usize;
             for s in 0..steps {
                 let amp = (2.0 * PI * (s as f64) / (steps as f64)).sin()

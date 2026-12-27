@@ -36,11 +36,16 @@ pub(super) fn hit_selection(doc: &Document, p: World, r: f32) -> Vec<u64> {
 }
 
 pub(super) fn selection_hit(doc: &Document, p: World, r: f32) -> SelectionHit {
-    hit_selection_with_object(doc, p, r, None, |clips| {
+    selection_with_orbital(doc, p, r, foreground_orbital(doc))
+}
+
+fn selection_with_orbital(doc: &Document, p: World, r: f32, foreground: bool) -> SelectionHit {
+    let indicators = reshiki::atom_labels::indicators(doc);
+    hit_selection_with_object(doc, p, r, None, &indicators, |clips| {
         hit_object_with_cycles(
             doc,
             (p, r),
-            foreground_orbital(doc),
+            foreground,
             clips,
             HitGeometry::default(),
             |g| reshiki::cycles::hit(doc, g, p, r),
@@ -70,17 +75,7 @@ pub(super) fn hit_selection_with_orbital(
     r: f32,
     foreground_orbital: bool,
 ) -> Vec<u64> {
-    hit_selection_with_object(doc, p, r, None, |clips| {
-        hit_object_with_cycles(
-            doc,
-            (p, r),
-            foreground_orbital,
-            clips,
-            HitGeometry::default(),
-            |g| reshiki::cycles::hit(doc, g, p, r),
-        )
-    })
-    .ids
+    selection_with_orbital(doc, p, r, foreground_orbital).ids
 }
 
 /// Retained hover geometry uses the same drawing snapshot as the canvas scene.
@@ -111,7 +106,11 @@ pub(super) fn selection_hit_cached(
     let captions = cache.caption_sizes(doc);
     let spectra = cache.spectrum_frames(doc);
     let frames = (!doc.models.is_empty()).then(|| cache.model_frames(doc));
-    let hit = hit_selection_with_object(doc, p, r, frames.as_deref(), |clips| {
+    let indicators = cache
+        .hit_indicators
+        .get_or_insert_with(|| reshiki::atom_labels::indicators(doc).into())
+        .clone();
+    let hit = hit_selection_with_object(doc, p, r, frames.as_deref(), &indicators, |clips| {
         hit_object_with_cycles(
             doc,
             (p, r),
@@ -232,15 +231,8 @@ impl SelectionHit {
 #[derive(Clone, Copy)]
 enum ObjectHit {
     Ink(u64),
+    Bond(u64, u64),
     Spectrum { curve: u64, group: u64 },
-}
-
-impl ObjectHit {
-    fn id(self) -> u64 {
-        match self {
-            Self::Ink(id) | Self::Spectrum { curve: id, .. } => id,
-        }
-    }
 }
 
 fn hit_selection_with_object(
@@ -248,13 +240,14 @@ fn hit_selection_with_object(
     p: World,
     r: f32,
     frames: Option<&ModelFrames>,
+    indicators: &[reshiki::atom_labels::Indicator],
     object: impl FnOnce(&CellClips<'_>) -> Option<ObjectHit>,
 ) -> SelectionHit {
     let clips = CellClips::new(doc);
-    if let Some(i) = reshiki::atom_labels::indicators(doc).into_iter().find(|i| {
-        i.owner.drawn(doc)
-            && (p.x - i.center.x).abs() < i.width / 2. + r
+    if let Some(i) = indicators.iter().find(|i| {
+        (p.x - i.center.x).abs() < i.width / 2. + r
             && (p.y - i.center.y).abs() < i.height / 2. + r
+            && i.owner.drawn(doc)
             && indicator_allowed(i.owner, |id| {
                 clips.is_empty()
                     || reshiki::scene::label_ink_boxes(&i.primitives())
@@ -284,24 +277,21 @@ fn hit_selection_with_object(
             ids: atoms,
         };
     }
-    if let Some(hit) = object {
-        return SelectionHit {
-            ids: vec![hit.id()],
-            target: match hit {
-                ObjectHit::Ink(_) => None,
-                ObjectHit::Spectrum { curve, group } => {
-                    Some(SelectionTarget::Spectrum { curve, group })
-                }
-            },
-        };
+    match object {
+        Some(ObjectHit::Ink(id)) => SelectionHit {
+            ids: vec![id],
+            target: None,
+        },
+        Some(ObjectHit::Bond(a, b)) => SelectionHit {
+            ids: vec![a, b],
+            target: Some(SelectionTarget::Bond(a, b)),
+        },
+        Some(ObjectHit::Spectrum { curve, group }) => SelectionHit {
+            ids: vec![curve],
+            target: Some(SelectionTarget::Spectrum { curve, group }),
+        },
+        None => SelectionHit::default(),
     }
-    nearest_bond_in_cells(doc, p, r * 0.7, &clips)
-        .and_then(|i| doc.bonds.get(i))
-        .map(|b| SelectionHit {
-            ids: vec![b.a, b.b],
-            target: Some(SelectionTarget::Bond(b.a, b.b)),
-        })
-        .unwrap_or_default()
 }
 pub(super) fn above_models(doc: &Document, id: u64) -> bool {
     doc.arrows.iter().any(|a| a.id == id)
@@ -499,7 +489,11 @@ fn hit_object_in_cells(
         },
         |g| reshiki::cycles::hit(doc, g, p, r),
     )
-    .map(ObjectHit::id)
+    .and_then(|hit| match hit {
+        ObjectHit::Ink(id) | ObjectHit::Spectrum { curve: id, .. } => Some(id),
+        // Object-only callers must not pick a graphic behind a bond.
+        ObjectHit::Bond(..) => None,
+    })
 }
 
 #[derive(Default)]
@@ -649,14 +643,14 @@ fn hit_object_with_cycles(
                 })
                 .map(|a| a.id)
         })
-        .or_else(|| {
-            if nearest_bond_in_cells(doc, p, r * 0.7, clips).is_none() {
-                graphic(false)
-            } else {
-                None
-            }
-        })
         .map(ObjectHit::Ink)
+        .or_else(|| {
+            let bond = doc
+                .bonds
+                .get(nearest_bond_in_cells(doc, p, r * 0.7, clips)?)?;
+            Some(ObjectHit::Bond(bond.a, bond.b))
+        })
+        .or_else(|| graphic(false).map(ObjectHit::Ink))
         .or_else(|| {
             // Transparent plot interiors and empty table cells are lower
             // priority than actual ink, including bonds and model frames.
@@ -678,9 +672,7 @@ fn hit_object_with_cycles(
                 (_, Some((_, table))) => ObjectHit::Ink(table.id),
                 _ => return None,
             };
-            if nearest_bond_in_cells(doc, p, r * 0.7, clips).is_some()
-                || model_frame_hit(doc, p, clips, models).is_some()
-            {
+            if model_frame_hit(doc, p, clips, models).is_some() {
                 return None;
             }
             Some(surface)

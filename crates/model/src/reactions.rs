@@ -62,6 +62,21 @@ impl EndSides {
         }
     }
 
+    fn bounds(&self, points: impl Iterator<Item = Point>) -> (f64, f64, f64, f64) {
+        let (mut lo, mut hi, mut below, mut above) = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for point in points {
+            let (along, across) = self.project(point);
+            (lo, hi) = (lo.min(along), hi.max(along));
+            (below, above) = (below.min(across), above.max(across));
+        }
+        (lo, hi, below, above)
+    }
+
     /// Coordinates along and across the shaft in arrow lengths from its midpoint.
     fn project(&self, point: Point) -> (f64, f64) {
         let length_squared = self.dx * self.dx + self.dy * self.dy;
@@ -85,6 +100,47 @@ fn row_arrows(doc: &Document) -> impl Iterator<Item = &Arrow> {
                 Preset::Curved | Preset::Fishhook | Preset::Dipole
             )
     })
+}
+
+/// Horizontal offsets that keep a detached fragment on its source's side
+/// of the chemistry arrows in the same row. Use the same shaft projection
+/// as reaction inference, including for reversed and sloping arrows.
+pub fn same_side_shifts(
+    doc: &Document,
+    source: (Point, Point),
+    fragment: (Point, Point),
+) -> (f32, f32) {
+    let corners = |(a, b): (Point, Point)| [a, Point::new(a.x, b.y), b, Point::new(b.x, a.y)];
+    let (mut min, mut max) = (f64::NEG_INFINITY, f64::INFINITY);
+    for arrow in row_arrows(doc) {
+        let Ok(mut axis) = EndSides::new(arrow) else {
+            continue;
+        };
+        if axis.dx == 0. {
+            continue;
+        }
+        // A horizontal search only needs left and right, independent of
+        // whether the source is a reactant or product.
+        if axis.dx < 0. {
+            axis.dx = -axis.dx;
+            axis.dy = -axis.dy;
+        }
+        let (lo, hi, below, above) = axis.bounds(corners(source).into_iter());
+        if below > 0.5 || above < -0.5 {
+            continue;
+        }
+        let (left, right, _, _) = axis.bounds(corners(fragment).into_iter());
+        // Moving by dx shifts the along-shaft coordinate by dx / scale.
+        let length_sq = axis.dx * axis.dx + axis.dy * axis.dy;
+        let scale = length_sq / axis.dx;
+        let tolerance = axis.tolerance / length_sq;
+        if hi < -tolerance {
+            max = max.min((-tolerance - right) * scale);
+        } else if lo > tolerance {
+            min = min.max((tolerance - left) * scale);
+        }
+    }
+    (min as f32, max as f32)
 }
 
 /// The molecules in an arrow's scheme row, by index into `parts`: the band
@@ -133,18 +189,7 @@ impl Row {
             ambiguous: false,
         };
         let bounds = |axis: &EndSides, members: &[u64]| {
-            let (mut lo, mut hi, mut below, mut above) = (
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-            );
-            for &point in members.iter().filter_map(|id| positions.get(id)) {
-                let (along, across) = axis.project(point);
-                (lo, hi) = (lo.min(along), hi.max(along));
-                (below, above) = (below.min(across), above.max(across));
-            }
-            (lo, hi, below, above)
+            axis.bounds(members.iter().filter_map(|id| positions.get(id).copied()))
         };
         for (index, members) in parts.iter().enumerate() {
             let (lo, hi, below, above) = bounds(&sides, members);

@@ -1698,8 +1698,22 @@ impl Studio {
         true
     }
 
+    fn preview_frame(&self, vibration: bool) -> Option<(usize, &compute::TrajectoryFrame)> {
+        let result = self.compute_result.as_ref()?;
+        if vibration
+            && let Some(saddle) = self
+                .neb_summary
+                .as_ref()
+                .and_then(|path| path.mode_saddle.as_deref())
+        {
+            // Use a distinct scene cache key without adding a fictitious path image.
+            return Some((result.frames.len(), saddle));
+        }
+        Some((result.active_frame, result.current_frame()?))
+    }
+
     fn trajectory_structure(&self) -> Option<&Structure> {
-        let frame = self.compute_result.as_ref()?.current_frame()?;
+        let (_, frame) = self.preview_frame(self.mode_preview())?;
         Some(self.preview_structure.get_or_init(|| {
             // Image indices and symmetry are relative to the start of the run,
             // even when another frame has already been applied.
@@ -1761,6 +1775,19 @@ impl Studio {
         self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
         #[cfg(not(target_arch = "wasm32"))]
         self.discard_stale_orbitals();
+    }
+
+    fn show_selected_mode(&mut self) {
+        if let Some(path) = &self.neb_summary
+            && path.mode_saddle.is_some()
+            && let Some(result) = &mut self.compute_result
+        {
+            result.active_frame = path.ts_image;
+            self.show_working = false;
+            self.preview_structure.take();
+        }
+        self.displaced_structure.take();
+        self.sync_selection_inputs();
     }
 
     fn reset_mode_animation(&mut self) {
@@ -4885,14 +4912,23 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     if res.applied_frame == Some(frame_idx) && frame_mut.coords != aligned.aligned {
                         res.applied_frame = None;
                     }
-                    let r = aligned.rotation;
+                    let rotate = |v| aligned.rotation.map(|row| structure::dot3(row, v));
                     frame_mut.coords = aligned.aligned;
-                    for f in &mut frame_mut.forces {
-                        *f = [
-                            r[0][0] * f[0] + r[0][1] * f[1] + r[0][2] * f[2],
-                            r[1][0] * f[0] + r[1][1] * f[1] + r[1][2] * f[2],
-                            r[2][0] * f[0] + r[2][1] * f[1] + r[2][2] * f[2],
-                        ];
+                    for force in &mut frame_mut.forces {
+                        *force = rotate(*force);
+                    }
+                    if let Some(path) = &mut studio.neb_summary
+                        && path.ts_image == frame_idx
+                        && let Some(saddle) = &mut path.mode_saddle
+                    {
+                        for point in &mut Arc::make_mut(saddle).coords {
+                            *point = add3(rotate(*point), aligned.translation);
+                        }
+                        for mode in &mut res.modes {
+                            for vector in &mut mode.displacements {
+                                *vector = rotate(*vector);
+                            }
+                        }
                     }
                 }
                 Some((
@@ -5160,8 +5196,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if mode.displacements.is_empty() {
                     studio.mode_animating = false;
                 }
-                studio.displaced_structure.take();
-                studio.sync_selection_inputs();
+                studio.show_selected_mode();
             }
         }
         Action::ToggleModeAnimation => {
@@ -5174,7 +5209,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.show_working = false;
                 studio.mode_animating = !studio.mode_animating;
                 studio.mode_last_tick = None;
-                studio.sync_selection_inputs();
+                studio.show_selected_mode();
             }
         }
         Action::SetModeAmplitude(amplitude) => {

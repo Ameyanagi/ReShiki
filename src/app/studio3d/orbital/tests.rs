@@ -370,6 +370,7 @@ fn preview_neb() -> Studio {
     studio.neb_summary = Some(super::super::ensemble::NebPathSummary {
         backend_label: "Test path".into(),
         ts_image: 4,
+        mode_saddle: None,
         saved_ts_guess: false,
         reaction_energy_kcal: 0.,
         energies_kcal: vec![],

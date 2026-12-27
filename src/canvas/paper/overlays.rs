@@ -706,7 +706,11 @@ impl MoleculeCanvas<'_> {
         state: &State,
         bounds: Rectangle,
     ) {
-        if !self.tool.selects() || state.gesture.is_some() || !state.modifiers.alt() {
+        if self.doc.seats.is_empty()
+            || !self.tool.selects()
+            || state.gesture.is_some()
+            || !state.modifiers.alt()
+        {
             return;
         }
         let Some(p) = state.cursor.filter(|p| bounds.contains(*p)) else {
@@ -1507,6 +1511,17 @@ impl MoleculeCanvas<'_> {
                 };
                 if let Some(selection) = selection {
                     selection.draw(frame, 0.0);
+                    if self.reaction_preview.is_some() {
+                        // Role captions sit below the dashed previews, near the
+                        // horizontal selection edges and their resize handles.
+                        let [top, right, bottom, left] = selection.drawn_edge_centers();
+                        for y in [top.y, bottom.y] {
+                            frame.reserve_overlay(Rectangle::new(
+                                Point::new(left.x - 4., y - 4.),
+                                iced::Size::new(right.x - left.x + 8., 8.),
+                            ));
+                        }
+                    }
                 }
             }
             if let (Some(Gesture::Transform(drag)), Some(p)) = (&state.gesture, state.cursor)

@@ -1788,6 +1788,7 @@ mod tests {
         studio.neb_summary = Some(NebPathSummary {
             backend_label: "Old path".into(),
             ts_image: 1,
+            mode_saddle: None,
             saved_ts_guess: false,
             reaction_energy_kcal: 0.,
             energies_kcal: vec![0., 4., 0.],

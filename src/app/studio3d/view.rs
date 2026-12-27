@@ -142,7 +142,16 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
                 .next()
                 .unwrap_or(&res.executed_backend)
         };
-        let label = if let Some(neb) = studio
+        let label = if studio.mode_preview()
+            && studio
+                .neb_summary
+                .as_ref()
+                .is_some_and(|path| path.mode_saddle.is_some())
+            && let Some(mode) = res.modes.get(studio.active_mode)
+        {
+            // A refined saddle need not have the climbing image's energy.
+            format!("TS vibration · {:.1} cm⁻¹", mode.freq_cm1)
+        } else if let Some(neb) = studio
             .neb_summary
             .as_ref()
             .filter(|n| n.energies_kcal.is_empty())
@@ -439,14 +448,10 @@ pub(super) fn viewport(
     color_theme: ColorTheme,
 ) -> Viewport<'_> {
     // Read-only trajectory preview on Compute; all other pages display the committed working structure.
-    let preview_frame = (studio.page == InspectorPage::Compute && !studio.show_working)
-        .then(|| {
-            studio
-                .compute_result
-                .as_ref()
-                .and_then(|r| r.current_frame())
-        })
+    let preview = (studio.page == InspectorPage::Compute && !studio.show_working)
+        .then(|| studio.preview_frame(studio.mode_preview()))
         .flatten();
+    let preview_frame = preview.map(|(_, frame)| frame);
     let mode = studio.mode_displacement();
     let preview_coords = preview_frame.map(|frame| frame.coords.as_slice());
     let preview_cell = preview_frame.and_then(|f| f.cell);
@@ -455,9 +460,7 @@ pub(super) fn viewport(
         .then(|| preview_frame.map(|f| f.forces.as_slice()))
         .flatten();
 
-    let preview_frame_id = (studio.page == InspectorPage::Compute && !studio.show_working)
-        .then(|| studio.compute_result.as_ref().map(|r| r.active_frame))
-        .flatten();
+    let preview_frame_id = preview.map(|(id, _)| id);
     let analysis = studio.analysis();
     let dragging = studio.geometry_gesture_start().is_some();
     let miller_preview = (studio.page == InspectorPage::Cell

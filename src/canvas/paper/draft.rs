@@ -131,7 +131,9 @@ impl MoleculeCanvas<'_> {
                 draft.move_delta = Some(delta);
                 let doc = preview.to_mut();
                 reshiki::models3d::translate(doc, &[*id], delta);
-                if let Some(model) = reshiki::models3d::model_of(doc, *id) {
+                if !doc.molecule_names.is_empty()
+                    && let Some(model) = reshiki::models3d::model_of(doc, *id)
+                {
                     let ids = model.linked_ids(doc);
                     reshiki::molecule_names::preview_layout(doc, &ids);
                 }
@@ -167,17 +169,18 @@ impl MoleculeCanvas<'_> {
             && self.tool.selects()
             && state.cursor.is_some_and(|p| bounds.contains(p))
             && (self.selected_model_view.is_some()
-                || (self
-                    .selected
-                    .iter()
-                    .any(|id| reshiki::models3d::hides(self.doc, *id))
-                    && reshiki::models3d::whole_molecule(self.doc, self.selected).is_some_and(
-                        |atoms| {
-                            atoms
-                                .iter()
-                                .all(|id| reshiki::models3d::hides(self.doc, *id))
-                        },
-                    )))
+                || (!self.selected.is_empty()
+                    && self
+                        .doc
+                        .models
+                        .iter()
+                        .any(|m| m.display == reshiki::models3d::Display::ThreeD)
+                    && state
+                        .scene
+                        .borrow_mut()
+                        .turn_model(self.doc, self.selected)
+                        .and_then(|index| self.doc.models.get(index))
+                        .is_some_and(|m| m.display == reshiki::models3d::Display::ThreeD)))
         {
             let hint = if self.selected_model_view.is_some() {
                 "Drag edge to move · Drag corner to resize · Drag model to turn"

@@ -2643,6 +2643,89 @@ fn linked_paste_uses_free_space_in_a_figure_frame_and_clears_its_border_if_full(
 }
 
 #[test]
+fn linked_paste_keeps_the_reaction_side_of_the_edited_molecule() {
+    use crate::app::Message;
+    use reshiki::{
+        arrows::{ArrowStyle, Preset as ArrowPreset},
+        document::Arrow,
+        reactions,
+    };
+    for (reverse, intermediate) in [(false, false), (true, false), (false, true)] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let a = doc.add_atom("C", Point::new(0., 0.));
+        let b = doc.add_atom("C", Point::new(42., 0.));
+        doc.add_bond(a, b, 2, "plain");
+        let [c, d, e, f] = [(294., -21.), (336., -21.), (336., 21.), (294., 21.)]
+            .map(|(x, y)| doc.add_atom("C", Point::new(x, y)));
+        for (first, last) in [(c, d), (d, e), (e, f), (f, c)] {
+            doc.add_bond(first, last, 1, "plain");
+        }
+        let add_arrow = |doc: &mut Document, start: f32, end: f32| {
+            let id = doc.next_id();
+            doc.arrows.push(Arrow::new(
+                id,
+                Point::new(start, 0.),
+                Point::new(end, 0.),
+                ArrowPreset::Forward,
+                ArrowStyle::preset(ArrowPreset::Forward),
+            ));
+            id
+        };
+        let arrow = if reverse {
+            add_arrow(doc, 231., 105.)
+        } else {
+            add_arrow(doc, 105., 231.)
+        };
+        let previous = intermediate.then(|| {
+            let first = doc.add_atom("C", Point::new(-294., 0.));
+            let second = doc.add_atom("C", Point::new(-252., 0.));
+            doc.add_bond(first, second, 1, "plain");
+            add_arrow(doc, -189., -63.)
+        });
+        let before = doc.clone();
+        let rx = reactions::preview(doc, arrow).unwrap();
+        assert_eq!((rx.reactants.len(), rx.products.len()), (1, 1));
+        app.set_selection(vec![a]);
+        for action in [
+            Action::OpenLinkedFromSelection,
+            Action::ClearSelection,
+            Action::CopyCluster,
+            Action::PasteCluster,
+            Action::SendTo2d,
+        ] {
+            let _ = app.studio3d_action(action);
+            assert!(!app.error, "{}", app.status);
+        }
+        let doc = &app.tab.doc;
+        let rx = reactions::preview(doc, arrow).unwrap();
+        assert_eq!(doc.atoms.len(), before.atoms.len() + 2);
+        let expected = if reverse { (1, 2) } else { (2, 1) };
+        assert_eq!((rx.reactants.len(), rx.products.len()), expected);
+        if let Some(previous) = previous {
+            let step = reactions::preview(doc, previous).unwrap();
+            assert_eq!((step.reactants.len(), step.products.len()), (1, 2));
+            assert!(
+                doc.atoms
+                    .iter()
+                    .skip(before.atoms.len())
+                    .all(|a| a.position.y >= doc.drawing_style.bond_length_world)
+            );
+        }
+        assert_eq!(doc.arrows, before.arrows);
+        for atom in &before.atoms {
+            assert_eq!(doc.atom(atom.id).unwrap().position, atom.position);
+        }
+        let updated = doc.clone();
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, before);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.tab.doc, updated);
+    }
+}
+
+#[test]
 fn cross_tab_paste_clears_labels_and_the_original_drawing_after_flattening() {
     use reshiki::models3d::{self, Drawn, Layout};
     let (mut app, _) = copy_linked_octane();

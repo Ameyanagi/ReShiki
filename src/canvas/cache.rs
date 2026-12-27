@@ -34,6 +34,7 @@ pub(super) struct SceneCache {
     object_outlines: Option<Rc<super::markers::Markers>>,
     spectrum_frames: Option<Rc<[super::hit::SpectrumFrame]>>,
     model_frames: Option<Rc<super::hit::ModelFrames>>,
+    pub(super) hit_indicators: Option<Rc<[reshiki::atom_labels::Indicator]>>,
     pub(super) model_hit: Option<(super::World, f32, super::hit::SelectionHit)>,
     turn_model: Option<Option<usize>>,
     model_outline: Option<(u64, SelectionBox)>,
@@ -183,6 +184,7 @@ impl SceneCache {
             self.model_fonts = fonts;
             self.model_frames = None;
             self.model_hit = None;
+            self.hit_indicators = None;
             self.model_outline = None;
         }
         if changed {

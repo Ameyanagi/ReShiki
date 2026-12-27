@@ -3,6 +3,45 @@ use crate::canvas::cache::SceneCache;
 use reshiki::document::Annotation;
 
 #[test]
+fn hover_reuses_number_layout_and_keeps_bond_ownership_after_edits() {
+    use reshiki::atom_labels::{Number, indicators, number_style};
+    use std::{cell::RefCell, rc::Rc};
+    let mut doc = Document::default();
+    let first = doc.add_atom("C", World::new(-60., 0.));
+    let second = doc.add_atom("C", World::new(60., 0.));
+    doc.add_bond(second, first, 1, "plain");
+    doc.atom_mut(first).unwrap().display.number = Some(Number {
+        text: "42".into(),
+        offset: None,
+        style: number_style(),
+    });
+    let [number] = indicators(&doc).try_into().unwrap();
+    let scene = RefCell::new(SceneCache::default());
+    {
+        let _frame = crate::canvas::cache::Frame::begin(&scene, &doc);
+        let mut cache = scene.borrow_mut();
+        assert_eq!(
+            hit_selection_cached(&doc, number.center, 1., &mut cache),
+            [first]
+        );
+        let layout = cache.hit_indicators.as_ref().unwrap().clone();
+        let midpoint = World::default();
+        let hit = selection_hit_cached(&doc, midpoint, 1., &mut cache);
+        assert_eq!(hit.ids, hit_selection(&doc, midpoint, 1.));
+        assert!(hit.drawing_target() == Some(SelectionTarget::Bond(first, second)));
+        assert_eq!(hit_object(&doc, midpoint, 1.), None);
+        assert!(Rc::ptr_eq(&layout, cache.hit_indicators.as_ref().unwrap()));
+    }
+    doc.atom_mut(first).unwrap().display.number = None;
+    let mut cache = scene.borrow_mut();
+    assert_eq!(
+        hit_selection_cached(&doc, number.center, 1., &mut cache),
+        hit_selection(&doc, number.center, 1.)
+    );
+    assert!(cache.hit_indicators.as_ref().unwrap().is_empty());
+}
+
+#[test]
 fn retained_caption_hits_preserve_rotation_wrapping_overlap_and_boundaries() {
     let mut doc = Document::default();
     for (id, text, position, angle) in [

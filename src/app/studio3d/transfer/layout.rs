@@ -111,7 +111,7 @@ pub(super) fn separate_fragments(
     let offset = |paper: &Document| {
         let mut bounds = reshiki::scene::selections_bounds(paper, &obstacles);
         let Some((left, right)) = bounds.pop().flatten() else {
-            return 0.;
+            return (0., 0.);
         };
         let gap = paper.drawing_style.bond_length_world;
         // An outline around the linked molecule is usable space. Keep the
@@ -155,21 +155,64 @@ pub(super) fn separate_fragments(
             }
             occupied.push((lo, hi));
         }
-        occupied.retain(|(lo, hi)| left.y < hi.y + gap && right.y > lo.y - gap);
-        occupied.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
-        let mut dx = 0.;
-        for (lo, hi) in occupied {
-            if right.x + dx <= lo.x - gap {
-                break;
+        // The first empty space to the right may be the product side of a
+        // reaction. Keep the fragment between the same arrows as its source.
+        let source = linked
+            .iter()
+            .filter_map(|&i| ink.get(i).copied().flatten())
+            .reduce(|(a, b), (c, d)| {
+                (
+                    Point::new(a.x.min(c.x), a.y.min(c.y)),
+                    Point::new(b.x.max(d.x), b.y.max(d.y)),
+                )
+            });
+        let (min_dx, max_dx) = source.map_or((f32::NEG_INFINITY, f32::INFINITY), |bounds| {
+            reshiki::reactions::same_side_shifts(paper, bounds, (left, right))
+        });
+        let clear = |spans: &mut [(f32, f32)], (lo, hi): (f32, f32), mut shift: f32| {
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for &(start, end) in spans.iter() {
+                if hi + shift <= start - gap {
+                    break;
+                }
+                shift = shift.max(end + gap - lo);
             }
-            dx = dx.max(hi.x + gap - left.x);
+            shift
+        };
+        let mut spans: Vec<_> = occupied
+            .iter()
+            .filter(|(lo, hi)| left.y < hi.y + gap && right.y > lo.y - gap)
+            .map(|(lo, hi)| (lo.x, hi.x))
+            .collect();
+        let dx = clear(&mut spans, (left.x, right.x), 0_f32.max(min_dx));
+        if dx < max_dx {
+            return (dx, 0.);
         }
-        dx
+        // Search leftward by mirroring the intervals.
+        for span in &mut spans {
+            *span = (-span.1, -span.0);
+        }
+        let dx = -clear(&mut spans, (-right.x, -left.x), -max_dx);
+        if dx > min_dx {
+            return (dx, 0.);
+        }
+        // A tightly packed intermediate may have no horizontal slot.
+        // Stack below it, clearing the ink in the column as well.
+        let center = source.map_or(left.x, |(a, b)| a.lerp(b, 0.5).x);
+        let dx = center - left.lerp(right, 0.5).x;
+        spans.clear();
+        spans.extend(
+            occupied
+                .iter()
+                .filter(|(lo, hi)| left.x + dx < hi.x + gap && right.x + dx > lo.x - gap)
+                .map(|(lo, hi)| (lo.y, hi.y)),
+        );
+        (dx, clear(&mut spans, (left.y, right.y), 0.))
     };
-    let dx = offset(doc);
+    let (dx, dy) = offset(doc);
     for atom in &mut doc.atoms {
         if movable.contains(&atom.id) {
-            atom.position.x += dx;
+            atom.position = atom.position.offset(dx, dy);
         }
     }
     if let Some(saved) = saved {
@@ -186,11 +229,11 @@ pub(super) fn separate_fragments(
             }
         };
         exchange(doc);
-        let dx = offset(doc);
+        let (dx, dy) = offset(doc);
         exchange(doc);
         for (id, p, ..) in &mut saved.atoms {
             if movable.contains(id) {
-                p.x += dx;
+                *p = p.offset(dx, dy);
             }
         }
     }
