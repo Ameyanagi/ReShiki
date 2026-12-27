@@ -55,6 +55,9 @@ fn groups(doc: &Document) -> Vec<Group> {
     let mut groups = Vec::new();
     // Label measurement asks for every atom, so rule out other drawings, and
     // ones already grouped, before recognizing rings.
+    if doc.bonds.iter().filter(|b| b.is_dative()).take(5).count() < 5 {
+        return groups;
+    }
     let donors: HashSet<_> = doc
         .bonds
         .iter()
@@ -176,6 +179,11 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
             );
         }
         let anchor = copy.add_atom("*", center);
+        // Like a drawn ring centre, it keeps ring and metal one molecule.
+        if let Some(atom) = copy.atom_mut(anchor) {
+            atom.attachment = Some(crate::attachments::Kind::MultiCenter);
+            atom.centroid = face.ring.to_vec();
+        }
         copy.bonds.push(Bond::plain(anchor, metal, 5, "solid"));
         replaced.extend(face.ring.into_iter().map(|id| (id, anchor)));
     }
@@ -333,6 +341,31 @@ mod tests {
             &crate::scene::participant_label_ink_boxes(&doc, &[ring[1]]),
             painted("7")
         ));
+        // Shifts and stereo groups are laid out around the whole complex.
+        let mut labelled = doc.clone();
+        for (id, text) in [(ring[3], "68.5 ppm"), (fe, "-12.0 ppm")] {
+            let atom = labelled.atom_mut(id).unwrap();
+            atom.display.number = Some(crate::atom_labels::Number {
+                text: text.into(),
+                offset: None,
+                style: crate::atom_labels::number_style(),
+            });
+            atom.cip_label = Some("R".into());
+            atom.display.stereo_group.show = Some(true);
+        }
+        labelled.atom_mut(fe).unwrap().stereo_group = Some(crate::stereo_groups::StereoGroup {
+            kind: crate::stereo_groups::Kind::And,
+            number: 1,
+        });
+        let spots = |doc: &Document| -> Vec<_> {
+            crate::atom_labels::indicators(doc)
+                .into_iter()
+                .map(|i| (i.text, i.center))
+                .collect()
+        };
+        let measured = spots(&labelled);
+        assert!(measured.iter().any(|(text, _)| text == "abs"));
+        assert_eq!(measured, spots(&label_view(&labelled)));
         // Ring centres stay internal, and a grouped view is not grouped again.
         crate::scene::atom_label_hit_where(&doc, Point::default(), 5., |id| {
             assert!(doc.atom(id).is_some());

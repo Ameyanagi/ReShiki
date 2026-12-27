@@ -166,16 +166,19 @@ pub fn stroke(doc: &mut Document, from: Point, to: Point, radius: f32) {
     let drawn = doc.abbreviation_render_copy();
     // Atom labels and attached marks belong to the atom, even away from its center.
     let view = crate::scene::label_view(&drawn);
+    let labels = crate::scene::LabelInk::new(&view);
     for atom in view.atoms.iter().filter(|a| view.atom_drawn(a.id)) {
         let Some((from, to)) = clips.segment(atom.id, from, to) else {
             continue;
         };
         let label = if clips.frame(atom.id).is_some() {
-            crate::scene::atom_label_ink_boxes(atom, &view)
+            labels
+                .ink_boxes(atom)
                 .into_iter()
                 .any(|(lo, hi)| clips.box_hit(atom.id, lo, hi, from, to, radius))
         } else {
-            crate::scene::atom_label_bounds(atom, &view)
+            labels
+                .bounds(atom)
                 .is_some_and(|(lo, hi)| box_hit(lo, hi, from, to, radius))
         };
         if label

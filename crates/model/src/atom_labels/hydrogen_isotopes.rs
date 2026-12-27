@@ -14,6 +14,7 @@ pub struct HydrogenIsotopeLabels<'d> {
     doc: &'d Document,
     numeric: OnceCell<HashSet<u64>>,
     graph: Option<&'d Graph<'d>>,
+    centered: OnceCell<std::collections::HashSet<u64>>,
 }
 
 impl<'d> HydrogenIsotopeLabels<'d> {
@@ -22,7 +23,24 @@ impl<'d> HydrogenIsotopeLabels<'d> {
             doc,
             numeric: OnceCell::new(),
             graph: None,
+            centered: OnceCell::new(),
         }
+    }
+
+    /// Whether the atom's charge is painted inside its ring. Rings are found
+    /// once for all labels.
+    pub(crate) fn charge_is_centered(&self, atom: &Atom) -> bool {
+        atom.charge != 0
+            && atom.display.center_charge_in_ring
+            && self
+                .centered
+                .get_or_init(|| {
+                    crate::aromatic::centered_charges(self.doc)
+                        .into_iter()
+                        .flat_map(|(ring, _)| ring.atoms)
+                        .collect()
+                })
+                .contains(&atom.id)
     }
 
     /// For laying out many labels of `doc`; `graph` must index that document.

@@ -114,6 +114,7 @@ impl Ink {
         let drawn = doc.abbreviation_render_copy();
         let drawn = reshiki::scene::label_view(&drawn);
         let doc = drawn.as_ref();
+        let labels = reshiki::scene::LabelInk::new(doc);
         let mut anchors = HashMap::new();
         let mut sites = Vec::new();
         for atom in &doc.atoms {
@@ -122,7 +123,10 @@ impl Ink {
             }
             if doc.atom_visible(atom.id) {
                 anchors.insert(atom.id, atom.position);
-                sites.push((atom.position, reshiki::scene::atom_label_bounds(atom, doc)));
+                // A ring centre holds a line end, not an atom to avoid.
+                if atom.attachment.is_none() {
+                    sites.push((atom.position, labels.bounds(atom)));
+                }
             } else if let Some(group) = doc.abbreviation_containing(atom.id)
                 && !hidden.contains(&group.anchor)
                 && let Some(anchor) = doc.atom(group.anchor)

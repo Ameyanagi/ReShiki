@@ -47,6 +47,7 @@ pub(super) fn orbit(
     directions: impl IntoIterator<Item = f32>,
 ) -> Vec<(AtomMark, bool)> {
     let drawn = doc.abbreviation_render_copy();
+    let drawn = crate::scene::label_view(&drawn);
     let doc = drawn.as_ref();
     let (font_pt, gap) = font_gap(doc, atom);
     let style = &doc.drawing_style;
@@ -151,8 +152,9 @@ pub(super) fn orbit(
 pub(super) fn lone_pair(doc: &Document, atom: &Atom, kind: MarkKind) -> (Point, f32) {
     let drawn = doc.abbreviation_render_copy();
     let drawn = crate::scene::label_view(&drawn);
+    let label_ink_of = crate::scene::LabelInk::new(&drawn);
     let (font_pt, gap) = font_gap(doc, atom);
-    let owner_ink = crate::scene::atom_label_ink_boxes(atom, &drawn);
+    let owner_ink = label_ink_of.ink_boxes(atom);
     // Anchor the pair to the glyph nearest the atom center. Hydrogens and
     // superscripts remain obstacles, rather than pulling the pair toward H
     // or an isotope when another side of the heteroatom is clear.
@@ -165,7 +167,7 @@ pub(super) fn lone_pair(doc: &Document, atom: &Atom, kind: MarkKind) -> (Point, 
     let label_ink: Vec<_> = doc
         .atoms
         .iter()
-        .flat_map(|a| crate::scene::atom_label_ink_boxes(a, &drawn))
+        .flat_map(|a| label_ink_of.ink_boxes(a))
         .collect();
     // Use rendered bond/mark geometry, including wedge outlines and double
     // bonds. Free drawing objects are not chemical placement obstacles.
@@ -246,11 +248,12 @@ pub(super) fn lone_pair(doc: &Document, atom: &Atom, kind: MarkKind) -> (Point, 
 pub(super) fn charge_click(doc: &Document, atom: &Atom, mark: &AtomMark) -> Point {
     let drawn = doc.abbreviation_render_copy();
     let drawn = crate::scene::label_view(&drawn);
+    let label_ink_of = crate::scene::LabelInk::new(&drawn);
     let (_, gap) = font_gap(doc, atom);
     let labels: Vec<_> = doc
         .atoms
         .iter()
-        .flat_map(|a| crate::scene::atom_label_ink_boxes(a, &drawn))
+        .flat_map(|a| label_ink_of.ink_boxes(a))
         .collect();
     let mut chemistry = doc.clone();
     chemistry.graphics.clear();

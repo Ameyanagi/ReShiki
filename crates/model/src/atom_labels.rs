@@ -1283,6 +1283,7 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
         &*crate::scene::label_view(doc),
         &*crate::scene::label_view(drawn),
     );
+    let ink = crate::scene::LabelInk::new(drawn);
     // Shift labels go last, around the centre of their molecule in turn, so
     // each takes the next free spot beside its neighbour's. Other indicators
     // keep their order and so their layout.
@@ -1322,11 +1323,14 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
             },
         );
     }
+    // The view's own ring centres hold a line end, not an atom or its text.
+    let ring_centre = |a: &Atom| a.attachment.is_some() && crate::attachments::hidden(a, doc);
     let mut occupied: Vec<_> = doc
         .atoms
         .iter()
+        .filter(|a| !ring_centre(a))
         .map(|a| {
-            crate::scene::atom_label_bounds(a, drawn)
+            ink.bounds(a)
                 .unwrap_or((a.position.offset(-3., -3.), a.position.offset(3., 3.)))
         })
         .collect();
@@ -1367,7 +1371,7 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
     let visible: Vec<_> = doc
         .atoms
         .iter()
-        .filter(|a| doc.atom_visible(a.id))
+        .filter(|a| doc.atom_visible(a.id) && !ring_centre(a))
         .map(|a| a.position)
         .collect();
     let mut result = Vec::new();
@@ -1389,7 +1393,7 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
                 size: (width, height),
                 // The box this atom reserves, as `occupied` holds it.
                 own: doc.atom(id).map(|a| {
-                    crate::scene::atom_label_bounds(a, drawn)
+                    ink.bounds(a)
                         .unwrap_or((a.position.offset(-3., -3.), a.position.offset(3., 3.)))
                 }),
                 bond_length: doc.drawing_style.bond_length_world,
@@ -1467,10 +1471,7 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
             // Any map number nearer another atom reads as that atom's, which is
             // worse, so ownership outranks stacking.
             let mapping = match owner {
-                Owner::Mapping(id) => Some(
-                    doc.atom(id)
-                        .and_then(|a| crate::scene::atom_label_ink_bounds(a, drawn)),
-                ),
+                Owner::Mapping(id) => Some(doc.atom(id).and_then(|a| ink.ink_bounds(a))),
                 _ => None,
             };
             let preferred = crate::editing::open_angle(anchor, &neighbors);
@@ -1715,9 +1716,14 @@ fn molecule_hulls(
         return hulls;
     }
     let mut bonded: std::collections::HashMap<u64, Vec<u64>> = std::collections::HashMap::new();
-    for b in &doc.bonds {
-        bonded.entry(b.a).or_default().push(b.b);
-        bonded.entry(b.b).or_default().push(b.a);
+    let ring_links = doc
+        .atoms
+        .iter()
+        .filter(|a| a.attachment.is_some())
+        .flat_map(|a| a.centroid.iter().map(|&id| (a.id, id)));
+    for (a, b) in doc.bonds.iter().map(|b| (b.a, b.b)).chain(ring_links) {
+        bonded.entry(a).or_default().push(b);
+        bonded.entry(b).or_default().push(a);
     }
     for &id in ids {
         if hulls.contains_key(&id) {

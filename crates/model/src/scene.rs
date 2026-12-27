@@ -342,7 +342,11 @@ pub fn atom_label_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)> {
 /// Ink extents for persistent label backgrounds, excluding font line padding.
 /// Pass a document prepared with [`Document::abbreviation_render_copy`].
 pub fn atom_label_ink_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)> {
-    label_ink_boxes(&atom_label(a, doc))
+    ink_bounds(&atom_label(a, doc))
+}
+
+fn ink_bounds(runs: &[Primitive]) -> Option<(Point, Point)> {
+    label_ink_boxes(runs)
         .into_iter()
         .reduce(|(lo, hi), (a, b)| {
             (
@@ -645,19 +649,59 @@ fn label_ink_shapes(runs: &[Primitive]) -> Vec<((Point, Point), f32)> {
 }
 
 fn atom_label(a: &Atom, doc: &Document) -> Vec<Primitive> {
-    let grouped = haptic::label_view(doc);
-    let doc = grouped.as_ref();
-    let mut shown = std::borrow::Cow::Borrowed(a);
-    if doc
-        .atom(a.id)
-        .is_some_and(|atom| atom.display.center_charge_in_ring)
-        && !a.display.center_charge_in_ring
-    {
-        shown.to_mut().display.center_charge_in_ring = true;
+    // Most atoms are plain skeletal carbons: settle them before grouping.
+    if a.charge == 0 && doc.abbreviation(a.id).is_none() && !visible(a, doc) {
+        return vec![];
     }
-    let a = shown.as_ref();
-    atom_label_shown(a, doc, &HydrogenIsotopeLabels::new(doc), || visible(a, doc))
+    LabelInk::new(&haptic::label_view(doc)).runs(a)
 }
+
+/// Measures many labels of one [`label_view`], finding its rings only once.
+pub struct LabelInk<'d> {
+    view: &'d Document,
+    isotopes: HydrogenIsotopeLabels<'d>,
+}
+
+impl<'d> LabelInk<'d> {
+    pub fn new(view: &'d Document) -> Self {
+        Self {
+            view,
+            isotopes: HydrogenIsotopeLabels::new(view),
+        }
+    }
+
+    fn runs(&self, a: &Atom) -> Vec<Primitive> {
+        // The caller's copy of the atom may predate the view.
+        let mut shown = std::borrow::Cow::Borrowed(a);
+        if a.charge != 0
+            && !a.display.center_charge_in_ring
+            && self
+                .view
+                .atom(a.id)
+                .is_some_and(|atom| atom.display.center_charge_in_ring)
+        {
+            shown.to_mut().display.center_charge_in_ring = true;
+        }
+        let a = shown.as_ref();
+        atom_label_shown(a, self.view, &self.isotopes, || visible(a, self.view))
+    }
+
+    /// [`atom_label_bounds`]
+    pub fn bounds(&self, a: &Atom) -> Option<(Point, Point)> {
+        text_bounds(&self.runs(a))
+    }
+
+    /// [`atom_label_ink_bounds`]
+    pub fn ink_bounds(&self, a: &Atom) -> Option<(Point, Point)> {
+        ink_bounds(&self.runs(a))
+    }
+
+    /// [`atom_label_ink_boxes`]
+    pub fn ink_boxes(&self, a: &Atom) -> Vec<(Point, Point)> {
+        label_ink_boxes(&self.runs(a))
+    }
+}
+
 fn atom_label_shown(
     a: &Atom,
     doc: &Document,
@@ -948,7 +992,7 @@ fn label_runs(
         push_radicals(a, frame, &mut cursor);
     }
     let charge_start = cursor.runs.len();
-    if !crate::aromatic::charge_is_centered(doc, a) {
+    if !isotopes.charge_is_centered(a) {
         push_charge(a, frame, &mut cursor);
     }
     let automatic_charge = cursor.runs.len() > charge_start;
