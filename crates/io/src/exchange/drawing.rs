@@ -623,7 +623,8 @@ fn write_visible(
         }
     }
     let model_cells = w.model_views(source, middle)?;
-    w.crossings(middle)?;
+    let cp_rings: Vec<_> = crate::scene::grouped_cp_rings(document).collect();
+    w.crossings(middle, &cp_rings)?;
     w.groups()?;
     w.abbreviations()?;
     w.orbitals_behind_labels()?;
@@ -667,16 +668,16 @@ fn write_visible(
         for (rank, (_, key)) in layers.into_iter().enumerate() {
             w.tree.set(key, "Z", (rank + 1).to_string())?;
         }
-    }
-    // Crossing and fill ordering assigns distinct layers to separate bonds.
-    // The five contacts of a painted Cp line share one layer on reopening.
-    for face in crate::scene::grouped_cp_rings(document) {
-        let [first, rest @ ..] = face.dative_bonds;
-        let node = *w.bond_nodes.get(first).ok_or(Error::Limit)?;
-        if let Some(z) = w.z(node)? {
-            for index in rest {
-                let node = *w.bond_nodes.get(index).ok_or(Error::Limit)?;
-                w.tree.set(node, "Z", z.to_string())?;
+        // Renumbering split the five contacts of each painted centroid line.
+        // Restore the line's own layer so it still groups on reopening.
+        for face in cp_rings {
+            let [first, rest @ ..] = face.dative_bonds;
+            let node = *w.bond_nodes.get(first).ok_or(Error::Limit)?;
+            if let Some(z) = w.z(node)? {
+                for index in rest {
+                    let node = *w.bond_nodes.get(index).ok_or(Error::Limit)?;
+                    w.tree.set(node, "Z", z.to_string())?;
+                }
             }
         }
     }

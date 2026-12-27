@@ -328,6 +328,94 @@ fn coordination_styles_and_unspecified_alkenes_survive_editable_exchange() -> an
 }
 
 #[test]
+fn ferrocene_centroid_lines_keep_their_crossing_order_in_cdxml_and_cdx() -> anyhow::Result<()> {
+    use crate::exchange::{drawing, from_cdx, to_cdx};
+    use crate::{document::Point, palette::Color, ring_fills};
+
+    let check = |doc: &Document, expected: usize| {
+        let starts = scene::contact_starts(doc);
+        assert_eq!(starts.len(), 10);
+        // A continuous stroke runs from the ring centroid past the ellipse
+        // and the pentagon to the Fe label. A line behind the ring is split.
+        let continuous = |a: Point, b: Point| {
+            a.distance(b) > doc.drawing_style.bond_length_world
+                && starts
+                    .values()
+                    .any(|p| p.distance(a).min(p.distance(b)) < 0.001)
+        };
+        let lines = scene::vector_primitives(doc)
+            .iter()
+            .filter(|p| match p {
+                scene::Primitive::Line(a, b, _) => continuous(*a, *b),
+                scene::Primitive::Polyline {
+                    points,
+                    closed: false,
+                    ..
+                } if points.len() == 2 => continuous(points[0], points[1]),
+                _ => false,
+            })
+            .count();
+        assert_eq!(lines, expected);
+    };
+    let original = imported(FERROCENE)?;
+    for (layer, fill, crossing_depth, expected) in [
+        (0, false, None, 2),
+        (0, true, None, 2),
+        (-2, false, None, 0),
+        (-1, false, None, 0),
+        (2, false, None, 2),
+        (0, false, Some(5.), 1),
+        (0, false, Some(-5.), 2),
+    ] {
+        let mut doc = original.clone();
+        for bond in doc.bonds.iter_mut().filter(|b| b.is_dative()) {
+            bond.z_order = layer;
+        }
+        if fill {
+            let ring = scene::grouped_cp_rings(&doc).next().unwrap().ring;
+            assert_eq!(
+                ring_fills::apply(&mut doc, &ring, Some(Color::Custom([220, 230, 240]))),
+                1
+            );
+        }
+        if let Some(depth) = crossing_depth {
+            // An unrelated bond across just the upper line can pass in front
+            // of or behind it even when both are on the default layer.
+            let fe = doc
+                .atoms
+                .iter()
+                .find(|a| a.element == "Fe")
+                .unwrap()
+                .position;
+            let a = doc.add_atom("C", fe.offset(-42., -25.));
+            let b = doc.add_atom("C", fe.offset(42., -25.));
+            doc.atom_mut(a).unwrap().depth = depth;
+            doc.atom_mut(b).unwrap().depth = depth;
+            doc.add_bond(a, b, 1, "plain");
+        }
+        check(&doc, expected);
+        let xml = drawing::write(&doc, Default::default())?;
+        // Neither a ring nor the extra bond crosses a real donor edge.
+        // A centroid contact has no single bond ID to refer to.
+        assert!(!xml.contains("CrossingBonds"));
+        let cdx = to_cdx(&xml).map_err(anyhow::Error::msg)?;
+        for input in [xml, from_cdx(&cdx).map_err(anyhow::Error::msg)?] {
+            let reopened = crate::chemistry::cdxml::import_cdxml(&input)?.document;
+            check(&reopened, expected);
+            for contact in reopened.bonds.iter().filter(|b| b.is_dative()) {
+                assert!(
+                    reopened
+                        .bonds
+                        .iter()
+                        .all(|b| b.is_dative() || b.z_order != contact.z_order)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn hidden_metallocene_labels_remain_exportable_after_edits() -> anyhow::Result<()> {
     use crate::exchange::drawing;
     let doc = imported(FERROCENE)?;
