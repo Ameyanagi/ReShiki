@@ -30,9 +30,15 @@ impl File {
     }
 }
 
+pub(super) enum Target {
+    Open,
+    Insert(TabId, Ticket),
+    Reference { tab: TabId, periodic: bool },
+}
+
 pub(in crate::app) struct Dialog {
     file: File,
-    insert: Option<(TabId, Ticket)>,
+    target: Target,
     selected: usize,
     loading: bool,
     error: Option<String>,
@@ -102,13 +108,8 @@ impl App {
     ) -> Task<Message> {
         self.clear_file_open_error();
         let direct = self.cif_imports.is_empty() && insert.is_some() && file.blocks.len() == 1;
-        self.cif_imports.push_back(Dialog {
-            file,
-            insert: insert.map(|ticket| (self.tab.id, ticket)),
-            selected: 0,
-            loading: false,
-            error: None,
-        });
+        let target = insert.map_or(Target::Open, |ticket| Target::Insert(self.tab.id, ticket));
+        self.cif_imports.push_back(Dialog::new(file, target));
         if direct {
             return self.cif_action(Action::Open(Choice::Drawing));
         }
@@ -129,12 +130,12 @@ impl App {
                         return Task::none();
                     }
                 };
-                let Some(dialog) = self.cif_imports.pop_front() else {
+                let Some(mut dialog) = self.cif_imports.pop_front() else {
                     return Task::none();
                 };
                 match opened {
                     Opened::Drawing(batch) => {
-                        if let Some((tab, ticket)) = dialog.insert {
+                        if let Target::Insert(tab, ticket) = dialog.target {
                             return self
                                 .in_tab(tab, |app| {
                                     app.insert_cif(ticket, batch, import::name(&dialog.file.path))
@@ -147,6 +148,18 @@ impl App {
                         )));
                     }
                     Opened::Studio(structures) => {
+                        if let Target::Reference { tab, .. } = dialog.target {
+                            if let Some(studio) = self.studio3d_for_tab_mut(tab)
+                                && let Some(Imported(structure)) = structures.into_iter().next()
+                                && let Err(error) =
+                                    studio.load_reference_overlay(structure.name.clone(), structure)
+                            {
+                                dialog.loading = false;
+                                dialog.error = Some(error);
+                                self.cif_imports.push_front(dialog);
+                            }
+                            return Task::none();
+                        }
                         for Imported(structure) in structures.into_iter().rev() {
                             let mut studio = Studio::new(None, structure, None, None, [1; 3]);
                             studio.saved_state_id = 0;
@@ -192,10 +205,20 @@ impl App {
 }
 
 impl Dialog {
+    pub(super) fn new(file: File, target: Target) -> Self {
+        Self {
+            file,
+            target,
+            selected: 0,
+            loading: false,
+            error: None,
+        }
+    }
+
     /// Whether the chosen block can still go into this tab's drawing.
     #[cfg(any(target_arch = "wasm32", test))]
     pub(in crate::app) fn inserts_into(&self, id: TabId) -> bool {
-        self.insert.is_some_and(|(tab, _)| tab == id)
+        matches!(self.target, Target::Insert(tab, _) if tab == id)
     }
 
     pub(in crate::app) fn view<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
@@ -243,6 +266,12 @@ impl Dialog {
             .is_some_and(|block| block.partial_sites > 0)
         {
             "Partial occupancy. Check the imported composition and bonds before running calculations."
+        } else if let Target::Reference { periodic, .. } = self.target {
+            if periodic {
+                "Choose a crystal with the same atoms in the same order to compare site shifts."
+            } else {
+                "Studio will compare the largest isolated molecule. Its atoms must match in order."
+            }
         } else if LITE {
             "To edit the crystal in 3D, open this file in full ReShiki."
         } else {
@@ -252,7 +281,7 @@ impl Dialog {
             accessible_command(id, label, label)
                 .on_press_maybe((!self.loading).then_some(send(Action::Open(choice))))
         };
-        let drawing = if self.insert.is_some() {
+        let drawing = if matches!(self.target, Target::Insert(..)) {
             "Insert in 2D"
         } else {
             "Open in 2D"
@@ -262,7 +291,14 @@ impl Dialog {
                 .on_press_maybe((!self.loading).then_some(send(Action::Cancel))),
             iced::widget::space::horizontal(),
         ];
-        let actions = if LITE {
+        let actions = if let Target::Reference { periodic, .. } = self.target {
+            let (label, choice) = if periodic {
+                ("Use crystal as reference", Choice::Crystal)
+            } else {
+                ("Use isolated molecule", Choice::Molecule)
+            };
+            actions.push(open("cif-reference", label, choice).style(crate::appearance::primary))
+        } else if LITE {
             actions.push(
                 open("cif-drawing", drawing, Choice::Drawing).style(crate::appearance::primary),
             )
@@ -279,12 +315,25 @@ impl Dialog {
         .spacing(8)
         .align_y(Alignment::Center);
         let content = column![
-            text("Choose a crystal structure").size(17),
+            text(if matches!(self.target, Target::Reference { .. }) {
+                "Choose an overlay reference"
+            } else {
+                "Choose a crystal structure"
+            })
+            .size(17),
             text(import::name(&self.file.path))
                 .size(12)
                 .style(muted_text),
             scrollable(rows).height(Length::Fill),
-            text(hint).size(12).style(muted_text),
+            reshiki::accessibility::status(
+                "cif-import-status",
+                hint,
+                if self.error.is_some() {
+                    text(hint).size(12).style(text::danger)
+                } else {
+                    text(hint).size(12).style(muted_text)
+                },
+            ),
             actions,
         ]
         .spacing(12);
@@ -465,6 +514,106 @@ mod tests {
             let _ = app.update(Message::Undo);
             assert_eq!(app.tab.doc, before);
         }
+    }
+
+    #[tokio::test]
+    async fn overlay_uses_the_selected_cif_block_without_opening_or_replacing_a_tab() {
+        for choice in [Choice::Crystal, Choice::Molecule] {
+            let (mut app, _) = App::new();
+            let Opened::Studio(mut structures) =
+                expand(&cif_blocks(CO2).unwrap()[0], choice).unwrap()
+            else {
+                panic!()
+            };
+            let original = structures.pop().unwrap().0;
+            let mut studio = Studio::new(None, original.clone(), None, None, [1; 3]);
+            studio.begin_import();
+            let tab = app.add_imported_studio(studio).unwrap().id;
+            let count = app.strip().count();
+            let result = prepare_import("pair.cif".into(), format!("{SALT}\n{CO2}")).map(Some);
+            let _ = app.studio3d_action(StudioAction::ImportedReferenceOverlay(tab, result));
+            assert!(app.modal_dialog_open());
+            deliver(&mut app, Message::CifImport(Action::Select(1))).await;
+            deliver(&mut app, Message::CifImport(Action::Open(choice))).await;
+            assert!(app.cif_imports.is_empty());
+            assert_eq!(app.strip().count(), count);
+            assert_eq!(app.tab.id, tab);
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(studio.structure, original);
+            assert_eq!(studio.pending_imports, 0);
+            assert!(!studio.is_dirty());
+            let reference = studio.reference_overlay.as_ref().unwrap();
+            assert!(reference.label.contains("co2"));
+            assert_eq!(reference.structure, original);
+            let alignment = studio.active_reference_overlay().unwrap();
+            assert!(alignment.all_rmsd_ang < 1e-6);
+        }
+    }
+
+    #[tokio::test]
+    async fn incompatible_cif_keeps_the_old_overlay_and_allows_retry_in_the_originating_tab() {
+        let (mut app, _) = App::new();
+        let Opened::Studio(mut structures) =
+            expand(&cif_blocks(CO2).unwrap()[0], Choice::Crystal).unwrap()
+        else {
+            panic!()
+        };
+        let original = structures.pop().unwrap().0;
+        let mut studio = Studio::new(None, original.clone(), None, None, [1; 3]);
+        studio
+            .load_reference_overlay("Before".into(), original)
+            .unwrap();
+        studio.show_reference_overlay = false;
+        studio.begin_import();
+        let tab = app.add_imported_studio(studio).unwrap().id;
+        let _ = app.studio3d_action(StudioAction::OpenNewTab);
+        let front = app.tab.id;
+        assert_ne!(front, tab);
+        let result = prepare_import("pair.cif".into(), format!("{SALT}\n{CO2}")).map(Some);
+        app.handle_reference_overlay_import(tab, result);
+        deliver(&mut app, Message::CifImport(Action::Open(Choice::Crystal))).await;
+        let dialog = app.cif_imports.front().unwrap();
+        assert!(dialog.error.as_ref().unwrap().contains("mismatch"));
+        assert!(!dialog.loading);
+        let mut ui = crate::app::drawing_polish_qa::Ui::with_backend(
+            crate::MIN_DESKTOP_SIZE,
+            false,
+            Some("tiny-skia"),
+        )
+        .await;
+        let tree = ui.semantics(&app);
+        assert!(tree.nodes.iter().any(|node| {
+            node.id == "cif-import-status"
+                && node.name.contains("mismatch")
+                && node.visible_bounds.is_some()
+        }));
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|node| node.id == "cif-reference" && node.enabled)
+        );
+        assert!(!tree.nodes.iter().any(|node| node.id == "cif-both"));
+        let studio = app.studio3d_for_tab_mut(tab).unwrap();
+        assert_eq!(studio.reference_overlay.as_ref().unwrap().label, "Before");
+        assert!(!studio.show_reference_overlay);
+        deliver(&mut app, Message::CifImport(Action::Select(1))).await;
+        deliver(&mut app, Message::CifImport(Action::Open(Choice::Crystal))).await;
+        assert!(app.cif_imports.is_empty());
+        assert_eq!(app.tab.id, front);
+        assert!(
+            app.tab
+                .studio3d
+                .as_ref()
+                .unwrap()
+                .reference_overlay
+                .is_none()
+        );
+        let studio = app.studio3d_for_tab_mut(tab).unwrap();
+        assert_eq!(
+            studio.reference_overlay.as_ref().unwrap().label,
+            "co2 · crystal"
+        );
+        assert!(studio.active_reference_overlay().is_some());
     }
 
     #[tokio::test]

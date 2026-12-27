@@ -555,6 +555,7 @@ impl App {
             }
             return Ok(());
         }
+        let mut model_frame_order = Vec::new();
         let (structure, model, rotation, repeat) = if let Some(index) = index
             && let Some(model) = doc.models.get(index)
         {
@@ -565,7 +566,8 @@ impl App {
                     // elements or hydrogen count. Start from the live drawing.
                     Structure::from_document_2d(doc, ids)?
                 } else {
-                    Structure::from_document_model(doc, index)
+                    model_frame_order.clone_from(&model.studio_atom_order);
+                    Structure::from_linked_model(doc, model)
                         .ok_or("Could not read this saved model.")?
                 };
             (
@@ -615,13 +617,16 @@ impl App {
             studio.look = model.look;
             studio.copy_opacity = model.copy_opacity;
         }
+        if model_frame_order.is_empty() {
+            model_frame_order.extend(0..studio.structure.atoms.len());
+        }
         studio.origin = Some(Origin {
             tab: self.tab.id,
             file_epoch: self.tab.file_epoch,
             model,
             opened_from_drawing: true,
             last_view: StudioView::capture(&studio),
-            model_frame_order: (0..studio.structure.atoms.len()).collect(),
+            model_frame_order,
             original_nuclei: Origin::nuclei(&studio.structure),
             original_bonds: Origin::bonds(&studio.structure),
             fixed_h: HashMap::new(),
@@ -636,7 +641,7 @@ impl App {
 
     // The drawing may have been used to edit another molecule while Studio
     // was open. Keep an atom, bond or frame pick only on the returned model.
-    fn select_updated_model(&mut self, index: usize) {
+    fn select_updated_model(&mut self, index: usize, added_fragments: bool) {
         let Some(model) = self.tab.doc.models.get(index) else {
             return;
         };
@@ -645,16 +650,24 @@ impl App {
                 let members: HashSet<_> = model.linked_atoms.iter().copied().collect();
                 self.tab.selected.iter().all(|id| members.contains(id))
             });
+        // Show a separate paste, even if the original pick is already in
+        // view. A manually parked frame may be far from the new drawing.
+        let frame_pick = self.selected_model_view().is_some();
+        let reveal = added_fragments && model.display != Display::ThreeD && !frame_pick;
         let bounds = if !retained {
             self.set_selection(model.linked_ids(&self.tab.doc));
             reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
-        } else if model.display == Display::ThreeD || self.selected_model_view().is_some() {
+        } else if reveal && model.manual_frame {
+            reshiki::scene::drawing_selection_bounds(&self.tab.doc, &model.linked_atoms, None)
+        } else if reveal {
+            reshiki::scene::selection_bounds(&self.tab.doc, &model.linked_atoms)
+        } else if model.display == Display::ThreeD || frame_pick {
             models3d::frame(&self.tab.doc, model)
         } else {
             reshiki::scene::drawing_selection_bounds(&self.tab.doc, &self.tab.selected, None)
         };
         let Some((lo, hi)) = bounds else { return };
-        if retained {
+        if retained && !reveal {
             // Keep a close-up of the picked atom or frame. In Both mode the
             // other view can be on a different part of the sheet.
             let paper = self.guides.paper(iced::Rectangle::with_size(self.viewport));
@@ -682,6 +695,157 @@ impl App {
             }
         }
         self.reveal_placed_figure(lo, hi);
+    }
+
+    /// A neutral three-coordinate phosphine bound to a metal by a single
+    /// bond also admits a different 2D interpretation. Imported singles
+    /// carry no indication of whether the user intended coordination.
+    pub(super) fn request_studio_transfer(&mut self) {
+        use super::structure::is_metal_element;
+
+        let Some(studio) = self.tab.studio3d.as_deref() else {
+            return;
+        };
+        let s = &studio.structure;
+        if s.cell.is_some() || !s.atoms.iter().any(|a| a.element == "P" && a.charge == 0) {
+            return self.send_studio3d_to_2d();
+        }
+        let mut neighbors = std::collections::BTreeMap::<usize, Vec<_>>::new();
+        for (index, bond) in s.bonds.iter().enumerate() {
+            for (p, other) in [(bond.a, bond.b), (bond.b, bond.a)] {
+                if s.atoms
+                    .get(p)
+                    .is_some_and(|a| a.element == "P" && a.charge == 0)
+                {
+                    neighbors
+                        .entry(p)
+                        .or_default()
+                        .push((index, other, bond.order));
+                }
+            }
+        }
+        let drawing = studio.origin.as_ref().and_then(|origin| {
+            let tab = self.strip().nth(self.studio_send_target(Some(origin))?)?;
+            let link = origin.model.as_ref()?;
+            if !link.source_current(&tab.doc, tab.revision) {
+                return None;
+            }
+            let same_bonds = origin
+                .original_bonds
+                .iter()
+                .map(|(bond, _)| bond)
+                .eq(&s.bonds);
+            Some((&tab.doc, link, same_bonds))
+        });
+        let mut contacts = Vec::new();
+        let mut labels = Vec::new();
+        let mut has_ph = false;
+        for (p, bonds) in neighbors {
+            if bonds.len() != 4 || bonds.iter().any(|&(_, _, order)| order != 1) {
+                continue;
+            }
+            let mut metals = bonds
+                .iter()
+                .filter(|&&(_, i, _)| s.atoms.get(i).is_some_and(|a| is_metal_element(&a.element)));
+            let Some(&(index, metal, _)) = metals.next() else {
+                continue;
+            };
+            if metals.next().is_some() {
+                continue;
+            }
+            // A linked drawing already owns its typed H and single-bond
+            // choices. Do not ask again on an ordinary coordinate update.
+            if let Some((doc, link, same_bonds)) = drawing
+                && let Some(p_id) = s.atoms.get(p).and_then(|a| a.source)
+                && let Some(site) = doc.atom(p_id)
+                && site.element == "P"
+                && (site.no_implicit
+                    || site.explicit_h > 0
+                    || s.atoms.get(metal).and_then(|a| a.source).is_some_and(|m| {
+                        link.styled_bonds.contains(&(p_id.min(m), p_id.max(m)))
+                            || (same_bonds && site.charge == 0)
+                    }))
+            {
+                continue;
+            }
+            has_ph |= bonds
+                .iter()
+                .any(|&(_, i, _)| s.atoms.get(i).is_some_and(|a| a.element == "H"));
+            contacts.push((index, p));
+            if labels.len() < 3 {
+                labels.push(format!(
+                    "{} → {}",
+                    studio.atom_label(p),
+                    studio.atom_label(metal)
+                ));
+            }
+        }
+        if contacts.is_empty() {
+            return self.send_studio3d_to_2d();
+        }
+        let mut sites = labels.join(", ");
+        if contacts.len() > labels.len() {
+            sites.push_str(&format!(" and {} more", contacts.len() - labels.len()));
+        }
+        let effect = if has_ph {
+            "Single bonds can change the number of hydrogens on phosphorus in 2D."
+        } else {
+            "Single bonds would add one hydrogen per phosphorus in 2D."
+        };
+        let mut description = format!(
+            "{effect} Use dative bonds for {sites} to keep the current hydrogen count. You can undo this change in Studio."
+        );
+        if studio.compute_job.running() {
+            description.push_str(" Changing bonds stops the running calculation.");
+        } else if studio.compute_result.is_some() || studio.conformer_ensemble.is_some() {
+            description.push_str(" Changing bonds clears the current calculation results.");
+        }
+        self.prompt = Some(crate::app::prompt::Prompt::PhosphineBonds {
+            description,
+            source: (studio.image_owner, studio.geometry_state_id),
+            contacts,
+        });
+    }
+
+    pub(super) fn send_with_phosphines(
+        &mut self,
+        source: (u64, u64),
+        contacts: Vec<(usize, usize)>,
+    ) {
+        let Some(studio) = self.tab.studio3d.as_deref_mut() else {
+            return;
+        };
+        if source != (studio.image_owner, studio.geometry_state_id) {
+            studio.status = "The structure changed. Send to 2D again.".into();
+            return;
+        }
+        if !contacts.is_empty() {
+            // All donors belong to the same working structure. Change them
+            // together so one Studio Undo restores the original singles.
+            let Some(()) = studio.try_edit(|structure| {
+                for (index, p) in contacts {
+                    let bond = structure
+                        .bonds
+                        .get_mut(index)
+                        .ok_or("The selected bond changed. Send to 2D again.")?;
+                    if bond.a != p {
+                        std::mem::swap(&mut bond.a, &mut bond.b);
+                    }
+                    bond.order = DATIVE;
+                }
+                Ok(())
+            }) else {
+                return;
+            };
+            // Direction and bond order changed, but all sites are identical.
+            // Keep the measured donor even if the pick list is now empty.
+            if let Some(target) = &mut studio.minimum_target {
+                target.geometry = studio.geometry_state_id;
+            }
+            studio.sync_selection_inputs();
+            studio.status = "Updated phosphine coordination bonds".into();
+        }
+        self.send_studio3d_to_2d();
     }
 
     /// Send the active 3D tab's structure back into its linked 2D tab or an open 2D tab,
@@ -1022,8 +1186,9 @@ impl App {
             }
         }
         if let Some(Update::Geometry(model_idx)) = update
-            && let Some(mut model) = before.models.get(model_idx).cloned()
+            && let Some(original) = before.models.get(model_idx)
         {
+            let mut model = original.clone();
             model.style = model_style;
             model.look = look;
             model.rotation = rotation;
@@ -1031,15 +1196,26 @@ impl App {
                 model.repeat = repeat;
                 model.copy_opacity = copy_opacity;
             }
-            // Only reconstruct the original structure for a possible
-            // view-only change. Its atoms are read in frame order.
+            let frame_order = origin.as_ref().map(|o| o.model_frame_order.as_slice());
+            let positions: Vec<[f64; 3]> = if let Some(order) = frame_order
+                && order.len() == structure.atoms.len()
+            {
+                order
+                    .iter()
+                    .filter_map(|&si| structure.atoms.get(si).map(|a| a.xyz))
+                    .collect()
+            } else {
+                structure.atoms.iter().map(|a| a.xyz).collect()
+            };
+            // Compare coordinates in calculation order before reconstructing
+            // a possible view-only update in Studio order.
             let previous_positions = model.frame_positions();
             if !bonds_changed
                 && previous_positions
                     .iter()
                     .map(|p| p.map(f64::from))
-                    .eq(structure.atoms.iter().map(|a| a.xyz))
-                && let Some(mut source) = Structure::from_document_model(&before, model_idx)
+                    .eq(positions.iter().copied())
+                && let Some(mut source) = Structure::from_linked_model(&before, original)
             {
                 source.store_periodic_bonds();
                 if source == structure
@@ -1056,7 +1232,7 @@ impl App {
                         }
                     }
                     if !self.error {
-                        self.select_updated_model(model_idx);
+                        self.select_updated_model(model_idx, false);
                         if let Some(origin) = self
                             .studio3d_for_tab_mut(studio_tab_id)
                             .and_then(|s| s.origin.as_mut())
@@ -1067,21 +1243,9 @@ impl App {
                     return;
                 }
             }
-            let frame_order = origin.as_ref().map(|o| o.model_frame_order.as_slice());
-            let positions: Vec<[f64; 3]> = if let Some(order) = frame_order
-                && order.len() == structure.atoms.len()
-            {
-                order
-                    .iter()
-                    .filter_map(|&si| structure.atoms.get(si).map(|a| a.xyz))
-                    .collect()
-            } else {
-                structure.atoms.iter().map(|a| a.xyz).collect()
-            };
             // Orbital figures and sampled fields depend on geometry and formal
             // charges. Keep them on camera and style edits.
-            let mut fields_stale = structure.cell.is_some()
-                || bonds_changed
+            let mut geometry_changed = bonds_changed
                 || previous_positions
                     .iter()
                     .copied()
@@ -1120,7 +1284,7 @@ impl App {
                         && atom.charge != charge
                     {
                         atom.charge = charge;
-                        fields_stale = true;
+                        geometry_changed = true;
                     }
                 }
                 // Expanded contacts belong to Studio only. Rewriting an unchanged
@@ -1176,7 +1340,15 @@ impl App {
                     );
                 }
             }
-            if fields_stale {
+            geometry_changed |= model.cell != original.cell;
+            if geometry_changed {
+                model.studio_geometry = true;
+                model.coordination_guess = false;
+                if let Some(complex) = &mut model.encounter {
+                    complex.forget_route();
+                }
+            }
+            if geometry_changed || structure.cell.is_some() {
                 model.panels.clear();
                 model.surface = None;
                 model.volume = None;
@@ -1189,7 +1361,7 @@ impl App {
             self.error = false;
             self.commit_model(before, false);
             if !self.error {
-                self.select_updated_model(model_idx);
+                self.select_updated_model(model_idx, false);
                 let refreshed = LinkedModel::capture(&self.tab.doc, model_idx);
                 if let Some(studio) = self.studio3d_for_tab_mut(studio_tab_id)
                     && let Some(origin) = &mut studio.origin
@@ -1211,7 +1383,7 @@ impl App {
         // - Molecules arrive as crisp, directly editable 2D skeletal structures (heavy atoms + drawing bonds)
         //   with their full 3D conformer and explicit hydrogens attached in `Model3d`.
         // - Periodic crystals arrive as rotatable 3D models with unit cell + supercell repeats preserved.
-        let was_empty_unnamed = self.tab.doc.atoms.is_empty()
+        let was_empty_unnamed = self.tab.doc.object_ids().next().is_none()
             && self.tab.path.is_none()
             && self.tab.untitled_name.is_none();
         let center = structure.center_of_mass();
@@ -1528,7 +1700,8 @@ impl App {
         }
         let skeletal_count = placed.len();
         let implicit_h_count = hydrogens.len();
-        let field = models3d::ForceField::Mmff94s;
+        // Only a preference for future regeneration. Studio supplies the positions.
+        let field = models3d::ForceField::default();
         let mut model = if let Some(lattice) = structure.cell {
             // Crystal sites use drawing IDs. Keep them intact instead of freezing
             // a generated molecule and fitting it before applying the Studio view.
@@ -1557,22 +1730,31 @@ impl App {
             sync_drawing_seed_metadata(&mut model, &structure, &placed_studio_indices, false);
             model
         };
+        model.studio_geometry = true;
         let mut model_frame_order = placed_studio_indices;
         model_frame_order.extend(hydrogen_studio_indices);
+        if !model_frame_order
+            .iter()
+            .copied()
+            .eq(0..model_frame_order.len())
+        {
+            model.studio_atom_order.clone_from(&model_frame_order);
+        }
         structure.record_slab(&mut model);
         model.rotation = rotation;
         model.style = model_style;
         model.look = look;
         model.size = 190.0;
         let inserted_model_idx = replace.unwrap_or(self.tab.doc.models.len());
-        if let Some(old) = replace.and_then(|i| before.models.get(i)) {
+        let previous = replace.and_then(|i| before.models.get(i));
+        let mut drawn = None;
+        if let Some(old) = previous {
             model.display = old.display;
             model.size = old.size;
             model.manual_frame = old.manual_frame;
             model.layout = old.layout;
-            model.drawn = models3d::Drawn::combined(&self.tab.doc, &model, [old])
-                .map(|drawing| drawing.kept(&self.tab.doc, &model));
-            if let Some(saved) = &mut model.drawn {
+            drawn = models3d::Drawn::combined(&self.tab.doc, &model, [old]);
+            if let Some(saved) = &mut drawn {
                 let positions = attached_positions(&self.tab.doc, Some(saved));
                 for (id, point, ..) in &mut saved.atoms {
                     if let Some(&position) = positions.get(id) {
@@ -1586,10 +1768,22 @@ impl App {
             model.depth_fade = old.depth_fade;
             model.perspective = old.perspective;
         }
+        let added_fragments = !is_periodic && !existing.is_empty() && {
+            let frame = previous
+                .filter(|m| m.manual_frame && m.display == Display::Both)
+                .and_then(|m| models3d::frame_with_panels(&before, m));
+            layout::separate_fragments(
+                &mut self.tab.doc,
+                &before,
+                &new_ids,
+                &existing,
+                drawn.as_mut(),
+                frame,
+            )
+        };
+        model.drawn = drawn.map(|drawing| drawing.kept(&self.tab.doc, &model));
         self.tab.doc.models.insert(inserted_model_idx, model);
-        if let Some(center) =
-            replace.and_then(|i| models3d::frame_origin(&before, before.models.get(i)?))
-        {
+        if let Some(center) = previous.and_then(|m| models3d::frame_origin(&before, m)) {
             models3d::keep_place(&mut self.tab.doc, inserted_model_idx, center);
         } else if !existing.is_empty() {
             models3d::set_display(&mut self.tab.doc, inserted_model_idx, Display::Both);
@@ -1631,10 +1825,12 @@ impl App {
             {
                 self.select_model_view(*anchor);
             }
-            self.select_updated_model(inserted_model_idx);
+            self.select_updated_model(inserted_model_idx, added_fragments);
         }
         if was_empty_unnamed && !structure.name.trim().is_empty() {
             self.tab.untitled_name = Some(structure.name.clone());
+            self.tab.studio_placement_name =
+                self.tab.history.snapshot_id(false).map(|id| (id, None));
         }
 
         // Link the originating 3D Studio tab to this newly inserted 2D model so subsequent

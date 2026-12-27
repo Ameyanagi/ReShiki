@@ -1873,12 +1873,62 @@ fn undoing_the_result_cancels_recomputation() {
 }
 
 #[test]
-fn animation_ticks_leave_the_view_and_style_choosers_open() {
+fn animation_ticks_only_advance_the_current_preview() {
     let mut app = opened();
+    vibrations(&mut app, Action::Play(true));
     app.view_open = true;
     app.status_style_open = true;
-    let _ = app.update(Message::Xtb(XtbAction::Vibrations(Action::Tick)));
+    app.status = "Copied the IR caption".into();
+    let before = shown(&app);
+    for _ in 0..2 {
+        let tick = app.update(Message::Xtb(XtbAction::Vibrations(Action::Tick)));
+        assert_eq!(
+            tick.units(),
+            0,
+            "no widget scan or editor work between poses"
+        );
+    }
+    assert_ne!(shown(&app), before);
     assert!(app.view_open && app.status_style_open);
+    assert_eq!(app.status, "Copied the IR caption");
+
+    let phase = |app: &App| app.tab.xtb.vibrations.animation.as_ref().unwrap().phase;
+    let last = phase(&app);
+    app.tab.revision += 1;
+    vibrations(&mut app, Action::Tick);
+    assert_eq!(
+        phase(&app),
+        last,
+        "a stale tick cannot play a newer revision"
+    );
+    assert!(app.xtb_vibration_preview().is_none());
+}
+
+#[test]
+fn bottom_dock_plays_without_an_inspector_copy_and_restores_the_camera() {
+    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
+    let mut app = opened();
+    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Zoom(1.5))));
+    let camera = app.xtb_vibration_box_viewer().unwrap().view;
+    send(&mut app, XtbAction::Palette(palette::Action::Dock));
+    assert!(!app.xtb.dock.inspector);
+    assert!(app.tab.xtb.palette.irc_viewer.vibration().is_none());
+    vibrations(&mut app, Action::Mode(1));
+    vibrations(&mut app, Action::Amplitude(0.6));
+    vibrations(&mut app, Action::Seek(6));
+    assert!(app.tab.xtb.palette.irc_viewer.vibration().is_none());
+    let frame = shown(&app);
+    assert_ne!(frame, model(&app.tab.doc));
+    send(&mut app, XtbAction::Palette(palette::Action::Dock));
+    assert!(app.xtb.dock.inspector);
+    let viewer = app.xtb_vibration_box_viewer().unwrap();
+    assert_eq!(viewer.view, camera);
+    assert_eq!(app.xtb_vibration_phase(), 6);
+    assert_eq!(shown(&app), frame);
+    assert_eq!(
+        f32s(&viewer.geometry().unwrap().frame.positions_angstrom),
+        frame
+    );
 }
 
 /// A build without the engine keeps the
@@ -1899,7 +1949,7 @@ fn a_mode_plays_on_the_canvas_and_never_changes_the_drawing() {
     let mut app = opened();
     let drawing = app.tab.doc.clone();
     vibrations(&mut app, Action::Play(true));
-    // The box as the dock builds it: the oxygen moves between phases.
+    // The inspector's box shows the oxygen moving between phases.
     let oxygen = |app: &App| {
         app.xtb_vibration_box_viewer()
             .unwrap()
@@ -2262,7 +2312,7 @@ fn each_copy_of_a_molecule_keeps_its_own_box_view() {
     assert_eq!(view(&app).rotation, initial.rotation);
 }
 
-/// PNGs of the Vibrations box as the dock draws it (2×): mode 1 of the
+/// PNGs of the Vibrations box as the inspector draws it (2×): mode 1 of the
 /// water example at three phases with its arrows, and at rest without.
 #[tokio::test]
 #[ignore = "Opt-in renders; set RESHIKI_VIB_BOX_EVIDENCE"]
@@ -2538,9 +2588,9 @@ async fn manual_vibration_box_loop_allocations() {
     println!("VIB_LOOP_SUMMARY,second={second},turning={turning}");
 }
 
-/// Whole-window captures of the Vibrations tab in the bottom dock while
-/// water's mode 1 plays with its arrows, paused at one phase: light and
-/// dark, with the box beside the chart (1440 px) and under it (1040 px).
+/// Whole-window captures of the bottom dock in both themes and widths.
+/// The canvas shows water's first mode paused with displacement arrows.
+/// Only the inspector shows an additional independently rotatable box.
 /// Set RESHIKI_DOCK_CAPTURE_DIR, and RESHIKI_UI_QA_SCALE=2 for 2× pixels.
 #[tokio::test]
 #[ignore = "Opt-in captures; set RESHIKI_DOCK_CAPTURE_DIR"]

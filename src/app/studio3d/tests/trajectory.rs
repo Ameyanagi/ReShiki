@@ -41,6 +41,30 @@ fn pick(index: usize) -> Action {
 }
 
 #[test]
+fn queued_trajectory_frames_keep_the_electronic_state_at_the_time_of_queueing() {
+    use super::super::{InputField, InspectorPage};
+    let mut app = imported(WATER);
+    for action in [
+        Action::SelectPage(InspectorPage::Input),
+        Action::InputField(InputField::Charge, "1".into()),
+        Action::InputField(InputField::Multiplicity, "2".into()),
+        Action::BatchAddTrajectory,
+        Action::InputField(InputField::Charge, String::new()),
+        Action::InputField(InputField::Multiplicity, String::new()),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    assert_eq!(studio(&app).batch_queue.len(), 2);
+    for (index, x) in [(0, 0.), (1, 1.)] {
+        let _ = app.studio3d_action(Action::BatchLoadEntry(index));
+        let s = studio(&app);
+        assert!(s.status.contains("Loaded job"), "{}", s.status);
+        assert_eq!(s.structure.atoms[0].xyz[0], x);
+        assert_eq!(s.input.electronic_state(&s.structure), Ok((1, 2)));
+    }
+}
+
+#[test]
 fn annotation_status_copy_and_apply_follow_the_same_water_frame() {
     let mut app = imported(WATER);
     let _ = app.studio3d_action(Action::SetTool(Tool::Measure));
@@ -318,15 +342,17 @@ fn paused_mode_measurement_and_copy_use_displaced_preview_positions() {
     assert!(studio(&app).geometry_readout().unwrap().contains("1.250 Å"));
 }
 
-#[test]
-fn returning_to_working_geometry_keeps_the_ensemble_available_through_edit_and_undo() {
+fn water_ensemble(xyz: &str) -> App {
     use super::super::{
         compute::ComputeTask,
-        ensemble::{ConformerEnsemble, ConformerEntry, format_conformer_multixyz},
+        ensemble::{ConformerEnsemble, ConformerEntry},
     };
-    let mut app = imported(WATER);
+    let mut app = imported(xyz);
     let tab = app.tab.studio3d.as_mut().unwrap();
-    tab.compute_result.as_mut().unwrap().task = ComputeTask::Conformers;
+    let result = tab.compute_result.as_mut().unwrap();
+    result.task = ComputeTask::Conformers;
+    result.executed_backend = "Local Preview · Conformers".into();
+    result.converged = false;
     tab.conformer_ensemble = Some(ConformerEnsemble {
         backend_label: "Local Preview".into(),
         temperature_k: 298.15,
@@ -339,6 +365,7 @@ fn returning_to_working_geometry_keeps_the_ensemble_available_through_edit_and_u
                 rel_kcal: 0.,
                 boltzmann_pct: 80.,
                 rmsd_to_best_ang: 0.,
+                converged: true,
             },
             ConformerEntry {
                 rank: 2,
@@ -346,9 +373,47 @@ fn returning_to_working_geometry_keeps_the_ensemble_available_through_edit_and_u
                 rel_kcal: 0.82,
                 boltzmann_pct: 20.,
                 rmsd_to_best_ang: 0.2,
+                converged: false,
             },
         ],
     });
+    app
+}
+
+#[test]
+fn multi_xyz_preserves_isotopes_and_positions_in_every_conformer() {
+    use super::super::{Structure, ensemble::format_conformer_multixyz};
+    let labelled = WATER.replace("\nO ", "\n18O ").replace("\nH ", "\nD ");
+    let app = water_ensemble(&labelled);
+    let tab = studio(&app);
+    let result = tab.compute_result.as_ref().unwrap();
+    let ensemble = tab.conformer_ensemble.as_ref().unwrap();
+    let text = format_conformer_multixyz(&tab.structure, result, ensemble);
+    let (molecule, reopened) = Structure::parse_multiframe_xyz("conformers.xyz", &text)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        molecule
+            .atoms
+            .iter()
+            .map(|atom| atom.isotope)
+            .collect::<Vec<_>>(),
+        [Some(18), Some(2), Some(2)]
+    );
+    assert_eq!(reopened.len(), result.frames.len());
+    assert!(text.contains("preview strain weights at 298.15 K"));
+    assert!(text.contains("all atoms vs #1"));
+    assert!(text.lines().nth(1).unwrap().ends_with("converged"));
+    assert!(text.lines().nth(6).unwrap().ends_with("step limit reached"));
+    for (before, after) in result.frames.iter().zip(reopened) {
+        assert_eq!(before.coords, after.coords);
+    }
+}
+
+#[test]
+fn returning_to_working_geometry_keeps_the_ensemble_available_through_edit_and_undo() {
+    use super::super::{compute::ComputeTask, ensemble::format_conformer_multixyz};
+    let mut app = water_ensemble(WATER);
     let _ = app.studio3d_action(Action::ScrubTrajectory(1));
     let _ = app.studio3d_action(Action::ReturnToWorkingStructure);
     assert_eq!(

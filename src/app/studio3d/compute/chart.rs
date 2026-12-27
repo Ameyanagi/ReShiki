@@ -8,20 +8,30 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 /// dashed target threshold line, and synchronized active-frame marker.
 pub(in super::super) struct ConvergenceChart<'a> {
     pub result: &'a ComputeResult,
+    /// Studio tab and result revision. The same widget may host a different tab.
+    pub source: (u64, u64),
 }
 
 impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
-    type State = ();
+    type State = crate::app::widgets::PlotCache<((u64, u64), usize)>;
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+        let key = (self.source, self.result.active_frame);
+        vec![state.draw(renderer, theme, bounds.size(), key, |frame| {
+            self.draw_chart(frame, theme, bounds);
+        })]
+    }
+}
+
+impl ConvergenceChart<'_> {
+    fn draw_chart(&self, frame: &mut Frame, theme: &Theme, bounds: Rectangle) {
         let dark = crate::appearance::is_dark(theme);
         let palette = theme.palette();
         let bg = if dark {
@@ -131,7 +141,7 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
         }
 
         if steps.is_empty() {
-            return vec![frame.into_geometry()];
+            return;
         }
 
         let n_max = (steps.len().saturating_sub(1)).max(1) as f32;
@@ -349,7 +359,5 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             ),
             Stroke::default().with_width(1.0).with_color(grid),
         );
-
-        vec![frame.into_geometry()]
     }
 }

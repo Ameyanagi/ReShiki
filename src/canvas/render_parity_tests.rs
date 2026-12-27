@@ -1337,6 +1337,61 @@ async fn windows_half_pixel_bond_edges_keep_their_contrast() {
 }
 
 #[tokio::test]
+async fn extending_a_bond_keeps_the_free_tip_round_on_the_canvas() {
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+            .await
+            .expect("Software renderer");
+    let bounds = Rectangle::with_size(iced::Size::new(96., 96.));
+    let camera = Camera {
+        center: World::default(),
+        zoom: 24.,
+    };
+    let mut render = |doc: &Document| {
+        renderer.reset(bounds);
+        let mut frame = layered::Frame::new(&renderer, bounds.size());
+        draw_primitives(
+            &mut frame,
+            &reshiki::scene::primitives(doc),
+            camera,
+            bounds,
+            0.,
+        );
+        for geometry in frame.finish() {
+            renderer.draw_geometry(geometry);
+        }
+        Headless::screenshot(&mut renderer, iced::Size::new(96, 96), 1., Color::WHITE)
+    };
+    for color in [
+        reshiki::palette::Color::Ink,
+        reshiki::palette::Color::Custom([26, 85, 185]),
+    ] {
+        let mut doc = Document::default();
+        let tip = doc.add_atom("C", World::default());
+        let joint = doc.add_atom("C", World::new(42., 0.));
+        doc.add_bond(tip, joint, 1, "plain");
+        doc.bonds[0].color = color;
+        let isolated = render(&doc);
+        let next = doc.add_atom("C", World::new(63., 36.373));
+        doc.add_bond(joint, next, 1, "plain");
+        let chain = render(&doc);
+        let r = doc.drawing_style.line_width() * camera.zoom * 0.5;
+        let ink = |pixels: &[u8], dx: f32, dy: f32| {
+            let x = (48. + dx * r) as usize;
+            let y = (48. + dy * r) as usize;
+            pixels[(y * 96 + x) * 4] < 100
+        };
+        for pixels in [&isolated, &chain] {
+            assert!(ink(pixels, -0.75, 0.), "the tip reaches past the atom");
+            assert!(
+                !ink(pixels, -0.85, 0.85),
+                "the corner of a square cap stays clear"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn fill_only_paths_keep_their_edges_clear_with_a_minimum_preview_stroke() {
     let mut renderer =
         <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))

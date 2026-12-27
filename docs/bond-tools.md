@@ -22,6 +22,8 @@ Draw a single P–Lu bond, select the bond, and check **Dative · P → Lu** in 
 
 For repeated contacts, choose **Coordination (solid)** in the bond palette. With one recognized coordination metal the other atom is the donor, even if you draw from the metal. Otherwise the first atom is the donor. In 3D Studio, select the two bonded atoms with Shift and use **Dative** under **Build → Selection**.
 
+When you attach **PMe₃** to a metal in Studio, the phosphorus donates to the metal. For a molecular file with a single P–metal bond and three other single bonds at neutral phosphorus, **Send to 2D** offers a choice. **Use dative** changes the listed contacts in Studio and keeps the hydrogen count in the drawing. One **Undo** in Studio restores all those single bonds. **Keep single** leaves the contacts as entered and lets the drawing infer hydrogens from the covalent bonds. Use **Cancel** to review individual contacts under **Build → Selection**.
+
 When Studio builds a model from a flat drawing, an ordinary single bond between a phosphine and a metal can add an extra hydrogen to phosphorus. Checking **Dative** removes that inferred hydrogen in the same edit. **Undo** restores both the bond and the hydrogen. Studio keeps hydrogens you drew or specified, protected hydrogens and those from a previously saved model. If you already have a model, check the hydrogens before saving.
 
 ## Workflow

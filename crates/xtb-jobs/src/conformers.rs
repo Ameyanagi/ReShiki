@@ -9,7 +9,7 @@ pub use export::{RankedConformer, export_name, ranked_trajectory, xyz, xyz_with_
 mod rows;
 #[cfg(not(target_arch = "wasm32"))]
 pub use rows::trajectory_alignment;
-pub use rows::{RowStatistics, populations, trajectory_rows};
+pub use rows::{RowStatistics, TrajectoryTable, populations, trajectory_rows, trajectory_table};
 #[cfg(not(target_arch = "wasm32"))]
 mod pipeline;
 #[cfg(not(target_arch = "wasm32"))]

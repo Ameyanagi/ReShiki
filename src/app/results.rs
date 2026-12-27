@@ -432,6 +432,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ToggleLabels
                 | Action::LabelMode(..)
                 | Action::LabelMenu(..)
+                | Action::Moving(..)
+                | Action::Resizing(..)
                 | Action::Move(..)
                 | Action::Resize(..)
                 | Action::ResetPosition
@@ -576,7 +578,7 @@ fn completion(message: &Message) -> Option<Completion> {
             match action {
                 Action::ImportedFile(..)
                 | Action::ImportedReferenceOverlay(..)
-                | Action::ExportedAnimation(..)
+                | Action::ExportFinished(..)
                 | Action::ImportedNebProduct(..)
                 | Action::EnsembleFinished(..)
                 | Action::HpcSubmitted(..)
@@ -602,6 +604,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::OpenLinkedFromSelection
                 | Action::OpenLinkedModel(_)
                 | Action::SendTo2d
+                | Action::SendWithPhosphines { .. }
                 | Action::OpenHelp
                 | Action::Undo
                 | Action::Redo
@@ -787,11 +790,27 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SaveActiveInput
                 | Action::SaveInputBundle
                 | Action::SetSterimolFromSelection
+                | Action::UnpinSterimolAxis
                 | Action::SwapSterimolAxis
                 | Action::ToggleSterimolAxes
                 | Action::SetBuriedCenterAtom(..)
+                | Action::UnpinBuriedCenter
+                | Action::ToggleBuriedVolume
+                | Action::AlignBuriedVolume
                 | Action::SetBuriedRadius(..)
+                | Action::SlideBuriedRadius(..)
                 | Action::ToggleBuriedIncludeH
+                | Action::PickBuried(..)
+                | Action::UseBuriedSelection
+                | Action::ExcludeBuriedPicks(..)
+                | Action::ResetBuriedPicks
+                | Action::SetSolidAngleMode(..)
+                | Action::ToggleSolidShadow
+                | Action::AlignSolidAngle { .. }
+                | Action::ToggleTolmanCone
+                | Action::AlignTolmanCone
+                | Action::SetTolmanObserved(..)
+                | Action::SetTolmanMode(..)
                 | Action::SnapshotReferenceOverlay
                 | Action::ImportReferenceOverlay
                 | Action::SetReferenceFromFrame0
@@ -887,7 +906,9 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Printing(action) => {
             use super::printing::Action;
             match action {
-                Action::Prepared(..) | Action::Finished(..) => Some(Completion::Printing),
+                Action::InvalidSnapshot(..) | Action::Prepared(..) | Action::Finished(..) => {
+                    Some(Completion::Printing)
+                }
                 Action::Start(..) => None,
             }
         }

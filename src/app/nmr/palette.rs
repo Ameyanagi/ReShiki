@@ -159,6 +159,7 @@ impl State {
 #[derive(Clone, Copy)]
 struct Gesture {
     resize: bool,
+    moved: bool,
     press: Point,
     original: Rectangle,
     finger: Option<touch::Finger>,
@@ -332,13 +333,14 @@ impl Widget<Message, Theme, Renderer> for Palette<'_> {
                 }
                 state.gesture = Some(Gesture {
                     resize,
+                    moved: false,
                     press,
                     original: rect,
                     finger,
                 });
             }
         }
-        if let Some(gesture) = state.gesture {
+        if let Some(gesture) = &mut state.gesture {
             let point = match event {
                 Event::Mouse(mouse::Event::CursorMoved { position })
                     if gesture.finger.is_none() =>
@@ -356,17 +358,6 @@ impl Widget<Message, Theme, Renderer> for Palette<'_> {
                 ) if gesture.finger == Some(*id) => Some(*position),
                 _ => None,
             };
-            if let Some(point) = point {
-                let delta = point - gesture.press;
-                shell.publish(Message::Nmr(if gesture.resize {
-                    Action::Resize(Size::new(
-                        gesture.original.width + delta.x,
-                        gesture.original.height + delta.y,
-                    ))
-                } else {
-                    Action::Move(gesture.original.position() + delta)
-                }));
-            }
             let finished = match event {
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     gesture.finger.is_none()
@@ -377,6 +368,34 @@ impl Widget<Message, Theme, Renderer> for Palette<'_> {
                 Event::Window(iced::window::Event::Unfocused) => true,
                 _ => false,
             };
+            if let Some(point) = point {
+                let delta = point - gesture.press;
+                let action = if gesture.resize {
+                    let size = Size::new(
+                        gesture.original.width + delta.x,
+                        gesture.original.height + delta.y,
+                    );
+                    if finished {
+                        Action::Resize(size)
+                    } else {
+                        Action::Resizing(size)
+                    }
+                } else {
+                    let position = gesture.original.position() + delta;
+                    if finished {
+                        Action::Move(position)
+                    } else {
+                        Action::Moving(position)
+                    }
+                };
+                gesture.moved = true;
+                shell.publish(Message::Nmr(action));
+            } else if finished && gesture.moved {
+                // Focus or touch loss has no final coordinate.
+                shell.publish(Message::Accessibility(
+                    crate::app::accessibility::Action::Refresh,
+                ));
+            }
             if finished {
                 state.gesture = None;
             }

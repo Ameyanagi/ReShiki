@@ -278,17 +278,30 @@ drawing reverses the update in one step. If you selected another molecule
 while Studio was open, the drawing selects the updated molecule and
 brings it into view.
 
+When you send a molecule to a drawing, ReShiki saves its Studio atom
+numbers in the `.rsk` file. **Edit in 3D** restores those numbers, including
+hydrogens folded into 2D labels. Calculations keep their own frame order.
+Older drawings without this mapping open in calculation order.
+
 If you froze atoms or set a distance, angle or dihedral constraint, save
 the **Studio file** as well. **Send to 2D** and **Update 2D model** keep
 the coordinates in the drawing. Reopen the Studio file to continue with
 the same frozen atoms and constraints. Studio shows a reminder next to
 the transfer button and again in the drawing after a successful transfer.
+When the first placement names a blank drawing, **Undo** also restores
+its original title. **Redo** brings back the molecule and its title.
 
 ![Save reminder beside Update 2D model](images/studio-transfer-reminder/both-update.png)
 
 If you change the model style, lighting or rotation in the drawing,
 Studio keeps those choices when you send geometry back. Changing a
 setting in Studio updates that setting in the drawing.
+
+The drawing’s input-file dialog identifies new or edited Studio coordinates
+as **3D Studio geometry** unless they match a saved xTB optimization or
+conformer search result.
+Changing only the view preserves the previous source. A force field saved
+for regenerating the model does not identify how Studio obtained its coordinates.
 
 If you undo the first update in the drawing, Studio shows **Send 2D copy**
 while the linked model is missing. Redo in the drawing restores the link
@@ -373,6 +386,11 @@ Mac) and scroll to change the placement depth. Each Studio tab remembers
 its own depth until you edit the structure.
 
 Use the **+** and **−** controls in the inspector to open or close sections.
+
+In **Measure & modify**, pick two, three or four atoms to edit a bond
+length, angle or dihedral. Picking the same atoms in reverse order selects
+the same coordinate. **Add scan** replaces a freeze on that coordinate.
+Freezing it again replaces the scan. **Undo** restores the previous setting.
 
 In the browser, **Clean** and **Local Preview** keep the cell and frozen
 atoms fixed. You can cancel while they run. Use the desktop app for
@@ -470,7 +488,11 @@ For **η⁵-Cp** or **bpy**, click a metal to attach the ligand or empty space
 to place it separately. The preview shows why a fragment cannot attach.
 An empty-space click near an ineligible atom places the fragment separately.
 Bound Cp uses five metal contacts as in the ferrocene preset. Bipyridine uses two
-nitrogen-to-metal dative bonds. These templates give starting geometries.
+nitrogen-to-metal dative bonds. Attaching **PMe₃** through its phosphorus
+to a metal in the same cell creates a solid [coordination bond](bond-tools.md#show-a-coordination-bond-as-a-solid-line).
+For molecular files with single P–metal bonds, **Send to 2D** offers
+**Use dative** when a neutral phosphine's hydrogen count could change.
+These templates give starting geometries.
 Attaching an element or fragment to a metal, including a metal ion, has
 no fixed coordination cap. Automatic hydrogen completion skips metals.
 When you attach a fragment to a metal, Studio checks for overlaps with
@@ -504,6 +526,25 @@ frame. **Save** and **Send to 2D** use the working structure. Choose
 **Apply this frame** (or **Apply this image** for NEB) to use the preview
 for editing, or **Return to working structure** to leave it unchanged.
 After aligning frames, apply the frame again to use the aligned coordinates.
+Outside **Compute**, the energy badge appears only when the selected result
+matches the working geometry. If it differs, **Analyze** and the working
+structure section of **Input** let you apply the selected frame directly.
+Descriptors use the working coordinates. **Minimum cone** starts from
+those coordinates and previews a separate ligand conformation.
+
+After a conformer search, select another row in **Compute** and choose
+**Compare vs #1**. The overlay and RMSD follow the selected conformer as
+you step through the rows. The table and overlay compare heavy atoms when
+there are at least two, otherwise all atoms. The frame summary always
+compares all atoms with conformer #1, so hydrogen positions can change its
+RMSD even when the heavy atoms coincide. **Hide overlay** ends the comparison
+and leaves the working structure and the reference in **Analyze** unchanged.
+
+A star beside a rank marks a relaxation that reached the step limit before
+converging. **Local Preview** uses approximate strain energies for the
+weights. **Export multi-XYZ** preserves isotope labels and identifies the
+RMSD reference, temperature, engine and convergence status for each conformer.
+
 To keep the whole trajectory, use **Input → Export trajectory (.xyz)**.
 The export includes available cell vectors, isotope labels, energies and forces.
 
@@ -538,6 +579,14 @@ The ghost shows the nearest copy of each reference site. For molecules,
 choose a reference without a unit cell to fit the two poses by rotation
 and translation. Hiding hydrogens also hides their bonds in the ghost.
 
+On desktop and in the browser, choose **Load file…** to compare a
+structure without changing where **Save** writes. For a CIF, select the
+block to compare. **Use crystal as reference** keeps the cell in Periodic
+mode. **Use isolated molecule** extracts the largest finite molecule in
+Molecule mode. If the atoms do not match, the previous reference stays
+in place and you can choose another block. The comparison reference
+stays in this tab. Keep its source file to reload it later.
+
 **Export GIF** and **PNG sequence** in Analyze keep the same camera scale
 throughout the animation. For vibrations, choose the mode and amplitude in
 Compute first. Longer trajectories use 60 evenly spaced frames, including
@@ -568,6 +617,175 @@ For **Cleave (hkl) slab**, enter three integer Miller indices with at
 least one nonzero value, 1 to 12 layers and 4 to 30 Å of vacuum.
 On a bulk crystal, **Vacuum** adds space along c and cuts the bonds
 across the faces you separate.
+
+### Visualize buried volume
+
+Open **Analyze → Molecular & Steric Descriptors → Buried Volume**.
+Select an atom in the viewport to center the sphere. With several atoms
+selected, the first pick sets the center. With no selection, Studio uses
+the first metal atom or, if there is no metal, the first atom. Choose
+**Pin selected atom** to keep that center while inspecting other atoms.
+Clearing a measurement or deselecting atoms keeps a pinned center.
+Choose **Unpin center** to follow the selection again. The Sterimol axis
+has its own **Pin selected pair** and **Unpin axis** controls.
+
+- Adjust the sphere radius from 2 to 6 Å with the slider or use **−** and
+  **+** for 0.1 Å steps. The initial radius is 3.5 Å. **Include H** controls
+  whether hydrogen contributes to the calculation, independently of the
+  viewport’s hydrogen display.
+- To inspect one ligand, start with the metal as the center. Choose
+  **Pick ligand**, then click any atom of that ligand or enter its atom
+  number. Studio follows the bonds up to the center and other metals.
+  Click again to remove the group or click another ligand to add it.
+  **Pick atom** lets you refine the set one atom at a time. **Done** or
+  **Esc** ends picking and keeps the filter.
+- **Include only** counts the picked sites. **Exclude** counts the other
+  sites. Choose either before or after picking. Removing the last pick
+  temporarily restores all surrounding atoms. The center and rule stay
+  fixed until you finish picking. **Done** with no picks or **Reset**
+  restores the previous center rule.
+- The filter applies to all periodic images of a site. Turning off
+  **Include H** hides H from the filter list and rings without forgetting
+  the picks. **Add H** leaves newly added hydrogens unpicked. With
+  **Include H** on, these new sites contribute in **Exclude** mode and
+  are skipped in **Include only** mode.
+- To reuse a selection, including one made with Smart Select, choose
+  **Use selection**. A pinned center or an existing filter keeps its center.
+  Otherwise, Studio uses the first pick if it is a metal, the only selected
+  metal, or the single metal bonded to the selected ligand. If this changes
+  the center, the button shows a note below it. For a bridging ligand, an ambiguous
+  selection or an unbonded ligand, pin the intended center first. In a
+  molecule without metals, the first selected atom remains the center.
+- **Buried** is the percentage of the sphere occupied by neighboring atoms.
+  **Free** is the remaining percentage. Studio uses van der Waals radii
+  scaled by 1.17, excludes the center atom and includes nearby periodic
+  images in a crystal. Overlaps count once. All three steric analyses use
+  the same Bondi-based table. Elements missing from the table use 1.90 Å
+  before scaling. Only buried volume applies the 1.17 multiplier.
+- The map looks through the sphere. Dark blue indicates an empty path and
+  yellow a fully occupied path. The four percentages measure the occupied
+  volume within each quadrant. Paths near the rim are shorter, so averaging
+  pixel colors does not give the volume percentage.
+- Turn on **3D volume** to see the occupied region in amber inside the teal
+  sphere. The near side tints atoms and bonds inside it. Parts sticking out
+  toward you keep their original colors. Solid curves mark the near side
+  and dashed curves mark the far side. **Match map** turns on the overlay
+  and aligns the camera with the map. Orbit to inspect the shape from other
+  angles. The quadrant labels stay fixed as you rotate. Use **Fit** to bring
+  the sphere back into view.
+
+While you drag the radius slider, the map and percentages update at each
+step. The sphere and model stay at full detail as you rotate the view or
+adjust the radius. These controls leave the structure and its Undo history
+unchanged.
+
+The map faces away from the average direction of nearby atoms. Changing the
+center, filters, radius or hydrogen setting can change this direction. Choose
+**Match map** again to align with the new map. The overlay is a viewing
+aid on the Analyze tab and is omitted from the 2D drawing and exports.
+
+### Measure the solid angle
+
+Choose **Solid angle** beside **Buried volume** in the same panel.
+Both views share the center, ligand or atom picks and **Include H**.
+For one ligand, use the metal as center, choose **Pick ligand** and click
+a site on that ligand. Choose **Include only**, then **Done**.
+
+- **Ω** measures the directions blocked by the included atoms in steradians.
+  **Blocked (%G)** is 100 × Ω / (4π). **Open** is the rest of the sphere.
+  Overlapping shadows count once. Gaps between arms stay open.
+- **Equiv. cone** gives the full opening angle of a circular cone with
+  this same solid angle. It describes how much is covered. It does not
+  give an enclosing cone or a Tolman estimate.
+- The two equal-area disks show the front and back hemispheres. Amber marks
+  blocked directions and blue marks open directions. **View front** or
+  **View back** turns on **3D shadow** and aligns the camera. Orbit to
+  inspect the near hemisphere. The 3.5 Å display sphere sets the size of
+  the overlay only. Even an atom beyond it casts a shadow.
+- Studio uses the current coordinates, unscaled Bondi-based radii and
+  explicit hydrogens when **Include H** is on. It includes the donor and omits the
+  center. For a periodic molecule it follows the bonds of the center’s
+  finite complex across cell boundaries. Isolate a molecule first for an
+  extended network. If the center is inside another atom’s van der Waals
+  sphere, select a different center or exclude that atom.
+- Studio integrates the exposed boundaries of the atom shadows on a unit
+  sphere. Map resolution does not affect the numbers. Radius conventions
+  vary between programs. Match them when comparing results with
+  [Solid-G](https://xray.chem.wisc.edu/solid-g/) or
+  [MORFEUS](https://digital-chemistry-laboratory.github.io/morfeus/solid_angle.html).
+
+### Measure a phosphorus ligand’s cone angle
+
+Open **Analyze → Molecular & Steric Descriptors → Tolman cone angle** in
+a structure containing phosphorus. If there are several donors, select
+one P atom or use **Pick ligand** in Buried Volume to isolate a phosphine.
+Studio needs three separate substituents attached to P by single bonds.
+Rings within one arm are fine. Linked arms and extended periodic networks
+do not have three independent half-angles.
+
+- **Current geometry** measures the working structure as drawn or imported.
+  This is the default. To measure a computed result, apply its frame first.
+- **Minimum cone** rotates the three substituents about the P–X bonds and
+  searches single bonds within each arm. It keeps rings rigid and preserves
+  bond lengths, bond angles and the M–P axis. The result shows the smallest
+  angle sampled and the change from the current geometry. A rigid ligand
+  gives the same angle in both modes.
+- **Standard 2.28 Å** places a virtual metal on the M–P axis, 2.28 Å from
+  phosphorus. **M–P** uses the metal position in your structure. Neither
+  option moves any atom. For a free phosphine, Studio estimates the axis
+  from the sum of the three unit bond vectors pointing away from P. For an
+  import missing an M–P bond, select the metal and P together to set the axis.
+- **3D cone** shows the angle on the molecule. The three amber spheres
+  show one limiting atom per arm. More than one atom on the same arm
+  can give the same angle. When half-angles differ by less than
+  0.000007°, Studio uses the higher atom number for the marker and keeps
+  the widest angle for the calculation. Each dot marks a point of tangency.
+  **Side view** aligns the axis vertically and puts the
+  first contact in the screen plane. The other contacts may overlap in
+  projection. Orbit to see them separately.
+- In both modes, for each arm Studio finds
+  the widest tangent from the apex to any atom’s van der Waals sphere.
+  It doubles the mean of the three half-angles, following
+  [Tolman’s equation 2](https://doi.org/10.1021/cr60307a002).
+  An asymmetric arm can project beyond that average cone.
+- Each arm uses its full set of atoms, including explicit H, and unscaled
+  Bondi-based radii. Ligand picks can choose the donor. The sphere radius affects
+  only buried volume. **Include H** affects buried volume and solid angle.
+  The Tolman estimate always includes explicit H. Add missing hydrogens
+  before comparing ligands. The card shows how many H atoms were included,
+  even when other atoms determine the angles.
+- Newly placed PMe₃ groups use tetrahedral methyl hydrogens staggered about
+  each P–C bond. Saved and imported coordinates stay as supplied. To compare
+  an older structure, check the hydrogen positions as well as the M–P distance.
+
+#### Inspect the minimum
+
+When the search finds a smaller cone, **3D cone** shows the rotated
+ligand and its contact atoms. Orbit, measure or use **Side view** to
+inspect it. Selecting atoms or clearing the selection keeps the same P
+and metal axis, even when another P is part of the measurement. To change
+sites, choose **Current geometry** or hide **3D cone**, then select the new
+P or metal–P pair. You can also change the **Pick ligand** filter.
+
+Right-click and choose **Copy preview XYZ** to copy the visible coordinates
+as text. Use **Ctrl+C** (**⌘C** on macOS) to copy the same pose for pasting
+into another Studio tab. Clear the selection first to copy the whole model.
+**Save**, **Send to 2D**, input export and the other descriptors continue
+to use the working structure. The search leaves the Undo history intact.
+
+The search compares combinations of all three P–X rotations, adjusts
+internal torsions, then refines the angles on progressively finer grids.
+It checks the selected ligand alone, including the phosphorus. To reject
+overlap, a pair may approach to 85% of the sum of its van der Waals
+radii. A pair already closer may not move closer still. This cutoff is a
+Studio modeling choice. It does not scale the radii used for the cone
+angle. The search excludes other ligands and the metal from this clash
+check and supports up to 240 atoms across the three arms.
+
+**Minimum cone** estimates a geometric minimum. It does not minimize
+energy or guarantee a global minimum. Flexible ligands, differences in
+coordinates and the choice of radii can all affect comparisons with
+tabulated angles.
 
 ### Put the vacuum above a slab
 
@@ -951,6 +1169,10 @@ determine the electron count without POTCAR data. Check the charges on
 imported structures before exporting.
 
 To export a path, capture a reactant and product in **Compute → NEB / TS**.
+Use **Load product…** on desktop or in the browser to read a product
+from a separate structure file. This keeps the working molecule and its
+save destination intact. **Save** remembers the NEB task and leaves out
+the endpoints. Keep a separate copy of each structure to reopen the path.
 Choose **VASP** or **QE** in **Input** and select **NEB path**.
 Check the atom order and use the same cell and net charge at both ends.
 Studio keeps a hop from fractional x = 0.25 to 1.25, even though the two
@@ -980,6 +1202,18 @@ With an empty queue, a QE path uses `neb.x -inp` with the saved path
 filename. A single structure uses `pw.x`. Adding a structure or individual
 images to the queue switches the script to separate jobs. Choose **Clear**
 in the queue to target the captured path again.
+
+For Gaussian, ORCA and GAMESS, set **Charge** and **Multiplicity** before
+choosing **+ Current**, **+ Frames** or **+ Images**. Each job keeps those
+values. A blank field stays on **Auto** for that structure. The current
+method, basis and resource settings apply to the whole batch. Select a job
+to load its structure and electronic state. To change a queued job, remove
+it and add the revised version.
+
+On desktop, choose **Export project…** to save the queued jobs. Studio
+checks every input and destination first. If a numbered job folder or
+`submit_batch.sh` already exists, choose another folder. Saving the Studio
+document does not save the queue.
 
 Save the inputs and supply the pseudopotentials on the machine that will
 run the calculation. Studio disables direct SSH submission for VASP and QE

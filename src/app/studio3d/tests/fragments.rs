@@ -249,6 +249,38 @@ fn carbon_substituents_keep_their_geometry_and_bond_orders_with_or_without_a_par
 }
 
 #[test]
+fn pme3_places_each_methyl_tetrahedrally_about_its_own_pc_bond() {
+    let tetrahedral = (-1_f64 / 3.).acos().to_degrees();
+    for attached in [false, true] {
+        let mut s = Structure::empty();
+        let ru = attached.then(|| s.add_atom("Ru", [0.; 3], None));
+        let p = s.attach_fragment(ru, FragmentKind::PMe3);
+        assert_eq!(s.atoms.len(), p + 13);
+        assert_eq!(s.atoms[p].element, "P");
+        for c in [p + 1, p + 5, p + 9] {
+            assert_eq!(s.atoms[c].element, "C");
+            assert!((s.measure_distance(p, c).unwrap() - 0.82_f64.hypot(1.65)).abs() < 1e-8);
+            if let Some(m) = ru {
+                let anti = s.measure_dihedral_deg(m, p, c, c + 1).unwrap().abs();
+                assert!((anti - 180.).abs() < 1e-6);
+            }
+            for h in c + 1..=c + 3 {
+                assert_eq!(s.atoms[h].element, "H");
+                assert!((s.measure_distance(c, h).unwrap() - 1.09).abs() < 1e-8);
+                for other in std::iter::once(p).chain(c + 1..h) {
+                    let angle = s.measure_angle_deg(other, c, h).unwrap();
+                    assert!(
+                        (angle - tetrahedral).abs() < 1e-6,
+                        "{other}–{c}–{h}: {angle}°"
+                    );
+                }
+            }
+        }
+        assert!(s.steric_clashes().is_empty());
+    }
+}
+
+#[test]
 fn nitro_has_balanced_charges_and_no_hydroxyl() {
     let mut s = Structure::empty();
     let n = s.attach_fragment(None, FragmentKind::Nitro);

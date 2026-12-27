@@ -221,7 +221,6 @@ impl SelectionBox {
         ]
     }
 
-    #[cfg(test)]
     pub(super) fn drawn_edge_centers(self) -> [Point; 4] {
         self.edge_grips()
     }

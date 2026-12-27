@@ -53,6 +53,15 @@ pub struct State {
     pub editor: Option<Editor>,
     pub active: usize,
     pub fit: Option<Option<usize>>,
+    overflow: std::cell::RefCell<Option<Overflow>>,
+}
+
+struct Overflow {
+    epoch: u64,
+    revision: u64,
+    labels: u64,
+    layout: Layout,
+    count: usize,
 }
 pub struct Editor {
     original: Option<Layout>,
@@ -487,6 +496,30 @@ impl App {
         .into()
     }
 
+    // Both page views report overflow for the applied layout. Typing in a
+    // draft or navigating a page does not change any of the drawing's marks.
+    fn page_overflow(&self, layout: &Layout) -> usize {
+        let tab = &self.tab;
+        let mut overflow = tab.pages.overflow.borrow_mut();
+        if let Some(entry) = overflow.as_ref()
+            && entry.epoch == tab.file_epoch
+            && entry.revision == tab.revision
+            && entry.labels == tab.label_generation
+            && entry.layout == *layout
+        {
+            return entry.count;
+        }
+        let count = layout.overflow(&tab.doc);
+        *overflow = Some(Overflow {
+            epoch: tab.file_epoch,
+            revision: tab.revision,
+            labels: tab.label_generation,
+            layout: layout.clone(),
+            count,
+        });
+        count
+    }
+
     fn pages_overview(&self) -> Element<'_, Message> {
         let mut body = column![text("Publication pages").size(17)].spacing(14);
         if let Some(layout) = &self.tab.doc.page_layout {
@@ -551,7 +584,7 @@ impl App {
             if reshiki::printing::available() {
                 body = body.push(self.page_print_controls());
             }
-            let overflow = layout.overflow(&self.tab.doc);
+            let overflow = self.page_overflow(layout);
             if overflow > 0 {
                 body = body.push(overflow_warning(overflow));
             }
@@ -740,7 +773,7 @@ impl App {
             if reshiki::printing::available() {
                 body = body.push(self.page_print_controls());
             }
-            let overflow = layout.overflow(&self.tab.doc);
+            let overflow = self.page_overflow(layout);
             if overflow > 0 {
                 body = body.push(overflow_warning(overflow));
             }

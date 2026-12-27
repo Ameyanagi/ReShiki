@@ -2038,7 +2038,7 @@ impl super::App {
                 if self.frames_import.is_some() || !self.frames_queue.is_empty() {
                     self.frames_queue.push_back((path, *file));
                 } else {
-                    self.ask_frames_import(path, *file);
+                    return self.ask_frames_import(path, *file);
                 }
             }
             Ok(Prepared::Studio3d(text)) => {

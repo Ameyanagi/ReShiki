@@ -1,7 +1,8 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
 use super::paper::{
-    CellPlan, ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart, Translation,
+    CellPlan, ContactPlan, EditPlan, FigurePlan, Remainder, SceneGeometryCache, ScenePart,
+    Translation,
 };
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
@@ -34,6 +35,7 @@ pub(super) struct SceneCache {
     object_outlines: Option<Rc<super::markers::Markers>>,
     spectrum_frames: Option<Rc<[super::hit::SpectrumFrame]>>,
     model_frames: Option<Rc<super::hit::ModelFrames>>,
+    pub(super) hit_indicators: Option<Rc<[reshiki::atom_labels::Indicator]>>,
     pub(super) model_hit: Option<(super::World, f32, super::hit::SelectionHit)>,
     turn_model: Option<Option<usize>>,
     model_outline: Option<(u64, SelectionBox)>,
@@ -51,8 +53,9 @@ pub(super) struct SceneCache {
     cycle_hits: HashMap<u64, reshiki::cycles::HitLayout>,
     caption_sizes: Option<(usize, Option<Rc<super::hit::CaptionSizes>>)>,
     bond_target: super::hit::BondTargetCache,
-    /// Keyed by the objects a preview redraws itself.
-    remainder: Option<(Vec<u64>, Option<Rc<ScenePart>>)>,
+    /// A linked edit and a rigid drag can exclude the very same molecule
+    /// but need different paint bands around its model.
+    remainder: Option<(Vec<u64>, bool, Option<Remainder>)>,
     /// The base scene of the objects that move together.
     moved_part: Option<(Vec<u64>, Rc<ScenePart>)>,
     figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
@@ -110,11 +113,15 @@ impl Drop for Frame<'_> {
 
 #[derive(Default)]
 struct NmrCache {
+    ink: Option<nmr::Ink>,
+    #[cfg(test)]
+    ink_builds: usize,
     entry: Option<(NmrKey, Rc<[nmr::Assignment]>)>,
     widths: nmr::WidthMemo,
 }
 
 struct NmrKey {
+    nucleus: reshiki::nmr::Nucleus,
     rows: Vec<(u64, Option<u64>)>,
     mode: nmr::LabelMode,
     camera: [u32; 3],
@@ -149,6 +156,7 @@ impl NmrKey {
 
     fn matches(&self, context: nmr::Context<'_>, camera: Camera, bounds: Rectangle) -> bool {
         self.mode == context.mode
+            && self.nucleus == context.report.nucleus
             && self.camera == Self::camera(camera)
             && self.bounds == Self::bounds(bounds)
             && self.rows.iter().copied().eq(Self::rows(context))
@@ -166,13 +174,22 @@ impl SceneCache {
             self.comparisons += 1;
         }
         let meshes = reshiki::models3d::surface::draw::generation();
-        let changed = self.document.as_ref() != Some(doc) || self.meshes != meshes;
+        // Mesh registration is process-wide. A cube arriving in another tab
+        // cannot change the scene, hit regions or bond targets of a flat drawing.
+        let changed = self.document.as_ref() != Some(doc)
+            || (!doc.models.is_empty() && self.meshes != meshes);
         // Orbital captions affect panel positions and the selection outline.
         let fonts = reshiki::style::font_generation();
         if changed || self.model_fonts != fonts {
+            self.nmr.ink = None;
+            self.nmr.entry = None;
+            if self.model_fonts != fonts {
+                self.nmr.widths = nmr::WidthMemo::default();
+            }
             self.model_fonts = fonts;
             self.model_frames = None;
             self.model_hit = None;
+            self.hit_indicators = None;
             self.model_outline = None;
         }
         if changed {
@@ -207,7 +224,6 @@ impl SceneCache {
             self.whole = false;
             self.copy = None;
             self.guides = None;
-            self.nmr.entry = None;
             self.scissors = None;
             self.foreground_orbital = None;
             self.ring_interiors = None;
@@ -534,13 +550,19 @@ impl SceneCache {
 
     /// The drawing without the sorted `excluded` objects, which a preview
     /// redraws itself; `None` when they cannot be drawn apart.
-    pub fn remainder(&mut self, doc: &Document, excluded: &[u64]) -> Option<Rc<ScenePart>> {
+    pub fn remainder(
+        &mut self,
+        doc: &Document,
+        excluded: &[u64],
+        split_model: bool,
+    ) -> Option<Remainder> {
         self.document(doc);
-        if !matches!(&self.remainder, Some((key, _)) if key == excluded) {
-            let part = ScenePart::remainder(doc, excluded, || self.scene(doc)).map(Rc::new);
-            self.remainder = Some((excluded.to_vec(), part));
+        if !matches!(&self.remainder, Some((key, split, _)) if key == excluded && *split == split_model)
+        {
+            let part = ScenePart::remainder(doc, excluded, split_model, || self.scene(doc));
+            self.remainder = Some((excluded.to_vec(), split_model, part));
         }
-        self.remainder.as_ref().and_then(|(_, part)| part.clone())
+        self.remainder.as_ref()?.2.clone()
     }
 
     pub fn figure_plan(
@@ -666,15 +688,36 @@ impl SceneCache {
             return assignments.clone();
         }
         let key = NmrKey {
+            nucleus: context.report.nucleus,
             rows: NmrKey::rows(context).collect(),
             mode: context.mode,
             camera: NmrKey::camera(camera),
             bounds: NmrKey::bounds(bounds),
         };
-        let assignments: Rc<[nmr::Assignment]> =
-            nmr::memoized_placements(doc, context, camera, bounds, &mut self.nmr.widths).into();
+        let scene = self.scene(doc);
+        let ink = self.nmr.ink.get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.nmr.ink_builds += 1;
+            }
+            nmr::Ink::new(doc, &scene)
+        });
+        let assignments: Rc<[nmr::Assignment]> = ink
+            .placements(context, camera, bounds, &mut self.nmr.widths)
+            .into();
         self.nmr.entry = Some((key, assignments.clone()));
         assignments
+    }
+
+    // A transient drawing owns its geometry, but can share text measurements.
+    pub fn nmr_preview(
+        &mut self,
+        ink: &nmr::Ink,
+        context: nmr::Context<'_>,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Vec<nmr::Assignment> {
+        ink.placements(context, camera, bounds, &mut self.nmr.widths)
     }
 
     pub fn foreground_orbital(&mut self, doc: &Document) -> bool {

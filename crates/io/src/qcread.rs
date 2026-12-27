@@ -434,6 +434,45 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<QcFile, Error> {
     read_with_order(file_name, bytes, &mut excited::OrbitalOrder::default())
 }
 
+/// Probe a complete XYZ trajectory or an SD series of conformers for the
+/// import sheet. On a mismatch the ordinary drawing importer takes over.
+/// A library of unrelated SD records need not be decoded twice.
+pub fn read_conformer_series(file_name: &str, bytes: &[u8]) -> Option<QcFile> {
+    check_file_size(bytes.len()).ok()?;
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let file = match detect(file_name, text)? {
+        Format::Xyz => xyz::read(text).ok()?,
+        Format::Sdf => sdf::read(text, sdf::Records::Conformers).ok()?,
+        _ => return None,
+    };
+    let [job] = file.jobs.as_slice() else {
+        return None;
+    };
+    let [first, rest @ ..] = job.steps.as_slice() else {
+        return None;
+    };
+    if rest.is_empty()
+        || file.warnings.iter().any(|warning| {
+            warning.starts_with("Read the first") || warning.starts_with("The cell is ignored")
+        })
+        || (file.format == Format::Xyz
+            && rest
+                .iter()
+                .any(|s| !same_atomic_state(&s.frame, &first.frame)))
+    {
+        return None;
+    }
+    finish(file).ok()
+}
+
+fn same_atomic_state(a: &Frame, b: &Frame) -> bool {
+    a.numbers == b.numbers
+        && a.isotopes == b.isotopes
+        && a.charge == b.charge
+        && a.multiplicity == b.multiplicity
+}
+
 /// Read an output and attach a matching, same-stem orbital file when available.
 /// The output supplies the calculation provenance, energy and excited states.
 /// A companion must agree with the output's atom order, geometry, electronic
@@ -465,7 +504,7 @@ fn read_with_order(
     let origin = Origin::of(format, file_name, bytes);
     let file = match format {
         Format::Xyz => xyz::read(text)?,
-        Format::Sdf => sdf::read(text)?,
+        Format::Sdf => sdf::read(text, sdf::Records::All)?,
         Format::Molden => molden::read(text, &origin, order)?,
         Format::Fchk => fchk::read(text, &origin, order)?,
         Format::GaussianLog => gaussian::read(text, &origin)?,

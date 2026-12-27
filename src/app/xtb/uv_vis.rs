@@ -160,6 +160,8 @@ pub(crate) struct Chart {
     /// The excited state of each of `figure.bands`.
     pub states: Vec<usize>,
     pub summaries: Vec<String>,
+    /// Spin columns used by both the transition list and the selected state's level diagram.
+    columns: Vec<Column>,
     /// Every state for the list, worked out with the chart, and the widths
     /// of its fixed columns.
     pub rows: Vec<transitions::Row>,
@@ -205,7 +207,7 @@ impl State {
         card_range(from, to).map(Some)
     }
 
-    pub(crate) fn chart(&self, result: &Arc<CalcResult>, columns: &[Column]) -> Arc<Chart> {
+    pub(crate) fn chart(&self, result: &Arc<CalcResult>) -> Arc<Chart> {
         let key = Key {
             result: Arc::downgrade(result),
             energy: self.energy,
@@ -229,12 +231,14 @@ impl State {
         figure.auto_range = typed.is_none();
         (figure.from_nm, figure.to_nm) =
             typed.unwrap_or_else(|| auto_range(&figure.bands, figure.width_ev));
+        let columns = columns(result);
         let summaries = states
             .iter()
-            .map(|&i| summary(&result.excited_states, i, columns))
+            .map(|&i| summary(&result.excited_states, i, &columns))
             .collect();
-        let rows = transitions::rows(&result.excited_states, columns);
+        let rows = transitions::rows(&result.excited_states, &columns);
         let chart = Arc::new(Chart {
+            columns,
             widths: transitions::widths(&rows),
             rows,
             plot: Plot::new(&figure),
@@ -250,8 +254,8 @@ impl State {
 }
 
 /// Plotted transitions: positive energies with a positive oscillator strength.
-fn bands(result: &CalcResult) -> (UvFigure, Vec<usize>) {
-    let (states, bands) = result
+fn plotted(result: &CalcResult) -> impl Iterator<Item = (usize, [f64; 2])> {
+    result
         .excited_states
         .iter()
         .enumerate()
@@ -262,7 +266,10 @@ fn bands(result: &CalcResult) -> (UvFigure, Vec<usize>) {
             (state.energy_ev.is_finite() && state.energy_ev > 0.)
                 .then_some((i, [state.energy_ev, f]))
         })
-        .unzip();
+}
+
+fn bands(result: &CalcResult) -> (UvFigure, Vec<usize>) {
+    let (states, bands) = plotted(result).unzip();
     let figure = UvFigure {
         result: science::result_key(result),
         bands,
@@ -296,12 +303,6 @@ fn kept_text(total: usize) -> String {
         "Shows the strongest {} of {total} transitions",
         UvFigure::MAX_BANDS
     )
-}
-
-/// The capped-picture note for a placed figure, from its calculation.
-pub(crate) fn kept_note(doc: &Document, figure: &UvFigure) -> Option<String> {
-    let (_, stored) = own(doc, figure)?;
-    kept(bands(&stored.result).0.bands).1.map(kept_text)
 }
 
 /// The visible bands and three widths around them, to the nearest 10 nm
@@ -514,13 +515,24 @@ pub(crate) struct Update {
 /// Each result's molecule key, worked out once per result: perceiving the
 /// molecule takes milliseconds, which a view must not spend on every frame.
 #[derive(Default)]
-pub(crate) struct Keys(RefCell<Vec<(Weak<CalcResult>, Option<String>)>>);
+pub(crate) struct Keys {
+    molecules: RefCell<Vec<(Weak<CalcResult>, Option<String>)>>,
+    plotted: RefCell<Option<PlacedBands>>,
+}
+
+/// The stored subset and its truncation note depend only on the immutable
+/// calculation. The drawing's attachment and freshness are checked separately.
+struct PlacedBands {
+    result: Weak<CalcResult>,
+    bands: Vec<[f64; 2]>,
+    total: Option<usize>,
+}
 
 impl Keys {
     /// The key of the molecule the calculation itself was for, from its own
     /// geometry, charge and multiplicity: never the molecule as drawn now.
     pub(crate) fn of(&self, doc: &Document, stored: &Stored) -> Option<String> {
-        let mut keys = self.0.borrow_mut();
+        let mut keys = self.molecules.borrow_mut();
         if let Some((_, key)) = keys
             .iter()
             .find(|(weak, _)| super::is(weak, &stored.result))
@@ -540,7 +552,7 @@ impl Keys {
 /// Whether a placed figure still shows its calculation (with a warning when
 /// its strongest state is off the plot), and the result to update from.
 pub(crate) enum Link {
-    Current(Option<String>),
+    Current(Option<String>, Option<usize>),
     Outdated(&'static str, Option<Update>),
 }
 
@@ -628,10 +640,25 @@ pub(crate) fn link(doc: &Document, figure: &UvFigure, keys: &Keys) -> Link {
             None,
         );
     }
-    if kept(bands(&stored.result).0.bands).0 != figure.bands {
+    let mut cached = keys.plotted.borrow_mut();
+    if cached
+        .as_ref()
+        .is_some_and(|previous| !super::is(&previous.result, &stored.result))
+    {
+        *cached = None;
+    }
+    let source = cached.get_or_insert_with(|| {
+        let (bands, total) = kept(plotted(&stored.result).map(|(_, band)| band).collect());
+        PlacedBands {
+            result: Arc::downgrade(&stored.result),
+            bands,
+            total,
+        }
+    });
+    if source.bands != figure.bands {
         return Link::Outdated("Outdated · the calculation changed", Some(update(stored)));
     }
-    Link::Current(range_warning(figure))
+    Link::Current(range_warning(figure), source.total)
 }
 
 /// The identity of a calculation's own geometry: its perceived graph with
@@ -808,7 +835,7 @@ impl App {
     }
 
     pub(in crate::app::xtb) fn xtb_uv_chart(&self, result: &Arc<CalcResult>) -> Arc<Chart> {
-        self.tab.xtb.uv_vis.chart(result, &columns(result))
+        self.tab.xtb.uv_vis.chart(result)
     }
 
     /// The tab's figure with the drawing's name and the result's method.
@@ -859,7 +886,11 @@ impl App {
                 settings.selected = Some(index);
                 if let Some(shown) = self.xtb_shown() {
                     let result = &shown.stored.result;
-                    let text = summary(&result.excited_states, index, &columns(result));
+                    let text = summary(
+                        &result.excited_states,
+                        index,
+                        &self.xtb_uv_chart(result).columns,
+                    );
                     self.xtb_set_palette_status(StatusKind::Palette, text, false);
                 }
             }

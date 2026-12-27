@@ -7,12 +7,62 @@ use super::icons::{Glyph, Icon};
 use super::workspace::{accessible_command, hover_hint, muted_text, segment, segment_track};
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{
-    Row, Scrollable, Slider, column, container, row, scrollable, slider, text, tooltip,
+    Row, Scrollable, Slider, canvas, column, container, row, scrollable, slider, text, tooltip,
 };
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding, Renderer, Size, Theme};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
+
+/// Keep the last plot in its widget. Iced tracks canvas size, while the
+/// caller identifies the plotted data and any marks drawn into that layer.
+pub(in crate::app) struct PlotCache<K> {
+    key: RefCell<Option<PlotKey<K>>>,
+    geometry: canvas::Cache,
+}
+
+#[derive(PartialEq)]
+struct PlotKey<K> {
+    data: K,
+    palette: iced::theme::Palette,
+    dark: bool,
+    font: &'static str,
+    font_generation: usize,
+}
+
+impl<K> Default for PlotCache<K> {
+    fn default() -> Self {
+        Self {
+            key: RefCell::new(None),
+            geometry: canvas::Cache::new(),
+        }
+    }
+}
+
+impl<K: PartialEq> PlotCache<K> {
+    pub(in crate::app) fn draw(
+        &self,
+        renderer: &Renderer,
+        theme: &Theme,
+        size: Size,
+        data: K,
+        paint: impl FnOnce(&mut canvas::Frame),
+    ) -> canvas::Geometry {
+        let key = PlotKey {
+            data,
+            palette: theme.palette(),
+            dark: crate::appearance::is_dark(theme),
+            font: reshiki::style::ui_font_family(),
+            font_generation: reshiki::style::font_generation(),
+        };
+        if self.key.borrow().as_ref() != Some(&key) {
+            self.key.replace(Some(key));
+            self.geometry.clear();
+        }
+        self.geometry.draw(renderer, size, paint)
+    }
+}
 
 /// Room on the right of scrolled content, so the scrollbar covers nothing.
 pub(in crate::app) const SCROLLBAR_GUTTER: f32 = 12.;
@@ -614,6 +664,45 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn plot_cache_repaints_on_data_marker_theme_size_and_font_changes() {
+        let renderer = renderer().await;
+        let cache = PlotCache::default();
+        let light = Theme::Light;
+        let tinted = Theme::custom(
+            "Tint",
+            iced::theme::Palette {
+                primary: iced::Color::from_rgb8(0, 120, 120),
+                ..light.palette()
+            },
+        );
+        let mut paints = 0;
+        let mut show = |source, marker, theme: &Theme, width| {
+            cache.draw(
+                &renderer,
+                theme,
+                Size::new(width, 106.),
+                (source, marker),
+                |_| paints += 1,
+            );
+            paints
+        };
+        assert_eq!(show(1, 0, &light, 260.), 1);
+        for _ in 0..24 {
+            assert_eq!(show(1, 0, &light, 260.), 1);
+        }
+        assert_eq!(show(1, 1, &light, 260.), 2);
+        assert_eq!(show(2, 1, &light, 260.), 3);
+        assert_eq!(show(2, 1, &tinted, 260.), 4);
+        assert_eq!(show(2, 1, &tinted, 320.), 5);
+        assert_eq!(show(2, 1, &tinted, 320.), 5);
+        // Simulate a fallback font arriving without modifying the process-wide
+        // font registry used by other canvas tests.
+        cache.key.borrow_mut().as_mut().unwrap().font_generation = usize::MAX;
+        assert_eq!(show(2, 1, &tinted, 320.), 6);
+        assert_eq!(show(2, 1, &tinted, 320.), 6);
     }
 
     /// `view`'s accessible controls laid out `width` wide.

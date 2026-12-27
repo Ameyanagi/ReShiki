@@ -184,6 +184,14 @@ impl Atom3 {
         }
     }
 
+    /// Plain XYZ uses a mass prefix, unlike the superscripts in display labels.
+    pub(super) fn xyz_species(&self) -> std::borrow::Cow<'_, str> {
+        match self.isotope {
+            Some(mass) => format!("{mass}{}", self.element).into(),
+            None => self.element.as_str().into(),
+        }
+    }
+
     pub(super) fn display_symbol(&self) -> String {
         display_symbol(&self.element, self.isotope)
     }
@@ -241,6 +249,13 @@ pub(super) struct InternalConstraint {
     pub atoms: Vec<usize>,
     /// `None` = freeze coordinate; `Some((n_steps, step_size))` = 1D relaxed scan.
     pub scan: Option<(u16, f64)>,
+}
+
+impl InternalConstraint {
+    // Reversing the whole pick preserves the coordinate, including a signed dihedral.
+    pub(super) fn matches_coordinate(&self, atoms: &[usize]) -> bool {
+        self.atoms == atoms || self.atoms.iter().rev().eq(atoms)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1291,6 +1306,17 @@ impl Structure {
                 .all(|(a, b)| a.element == b.element)
     }
 
+    /// An in-place substitution can change the element without changing the
+    /// indexed sites. Replacing the whole document resets pins separately.
+    pub(super) fn same_site_positions(&self, other: &Self) -> bool {
+        self.atoms.len() == other.atoms.len()
+            && self
+                .atoms
+                .iter()
+                .zip(&other.atoms)
+                .all(|(a, b)| a.xyz == b.xyz && a.source == b.source)
+    }
+
     /// Blank standalone 3D workspace ready for building from scratch or loading a preset.
     pub(super) fn empty() -> Self {
         Self {
@@ -1421,8 +1447,16 @@ impl Structure {
         ((hi - lo) * height >= minimum).then_some(((top + hi) * 0.5).rem_euclid(1.0))
     }
 
+    /// Read a calculation frame without changing its index order.
     pub(super) fn from_document_model(doc: &Document, model_index: usize) -> Option<Self> {
-        let model = doc.models.get(model_index)?;
+        Self::read_model(doc, doc.models.get(model_index)?, &[])
+    }
+
+    pub(super) fn from_linked_model(doc: &Document, model: &Model3d) -> Option<Self> {
+        Self::read_model(doc, model, &model.studio_atom_order)
+    }
+
+    fn read_model(doc: &Document, model: &Model3d, frame_to_studio: &[usize]) -> Option<Self> {
         let seed_source = std::cell::LazyCell::new(|| drawing_source(doc));
         let positions = model.frame_positions();
         let sources = model.frame_sources();
@@ -1438,15 +1472,23 @@ impl Structure {
             .map(|s| (s.id, s.label.as_str()))
             .collect();
         let mut atoms = Vec::with_capacity(positions.len());
-        let mut slot_to_frame: Vec<Option<usize>> = vec![None; total_slots];
-        for (frame_idx, pos) in positions.iter().enumerate() {
+        let mut slot_to_site: Vec<Option<usize>> = vec![None; total_slots];
+        // Read the same slots as the calculation, but rebuild all references
+        // (including folded hydrogen parents) in the editor's atom order.
+        let mut studio_to_frame = vec![0; frame_to_studio.len()];
+        for (frame, &site) in frame_to_studio.iter().enumerate() {
+            *studio_to_frame.get_mut(site)? = frame;
+        }
+        for site in 0..positions.len() {
+            let frame_idx = studio_to_frame.get(site).copied().unwrap_or(site);
+            let pos = positions.get(frame_idx)?;
             let slot_idx = model
                 .frame_atom_order
                 .get(frame_idx)
                 .copied()
                 .unwrap_or(frame_idx);
-            if let Some(entry) = slot_to_frame.get_mut(slot_idx) {
-                *entry = Some(frame_idx);
+            if let Some(entry) = slot_to_site.get_mut(slot_idx) {
+                *entry = Some(site);
             }
             let source = sources.get(frame_idx).copied().flatten();
             let doc_atom = source.and_then(|id| by_id.get(&id).copied());
@@ -1490,12 +1532,12 @@ impl Structure {
             });
         }
 
-        let source_to_frame: BTreeMap<u64, usize> = atoms
+        let source_to_site: BTreeMap<u64, usize> = atoms
             .iter()
             .enumerate()
             .filter_map(|(idx, atom)| atom.source.map(|id| (id, idx)))
             .collect();
-        let mut bonds = bonds_from_drawing(doc, &source_to_frame);
+        let mut bonds = bonds_from_drawing(doc, &source_to_site);
         let parent_slots = std::cell::LazyCell::new(|| {
             model
                 .atoms
@@ -1507,15 +1549,15 @@ impl Structure {
         for (h_offset, h) in model.hydrogens.iter().enumerate() {
             let h_slot = model.atoms.len() + h_offset;
             let parent_slot = parent_slots.get(&h.parent).copied();
-            if let (Some(p_slot), Some(h_frame)) =
-                (parent_slot, slot_to_frame.get(h_slot).copied().flatten())
-                && let Some(p_frame) = slot_to_frame.get(p_slot).copied().flatten()
-                && p_frame != h_frame
+            if let (Some(p_slot), Some(h_site)) =
+                (parent_slot, slot_to_site.get(h_slot).copied().flatten())
+                && let Some(p_site) = slot_to_site.get(p_slot).copied().flatten()
+                && p_site != h_site
             {
-                let (lo, hi) = if p_frame < h_frame {
-                    (p_frame, h_frame)
+                let (lo, hi) = if p_site < h_site {
+                    (p_site, h_site)
                 } else {
-                    (h_frame, p_frame)
+                    (h_site, p_site)
                 };
                 bonds.push(Bond3 {
                     a: lo,
@@ -1531,8 +1573,8 @@ impl Structure {
                 .iter()
                 .filter_map(|edge| {
                     Some(ImageBond {
-                        a: *source_to_frame.get(&edge.a)?,
-                        b: *source_to_frame.get(&edge.b)?,
+                        a: *source_to_site.get(&edge.a)?,
+                        b: *source_to_site.get(&edge.b)?,
                         image: edge.image,
                         order: edge.order,
                     })
@@ -1932,6 +1974,15 @@ impl Structure {
     }
 
     /// Whether this structure contains at least one metal atom (organometallic / slab / crystal).
+    // The conformer table, overlay and multi-XYZ use the same RMSD basis.
+    pub(super) fn conformer_heavy_fit(&self) -> bool {
+        self.atoms
+            .iter()
+            .filter(|a| a.element != "H")
+            .nth(1)
+            .is_some()
+    }
+
     pub(super) fn has_metals(&self) -> bool {
         self.atoms.iter().any(|a| is_metal_element(&a.element))
     }
@@ -2488,7 +2539,7 @@ fn convex_hull_faces(pts: &[[f64; 3]], center: [f64; 3]) -> Vec<[[f64; 3]; 3]> {
     faces
 }
 
-fn rotate_around_axis(v: [f64; 3], axis_u: [f64; 3], angle_rad: f64) -> [f64; 3] {
+pub(super) fn rotate_around_axis(v: [f64; 3], axis_u: [f64; 3], angle_rad: f64) -> [f64; 3] {
     let c = angle_rad.cos();
     let s = angle_rad.sin();
     let term1 = scale3(v, c);
@@ -2752,7 +2803,7 @@ pub(super) fn is_metal_element(sym: &str) -> bool {
     )
 }
 
-fn bfs_component(
+pub(super) fn bfs_component(
     adj: &[Vec<usize>],
     start: usize,
     cut_edge: Option<(usize, usize)>,

@@ -23,7 +23,7 @@ pub(super) fn input_page<'a>(
     let endpoints = studio.input_endpoints();
     let source = endpoints.map_or(&studio.structure, |(reactant, _)| reactant);
     let is_periodic = source.cell.is_some();
-    let save_note = "Save keeps the working structure and calculation input setup. Results, trajectories, NEB endpoints, drawing links, HPC and worker settings are excluded.";
+    let save_note = "Save keeps the working structure and calculation input setup. Results, trajectories, overlay references, NEB endpoints, drawing links, the batch queue, HPC and worker settings are excluded.";
     let mut col = column![static_text(
         "studio3d-save-scope",
         save_note,
@@ -109,45 +109,11 @@ pub(super) fn input_page<'a>(
             text(note).size(10.5).style(muted_text),
         ));
     } else {
-        let geometry = if let Some(res) = &studio.compute_result
-            && let Some(k) = res.applied_frame
-        {
-            format!("Working structure (applied {})", res.frame_label(k))
-        } else {
-            "Exporting working structure".into()
-        };
-        let mut row = row![static_text(
-            "studio3d-input-geometry",
-            geometry.clone(),
-            text(geometry)
-                .size(10.5)
-                .style(muted_text)
-                .width(Length::Fill)
-        ),]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        if let Some(res) = &studio.compute_result
-            && studio.has_trajectory()
-            && res.applied_frame != Some(res.active_frame)
-        {
-            let label = format!("Apply {}", res.frame_label(res.active_frame));
-            row = row.push(
-                button(
-                    "studio3d-input-apply",
-                    label.clone(),
-                    text(label).size(10.5),
-                )
-                .padding([3, 9])
-                .style(primary)
-                .on_press(Action::ApplyTrajectoryFrame),
-            );
-        }
-        cfg_col = cfg_col.push(
-            container(row)
-                .width(Length::Fill)
-                .padding([5, 7])
-                .style(notice_surface),
-        );
+        cfg_col = cfg_col.push(super::working_geometry(
+            studio,
+            "input",
+            "Exporting working structure",
+        ));
     }
 
     if is_periodic && inp.format.is_molecular_qc() {
@@ -597,28 +563,47 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
     .spacing(7);
 
     if !studio.batch_queue.is_empty() {
+        let molecular = studio.input.format.is_molecular_qc();
         let mut q_rows = column![].spacing(2);
         for (i, entry) in studio.batch_queue.iter().enumerate() {
             let meta = match (entry.rel_kcal, entry.energy_ev) {
                 (Some(dk), _) => format!("{dk:+.2} kcal/mol · {} at", entry.structure.atoms.len()),
                 (None, Some(e)) => format!("{e:.3} eV · {} at", entry.structure.atoms.len()),
-                (None, None) => format!("{} atoms · {}", entry.structure.atoms.len(), entry.status),
+                (None, None) => format!("{} atoms", entry.structure.atoms.len()),
             };
+            let mut label = format!("job {} · {} · {meta}", i + 1, entry.name);
+            let mut job = column![
+                row![
+                    text(&entry.name)
+                        .width(Length::Fill)
+                        .size(11.0)
+                        .font(semibold()),
+                    text(meta).size(10.0).style(muted_text),
+                ]
+                .spacing(4)
+            ];
+            if molecular {
+                let charge = entry.charge.trim();
+                let mult = entry.multiplicity.trim();
+                let state = format!(
+                    "Charge {} · Multiplicity {}",
+                    if charge.is_empty() { "Auto" } else { charge },
+                    if mult.is_empty() { "Auto" } else { mult }
+                );
+                label.push_str(&format!(" · {state}"));
+                job = job.push(text(state).size(10.0).style(muted_text));
+            }
             q_rows = q_rows.push(
                 row![
                     button(
                         format!("studio3d-batch-load-{i}"),
-                        format!("Load {} · {meta}", entry.name),
+                        format!("Load {label}"),
                         row![
                             text(format!("{:02}", i + 1))
                                 .width(22)
                                 .size(10.5)
                                 .style(muted_text),
-                            text(&entry.name)
-                                .width(Length::Fill)
-                                .size(11.0)
-                                .font(semibold()),
-                            text(meta).size(10.0).style(muted_text),
+                            job.width(Length::Fill),
                         ]
                         .align_y(Alignment::Center)
                     )
@@ -629,7 +614,7 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
                     .on_press(Action::BatchLoadEntry(i)),
                     button(
                         format!("studio3d-batch-remove-{i}"),
-                        format!("Remove {} from queue", entry.name),
+                        format!("Remove {label} from queue"),
                         text("×").size(11.0)
                     )
                     .padding([4, 6])
@@ -637,14 +622,24 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
                     .owner(studio.image_owner)
                     .on_press(Action::BatchRemoveEntry(i)),
                 ]
+                .align_y(Alignment::Center)
                 .spacing(4),
             );
         }
+        let row_height = if molecular { 40.0 } else { 28.0 };
         card = card.push(
             scrollable(q_rows)
-                .height((studio.batch_queue.len() as f32 * 28.0).clamp(32.0, 108.0))
+                .height((studio.batch_queue.len() as f32 * row_height).clamp(32.0, 120.0))
                 .style(slim_scrollbar),
         );
+        if molecular {
+            let hint = "Each job keeps its charge and multiplicity. To change them, remove the job and add it again.";
+            card = card.push(static_text(
+                "studio3d-batch-state",
+                hint,
+                text(hint).size(10.5).style(muted_text),
+            ));
+        }
     }
 
     card = card.push(

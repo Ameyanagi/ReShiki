@@ -6,7 +6,8 @@ use crate::app::widgets::{Fit, Segment, padded_scrollable, segmented};
 use crate::app::workspace::{control, muted_text};
 use iced::widget::{column, row, text};
 use iced::{Alignment, Color, Element, Length, Task, Theme};
-use reshiki::qcdata::Vibrations;
+use reshiki::qcdata::{CalcResult, Vibrations};
+use std::sync::{Arc, Weak};
 
 const LIST_ID: &str = "xtb-vibration-modes";
 const ROW_HEIGHT: f32 = 21.;
@@ -52,11 +53,89 @@ pub(super) fn order(vibrations: &Vibrations, sort: Sort) -> Vec<usize> {
     bands.into_iter().map(|(index, _)| index).collect()
 }
 
+struct ModeRow {
+    index: usize,
+    id: String,
+    label: String,
+    imaginary: bool,
+    band: String,
+    intensity: String,
+    motion: String,
+}
+
+/// The sorted labels stay the same while animating, scrubbing, or selecting a
+/// different mode. Light results gain motion names after recomputation.
+pub(super) struct Rows {
+    result: Weak<CalcResult>,
+    sort: Sort,
+    named: bool,
+    rows: Arc<[ModeRow]>,
+}
+
+impl State {
+    fn mode_rows(
+        &self,
+        result: &Arc<CalcResult>,
+        vibrations: &Vibrations,
+        names: &[String],
+    ) -> Arc<[ModeRow]> {
+        let named = !names.is_empty();
+        let mut cache = self.rows.borrow_mut();
+        if let Some(cached) = cache.as_ref()
+            && cached.sort == self.sort
+            && cached.named == named
+            && super::super::is(&cached.result, result)
+        {
+            return Arc::clone(&cached.rows);
+        }
+        let rows: Arc<[ModeRow]> = order(vibrations, self.sort)
+            .into_iter()
+            .filter_map(|index| {
+                let frequency = *vibrations.frequencies_cm1.get(index)?;
+                let imaginary = frequency < 0.;
+                let band = if imaginary {
+                    format!("{}i", signed(frequency, 0))
+                } else {
+                    format!("{frequency:.0}")
+                };
+                let ir = intensity(vibrations, index);
+                let motion = names.get(index).map_or("", String::as_str);
+                let mut label = format!("Mode {}, {}", index + 1, wavenumber(frequency));
+                if let Some(ir) = ir {
+                    label.push_str(&format!(", {ir:.0} km/mol"));
+                }
+                if !motion.is_empty() {
+                    label.push_str(&format!(", {motion}"));
+                }
+                if imaginary {
+                    label.push_str(", imaginary");
+                }
+                Some(ModeRow {
+                    index,
+                    id: mode_id(index),
+                    label,
+                    imaginary,
+                    band,
+                    intensity: ir.map_or_else(|| "—".into(), |value| format!("{value:.0}")),
+                    motion: motion.into(),
+                })
+            })
+            .collect();
+        *cache = Some(Rows {
+            result: Arc::downgrade(result),
+            sort: self.sort,
+            named,
+            rows: Arc::clone(&rows),
+        });
+        rows
+    }
+}
+
 pub(super) fn mode_list<'a>(
+    result: &Arc<CalcResult>,
     vibrations: &Vibrations,
     settings: &State,
     names: &[String],
-    recomputing: bool,
     selected: usize,
     stale: bool,
     inspector: bool,
@@ -93,70 +172,56 @@ pub(super) fn mode_list<'a>(
         .spacing(6)
         .padding([0, 8]),
     );
-    let rows = column(
-        order(vibrations, settings.sort)
-            .into_iter()
-            .filter_map(|index| {
-                let frequency = *vibrations.frequencies_cm1.get(index)?;
-                let imaginary = frequency < 0.;
-                let band = if imaginary {
-                    format!("{}i", signed(frequency, 0))
+    let recomputing = settings.recomputing(result);
+    let table = settings.mode_rows(result, vibrations, names);
+    let rows = column(table.iter().map(|row| {
+        let index = row.index;
+        let imaginary = row.imaginary;
+        let cell = |value: String| {
+            text(value)
+                .size(12)
+                .wrapping(text::Wrapping::None)
+                .style(move |theme: &Theme| text::Style {
+                    color: Some(if imaginary {
+                        theme.palette().danger
+                    } else if stale {
+                        Color {
+                            a: 0.55,
+                            ..crate::appearance::muted(theme)
+                        }
+                    } else {
+                        theme.palette().text
+                    }),
+                })
+        };
+        let active = selected == index;
+        reshiki::accessibility::button(
+            row.id.clone(),
+            row.label.clone(),
+            row![
+                cell(row.band.clone())
+                    .width(FREQUENCY_WIDTH)
+                    .align_x(Alignment::End),
+                cell(row.intensity.clone())
+                    .width(INTENSITY_WIDTH)
+                    .align_x(Alignment::End),
+                cell(if recomputing {
+                    "…".into()
                 } else {
-                    format!("{frequency:.0}")
-                };
-                let ir = intensity(vibrations, index);
-                let motion = names.get(index).map_or("", String::as_str);
-                let mut label = format!("Mode {}, {}", index + 1, wavenumber(frequency));
-                if let Some(ir) = ir {
-                    label.push_str(&format!(", {ir:.0} km/mol"));
-                }
-                if !motion.is_empty() {
-                    label.push_str(&format!(", {motion}"));
-                }
-                if imaginary {
-                    label.push_str(", imaginary");
-                }
-                let cell = |value: String| {
-                    text(value).size(12).wrapping(text::Wrapping::None).style(
-                        move |theme: &Theme| text::Style {
-                            color: Some(if imaginary {
-                                theme.palette().danger
-                            } else if stale {
-                                Color {
-                                    a: 0.55,
-                                    ..crate::appearance::muted(theme)
-                                }
-                            } else {
-                                theme.palette().text
-                            }),
-                        },
-                    )
-                };
-                let active = selected == index;
-                Some(
-                    reshiki::accessibility::button(
-                        mode_id(index),
-                        label,
-                        row![
-                            cell(band).width(FREQUENCY_WIDTH).align_x(Alignment::End),
-                            cell(ir.map_or_else(|| "—".into(), |ir| format!("{ir:.0}")))
-                                .width(INTENSITY_WIDTH)
-                                .align_x(Alignment::End),
-                            cell(if recomputing { "…" } else { motion }.into()),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([0, 8])
-                    .width(Length::Fill)
-                    .height(ROW_HEIGHT)
-                    .checked(active)
-                    .style(control(active))
-                    .on_press(Action::Mode(index).into())
-                    .into(),
-                )
-            }),
-    );
+                    row.motion.clone()
+                }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([0, 8])
+        .width(Length::Fill)
+        .height(ROW_HEIGHT)
+        .checked(active)
+        .style(control(active))
+        .on_press(Action::Mode(index).into())
+        .into()
+    }));
     list.push(
         padded_scrollable(rows)
             .id(LIST_ID)
@@ -174,4 +239,35 @@ fn mode_id(index: usize) -> String {
 pub(super) fn reveal(index: usize) -> Task<Message> {
     iced::advanced::widget::operate(reshiki::accessibility::FocusControl::reveal(mode_id(index)))
         .discard()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_rows_follow_sort_result_and_recovered_motion_names() {
+        let app = super::super::tests::opened();
+        let result = &app.xtb_shown().unwrap().stored.result;
+        let mut settings = State::default();
+        let rows = |s: &State, r: &Arc<CalcResult>, names: &[String]| {
+            s.mode_rows(r, r.vibrations.as_ref().unwrap(), names)
+        };
+        let first = rows(&settings, result, &[]);
+        assert_eq!(first[0].index, 0);
+        settings.mode = 2;
+        settings.playing = true;
+        assert!(Arc::ptr_eq(&first, &rows(&settings, result, &[])));
+        let names = ["O–H stretch".into()];
+        let named = rows(&settings, result, &names);
+        assert!(named[0].label.contains("O–H stretch"));
+        settings.sort = Sort::Wavenumber;
+        let sorted = rows(&settings, result, &names);
+        assert_eq!(sorted[0].index, 2);
+        let mut next = (**result).clone();
+        next.vibrations.as_mut().unwrap().frequencies_cm1[2] = -25.;
+        let other = rows(&settings, &Arc::new(next), &names);
+        assert!(other[0].imaginary);
+        assert!(other[0].label.contains("imaginary"));
+    }
 }

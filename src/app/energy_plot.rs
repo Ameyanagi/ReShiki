@@ -34,6 +34,32 @@ pub(crate) struct EnergyPlot {
     pub steps: Vec<usize>,
 }
 
+// A drag in the import preview repaints the sheet without changing the
+// energy plot. Keep the drawing local to this canvas. The cache also checks
+// its size, and clicks always use the live mapping to trajectory steps.
+#[derive(Default)]
+pub(crate) struct PlotState {
+    geometry: canvas::Cache,
+    #[cfg(test)]
+    builds: std::cell::Cell<usize>,
+    rendered: std::cell::RefCell<Option<RenderedPlot>>,
+}
+
+#[derive(PartialEq)]
+struct PlotStyle {
+    unit: EnergyUnit,
+    layout: Layout,
+    selected: Option<usize>,
+    colors: [Color; 3],
+    fonts: usize,
+}
+
+struct RenderedPlot {
+    style: PlotStyle,
+    delta_kcal: Vec<f64>,
+    notes: Vec<String>,
+}
+
 const LEFT: f32 = 44.;
 const RIGHT: f32 = 8.;
 const TOP: f32 = 16.;
@@ -44,8 +70,8 @@ impl EnergyPlot {
         format!("ΔE ({})", self.unit.label())
     }
 
-    fn axis_top(&self) -> String {
-        let top = self.unit.convert_kcal(self.top());
+    fn axis_top(&self, top: f64) -> String {
+        let top = self.unit.convert_kcal(top);
         if top >= 1e4 {
             return format!("{top:.0e}");
         }
@@ -91,14 +117,14 @@ impl EnergyPlot {
     }
 
     /// Where item `item`, drawn in `slot`, sits.
-    fn point(&self, slot: usize, item: usize, bounds: Rectangle) -> Point {
+    fn point(&self, slot: usize, item: usize, bounds: Rectangle, top: f64) -> Point {
         let delta = self.delta_kcal.get(item).copied().unwrap_or(0.);
-        Point::new(self.x(slot, bounds).0, self.y(delta, bounds))
+        Point::new(self.x(slot, bounds).0, Self::y(delta, bounds, top))
     }
 
-    fn y(&self, delta: f64, bounds: Rectangle) -> f32 {
+    fn y(delta: f64, bounds: Rectangle, top: f64) -> f32 {
         let bottom = bounds.height - BOTTOM;
-        let ratio = delta / self.top();
+        let ratio = delta / top;
         let ratio = if ratio.is_finite() {
             ratio.clamp(0., 1.)
         } else {
@@ -109,11 +135,11 @@ impl EnergyPlot {
 }
 
 impl canvas::Program<Message> for EnergyPlot {
-    type State = ();
+    type State = PlotState;
 
     fn update(
         &self,
-        _: &mut (),
+        _: &mut PlotState,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -125,17 +151,18 @@ impl canvas::Program<Message> for EnergyPlot {
         let point = cursor.position_in(bounds)?;
         // The nearest level by x; the nearest point of a line in the plane.
         let order = self.order();
-        let distance = |slot: usize, item: usize| {
-            let at = self.point(slot, item, bounds);
-            match self.layout {
-                Layout::Levels => (at.x - point.x).abs(),
-                Layout::Line => at.distance(point),
-            }
-        };
-        let (_, &item) = order
-            .iter()
+        let top = self.top();
+        let (item, _) = order
+            .into_iter()
             .enumerate()
-            .min_by(|(a, i), (b, j)| distance(*a, **i).total_cmp(&distance(*b, **j)))?;
+            .map(|(slot, item)| {
+                let distance = match self.layout {
+                    Layout::Levels => (self.x(slot, bounds).0 - point.x).abs(),
+                    Layout::Line => self.point(slot, item, bounds, top).distance(point),
+                };
+                (item, distance)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
         let step = if self.steps.is_empty() {
             item
         } else {
@@ -146,7 +173,7 @@ impl canvas::Program<Message> for EnergyPlot {
 
     fn mouse_interaction(
         &self,
-        _: &(),
+        _: &PlotState,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
@@ -159,18 +186,48 @@ impl canvas::Program<Message> for EnergyPlot {
 
     fn draw(
         &self,
-        _: &(),
+        state: &PlotState,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let muted = crate::appearance::muted(theme);
-        let ink = theme.palette().text;
-        let accent = theme.palette().primary;
+        let colors = [
+            crate::appearance::muted(theme),
+            theme.palette().text,
+            theme.palette().primary,
+        ];
+        let style = PlotStyle {
+            unit: self.unit,
+            layout: self.layout,
+            selected: self.selected,
+            colors,
+            fonts: reshiki::style::font_generation(),
+        };
+        let mut rendered = state.rendered.borrow_mut();
+        if !rendered.as_ref().is_some_and(|last| {
+            last.style == style && last.delta_kcal == self.delta_kcal && last.notes == self.notes
+        }) {
+            state.geometry.clear();
+            *rendered = Some(RenderedPlot {
+                style,
+                delta_kcal: self.delta_kcal.clone(),
+                notes: self.notes.clone(),
+            });
+        }
+        vec![state.geometry.draw(renderer, bounds.size(), |frame| {
+            #[cfg(test)]
+            state.builds.set(state.builds.get() + 1);
+            self.paint(frame, bounds, colors);
+        })]
+    }
+}
+
+impl EnergyPlot {
+    fn paint(&self, frame: &mut Frame, bounds: Rectangle, [muted, ink, accent]: [Color; 3]) {
         let bottom = bounds.height - BOTTOM;
-        let y = |delta: f64| self.y(delta, bounds);
+        let top = self.top();
+        let y = |delta: f64| Self::y(delta, bounds, top);
         let label = |frame: &mut Frame, text: String, at: Point, color: Color| {
             frame.fill_text(Text {
                 content: text,
@@ -188,7 +245,7 @@ impl canvas::Program<Message> for EnergyPlot {
                 .with_width(1.),
         );
         // Ticks end just left of the axis line.
-        for (tick, y) in [(self.axis_top(), TOP), ("0".into(), bottom)] {
+        for (tick, y) in [(self.axis_top(top), TOP), ("0".into(), bottom)] {
             frame.fill_text(Text {
                 content: tick,
                 position: Point::new(LEFT - 7., y - 6.),
@@ -198,7 +255,7 @@ impl canvas::Program<Message> for EnergyPlot {
                 ..Text::default()
             });
         }
-        label(&mut frame, self.axis_title(), Point::new(LEFT, 0.), muted);
+        label(frame, self.axis_title(), Point::new(LEFT, 0.), muted);
         let order = self.order();
         match self.layout {
             Layout::Levels => {
@@ -220,7 +277,7 @@ impl canvas::Program<Message> for EnergyPlot {
                     );
                     if let Some(note) = self.notes.get(item).filter(|_| width >= 20.) {
                         label(
-                            &mut frame,
+                            frame,
                             note.clone(),
                             Point::new(x - width / 2., bottom + 3.),
                             if chosen { accent } else { muted },
@@ -255,14 +312,13 @@ impl canvas::Program<Message> for EnergyPlot {
                     );
                 }
                 label(
-                    &mut frame,
+                    frame,
                     format!("frame 1 … {}", points.len()),
                     Point::new(LEFT, bottom + 3.),
                     muted,
                 );
             }
         }
-        vec![frame.into_geometry()]
     }
 }
 
@@ -288,28 +344,90 @@ mod tests {
         let levels = plot(vec![2., 0., f64::INFINITY], Layout::Levels);
         assert_eq!(levels.order(), [1, 0, 2]);
         for (slot, &item) in levels.order().iter().enumerate() {
-            let at = levels.point(slot, item, bounds);
+            let at = levels.point(slot, item, bounds, levels.top());
             assert!(at.x.is_finite() && at.y.is_finite(), "{at:?}");
             assert!((TOP..=bounds.height - BOTTOM).contains(&at.y));
         }
         // A trajectory keeps file order; its lowest sits on the axis.
         let line = plot(vec![3., 0., 1.], Layout::Line);
         assert_eq!(line.order(), [0, 1, 2]);
-        assert_eq!(line.point(1, 1, bounds).y, bounds.height - BOTTOM);
-        assert_eq!(line.point(0, 0, bounds).y, TOP);
+        assert_eq!(
+            line.point(1, 1, bounds, line.top()).y,
+            bounds.height - BOTTOM
+        );
+        assert_eq!(line.point(0, 0, bounds, line.top()).y, TOP);
+    }
+
+    #[tokio::test]
+    async fn repeated_draws_reuse_the_chart_but_clicks_use_the_live_steps() {
+        use crate::app::frames_import::{Action, Choice};
+        use canvas::Program;
+        use iced::advanced::renderer::Headless;
+        let renderer = <Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            Some("tiny-skia"),
+        )
+        .await
+        .unwrap();
+        let mut state = PlotState::default();
+        let mut plot = plot(vec![2., 0., 1.], Layout::Levels);
+        plot.select = Some(|i| Message::FramesImport(Action::Choose(Choice::Frame(i))));
+        let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(360., 130.));
+        let click = |state: &mut PlotState, plot: &EnergyPlot, at| {
+            let message = plot
+                .update(
+                    state,
+                    &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    bounds,
+                    mouse::Cursor::Available(at),
+                )
+                .unwrap()
+                .into_inner()
+                .0;
+            let Some(Message::FramesImport(Action::Choose(Choice::Frame(i)))) = message else {
+                panic!("expected a frame selection");
+            };
+            i
+        };
+        let draw = |state: &PlotState, plot: &EnergyPlot, theme: &Theme| {
+            plot.draw(state, &renderer, theme, bounds, mouse::Cursor::Unavailable);
+            state.builds.get()
+        };
+        let left = plot.point(0, 1, bounds, plot.top());
+        assert_eq!(draw(&state, &plot, &Theme::Dark), 1);
+        assert_eq!(click(&mut state, &plot, left), 1);
+        plot.steps = vec![4, 9, 15];
+        assert_eq!(draw(&state, &plot, &Theme::Dark), 1);
+        assert_eq!(click(&mut state, &plot, left), 9);
+        plot.selected = Some(1);
+        assert_eq!(draw(&state, &plot, &Theme::Dark), 2);
+        plot.notes.push("20%".into());
+        assert_eq!(draw(&state, &plot, &Theme::Dark), 3);
+        plot.unit = EnergyUnit::Ev;
+        assert_eq!(draw(&state, &plot, &Theme::Dark), 4);
+        assert_eq!(draw(&state, &plot, &Theme::Light), 5);
+        plot.delta_kcal.swap(0, 1);
+        assert_eq!(draw(&state, &plot, &Theme::Light), 6);
+        assert_eq!(click(&mut state, &plot, left), 4);
+        plot.layout = Layout::Line;
+        assert_eq!(draw(&state, &plot, &Theme::Light), 7);
+        let right = plot.point(2, 2, bounds, plot.top());
+        assert_eq!(click(&mut state, &plot, right), 15);
+        assert_eq!(draw(&state, &plot, &Theme::Light), 7);
     }
 
     #[test]
     fn changing_energy_units_keeps_levels_in_place_and_updates_the_axis() {
         let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(300., 120.));
         let mut levels = plot(vec![0., 2.], Layout::Levels);
-        let position = levels.point(1, 1, bounds);
+        let position = levels.point(1, 1, bounds, levels.top());
         levels.unit = EnergyUnit::KjPerMol;
         assert_eq!(levels.axis_title(), "ΔE (kJ/mol)");
-        assert_eq!(levels.point(1, 1, bounds), position);
-        assert_eq!(levels.axis_top(), "8.4");
+        assert_eq!(levels.point(1, 1, bounds, levels.top()), position);
+        assert_eq!(levels.axis_top(levels.top()), "8.4");
         levels.unit = EnergyUnit::Ev;
         levels.delta_kcal[1] = 0.2;
-        assert_eq!(levels.axis_top(), "0.009");
+        assert_eq!(levels.axis_top(levels.top()), "0.009");
     }
 }

@@ -2,47 +2,65 @@
 //! Rg, Sterimol L/B1/B5, Cavallo %V_bur), Kabsch structure overlay & RMSD,
 //! trajectory/MD analysis plots (Geometry, RDF/CN, MSD, H-Bonds), and animated export.
 
+mod buried;
+mod solid;
+mod tolman;
+
 use super::super::analyze::{
-    GeometrySeries, HBondSeries, MsdSeries, RdfSeries, TrajectoryPlotMode, default_buried_center,
-    rdf_pair_options,
+    GeometrySeries, HBondSeries, MsdSeries, RdfSeries, TrajectoryPlotMode,
 };
 use super::super::{Action, Studio};
-use super::{amber_notice_surface, full_button, notice_surface, section_card, semibold, tab_row};
-use crate::app::workspace::{control, error_text, muted_text};
+use super::{
+    amber_notice_surface, full_button, notice_surface, section_card_lazy, semibold, tab_row,
+};
+use crate::app::workspace::{error_text, muted_text};
 use crate::appearance::{primary, secondary};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
-use iced::widget::{Space, button, canvas as canvas_widget, column, container, row, slider, text};
+use iced::widget::{Space, canvas as canvas_widget, column, container, row, text};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme};
+use reshiki::accessibility::{button, static_text};
+use std::sync::Arc;
 
 pub(super) fn analyze_page(studio: &Studio) -> Element<'_, Action> {
-    let mut col = column![].spacing(10);
-
-    col = col.push(section_card(
+    let mut page = column![].spacing(10);
+    if !studio.frame_matches_working() {
+        page = page.push(super::working_geometry(
+            studio,
+            "analyze",
+            "Analyzing working structure",
+        ));
+    }
+    page.push(section_card_lazy(
         studio,
         "Molecular & Steric Descriptors",
-        descriptors_card(studio),
-    ));
-
-    col = col.push(section_card(
+        || descriptors_card(studio),
+    ))
+    .push(section_card_lazy(
         studio,
         "Structure Overlay & RMSD",
-        overlay_card(studio),
-    ));
-
-    col = col.push(section_card(
+        || overlay_card(studio),
+    ))
+    .push(section_card_lazy(
         studio,
         "Trajectory & MD Analysis",
-        trajectory_card(studio),
-    ));
-
-    col.into()
+        || trajectory_card(studio),
+    ))
+    .into()
 }
 
-fn pill_toggle<'a>(label: &'a str, active: bool, action: Action) -> Element<'a, Action> {
-    button(text(label).size(10.5))
+fn pill_toggle(
+    studio: &Studio,
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    action: Action,
+) -> Element<'static, Action> {
+    button(id, label, text(label).size(10.5))
+        .owner(studio.image_owner)
+        .checked(active)
         .padding([4, 9])
-        .style(control(active))
+        .style(super::toggle_button(active))
         .on_press(action)
         .into()
 }
@@ -50,7 +68,11 @@ fn pill_toggle<'a>(label: &'a str, active: bool, action: Action) -> Element<'a, 
 fn stat_cell(label: &'static str, value: String) -> Element<'static, Action> {
     column![
         text(label).size(10.0).style(muted_text),
-        text(value).size(12.0).font(semibold()),
+        static_text(
+            format!("studio3d-analyze-{label}"),
+            format!("{label} {value}"),
+            text(value).size(12.0).font(semibold())
+        ),
     ]
     .spacing(1)
     .width(Length::Fill)
@@ -102,8 +124,10 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
             text("Sterimol (L, B1, B5)").size(11.5).font(semibold()),
             Space::new().width(Length::Fill),
             pill_toggle(
+                studio,
+                "studio3d-sterimol-axes",
                 "3D axes",
-                studio.show_sterimol_axes,
+                studio.show_sterimol_axes && studio.minimum_pose().is_none(),
                 Action::ToggleSterimolAxes,
             ),
         ]
@@ -126,13 +150,22 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
         };
         sterimol_col = sterimol_col.push(
             row![
-                text(axis_note).size(10.5).style(muted_text),
-                Space::new().width(Length::Fill),
-                button(text("Swap").size(10.5))
-                    .padding([3, 8])
-                    .style(secondary)
-                    .on_press(Action::SwapSterimolAxis),
+                text(axis_note)
+                    .size(10.5)
+                    .width(Length::Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .style(muted_text),
+                button(
+                    "studio3d-sterimol-swap",
+                    "Swap Sterimol axis",
+                    text("Swap").size(10.5)
+                )
+                .owner(studio.image_owner)
+                .padding([3, 8])
+                .style(secondary)
+                .on_press(Action::SwapSterimolAxis),
             ]
+            .spacing(6)
             .align_y(Alignment::Center),
         );
         sterimol_col = sterimol_col.push(
@@ -157,87 +190,43 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
             .style(muted_text),
         );
     }
-    if can_pick_sel {
-        sterimol_col = sterimol_col.push(
-            button(text("Pin selected pair as Sterimol axis").size(11.0))
+    if can_pick_sel || studio.sterimol_axis.is_some() {
+        let mut controls = row![].spacing(6);
+        if can_pick_sel
+            && studio
+                .sterimol_axis
+                .is_none_or(|(a, b)| !studio.selection.starts_with(&[a, b]))
+        {
+            controls = controls.push(
+                button(
+                    "studio3d-sterimol-pin",
+                    "Pin selected pair as Sterimol axis",
+                    text("Pin selected pair").size(11.0),
+                )
+                .owner(studio.image_owner)
                 .padding([5, 10])
                 .style(secondary)
                 .on_press(Action::SetSterimolFromSelection),
-        );
-    }
-
-    // --- Buried Volume (%V_bur) ---
-    let center_idx = studio
-        .buried_center_atom
-        .filter(|&i| i < studio.structure.atoms.len())
-        .or_else(|| default_buried_center(&studio.structure, &studio.selection));
-    let vbur_res = center_idx.and_then(|c| studio.buried_volume_result(c));
-
-    let mut vbur_col = column![
-        row![
-            text("Buried Volume (%Vbur)").size(11.5).font(semibold()),
-            Space::new().width(Length::Fill),
-            pill_toggle(
-                "Include H",
-                studio.buried_include_h,
-                Action::ToggleBuriedIncludeH,
-            ),
-        ]
-        .align_y(Alignment::Center)
-        .spacing(6),
-        row![
-            text(format!("Sphere R = {:.1} Å", studio.buried_radius_a))
-                .size(10.5)
-                .style(muted_text),
-            Space::new().width(Length::Fill),
-            button(text("Use selected atom").size(10.5))
-                .padding([3, 8])
+            );
+        }
+        if studio.sterimol_axis.is_some() {
+            controls = controls.push(
+                button(
+                    "studio3d-sterimol-unpin",
+                    "Unpin Sterimol axis and follow selection",
+                    text("Unpin axis").size(11.0),
+                )
+                .owner(studio.image_owner)
+                .padding([5, 10])
                 .style(secondary)
-                .on_press_maybe(
-                    studio
-                        .selection
-                        .first()
-                        .copied()
-                        .map(Action::SetBuriedCenterAtom)
-                ),
-        ]
-        .align_y(Alignment::Center),
-        slider(
-            2.0_f64..=6.0_f64,
-            studio.buried_radius_a,
-            Action::SetBuriedRadius
-        )
-        .step(0.1),
-    ]
-    .spacing(5);
-
-    if let Some(vb) = vbur_res {
-        vbur_col = vbur_col.push(
-            container(
-                column![
-                    row![
-                        stat_cell("Center", vb.center_label.clone()),
-                        stat_cell("%Vbur", format!("{:.1}%", vb.percent_buried)),
-                        stat_cell("%Vfree", format!("{:.1}%", vb.percent_free)),
-                    ]
-                    .spacing(8),
-                    row![
-                        stat_cell("NW", format!("{:.1}%", vb.quadrants[0])),
-                        stat_cell("NE", format!("{:.1}%", vb.quadrants[1])),
-                        stat_cell("SW", format!("{:.1}%", vb.quadrants[2])),
-                        stat_cell("SE", format!("{:.1}%", vb.quadrants[3])),
-                    ]
-                    .spacing(6),
-                ]
-                .spacing(5),
-            )
-            .width(Length::Fill)
-            .padding([7, 9])
-            .style(notice_surface),
-        );
+                .on_press(Action::UnpinSterimolAxis),
+            );
+        }
+        sterimol_col = sterimol_col.push(controls);
     }
 
-    column![shape_strip, sterimol_col, vbur_col]
+    column![shape_strip, sterimol_col, buried::card(studio)]
+        .extend(tolman::card(studio))
         .spacing(10)
         .into()
 }
@@ -280,34 +269,59 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
         return col.into();
     };
 
+    let name = format!("Reference · {}", ref_ov.label);
     col = col.push(
         row![
-            text(format!("Ref: {}", ref_ov.label))
-                .size(11.0)
-                .font(semibold()),
-            Space::new().width(Length::Fill),
-            button(text("Clear").size(10.5))
-                .padding([3, 8])
-                .style(secondary)
-                .on_press(Action::ClearReferenceOverlay),
+            reshiki::accessibility::static_text(
+                "studio3d-overlay-name",
+                name.clone(),
+                text(name)
+                    .size(11.0)
+                    .font(semibold())
+                    .width(Length::Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ),
+            reshiki::accessibility::button(
+                "studio3d-overlay-clear",
+                "Clear reference overlay",
+                text("Clear").size(10.5),
+            )
+            .owner(studio.image_owner)
+            .padding([3, 8])
+            .style(secondary)
+            .on_press(Action::ClearReferenceOverlay),
         ]
+        .spacing(6)
         .align_y(Alignment::Center),
     );
 
     let mut toggles = row![pill_toggle(
+        studio,
+        "studio3d-overlay-ghost",
         "Show ghost",
-        studio.show_reference_overlay,
+        studio.show_reference_overlay && studio.minimum_pose().is_none(),
         Action::ToggleShowReferenceOverlay,
     )]
     .spacing(6);
     if !periodic {
         toggles = toggles.push(pill_toggle(
+            studio,
+            "studio3d-overlay-heavy",
             "Heavy atoms",
             studio.overlay_heavy_only,
             Action::ToggleOverlayHeavyOnly,
         ));
     }
-    col = col.push(toggles);
+    let hint = "Save excludes this reference.";
+    col = col.push(
+        toggles
+            .push(reshiki::accessibility::static_text(
+                "studio3d-overlay-save-scope",
+                hint,
+                text(hint).size(10.5).width(Length::Fill).style(muted_text),
+            ))
+            .align_y(Alignment::Center),
+    );
 
     if let Some(aligned_res) = studio.overlay_alignment_result() {
         match aligned_res {
@@ -417,7 +431,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
             if let Some(series) = studio.geometry_series() {
                 col = col.push(
                     canvas_widget(GeometryChart {
-                        series: (*series).clone(),
+                        series: Arc::clone(&series),
                         images,
                         active_frame,
                     })
@@ -458,7 +472,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
             }
         }
         TrajectoryPlotMode::Rdf => {
-            let pairs = rdf_pair_options(&studio.structure);
+            let pairs = studio.rdf_pairs();
             let selected_pair = if pairs.contains(&studio.rdf_pair) {
                 studio.rdf_pair.clone()
             } else {
@@ -481,7 +495,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
             if let Some(rdf) = studio.rdf_series(&selected_pair) {
                 col = col.push(
                     canvas_widget(RdfChart {
-                        series: (*rdf).clone(),
+                        series: Arc::clone(&rdf),
                     })
                     .width(Length::Fill)
                     .height(142),
@@ -517,7 +531,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
             if let Some(msd) = studio.msd_series() {
                 col = col.push(
                     canvas_widget(MsdChart {
-                        series: (*msd).clone(),
+                        series: Arc::clone(&msd),
                         images,
                         active_frame,
                     })
@@ -553,7 +567,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 if hb.counts.len() >= 2 {
                     col = col.push(
                         canvas_widget(HBondChart {
-                            series: (*hb).clone(),
+                            series: Arc::clone(&hb),
                             images,
                             active_frame,
                         })
@@ -590,12 +604,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 } else {
                     let mut list = column![].spacing(2);
                     for &(d, h, a, da, ang) in hb.active_pairs.iter().take(6) {
-                        let sym = |i: usize| {
-                            studio.structure.atoms.get(i).map_or_else(
-                                || format!("#{}", i + 1),
-                                |at| format!("{}{}", at.display_symbol(), i + 1),
-                            )
-                        };
+                        let sym = |i: usize| studio.atom_label(i);
                         list = list.push(
                             text(format!(
                                 "{}–{}···{}   {da:.2} Å · {ang:.0}°",
@@ -788,7 +797,7 @@ fn draw_single_series_chart(
 
 struct GeometryChart {
     images: bool,
-    series: GeometrySeries,
+    series: Arc<GeometrySeries>,
     active_frame: usize,
 }
 
@@ -821,7 +830,7 @@ impl<Message> canvas::Program<Message> for GeometryChart {
 
 struct MsdChart {
     images: bool,
-    series: MsdSeries,
+    series: Arc<MsdSeries>,
     active_frame: usize,
 }
 
@@ -859,7 +868,7 @@ impl<Message> canvas::Program<Message> for MsdChart {
 
 struct HBondChart {
     images: bool,
-    series: HBondSeries,
+    series: Arc<HBondSeries>,
     active_frame: usize,
 }
 
@@ -892,7 +901,7 @@ impl<Message> canvas::Program<Message> for HBondChart {
 }
 
 struct RdfChart {
-    series: RdfSeries,
+    series: Arc<RdfSeries>,
 }
 
 impl<Message> canvas::Program<Message> for RdfChart {

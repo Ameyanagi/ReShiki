@@ -426,38 +426,57 @@ pub(super) fn side_by_side(drawings: Vec<Document>) -> Option<(Document, usize, 
     let mut drawings = drawings.into_iter();
     let mut doc = drawings.next()?;
     let mut placed = 1;
+    if total == 1 {
+        return Some((doc, placed, total));
+    }
     let bounds = |doc: &Document| reshiki::scene::selection_bounds(doc, &doc.all_ids());
+    let Some((mut top, mut right)) = bounds(&doc) else {
+        return Some((doc, placed, total));
+    };
+    let gap = doc.drawing_style.bond_length_world;
     for part in drawings {
-        if let (Some((top, right)), Some((lo, hi))) = (bounds(&doc), bounds(&part)) {
-            let gap = doc.drawing_style.bond_length_world;
-            let offset = Point::new(right.x + gap - lo.x, (top.y + right.y - lo.y - hi.y) / 2.);
-            placed += usize::from(
-                !reshiki::editing::append_preserving_layout(&mut doc, &part, offset).is_empty(),
-            );
+        let Some((lo, hi)) = bounds(&part) else {
+            continue;
+        };
+        let offset = Point::new(right.x + gap - lo.x, (top.y + right.y - lo.y - hi.y) / 2.);
+        // The inserted record is translated as a unit. Extend the occupied
+        // area only on success, without laying out the entire sheet again.
+        if !reshiki::editing::append_preserving_layout(&mut doc, &part, offset).is_empty() {
+            placed += 1;
+            right.x = hi.x + offset.x;
+            top.y = top.y.min(lo.y + offset.y);
+            right.y = right.y.max(hi.y + offset.y);
         }
     }
     Some((doc, placed, total))
 }
+/// Borrow each SD record up to and including its delimiter. Opening just
+/// one conformer stops at that record, without copying the rest of the file.
+pub(super) fn sd_records(text: &str) -> impl Iterator<Item = &str> {
+    let (mut start, mut end) = (0, 0);
+    text.split_inclusive('\n')
+        .chain(std::iter::once(""))
+        .filter_map(move |line| {
+            end += line.len();
+            if !line.is_empty() && !line.starts_with("$$$$") {
+                return None;
+            }
+            let record = text.get(start..end)?;
+            start = end;
+            (!record.trim().is_empty()).then_some(record)
+        })
+}
+
 /// An SD file's records, each a file of its own; any other file as it is.
 pub(super) fn records(file: Picked) -> Vec<Picked> {
     let text = match std::str::from_utf8(&file.contents) {
         Ok(text) if extension(&file.path) == "sdf" => text,
         _ => return vec![file],
     };
-    let (mut records, mut record) = (Vec::new(), String::new());
-    for line in text.split_inclusive('\n') {
-        record.push_str(line);
-        if line.starts_with("$$$$") {
-            records.push(std::mem::take(&mut record));
-        }
-    }
-    records.push(record);
-    records
-        .into_iter()
-        .filter(|record| !record.trim().is_empty())
+    sd_records(text)
         .map(|record| Picked {
             path: file.path.clone(),
-            contents: record.into_bytes(),
+            contents: record.as_bytes().to_vec(),
             #[cfg(target_arch = "wasm32")]
             handle: file.handle.clone(),
         })

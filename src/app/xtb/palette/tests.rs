@@ -1055,6 +1055,39 @@ fn an_edit_greys_the_results_undo_restores_them_and_recalculate_reruns() {
 }
 
 #[test]
+fn palette_reuses_molecular_freshness_across_motion_but_rechecks_edits_and_history() {
+    use crate::canvas::Edit;
+    let (mut app, o) = water(CalcTask::Optimize);
+    app.xtb.dock.inspector = false;
+    event(&mut app, optimized(&START, &MOVED));
+    app.tab.file_epoch += 1;
+    super::FRESHNESS_CHECKS.set(0);
+    for _ in 0..3 {
+        let _ = app.update(Message::Canvas(Edit::PointerHover(None)));
+        assert!(app.xtb_bottom_palette().is_some());
+        assert!(!app.xtb_shown().unwrap().stale);
+    }
+    assert_eq!(super::FRESHNESS_CHECKS.get(), 1);
+    edit(&mut app, o);
+    app.tab.selected = vec![o];
+    assert!(app.xtb_shown().unwrap().stale);
+    let count = super::FRESHNESS_CHECKS.get();
+    for _ in 0..3 {
+        drop(app.with_model_notice(iced::widget::Space::new().into()));
+        assert!(app.xtb_shown().unwrap().stale);
+    }
+    assert_eq!(super::FRESHNESS_CHECKS.get(), count);
+    let _ = app.update(Message::Undo);
+    assert!(!app.xtb_shown().unwrap().stale);
+    let _ = app.update(Message::Redo);
+    assert!(app.xtb_shown().unwrap().stale);
+    let count = super::FRESHNESS_CHECKS.get();
+    app.tab.file_epoch += 1;
+    assert!(app.xtb_shown().unwrap().stale);
+    assert_eq!(super::FRESHNESS_CHECKS.get(), count + 1);
+}
+
+#[test]
 fn the_floating_notice_yields_to_the_visible_stale_result_banner() {
     let (mut app, o) = water(CalcTask::Optimize);
     app.xtb.dock.inspector = false;

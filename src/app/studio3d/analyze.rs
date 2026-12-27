@@ -17,16 +17,16 @@ use super::viewport::{Camera3d, RenderStyle};
 use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
 #[cfg(not(target_arch = "wasm32"))]
 use reshiki::models3d::{self, Look};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::f64::consts::PI;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
-// Bondi van der Waals radii (Å) — standard values used by Sterimol & SambVca
+// Bondi-based van der Waals radii (Å), with 1.90 Å for unlisted elements
 // ---------------------------------------------------------------------------
 
-fn norm3(v: [f64; 3]) -> [f64; 3] {
+pub(super) fn norm3(v: [f64; 3]) -> [f64; 3] {
     let l = len3(v);
     if l > 1e-12 {
         scale3(v, 1.0 / l)
@@ -255,52 +255,58 @@ pub(super) fn compute_molecular_descriptors(structure: &Structure) -> Option<Mol
     // Center coordinates at COM for numerical stability of divergence theorem & Rg.
     let centered: Vec<[f64; 3]> = structure.atoms.iter().map(|a| sub3(a.xyz, com)).collect();
 
-    // Precompute neighbor lists for overlapping vdW spheres.
-    let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for i in 0..n {
-        let Some(&ci) = centered.get(i) else {
-            continue;
-        };
-        let ri = radii.get(i).copied().unwrap_or(1.7);
-        for j in (i + 1)..n {
-            let Some(&cj) = centered.get(j) else {
-                continue;
-            };
-            let rj = radii.get(j).copied().unwrap_or(1.7);
-            let sum_r = ri + rj;
-            let d = sub3(ci, cj);
-            if dot3(d, d) < sum_r * sum_r {
-                if let Some(list) = neighbors.get_mut(i) {
-                    list.push(j);
-                }
-                if let Some(list) = neighbors.get_mut(j) {
-                    list.push(i);
-                }
-            }
+    // A sphere can only overlap centers within ri + the largest atom radius.
+    // Keep small molecules in a single cell to avoid probing mostly empty bins.
+    let largest = radii.iter().copied().fold(0.0, f64::max);
+    let bin = |x: f64| {
+        if n <= 200 {
+            0
+        } else {
+            (x / (2.0 * largest)).floor() as i64
         }
+    };
+    let mut cells = HashMap::new();
+    for (i, (&center, &radius)) in centered.iter().zip(&radii).enumerate() {
+        cells
+            .entry(center.map(bin))
+            .or_insert_with(Vec::new)
+            .push((i, center, radius));
     }
 
-    // Use 192 sample directions per atom for fast, <1% error surface/volume quadrature.
     let samples = if n > 200 { 96 } else { 192 };
     let unit_pts = fibonacci_sphere_points(samples);
     let mut area = 0.0_f64;
     let mut volume = 0.0_f64;
-    for i in 0..n {
-        let Some(&ci) = centered.get(i) else {
-            continue;
-        };
-        let ri = radii.get(i).copied().unwrap_or(1.7);
+    let mut neighbors = Vec::new();
+    for (i, (&ci, &ri)) in centered.iter().zip(&radii).enumerate() {
+        neighbors.clear();
+        let reach = ri + largest;
+        let [xs, ys, zs] = ci.map(|v| bin(v - reach)..=bin(v + reach));
+        for x in xs {
+            for y in ys.clone() {
+                for z in zs.clone() {
+                    let Some(cell) = cells.get(&[x, y, z]) else {
+                        continue;
+                    };
+                    for &(j, cj, rj) in cell {
+                        if i == j {
+                            continue;
+                        }
+                        let d = sub3(ci, cj);
+                        let sum_r = ri + rj;
+                        if dot3(d, d) < sum_r * sum_r {
+                            neighbors.push((cj, rj * rj));
+                        }
+                    }
+                }
+            }
+        }
         let patch_area = 4.0 * PI * ri * ri / (samples as f64);
-        let nb = neighbors.get(i).map(Vec::as_slice).unwrap_or(&[]);
         for &u in &unit_pts {
             let p = add3(ci, scale3(u, ri));
-            let buried = nb.iter().any(|&j| {
-                let Some(&cj) = centered.get(j) else {
-                    return false;
-                };
-                let rj = radii.get(j).copied().unwrap_or(1.7);
+            let buried = neighbors.iter().any(|&(cj, r2)| {
                 let d = sub3(p, cj);
-                dot3(d, d) < rj * rj
+                dot3(d, d) < r2
             });
             if !buried {
                 area += patch_area;
@@ -363,7 +369,11 @@ pub(super) fn compute_molecular_descriptors(structure: &Structure) -> Option<Mol
     };
 
     Some(MolecularDescriptors {
-        formula: hill_formula(&structure.atoms),
+        formula: if structure.atoms.iter().any(|a| a.isotope.is_some()) {
+            structure.formula_unicode()
+        } else {
+            hill_formula(&structure.atoms)
+        },
         molecular_mass_amu: total_mass,
         vdw_area_a2: area,
         vdw_volume_a3: volume,
@@ -401,7 +411,7 @@ pub(super) struct SterimolResult {
     pub b5_tip_xyz: [f64; 3],
 }
 
-fn orthonormal_basis(axis: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+pub(super) fn orthonormal_basis(axis: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     let ref_v = if axis[0].abs() < 0.85 {
         [1.0, 0.0, 0.0]
     } else {
@@ -595,16 +605,15 @@ pub(super) struct BuriedVolumeResult {
     pub include_hydrogens: bool,
     pub percent_buried: f64,
     pub percent_free: f64,
-    /// Quadrant %V_bur breakdown: [NW, NE, SW, SE].
-    pub quadrants: [f64; 4],
+    pub grid: reshiki_buried_volume::Grid,
+    pub origin: [f64; 3],
+    /// East, north, and the direction toward the viewer in the quadrant map.
+    pub axes: [[f64; 3]; 3],
+    /// The same relative centers and squared scaled radii used for the occupancy test.
+    pub ligands: Vec<([f64; 3], f64)>,
 }
 
-pub(super) fn default_buried_center(structure: &Structure, selection: &[usize]) -> Option<usize> {
-    if let Some(&first_sel) = selection.first()
-        && first_sel < structure.atoms.len()
-    {
-        return Some(first_sel);
-    }
+pub(super) fn default_buried_center(structure: &Structure) -> Option<usize> {
     structure
         .atoms
         .iter()
@@ -618,17 +627,23 @@ pub(super) fn compute_buried_volume(
     sphere_radius_a: f64,
     vdw_scale: f64,
     include_hydrogens: bool,
+    contributors: Option<&super::Contributors>,
 ) -> Option<BuriedVolumeResult> {
     let center = structure.atoms.get(center_atom)?;
     if !(1.0..=10.0).contains(&sphere_radius_a) || !vdw_scale.is_finite() || vdw_scale <= 0.0 {
         return None;
     }
     let c_xyz = center.xyz;
-    let r2 = sphere_radius_a * sphere_radius_a;
 
     // Collect ligand atoms whose scaled vdW sphere can intersect the coordination sphere.
     // For periodic cells, wrap displacements into the centered unit cell and enumerate all
     // periodic images within sphere_radius + max_vdw so atoms across cell boundaries count.
+    // Membership belongs to a source site, including all its periodic
+    // images. Filter before building the map axes or testing occupancy.
+    let contributors = structure.atoms.iter().enumerate().filter(|(i, atom)| {
+        (include_hydrogens || atom.element != "H")
+            && contributors.is_none_or(|set| set.includes(*i))
+    });
     let mut lig_atoms: Vec<([f64; 3], f64)> = Vec::new();
     let mut avg_dir = [0.0; 3];
     if let Some(cell) = structure.cell.filter(|c| c.volume() > 1e-6) {
@@ -637,20 +652,15 @@ pub(super) fn compute_buried_volume(
         let h_a = vol / len3(cross3(vb, vc)).max(1e-9);
         let h_b = vol / len3(cross3(vc, va)).max(1e-9);
         let h_c = vol / len3(cross3(va, vb)).max(1e-9);
-        let max_vdw = structure
-            .atoms
-            .iter()
-            .filter(|a| include_hydrogens || a.element != "H")
-            .map(|a| bondi_vdw_radius(&a.element) * vdw_scale)
+        let max_vdw = contributors
+            .clone()
+            .map(|(_, a)| bondi_vdw_radius(&a.element) * vdw_scale)
             .fold(0.0_f64, f64::max);
         let max_cut = sphere_radius_a + max_vdw;
         let na = ((max_cut / h_a) + 0.5).ceil().clamp(1.0, 8.0) as i32;
         let nb = ((max_cut / h_b) + 0.5).ceil().clamp(1.0, 8.0) as i32;
         let nc = ((max_cut / h_c) + 0.5).ceil().clamp(1.0, 8.0) as i32;
-        for (i, atom) in structure.atoms.iter().enumerate() {
-            if !include_hydrogens && atom.element == "H" {
-                continue;
-            }
+        for (i, atom) in contributors {
             let rad = bondi_vdw_radius(&atom.element) * vdw_scale;
             let cut = sphere_radius_a + rad;
             let Some(frac) = cell.fractional(sub3(atom.xyz, c_xyz)) else {
@@ -680,11 +690,8 @@ pub(super) fn compute_buried_volume(
             }
         }
     } else {
-        for (i, atom) in structure.atoms.iter().enumerate() {
+        for (i, atom) in contributors {
             if i == center_atom {
-                continue;
-            }
-            if !include_hydrogens && atom.element == "H" {
                 continue;
             }
             let rel = sub3(atom.xyz, c_xyz);
@@ -707,76 +714,9 @@ pub(super) fn compute_buried_volume(
     };
     let (x_axis, y_axis) = orthonormal_basis(z_axis);
 
-    // Deterministic cubic voxel grid inside the sphere (spacing ~0.22 Å → ~17k points at R=3.5 Å).
-    let spacing = (sphere_radius_a / 16.0).clamp(0.15, 0.30);
-    let half_steps = (sphere_radius_a / spacing).ceil() as i32;
-    let mut total = 0_u64;
-    let mut buried = 0_u64;
-    let mut q_total = [0_u64; 4];
-    let mut q_buried = [0_u64; 4];
-
-    for ix in -half_steps..=half_steps {
-        let gx = (ix as f64) * spacing;
-        let gx2 = gx * gx;
-        if gx2 > r2 {
-            continue;
-        }
-        for iy in -half_steps..=half_steps {
-            let gy = (iy as f64) * spacing;
-            let gxy2 = gx2 + gy * gy;
-            if gxy2 > r2 {
-                continue;
-            }
-            for iz in -half_steps..=half_steps {
-                let gz = (iz as f64) * spacing;
-                if gxy2 + gz * gz > r2 {
-                    continue;
-                }
-                let p = [gx, gy, gz];
-                total += 1;
-                let px = dot3(p, x_axis);
-                let py = dot3(p, y_axis);
-                // Quadrant index: 0=NW (x<0, y>=0), 1=NE (x>=0, y>=0), 2=SW (x<0, y<0), 3=SE (x>=0, y<0)
-                let q = match (px >= 0.0, py >= 0.0) {
-                    (false, true) => 0,
-                    (true, true) => 1,
-                    (false, false) => 2,
-                    (true, false) => 3,
-                };
-                if let Some(slot) = q_total.get_mut(q) {
-                    *slot += 1;
-                }
-                let is_buried = lig_atoms.iter().any(|&(a_rel, rad2)| {
-                    let d = sub3(p, a_rel);
-                    dot3(d, d) <= rad2
-                });
-                if is_buried {
-                    buried += 1;
-                    if let Some(slot) = q_buried.get_mut(q) {
-                        *slot += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    if total == 0 {
-        return None;
-    }
-    let percent_buried = 100.0 * (buried as f64) / (total as f64);
-    let mut quadrants = [0.0; 4];
-    for q in 0..4 {
-        let qt = q_total.get(q).copied().unwrap_or(0);
-        let qb = q_buried.get(q).copied().unwrap_or(0);
-        if let Some(slot) = quadrants.get_mut(q) {
-            *slot = if qt > 0 {
-                100.0 * (qb as f64) / (qt as f64)
-            } else {
-                0.0
-            };
-        }
-    }
-
+    let axes = [x_axis, y_axis, z_axis];
+    let grid = reshiki_buried_volume::Grid::sample(sphere_radius_a, &lig_atoms, axes);
+    let percent_buried = 100. * grid.buried as f64 / grid.total as f64;
     Some(BuriedVolumeResult {
         center_atom,
         center_label: format!("{}{}", center.display_symbol(), center_atom + 1),
@@ -785,7 +725,10 @@ pub(super) fn compute_buried_volume(
         include_hydrogens,
         percent_buried,
         percent_free: (100.0 - percent_buried).max(0.0),
-        quadrants,
+        grid,
+        origin: c_xyz,
+        axes,
+        ligands: lig_atoms,
     })
 }
 
@@ -1358,30 +1301,13 @@ pub(super) fn compute_msd(
         return None;
     }
 
-    // Unwrap trajectories continuously across periodic boundaries.
-    let mut unwrapped: Vec<Vec<[f64; 3]>> = Vec::with_capacity(frames.len());
-    let mut prev: Vec<[f64; 3]> = indices
+    // Unwrap in place as each frame is sampled. Only the initial and current
+    // positions are needed, even for a long trajectory.
+    let r0 = indices
         .iter()
-        .filter_map(|&i| first.coords.get(i).copied())
-        .collect();
-    if prev.len() != indices.len() {
-        return None;
-    }
-    unwrapped.push(prev.clone());
-
-    for frame in frames.iter().skip(1) {
-        let cell = frame.cell.or(structure.cell).map(|c| c.vectors);
-        let mic = reshiki::materials3d::minimum_image_search(cell);
-        let mut cur = Vec::with_capacity(indices.len());
-        for (slot, &idx) in indices.iter().enumerate() {
-            let p_raw = *frame.coords.get(idx)?;
-            let p_prev = *prev.get(slot)?;
-            let step = mic(sub3(p_raw, p_prev));
-            cur.push(add3(p_prev, step));
-        }
-        prev = cur.clone();
-        unwrapped.push(cur);
-    }
+        .map(|&i| first.coords.get(i).copied())
+        .collect::<Option<Vec<_>>>()?;
+    let mut positions = r0.clone();
 
     // Remove mass-weighted COM drift of the tracked group so MSD reflects internal/diffusive motion.
     let masses: Vec<f64> = indices
@@ -1403,18 +1329,25 @@ pub(super) fn compute_msd(
         }
         scale3(s, 1.0 / total_mass)
     };
-    let com0 = com(unwrapped.first()?);
-    let r0 = unwrapped.first()?;
+    let com0 = com(&r0);
 
     let has_time = frames.iter().all(|f| f.time_fs.is_some());
-    let t0 = frames.first().and_then(|f| f.time_fs).unwrap_or(0.0);
+    let t0 = first.time_fs.unwrap_or(0.0);
     let mut x_values = Vec::with_capacity(frames.len());
     let mut msd_a2 = Vec::with_capacity(frames.len());
-    for (k, (frame, pts)) in frames.iter().zip(&unwrapped).enumerate() {
-        let drift = sub3(com(pts), com0);
-        let sq_sum: f64 = pts
+    for (k, frame) in frames.iter().enumerate() {
+        if k > 0 {
+            let cell = frame.cell.or(structure.cell).map(|c| c.vectors);
+            let mic = reshiki::materials3d::minimum_image_search(cell);
+            for (p, &idx) in positions.iter_mut().zip(&indices) {
+                let step = mic(sub3(*frame.coords.get(idx)?, *p));
+                *p = add3(*p, step);
+            }
+        }
+        let drift = sub3(com(&positions), com0);
+        let sq_sum: f64 = positions
             .iter()
-            .zip(r0)
+            .zip(&r0)
             .map(|(&p, &p0)| {
                 let d = sub3(sub3(p, p0), drift);
                 dot3(d, d)
@@ -1428,7 +1361,7 @@ pub(super) fn compute_msd(
         }
     }
 
-    // Linear fit over the second half of the trajectory for Einstein diffusion D = slope / 6.
+    // Skip the first third of the trajectory before fitting the slope for Einstein diffusion D = slope / 6.
     // 1 Å^2 / fs = 10^-1 cm^2/s = 10^4 * (10^-5 cm^2/s).
     let diffusion_1e5_cm2_s = if has_time {
         let start = msd_a2.len() / 3;
@@ -1629,11 +1562,13 @@ impl AnimationExportSpec {
             && let Some(mode) = res.modes.get(mode_idx)
         {
             // Render 16 smooth sinusoidal frames of the active vibrational mode.
-            let base_coords: Vec<[f64; 3]> = res
-                .current_frame()
-                .map(|f| f.coords.clone())
-                .unwrap_or_else(|| structure.atoms.iter().map(|a| a.xyz).collect());
-            let cell = res.current_frame().and_then(|f| f.cell).or(structure.cell);
+            let frame = studio.preview_frame(true).map(|(_, frame)| frame);
+            let base_coords = frame
+                .map(|f| std::borrow::Cow::Borrowed(f.coords.as_slice()))
+                .unwrap_or_else(|| {
+                    std::borrow::Cow::Owned(structure.atoms.iter().map(|a| a.xyz).collect())
+                });
+            let cell = frame.and_then(|f| f.cell).or(structure.cell);
             let steps = 16_usize;
             for s in 0..steps {
                 let amp = (2.0 * PI * (s as f64) / (steps as f64)).sin()
@@ -1692,20 +1627,22 @@ impl AnimationExportSpec {
         }
     }
 
+    fn rotation(&self, index: usize) -> [f32; 4] {
+        if !self.turntable {
+            return self.camera.rotation;
+        }
+        let half_angle = std::f32::consts::PI * index as f32 / self.frame_count() as f32;
+        super::viewport::quat_mul(
+            [half_angle.cos(), 0., half_angle.sin(), 0.],
+            self.camera.rotation,
+        )
+    }
+
     fn frame_document(&self, index: usize) -> reshiki::document::Document {
-        let rotation = if self.turntable {
-            let half_angle = std::f32::consts::PI * index as f32 / self.frame_count() as f32;
-            super::viewport::quat_mul(
-                [half_angle.cos(), 0., half_angle.sin(), 0.],
-                self.camera.rotation,
-            )
-        } else {
-            self.camera.rotation
-        };
         self.base_structure.to_reshiki_document(RenderSceneOptions {
             coords_override: self.frame_coords.get(index).map(Vec::as_slice),
             cell_override: self.frame_cells.get(index).copied().flatten(),
-            rotation,
+            rotation: self.rotation(index),
             repeat: self.repeat,
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
@@ -1720,22 +1657,37 @@ impl AnimationExportSpec {
         })
     }
 
-    // Keep a single camera for every frame. Include motion away from the
-    // initial center as well as changing atom radii, cells and periodic copies.
-    // This pass runs in the encoder worker and retains just one geometry.
-    fn framing(&self) -> Result<models3d::InteractionFrame, String> {
-        let mut first = self.geometry(0)?.1;
+    // The GIF and PNG encoders consume one frame at a time. A turntable
+    // changes only the pose, so keep its projected sites, bonds and cell copies.
+    fn frames(&self) -> Result<impl Iterator<Item = Result<Vec<u8>, String>> + '_, String> {
+        if self.frame_count() == 0 {
+            return Err("No frames available to export.".into());
+        }
+        let (mut doc, mut geometry) = self.geometry(0)?;
         if !self.turntable {
-            let mut reach = first.reach;
+            // Fit motion about the initial center, including changing cells
+            // and periodic copies, without retaining the whole trajectory.
+            let mut reach = geometry.reach;
             for index in 1..self.frame_count() {
                 let next = self.geometry(index)?.1;
-                let offset = sub3(next.center.map(f64::from), first.center.map(f64::from));
+                let offset = sub3(next.center.map(f64::from), geometry.center.map(f64::from));
                 reach = reach.max(next.reach + len3(offset) as f32);
             }
-            first.scale *= first.reach / reach;
-            first.reach = reach;
+            geometry.scale *= geometry.reach / reach;
+            geometry.reach = reach;
         }
-        Ok(first.frame())
+        let framing = geometry.frame();
+        Ok((0..self.frame_count()).map(move |index| {
+            if self.turntable {
+                if let Some(model) = doc.models.first_mut() {
+                    model.rotation = self.rotation(index);
+                }
+            } else if index > 0 {
+                (doc, geometry) = self.geometry(index)?;
+                geometry.set_frame(framing);
+            }
+            render_animation_frame_rgba(self, index, &doc, &geometry)
+        }))
     }
 
     fn geometry(
@@ -1768,14 +1720,13 @@ fn displaced_coords(base: &[[f64; 3]], mode: &VibrationalMode, amp: f64) -> Vec<
 fn render_animation_frame_rgba(
     spec: &AnimationExportSpec,
     frame_idx: usize,
-    framing: models3d::InteractionFrame,
+    doc: &reshiki::document::Document,
+    geometry: &models3d::InteractionGeometry,
 ) -> Result<Vec<u8>, String> {
-    let (doc, mut geometry) = spec.geometry(frame_idx)?;
-    geometry.set_frame(framing);
     let primitives = doc
         .models
         .first()
-        .and_then(|model| geometry.primitives(&doc, model))
+        .and_then(|model| geometry.primitives(doc, model))
         .ok_or_else(|| format!("Could not draw animation frame {}", frame_idx + 1))?;
     let (lo, hi) = geometry.bounds;
     let svg = reshiki::scene::svg_part_on(
@@ -1813,10 +1764,7 @@ fn render_animation_frame_rgba(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>, String> {
-    if spec.frame_count() == 0 {
-        return Err("No frames available to export.".into());
-    }
-    let framing = spec.framing()?;
+    let frames = spec.frames()?;
     let side = spec.side_px;
     let mut out = Vec::new();
     {
@@ -1825,8 +1773,8 @@ pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>
         encoder
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| format!("GIF repeat failed: {e}"))?;
-        for idx in 0..spec.frame_count() {
-            let mut rgba = render_animation_frame_rgba(spec, idx, framing)?;
+        for (idx, pixels) in frames.enumerate() {
+            let mut rgba = pixels?;
             let mut frame = gif::Frame::from_rgba_speed(side, side, &mut rgba, 15);
             frame.delay = spec.delay_cs;
             frame.dispose = gif::DisposalMethod::Background;
@@ -1865,15 +1813,12 @@ pub(super) fn write_animation_png_sequence(
     dir: &Path,
     stem: &str,
 ) -> Result<(usize, PathBuf), String> {
-    if spec.frame_count() == 0 {
-        return Err("No frames available to export.".into());
-    }
-    let framing = spec.framing()?;
+    let frames = spec.frames()?;
     let out_dir = pick_non_colliding_png_dir(dir, stem, spec.frame_count());
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("Could not create folder: {e}"))?;
     let side = u32::from(spec.side_px);
-    for idx in 0..spec.frame_count() {
-        let rgba = render_animation_frame_rgba(spec, idx, framing)?;
+    for (idx, pixels) in frames.enumerate() {
+        let rgba = pixels?;
         let path = out_dir.join(format!("{stem}_{:04}.png", idx + 1));
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -1923,6 +1868,95 @@ mod tests {
     }
 
     #[test]
+    fn binned_descriptors_match_direct_sampling_across_cell_boundaries() {
+        let mut s = Structure::empty();
+        for i in 0..216 {
+            let element = match i % 4 {
+                0 => "C",
+                1 => "H",
+                2 => "Cl",
+                _ => "O",
+            };
+            let point = [i % 6, i / 6 % 6, i / 36].map(|x| 1.81 * (f64::from(x) - 2.5));
+            s.add_atom(element, point, None);
+        }
+        let d = compute_molecular_descriptors(&s).unwrap();
+        let com = s.center_of_mass();
+        let spheres = s
+            .atoms
+            .iter()
+            .map(|a| (sub3(a.xyz, com), bondi_vdw_radius(&a.element)))
+            .collect::<Vec<_>>();
+        let unit = fibonacci_sphere_points(96);
+        let (mut area, mut volume) = (0., 0.);
+        for (i, &(center, r)) in spheres.iter().enumerate() {
+            let patch = 4. * PI * r * r / 96.;
+            for &u in &unit {
+                let p = add3(center, scale3(u, r));
+                if !spheres.iter().enumerate().any(|(j, &(other, radius))| {
+                    let delta = sub3(p, other);
+                    i != j && dot3(delta, delta) < radius * radius
+                }) {
+                    area += patch;
+                    volume += (dot3(p, u) / 3.) * patch;
+                }
+            }
+        }
+        assert_eq!(d.vdw_area_a2, area);
+        assert_eq!(d.vdw_volume_a3, volume);
+    }
+
+    #[test]
+    fn msd_preserves_successive_periodic_crossings_for_the_selected_element() {
+        let mut s = Structure::empty();
+        s.add_atom("C", [1., 0., 0.], None);
+        s.add_atom("O", [2., 0., 0.], None);
+        s.add_atom("C", [3., 0., 0.], None);
+        s.cell = super::super::structure::Lattice::from_parameters(4., 4., 4., 90., 90., 90.);
+        let mut frames = (0..10)
+            .map(|i| {
+                let t = f64::from(i);
+                TrajectoryFrame {
+                    coords: vec![
+                        [(1. + t).rem_euclid(4.), 0., 0.],
+                        [2., 0., 0.],
+                        [(3. - t).rem_euclid(4.), 0., 0.],
+                    ],
+                    time_fs: Some(10. + t * 2.),
+                    ..TrajectoryFrame::default()
+                }
+            })
+            .collect::<Vec<_>>();
+        let series = compute_msd(&s, &frames, Some("C")).unwrap();
+        for (i, (&t, &msd)) in series.x_values.iter().zip(&series.msd_a2).enumerate() {
+            assert_eq!(t, 2. * i as f64);
+            assert!((msd - (i * i) as f64).abs() < 1e-9);
+        }
+        assert!((series.diffusion_1e5_cm2_s.unwrap() - 10000.).abs() < 1e-8);
+        frames.last_mut().unwrap().coords.pop();
+        assert!(compute_msd(&s, &frames, Some("C")).is_none());
+    }
+
+    #[test]
+    fn descriptors_keep_the_same_isotope_labels_as_the_studio_formula() {
+        let mut s = Structure::preset(Preset::Ethanol);
+        s.atoms
+            .iter_mut()
+            .find(|a| a.element == "C")
+            .unwrap()
+            .isotope = Some(13);
+        s.atoms
+            .iter_mut()
+            .find(|a| a.element == "H")
+            .unwrap()
+            .isotope = Some(2);
+        let d = compute_molecular_descriptors(&s).unwrap();
+        assert_eq!(d.formula, s.formula_unicode());
+        assert!(d.formula.contains("¹³C") && d.formula.contains('D'));
+        assert!((d.molecular_mass_amu - s.molar_mass()).abs() < 1e-6);
+    }
+
+    #[test]
     fn sterimol_orders_methyl_ethyl_and_tert_butyl_correctly() {
         let measure = |frag: FragmentKind| -> SterimolResult {
             let mut s = Structure::empty();
@@ -1953,10 +1987,61 @@ mod tests {
     }
 
     #[test]
+    fn buried_samples_account_for_the_whole_sphere_and_each_quadrant() {
+        let ethanol = Structure::preset(Preset::Ethanol);
+        let periodic = Structure::preset(Preset::NaCl);
+        for (structure, center, radius, h) in [
+            (&ethanol, 0, 3.5, true),
+            (&ethanol, 0, 3.5, false),
+            (&ethanol, 2, 2., true),
+            (&ethanol, 2, 2.3, false),
+            (&ethanol, 0, 4.8, true),
+            (&periodic, 1, 6., false),
+            (&periodic, 0, 4.9, true),
+        ] {
+            let result = compute_buried_volume(structure, center, radius, 1.17, h, None).unwrap();
+            let [east, north, _] = result.axes;
+            let mut buried = [0_usize; 4];
+            let mut total = [0_usize; 4];
+            // Independent reference: test every sphere at every sample.
+            let spacing = (radius / 16.).clamp(0.15, 0.30);
+            let limit = (radius / spacing).ceil() as i32;
+            for x in -limit..=limit {
+                for y in -limit..=limit {
+                    for z in -limit..=limit {
+                        let p = [x, y, z].map(|i| f64::from(i) * spacing);
+                        if dot3(p, p) > radius * radius {
+                            continue;
+                        }
+                        let q =
+                            usize::from(dot3(p, east) >= 0.) + 2 * usize::from(dot3(p, north) < 0.);
+                        let occupied = result.ligands.iter().any(|&(center, r2)| {
+                            let delta = sub3(p, center);
+                            dot3(delta, delta) <= r2
+                        });
+                        total[q] += 1;
+                        buried[q] += usize::from(occupied);
+                    }
+                }
+            }
+            assert_eq!(result.grid.total, total.iter().sum::<usize>());
+            assert_eq!(result.grid.buried, buried.iter().sum::<usize>());
+            for (q, percent) in result.grid.quadrants.iter().enumerate() {
+                assert_eq!(*percent, 100. * buried[q] as f64 / total[q] as f64);
+            }
+            assert_eq!(
+                result.percent_buried,
+                100. * buried.iter().sum::<usize>() as f64 / total.iter().sum::<usize>() as f64
+            );
+            assert_eq!(result.origin, structure.atoms[center].xyz);
+        }
+    }
+
+    #[test]
     fn buried_volume_increases_with_ligand_bulk() {
         let mut bare = Structure::empty();
         let ru = bare.add_atom("Ru", [0.0, 0.0, 0.0], None);
-        let vb0 = compute_buried_volume(&bare, ru, 3.5, 1.17, true).expect("bare vbur");
+        let vb0 = compute_buried_volume(&bare, ru, 3.5, 1.17, true, None).expect("bare vbur");
         assert!(vb0.percent_buried.abs() < 1e-6);
 
         let mut co_complex = bare.clone();
@@ -1966,7 +2051,7 @@ mod tests {
             FragmentKind::Carbonyl,
             None,
         );
-        let vb_co = compute_buried_volume(&co_complex, ru, 3.5, 1.17, true).expect("CO vbur");
+        let vb_co = compute_buried_volume(&co_complex, ru, 3.5, 1.17, true, None).expect("CO vbur");
 
         let mut pme3_complex = bare;
         let _ = pme3_complex.attach_fragment_with_site(
@@ -1975,7 +2060,8 @@ mod tests {
             FragmentKind::PMe3,
             None,
         );
-        let vb_pme3 = compute_buried_volume(&pme3_complex, ru, 3.5, 1.17, true).expect("PMe3 vbur");
+        let vb_pme3 =
+            compute_buried_volume(&pme3_complex, ru, 3.5, 1.17, true, None).expect("PMe3 vbur");
 
         assert!(vb_co.percent_buried > 5.0 && vb_co.percent_buried < 30.0);
         assert!(
@@ -1984,7 +2070,7 @@ mod tests {
             vb_pme3.percent_buried,
             vb_co.percent_buried
         );
-        let q_mean = vb_pme3.quadrants.iter().sum::<f64>() / 4.0;
+        let q_mean = vb_pme3.grid.quadrants.iter().sum::<f64>() / 4.0;
         assert!((q_mean - vb_pme3.percent_buried).abs() < 1.5);
     }
 
@@ -2107,6 +2193,33 @@ mod tests {
     }
 
     #[test]
+    fn rotating_a_repeated_cell_matches_individually_projected_frames() {
+        let studio = super::super::Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [2, 1, 1],
+        );
+        let mut spec =
+            AnimationExportSpec::from_studio(&studio, CanvasTheme::Dark, ColorTheme::Publication)
+                .unwrap();
+        spec.side_px = 72;
+        let framing = spec.geometry(0).unwrap().1.frame();
+        let mut frames = spec.frames().unwrap();
+        for index in 0..spec.frame_count() {
+            let pixels = frames.next().unwrap().unwrap();
+            if [0, 5, 12, 23].contains(&index) {
+                let (doc, mut geometry) = spec.geometry(index).unwrap();
+                geometry.set_frame(framing);
+                let expected = render_animation_frame_rgba(&spec, index, &doc, &geometry).unwrap();
+                assert!(pixels == expected, "frame {index} changed");
+            }
+        }
+        assert!(frames.next().is_none());
+    }
+
+    #[test]
     fn exported_stretch_keeps_atom_size_and_changes_separation() {
         let mut pair = Structure::empty();
         pair.add_atom("O", [-1.0, 0., 0.], None);
@@ -2125,9 +2238,9 @@ mod tests {
         ];
         spec.frame_cells = vec![None; 2];
         spec.side_px = 240;
-        let framing = spec.framing().unwrap();
-        let bounds = |idx| {
-            let pixels = render_animation_frame_rgba(&spec, idx, framing).unwrap();
+        let mut frames = spec.frames().unwrap();
+        let mut bounds = || {
+            let pixels = frames.next().unwrap().unwrap();
             let mut left = 120;
             let mut right = 0;
             for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
@@ -2140,8 +2253,8 @@ mod tests {
             assert!(right > left);
             (right - left, 239 - left - right)
         };
-        let (d1, sep1) = bounds(0);
-        let (d2, sep2) = bounds(1);
+        let (d1, sep1) = bounds();
+        let (d2, sep2) = bounds();
         assert!(
             (d1 - d2).abs() <= 2 && (sep2 - 2 * sep1).abs() <= 3,
             "diameters {d1} {d2}, separations {sep1} {sep2}"
@@ -2235,12 +2348,13 @@ mod tests {
         periodic.add_atom("C", [9.0, 5.0, 5.0], None);
         periodic.cell = Lattice::from_parameters(10.0, 10.0, 10.0, 90.0, 90.0, 90.0);
         let vbur_periodic =
-            compute_buried_volume(&periodic, 0, 3.5, 1.17, true).expect("periodic vbur");
+            compute_buried_volume(&periodic, 0, 3.5, 1.17, true, None).expect("periodic vbur");
         // Same relative placement without cell wrapping (at x=-1.0, i.e. 1.5 Å away).
         let mut direct = Structure::empty();
         direct.add_atom("Fe", [0.5, 5.0, 5.0], None);
         direct.add_atom("C", [-1.0, 5.0, 5.0], None);
-        let vbur_direct = compute_buried_volume(&direct, 0, 3.5, 1.17, true).expect("direct vbur");
+        let vbur_direct =
+            compute_buried_volume(&direct, 0, 3.5, 1.17, true, None).expect("direct vbur");
         assert!(vbur_periodic.percent_buried > 5.0);
         assert!(
             (vbur_periodic.percent_buried - vbur_direct.percent_buried).abs() < 0.25,

@@ -83,9 +83,7 @@ fn frozen_targets(structure: &Structure, excluded: &[usize]) -> Result<Vec<Targe
     structure
         .constraints
         .iter()
-        .filter(|c| {
-            c.scan.is_none() && c.atoms.as_slice() != excluded && !c.atoms.iter().rev().eq(excluded)
-        })
+        .filter(|c| c.scan.is_none() && !c.matches_coordinate(excluded))
         .map(|c| {
             let coordinate = InternalConstraint::from_atoms(&c.atoms)?;
             Ok(coordinate.at(coordinate.value(structure)?))

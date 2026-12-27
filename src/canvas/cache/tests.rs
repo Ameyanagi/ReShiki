@@ -91,27 +91,17 @@ const PUBLISH_DURING_CAPTION_HIT: &str = "RESHIKI_TEST_PUBLISH_DURING_CAPTION_HI
 #[test]
 fn caption_hit_font_change_refreshes_bond_targets_before_the_next_draw() {
     let publish = std::env::var_os(PUBLISH_DURING_CAPTION_HIT).is_some();
-    for attempt in 0..32 {
-        if check_caption_hit_sample(publish && attempt == 0) {
-            assert!(
-                !publish || attempt > 0,
-                "the forced mesh must interrupt the first sample"
-            );
+    for _ in 0..32 {
+        if check_caption_hit_sample(publish) {
             return;
         }
     }
-    panic!("mesh or font registration interrupted 32 consecutive caption-hit samples");
+    panic!("font registration interrupted 32 consecutive caption-hit samples");
 }
 
-// A concurrent mesh or font can clear the same cache as our font. Return
-// false when it interrupts the sample, including after we load the fixture.
+// Retry only for unrelated font changes. A mesh arriving mid-sample
+// must preserve the three targets built before the font change.
 fn check_caption_hit_sample(publish_mesh: bool) -> bool {
-    let generations = || {
-        (
-            reshiki::models3d::surface::draw::generation(),
-            reshiki::style::font_generation(),
-        )
-    };
     let mut doc = Document::default();
     let source = doc.add_atom("C", Point::default());
     let mut caption = Annotation {
@@ -124,7 +114,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
     };
     caption.format.style.family = "ReShiki Font Export Fixture".into();
     doc.annotations.push(caption);
-    let (meshes, fonts) = generations();
+    let fonts = reshiki::style::font_generation();
     let pointer = reshiki::atom_text::text_first_glyph_center(&doc.annotations[0]).unwrap();
     let mut cache = SceneCache::default();
     let resolve = |cache: &mut SceneCache, point| {
@@ -147,7 +137,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
     resolve(&mut cache, pointer.offset(100., 100.)).unwrap();
     resolve(&mut cache, pointer).unwrap();
     let old_sizes = cache.caption_sizes(&doc).unwrap();
-    if generations() != (meshes, fonts) {
+    if reshiki::style::font_generation() != fonts {
         return false;
     }
     assert_eq!(cache.bond_target.target_builds, 3);
@@ -169,7 +159,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
         reshiki::chains::BondDrawing::default(),
         super::super::Tool::Bond(1),
     );
-    if generations() != (meshes, fonts + 1) {
+    if reshiki::style::font_generation() != fonts + 1 {
         return false;
     }
     assert_eq!(cache.bond_target.target_builds, 1);
@@ -432,6 +422,98 @@ fn nmr_camera() -> Camera {
         center: Point::new(282.8, 219.),
         zoom: 2.5,
     }
+}
+
+#[test]
+fn nmr_assignments_follow_the_linked_model_display_without_a_new_prediction() {
+    use reshiki::models3d::{self, Display, ForceField, Model3d, Placed};
+    let (mut doc, report) = nmr_drawing();
+    let sites = doc
+        .atoms
+        .iter()
+        .map(|atom| Placed {
+            id: atom.id,
+            xyz: [atom.position.x / 30., -atom.position.y / 30., 0.],
+        })
+        .collect();
+    doc.models
+        .push(Model3d::new(&doc, sites, vec![], ForceField::Mmff94s));
+    let mut cache = SceneCache::default();
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let labels = |cache: &mut SceneCache, doc: &Document| {
+        cache.nmr_assignments(doc, nmr_context(&report), nmr_camera(), bounds)
+    };
+    let visible = labels(&mut cache, &doc);
+    assert!(!visible.is_empty());
+    assert!(models3d::set_display(&mut doc, 0, Display::ThreeD));
+    assert!(labels(&mut cache, &doc).is_empty());
+    assert!(
+        super::super::nmr::placements(&doc, nmr_context(&report), nmr_camera(), bounds).is_empty()
+    );
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    assert_eq!(labels(&mut cache, &doc).len(), visible.len());
+}
+
+#[test]
+fn nmr_cache_respects_the_precision_of_the_active_nucleus() {
+    let (doc, mut report) = nmr_drawing();
+    let mut cache = SceneCache::default();
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let labels = |cache: &mut SceneCache, report: &reshiki::nmr::Report| {
+        cache.nmr_assignments(
+            &doc,
+            nmr::Context {
+                mode: nmr::LabelMode::Shift,
+                ..nmr_context(report)
+            },
+            nmr_camera(),
+            bounds,
+        )
+    };
+    let carbon = labels(&mut cache, &report);
+    report.nucleus = reshiki::nmr::Nucleus::H1;
+    let hydrogen = labels(&mut cache, &report);
+    assert_ne!(carbon[0].text, hydrogen[0].text);
+    assert_eq!(
+        hydrogen.as_ref(),
+        nmr::placements(
+            &doc,
+            nmr::Context {
+                mode: nmr::LabelMode::Shift,
+                ..nmr_context(&report)
+            },
+            nmr_camera(),
+            bounds
+        )
+    );
+}
+
+#[test]
+fn nmr_pan_and_zoom_reuse_world_ink_until_the_drawing_or_fonts_change() {
+    let (mut doc, report) = nmr_drawing();
+    let cache = RefCell::new(SceneCache::default());
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let context = nmr_context(&report);
+    let mut camera = nmr_camera();
+    {
+        let _frame = Frame::begin(&cache, &doc);
+        let mut cache = cache.borrow_mut();
+        let first = cache.nmr_assignments(&doc, context, camera, bounds);
+        camera.center.x += 22.;
+        camera.zoom *= 1.2;
+        let moved = cache.nmr_assignments(&doc, context, camera, bounds);
+        assert_ne!(first[0].anchor, moved[0].anchor);
+        assert_eq!(cache.nmr.ink_builds, 1);
+        // Simulate the next draw after a font change without registering a
+        // global test font in other threads.
+        cache.model_fonts = usize::MAX;
+    }
+    let mut cache = cache.into_inner();
+    let _ = cache.nmr_assignments(&doc, context, camera, bounds);
+    assert_eq!(cache.nmr.ink_builds, 2);
+    doc.atoms[0].position.x += 5.;
+    let _ = cache.nmr_assignments(&doc, context, camera, bounds);
+    assert_eq!(cache.nmr.ink_builds, 3);
 }
 
 #[test]

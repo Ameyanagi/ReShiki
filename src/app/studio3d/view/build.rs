@@ -781,11 +781,7 @@ pub(super) fn build_page<'a>(
             .spacing(5),
         );
 
-        let is_coord_frozen = studio
-            .structure
-            .constraints
-            .iter()
-            .any(|c| c.atoms == studio.selection && c.scan.is_none());
+        let is_coord_frozen = studio.structure.coordinate_frozen(&studio.selection);
         let (coord_kind, unit) = match studio.selection.len() {
             2 => ("bond", "Å"),
             3 => ("angle", "°"),

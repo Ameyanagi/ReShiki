@@ -335,18 +335,13 @@ pub(in crate::models3d) fn view_signature_on(
         Some(volume) => volume.placed.is_none_or(|p| p.esp.is_none()),
         None => model.surface.is_some(),
     };
-    let phases = uses_orbital_phases
-        .then(|| phase_colors_u8(doc, model, canvas))
-        .filter(|&colors| colors != figure_colors(canvas.is_dark()));
-    view_signature_with_phases(doc, model, canvas, phases)
+    let phases = uses_orbital_phases.then(|| phase_colors_u8(doc, model, canvas));
+    view_signature_with_phases(&view_digest(doc, model, canvas), canvas, phases)
 }
 
-fn view_signature_with_phases(
-    doc: &Document,
-    model: &Model3d,
-    canvas: CanvasTheme,
-    phases: Option<[[u8; 3]; 2]>,
-) -> String {
+// Phase colors are a suffix of the saved view's wire format. When looking
+// for an older palette, serialize the model and its sites once per canvas.
+fn view_digest(doc: &Document, model: &Model3d, canvas: CanvasTheme) -> Sha256 {
     use crate::models3d as m;
 
     // Keep the original wire representation so existing snapshots still match.
@@ -461,10 +456,19 @@ fn view_signature_with_phases(
             bytes.extend(serde_json::to_vec(&(placement, build.identity())).unwrap_or_default());
         }
     }
-    if let Some(phases) = phases {
-        bytes.extend(serde_json::to_vec(&phases).unwrap_or_default());
+    Sha256::new_with_prefix(bytes)
+}
+
+fn view_signature_with_phases(
+    base: &Sha256,
+    canvas: CanvasTheme,
+    phases: Option<[[u8; 3]; 2]>,
+) -> String {
+    let mut digest = base.clone();
+    if let Some(phases) = phases.filter(|&colors| colors != figure_colors(canvas.is_dark())) {
+        digest.update(serde_json::to_vec(&phases).unwrap_or_default());
     }
-    format!("{:x}", Sha256::digest(bytes))
+    format!("{:x}", digest.finalize())
 }
 
 pub(crate) fn supports_style(style: Style) -> bool {
@@ -569,32 +573,34 @@ pub(in crate::models3d) fn matching_snapshot<'a>(
     }
     let canvas = doc.canvas_theme;
     let current = phase_colors_u8(doc, model, canvas);
-    if saved.view == view_signature(doc, model) {
+    let esp = cube.is_some_and(|v| v.placed.is_some_and(|p| p.esp.is_some()));
+    let base = view_digest(doc, model, canvas);
+    if saved.view == view_signature_with_phases(&base, canvas, (!esp).then_some(current)) {
         return Some((saved, canvas, current));
     }
-    if cube.is_some_and(|v| v.placed.is_some_and(|p| p.esp.is_some())) {
+    if esp {
         return None;
     }
     // A saved orbital's signature identifies its original paint as well as
     // its geometry. Reuse that geometry when only its canvas or phase palette changed.
     let other = canvas.toggled();
+    let other_base = view_digest(doc, model, other);
+    let canvases = [(canvas, &base), (other, &other_base)];
     if let Some(saved_phases) = saved.phase_colors {
-        for source in [canvas, other] {
-            let encoded = (saved_phases != figure_colors(source.is_dark())).then_some(saved_phases);
-            if saved.view == view_signature_with_phases(doc, model, source, encoded) {
+        for (source, digest) in canvases {
+            if saved.view == view_signature_with_phases(digest, source, Some(saved_phases)) {
                 return Some((saved, source, saved_phases));
             }
         }
     }
-    if saved.view == view_signature_on(doc, model, other) {
-        return Some((saved, other, phase_colors_u8(doc, model, other)));
+    let other_phases = phase_colors_u8(doc, model, other);
+    if saved.view == view_signature_with_phases(&other_base, other, Some(other_phases)) {
+        return Some((saved, other, other_phases));
     }
-    for source in [canvas, other] {
+    for (source, digest) in canvases {
         for builtin in crate::canvas_theme::ColorTheme::ALL {
             let source_phases = builtin.orbital_phases(source);
-            let encoded =
-                (source_phases != figure_colors(source.is_dark())).then_some(source_phases);
-            if saved.view == view_signature_with_phases(doc, model, source, encoded) {
+            if saved.view == view_signature_with_phases(digest, source, Some(source_phases)) {
                 return Some((saved, source, source_phases));
             }
         }

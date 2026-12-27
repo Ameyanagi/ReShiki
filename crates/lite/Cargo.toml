@@ -51,6 +51,7 @@ nazuchem-s2n = { workspace = true }
 nazuchem-n2s = { workspace = true }
 accesskit = { workspace = true }
 reshiki-agent = { path = "../agent" }
+reshiki-buried-volume = { path = "../buried-volume" }
 reshiki-chemistry = { path = "../chemistry" }
 reshiki-geometry = { path = "../../native/geometry" }
 reshiki-io = { path = "../io" }

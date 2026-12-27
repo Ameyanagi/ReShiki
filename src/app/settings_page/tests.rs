@@ -408,6 +408,132 @@ fn png_resolution_rows_and_the_export_tab_change_the_preferences() {
     assert!(!app.error, "{}", app.status);
 }
 
+#[test]
+fn settings_only_renders_visible_preview_rows_and_matching_search_results() {
+    let mut app = app();
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));
+    assert!(app.settings.rendering.is_none());
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("journal".into())));
+    assert!(app.settings.rendering.is_none());
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("preview".into())));
+    assert_eq!(app.settings.rendering, Some(app.preview_key()));
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("close-ups".into())));
+    assert_eq!(
+        app.settings.rendering_close_ups,
+        Some(app.close_up_key(app.preview_key().0))
+    );
+}
+
+#[test]
+fn identical_preview_settings_share_pixels_and_never_show_a_different_drawing() {
+    let mut app = app();
+    let _ = app.update(Message::Inspector(super::super::InspectorTab::Export));
+    let key = app.preview_key();
+    let preview = Preview::render(&app.tab.doc, key.1).unwrap();
+    assert_eq!(preview.pictures[0].id(), preview.pictures[1].id());
+    let _ = app.update(Message::Settings(Action::Preview(key, Ok(preview))));
+    assert!(app.current_preview().is_some());
+    app.tab.file_epoch += 1;
+    assert!(app.current_preview().is_none());
+}
+
+#[tokio::test]
+async fn changing_one_background_keeps_the_other_thumbnail() {
+    use iced::futures::StreamExt;
+    let mut app = app();
+    app.settings.open = true;
+    app.settings.section = Section::CopyExport;
+    app.appearance.copy_background = Background::Transparent;
+    app.appearance.export_background = Background::Canvas;
+    let key = app.preview_key();
+    let initial = Preview::render(&app.tab.doc, key.1).unwrap();
+    app.settings.preview = Some((key, Ok(initial)));
+    // Simulate an already rendered resolution strip.
+    let close_up_key = app.close_up_key(key.0);
+    app.settings.close_ups = Some((close_up_key, Ok(vec![])));
+    for changed in [0, 1] {
+        let old = app
+            .current_preview()
+            .unwrap()
+            .1
+            .as_ref()
+            .unwrap()
+            .pictures
+            .clone();
+        if changed == 0 {
+            app.appearance.copy_background = Background::White;
+        } else {
+            app.appearance.export_background = Background::Black;
+        }
+        assert_eq!(
+            app.matching_pictures(app.preview_key()),
+            [changed != 0, changed != 1]
+        );
+        let mut stream = iced_runtime::task::into_stream(app.render_png_preview()).unwrap();
+        let Some(iced_runtime::Action::Output(Message::Settings(Action::Preview(key, result)))) =
+            stream.next().await
+        else {
+            panic!("missing preview")
+        };
+        let shown = result.unwrap();
+        assert_eq!(old[1 - changed].id(), shown.pictures[1 - changed].id());
+        assert_ne!(old[changed].id(), shown.pictures[changed].id());
+        assert!(stream.next().await.is_none());
+        let _ = app.update(Message::Settings(Action::Preview(key, Ok(shown))));
+    }
+    let black = app.current_preview().unwrap().1.as_ref().unwrap().pictures[1].id();
+    app.appearance.copy_background = Background::Black;
+    assert_eq!(app.render_png_preview().units(), 0);
+    let shown = app.current_preview().unwrap().1.as_ref().unwrap();
+    assert!(shown.pictures.iter().all(|picture| picture.id() == black));
+}
+
+#[test]
+fn fitted_export_preview_reuses_only_identical_pixels_and_discards_stale_renders() {
+    use crate::app::{InspectorTab, inspector::FigureFormat};
+    use reshiki::document::Point;
+
+    let mut app = app();
+    // At this width the box limits 600/1200 dpi, but 150 dpi has fewer pixels.
+    app.tab.doc.add_atom("N", Point::default());
+    app.tab.doc.add_atom("O", Point::new(350., 0.));
+    let _ = app.update(Message::Inspector(InspectorTab::Export));
+    let original = app.preview_key();
+    let preview = Preview::render(&app.tab.doc, original.1).unwrap();
+    let id = preview.pictures[1].id();
+    let _ = app.update(Message::Settings(Action::Preview(original, Ok(preview))));
+    app.tab.inspector_ui.figure = FigureFormat::Png;
+    for dpi in [Dpi::ALL[2], Dpi::ALL[3]] {
+        app.appearance.export_dpi = dpi;
+        assert_eq!(app.render_png_preview().units(), 0);
+        let shown = app.current_preview().unwrap().1.as_ref().unwrap();
+        assert_eq!(shown.pictures[1].id(), id);
+        assert!(shown.describe(dpi).starts_with(&dpi.get().to_string()));
+    }
+    app.appearance.export_dpi = Dpi::ALL[0];
+    assert!(app.render_png_preview().units() > 0);
+    assert!(app.current_preview().is_none());
+    let low = app.preview_key();
+    let low_preview = Preview::render(&app.tab.doc, low.1);
+    app.appearance.export_dpi = Dpi::ALL[3];
+    assert_eq!(app.render_png_preview().units(), 0);
+    assert!(app.settings.rendering.is_none());
+    let _ = app.update(Message::Settings(Action::Preview(low, low_preview)));
+    assert_eq!(
+        app.current_preview().unwrap().1.as_ref().unwrap().pictures[1].id(),
+        id
+    );
+    app.export_tab_background = Some(Background::Black);
+    assert!(app.current_preview().is_none());
+    assert!(app.render_png_preview().units() > 0);
+    app.export_tab_background = None;
+    app.tab.label_generation += 1;
+    assert!(app.current_preview().is_none());
+}
+
 /// Pictures render once per drawing and choice while Settings or the Export
 /// tab shows them; close-ups once per drawing, only while Settings does.
 #[test]
@@ -565,6 +691,43 @@ fn close_ups_render_once_per_drawing_revision() {
         super::super::inspector::Action::ResolutionMenu(true),
     ));
     assert_eq!(app.settings.rendering_close_ups, None);
+}
+
+#[test]
+fn transparent_and_canvas_previews_build_one_scene_and_match_separate_exports() {
+    use reshiki::scene::SCENE_BUILDS;
+    let mut doc = reshiki::rings::Preset::Benzene.document(42., false);
+    doc.atoms[0].element = "O".into();
+    doc.atoms[1].display.number = Some(reshiki::atom_labels::Number {
+        text: "7".into(),
+        offset: None,
+        style: reshiki::atom_labels::number_style(),
+    });
+    for theme in [CanvasTheme::Light, CanvasTheme::Dark] {
+        doc.canvas_theme = theme;
+        for pair in [
+            [(Paper::Transparent, None), (Paper::Canvas, Some(150))],
+            [(Paper::Canvas, None), (Paper::Transparent, None)],
+        ] {
+            SCENE_BUILDS.set(0);
+            let preview = Preview::render(&doc, pair).unwrap();
+            assert_eq!(SCENE_BUILDS.get(), 1);
+            for ((paper, dpi), picture) in pair.into_iter().zip(&preview.pictures) {
+                let single = reshiki::export::png_preview(&doc, paper, (480, 280), dpi).unwrap();
+                let image::Handle::Rgba {
+                    width,
+                    height,
+                    pixels,
+                    ..
+                } = picture
+                else {
+                    panic!("expected RGBA pixels")
+                };
+                assert_eq!((*width, *height), single.pixels);
+                assert!(pixels.as_ref() == single.rgba.as_slice());
+            }
+        }
+    }
 }
 
 /// The pictures are the exporter's, on each background: transparent shows
@@ -1378,7 +1541,8 @@ fn export_panel_background_defaults_and_explicit_swatch_keep_settings_independen
     assert_eq!(app.export_picture_background(), Background::White);
     assert_eq!(
         app.preview_key().1,
-        [(Paper::Transparent, None), (Paper::Color([255; 3]), None)]
+        [(Paper::Color([255; 3]), None); 2],
+        "the Export inspector only shows the exported picture"
     );
     let _ = app.update(Message::InspectorAction(Inspector::ExportBackground(Some(
         Background::Black,

@@ -1,7 +1,6 @@
 //! Project Mode Batch Queue & Remote HPC Job Runner (Slurm / PBS / SGE / SSH).
 
 use super::Studio;
-#[cfg(not(target_arch = "wasm32"))]
 use super::compute::ComputeConfig;
 use super::input::{GeneratedFile, InputConfig, InputFormat, generate_files};
 use super::structure::Structure;
@@ -63,7 +62,27 @@ pub(super) struct BatchEntry {
     pub structure: Structure,
     pub energy_ev: Option<f64>,
     pub rel_kcal: Option<f64>,
-    pub status: String,
+    // An empty override means Auto for this particular structure.
+    pub charge: String,
+    pub multiplicity: String,
+}
+
+impl BatchEntry {
+    fn files(
+        &self,
+        index: usize,
+        input: &InputConfig,
+        compute: &ComputeConfig,
+    ) -> Result<Vec<GeneratedFile>, String> {
+        // Method, basis and resources are shared across the project.
+        let job = InputConfig {
+            charge: self.charge.clone(),
+            multiplicity: self.multiplicity.clone(),
+            ..input.clone()
+        };
+        generate_files(&self.structure, &job, compute)
+            .map_err(|error| format!("Job {} ({}): {error}", index + 1, self.name))
+    }
 }
 
 fn primary_input(files: &[GeneratedFile]) -> Result<String, String> {
@@ -104,8 +123,7 @@ impl Studio {
             });
         } else {
             for (i, entry) in self.batch_queue.iter().enumerate() {
-                let files = generate_files(&entry.structure, &self.input, &self.compute)
-                    .map_err(|error| format!("{}: {error}", entry.name))?;
+                let files = entry.files(i, &self.input, &self.compute)?;
                 jobs.push(HpcJobTarget {
                     dir: Some(safe_dir_name(i, &entry.name)),
                     primary_file: primary_input(&files)?,
@@ -314,29 +332,34 @@ pub(super) fn export_batch_project(
     if entries.is_empty() {
         return Err("Batch queue is empty — add structures before exporting.".into());
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create project folder: {e}"))?;
-    let mut targets = Vec::with_capacity(entries.len());
+    use super::persistence::{check_input_destination, publish_input_files};
 
+    // A folder picker never asks permission to replace individual jobs.
+    // Validate the complete project before creating even the first job.
+    let script_name = "submit_batch.sh";
+    check_input_destination(dir, script_name)?;
+    let mut targets = Vec::with_capacity(entries.len());
+    let mut jobs = Vec::with_capacity(entries.len());
     for (idx, entry) in entries.iter().enumerate() {
         let sub = safe_dir_name(idx, &entry.name);
-        let sub_path = dir.join(&sub);
-        std::fs::create_dir_all(&sub_path)
-            .map_err(|e| format!("Could not create {}: {e}", sub_path.display()))?;
-        let files = generate_files(&entry.structure, input, compute)?;
+        check_input_destination(dir, &sub)?;
+        let files = entry.files(idx, input, compute)?;
         let primary_file = primary_input(&files)?;
-        for f in files {
-            let p = sub_path.join(&f.name);
-            reshiki::storage::write_saved(&p, f.text.as_bytes())?;
-        }
+        jobs.push((dir.join(&sub), files));
         targets.push(HpcJobTarget {
             dir: Some(sub),
             primary_file,
         });
     }
 
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create project folder: {e}"))?;
+    for (path, files) in jobs {
+        std::fs::create_dir(&path)
+            .map_err(|e| format!("Could not create {}: {e}", path.display()))?;
+        publish_input_files(&path, &files)?;
+    }
     let script = generate_hpc_script(hpc, input, "reshiki_batch", &targets, false);
-    let script_path = dir.join("submit_batch.sh");
-    reshiki::storage::write_saved(&script_path, script.as_bytes())?;
+    publish_input_files(dir, &[GeneratedFile::new(script_name, script)])?;
     Ok(entries.len())
 }
 
@@ -450,6 +473,164 @@ mod tests {
     use super::*;
     use crate::app::studio3d::structure::Preset;
 
+    use super::super::{Action, InputField, handle_studio_local_action as act};
+    use std::fs;
+
+    fn queued_ethanol() -> Studio {
+        let mut s = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        act(&mut s, Action::BatchAddCurrent);
+        s
+    }
+
+    #[test]
+    fn batch_keeps_distinct_electronic_states_for_the_same_geometry() {
+        let mut s = queued_ethanol();
+        s.selection = vec![1];
+        let geometry = s.geometry_state_id;
+        act(&mut s, Action::InputField(InputField::Charge, "1".into()));
+        act(
+            &mut s,
+            Action::InputField(InputField::Multiplicity, "2".into()),
+        );
+        act(&mut s, Action::BatchAddCurrent);
+        let dir = tempfile::tempdir().unwrap();
+        export_batch_project(dir.path(), &s.batch_queue, &s.input, &s.compute, &s.hpc).unwrap();
+        for (job, expected) in [("01_Ethanol", "0 1"), ("02_Ethanol", "1 2")] {
+            let contents = fs::read_to_string(dir.path().join(job).join("ethanol.gjf")).unwrap();
+            assert!(
+                contents.lines().any(|line| line.trim() == expected),
+                "{job}: {contents}"
+            );
+        }
+        act(&mut s, Action::BatchLoadEntry(0));
+        assert!(s.input.charge.is_empty() && s.input.multiplicity.is_empty());
+        assert!(
+            !s.is_dirty(),
+            "the saved input and geometry are current again"
+        );
+        act(&mut s, Action::Undo);
+        assert_eq!(s.input.electronic_state(&s.structure), Ok((1, 2)));
+        assert!(s.is_dirty());
+        act(&mut s, Action::Redo);
+        assert!(!s.is_dirty());
+        act(&mut s, Action::BatchLoadEntry(1));
+        assert_eq!(s.input.electronic_state(&s.structure), Ok((1, 2)));
+        act(
+            &mut s,
+            Action::InputField(InputField::Basis, "6-31G".into()),
+        );
+        act(&mut s, Action::Undo);
+        assert_eq!(s.input.basis, "6-31G");
+        assert_eq!(s.input.electronic_state(&s.structure), Ok((0, 1)));
+        assert_eq!(s.geometry_state_id, geometry);
+        assert_eq!(s.selection, [1]);
+    }
+
+    #[test]
+    fn loading_another_molecule_restores_its_queued_spin_and_keeps_shared_resources() {
+        let mut s = queued_ethanol();
+        s.input.charge = "1".into();
+        s.input.multiplicity = "2".into();
+        act(&mut s, Action::BatchAddCurrent);
+        act(&mut s, Action::LoadPreset(Preset::Caffeine));
+        s.input.cores = 4;
+        act(&mut s, Action::BatchAddCurrent);
+        act(&mut s, Action::BatchLoadEntry(1));
+        assert_eq!(s.structure.name, "Ethanol");
+        assert_eq!(s.input.electronic_state(&s.structure), Ok((1, 2)));
+        assert_eq!(s.input.cores, 4);
+        act(&mut s, Action::Undo);
+        assert_eq!(s.structure.name, "Caffeine");
+        assert!(s.input.charge.is_empty() && s.input.multiplicity.is_empty());
+        // A partially typed value in the active tab does not belong to any queued job.
+        s.input.charge = "-".into();
+        assert!(s.submission_script().is_ok());
+        let staging = tempfile::tempdir().unwrap();
+        let project = staging.path().join("batch");
+        export_batch_project(&project, &s.batch_queue, &s.input, &s.compute, &s.hpc).unwrap();
+        let ion = fs::read_to_string(project.join("02_Ethanol/ethanol.gjf")).unwrap();
+        let neutral = fs::read_to_string(project.join("03_Caffeine/caffeine.gjf")).unwrap();
+        assert!(ion.contains("%nprocshared=4") && ion.contains("\n1 2\n"));
+        assert!(neutral.contains("%nprocshared=4") && neutral.contains("\n0 1\n"));
+    }
+
+    #[test]
+    fn batch_export_preserves_edited_inputs_and_the_launch_script_on_retry() {
+        let s = queued_ethanol();
+        let dir = tempfile::tempdir().unwrap();
+        let export =
+            || export_batch_project(dir.path(), &s.batch_queue, &s.input, &s.compute, &s.hpc);
+        export().unwrap();
+        let input = dir.path().join("01_Ethanol/ethanol.gjf");
+        let script = dir.path().join("submit_batch.sh");
+        fs::write(&input, "hand-edited input").unwrap();
+        fs::write(&script, "custom launch script").unwrap();
+        let retry = export();
+        assert_eq!(fs::read_to_string(input).unwrap(), "hand-edited input");
+        assert_eq!(fs::read_to_string(script).unwrap(), "custom launch script");
+        assert!(retry.unwrap_err().contains("Choose another folder"));
+    }
+
+    #[test]
+    fn batch_export_checks_later_job_folders_and_script_before_writing() {
+        let mut s = queued_ethanol();
+        act(&mut s, Action::BatchAddCurrent);
+        for name in ["02_Ethanol", "submit_batch.sh"] {
+            let dir = tempfile::tempdir().unwrap();
+            let existing = dir.path().join(name);
+            if name == "submit_batch.sh" {
+                fs::write(&existing, "keep").unwrap();
+            } else {
+                fs::create_dir(&existing).unwrap();
+            }
+            let result =
+                export_batch_project(dir.path(), &s.batch_queue, &s.input, &s.compute, &s.hpc);
+            assert!(!dir.path().join("01_Ethanol").exists(), "{name}");
+            assert!(result.unwrap_err().contains(name));
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn batch_export_names_an_invalid_later_job_without_writing_the_first() {
+        let mut s = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+        s.input.format = InputFormat::QuantumEspresso;
+        act(&mut s, Action::BatchAddCurrent);
+        s.structure.name = "Magnetic sample".into();
+        s.structure.atoms[0].magmom = 1.;
+        act(&mut s, Action::BatchAddCurrent);
+        let dir = tempfile::tempdir().unwrap();
+        let err = export_batch_project(dir.path(), &s.batch_queue, &s.input, &s.compute, &s.hpc)
+            .unwrap_err();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(
+            err.contains("Job 2 (Magnetic sample)") && err.contains("magnetic moments"),
+            "{err}"
+        );
+        assert_eq!(s.submission_script().unwrap_err(), err);
+    }
+
+    #[test]
+    fn export_errors_and_cancellation_stay_with_the_tab_that_started_the_export() {
+        use crate::app::{App, Message};
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let source = app.tab.id;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let other = app.tab.id;
+        let original = app.tab.studio3d.as_ref().unwrap().status.clone();
+        for result in [Err("Job 2 (Ethanol): invalid charge".into()), Ok(None)] {
+            let reply = Message::Studio3d(Action::ExportFinished(source, result));
+            let _ = app.update(Message::Tab(source, Box::new(reply)));
+            assert_eq!(app.tab.id, other);
+            assert_eq!(app.tab.studio3d.as_ref().unwrap().status, original);
+            assert_eq!(
+                app.studio3d_for_tab_mut(source).unwrap().status,
+                "Export failed: Job 2 (Ethanol): invalid charge"
+            );
+        }
+    }
+
     #[test]
     fn scripts_use_the_calculation_shown_in_input_or_the_active_batch() {
         let mut s = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
@@ -478,13 +659,8 @@ mod tests {
             assert!(!single.contains("neb.x"));
             s.neb_input_mode = true;
             for name in ["first", "second"] {
-                s.batch_queue.push(BatchEntry {
-                    name: name.into(),
-                    structure: s.structure.clone(),
-                    energy_ev: None,
-                    rel_kcal: None,
-                    status: String::new(),
-                });
+                s.structure.name = name.into();
+                act(&mut s, Action::BatchAddCurrent);
                 let batch = s.submission_script().unwrap();
                 assert!(
                     s.script_target().contains("Batch queue") && s.script_target().contains("pw.x")
@@ -505,13 +681,8 @@ mod tests {
                 .unwrap_err()
                 .contains("magnetic moments")
         );
-        s.batch_queue.push(BatchEntry {
-            name: "magnetic job".into(),
-            structure: s.structure.clone(),
-            energy_ev: None,
-            rel_kcal: None,
-            status: String::new(),
-        });
+        s.structure.name = "magnetic job".into();
+        act(&mut s, Action::BatchAddCurrent);
         let err = s.submission_script().unwrap_err();
         assert!(err.contains("magnetic moments") && err.contains("magnetic job"));
     }
@@ -558,17 +729,11 @@ mod tests {
 
         // Single-entry batch export must cd into the sole job subfolder.
         let single_dir = tempfile::tempdir().expect("single tempdir");
-        let single_entries = vec![BatchEntry {
-            name: "Ethanol".into(),
-            structure: Structure::preset(Preset::Ethanol),
-            energy_ev: None,
-            rel_kcal: None,
-            status: "Queued".into(),
-        }];
+        let mut s = queued_ethanol();
         hpc.scheduler = HpcScheduler::Slurm;
         export_batch_project(
             single_dir.path(),
-            &single_entries,
+            &s.batch_queue,
             &input,
             &ComputeConfig::default(),
             &hpc,
@@ -582,26 +747,12 @@ mod tests {
         );
 
         // Multi-entry export keeps per-job filenames in FILES=(...).
-        let entries = vec![
-            BatchEntry {
-                name: "Ethanol".into(),
-                structure: Structure::preset(Preset::Ethanol),
-                energy_ev: None,
-                rel_kcal: None,
-                status: "Queued".into(),
-            },
-            BatchEntry {
-                name: "Caffeine".into(),
-                structure: Structure::preset(Preset::Caffeine),
-                energy_ev: None,
-                rel_kcal: None,
-                status: "Queued".into(),
-            },
-        ];
+        act(&mut s, Action::LoadPreset(Preset::Caffeine));
+        act(&mut s, Action::BatchAddCurrent);
         let dir = tempfile::tempdir().expect("tempdir");
         let written = export_batch_project(
             dir.path(),
-            &entries,
+            &s.batch_queue,
             &input,
             &ComputeConfig::default(),
             &hpc,

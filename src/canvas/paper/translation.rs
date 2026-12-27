@@ -35,7 +35,7 @@ impl Translation {
             || doc.graphics.iter().any(|g| {
                 g.cycle.is_some()
                     || g.leader.is_some()
-                    || g.text.is_some()
+                    || g.text.is_some_and(|text| includes(g.id) || includes(text))
                     || includes(g.id) && (g.table.is_some() || g.piece.is_some())
                     || g.table.as_ref().is_some_and(|table| {
                         table
@@ -115,12 +115,12 @@ impl MoleculeCanvas<'_> {
     ) -> Option<Draft<'a>> {
         if let Some(Gesture::MoveModelView { id, .. }) = &state.gesture {
             // A standalone frame changes only its offset and manual placement.
-            // Keep the full solver for caption layout and attachment reconciliation.
+            // Moving the view cannot change a text box or its contents.
+            // Keep the full solver for molecule captions and attachments.
             if !base.compound_numbers.is_empty()
                 || !base.molecule_names.is_empty()
                 || !base.arrow_labels.is_empty()
                 || base.arrows.iter().any(|a| a.is_attached())
-                || base.graphics.iter().any(|g| g.text.is_some())
                 || self.graphics.profile_animation.is_some()
             {
                 return None;
@@ -334,6 +334,53 @@ mod tests {
         }
     }
 
+    fn add_note(doc: &mut Document) -> (u64, u64) {
+        use reshiki::{
+            document::Annotation,
+            graphics::{Graphic, GraphicKind, GraphicStyle},
+        };
+        let id = doc.next_id();
+        let mut shape = Graphic::dragged(
+            id,
+            GraphicKind::Rectangle,
+            World::new(-530., -200.),
+            World::new(-430., -140.),
+            GraphicStyle::default(),
+            Default::default(),
+            false,
+        );
+        let text = id + 1;
+        shape.text = Some(text);
+        doc.graphics.push(shape);
+        doc.annotations.push(Annotation {
+            id: text,
+            text: "Catalyst".into(),
+            position: World::new(-520., -180.),
+            angle: 0.,
+            background: None,
+            format: Default::default(),
+        });
+        reshiki::shape_text::reconcile(doc);
+        (id, text)
+    }
+
+    #[test]
+    fn only_moving_a_shape_or_its_text_needs_caption_layout() {
+        let mut doc = Document::default();
+        let atom = doc.add_atom("C", World::default());
+        let (holder, text) = add_note(&mut doc);
+        assert!(Translation::new(&doc, &[holder]).is_none());
+        assert!(Translation::new(&doc, &[text]).is_none());
+        assert!(Translation::new(&doc, &[holder, text]).is_none());
+        let plan = Translation::new(&doc, &[atom]).expect("unrelated note");
+        let mut shown = doc.clone();
+        plan.place(&doc, &mut shown, World::new(10., 15.)).unwrap();
+        let mut expected = doc.clone();
+        expected.translate(&[atom], 10., 15.);
+        super::super::reconcile_preview(&mut expected, &doc);
+        assert_eq!(shown, expected);
+    }
+
     #[tokio::test]
     async fn model_frame_moves_reuse_one_copy_and_match_the_full_preview() {
         use crate::canvas::{
@@ -349,7 +396,8 @@ mod tests {
             <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
                 .await
                 .unwrap();
-        let doc = placed_cube_figure();
+        let mut doc = placed_cube_figure();
+        add_note(&mut doc);
         let id = doc.models[0].linked_ids(&doc)[0];
         let start = reshiki::models3d::frame_origin(&doc, &doc.models[0]).unwrap();
         let mut canvas = chain_canvas(&doc, reshiki::chains::ChainMode::Straight);

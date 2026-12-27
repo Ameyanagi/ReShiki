@@ -697,6 +697,7 @@ mod app {
             .count(),
             4
         );
+        let original_rows = table.rows.as_ptr();
         drop(table);
 
         send(&mut app, XtbAction::Palette(PaletteAction::Step(2)));
@@ -710,6 +711,13 @@ mod app {
         send(&mut app, XtbAction::Palette(PaletteAction::UseStep));
         assert_eq!(model(&app.tab.doc), f32s(&second.positions_angstrom));
         assert_eq!(app.xtb_model_step(&app.xtb_shown().unwrap()), Some(2));
+        assert_eq!(
+            app.xtb_conformer_table(&app.xtb_shown().unwrap())
+                .rows
+                .as_ptr(),
+            original_rows,
+            "applying a conformer only moved the model"
+        );
         assert!(
             app.status.starts_with("Applied conformer 2"),
             "{}",
@@ -725,6 +733,50 @@ mod app {
             f32s(&mirror.positions_angstrom)
         );
         assert_eq!(app.display_document().models[0].overlay.len(), 1);
+    }
+
+    #[test]
+    fn a_wedge_edit_invalidates_the_conformer_table_even_for_the_same_result() {
+        let (doc, ids, frame, mut result) = chiral_ensemble(true);
+        let mut app = App::new().0;
+        app.tab.doc = doc;
+        let launch = reshiki::science::launch(&app.tab.doc, ids[0], 0, 1).unwrap();
+        result.input_frame = Some(launch.frame.hash());
+        reshiki::science::attach(&mut app.tab.doc, &launch, vec![frame], result).unwrap();
+        app.xtb_show_result(&app.tab.doc.science.results[0].result.clone());
+
+        let rows = |app: &App| {
+            let shown = app.xtb_shown().unwrap();
+            app.xtb_conformer_table(&shown).rows.clone()
+        };
+        let wedged = rows(&app);
+        assert!(wedged[0].tetrahedral.as_ref().unwrap().has_defined);
+        app.tab.doc.bonds.last_mut().unwrap().display = "plain".into();
+        app.tab.revision += 1;
+        assert!(app.xtb_shown().unwrap().stale);
+        assert!(
+            rows(&app)
+                .iter()
+                .all(|row| row.stereo.is_none() && row.tetrahedral.is_none())
+        );
+        app.tab.doc.bonds.last_mut().unwrap().display = "wedge".into();
+        app.tab.revision += 1;
+        assert_eq!(rows(&app), wedged);
+
+        // Keep the original attachment and explicitly check invalidation
+        // of the drawing alone, independent of the stale-result guard.
+        app.tab.doc.bonds.last_mut().unwrap().display = "plain".into();
+        app.tab.revision += 1;
+        let mut shown = app.xtb_shown().unwrap();
+        shown.stale = false;
+        let table = app.xtb_conformer_table(&shown);
+        assert!(!table.rows[0].tetrahedral.as_ref().unwrap().has_defined);
+        drop(table);
+        assert!(
+            rows(&app)
+                .iter()
+                .all(|row| row.stereo.is_none() && row.tetrahedral.is_none())
+        );
     }
 
     #[test]
@@ -750,6 +802,28 @@ mod app {
         assert!(
             cells.iter().any(|cell| cell.ends_with(" · changed")),
             "{cells:?}"
+        );
+    }
+
+    #[test]
+    fn saved_rmsds_still_allow_mirror_pairs_and_stale_rows_skip_stereo() {
+        let (doc, ids, _, mut result) = chiral_ensemble(false);
+        let atoms: Vec<_> = ids.into_iter().map(Some).collect();
+        result.trajectory.as_mut().unwrap().rmsd_to_best_angstrom = vec![0., 0.7, 0.2, 0.6];
+        let merged = super::super::rows(&doc, &atoms, &result, false);
+        assert_eq!(
+            merged
+                .iter()
+                .map(|r| (r.step, r.mirror_step, r.rmsd))
+                .collect::<Vec<_>>(),
+            [(0, Some(1), Some(0.)), (2, Some(3), Some(0.2))]
+        );
+        let stale = super::super::rows(&doc, &atoms, &result, true);
+        assert_eq!(stale.len(), 4);
+        assert!(
+            stale
+                .iter()
+                .all(|r| r.stereo.is_none() && r.tetrahedral.is_none())
         );
     }
 

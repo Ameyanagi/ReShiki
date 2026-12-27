@@ -1,6 +1,6 @@
 use super::{App, InspectorTab, Job, Message, Request, Tool};
 use crate::canvas::{DrawingThumbnail, layered::canvas};
-use iced::widget::{button, column, container, row, scrollable, text};
+use iced::widget::{column, container, row, scrollable, text};
 use iced::{Element, Length, Task};
 use reshiki::arrows::Preset;
 use reshiki::reactions::{Reaction, Role};
@@ -315,6 +315,40 @@ impl App {
                 .filter(|a| *a == arrow),
             notebook: std::mem::take(&mut self.tab.reactions.notebook),
         };
+        // A preview can describe a reaction with no saved role assignments.
+        // Picking it is a selection change, never an edit to the drawing.
+        if matches!(action, Action::SelectAll | Action::SelectParticipant(..)) {
+            let reaction = self
+                .reaction_preview()
+                .filter(|r| r.arrow == arrow)
+                .or_else(|| self.tab.doc.reactions.iter().find(|r| r.arrow == arrow));
+            let ids = if let Action::SelectParticipant(role, index) = action {
+                let Some(part) = reaction.and_then(|r| r.participants(role).get(index)) else {
+                    return Task::none();
+                };
+                part.atoms.clone()
+            } else if let Some(r) = reaction {
+                r.ids()
+            } else {
+                match reshiki::reactions::preview(&self.tab.doc, arrow) {
+                    Ok(r) => r.ids(),
+                    Err(reason) => {
+                        self.error = true;
+                        self.status = reason.into();
+                        return Task::none();
+                    }
+                }
+            };
+            self.set_selection(ids);
+            self.error = false;
+            self.status = if matches!(action, Action::SelectAll) {
+                "Selected reaction"
+            } else {
+                "Selected molecule"
+            }
+            .into();
+            return super::focus_drawing();
+        }
         if let Action::Export(format) = action {
             if self.tab.busy {
                 return Task::none();
@@ -360,23 +394,6 @@ impl App {
                 }
                 return Task::none();
             }
-            Action::SelectAll => {
-                if let Some(reaction) = self.tab.doc.reactions.iter().find(|r| r.arrow == arrow) {
-                    self.tab.selected = reaction.ids();
-                }
-            }
-            Action::SelectParticipant(role, index) => {
-                if let Some(participant) = self
-                    .tab
-                    .doc
-                    .reactions
-                    .iter()
-                    .find(|r| r.arrow == arrow)
-                    .and_then(|r| r.participants(role).get(index))
-                {
-                    self.tab.selected = participant.atoms.clone();
-                }
-            }
             _ => {}
         }
         self.changed(before);
@@ -386,7 +403,7 @@ impl App {
         Task::none()
     }
     pub(super) fn reactions_inspector(&self) -> Element<'_, Message> {
-        use super::workspace::{command, muted_text};
+        use super::workspace::{accessible_command, muted_text};
         let ready = self
             .reaction_arrow()
             .and_then(|arrow| self.tab.doc.reactions.iter().find(|r| r.arrow == arrow))
@@ -394,18 +411,22 @@ impl App {
         let mut exports = row![].spacing(8);
         for (label, format) in [("RXN · V3000", "rxn"), ("Reaction SMILES", "rsmi")] {
             exports = exports.push(
-                command(label, Message::Reaction(Action::Export(format)))
-                    .on_press_maybe(
-                        (ready && !self.tab.busy)
-                            .then_some(Message::Reaction(Action::Export(format))),
-                    )
-                    .width(Length::Fill),
+                accessible_command(
+                    format!("reaction.export-{format}"),
+                    format!("Export {label}"),
+                    label,
+                )
+                .on_press_maybe(
+                    (ready && !self.tab.busy).then_some(Message::Reaction(Action::Export(format))),
+                )
+                .width(Length::Fill),
             );
         }
         column![
             container(
                 column![
-                    command("‹ Properties", Message::Inspector(InspectorTab::Properties)),
+                    accessible_command("reaction.back", "Back to properties", "‹ Properties")
+                        .on_press(Message::Inspector(InspectorTab::Properties)),
                     text("Reaction roles").size(20)
                 ]
                 .spacing(8)
@@ -444,44 +465,51 @@ impl App {
         .into()
     }
     pub(super) fn reactions_panel(&self) -> Element<'_, Message> {
-        use super::workspace::{command, control, muted_text};
-        let mut body = column![
-            text("Choose an arrow, then assign molecules from the canvas.")
-                .size(12)
-                .style(muted_text),
-        ]
-        .spacing(12);
+        use super::workspace::{accessible_command, control, muted_text};
         let active = self.reaction_arrow();
+        let preview = self.reaction_preview();
+        let mut body = column![].spacing(12);
         if self.tab.doc.arrows.is_empty() {
             return body
                 .push(text("Add a reaction arrow with A to begin.").size(13))
                 .into();
         }
+        if active.is_none() {
+            body = body.push(
+                text("Choose an arrow to preview or assign roles.")
+                    .size(12)
+                    .style(muted_text),
+            );
+        }
         for (index, arrow) in self.tab.doc.arrows.iter().enumerate() {
             let preset = Preset::from_kind(&arrow.kind);
             let reaction = self.tab.doc.reactions.iter().find(|r| r.arrow == arrow.id);
-            let summary = reaction
-                .map(|r| format!("{} → {}", r.reactants.len(), r.products.len()))
-                .unwrap_or_else(|| {
-                    if !arrow.purpose.is_chemistry() {
-                        arrow.purpose.label()
-                    } else if preset.reaction_role_refusal().is_some() {
-                        "Roles unavailable"
-                    } else {
-                        "Assign roles"
-                    }
-                    .into()
-                });
+            let summary = if let Some(r) = preview.filter(|r| r.arrow == arrow.id) {
+                format!("Preview · {} → {}", r.reactants.len(), r.products.len())
+            } else if let Some(r) = reaction {
+                format!("{} → {}", r.reactants.len(), r.products.len())
+            } else if !arrow.purpose.is_chemistry() {
+                arrow.purpose.label().into()
+            } else if preset.reaction_role_refusal().is_some() {
+                "Roles unavailable".into()
+            } else {
+                "Assign roles".into()
+            };
             // Two "Arrow · Forward" rows read alike: a panel title names it.
             let place =
                 panel_title(&self.tab.doc, arrow).map_or_else(|| preset.to_string(), str::to_owned);
+            let title = format!("Arrow {} · {place}", index + 1);
             body = body.push(
-                button(row![
-                    text(format!("Arrow {} · {place}", index + 1))
-                        .size(13)
-                        .width(Length::Fill),
-                    text(summary).size(12)
-                ])
+                reshiki::accessibility::button(
+                    format!("reaction.arrow-{}", arrow.id),
+                    format!("{title}, {summary}"),
+                    row![
+                        text(title).size(13).width(Length::Fill),
+                        text(summary).size(12)
+                    ],
+                )
+                .owner(self.tab.file_epoch)
+                .checked(active == Some(arrow.id))
                 .padding([9, 10])
                 .width(Length::Fill)
                 .style(control(active == Some(arrow.id)))
@@ -492,18 +520,43 @@ impl App {
         else {
             return body.into();
         };
-        let refusal = Preset::from_kind(&arrow.kind).reaction_role_refusal();
+        let refusal = if arrow.purpose.is_chemistry() {
+            Preset::from_kind(&arrow.kind).reaction_role_refusal()
+        } else {
+            Some("Only chemistry arrows can have reaction roles.")
+        };
+        let assigned = self.tab.doc.reactions.iter().find(|r| r.arrow == arrow.id);
+        let shown = preview.filter(|r| r.arrow == arrow.id);
+        // Previewing the geometry does not assign roles or enable export.
+        let detected = shown.filter(|_| assigned.is_none());
         if let Some(reason) = refusal {
             body = body.push(text(reason).size(12).style(text::danger));
+        } else {
+            let label = if shown.is_some() {
+                "Hide preview"
+            } else {
+                "Preview reaction"
+            };
+            body = body.push(
+                row![
+                    accessible_command("reaction.preview", label, label)
+                        .on_press(Message::Reaction(Action::Preview))
+                        .width(Length::Fill),
+                    accessible_command("reaction.select", "Select reaction", "Select reaction")
+                        .on_press(Message::Reaction(Action::SelectAll))
+                        .width(Length::Fill),
+                ]
+                .spacing(6),
+            );
+            let help = if detected.is_some() {
+                "Detected from the drawing. Select molecules and assign their roles to save them."
+            } else {
+                "Select any atom to assign its whole molecule. Assigning a new role moves it."
+            };
+            body = body.push(text(help).size(11).style(muted_text));
         }
         let empty = Reaction::new(arrow.id);
-        let reaction = self
-            .tab
-            .doc
-            .reactions
-            .iter()
-            .find(|r| r.arrow == arrow.id)
-            .unwrap_or(&empty);
+        let reaction = assigned.unwrap_or(&empty);
         let has_atoms = self
             .tab
             .selected
@@ -511,9 +564,13 @@ impl App {
             .any(|id| self.tab.doc.atom(*id).is_some());
         for role in Role::ALL {
             let parts = reaction.participants(role);
+            let count = detected.map_or_else(
+                || format!("{} assigned", parts.len()),
+                |r| format!("{} detected", r.participants(role).len()),
+            );
             let mut card = column![row![
                 text(role.label()).size(13).width(Length::Fill),
-                text(parts.len().to_string()).size(12).style(muted_text)
+                text(count.clone()).size(12).style(muted_text)
             ]]
             .spacing(5);
             for (index, part) in parts.iter().enumerate() {
@@ -531,7 +588,9 @@ impl App {
                     name
                 };
                 card = card.push(
-                    button(
+                    reshiki::accessibility::button(
+                        format!("reaction.part-{role:?}-{index}"),
+                        format!("Select {} · {label}", role.label()),
                         row![
                             canvas(DrawingThumbnail(preview)).width(92).height(28),
                             text(label).size(12),
@@ -544,14 +603,12 @@ impl App {
                     .on_press(Message::Reaction(Action::SelectParticipant(role, index))),
                 );
             }
-            if parts.is_empty() {
-                card = card.push(text("No molecules assigned").size(11).style(muted_text));
-            }
             if refusal.is_none() {
                 card = card.push(
-                    command(
+                    accessible_command(
+                        format!("reaction.assign-{role:?}"),
+                        format!("Assign selected molecules to {}, {count}", role.label()),
                         "+ Assign selected molecules",
-                        Message::Reaction(Action::Assign(role)),
                     )
                     .on_press_maybe(has_atoms.then_some(Message::Reaction(Action::Assign(role))))
                     .width(Length::Fill),
@@ -577,29 +634,37 @@ impl App {
                     }),
             );
         }
-        if refusal.is_none() {
-            body = body.push(text("Selecting any atom assigns its whole molecule. Reassigning moves it to the new role.").size(11).style(muted_text));
-        }
-        body = body.push(
-            row![
-                command("Preview reaction", Message::Reaction(Action::Preview)),
-                command("Select reaction", Message::Reaction(Action::SelectAll)),
-                command(
+        if assigned.is_some() {
+            let can_clear = has_atoms
+                && Role::ALL.into_iter().any(|role| {
+                    reaction
+                        .participants(role)
+                        .iter()
+                        .any(|p| p.atoms.iter().any(|id| self.tab.selected.contains(id)))
+                });
+            body = body.push(
+                accessible_command(
+                    "reaction.clear-selected",
                     "Clear selected roles",
-                    Message::Reaction(Action::ClearSelected)
+                    "Clear selected roles",
                 )
-                .on_press_maybe(has_atoms.then_some(Message::Reaction(Action::ClearSelected)))
-            ]
-            .spacing(4),
-        );
+                .on_press_maybe(can_clear.then_some(Message::Reaction(Action::ClearSelected)))
+                .width(Length::Fill),
+            );
+        }
         if reaction.ready() || reaction.colors.is_some() {
             body = body.push(self.color_section(reaction));
         }
-        if !self.tab.doc.reactions.is_empty() {
-            body = body.push(command(
-                "Remove reaction roles",
-                Message::Reaction(Action::Unlink),
-            ));
+        if assigned.is_some() {
+            body = body.push(
+                accessible_command(
+                    "reaction.unlink",
+                    "Remove reaction roles",
+                    "Remove reaction roles",
+                )
+                .on_press(Message::Reaction(Action::Unlink))
+                .width(Length::Fill),
+            );
         }
         body.into()
     }

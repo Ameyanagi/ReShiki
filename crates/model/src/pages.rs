@@ -235,8 +235,7 @@ impl Layout {
         }
         let pages: Vec<_> = (0..self.count()).filter_map(|i| self.bounds(i)).collect();
         let padding = STYLE.world(4.);
-        let outside = |primitive: &crate::scene::Primitive| {
-            let (lo, hi) = crate::scene::bounds(std::slice::from_ref(primitive));
+        let outside = |(lo, hi): (Point, Point)| {
             let lo = lo.offset(padding, padding);
             let hi = hi.offset(-padding, -padding);
             !pages
@@ -253,35 +252,24 @@ impl Layout {
                 {
                     primitive = inner.as_ref();
                 }
-                // Rendering batches disconnected bond polygons, and glows of
-                // one color, into one path. Each subpath must fit on a page;
-                // the batch can span several pages.
-                let (commands, part): (_, &dyn Fn(Vec<_>) -> crate::scene::Primitive) =
-                    match primitive {
-                        crate::scene::Primitive::Path {
-                            commands,
-                            style,
-                            filled,
-                        } => (commands, &|commands| crate::scene::Primitive::Path {
-                            commands,
-                            style: style.clone(),
-                            filled: *filled,
-                        }),
-                        crate::scene::Primitive::Glow {
-                            commands,
-                            color,
-                            alpha,
-                            spread,
-                            blur,
-                        } => (commands, &|commands| crate::scene::Primitive::Glow {
-                            commands,
-                            color: *color,
-                            alpha: *alpha,
-                            spread: *spread,
-                            blur: *blur,
-                        }),
-                        _ => return outside(primitive),
-                    };
+                // All subpaths must fit the same rectangle on a single sheet.
+                // In a grid, disconnected bonds and glows can occupy different sheets.
+                let whole = || outside(crate::scene::bounds(std::slice::from_ref(primitive)));
+                if pages.len() == 1 {
+                    return whole();
+                }
+                let (commands, radius) = match primitive {
+                    crate::scene::Primitive::Path {
+                        commands, style, ..
+                    } => (commands, style.width() * 0.5),
+                    crate::scene::Primitive::Glow {
+                        commands,
+                        spread,
+                        blur,
+                        ..
+                    } => (commands, crate::scene::glow_reach(*spread, *blur)),
+                    _ => return whole(),
+                };
                 let mut start = 0;
                 commands
                     .iter()
@@ -296,7 +284,7 @@ impl Layout {
                             return true;
                         };
                         start = end;
-                        outside(&part(part_commands.to_vec()))
+                        outside(crate::scene::path_bounds(part_commands, radius))
                     })
             })
             .count()

@@ -34,6 +34,107 @@ fn smart_selection_preserves_seed_order_across_components_and_duplicates() {
 }
 
 #[test]
+fn match_buried_map_uses_the_reported_axes_and_keeps_the_working_structure() {
+    use super::{Action, InspectorPage, ViewportEvent, handle_studio_local_action as act, view};
+    use std::sync::Arc;
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    let overlay =
+        |s: &Studio| view::viewport(s, Default::default(), Default::default()).buried_volume;
+    let first = studio.buried_volume_result().unwrap();
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::AlignBuriedVolume);
+    assert!(Arc::ptr_eq(&first, &overlay(&studio).unwrap()));
+    assert!(studio.camera.is_ortho());
+    for (i, axis) in first.axes.iter().enumerate() {
+        let v = studio.camera.rotate_vec(*axis);
+        assert!((v[i] - 1.).abs() < 1e-5);
+    }
+    act(
+        &mut studio,
+        Action::Viewport(ViewportEvent::Orbit(5., 11., false)),
+    );
+    act(&mut studio, Action::Viewport(ViewportEvent::EndOrbit));
+    assert!(Arc::ptr_eq(&first, &overlay(&studio).unwrap()));
+    act(&mut studio, Action::SetBuriedCenterAtom(2));
+    act(&mut studio, Action::SelectAtomFromList(0));
+    let oxygen = overlay(&studio).unwrap();
+    assert_eq!(oxygen.center_label, "O3");
+    act(&mut studio, Action::UnpinBuriedCenter);
+    assert_eq!(overlay(&studio).unwrap().center_atom, 0);
+    act(&mut studio, Action::ToggleBuriedIncludeH);
+    let no_h = overlay(&studio).unwrap();
+    assert!(no_h.percent_buried < first.percent_buried);
+    act(&mut studio, Action::SetBuriedRadius(4.3));
+    let expanded = overlay(&studio).unwrap();
+    assert_eq!(expanded.sphere_radius_a, 4.3);
+    assert!(expanded.percent_buried < no_h.percent_buried);
+    assert!(!studio.is_dirty() && !studio.can_undo());
+    act(&mut studio, Action::SelectPage(InspectorPage::Compute));
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    assert!(Arc::ptr_eq(&expanded, &overlay(&studio).unwrap()));
+    studio.selection = vec![0, 1];
+    act(&mut studio, Action::SlideBondLength(1.94));
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::EndSliderDrag);
+    assert!(!Arc::ptr_eq(&expanded, &overlay(&studio).unwrap()));
+    act(&mut studio, Action::Undo);
+    assert_eq!(expanded, overlay(&studio).unwrap());
+    act(&mut studio, Action::ToggleBuriedVolume);
+    assert!(overlay(&studio).is_none());
+}
+
+#[test]
+fn buried_radius_drag_reuses_exact_values_without_editing() {
+    use super::{Action, InspectorPage, SliderKind, handle_studio_local_action as act};
+    use std::sync::Arc;
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    act(&mut studio, Action::ToggleBuriedVolume);
+    let start = (studio.state_id, studio.undo_stack.len());
+    assert!(!studio.defer_control_refresh(&Action::SlideBuriedRadius(3.6)));
+    act(&mut studio, Action::SlideBuriedRadius(3.6));
+    assert!(studio.active_slider == Some(SliderKind::BuriedRadius));
+    assert!(studio.defer_control_refresh(&Action::SlideBuriedRadius(3.7)));
+    act(&mut studio, Action::SlideBuriedRadius(3.7));
+    let live = studio.buried_volume_result().unwrap();
+    assert_eq!(live.sphere_radius_a, 3.7);
+    assert!(!studio.defer_control_refresh(&Action::EndSliderDrag));
+    act(&mut studio, Action::EndSliderDrag);
+    assert!(studio.active_slider.is_none());
+    assert!(Arc::ptr_eq(&live, &studio.buried_volume_result().unwrap()));
+    act(&mut studio, Action::SetBuriedRadius(3.8));
+    assert!(studio.active_slider.is_none());
+    assert_eq!(studio.buried_volume_result().unwrap().sphere_radius_a, 3.8);
+    assert_eq!(start, (studio.state_id, studio.undo_stack.len()));
+}
+
+#[test]
+fn leaving_the_studio_tab_ends_the_buried_radius_gesture() {
+    use super::{Action, App, InspectorPage, view};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+    let _ = app.studio3d_action(Action::ToggleBuriedVolume);
+    let id = app.tab.id;
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    let scope = studio.viewport_scope();
+    let before = (studio.state_id, studio.undo_stack.len());
+    let _ = app.studio3d_action(Action::SlideBuriedRadius(4.3));
+    assert!(app.tab.studio3d.as_ref().unwrap().active_slider.is_some());
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.select_tab(app.tab_index(id).unwrap());
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_ne!(studio.viewport_scope(), scope);
+    let vp = view::viewport(studio, Default::default(), Default::default());
+    assert!(studio.active_slider.is_none());
+    assert_eq!(vp.buried_volume.as_ref().unwrap().sphere_radius_a, 4.3);
+    assert_eq!(before, (studio.state_id, studio.undo_stack.len()));
+}
+
+#[test]
 fn analysis_pins_follow_atom_identity_across_undo_and_redo() {
     use super::{Action, handle_studio_local_action as act};
     let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
@@ -58,6 +159,9 @@ fn analysis_pins_follow_atom_identity_across_undo_and_redo() {
     assert_eq!(pins(&studio), swapped);
     act(&mut studio, Action::ToggleShowCell);
     act(&mut studio, Action::ClearSelection);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::UnpinSterimolAxis);
+    act(&mut studio, Action::UnpinBuriedCenter);
     act(&mut studio, Action::Undo);
     assert_eq!(pins(&studio), (None, None));
 }
@@ -396,6 +500,40 @@ fn undo_during_an_atom_move_keeps_the_position_at_key_down_for_redo() {
     assert!(studio.can_undo() && studio.can_redo());
     let _ = app.update(Message::Redo);
     assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, held);
+}
+
+#[test]
+fn hovering_the_canvas_during_a_slider_edit_keeps_one_undo_step() {
+    use super::{Action, handle_studio_local_action as act, viewport::ViewportEvent};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    studio.selection = vec![0, 1];
+    let original = studio.structure.clone();
+    act(&mut studio, Action::SlideBondLength(1.65));
+    act(
+        &mut studio,
+        Action::Viewport(ViewportEvent::HoverAtom(Some(2))),
+    );
+    act(&mut studio, Action::SlideBondLength(1.7));
+    act(&mut studio, Action::EndSliderDrag);
+    assert_eq!(studio.undo_stack.len(), 1);
+    act(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, original);
+}
+
+#[test]
+fn changing_picks_discards_an_unfinished_slider_relaxation() {
+    use super::{Action, App};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.selection = vec![0, 1];
+    studio.relax_after_edit = true;
+    let _ = app.studio3d_action(Action::SlideBondLength(1.65));
+    assert!(app.tab.studio3d.as_ref().unwrap().active_slider.is_some());
+    let _ = app.studio3d_action(Action::SelectAtomFromList(2));
+    let _ = app.studio3d_action(Action::EndSliderDrag);
+    assert!(!app.tab.studio3d.as_ref().unwrap().clean_job.running());
 }
 
 #[test]
@@ -3092,8 +3230,28 @@ fn normal_mode_playback_pauses_without_editing_structure() {
     let start = iced::time::Instant::now();
     let _ = app.studio3d_action(super::Action::ModeTick(tab, start));
     let revision = app.tab.studio3d.as_ref().unwrap().compute_result_rev;
+    let _ = app.studio3d_action(super::Action::SelectAtomFromList(0));
+    let initial = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .geometry_readout()
+        .unwrap();
     let later = start + std::time::Duration::from_millis(50);
-    let _ = app.studio3d_action(super::Action::ModeTick(tab, later));
+    let _ = app.update(crate::app::Message::Studio3d(super::Action::ModeTick(
+        tab, later,
+    )));
+    assert_ne!(
+        app.tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .geometry_readout()
+            .unwrap(),
+        initial,
+        "a single selected atom reports its displaced position",
+    );
     let phase = app.tab.studio3d.as_ref().unwrap().mode_phase;
     assert!(phase > 0.0);
     assert_eq!(

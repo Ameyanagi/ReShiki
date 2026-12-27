@@ -1,5 +1,6 @@
 //! Studio tabs, undo history and action dispatch for molecular and crystal editing.
 mod analyze;
+mod buried;
 pub(super) mod cif;
 mod cluster;
 mod compute;
@@ -12,8 +13,10 @@ mod jobs;
 mod particles;
 mod persistence;
 mod polymer;
+mod solid;
 mod structure;
 mod surface;
+mod tolman;
 mod transfer;
 mod view;
 mod viewport;
@@ -25,6 +28,8 @@ mod orbital;
 use super::document_tab::{DocumentTab, TabId};
 use super::{App, Message};
 pub use analyze::TrajectoryPlotMode;
+pub use buried::BuriedPick;
+use buried::Contributors;
 use cluster::PendingCluster;
 pub use cluster::TransformAxis;
 use compute::{
@@ -49,6 +54,7 @@ use structure::{
     FragmentCategory, Lattice, SmartSelectKind, SolventKind, Structure, add3,
 };
 pub(super) use structure::{FragmentKind, Preset};
+pub use tolman::Mode as TolmanMode;
 pub(super) use view::GroupClipboard;
 use viewport::{Camera3d, LabelMode, RenderStyle};
 pub(super) use viewport::{Tool, ViewportEvent};
@@ -207,6 +213,10 @@ pub enum Action {
     OpenLinkedModel(u64),
     /// Send or apply this 3D tab's structure to the linked 2D tab (or a 2D tab).
     SendTo2d,
+    SendWithPhosphines {
+        source: (u64, u64),
+        contacts: Vec<(usize, usize)>,
+    },
     OpenHelp,
     Undo,
     Redo,
@@ -421,16 +431,33 @@ pub enum Action {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SavedInput(TabId, Result<Option<PathBuf>, String>),
     SavedStudioDoc(TabId, u64, Result<Option<StudioSave>, String>),
-    // Analyze tab: Sterimol, Buried Volume, Structure Overlay & Trajectory Analysis
+    // Analyze tab: steric descriptors, structure overlay and trajectories
     SetSterimolFromSelection,
+    UnpinSterimolAxis,
     SwapSterimolAxis,
     ToggleSterimolAxes,
     SetBuriedCenterAtom(usize),
+    UnpinBuriedCenter,
+    ToggleBuriedVolume,
+    AlignBuriedVolume,
     SetBuriedRadius(f64),
+    SlideBuriedRadius(f64),
     ToggleBuriedIncludeH,
+    PickBuried(Option<BuriedPick>),
+    UseBuriedSelection,
+    ExcludeBuriedPicks(bool),
+    ResetBuriedPicks,
+    SetSolidAngleMode(bool),
+    ToggleSolidShadow,
+    AlignSolidAngle {
+        back: bool,
+    },
+    ToggleTolmanCone,
+    AlignTolmanCone,
+    SetTolmanObserved(bool),
+    SetTolmanMode(TolmanMode),
     SnapshotReferenceOverlay,
     ImportReferenceOverlay,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedReferenceOverlay(TabId, Result<Option<persistence::StudioImport>, String>),
     SetReferenceFromFrame0,
     ClearReferenceOverlay,
@@ -442,7 +469,7 @@ pub enum Action {
     ExportAnimationGif,
     ExportAnimationPngs,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ExportedAnimation(TabId, Result<Option<String>, String>),
+    ExportFinished(TabId, Result<Option<String>, String>),
     // Conformer Search & NEB / Transition-State Reaction Paths
     SetConformerStarts(String),
     SetConformerWindow(String),
@@ -456,7 +483,6 @@ pub enum Action {
     SetNebProduct,
     ImportNebProduct,
     Import2dTsResult(TabId, u64),
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedNebProduct(TabId, Result<Option<persistence::StudioImport>, String>),
     SwapNebEndpoints,
     ClearNebEndpoints,
@@ -590,6 +616,7 @@ enum SliderKind {
     BondAngle,
     Dihedral,
     CopyOpacity,
+    BuriedRadius,
 }
 
 #[derive(Debug, Clone)]
@@ -628,6 +655,7 @@ struct StudioSnapshot {
     selection: Vec<usize>,
     sterimol_axis: Option<(usize, usize)>,
     buried_center_atom: Option<usize>,
+    buried_contributors: Option<Contributors>,
     state_id: u64,
     geometry_state_id: u64,
 }
@@ -763,7 +791,6 @@ pub(super) struct Studio {
     coord_end1_mode: CoordMoveMode,
     coord_end2_mode: CoordMoveMode,
     relax_after_edit: bool,
-    pending_slider_constraint: Option<InternalConstraint>,
     atom_coord_inputs: [String; 3],
     atom_magmom_input: String,
     atom_isotope_input: String,
@@ -813,8 +840,17 @@ pub(super) struct Studio {
     sterimol_axis: Option<(usize, usize)>,
     show_sterimol_axes: bool,
     buried_center_atom: Option<usize>,
+    buried_contributors: Option<Contributors>,
+    buried_pick: Option<BuriedPick>,
     buried_radius_a: f64,
     buried_include_h: bool,
+    show_buried_volume: bool,
+    solid_angle_mode: bool,
+    show_solid_shadow: bool,
+    show_tolman_cone: bool,
+    tolman_observed: bool,
+    tolman_mode: TolmanMode,
+    minimum_target: Option<tolman::Target>,
     reference_overlay: Option<analyze::ReferenceOverlay>,
     reference_overlay_rev: u64,
     show_reference_overlay: bool,
@@ -824,6 +860,7 @@ pub(super) struct Studio {
     conformer_starts_input: String,
     conformer_window_input: String,
     conformer_ensemble: Option<ensemble::ConformerEnsemble>,
+    compare_conformers: bool,
     neb_revision: u64,
     neb_sources_open: bool,
     neb_reactant: Option<Structure>,
@@ -1222,7 +1259,6 @@ impl Studio {
             coord_end1_mode: CoordMoveMode::Fixed,
             coord_end2_mode: CoordMoveMode::Group,
             relax_after_edit: false,
-            pending_slider_constraint: None,
             atom_coord_inputs: ["0.000".into(), "0.000".into(), "0.000".into()],
             atom_magmom_input: "0.0".into(),
             atom_isotope_input: String::new(),
@@ -1265,8 +1301,17 @@ impl Studio {
             sterimol_axis: None,
             show_sterimol_axes: false,
             buried_center_atom: None,
+            buried_contributors: None,
+            buried_pick: None,
             buried_radius_a: 3.5,
             buried_include_h: true,
+            show_buried_volume: false,
+            solid_angle_mode: false,
+            show_solid_shadow: false,
+            show_tolman_cone: false,
+            tolman_observed: false,
+            tolman_mode: TolmanMode::Current,
+            minimum_target: None,
             reference_overlay: None,
             reference_overlay_rev: 0,
             show_reference_overlay: true,
@@ -1276,6 +1321,7 @@ impl Studio {
             conformer_starts_input: "12".into(),
             conformer_window_input: "10.0".into(),
             conformer_ensemble: None,
+            compare_conformers: false,
             neb_revision: 0,
             neb_sources_open: false,
             neb_reactant: None,
@@ -1382,6 +1428,7 @@ impl Studio {
             selection: self.selection.clone(),
             sterimol_axis: self.sterimol_axis,
             buried_center_atom: self.buried_center_atom,
+            buried_contributors: self.active_contributors().cloned(),
             state_id: self.state_id,
             geometry_state_id: self.geometry_state_id,
         }
@@ -1441,6 +1488,7 @@ impl Studio {
             Action::SlideBondLength(_) => self.active_slider == Some(SliderKind::BondLength),
             Action::SlideBondAngle(_) => self.active_slider == Some(SliderKind::BondAngle),
             Action::SlideDihedral(_) => self.active_slider == Some(SliderKind::Dihedral),
+            Action::SlideBuriedRadius(_) => self.active_slider == Some(SliderKind::BuriedRadius),
             _ => false,
         }
     }
@@ -1458,14 +1506,35 @@ impl Studio {
 
     fn restore_snapshot(&mut self, snap: StudioSnapshot) {
         let structure_changed = self.geometry_state_id != snap.geometry_state_id;
+        // Loading the same geometry from the queue only changed charge and
+        // spin. Later edits to the shared job settings are independent.
+        if !structure_changed && let Some(input) = &snap.replaced_input {
+            self.input.charge.clone_from(&input.charge);
+            self.input.multiplicity.clone_from(&input.multiplicity);
+            self.select_input_file(0);
+            return;
+        }
         let periodicity_changed = self.structure.cell.is_some() != snap.structure.cell.is_some();
         // Pins are independent of edit history while they still refer to
         // the same sites. Even a same-formula import replaces those sites.
         if snap.replaced_input.is_some()
-            || (structure_changed && !self.structure.same_atom_order(&snap.structure))
+            || (structure_changed
+                && !self.structure.same_atom_order(&snap.structure)
+                && !self.structure.same_site_positions(&snap.structure))
         {
             self.sterimol_axis = snap.sterimol_axis;
             self.buried_center_atom = snap.buried_center_atom;
+            self.buried_contributors = snap.buried_contributors;
+        }
+        // A bond-only Undo or Redo can keep the measured cone on the same
+        // donor. Re-evaluate it against the restored graph and geometry.
+        if let Some(target) = &mut self.minimum_target
+            && snap.replaced_input.is_none()
+            && !periodicity_changed
+            && self.structure.same_atom_order(&snap.structure)
+            && self.structure.same_site_positions(&snap.structure)
+        {
+            target.geometry = snap.geometry_state_id;
         }
         self.structure = snap.structure;
         self.active_preset = snap.active_preset;
@@ -1634,7 +1703,20 @@ impl Studio {
             })
     }
 
+    fn sync_minimum_target(&mut self) {
+        self.minimum_target = self.minimum_pose().map(|_| self.tolman_target());
+        // Leaving an edit tool active would block even the first click on a
+        // contact atom. Measurement and selection tools remain usable.
+        if self.minimum_target.is_some() && self.tool.edits_structure() {
+            self.tool = Tool::Select;
+            self.bond_anchor = None;
+        }
+    }
+
     pub(super) fn preview_edit_block(&self) -> Option<&'static str> {
+        if self.minimum_pose().is_some() {
+            return Some("Switch to Current geometry or hide the 3D cone before editing.");
+        }
         self.previewing().then(|| {
             if self.mode_preview() {
                 "Return to the working structure before editing."
@@ -1654,17 +1736,36 @@ impl Studio {
         true
     }
 
+    fn preview_frame(&self, vibration: bool) -> Option<(usize, &compute::TrajectoryFrame)> {
+        let result = self.compute_result.as_ref()?;
+        if vibration
+            && let Some(saddle) = self
+                .neb_summary
+                .as_ref()
+                .and_then(|path| path.mode_saddle.as_deref())
+        {
+            // Use a distinct scene cache key without adding a fictitious path image.
+            return Some((result.frames.len(), saddle));
+        }
+        Some((result.active_frame, result.current_frame()?))
+    }
+
+    fn structure_for_frame(&self, frame: &compute::TrajectoryFrame) -> Structure {
+        // Image indices and symmetry are relative to the start of the run,
+        // even when another frame has already been applied.
+        let source = self.pre_apply_structure.as_ref().unwrap_or(&self.structure);
+        let mut structure = source.clone();
+        structure.apply_frame(&frame.coords, frame.cell);
+        structure.retire_changed_symmetry(source);
+        structure
+    }
+
     fn trajectory_structure(&self) -> Option<&Structure> {
-        let frame = self.compute_result.as_ref()?.current_frame()?;
-        Some(self.preview_structure.get_or_init(|| {
-            // Image indices and symmetry are relative to the start of the run,
-            // even when another frame has already been applied.
-            let source = self.pre_apply_structure.as_ref().unwrap_or(&self.structure);
-            let mut preview = source.clone();
-            preview.apply_frame(&frame.coords, frame.cell);
-            preview.retire_changed_symmetry(source);
-            preview
-        }))
+        let (_, frame) = self.preview_frame(self.mode_preview())?;
+        Some(
+            self.preview_structure
+                .get_or_init(|| self.structure_for_frame(frame)),
+        )
     }
 
     fn equilibrium_structure(&self) -> &Structure {
@@ -1719,6 +1820,19 @@ impl Studio {
         self.discard_stale_orbitals();
     }
 
+    fn show_selected_mode(&mut self) {
+        if let Some(path) = &self.neb_summary
+            && path.mode_saddle.is_some()
+            && let Some(result) = &mut self.compute_result
+        {
+            result.active_frame = path.ts_image;
+            self.show_working = false;
+            self.preview_structure.take();
+        }
+        self.displaced_structure.take();
+        self.sync_selection_inputs();
+    }
+
     fn reset_mode_animation(&mut self) {
         self.active_mode = 0;
         self.mode_animating = false;
@@ -1736,6 +1850,7 @@ impl Studio {
         self.result_history.take();
         self.show_working = false;
         self.conformer_ensemble = None;
+        self.compare_conformers = false;
         self.neb_summary = None;
         self.bump_compute_rev();
         self.pre_apply_structure = None;
@@ -1751,20 +1866,28 @@ impl Studio {
         if before.structure.cell.is_some() != self.structure.cell.is_some() {
             before.mode_input = Some(Box::new(self.input.clone()));
         }
-        if !before.structure.same_atom_order(&self.structure) {
+        if !before.structure.same_atom_order(&self.structure)
+            && !before.structure.same_site_positions(&self.structure)
+        {
             self.sterimol_axis = None;
             self.buried_center_atom = None;
+            self.buried_contributors = None;
+            self.buried_pick = None;
         }
-        self.undo_stack.push(before);
-        if self.undo_stack.len() > 64 {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
+        self.push_undo_snapshot(before);
         self.allocate_state_id(structure_changed);
         self.active_slider = None;
         if invalidate_compute {
             self.invalidate_compute();
         }
+    }
+
+    fn push_undo_snapshot(&mut self, before: StudioSnapshot) {
+        self.undo_stack.push(before);
+        if self.undo_stack.len() > 64 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
     }
 
     fn remember_input_format(&mut self) {
@@ -1811,6 +1934,8 @@ impl Studio {
         self.selection.clear();
         self.sterimol_axis = None;
         self.buried_center_atom = None;
+        self.buried_contributors = None;
+        self.buried_pick = None;
         self.bond_anchor = None;
         self.hover = None;
         self.select_input_file(0);
@@ -1974,7 +2099,10 @@ impl Studio {
 
     fn selected_xyz(&self) -> Option<(usize, String)> {
         use std::fmt::Write;
-        let structure = self.displayed_structure();
+        let pose = self.minimum_pose();
+        let structure = pose
+            .as_deref()
+            .unwrap_or_else(|| self.displayed_structure());
         let mut body = String::new();
         let mut count = 0;
         let mut append = |a: &structure::Atom3| {
@@ -2007,6 +2135,8 @@ impl Studio {
                 .collect::<Vec<_>>()
                 .join(" ");
             format!("Lattice=\"{vectors}\" Properties=species:S:1:pos:R:3")
+        } else if pose.is_some() {
+            format!("{} · Minimum cone preview", structure.name)
         } else {
             structure.name.clone()
         };
@@ -2015,7 +2145,10 @@ impl Studio {
 
     pub(super) fn geometry_readout(&self) -> Option<String> {
         self.selection.first()?;
-        let structure = self.displayed_structure();
+        let pose = self.minimum_pose();
+        let structure = pose
+            .as_deref()
+            .unwrap_or_else(|| self.displayed_structure());
         let z0 = |v: f64| if v.abs() < 0.0005 { 0.0 } else { v };
         match self.selection.as_slice() {
             [i] => {
@@ -2144,14 +2277,15 @@ impl App {
         let active = self.tab.id;
         let mut restore_focus = false;
         for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
-            if let Some(studio) = &mut tab.studio3d
-                && matches!(
+            if let Some(studio) = &mut tab.studio3d {
+                studio.set_buried_pick(None);
+                if matches!(
                     studio.periodic_picker_opener,
                     Some(particles::TABLE_ID | "studio3d-build-table")
-                )
-            {
-                studio.periodic_picker_opener = None;
-                restore_focus |= tab.id == active;
+                ) {
+                    studio.periodic_picker_opener = None;
+                    restore_focus |= tab.id == active;
+                }
             }
         }
         restore_focus
@@ -2329,6 +2463,9 @@ impl App {
                     if studio.periodic_picker_opener.is_some() {
                         return Some(self.studio3d_action(Action::SetPeriodicPicker(None)));
                     }
+                    if studio.buried_pick.is_some() && studio.context_menu.is_none() {
+                        return Some(self.studio3d_action(Action::PickBuried(None)));
+                    }
                     let had_overlay_or_sel = studio.context_menu.is_some()
                         || studio.bond_anchor.is_some()
                         || !studio.selection.is_empty();
@@ -2446,10 +2583,22 @@ impl App {
     /// Finish a visible move before a tab change, close prompt or keyboard
     /// edit can take the release away from the canvas.
     pub(super) fn end_studio_gesture(&mut self) {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.set_buried_pick(None);
+        }
+        self.finish_studio_drag();
+    }
+
+    // Fit, Copy and Save settle pending edits without handing the next
+    // atom click back to the editing tool underneath the steric picker.
+    fn finish_studio_drag(&mut self) {
         let Some(studio) = &mut self.tab.studio3d else {
             return;
         };
         studio.viewport_visit = studio.viewport_visit.wrapping_add(1);
+        // The old inspector no longer owns a slider release. Keep its last
+        // accepted value, ending any preview and its Undo group here.
+        studio.active_slider = None;
         studio.hover = None;
         studio.context_menu = None;
         if studio.dragging_snapshot.is_some() {
@@ -2495,22 +2644,19 @@ impl App {
         {
             return Task::none();
         }
-        if matches!(
-            action,
+        match action {
+            Action::FitCamera | Action::CopyCluster | Action::SendTo2d => self.finish_studio_drag(),
             Action::Undo
-                | Action::Redo
-                | Action::CopyCluster
-                | Action::PasteCluster
-                | Action::ApplyCluster
-                | Action::CancelCluster
-                | Action::RotateSelection(_)
-                | Action::MoveSelection(_)
-                | Action::DeleteSelected
-                | Action::LoadPreset(_)
-                | Action::SetTool(_)
-                | Action::FitCamera
-        ) {
-            self.end_studio_gesture();
+            | Action::Redo
+            | Action::PasteCluster
+            | Action::ApplyCluster
+            | Action::CancelCluster
+            | Action::RotateSelection(_)
+            | Action::MoveSelection(_)
+            | Action::DeleteSelected
+            | Action::LoadPreset(_)
+            | Action::SetTool(_) => self.end_studio_gesture(),
+            _ => {}
         }
         if matches!(
             action,
@@ -2580,7 +2726,11 @@ impl App {
                 Task::none()
             }
             Action::SendTo2d => {
-                self.send_studio3d_to_2d();
+                self.request_studio_transfer();
+                Task::none()
+            }
+            Action::SendWithPhosphines { source, contacts } => {
+                self.send_with_phosphines(source, contacts);
                 Task::none()
             }
             Action::OpenHelp => self.toggle_help(),
@@ -2604,9 +2754,11 @@ impl App {
                 }
                 Task::none()
             }
-            Action::ImportFile => self.pick_studio3d_import(),
+            Action::ImportFile => self.pick_studio3d_import(persistence::ImportTarget::Document),
             Action::ImportedFile(tab_id, result) => self.handle_studio3d_import(tab_id, result),
-            Action::ImportReferenceOverlay => self.pick_reference_overlay_import(),
+            Action::ImportReferenceOverlay => {
+                self.pick_studio3d_import(persistence::ImportTarget::Reference)
+            }
             Action::ImportedReferenceOverlay(tab_id, result) => {
                 self.handle_reference_overlay_import(tab_id, result);
                 Task::none()
@@ -2685,7 +2837,9 @@ impl App {
                 self.open_neb_tab(path);
                 Task::none()
             }
-            Action::ImportNebProduct => self.pick_neb_product_import(),
+            Action::ImportNebProduct => {
+                self.pick_studio3d_import(persistence::ImportTarget::NebProduct)
+            }
             Action::Import2dTsResult(tab, row) => {
                 self.import_2d_ts_result_into_studio(tab, row);
                 Task::none()
@@ -2733,6 +2887,7 @@ impl App {
                                     "Calculation finished".into()
                                 };
                                 studio.conformer_ensemble = ensemble;
+                                studio.compare_conformers = false;
                                 studio.neb_summary = neb;
                                 studio.compute_source_state_id = Some(source_geom_id);
                                 studio.compute_result = Some(comp);
@@ -2766,12 +2921,12 @@ impl App {
                 }
                 Task::none()
             }
-            Action::ExportedAnimation(tab_id, result) => {
+            Action::ExportFinished(tab_id, result) => {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
                     match result {
                         Ok(Some(msg)) => studio.status = msg,
                         Ok(None) => {}
-                        Err(err) => studio.status = format!("Animation export failed: {err}"),
+                        Err(err) => studio.status = format!("Export failed: {err}"),
                     }
                 }
                 Task::none()
@@ -2792,11 +2947,55 @@ impl App {
                 }
                 Task::none()
             }
-            Action::FitCamera => {
+            Action::FitCamera
+            | Action::AlignBuriedVolume
+            | Action::AlignTolmanCone
+            | Action::SetTolmanMode(_)
+            | Action::AlignSolidAngle { .. } => {
                 let width = self.studio_inspector_width();
                 if let Some(studio) = &mut self.tab.studio3d {
-                    handle_studio_local_action(studio, Action::FitCamera);
-                    if let Some(positions) = studio
+                    handle_studio_local_action(studio, action);
+                    if studio.page == InspectorPage::Analyze
+                        && (studio.show_tolman_cone
+                            || if studio.solid_angle_mode {
+                                studio.show_solid_shadow
+                            } else {
+                                studio.show_buried_volume
+                            })
+                    {
+                        studio.fit_whole_cell();
+                        let vp = view::viewport(
+                            studio,
+                            self.tab.doc.canvas_theme,
+                            self.tab.doc.color_theme,
+                        );
+                        // Fit both analysis guides along with the model, including
+                        // an off-center site or a virtual metal beyond the ligand.
+                        let mut guides = Vec::new();
+                        if let Some((origin, radius)) = vp
+                            .buried_volume
+                            .as_ref()
+                            .map(|vb| (vb.origin, vb.sphere_radius_a))
+                            .or_else(|| {
+                                vp.solid_angle
+                                    .as_ref()
+                                    .map(|angle| (angle.origin, solid::DISPLAY_RADIUS))
+                            })
+                        {
+                            guides.extend((0..8).map(|i| {
+                                let offset = [1, 2, 4]
+                                    .map(|mask| if i & mask == 0 { -radius } else { radius });
+                                add3(origin, studio.camera.unrotate_vec(offset))
+                            }));
+                        }
+                        if let Some(cone) = &vp.tolman_cone {
+                            guides.push(cone.apex);
+                            guides.extend_from_slice(&cone.rim);
+                        }
+                        if !guides.is_empty() {
+                            studio.camera = vp.fit_preview(studio.viewport_size, &guides);
+                        }
+                    } else if let Some(positions) = studio
                         .pending_cluster
                         .as_ref()
                         .filter(|_| {
@@ -2832,6 +3031,7 @@ impl App {
                         .as_ref()
                         .filter(|_| studio.page == InspectorPage::Compute && !studio.show_working)
                         .and_then(|r| r.current_frame().map(|frame| (r.active_frame, frame)));
+                    let minimum = studio.minimum_pose();
                     let copied = match preview {
                         Some((_, frame))
                             if studio.compute_source_state_id != Some(studio.geometry_state_id)
@@ -2839,17 +3039,19 @@ impl App {
                         {
                             Err("Frame out of date. Copy the structure from Build.".into())
                         }
-                        Some(_) => studio
-                            .displayed_structure()
-                            .clone()
-                            .into_surface_cluster(&studio.selection),
-                        None => studio.structure.copy_surface_cluster(&studio.selection),
+                        _ => minimum
+                            .as_deref()
+                            .unwrap_or_else(|| studio.displayed_structure())
+                            .copy_surface_cluster(&studio.selection),
                     };
                     match copied {
                         Ok(cluster) => {
                             let count = plural(cluster.atoms.len(), "atom", "atoms");
                             studio.status = match preview {
                                 Some((i, _)) => format!("Copied {count} from frame {}", i + 1),
+                                None if minimum.is_some() => {
+                                    format!("Copied {count} from Minimum cone preview")
+                                }
                                 None => format!("Copied {count} for pasting in Studio"),
                             };
                             self.studio_cluster = Some(ClusterClipboard(Arc::new(cluster)));
@@ -3257,7 +3459,18 @@ impl App {
                 // A slider has already committed its edit by the time the drag ends.
                 let released = matches!(other, Action::EndSliderDrag);
                 let constraint = match other {
-                    Action::EndSliderDrag => studio.pending_slider_constraint,
+                    Action::EndSliderDrag
+                        if matches!(
+                            studio.active_slider,
+                            Some(
+                                SliderKind::BondLength
+                                    | SliderKind::BondAngle
+                                    | SliderKind::Dihedral
+                            )
+                        ) =>
+                    {
+                        studio.current_selection_constraint()
+                    }
                     Action::ApplyBondLength | Action::ApplyBondAngle | Action::ApplyDihedral => {
                         studio.current_selection_constraint()
                     }
@@ -3289,7 +3502,7 @@ impl App {
                 // Selecting an atom rebuilds the measurement controls. Keep the
                 // number field ready for the next endpoint after Return or Pick.
                 if matches!(other, Action::SelectAtomFromList(_))
-                    && studio.tool == Tool::Measure
+                    && (studio.tool == Tool::Measure || studio.buried_pick.is_some())
                     && !studio.measurement_atom.is_empty()
                 {
                     result_focus = Some("studio3d-measure-number".to_owned());
@@ -3299,6 +3512,9 @@ impl App {
                     Action::ApplyQcTemplate(_)
                         | Action::SetQcJob(_)
                         | Action::InputField(..)
+                        | Action::BatchLoadEntry(_)
+                        | Action::Undo
+                        | Action::Redo
                         | Action::SetDirectCoords(_)
                         | Action::SetComputeTask(_)
                         | Action::SetFmaxInput(_)
@@ -3494,20 +3710,44 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         }
         action => action,
     };
+    // Picking contributors borrows atom clicks without changing the active
+    // editing tool or the ordinary selection. Drags still turn the model.
+    if let Some(kind) = studio.buried_pick {
+        match &action {
+            Action::Viewport(
+                ViewportEvent::ClickAtom { index, .. }
+                | ViewportEvent::DoubleClickAtom { index, .. },
+            )
+            | Action::SelectAtomFromList(index) => {
+                studio.pick_contributor(*index, kind);
+                studio.sync_minimum_target();
+                studio.measurement_atom.clear();
+                return;
+            }
+            Action::Viewport(ViewportEvent::ClickEmpty { .. }) => {
+                studio.set_buried_pick(None);
+                studio.status = "Finished picking atoms".into();
+                return;
+            }
+            Action::SelectPage(_)
+            | Action::SetTool(_)
+            | Action::ToggleSection("Molecular & Steric Descriptors")
+            | Action::Undo
+            | Action::Redo
+            | Action::ClearSelection
+            | Action::Viewport(ViewportEvent::ContextMenu { .. }) => {
+                studio.set_buried_pick(None);
+            }
+            _ => {}
+        }
+    }
     // Keyboard, tool rail, context menu and viewport commands share the same
     // boundary. Selection, measurement and camera navigation remain available.
-    if studio.previewing() {
+    if studio.preview_edit_block().is_some() {
         use Action::*;
         let edits = match &action {
-            SetTool(
-                Tool::Atom
-                | Tool::AddValence
-                | Tool::Fragment
-                | Tool::Bond
-                | Tool::Move
-                | Tool::Erase,
-            )
-            | SetActiveElement(_)
+            SetTool(tool) => tool.edits_structure(),
+            SetActiveElement(_)
             | PickPeriodicElement(..)
             | SetElementGeometry(_)
             | SetBuildPalette(_)
@@ -3595,6 +3835,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
     }
     let previous_geometry = studio.geometry_state_id;
     let edited_isotope = matches!(action, Action::ApplyAtomProperties);
+    let appended_hydrogens = matches!(action, Action::AddHydrogens);
     let preserve_group = matches!(
         action,
         Action::Undo
@@ -3611,6 +3852,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             | Action::BakeSupercell
     );
     apply_local_action(studio, action);
+    studio.sync_minimum_target();
     // Local path previews and TS jumps can replace the displayed frame
     // without editing the structure or starting a new calculation.
     #[cfg(not(target_arch = "wasm32"))]
@@ -3645,8 +3887,30 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             studio.structure.name = studio.structure.formula_unicode();
         }
         if atom_identities_changed {
-            studio.sterimol_axis = None;
-            studio.buried_center_atom = None;
+            if appended_hydrogens {
+                // Add H only appends new sites. Keep the exact picked sites,
+                // including the distinction between Include and Exclude.
+                studio.sterimol_axis = previous.sterimol_axis;
+                studio.buried_center_atom = previous.buried_center_atom;
+                if let Some(mut set) = previous.buried_contributors.clone() {
+                    let mut picked = set.picked.to_vec();
+                    picked.resize(studio.structure.atoms.len(), false);
+                    set.picked = picked.into();
+                    studio.buried_contributors = Some(set);
+                    studio.status.push_str(" · New H are not picked");
+                }
+            } else if !previous.structure.same_site_positions(&studio.structure) {
+                if previous.sterimol_axis.is_some()
+                    || previous.buried_center_atom.is_some()
+                    || previous.buried_contributors.is_some()
+                {
+                    studio.status.push_str(" · Analysis pins and picks reset");
+                }
+                studio.sterimol_axis = None;
+                studio.buried_center_atom = None;
+                studio.buried_contributors = None;
+                studio.buried_pick = None;
+            }
             // Keep the substrate title useful after removing the starter CO,
             // even if a different adsorbate is placed later.
             let s = &mut studio.structure;
@@ -3687,9 +3951,30 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             | Action::SlideBondAngle(_)
             | Action::SlideDihedral(_)
             | Action::SetCopyOpacity(_)
+            | Action::SlideBuriedRadius(_)
             | Action::EndSliderDrag
+            | Action::Viewport(ViewportEvent::HoverAtom(_))
     ) {
         studio.active_slider = None;
+    }
+    // These overlays describe the working structure. Choosing one leaves
+    // the torsion preview, without discarding the cached minimum.
+    let resume_working = matches!(
+        action,
+        Action::ToggleSterimolAxes
+            | Action::SetSterimolFromSelection
+            | Action::ToggleSolidShadow
+            | Action::SetSolidAngleMode(_)
+            | Action::ToggleBuriedVolume
+            | Action::AlignBuriedVolume
+            | Action::AlignSolidAngle { .. }
+            | Action::ToggleShowReferenceOverlay
+            | Action::SnapshotReferenceOverlay
+            | Action::SetReferenceFromFrame0
+            | Action::ApplyTrajectoryFrame
+    ) && studio.minimum_pose().is_some();
+    if resume_working {
+        studio.show_tolman_cone = false;
     }
     match action {
         Action::Undo => {
@@ -3709,13 +3994,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SelectPage(page) => {
+            let was_preview = studio.previewing();
+            let was_vibration = studio.mode_preview();
             if page != InspectorPage::Compute {
                 studio.mode_animating = false;
                 studio.mode_last_tick = None;
             }
-            let was_preview = studio.previewing();
             studio.page = page;
-            if was_preview != studio.previewing() || studio.mode_phase != 0.0 {
+            if was_vibration != studio.mode_preview() {
+                studio.refresh_displayed_frame();
+            } else if was_preview != studio.previewing() {
                 studio.sync_selection_inputs();
             }
             studio.status = if was_preview && !studio.previewing() {
@@ -4192,9 +4480,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::ClearSelection => {
+            if studio.tool == Tool::Measure && !studio.selection.is_empty() {
+                studio.status = "Measurement cleared".into();
+            }
             studio.selection.clear();
-            studio.sterimol_axis = None;
-            studio.buried_center_atom = None;
             studio.bond_anchor = None;
             studio.periodic_picker_opener = None;
         }
@@ -4292,10 +4581,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.coord_end1_mode = CoordMoveMode::Group;
             }
         }
-        Action::EndSliderDrag => {
-            studio.active_slider = None;
-            studio.pending_slider_constraint = None;
-        }
+        Action::EndSliderDrag => studio.active_slider = None,
         Action::SetSelectedBond(reshiki::bonds::DATIVE) => {
             if let Some((index, mut bond)) = studio.selected_dative_bond()
                 && bond.order == 1
@@ -4728,14 +5014,23 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     if res.applied_frame == Some(frame_idx) && frame_mut.coords != aligned.aligned {
                         res.applied_frame = None;
                     }
-                    let r = aligned.rotation;
+                    let rotate = |v| aligned.rotation.map(|row| structure::dot3(row, v));
                     frame_mut.coords = aligned.aligned;
-                    for f in &mut frame_mut.forces {
-                        *f = [
-                            r[0][0] * f[0] + r[0][1] * f[1] + r[0][2] * f[2],
-                            r[1][0] * f[0] + r[1][1] * f[1] + r[1][2] * f[2],
-                            r[2][0] * f[0] + r[2][1] * f[1] + r[2][2] * f[2],
-                        ];
+                    for force in &mut frame_mut.forces {
+                        *force = rotate(*force);
+                    }
+                    if let Some(path) = &mut studio.neb_summary
+                        && path.ts_image == frame_idx
+                        && let Some(saddle) = &mut path.mode_saddle
+                    {
+                        for point in &mut Arc::make_mut(saddle).coords {
+                            *point = add3(rotate(*point), aligned.translation);
+                        }
+                        for mode in &mut res.modes {
+                            for vector in &mut mode.displacements {
+                                *vector = rotate(*vector);
+                            }
+                        }
                     }
                 }
                 Some((
@@ -4950,8 +5245,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(res) = &studio.compute_result
                 && let Some(frame) = res.current_frame()
                 && frame.coords.len() == studio.structure.atoms.len()
-                && let Some(next) = studio.trajectory_structure().cloned()
             {
+                // The vibration preview may be a refined saddle, distinct
+                // from the numbered image selected for Apply.
+                let next = studio.structure_for_frame(frame);
                 let idx = res.active_frame;
                 let label = res.frame_label(idx);
                 let before = studio.snapshot();
@@ -5003,8 +5300,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if mode.displacements.is_empty() {
                     studio.mode_animating = false;
                 }
-                studio.displaced_structure.take();
-                studio.sync_selection_inputs();
+                studio.show_selected_mode();
             }
         }
         Action::ToggleModeAnimation => {
@@ -5017,7 +5313,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.show_working = false;
                 studio.mode_animating = !studio.mode_animating;
                 studio.mode_last_tick = None;
-                studio.sync_selection_inputs();
+                studio.show_selected_mode();
             }
         }
         Action::SetModeAmplitude(amplitude) => {
@@ -5090,6 +5386,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = format!("Pinned Sterimol axis: #{} → #{}", a + 1, b + 1);
             }
         }
+        Action::UnpinSterimolAxis => {
+            studio.sterimol_axis = None;
+            studio.status = "Sterimol follows the first two selected atoms".into();
+        }
         Action::SwapSterimolAxis => {
             if let Some((a, b)) = studio.effective_sterimol_pair() {
                 studio.sterimol_axis = Some((b, a));
@@ -5097,19 +5397,127 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::ToggleSterimolAxes => {
-            studio.show_sterimol_axes = !studio.show_sterimol_axes;
+            studio.show_sterimol_axes = resume_working || !studio.show_sterimol_axes;
+        }
+        Action::SetSolidAngleMode(solid) => {
+            studio.solid_angle_mode = solid;
+            studio.status = if solid {
+                "Solid angle · Unscaled radii · No distance cutoff"
+            } else {
+                "Buried volume · Scaled radii inside the probe"
+            }
+            .into();
+        }
+        Action::ToggleSolidShadow => {
+            studio.show_solid_shadow = resume_working || !studio.show_solid_shadow;
+        }
+        Action::AlignSolidAngle { back } => {
+            if let Ok(angle) = studio.solid_angle_result() {
+                let [_, north, forward] = angle.axes;
+                studio
+                    .camera
+                    .look_with_up(if back { forward.map(|v| -v) } else { forward }, north);
+                studio.solid_angle_mode = true;
+                studio.show_solid_shadow = true;
+                studio.fit_whole_cell();
+                studio.status = if back {
+                    "Showing the back hemisphere"
+                } else {
+                    "Showing the front hemisphere"
+                }
+                .into();
+            }
+        }
+        Action::SetTolmanMode(mode) => {
+            studio.tolman_mode = mode;
+            if mode == TolmanMode::Minimum {
+                studio.show_tolman_cone = true;
+                studio.status = "Minimum cone · Ligand torsions only".into();
+            } else {
+                studio.status = "Cone measured on the working structure".into();
+            }
+        }
+        Action::ToggleTolmanCone => {
+            studio.show_tolman_cone = !studio.show_tolman_cone;
+        }
+        Action::SetTolmanObserved(observed) => {
+            studio.tolman_observed = observed;
+            studio.status = if observed {
+                "Using the measured metal–phosphorus distance"
+            } else {
+                "Using the standard 2.28 Å distance"
+            }
+            .into();
+        }
+        Action::AlignTolmanCone => {
+            if let Some(Ok(cone)) = studio.tolman_cone() {
+                studio.camera.look_with_up(cone.side, cone.axis);
+                studio.show_tolman_cone = true;
+                studio.fit_whole_cell();
+                studio.status = "View aligned with the cone axis".into();
+            }
         }
         Action::SetBuriedCenterAtom(idx) => {
             if idx < studio.structure.atoms.len() {
                 studio.buried_center_atom = Some(idx);
-                studio.status = format!("Set %Vbur center to atom #{}", idx + 1);
+                studio.status = format!("Set analysis center to atom #{}", idx + 1);
             }
         }
-        Action::SetBuriedRadius(r) => {
+        Action::UnpinBuriedCenter => {
+            studio.buried_center_atom = None;
+            studio.status = "Center follows the first selected atom".into();
+        }
+        Action::ToggleBuriedVolume => {
+            studio.show_buried_volume = resume_working || !studio.show_buried_volume;
+        }
+        Action::AlignBuriedVolume => {
+            if let Some(vb) = studio.buried_volume_result() {
+                let [_, north, toward_viewer] = vb.axes;
+                studio.camera.look_with_up(toward_viewer, north);
+                studio.solid_angle_mode = false;
+                studio.show_buried_volume = true;
+                studio.fit_whole_cell();
+                studio.status = format!(
+                    "View aligned to the buried volume map at {}",
+                    vb.center_label
+                );
+            }
+        }
+        Action::SetBuriedRadius(r) | Action::SlideBuriedRadius(r) => {
+            // A radius adjustment changes the inspection only. It must not
+            // open a geometry edit or create an Undo entry.
+            if matches!(action, Action::SlideBuriedRadius(_)) {
+                studio.active_slider = Some(SliderKind::BuriedRadius);
+            }
             studio.buried_radius_a = r.clamp(2.0, 6.0);
+        }
+        Action::PickBuried(kind) => {
+            studio.set_buried_pick(kind);
+            studio.measurement_atom.clear();
+            studio.status = match kind {
+                Some(BuriedPick::Ligand) => "Click an atom to toggle its ligand · Esc to finish",
+                Some(BuriedPick::Atom) => "Click atoms to add or remove them · Esc to finish",
+                None => "Finished picking atoms",
+            }
+            .into();
+        }
+        Action::UseBuriedSelection => studio.use_buried_selection(),
+        Action::ExcludeBuriedPicks(exclude) => {
+            if let Some(group) = &mut studio.buried_contributors {
+                group.exclude = exclude;
+                studio.show_buried_pick_status();
+            }
+        }
+        Action::ResetBuriedPicks => {
+            studio.buried_pick = None;
+            studio.buried_contributors = None;
+            studio.status = "Using all surrounding atoms".into();
         }
         Action::ToggleBuriedIncludeH => {
             studio.buried_include_h = !studio.buried_include_h;
+            if studio.buried_contributors.is_some() {
+                studio.show_buried_pick_status();
+            }
         }
         Action::SnapshotReferenceOverlay => {
             if !studio.structure.atoms.is_empty() {
@@ -5127,15 +5535,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 .compute_result
                 .as_ref()
                 .and_then(|r| r.frames.first())
-                .cloned()
             {
-                let mut ref_struct = studio.structure.clone();
-                for (a, &xyz) in ref_struct.atoms.iter_mut().zip(&frame0.coords) {
-                    a.xyz = xyz;
-                }
-                if let Some(cell) = frame0.cell {
-                    ref_struct.cell = Some(cell);
-                }
+                let ref_struct = studio.structure_for_frame(frame0);
                 let label = studio.first_frame_label();
                 studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
                     label: label.into(),
@@ -5150,7 +5551,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.status = "Cleared overlay reference".into();
         }
         Action::ToggleShowReferenceOverlay => {
-            studio.show_reference_overlay = !studio.show_reference_overlay;
+            studio.show_reference_overlay = resume_working || !studio.show_reference_overlay;
         }
         Action::ToggleOverlayHeavyOnly => {
             studio.overlay_heavy_only = !studio.overlay_heavy_only;
@@ -5191,22 +5592,13 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetConformerStarts(v) => studio.conformer_starts_input = v,
         Action::SetConformerWindow(v) => studio.conformer_window_input = v,
         Action::CompareConformerToBest => {
-            if let Some(frame0) = studio
-                .compute_result
-                .as_ref()
-                .and_then(|r| r.frames.first())
-                .cloned()
-            {
-                let mut best = studio.structure.clone();
-                for (a, &xyz) in best.atoms.iter_mut().zip(&frame0.coords) {
-                    a.xyz = xyz;
-                }
-                studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
-                    label: "Conformer #1 (Global min)".into(),
-                    structure: best,
-                }));
-                studio.show_reference_overlay = true;
-                studio.status = "Set Conformer #1 as overlay reference".into();
+            if studio.conformer_ensemble.is_some() && !studio.show_working {
+                studio.compare_conformers = !studio.compare_conformers;
+                studio.status = if studio.compare_conformers {
+                    "Comparing the displayed conformer with #1".into()
+                } else {
+                    "Conformer overlay hidden".into()
+                };
             }
         }
         Action::ToggleNebSources => studio.neb_sources_open = !studio.neb_sources_open,
@@ -5611,7 +6003,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     structure: studio.structure.clone(),
                     energy_ev,
                     rel_kcal: None,
-                    status: "Queued".into(),
+                    charge: studio.input.charge.clone(),
+                    multiplicity: studio.input.multiplicity.clone(),
                 });
                 studio.status = format!("Queued '{name}' ({} in batch)", studio.batch_queue.len());
             }
@@ -5648,7 +6041,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                         structure: st,
                         energy_ev: frame.energy_ev,
                         rel_kcal,
-                        status: "Queued".into(),
+                        charge: studio.input.charge.clone(),
+                        multiplicity: studio.input.multiplicity.clone(),
                     });
                     added += 1;
                 }
@@ -5665,13 +6059,29 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::BatchLoadEntry(idx) => {
             if let Some(entry) = studio.batch_queue.get(idx) {
-                if entry.structure == studio.structure {
+                let same_geometry = entry.structure == studio.structure;
+                if same_geometry
+                    && entry.charge == studio.input.charge
+                    && entry.multiplicity == studio.input.multiplicity
+                {
                     studio.status = "No change".into();
-                } else {
-                    let entry = entry.clone();
-                    studio.replace_structure(entry.structure);
-                    studio.status = format!("Loaded batch entry '{}'", entry.name);
+                    return;
                 }
+                let charge = entry.charge.clone();
+                let multiplicity = entry.multiplicity.clone();
+                studio.status = format!("Loaded job {} '{}'", idx + 1, entry.name);
+                if same_geometry {
+                    // Input edits have their own dirty check. Keep the saved
+                    // geometry state and any live calculation on this molecule.
+                    let mut before = studio.geometry_snapshot();
+                    before.replaced_input = Some(Box::new(studio.input.clone()));
+                    studio.push_undo_snapshot(before);
+                    studio.select_input_file(0);
+                } else {
+                    studio.replace_structure(entry.structure.clone());
+                }
+                studio.input.charge = charge;
+                studio.input.multiplicity = multiplicity;
             }
         }
         Action::BatchRemoveEntry(idx) => {
@@ -5695,6 +6105,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::OpenLinkedFromSelection
         | Action::OpenLinkedModel(_)
         | Action::SendTo2d
+        | Action::SendWithPhosphines { .. }
         | Action::OpenHelp
         | Action::ViewportInput(..)
         | Action::CellInput(..)
@@ -5709,7 +6120,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ImportedReferenceOverlay(..)
         | Action::ExportAnimationGif
         | Action::ExportAnimationPngs
-        | Action::ExportedAnimation(..)
+        | Action::ExportFinished(..)
         | Action::ExportConformersXyz
         | Action::PreviewNebIdpp
         | Action::CaptureNebTab(..)

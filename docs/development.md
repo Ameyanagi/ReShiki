@@ -347,9 +347,10 @@ RESHIKI_PERF_RENDERER=wgpu cargo test --release --locked --bin reshiki -- \
   app::studio3d::viewport::performance::manual_studio_motion --ignored --exact --nocapture --test-threads=1
 ```
 
-The benchmark pans and rotates caffeine, rotates a platinum slab and its
-3 × 3 repeat with and without element labels, and rotates a 4 × 4 × 4
-silicon crystal. It sends five warm-up moves and measures 60 moves per case
+The benchmark pans and rotates caffeine with and without the buried volume
+overlay. It also rotates a platinum slab and its 3 × 3 repeat with and without
+element labels, and a 4 × 4 × 4 silicon crystal. It sends five warm-up moves
+and measures 60 moves per case
 at 960 × 700. Each CSV row reports the median, 95th percentile and mean
 in milliseconds from the mouse move through Studio's update and canvas
 geometry preparation. With `RESHIKI_PERF_READBACK=1`, timing also includes

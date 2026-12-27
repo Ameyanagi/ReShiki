@@ -1,0 +1,15 @@
+[package]
+name = "reshiki-buried-volume"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Buried volume sampling, depth maps and projected ligand surfaces for ReShiki Studio"
+
+[dependencies]
+iced_core = "0.14"
+image = { version = "0.25", default-features = false }
+reshiki-model = { path = "../model" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1"

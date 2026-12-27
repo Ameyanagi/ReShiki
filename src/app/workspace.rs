@@ -73,6 +73,16 @@ impl App {
     }
 
     pub(super) fn selection_summary(&self) -> String {
+        match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => view
+                .summary
+                .get_or_init(|| self.describe_selection())
+                .clone(),
+            None => self.describe_selection(),
+        }
+    }
+
+    fn describe_selection(&self) -> String {
         if self.selected_model_view().is_some() {
             return "3D view".into();
         }

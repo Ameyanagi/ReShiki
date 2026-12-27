@@ -1,7 +1,9 @@
 //! Opt-in timings from a mouse event to the finished Studio canvas geometry.
 //! The optional readback also includes the offscreen renderer and pixel copy.
 use super::*;
-use crate::app::studio3d::{Action, Studio, handle_studio_local_action, structure::Preset, view};
+use crate::app::studio3d::{
+    Action, InspectorPage, Studio, handle_studio_local_action, structure::Preset, view,
+};
 use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
 use iced::widget::canvas::Program;
 use std::hint::black_box;
@@ -24,13 +26,14 @@ async fn manual_studio_motion() {
         renderer.name()
     );
     println!("PERF,workload,iterations,median_ms,p95_ms,mean_ms");
-    for (name, preset, copies, labels, button) in [
+    for (name, preset, copies, labels, button, buried) in [
         (
             "caffeine_orbit",
             Preset::Caffeine,
             [1; 3],
             LabelMode::None,
             mouse::Button::Left,
+            false,
         ),
         (
             "caffeine_pan",
@@ -38,6 +41,23 @@ async fn manual_studio_motion() {
             [1; 3],
             LabelMode::None,
             mouse::Button::Middle,
+            false,
+        ),
+        (
+            "caffeine_buried_orbit",
+            Preset::Caffeine,
+            [1; 3],
+            LabelMode::None,
+            mouse::Button::Left,
+            true,
+        ),
+        (
+            "caffeine_buried_pan",
+            Preset::Caffeine,
+            [1; 3],
+            LabelMode::None,
+            mouse::Button::Middle,
+            true,
         ),
         (
             "platinum_orbit",
@@ -45,6 +65,7 @@ async fn manual_studio_motion() {
             [1; 3],
             LabelMode::None,
             mouse::Button::Left,
+            false,
         ),
         (
             "platinum_repeat",
@@ -52,6 +73,7 @@ async fn manual_studio_motion() {
             [3, 3, 1],
             LabelMode::None,
             mouse::Button::Left,
+            false,
         ),
         (
             "platinum_labels",
@@ -59,6 +81,7 @@ async fn manual_studio_motion() {
             [3, 3, 1],
             LabelMode::Elements,
             mouse::Button::Left,
+            false,
         ),
         (
             "silicon_orbit",
@@ -66,10 +89,16 @@ async fn manual_studio_motion() {
             [4; 3],
             LabelMode::None,
             mouse::Button::Left,
+            false,
         ),
     ] {
         let mut studio = Studio::new(None, Structure::preset(preset), None, None, copies);
         studio.label_mode = labels;
+        if buried {
+            studio.page = InspectorPage::Analyze;
+            studio.show_buried_volume = true;
+            assert!(studio.buried_volume_result().is_some());
+        }
         let mut state = ViewportState::default();
         let mut send = |studio: &mut Studio, event, position| {
             let viewport = view::viewport(studio, CanvasTheme::Light, ColorTheme::default());

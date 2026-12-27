@@ -53,6 +53,13 @@ impl Tool {
         Self::Erase,
     ];
 
+    pub(super) fn edits_structure(self) -> bool {
+        matches!(
+            self,
+            Self::Atom | Self::AddValence | Self::Bond | Self::Fragment | Self::Move | Self::Erase
+        )
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Select => "Rotate / Select",
@@ -332,14 +339,17 @@ impl Camera3d {
     /// Look down a, then roll in camera space until the reciprocal c axis
     /// points up. The direct c vector may have an in-plane component.
     pub(super) fn slab_side(&mut self, cell: Lattice) -> Result<(), String> {
-        let normal = cell.surface_normal()?;
-        self.look_along_direction(cell.vectors[0]);
-        let [x, y, _] = self.rotate_vec(normal);
+        self.look_with_up(cell.vectors[0], cell.surface_normal()?);
+        Ok(())
+    }
+
+    pub(super) fn look_with_up(&mut self, direction: [f64; 3], up: [f64; 3]) {
+        self.look_along_direction(direction);
+        let [x, y, _] = self.rotate_vec(up);
         let half_roll = (0.5 * x.atan2(y)) as f32;
         let roll = [half_roll.cos(), 0., 0., half_roll.sin()];
         self.rotation = normalize_quat(quat_mul(roll, self.rotation));
         self.perspective = 0.;
-        Ok(())
     }
 
     pub(super) fn look_along_direction(&mut self, dir: [f64; 3]) {
@@ -485,6 +495,8 @@ struct CachedNativeScene {
 #[derive(Clone)]
 struct ShadedPose {
     key: u64,
+    // Only the %Vbur overlay needs the opaque geometry of this exact pose.
+    occluders: Option<Arc<[models3d::surface::visible::Occluder]>>,
     image: crate::canvas::ModelImage,
     lo: reshiki::document::Point,
 }
@@ -569,15 +581,16 @@ impl Projection {
             })
     }
 
-    fn perspective_factor(&self, rot_z: f64) -> f64 {
+    fn camera_distance(&self) -> Option<f64> {
         let perspective = self.camera.perspective;
-        if perspective > 0.005 {
-            let cam_z =
-                f64::from(self.scene.reach * (1.2 + 9.0 * (1.0 - perspective.clamp(0.0, 0.45))));
-            cam_z / (cam_z - rot_z).max(0.25)
-        } else {
-            1.0
-        }
+        (perspective > 0.005).then(|| {
+            f64::from(self.scene.reach * (1.2 + 9.0 * (1.0 - perspective.clamp(0.0, 0.45))))
+        })
+    }
+
+    fn perspective_factor(&self, rot_z: f64) -> f64 {
+        self.camera_distance()
+            .map_or(1., |cam_z| cam_z / (cam_z - rot_z).max(0.25))
     }
 
     fn pixels_per_angstrom(&self, rot_z: f64) -> f64 {
@@ -627,6 +640,7 @@ pub struct ViewportState {
     attached_fragment: RefCell<Option<CachedFragment>>,
     pose: RefCell<Option<ShadedPose>>,
     scene_cache: RefCell<Option<Arc<CachedNativeScene>>>,
+    buried: draw::buried::State,
 }
 
 pub(super) type GroupPreview = (
@@ -679,6 +693,12 @@ pub(super) struct Viewport<'a> {
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
     pub reference_overlay: Option<Arc<super::analyze::OverlayAlignment>>,
+    pub buried_volume: Option<Arc<super::analyze::BuriedVolumeResult>>,
+    pub solid_angle: Option<Arc<super::solid::SolidAngle>>,
+    pub tolman_cone: Option<Arc<super::tolman::Cone>>,
+    pub buried_contributors: Option<&'a super::Contributors>,
+    pub picking_buried: bool,
+    pub buried_include_h: bool,
     pub sterimol_overlay: Option<Arc<super::analyze::SterimolResult>>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
@@ -699,6 +719,7 @@ struct EmptyPlacement {
 
 struct ProjectedAtom<'a> {
     index: usize,
+    source: usize,
     atom: &'a Atom3,
     center: Point,
     radius: f32,
@@ -706,6 +727,10 @@ struct ProjectedAtom<'a> {
 }
 
 impl Viewport<'_> {
+    fn shows_probe(&self) -> bool {
+        self.buried_volume.is_some() || self.solid_angle.is_some()
+    }
+
     fn active_cell(&self) -> Option<Lattice> {
         self.preview_cell.or(self.structure.cell)
     }
@@ -714,11 +739,21 @@ impl Viewport<'_> {
         self.show_hydrogens || self.structure.atoms.iter().all(|a| a.element == "H")
     }
 
+    fn minimum_pose(&self) -> Option<&Structure> {
+        self.tolman_cone.as_ref()?.pose().map(Arc::as_ref)
+    }
+
     fn atom_xyz(&self, idx: usize) -> Option<[f64; 3]> {
         let position = self
             .preview_coords
             .and_then(|coords| coords.get(idx).copied())
-            .or_else(|| self.structure.atoms.get(idx).map(|atom| atom.xyz))?;
+            .or_else(|| {
+                self.minimum_pose()
+                    .unwrap_or(self.structure)
+                    .atoms
+                    .get(idx)
+                    .map(|atom| atom.xyz)
+            })?;
         Some(
             self.mode_displacement
                 .and_then(|(vectors, amplitude)| {
@@ -762,6 +797,13 @@ impl Viewport<'_> {
             let look = surface.figure.look;
             surface.id.hash(&mut h);
             (look.fill as u8, look.mesh, look.opacity, look.phase_colors).hash(&mut h);
+        }
+        // The torsion search is deterministic for one geometry, site and
+        // apex. Orbiting and zooming reuse the resulting molecular scene.
+        if let Some(cone) = &self.tolman_cone
+            && cone.pose().is_some()
+        {
+            (cone.donor, cone.metal, cone.apex.map(f64::to_bits)).hash(&mut h);
         }
         self.preview_frame_id.hash(&mut h);
         self.preview_coords.is_some().hash(&mut h);
@@ -825,7 +867,10 @@ impl Viewport<'_> {
             canvas_theme: self.canvas_theme,
             color_theme: self.color_theme,
         };
-        let doc = self.structure.to_reshiki_document(opts);
+        let doc = self
+            .minimum_pose()
+            .unwrap_or(self.structure)
+            .to_reshiki_document(opts);
         // The transient model already has all atoms in calculation order,
         // including generated H. Hiding them only changes site visibility.
         #[cfg(not(target_arch = "wasm32"))]
@@ -866,12 +911,15 @@ impl Viewport<'_> {
     }
 
     // Hit tests use the cheap projection alone. Only paint a new pose on a
-    // redraw and reuse it across pointer hover, pan and zoom. Small molecules
-    // keep identical pixels on release. Count crystal copies, too.
+    // redraw and reuse it across pointer hover, pan and zoom. The probe
+    // occludes the exact rendered model, so keep both at full detail
+    // throughout an orbit, including on repeated crystals.
     fn shaded_pose(&self, state: &ViewportState, scene: &CachedNativeScene) -> Option<ShadedPose> {
         let model = scene.doc.models.first()?;
         let orbiting = state.moved && matches!(state.drag, Some(DragMode::Orbit));
         let turning = orbiting
+            && !self.shows_probe()
+            && self.tolman_cone.is_none()
             && (model.surface.is_some() || scene.geometry.sites.len() >= LARGE_SCENE_SITES);
         let mut h = DefaultHasher::new();
         scene.key.hash(&mut h);
@@ -881,7 +929,12 @@ impl Viewport<'_> {
         self.camera.rotation.map(f32::to_bits).hash(&mut h);
         self.displacement_key().hash(&mut h);
         let key = h.finish();
-        if let Some(pose) = state.pose.borrow().as_ref().filter(|p| p.key == key) {
+        if let Some(pose) = state
+            .pose
+            .borrow()
+            .as_ref()
+            .filter(|p| p.key == key && (!self.shows_probe() || p.occluders.is_some()))
+        {
             return Some(pose.clone());
         }
         let mut model = model.clone();
@@ -890,7 +943,11 @@ impl Viewport<'_> {
         for (i, atom) in model.atoms.iter_mut().enumerate() {
             atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
         }
-        let mut prims = scene.geometry.primitives(&scene.doc, &model)?;
+        let mut occluders = self.shows_probe().then(Vec::new);
+        let mut prims =
+            scene
+                .geometry
+                .primitives_with_occluders(&scene.doc, &model, occluders.as_mut())?;
         let (lo, hi) = (scene.lo, scene.hi);
         // Cap Studio crystallographic a/b/c cell axis labels (and their matching `Primitive::Halo`)
         // to refined UI size (~15 px fitted) and nudge them slightly outward from the cell center
@@ -951,6 +1008,7 @@ impl Viewport<'_> {
         }
         let pose = ShadedPose {
             key,
+            occluders: occluders.map(Arc::from),
             image: if turning || self.animating {
                 image.turning()
             } else {
@@ -1039,7 +1097,10 @@ impl Viewport<'_> {
         let mut projection =
             Projection::new(self.ensure_scene(state, turning)?, bounds, self.camera);
         let sites = &projection.scene.geometry.sites;
-        let count = if self.picks_copies() || self.label_mode != LabelMode::None {
+        let count = if self.picks_copies()
+            || self.buried_contributors.is_some()
+            || self.label_mode != LabelMode::None
+        {
             sites.len()
         } else {
             self.structure.atoms.len()
@@ -1078,17 +1139,20 @@ impl Viewport<'_> {
             .sites
             .iter()
             .enumerate()
-            .take(if label_copies {
-                projection.sites.len()
-            } else {
-                self.structure.atoms.len()
-            })
+            .take(
+                if label_copies || self.picking_buried || self.buried_contributors.is_some() {
+                    projection.sites.len()
+                } else {
+                    self.structure.atoms.len()
+                },
+            )
             .filter(|(_, site)| site.visible)
             .filter_map(move |(index, site)| {
                 let atom = self.structure.atoms.get(site.source)?;
                 let (center, radius, depth) = projection.atom_screen(index)?;
                 Some(ProjectedAtom {
                     index,
+                    source: site.source,
                     atom,
                     center,
                     radius,
@@ -1116,7 +1180,7 @@ impl Viewport<'_> {
     }
 
     fn picks_copies(&self) -> bool {
-        matches!(self.tool, Tool::Atom | Tool::Fragment | Tool::AddValence)
+        self.picking_buried || matches!(self.tool, Tool::Atom | Tool::Fragment | Tool::AddValence)
     }
 
     // Use the displayed image for placement guides, but edit its source just once.
@@ -1454,6 +1518,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     (_, Tool::Lasso) => DragMode::LassoSelect { points: vec![pos] },
                     (_, Tool::Move)
                         if self.preview_coords.is_none()
+                            && self.minimum_pose().is_none()
                             && self.mode_displacement.is_none()
                             && !self.animating =>
                     {
@@ -2757,6 +2822,43 @@ mod tests {
         assert!(first.same(&render(&vp)));
         vp.preview_frame_id = Some(1);
         assert!(!first.same(&render(&vp)));
+    }
+
+    #[test]
+    fn minimum_cone_uses_the_same_pose_for_rendering_contacts_and_picking() {
+        use crate::app::studio3d::{
+            Action, InspectorPage, TolmanMode, handle_studio_local_action as act,
+            tolman::tests::twisted_methyls,
+        };
+        let mut s = Studio::new(None, twisted_methyls(60.), None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        s.show_tolman_cone = true;
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(860., 720.));
+        let draw = |studio: &Studio| {
+            let vp = view::viewport(studio, CanvasTheme::Light, ColorTheme::default());
+            let projection = vp.projection(&state, bounds, false).unwrap();
+            let cone = vp.tolman_cone.as_ref().unwrap();
+            for contact in cone.contacts {
+                let i = contact.atom;
+                let site = projection.atom_screen(i).unwrap().0;
+                assert_eq!(vp.atom_xyz(i), Some(contact.center));
+                assert!(site.distance(projection.project_world(contact.center).0) < 0.01);
+            }
+            assert!(cone.contacts.iter().any(|c| {
+                vp.pick_atom(&state, projection.project_world(c.center).0, bounds) == Some(c.atom)
+            }));
+            (vp.scene_key(), projection.sites)
+        };
+        let input = draw(&s);
+        act(&mut s, Action::SetTolmanMode(TolmanMode::Minimum));
+        let pose = draw(&s);
+        assert_ne!(pose.0, input.0);
+        assert_ne!(pose.1, input.1);
+        act(&mut s, Action::SetTolmanObserved(true));
+        assert_ne!(draw(&s).0, pose.0);
+        act(&mut s, Action::SetTolmanMode(TolmanMode::Current));
+        assert_eq!(draw(&s), input);
     }
 
     #[test]

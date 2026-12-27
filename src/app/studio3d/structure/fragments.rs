@@ -1252,19 +1252,24 @@ impl Structure {
             FragmentKind::Ethyl
             | FragmentKind::Isopropyl
             | FragmentKind::TertButyl
-            | FragmentKind::Acetyl => {
+            | FragmentKind::Acetyl
+            | FragmentKind::PMe3 => {
+                // The attachment points down −X. Keep the original P–C
+                // offsets and rotate each methyl group about its own bond.
+                let (element, methyls, length, x) = match kind {
+                    FragmentKind::PMe3 => {
+                        let pc = 0.82_f64.hypot(1.65);
+                        ("P", 3, pc, 0.82 / pc)
+                    }
+                    FragmentKind::Acetyl => ("C", 1, 1.50, 0.5),
+                    FragmentKind::TertButyl => ("C", 3, 1.53, 1. / 3.),
+                    FragmentKind::Isopropyl => ("C", 2, 1.53, 1. / 3.),
+                    _ => ("C", 1, 1.53, 1. / 3.),
+                };
                 let root = [bond_len, 0., 0.];
-                let mut atoms = vec![("C", root)];
+                let mut atoms = vec![(element, root)];
                 let mut bonds = Vec::new();
                 let acetyl = kind == FragmentKind::Acetyl;
-                let methyls = match kind {
-                    FragmentKind::TertButyl => 3,
-                    FragmentKind::Isopropyl => 2,
-                    _ => 1,
-                };
-                // The attachment points down −X. Space the remaining arms at
-                // 109.47° around sp³ carbon, or 120° for planar acetyl.
-                let x: f64 = if acetyl { 0.5 } else { 1. / 3. };
                 let radial = (1. - x * x).sqrt();
                 let arms = if acetyl { 2 } else { 3 };
                 for k in 0..arms {
@@ -1282,10 +1287,10 @@ impl Structure {
                         bonds.push((0, at, order));
                         continue;
                     }
-                    let carbon = add3(root, scale3(axis, if acetyl { 1.50 } else { 1.53 }));
+                    let carbon = add3(root, scale3(axis, length));
                     atoms.push(("C", carbon));
                     bonds.push((0, at, 1));
-                    // Stagger each methyl's three H atoms about its own C–C bond.
+                    // Stagger the three H atoms around the C–C or P–C axis.
                     let u = [radial, -x * cos, -x * sin];
                     let v = [0., -sin, cos];
                     for h in 0..3 {
@@ -1525,26 +1530,6 @@ impl Structure {
                     let order = if parent_idx.is_some() { 1 } else { 4 };
                     bonds.push((k, (k + 1) % 5, order));
                     bonds.push((k, k + 5, 1));
-                }
-                (atoms, bonds)
-            }
-            FragmentKind::PMe3 => {
-                let mut atoms = vec![("P", [bond_len, 0.0, 0.0])];
-                let mut bonds = Vec::new();
-                for k in 0..3 {
-                    let th = f64::from(k) * std::f64::consts::TAU / 3.0;
-                    let c_idx = atoms.len();
-                    let cx = bond_len + 0.82;
-                    let cy = 1.65 * th.cos();
-                    let cz = 1.65 * th.sin();
-                    atoms.push(("C", [cx, cy, cz]));
-                    bonds.push((0, c_idx, 1));
-                    for h in 0..3 {
-                        let a = th + f64::from(h) * std::f64::consts::TAU / 3.0;
-                        let h_idx = atoms.len();
-                        atoms.push(("H", [cx + 0.55, cy + 0.88 * a.cos(), cz + 0.88 * a.sin()]));
-                        bonds.push((c_idx, h_idx, 1));
-                    }
                 }
                 (atoms, bonds)
             }
@@ -1878,8 +1863,18 @@ impl Structure {
             // back to the parent can cross a cell boundary.
             for &offset in plan.contacts {
                 let site = base_idx + offset;
-                let dative = kind == FragmentKind::Bipy
-                    && (attach_site.is_none() || matches!(attach_site, Some(0 | 6)));
+                let dative = match kind {
+                    FragmentKind::Bipy => matches!(attach_site, None | Some(0 | 6)),
+                    FragmentKind::PMe3 => {
+                        plan.parent_image == [0; 3]
+                            && self.atoms.get(site).is_some_and(|a| a.element == "P")
+                            && self
+                                .atoms
+                                .get(parent)
+                                .is_some_and(|a| is_metal_element(&a.element))
+                    }
+                    _ => false,
+                };
                 let (a, b, image, order) = if dative {
                     (site, parent, plan.parent_image, reshiki::bonds::DATIVE)
                 } else {

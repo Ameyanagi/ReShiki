@@ -27,6 +27,10 @@ pub enum Action {
     ToggleLabels,
     LabelMode(LabelMode),
     LabelMenu(bool),
+    // Intermediate drag events change pixels. Release and keyboard actions
+    // publish Move/Resize so native controls receive their final bounds.
+    Moving(Point),
+    Resizing(Size),
     Move(Point),
     Resize(Size),
     ResetPosition,
@@ -127,8 +131,8 @@ impl App {
             Action::ToggleLabels => self.tab.nmr.toggle_labels(),
             Action::LabelMode(mode) => self.tab.nmr.set_label_mode(mode),
             Action::LabelMenu(open) => self.tab.nmr.set_label_menu(open),
-            Action::Move(position) => self.tab.nmr.move_to(position),
-            Action::Resize(size) => self.tab.nmr.resize(size),
+            Action::Move(position) | Action::Moving(position) => self.tab.nmr.move_to(position),
+            Action::Resize(size) | Action::Resizing(size) => self.tab.nmr.resize(size),
             Action::ResetPosition => self.tab.nmr.reset_position(),
             Action::RenderedSize(size) => self.tab.nmr.set_rendered_size(size),
         }

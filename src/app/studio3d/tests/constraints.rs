@@ -7,6 +7,79 @@ use super::{ComputeConfig, ComputeTask, Lattice, Preset, Structure};
 use std::sync::atomic::AtomicBool;
 
 #[test]
+fn reversed_picks_toggle_the_same_freeze_and_restore_it_on_undo() {
+    use super::super::{Action, Studio, handle_studio_local_action as act};
+    for atoms in [&[0, 1][..], &[0, 1, 2], &[0, 1, 2, 8]] {
+        let mut s = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        s.selection = atoms.to_vec();
+        act(&mut s, Action::ToggleInternalFreeze);
+        let frozen = s.structure.clone();
+        s.selection.reverse();
+        act(&mut s, Action::ToggleInternalFreeze);
+        assert!(s.structure.constraints.is_empty(), "{atoms:?}");
+        act(&mut s, Action::Undo);
+        assert_eq!(s.structure, frozen);
+        act(&mut s, Action::Redo);
+        assert!(s.structure.constraints.is_empty());
+    }
+}
+
+#[test]
+fn unfreezing_a_legacy_duplicate_preserves_the_other_angle() {
+    let mut structure = Structure::preset(Preset::Ethanol);
+    assert!(structure.toggle_internal_freeze(&[0, 1, 2]));
+    let mut reversed = structure.constraints[0].clone();
+    reversed.atoms.reverse();
+    structure.constraints.push(reversed);
+    assert!(structure.toggle_internal_freeze(&[1, 0, 2]));
+    assert!(!structure.toggle_internal_freeze(&[2, 1, 0]));
+    assert_eq!(structure.constraints.len(), 1);
+    assert!(structure.coordinate_frozen(&[2, 0, 1]));
+}
+
+#[test]
+fn reversed_scan_replaces_its_freeze_in_both_input_formats() {
+    use super::super::{Action, Studio, handle_studio_local_action as act};
+    use super::{InputConfig, InputFormat, generate_files};
+    for (atoms, gaussian, orca) in [
+        (&[0, 1][..], "B 2 1 S 3 ", "B 1 0 = "),
+        (&[0, 1, 2], "A 3 2 1 S 3 ", "A 2 1 0 = "),
+        (&[0, 1, 2, 8], "D 9 3 2 1 S 3 ", "D 8 2 1 0 = "),
+    ] {
+        let mut s = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        s.selection = atoms.to_vec();
+        act(&mut s, Action::ToggleInternalFreeze);
+        let frozen = s.structure.clone();
+        s.selection.reverse();
+        s.scan_steps_input = "3".into();
+        s.scan_step_size_input = "0.1".into();
+        act(&mut s, Action::AddInternalScan);
+        for (format, expected, conflict) in [
+            (InputFormat::Gaussian, gaussian, " F\n"),
+            (InputFormat::Orca, orca, "Constraints"),
+        ] {
+            let input = InputConfig {
+                format,
+                qc_job: reshiki::qc_input::Job::Optimize,
+                ..Default::default()
+            };
+            let files = generate_files(&s.structure, &input, &s.compute).unwrap();
+            let text = &files[0].text;
+            assert_eq!(text.matches(expected).count(), 1, "{text}");
+            assert!(!text.contains(conflict), "{text}");
+        }
+        assert_eq!(s.structure.constraints.len(), 1);
+        assert_eq!(s.structure.constraints[0].atoms, s.selection);
+        act(&mut s, Action::Undo);
+        assert_eq!(s.structure, frozen);
+        act(&mut s, Action::Redo);
+        s.selection.reverse();
+        act(&mut s, Action::ToggleInternalFreeze);
+        assert_eq!(s.structure, frozen);
+    }
+}
+
+#[test]
 fn slab_cleave_clears_bulk_freezes_and_scans_only_on_success() {
     let mut structure = Structure::preset(Preset::CsPbI3Perovskite);
     assert!(structure.toggle_internal_freeze(&[1, 2]));

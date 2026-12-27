@@ -543,6 +543,20 @@ mod hover_controls {
     }
 
     #[tokio::test]
+    async fn vibration_controls_refresh_on_play_and_pause_but_not_each_pose() {
+        use crate::app::xtb::{self, VibrationsAction as Vibration};
+        let mut app = xtb::vibrations::tests::opened();
+        app.accessibility.window = Some(window::Id::unique());
+        let send =
+            |app: &mut App, action| app.update(Message::Xtb(xtb::Action::Vibrations(action)));
+        assert_eq!(work(send(&mut app, Vibration::Play(true))).await.1, 1);
+        assert!(app.xtb_vibrations_ticking());
+        assert_eq!(work(send(&mut app, Vibration::Tick)).await, (0, 0));
+        assert_eq!(work(send(&mut app, Vibration::Play(false))).await.1, 1);
+        assert!(!app.xtb_vibrations_ticking());
+    }
+
+    #[tokio::test]
     async fn studio_motion_collects_on_edit_boundaries_and_skips_camera_motion() {
         use crate::app::studio3d::{Action as StudioAction, Preset, Tool, ViewportEvent};
         let mut app = app(Document::default());
@@ -671,6 +685,25 @@ mod hover_controls {
         );
         assert_eq!(app.accessibility.sequence, sequence + 1);
         assert_eq!(app.tab.keyboard_drawing.marked(), None);
+    }
+
+    #[tokio::test]
+    async fn nmr_drag_refreshes_the_control_bounds_on_release() {
+        use crate::app::nmr::Action as Nmr;
+        let mut app = app(Document::default());
+        let _ = work(app.update(Message::Nmr(Nmr::Open))).await;
+        let position = iced::Point::new(80., 120.);
+        let size = iced::Size::new(420., 360.);
+        for event in [
+            Nmr::Moving(position),
+            Nmr::Resizing(size),
+            Nmr::RenderedSize(size),
+        ] {
+            assert_eq!(work(app.update(Message::Nmr(event))).await, (0, 0));
+        }
+        for event in [Nmr::Move(position), Nmr::Resize(size)] {
+            assert_eq!(work(app.update(Message::Nmr(event))).await.1, 1);
+        }
     }
 
     #[tokio::test]

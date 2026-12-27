@@ -97,6 +97,13 @@ pub(in crate::canvas) struct ScenePart {
     index: Option<BoundsTree>,
 }
 
+/// Keep ink that originally followed a model in its own paint band.
+#[derive(Clone)]
+pub(in crate::canvas) struct Remainder {
+    before: Rc<ScenePart>,
+    after: Option<Rc<ScenePart>>,
+}
+
 impl ScenePart {
     pub fn new(doc: &Document) -> Self {
         let scene: Rc<[Primitive]> = scene::primitives(doc).into();
@@ -153,14 +160,15 @@ impl ScenePart {
 
     /// `doc` without the sorted `excluded` objects, or `None` when an object
     /// that stays references one of them. `scene` gives `doc`'s own scene,
-    /// used when nothing is excluded.
+    /// used for an empty exclusion or to locate a model's paint layer.
     pub fn remainder(
         doc: &Document,
         excluded: &[u64],
+        split_model: bool,
         scene: impl FnOnce() -> Rc<[Primitive]>,
-    ) -> Option<Self> {
-        let (part, scene) = if excluded.is_empty() {
-            (Cow::Borrowed(doc), scene())
+    ) -> Option<Remainder> {
+        let (part, scene, after) = if excluded.is_empty() {
+            (Cow::Borrowed(doc), scene(), None)
         } else {
             let removed = |id: u64| excluded.binary_search(&id).is_ok();
             // Extraction keeps a model only if it has all its links. A cut
@@ -188,10 +196,20 @@ impl ScenePart {
             if part.object_ids().any(removed) {
                 return None;
             }
-            let scene = scene::primitives(&part).into();
-            (Cow::Owned(part), scene)
+            let rest = scene::primitives(&part);
+            let (before, after) = if split_model {
+                let original = reshiki::editing::drag_selection(doc, excluded)?;
+                let moving = scene::drag_component(doc, &original)?;
+                split_layer_bands(rest, &moving, scene)?
+            } else {
+                (rest, None)
+            };
+            (Cow::Owned(part), before.into(), after)
         };
-        Some(Self::from_scene(&part, scene).indexed())
+        Some(Remainder {
+            before: Rc::new(Self::from_scene(&part, scene).indexed()),
+            after: after.map(|ink| Rc::new(Self::from_ink(ink.into()).indexed())),
+        })
     }
 
     fn indexed(mut self) -> Self {
@@ -307,7 +325,8 @@ impl FigurePlan {
                     // A table's wrapped cell ink and clip are emitted at the
                     // table's paint site, in their original document context.
                     let (rest, moving) = target.layers(base, &cache.plots)?;
-                    let (before, after) = split_layer_bands(base, rest, &moving, &cache.plots)?;
+                    let (before, after) =
+                        split_layer_bands(rest, &moving, || cache.plots.scene(base))?;
                     let mut footprint = Vec::new();
                     for primitive in &moving {
                         push_ink(primitive, &mut footprint);
@@ -351,7 +370,7 @@ impl FigurePlan {
                         }
                         // Verify the extracted model against the original paint order.
                         // Keep ink on opposite sides of its raster layer separate.
-                        split_layer_bands(base, stationary, &moving, &cache.plots)?
+                        split_layer_bands(stationary, &moving, || cache.plots.scene(base))?
                     };
                     let footprint = layout(&part, &moving);
                     (
@@ -394,7 +413,7 @@ impl FigurePlan {
                     || base.graphics.iter().any(|g| g.layer >= 0)
                     || base.models.len() > 1
                 {
-                    split_layer_bands(base, rest, &moving, &cache.plots)?
+                    split_layer_bands(rest, &moving, || cache.plots.scene(base))?
                 } else {
                     (rest, None)
                 };
@@ -651,7 +670,7 @@ impl Fragment {
         base: &Document,
         preview: &Document,
         camera: Camera,
-        move_delta: Option<World>,
+        mut move_delta: Option<World>,
     ) -> Option<Self> {
         #[cfg(test)]
         if !SPLIT.with(std::cell::Cell::get) {
@@ -680,11 +699,14 @@ impl Fragment {
             });
             (part, Vec::new(), rank)
         } else {
-            let atoms = molecules(
-                base,
-                preview,
-                changed_atoms(base, preview, &preview.graphics)?,
-            );
+            let changed = changed_atoms(base, preview, &preview.graphics)?;
+            let changed_count = changed.len();
+            let atoms = molecules(base, preview, changed);
+            if atoms.len() > changed_count {
+                // At least one bonded neighbor stayed put. Avoid copying and
+                // translating the entire linked model to test for a rigid move.
+                move_delta = None;
+            }
             // A cycle's arrows follow its parts, so moving one redraws it whole.
             let held = reshiki::cycles::part_ids(base);
             if atoms.iter().any(|id| held.contains(id)) {
@@ -702,8 +724,8 @@ impl Fragment {
             excluded.sort_unstable();
             (part, excluded, None)
         };
-        // The rigid translation plan was unavailable. A deforming 2D
-        // component needs fresh ink; a moving model must translate as a unit.
+        // A rigid shift can reuse the complete model. When just part of a
+        // linked drawing moves, repaint its component at its new bounds.
         let rigid = move_delta
             .filter(|_| {
                 part.models
@@ -711,12 +733,33 @@ impl Fragment {
                     .any(|m| m.display != reshiki::models3d::Display::TwoD)
             })
             .and_then(|delta| rigid_part(base, &part, &excluded, delta));
-        if !part.models.is_empty() {
-            // Only a model whose own links move needs a proven rigid shift.
-            // Wholly stationary model frames stay in the cached remainder.
-            rigid.as_ref()?;
+        // ScenePart::remainder rejects cuts through model links. Keep the
+        // ordered fallback for crystals, hidden drawings and surface layers
+        // unless their whole frame translates rigidly.
+        if rigid.is_none()
+            && part.models.iter().any(|model| {
+                model.cell.is_some()
+                    || model.display == reshiki::models3d::Display::ThreeD
+                    || (model.display == reshiki::models3d::Display::Both
+                        && (model.surface.is_some()
+                            || model.volume.is_some()
+                            || !model.panels.is_empty()))
+            })
+        {
+            return None;
         }
-        let remainder = cache.remainder(base, &excluded)?;
+        // Only a deforming model is repainted in document coordinates. A
+        // shifted orbital can sample different pixels at fractional offsets,
+        // so retain the ordered overlap check for rigid moves.
+        let split_model = rigid.is_none()
+            && part
+                .models
+                .iter()
+                .any(|m| m.display == reshiki::models3d::Display::Both);
+        let Remainder {
+            before: remainder,
+            after,
+        } = cache.remainder(base, &excluded, split_model)?;
         let (scene, mut fragment, shift) = if let Some((original, delta)) = rigid {
             let cached = cache.moved_part(base, &excluded, &original);
             (cached.scene.clone(), cached.layout.clone(), Some(delta))
@@ -725,7 +768,7 @@ impl Fragment {
             let boxes = layout(&part, &scene);
             (scene, boxes, None)
         };
-        if scene.iter().any(splits_layer) {
+        if after.is_none() && scene.iter().any(splits_layer) {
             let excluded_set: HashSet<_> = excluded.iter().copied().collect();
             if stationary_overlaps_removed_split(
                 base,
@@ -746,14 +789,15 @@ impl Fragment {
             *lo = lo.offset(delta.x, delta.y).offset(-margin, -margin);
             *hi = hi.offset(delta.x, delta.y).offset(margin, margin);
         }
-        remainder.apart(&fragment).then_some(Self {
-            remainder,
-            scene,
-            shift,
-            peers: None,
-            after: None,
-            figure: None,
-        })
+        (remainder.apart(&fragment) && after.as_ref().is_none_or(|band| band.apart(&fragment)))
+            .then_some(Self {
+                remainder,
+                scene,
+                shift,
+                peers: None,
+                after,
+                figure: None,
+            })
     }
 }
 
@@ -783,8 +827,8 @@ fn appended_piece<'a>(base: &Document, preview: &'a Document) -> Option<(u64, &'
 
 /// Atoms whose drawing can differ, or `None` when anything besides atoms,
 /// bonds and abbreviations differs after setting aside the free preview piece.
-/// Rear opacity depends on the whole drawing. Models can only be split
-/// for a rigid move.
+/// Rear opacity depends on the whole drawing. Model records must be
+/// unchanged even when the linked 2D coordinates move.
 fn changed_atoms(
     base: &Document,
     preview: &Document,
@@ -1012,17 +1056,15 @@ fn splits_layer(p: &Primitive) -> bool {
 /// Keep stationary bands separated across a removed raster/picture layer split.
 /// Merging them into one retained layer changes WGPU MSAA compositing where
 /// stationary primitives on opposite sides of the removed split overlap.
-fn split_layer_bands(
-    base: &Document,
+fn split_layer_bands<T: AsRef<[Primitive]>>(
     rest: Vec<Primitive>,
     moving: &[Primitive],
-    plots: &scene::PlotLayouts,
+    full: impl FnOnce() -> T,
 ) -> Option<(Vec<Primitive>, Option<Vec<Primitive>>)> {
     if !moving.iter().any(splits_layer) || rest.is_empty() {
         return Some((rest, None));
     }
-    let full = plots.scene(base);
-    let splits = removed_layer_splits(&full, &rest, moving)?;
+    let splits = removed_layer_splits(full().as_ref(), &rest, moving)?;
     match splits.as_slice() {
         [] => Some((rest, None)),
         &[split] => {

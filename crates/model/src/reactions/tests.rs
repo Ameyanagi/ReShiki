@@ -5,6 +5,40 @@ use crate::{
 };
 
 #[test]
+fn paste_limits_use_the_shaft_and_ignore_unrelated_arrows() {
+    let mut doc = Document::default();
+    let source = (Point::new(-10., -10.), Point::new(10., 10.));
+    let a = Point::new(40., 0.);
+    let b = Point::new(140., 50.);
+    let free = (f32::NEG_INFINITY, f32::INFINITY);
+    for (start, end) in [(a, b), (b, a)] {
+        doc.arrows = vec![Arrow::new(
+            1,
+            start,
+            end,
+            Preset::Forward,
+            ArrowStyle::preset(Preset::Forward),
+        )];
+        // The lower right corner reaches the dividing line at x = 97.5.
+        let (min, max) = same_side_shifts(&doc, source, source);
+        assert_eq!(min, f32::NEG_INFINITY);
+        assert!((max - 87.5).abs() < 0.001);
+        let other_row = (source.0.offset(0., 250.), source.1.offset(0., 250.));
+        assert_eq!(same_side_shifts(&doc, other_row, other_row), free);
+        doc.arrows[0].purpose = crate::purpose::Purpose::Illustration;
+        assert_eq!(same_side_shifts(&doc, source, source), free);
+    }
+    doc.arrows = vec![Arrow::new(
+        1,
+        a,
+        b,
+        Preset::Dipole,
+        ArrowStyle::preset(Preset::Dipole),
+    )];
+    assert_eq!(same_side_shifts(&doc, source, source), free);
+}
+
+#[test]
 fn only_reaction_presets_accept_new_roles() {
     for &preset in Preset::ALL {
         for role in Role::ALL {

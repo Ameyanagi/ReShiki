@@ -1,0 +1,242 @@
+{
+  "format": "reshiki.studio3d.v1",
+  "setup": {
+    "input": {
+      "format": "Gaussian",
+      "preset_name": "Optimize + check minimum",
+      "qc_job": "opt-freq",
+      "method": "B3LYP-D3BJ",
+      "basis": "def2-SVP",
+      "metal_basis": "",
+      "excited_states": {
+        "n_states": 10,
+        "tda": false,
+        "triplets": false,
+        "nto_states": []
+      },
+      "refinement": null,
+      "cores": 8,
+      "memory_gb": 16,
+      "extra": "",
+      "builtin_keywords": false,
+      "solvation": "gas-phase",
+      "method_program": "gaussian",
+      "charge": "",
+      "multiplicity": "",
+      "kspacing": "0.25",
+      "encut_ev": "520",
+      "direct_coords": true
+    },
+    "task": "GeometryOpt",
+    "fmax": "0.05",
+    "steps": "40",
+    "temperature": "300"
+  },
+  "structure": {
+    "name": "Ethanol",
+    "display_formula": "C\u2082H\u2086O",
+    "space_group": "Cs",
+    "atoms": [
+      {
+        "element": "C",
+        "xyz": [
+          -0.748,
+          -0.015,
+          0.024
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "C",
+        "xyz": [
+          0.745,
+          0.098,
+          -0.091
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "O",
+        "xyz": [
+          1.31,
+          -1.163,
+          0.252
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          -1.179,
+          0.976,
+          -0.159
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          -1.116,
+          -0.713,
+          -0.735
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          -1.076,
+          -0.369,
+          1.006
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          1.092,
+          0.84,
+          0.635
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          1.053,
+          0.425,
+          -1.091
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      },
+      {
+        "element": "H",
+        "xyz": [
+          2.265,
+          -1.084,
+          0.165
+        ],
+        "charge": 0,
+        "source": null,
+        "label": "",
+        "frozen": false,
+        "magmom": 0.0,
+        "isotope": null,
+        "layer": "None"
+      }
+    ],
+    "bonds": [
+      {
+        "a": 0,
+        "b": 1,
+        "order": 1
+      },
+      {
+        "a": 1,
+        "b": 2,
+        "order": 1
+      },
+      {
+        "a": 0,
+        "b": 3,
+        "order": 1
+      },
+      {
+        "a": 0,
+        "b": 4,
+        "order": 1
+      },
+      {
+        "a": 0,
+        "b": 5,
+        "order": 1
+      },
+      {
+        "a": 1,
+        "b": 6,
+        "order": 1
+      },
+      {
+        "a": 1,
+        "b": 7,
+        "order": 1
+      },
+      {
+        "a": 2,
+        "b": 8,
+        "order": 1
+      }
+    ],
+    "cell": null,
+    "notes": [
+      "Anti conformer of ethanol."
+    ],
+    "constraints": [
+      {
+        "atoms": [
+          0,
+          1
+        ],
+        "scan": null
+      }
+    ]
+  },
+  "repeat": [
+    1,
+    1,
+    1
+  ],
+  "copy_opacity": 0.34,
+  "render_style": "ball_and_stick",
+  "look": "flat",
+  "show_cell": true,
+  "show_polyhedra": false
+}

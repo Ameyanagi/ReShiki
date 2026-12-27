@@ -81,6 +81,178 @@ async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_r
 struct HudText(Vec<(String, Rectangle)>);
 
 #[tokio::test]
+async fn studio_badge_follows_the_visible_geometry_and_analysis_can_apply_the_selected_frame() {
+    use super::super::{
+        compute::{ComputeConfig, ComputeTask, run_local_calculation},
+        handle_studio_local_action,
+    };
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let mut result = run_local_calculation(
+        &studio.structure,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        },
+    );
+    result.executed_backend = "GFN2-xTB".into();
+    result.task = ComputeTask::GeometryOpt;
+    let mut optimized = result.frames[0].clone();
+    optimized.coords[0][2] += 0.5;
+    result.frames.push(optimized.clone());
+    result.active_frame = 1;
+    studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+    let mut labels = |s: &Studio| {
+        let mut page = iced::widget::column![context_bar(s, false, None)];
+        if s.page == InspectorPage::Analyze {
+            page = page.push(container(analyze::analyze_page(s)).width(310));
+        }
+        let mut ui =
+            UserInterface::build(page, Size::new(1120., 1600.), Cache::new(), &mut renderer);
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        labels
+            .0
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
+    for page in [
+        InspectorPage::Compute,
+        InspectorPage::Build,
+        InspectorPage::Input,
+        InspectorPage::Analyze,
+    ] {
+        handle_studio_local_action(&mut studio, Action::SelectPage(page));
+        let shown = labels(&studio);
+        assert_eq!(
+            shown.iter().any(|s| s.contains("GFN2-xTB #2")),
+            page == InspectorPage::Compute,
+            "{page:?}: {shown:?}"
+        );
+        if page == InspectorPage::Analyze {
+            assert!(shown.iter().any(|s| s == "Apply frame 2"));
+        }
+    }
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    assert_eq!(studio.structure.atoms[0].xyz, optimized.coords[0]);
+    let shown = labels(&studio);
+    assert!(shown.iter().any(|s| s.contains("GFN2-xTB #2")));
+    assert!(!shown.iter().any(|s| s == "Apply frame 2"));
+}
+
+#[tokio::test]
+async fn conformer_labels_distinguish_all_atom_displacement_from_the_table_fit() {
+    use super::super::{
+        compute::{ComputeConfig, ComputeTask, run_local_calculation},
+        ensemble::{ConformerEnsemble, ConformerEntry},
+        handle_studio_local_action,
+    };
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mlip = MlipState::default();
+    let mut water = Structure::empty();
+    water.add_atom("O", [0.; 3], None);
+    water.add_atom("H", [0.96, 0., 0.], Some(0));
+    water.add_atom("H", [-0.24, 0.93, 0.], Some(0));
+    for (structure, header, kind) in [
+        (
+            Structure::preset(Preset::Ethanol),
+            "Heavy RMSD",
+            "Heavy-atom",
+        ),
+        (water, "All RMSD", "All-atom"),
+    ] {
+        let mut studio = Studio::new(None, structure, None, None, [1; 3]);
+        let mut result = run_local_calculation(
+            &studio.structure,
+            &ComputeConfig {
+                task: ComputeTask::SinglePoint,
+                ..Default::default()
+            },
+        );
+        result.task = ComputeTask::Conformers;
+        result.converged = false;
+        result.executed_backend = "Local Preview · Conformers".into();
+        let mut second = result.frames[0].clone();
+        let h = studio
+            .structure
+            .atoms
+            .iter()
+            .position(|a| a.element == "H")
+            .unwrap();
+        second.coords[h][0] += 0.4;
+        result.frames.push(second);
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+        studio.conformer_ensemble = Some(ConformerEnsemble {
+            backend_label: "Local Preview".into(),
+            temperature_k: 298.,
+            rotatable_bonds: 0,
+            generated_starts: 2,
+            entries: (0..2)
+                .map(|i| ConformerEntry {
+                    rank: i + 1,
+                    frame_index: i,
+                    rel_kcal: 0.,
+                    boltzmann_pct: 50.,
+                    rmsd_to_best_ang: 0.,
+                    converged: i == 0,
+                })
+                .collect(),
+        });
+        handle_studio_local_action(&mut studio, Action::SelectPage(InspectorPage::Compute));
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+        handle_studio_local_action(&mut studio, Action::CompareConformerToBest);
+        let rmsd = studio
+            .frame_displacement(studio.compute_result.as_ref().unwrap())
+            .unwrap()
+            .0;
+        assert!(rmsd > 0.01);
+        let expected = if kind == "Heavy-atom" { 0. } else { rmsd };
+        let mut ui = UserInterface::build(
+            container(compute_page(&studio, &mlip)).width(310),
+            Size::new(310., 2400.),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        assert!(
+            labels
+                .0
+                .iter()
+                .any(|(s, _)| s.contains("Local Preview strain energies")
+                    && s.contains("Step limit reached"))
+        );
+        for label in [
+            "All-atom RMSD vs #1",
+            header,
+            "ΔE (#2)",
+            "#2*",
+            "Weight",
+            &format!("#2 vs #1 · {kind} RMSD {expected:.3} Å"),
+        ] {
+            assert!(
+                labels.0.iter().any(|(s, _)| s == label),
+                "missing {label}: {:?}",
+                labels.0
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn single_point_energy_matches_the_completed_backend_in_the_badge_and_card() {
     use super::super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
     let mut renderer = <iced::Renderer as Headless>::new(
@@ -513,6 +685,331 @@ fn escape_dismisses_the_table_without_losing_the_selected_site() {
     let studio = app.tab.studio3d.as_ref().unwrap();
     assert!(studio.periodic_picker_opener.is_none());
     assert_eq!(studio.selection, [0]);
+}
+
+#[tokio::test]
+async fn steric_controls_show_the_ligand_center_and_keep_both_axis_commands_reachable() {
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut m = Structure::empty();
+    let pd = m.add_atom("Pd", [0.; 3], None);
+    let n = m.add_atom("N", [2., 0., 0.], Some(pd));
+    let c = m.add_atom("C", [3., 1., 0.], Some(n));
+    let mut studio = Studio::new(None, m, None, None, [1; 3]);
+    studio
+        .collapsed_sections
+        .remove("Molecular & Steric Descriptors");
+    studio.sterimol_axis = Some((pd, n));
+    studio.selection = vec![c, n];
+    let size = Size::new(306., 2400.);
+    let mut ui = UserInterface::build(
+        analyze::analyze_page(&studio),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut labels = HudText::default();
+    ui.operate(&renderer, &mut labels);
+    let bounds = |label: &str| {
+        let rect = labels
+            .0
+            .iter()
+            .find(|(s, _)| s == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .1;
+        assert!(
+            rect.width > 0. && rect.is_within(&Rectangle::with_size(size)),
+            "{label} {rect:?}"
+        );
+        rect
+    };
+    let hint = bounds(&format!(
+        "Use selection will center on {}.",
+        studio.atom_label(pd)
+    ));
+    assert!(hint.y > bounds("Use selection").y);
+    let pin = bounds("Pin selected pair");
+    assert!(pin.x + pin.width < bounds("Unpin axis").x);
+    let mut click = |label: &str| {
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(bounds(label).center()),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        actions
+    };
+    assert!(matches!(&*click("Unpin axis"), [Action::UnpinSterimolAxis]));
+    assert!(matches!(
+        &*click("Pin selected pair"),
+        [Action::SetSterimolFromSelection]
+    ));
+    assert!(matches!(
+        &*click("Use selection"),
+        [Action::UseBuriedSelection]
+    ));
+}
+
+#[tokio::test]
+async fn tolman_mode_controls_fit_and_select_the_other_mode_in_a_narrow_inspector() {
+    use crate::app::studio3d::{handle_studio_local_action, tolman::tests::twisted_methyls};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut studio = Studio::new(None, twisted_methyls(60.), None, None, [1; 3]);
+    studio.page = InspectorPage::Analyze;
+    let size = Size::new(306., 2400.);
+    let mut following_section = None;
+    for (label, mode, angle) in [
+        ("Minimum cone", TolmanMode::Minimum, "133.8°"),
+        ("Current geometry", TolmanMode::Current, "118.8°"),
+    ] {
+        let mut ui = UserInterface::build(
+            analyze::analyze_page(&studio),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let rect = |name: &str| {
+            let r = labels
+                .0
+                .iter()
+                .find(|(s, _)| s == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .1;
+            assert!(
+                r.width > 0. && r.is_within(&Rectangle::with_size(size)),
+                "{name}: {r:?}"
+            );
+            r
+        };
+        assert!(
+            rect("Current geometry").x + rect("Current geometry").width < rect("Minimum cone").x
+        );
+        assert!(rect(angle).y > rect("Standard 2.28 Å").y);
+        let next = rect("Structure Overlay & RMSD").y;
+        if let Some(previous) = following_section.replace(next) {
+            assert_eq!(
+                next, previous,
+                "mode change shifted the scrollable inspector"
+            );
+        }
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(rect(label).center()),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        drop(ui);
+        assert!(matches!(&*actions,[Action::SetTolmanMode(m)] if *m==mode));
+        handle_studio_local_action(&mut studio, actions.pop().unwrap());
+    }
+    assert_eq!(studio.tolman_mode, TolmanMode::Current);
+}
+
+#[tokio::test]
+async fn long_reference_names_leave_clear_reachable_and_comparisons_explain_save_scope() {
+    use super::super::compute::ComputeTask;
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let size = Size::new(306., 2400.);
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    studio
+        .load_reference_overlay(
+            "ethanol_conformer_00015_optimized_with_frozen_bond_scan_reference_geometry.xyz".into(),
+            studio.structure.clone(),
+        )
+        .unwrap();
+    studio
+        .collapsed_sections
+        .insert("Molecular & Steric Descriptors");
+    studio.compute.task = ComputeTask::Neb;
+    let mlip = MlipState::default();
+    let mut ui = UserInterface::build(
+        analyze::analyze_page(&studio),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut labels = HudText::default();
+    ui.operate(&renderer, &mut labels);
+    let clear = labels.0.iter().find(|(s, _)| s == "Clear").unwrap().1;
+    let name = labels
+        .0
+        .iter()
+        .find(|(s, _)| s.ends_with("_geometry.xyz"))
+        .unwrap()
+        .1;
+    assert!(
+        name.height > clear.height && name.x + name.width < clear.x,
+        "{name:?}, {clear:?}"
+    );
+    assert!(
+        clear.width >= 20. && clear.is_within(&Rectangle::with_size(size)),
+        "{clear:?}"
+    );
+    let mut actions = Vec::new();
+    let _ = ui.update(
+        &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(clear.center()),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut actions,
+    );
+    assert!(matches!(&*actions, [Action::ClearReferenceOverlay]));
+    assert!(
+        labels
+            .0
+            .iter()
+            .any(|(label, _)| label.contains("Save excludes this reference"))
+    );
+    let mut ui = UserInterface::build(
+        compute::compute_page(&studio, &mlip),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut labels = HudText::default();
+    ui.operate(&renderer, &mut labels);
+    assert!(
+        labels
+            .0
+            .iter()
+            .any(|(label, _)| label.contains("Save excludes both endpoints"))
+    );
+}
+
+#[tokio::test]
+async fn reversed_coordinate_picks_show_unfreeze() {
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    for (i, kind) in ["bond", "angle", "dihedral"].iter().enumerate() {
+        let atoms = &[0, 1, 2, 8][..i + 2];
+        assert!(studio.structure.toggle_internal_freeze(atoms));
+        studio.selection = atoms.iter().rev().copied().collect();
+        let mut ui = UserInterface::build(
+            build_page(&studio, None, Space::new().into()),
+            Size::new(340., 2400.),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let expected = format!("Unfreeze {kind}");
+        assert!(
+            labels.0.iter().any(|(label, _)| label == &expected),
+            "{expected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn coordinate_slider_finishes_keyboard_and_wheel_edits_only_on_change() {
+    use iced::keyboard::{
+        self, Key, Modifiers,
+        key::{Code, Named, Physical},
+    };
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let slider: Element<'_, Action> = iced::widget::slider(1_f32..=4., 2., Action::SlideBondLength)
+        .on_release(Action::EndSliderDrag)
+        .into();
+    let mut ui = UserInterface::build(slider, Size::new(240., 22.), Cache::new(), &mut renderer);
+    let press = |repeat| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::ArrowUp),
+            modified_key: Key::Named(Named::ArrowUp),
+            physical_key: Physical::Code(Code::ArrowUp),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat,
+        })
+    };
+    let release = Event::Keyboard(keyboard::Event::KeyReleased {
+        key: Key::Named(Named::ArrowUp),
+        modified_key: Key::Named(Named::ArrowUp),
+        physical_key: Physical::Code(Code::ArrowUp),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::empty(),
+    });
+    let wheel = |x, y| {
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x, y },
+        })
+    };
+    let mut send = |events: &[Event]| {
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            events,
+            mouse::Cursor::Available(iced::Point::new(60., 6.)),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        actions
+    };
+    assert!(matches!(
+        send(&[press(false), press(true), release.clone()]).as_slice(),
+        [
+            Action::SlideBondLength(3.),
+            Action::SlideBondLength(4.),
+            Action::EndSliderDrag
+        ]
+    ));
+    assert!(send(&[press(false), release]).is_empty());
+    assert!(
+        send(&[
+            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
+            wheel(0., 1.)
+        ])
+        .is_empty()
+    );
+    assert!(matches!(
+        send(&[wheel(0., -1.)]).as_slice(),
+        [Action::SlideBondLength(3.), Action::EndSliderDrag]
+    ));
+    assert!(send(&[wheel(1., 0.)]).is_empty());
 }
 
 #[tokio::test]

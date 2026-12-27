@@ -68,15 +68,16 @@ impl App {
             .atoms
             .iter()
             .any(|atom| selected.contains(&atom.id))
-            && (reshiki::reactions::whole_molecules(
-                &self.tab.doc,
-                &self
-                    .tab
-                    .doc
-                    .expand_abbreviation_selection(&self.tab.selected)
-                    .into_iter()
-                    .collect(),
-            ) || has_model
+            && (has_model
+                || reshiki::reactions::whole_molecules(
+                    &self.tab.doc,
+                    &self
+                        .tab
+                        .doc
+                        .expand_abbreviation_selection(&self.tab.selected)
+                        .into_iter()
+                        .collect(),
+                )
                 || self.requested_molecular_properties())
     }
 
@@ -111,10 +112,16 @@ impl App {
         &self,
         selected: Option<&HashSet<u64>>,
     ) -> Option<Element<'_, Message>> {
-        let count = reshiki::canvas_theme::label_contrast_issues(&self.tab.doc)
-            .into_iter()
-            .filter(|id| selected.is_none_or(|selected| selected.contains(id)))
-            .count();
+        let issues = || reshiki::canvas_theme::label_contrast_issues(&self.tab.doc);
+        let count = |ids: &[u64]| {
+            ids.iter()
+                .filter(|id| selected.is_none_or(|selected| selected.contains(id)))
+                .count()
+        };
+        let count = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => count(view.contrast.get_or_init(issues)),
+            None => count(&issues()),
+        };
         (count > 0).then(|| {
             hover_hint(
                 text(if count == 1 {

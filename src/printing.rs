@@ -2,7 +2,6 @@
 //! document data remains owned by the editor.
 use crate::{
     document::{Document, Point},
-    pages::Layout,
     style::DEFAULT as STYLE,
 };
 use serde::Deserialize;
@@ -44,10 +43,20 @@ pub fn available() -> bool {
 /// A non-mutating snapshot; an unpaged drawing uses a centered A4 sheet.
 /// Selection printing uses one sheet with the document's paper and margins.
 pub fn snapshot(doc: &Document, ids: &[u64], scope: Scope) -> Result<Document, String> {
+    snapshot_from(std::borrow::Cow::Borrowed(doc), ids, scope)
+}
+
+/// Use the editor's owned copy directly when preparing a whole document in a worker.
+pub fn snapshot_from(
+    source: std::borrow::Cow<'_, Document>,
+    ids: &[u64],
+    scope: Scope,
+) -> Result<Document, String> {
+    let doc = source.as_ref();
     doc.validate()?;
     let selection = scope == Scope::Selection;
     if selection {
-        let available: HashSet<_> = doc.all_ids().into_iter().collect();
+        let available: HashSet<_> = doc.object_ids().collect();
         if ids.is_empty() || ids.iter().any(|id| !available.contains(id)) {
             return Err("Select drawing objects to print.".into());
         }
@@ -57,29 +66,29 @@ pub fn snapshot(doc: &Document, ids: &[u64], scope: Scope) -> Result<Document, S
         // Removing unselected molecules invalidates computed labels for editing.
         // A print snapshot must retain the visible hydrogens and stereo labels.
         crate::atom_labels::copy_computed(&mut part, doc);
-        for indicator in crate::atom_labels::indicators(doc) {
-            if let Some(anchor) = indicator.owner.anchor(&part) {
-                indicator.owner.set_offset(
-                    &mut part,
-                    Some(Point::new(
-                        indicator.center.x - anchor.x,
-                        indicator.center.y - anchor.y,
-                    )),
-                );
+        // Only selected indicators need the original drawing's collision layout.
+        if crate::atom_labels::has_indicator_candidates(&part) {
+            for indicator in crate::atom_labels::indicators(doc) {
+                if let Some(anchor) = indicator.owner.anchor(&part) {
+                    indicator.owner.set_offset(
+                        &mut part,
+                        Some(Point::new(
+                            indicator.center.x - anchor.x,
+                            indicator.center.y - anchor.y,
+                        )),
+                    );
+                }
             }
         }
         part
     } else {
-        doc.clone()
+        source.into_owned()
     };
-    if result.all_ids().is_empty() {
+    if result.object_ids().next().is_none() {
         return Err("There is nothing to print.".into());
     }
     if selection || result.page_layout.is_none() {
-        let mut layout = result
-            .page_layout
-            .clone()
-            .unwrap_or_else(|| Layout::around(&result));
+        let mut layout = result.page_layout.clone().unwrap_or_default();
         layout.columns = 1;
         layout.rows = 1;
         let (lo, hi) = crate::scene::selection_bounds(&result, &result.all_ids())
@@ -171,13 +180,41 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{close_dialog, show_dialog};
 
+/// The editor's Windows dialog consumes only the vector snapshot. Keep the
+/// PDF in the cross-platform `prepare` API for callers that use both formats.
+#[cfg(windows)]
+pub mod windows {
+    use super::{Arc, Document, Outcome, sanitized};
+
+    #[derive(Debug, Clone)]
+    pub struct Prepared {
+        pub native: Arc<Vec<u8>>,
+        pub title: String,
+    }
+
+    pub fn prepare(doc: Document, title: String) -> Result<Prepared, String> {
+        Ok(Prepared {
+            native: Arc::new(crate::native_windows::print_snapshot(&doc)?),
+            title: sanitized(title),
+        })
+    }
+
+    pub async fn show_dialog(job: Prepared) -> Result<Outcome, String> {
+        let completed =
+            tokio::task::spawn_blocking(move || reshiki_windows::print(&job.native, &job.title))
+                .await
+                .map_err(|e| e.to_string())??;
+        Ok(Outcome { completed })
+    }
+}
+
 #[cfg(windows)]
 pub async fn show_dialog(job: Prepared) -> Result<Outcome, String> {
-    let completed =
-        tokio::task::spawn_blocking(move || reshiki_windows::print(&job.native, &job.title))
-            .await
-            .map_err(|e| e.to_string())??;
-    Ok(Outcome { completed })
+    windows::show_dialog(windows::Prepared {
+        native: job.native,
+        title: job.title,
+    })
+    .await
 }
 
 #[cfg(not(any(windows, target_arch = "wasm32")))]
@@ -240,6 +277,7 @@ mod transport_tests;
 #[cfg(test)]
 mod passive_tests {
     use super::*;
+    use crate::pages::Layout;
 
     #[test]
     fn selected_print_snapshot_preserves_linked_geometry() {

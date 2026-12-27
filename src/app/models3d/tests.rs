@@ -22,6 +22,32 @@ fn drawing() -> (App, Vec<u64>, u64) {
 }
 
 #[test]
+fn passive_motion_reuses_the_selected_molecule_only_in_views() {
+    let (mut app, _, water) = drawing();
+    app.inspector_open = true;
+    app.inspector_tab = crate::app::InspectorTab::Properties;
+    drop(app.view());
+    for message in [
+        Message::Canvas(Edit::PointerHover(None)),
+        Message::Canvas(Edit::Pan(1., 2.)),
+        Message::InspectorScroll(0.5),
+    ] {
+        let _ = app.update(message);
+        MODEL_SELECTIONS.set(0);
+        drop(app.view());
+        assert_eq!(MODEL_SELECTIONS.get(), 0);
+    }
+    let _ = app.update(Message::Canvas(Edit::Select(vec![water])));
+    assert_eq!(app.selected_model(), Some((vec![water], None)));
+    MODEL_SELECTIONS.set(0);
+    drop(app.view());
+    assert_eq!(MODEL_SELECTIONS.get(), 1);
+    app.tab.file_epoch += 1;
+    drop(app.view());
+    assert_eq!(MODEL_SELECTIONS.get(), 2);
+}
+
+#[test]
 fn a_view_resolves_the_selected_molecule_once_and_edits_see_live_selection() {
     let (mut app, ethanol, water) = drawing();
     app.inspector_open = true;

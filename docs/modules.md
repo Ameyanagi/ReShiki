@@ -245,6 +245,7 @@ explains how the crates and modules fit together.
 - `src/app/status_style.rs`: Journal dimensions and color theme share one status-bar chooser.
 - `src/app/stereo.rs`: Advisory drawing checks and explicit, undoable stereobond fixes.
 - `src/app/studio3d/analyze.rs`: Molecular & steric descriptors (vdW area/volume, ovality, Rg, Sterimol L/B1/B5, Cavallo buried volume %V_bur), Kabsch structure overlay, trajectory/MD analysis (geometry time series, RDF/coordination number, MSD/diffusion, H-bonds), and animated GIF / PNG sequence export.
+- `src/app/studio3d/buried.rs`: Atom membership shared by buried volume and solid angle.
 - `src/app/studio3d/cif.rs`: Choose a CIF block before expanding its symmetry or extracting a molecule.
 - `src/app/studio3d/cluster.rs`: Session clipboard, slab placement preview and camera-independent rigid edits.
 - `src/app/studio3d/compute.rs`: Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
@@ -264,6 +265,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/particles.rs`: Per-tab nanoparticle inputs.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
 - `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
+- `src/app/studio3d/solid.rs`: Directional coverage at the selected atom.
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.
@@ -278,11 +280,16 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
 - `src/app/studio3d/structure/selection_transform.rs`: Camera-independent rigid edits of the current Studio selection.
 - `src/app/studio3d/surface.rs`: Per-tab adsorption preview, site markers and placement feedback.
+- `src/app/studio3d/tolman.rs`: Estimate a phosphine’s Tolman angle at its current geometry or after a torsion search.
+- `src/app/studio3d/tolman/minimum.rs`: Search ligand torsions while keeping the P–X framework and cone axis fixed.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
 - `src/app/studio3d/transfer/handedness.rs`: Check the copied double bonds and draw new tetrahedral centers without changing user marks.
 - `src/app/studio3d/transfer/layout.rs`: Position new branches without moving any retained drawing atom.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
 - `src/app/studio3d/view/analyze.rs`: Analyze inspector page
+- `src/app/studio3d/view/analyze/buried.rs`: Buried-volume controls and an axial projection of the sampled sphere.
+- `src/app/studio3d/view/analyze/solid.rs`: Two equal-area hemispheres share a camera frame and a single analysis.
+- `src/app/studio3d/view/analyze/tolman.rs`: The buried-volume picks identify the donor.
 - `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.
 - `src/app/studio3d/view/build/geometries.rs`: Visual 3D coordination-geometry tiles for Element & organometallic building.
 - `src/app/studio3d/view/build/templates.rs`: ReShiki-cleaned 2D chemical drawings and interactive attachment-position picker for Studio fragments.
@@ -296,6 +303,8 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/inspector.rs`: Isolate inspector focus, presses, menus and queued actions by Studio tab.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
+- `src/app/studio3d/viewport/draw/buried.rs`: Clipped buried volume or angular shadows on a sphere.
+- `src/app/studio3d/viewport/draw/tolman.rs`: A finite guide through the measured ligand.
 - `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.
 - `src/app/studio3d/zmatrix.rs`: Bidirectional Cartesian (XYZ) ↔ Internal Coordinates (Z-Matrix) conversion using bond-graph spanning trees and NeRF Cartesian reconstruction.
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.
@@ -362,7 +371,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/results/methods.rs`: The methods paragraph Copy methods text writes for a stored result, citing the BibTeX keys of docs/references/xtb.bib for what actually ran.
 - `src/app/xtb/run.rs`: Stream the shared xTB job's progress to the Calculate card.
 - `src/app/xtb/selection.rs`: Guidance when the drawing does not identify one molecule to calculate.
-- `src/app/xtb/source.rs`: Where a molecule's 3D coordinates came from (an xTB conformer, an optimized geometry or step, the file or the force field) and the other geometries its current xTB results hold, for the input-file dialog and the Undo status.
+- `src/app/xtb/source.rs`: Sources of a molecule's 3D coordinates for the input-file dialog and Undo status, including saved xTB results, Studio, imported files, metal coordination and force-field generation.
 - `src/app/xtb/state.rs`: The Calculate card's settings, a run's progress and the finish decision, kept free of iced and the worker so they can be tested alone.
 - `src/app/xtb/tone.rs`: Text lines in the xTB card and results palette
 - `src/app/xtb/ts.rs`: Transition-state searches and reaction-path previews from the reaction arrow.
@@ -731,6 +740,12 @@ explains how the crates and modules fit together.
 ## reshiki-browser-worker
 
 - `crates/browser-worker/src/lib.rs`: One bounded module worker per job kind.
+
+## reshiki-buried-volume
+
+- `crates/buried-volume/src/lib.rs`: Numerical kernels for Studio's buried volume and solid angle views.
+- `crates/buried-volume/src/solid.rs`: Solid angle of the union of atom shadows, measured on the unit sphere.
+- `crates/buried-volume/src/surface.rs`: Clip analytic ligand surfaces to the sampling sphere and to the opaque molecular model.
 
 ## reshiki-chemistry
 

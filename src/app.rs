@@ -1471,6 +1471,9 @@ impl App {
         }
         // Vibration playback changes the pose only. Leave the edit pipeline
         // and pending gestures alone between user actions.
+        if let Message::Xtb(xtb::Action::Vibrations(tick @ xtb::VibrationsAction::Tick)) = message {
+            return self.xtb_vibrations_action(tick);
+        }
         if let Message::Studio3d(action @ studio3d::Action::ModeTick(..)) = message {
             let tick = self.studio3d_action(action);
             // The selection readout follows the displaced atoms during playback.
@@ -1556,6 +1559,12 @@ impl App {
         if matches!(message, Message::Naming(naming::Action::Refresh)) {
             return Task::none();
         }
+        // Passive motion leaves the drawing and its inspector inputs alone.
+        // Closing the color menu can commit an in-place hue preview on pan.
+        let passive = self.tab.studio3d.is_none()
+            && self.style_menu.is_none()
+            && (matches!(&message, Message::Canvas(edit) if edit.is_hover() || edit.is_camera())
+                || matches!(&message, Message::InspectorScroll(_)));
         self.sync_drawing_panel_context();
         let document = (self.tab.id, self.tab.file_epoch);
         let reaction = (document, self.xtb_selected_reaction());
@@ -1647,9 +1656,11 @@ impl App {
             tagged(self.xtb_esp_sync(), self.tab.id),
             self.cube_sync(),
         ]);
-        // Any message may change the drawing, some (previews, background
-        // labels) without a new revision, so the next view compares afresh.
-        self.tab.forget_unsaved();
+        // Previews and background labels can change a drawing without a revision.
+        if !passive || document_changed || revision != self.tab.revision {
+            self.tab.forget_unsaved();
+            self.tab.last_selection.take();
+        }
         // All Properties pages share one scrollable, which keeps its offset
         // even while a short page hides it. Another tab or a newly opened
         // drawing starts from the top, whichever path brought it forward.
@@ -1695,6 +1706,11 @@ impl App {
                     | Edit::RelaxDragTarget { .. }
                     | Edit::RelaxRotate { .. }
             ) | Message::ContextMenu(context_menu::Action::Pointer)
+                | Message::Nmr(
+                    nmr::Action::Moving(_)
+                        | nmr::Action::Resizing(_)
+                        | nmr::Action::RenderedSize(_)
+                )
         ) || matches!((&message, self.tab.studio3d.as_deref()),
                 (Message::Studio3d(action), Some(studio))
                     if !self.view_open && !self.status_style_open && studio.defer_control_refresh(action));
@@ -2090,9 +2106,27 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        self.tab.view_selection.replace(Some(Default::default()));
+        let drawing = (self.tab.id, self.tab.file_epoch, self.tab.revision);
+        let selection = self
+            .tab
+            .last_selection
+            .take()
+            .filter(|v| {
+                v.drawing == Some(drawing)
+                    && v.selected == self.tab.selected
+                    && v.model_view == self.tab.selected_model_view
+            })
+            .unwrap_or_else(|| {
+                Box::new(models3d::ViewSelection {
+                    drawing: Some(drawing),
+                    selected: self.tab.selected.clone(),
+                    model_view: self.tab.selected_model_view,
+                    ..Default::default()
+                })
+            });
+        self.tab.view_selection.replace(Some(selection));
         let view = self.build_view();
-        self.tab.view_selection.take();
+        self.tab.last_selection.set(self.tab.view_selection.take());
         view
     }
 

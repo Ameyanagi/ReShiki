@@ -1503,6 +1503,26 @@ fn a_lower_chosen_resolution_steps_down_from_itself_and_errors_name_it() {
 }
 
 #[test]
+fn close_ups_of_an_atomless_drawing_center_on_its_actual_bounds() {
+    let mut doc = Document::default();
+    doc.annotations.push(crate::document::Annotation {
+        id: 1,
+        angle: 0.,
+        background: None,
+        position: crate::document::Point::new(310., -210.),
+        text: "Sample".into(),
+        format: Default::default(),
+    });
+    let (lo, hi) = scene::bounds(&scene::primitives(&doc));
+    let center = crate::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+    let background = Background::Canvas;
+    let automatic = png_close_ups(&doc, background, None, 12., &[150, 300]).unwrap();
+    let explicit = png_close_ups(&doc, background, center, 12., &[150, 300]).unwrap();
+    assert_eq!(automatic.size, explicit.size);
+    assert!(automatic.pixels == explicit.pixels);
+}
+
+#[test]
 fn close_ups_are_the_exported_pixels_at_each_resolution() {
     let [(_, doc), _] = parity_fixtures();
     let (lo, hi) = scene::bounds(&scene::primitives(&doc));
@@ -2340,10 +2360,9 @@ fn an_opaque_mo_diagram_exports_opaque_vectors_and_pdf() {
 }
 
 #[test]
-fn a_drawing_without_mo_diagrams_exports_the_svg_main_wrote() {
-    // `scene::svg` on main, before MO levels were grouped, of this reaction
-    // drawn in skeletal carbons: bonds, joins and arrows, and no text, whose
-    // baselines would depend on the machine's fonts.
+fn a_skeletal_reaction_preserves_bond_caps_joins_and_arrows_without_mo_groups() {
+    // Export this reaction as skeletal carbons with round chain ends. Omit
+    // text so the reference is independent of the machine's font metrics.
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/chemdraw-arrows/reaction-source.rsk"

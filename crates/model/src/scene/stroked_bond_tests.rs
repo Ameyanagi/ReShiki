@@ -116,6 +116,74 @@ fn rings_export_as_one_closed_mitred_line() {
 }
 
 #[test]
+fn exposed_chain_tips_match_isolated_bonds_in_both_drawing_passes() {
+    use resvg::{tiny_skia, usvg};
+    let raster = |parts, point: Point| {
+        let svg = super::svg::render_part(parts, point.offset(-3., -3.), point.offset(3., 3.));
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+        let mut pixels = tiny_skia::Pixmap::new(192, 192).unwrap();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(32., 32.),
+            &mut pixels.as_mut(),
+        );
+        pixels
+    };
+    let points = [(0., 0.), (36., -21.), (72., 0.), (36., -63.)];
+    for (reverse, branch, order) in [
+        (false, false, 1),
+        (true, false, 1),
+        (false, true, 1),
+        (true, true, 2),
+    ] {
+        let mut bonds = vec![(0, 1, order, "plain"), (1, 2, 1, "plain")];
+        if branch {
+            bonds.push((1, 3, 1, "plain"));
+        }
+        if reverse {
+            for (a, b, ..) in &mut bonds {
+                std::mem::swap(a, b);
+            }
+        }
+        let mut doc = drawing(&points[..if branch { 4 } else { 3 }], &bonds);
+        for bond in &mut doc.bonds {
+            if order == 2 {
+                bond.double_position = crate::bonds::DoublePosition::Left;
+            }
+            if reverse {
+                bond.color = crate::palette::Color::Custom([22, 83, 192]);
+            }
+        }
+        for (index, &(a, b, ..)) in bonds.iter().enumerate() {
+            let tip = if a == 1 { b } else { a };
+            let mut isolated = doc.clone();
+            isolated.bonds = vec![doc.bonds[index].clone()];
+            isolated
+                .atoms
+                .retain(|atom| atom.id == doc.atoms[a].id || atom.id == doc.atoms[b].id);
+            for (pass, parts) in [
+                ("canvas", primitives as fn(&Document) -> _),
+                ("vector", vector_primitives),
+            ] {
+                let point = doc.atoms[tip].position;
+                let expected = raster(parts(&isolated), point);
+                let actual = raster(parts(&doc), point);
+                let different = expected
+                    .pixels()
+                    .iter()
+                    .zip(actual.pixels())
+                    .filter(|(p, q)| p.alpha().abs_diff(q.alpha()) > 100)
+                    .count();
+                assert!(
+                    different < 28,
+                    "{pass} tip {tip} with {bonds:?} differs from a round cap by {different} pixels"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn chains_join_through_carbons_and_end_flat_at_labels() {
     let mut doc = drawing(
         &[(0., 0.), (26., 15.), (52., 0.), (78., 15.)],
@@ -132,7 +200,11 @@ fn chains_join_through_carbons_and_end_flat_at_labels() {
     assert_eq!(points[0], doc.atoms[0].position);
     let end = points[3];
     assert!(end != oxygen && end.distance(oxygen) < 26., "Trimmed at O");
-    assert!(fills(&vector).is_empty(), "{vector:?}");
+    let caps = fills(&vector);
+    assert_eq!(caps.len(), 1, "Only the exposed carbon should be rounded");
+    let width = doc.drawing_style.line_width();
+    assert!(caps[0].iter().all(|p| p.distance(points[0]) < width));
+    assert!(caps[0].iter().any(|p| p.x < points[0].x - width * 0.4));
 }
 
 #[test]
@@ -184,7 +256,13 @@ fn a_wedge_neighbour_keeps_the_lines_half_of_their_mitre_filled() {
     let vector = vector_primitives(&doc);
     assert_eq!(lines(&vector).len(), 1);
     let joint = doc.atoms[1].position;
-    let (open, wedge): (Vec<_>, Vec<_>) = fills(&vector)
+    let (cap, others): (Vec<_>, Vec<_>) = fills(&vector).into_iter().partition(|shape| {
+        shape
+            .iter()
+            .all(|p| p.distance(doc.atoms[0].position) < width)
+    });
+    assert_eq!(cap.len(), 1, "Only the exposed plain end gets a cap");
+    let (open, wedge): (Vec<_>, Vec<_>) = others
         .into_iter()
         .partition(|shape| shape.iter().all(|p| p.distance(joint) < width * 2.));
     assert_eq!(wedge.len(), 1, "The wedge stays filled");
@@ -321,7 +399,10 @@ fn a_shortened_sharp_corner_keeps_its_filled_tip() {
         2,
         "No bevelled stroke join: {vector:?}"
     );
-    let tip = fills(&vector);
+    let (tip, caps): (Vec<_>, Vec<_>) = fills(&vector)
+        .into_iter()
+        .partition(|shape| shape.iter().all(|p| p.x < 21.));
+    assert_eq!(caps.len(), 2, "The two free ends are rounded");
     assert_eq!(tip.len(), 2, "Each line keeps its half of the tip");
     let reach = tip.iter().flatten().map(|p| p.x).fold(0., f32::min);
     let width = doc.drawing_style.line_width();

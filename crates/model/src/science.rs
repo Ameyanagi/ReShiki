@@ -2089,17 +2089,23 @@ pub(crate) fn compare_stereo(
     frame: &Frame,
     strict: bool,
 ) -> Result<StereoComparison, ScienceError> {
-    use crate::chemistry::{
-        kekulize::Direction,
-        stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
-    };
-
     if atoms.len() != frame.numbers.len() || atoms.len() != frame.positions_angstrom.len() {
         return Err(ScienceError::ModelMismatch);
     }
     let ids: Vec<_> = atoms.iter().flatten().copied().collect();
     let mut part = crate::editing::analysis_document(doc, &ids);
     part.models.clear();
+    if !comparison_sites(&mut part, strict)? {
+        return Ok(StereoComparison::default());
+    }
+    let molecule = crate::chemistry::document::prepare(&part)
+        .map_err(|e| ScienceError::Chemistry(e.to_string()))?;
+    compare_geometry(&molecule, atoms, frame)
+}
+
+/// Whether this selection has sites we can compare. A strict check can
+/// isolate the ligand by removing fixed haptic anchors first.
+fn comparison_sites(part: &mut Document, strict: bool) -> Result<bool, ScienceError> {
     // Selection includes fixed haptic anchors even though they have no
     // frame position. Their members retain their full covalent graph when
     // we omit the anchors. The sites bonded to the anchors lose a neighbor.
@@ -2135,14 +2141,25 @@ pub(crate) fn compare_stereo(
             }
         }
         if !strict {
-            return Ok(StereoComparison::default());
+            return Ok(false);
         }
         part.atoms.retain(|a| !fixed.contains(&a.id));
         part.bonds
             .retain(|b| !fixed.contains(&b.a) && !fixed.contains(&b.b));
     }
-    let molecule = crate::chemistry::document::prepare(&part)
-        .map_err(|e| ScienceError::Chemistry(e.to_string()))?;
+    Ok(true)
+}
+
+fn compare_geometry(
+    molecule: &crate::chemistry::document::Molecule,
+    atoms: &[Option<u64>],
+    frame: &Frame,
+) -> Result<StereoComparison, ScienceError> {
+    use crate::chemistry::{
+        kekulize::Direction,
+        stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
+    };
+
     let state = &molecule.state;
     let positions: HashMap<_, _> = atoms
         .iter()
@@ -2287,23 +2304,72 @@ pub fn tetrahedral_stereo(
     ids: &[u64],
     frame: Option<(&[Option<u64>], &Frame)>,
 ) -> Result<TetrahedralStereo, ScienceError> {
-    use crate::chemistry::{
-        document,
-        kekulize::Direction,
-        stereo::{
-            self, Point3, SpatialAnnotations, SpatialOptions, perception, wedging::Conformer,
-        },
-    };
-
     if frame.is_some_and(|(atoms, frame)| {
         atoms.len() != frame.numbers.len() || atoms.len() != frame.positions_angstrom.len()
     }) {
         return Err(ScienceError::ModelMismatch);
     }
-    let chemistry = |error: document::Error| ScienceError::Chemistry(error.to_string());
     let mut part = crate::editing::analysis_document(doc, ids);
     part.models.clear();
-    let mut molecule = document::prepare(&part).map_err(chemistry)?;
+    let molecule = crate::chemistry::document::prepare(&part)
+        .map_err(|e| ScienceError::Chemistry(e.to_string()))?;
+    let (result, undefined) = tetrahedral_sites(&part, &molecule)?;
+    let Some((atoms, frame)) = frame.filter(|_| !undefined.is_empty()) else {
+        return Ok(result);
+    };
+    label_sites(&part, molecule, result, &undefined, atoms, frame)
+}
+
+/// Prepare a drawing once for a series of conformers with the same atom map.
+/// Check agreement with drawn stereo and resolve unspecified centres independently.
+/// An unavailable check does not suppress the other result.
+pub fn conformer_stereo<'a>(
+    doc: &Document,
+    atoms: &'a [Option<u64>],
+) -> impl Fn(&Frame) -> (Option<bool>, Option<TetrahedralStereo>) + use<'a> {
+    let ids: Vec<_> = atoms.iter().flatten().copied().collect();
+    let mut part = crate::editing::analysis_document(doc, &ids);
+    part.models.clear();
+    let compare = comparison_sites(&mut part, false).ok();
+    let molecule = crate::chemistry::document::prepare(&part).ok();
+    let sites = molecule
+        .as_ref()
+        .and_then(|m| tetrahedral_sites(&part, m).ok());
+    move |frame| {
+        if atoms.len() != frame.numbers.len() || atoms.len() != frame.positions_angstrom.len() {
+            return (None, None);
+        }
+        let agrees = compare.and_then(|check| {
+            if !check {
+                return Some(true);
+            }
+            let comparison = compare_geometry(molecule.as_ref()?, atoms, frame).ok()?;
+            Some(comparison.changes.is_empty())
+        });
+        let tetrahedral = sites.as_ref().and_then(|(stereo, undefined)| {
+            if undefined.is_empty() {
+                return Some(stereo.clone());
+            }
+            // Each frame starts with the drawing's original directions and tags.
+            label_sites(
+                &part,
+                molecule.as_ref()?.clone(),
+                stereo.clone(),
+                undefined,
+                atoms,
+                frame,
+            )
+            .ok()
+        });
+        (agrees, tetrahedral)
+    }
+}
+
+fn tetrahedral_sites(
+    part: &Document,
+    molecule: &crate::chemistry::document::Molecule,
+) -> Result<(TetrahedralStereo, Vec<usize>), ScienceError> {
+    use crate::chemistry::{kekulize::Direction, stereo::perception};
     let mut input = molecule.state.clone();
     // As in the drawing stereo lint, maps and cached labels must not make
     // chemically equivalent ligands distinct during potential-centre detection.
@@ -2368,9 +2434,23 @@ pub fn tetrahedral_stereo(
             result.has_defined = true;
         }
     }
-    let Some((atoms, frame)) = frame.filter(|_| !undefined.is_empty()) else {
-        return Ok(result);
+    Ok((result, undefined))
+}
+
+fn label_sites(
+    part: &Document,
+    mut molecule: crate::chemistry::document::Molecule,
+    mut result: TetrahedralStereo,
+    undefined: &[usize],
+    atoms: &[Option<u64>],
+    frame: &Frame,
+) -> Result<TetrahedralStereo, ScienceError> {
+    use crate::chemistry::{
+        document,
+        kekulize::Direction,
+        stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
     };
+
     let positions: HashMap<_, _> = atoms
         .iter()
         .zip(&frame.positions_angstrom)
@@ -2425,11 +2505,11 @@ pub fn tetrahedral_stereo(
     .map_err(|error| ScienceError::Chemistry(error.to_string()))?
     .metadata;
     molecule.set_conformer(conformer);
-    let labels = document::for_drawing(&molecule, &part)
-        .map_err(chemistry)?
+    let labels = document::for_drawing(&molecule, part)
+        .map_err(|e| ScienceError::Chemistry(e.to_string()))?
         .labels()
         .ok();
-    for (centre, index) in result.undefined.iter_mut().zip(undefined) {
+    for (centre, &index) in result.undefined.iter_mut().zip(undefined) {
         let tag = molecule
             .state
             .metadata

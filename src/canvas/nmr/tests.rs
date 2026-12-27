@@ -71,8 +71,9 @@ fn cleaned_carvone_assignments_avoid_every_drawn_bond_line() {
     let report =
         reshiki::nmr::predict(&reshiki::nmr::prepare(&doc, &[]).unwrap(), Nucleus::H1).unwrap();
     assert_eq!(report.supported_count(), 7);
-    let (lo, hi) = reshiki::scene::bounds(&reshiki::scene::primitives(&doc));
-    let segments = ink_segments(&doc);
+    let scene = reshiki::scene::primitives(&doc);
+    let (lo, hi) = reshiki::scene::bounds(&scene);
+    let segments = Ink::new(&doc, &scene).segments;
     let camera = Camera {
         center: World::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.),
         zoom: 2.,

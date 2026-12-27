@@ -898,19 +898,24 @@ pub struct CloseUps {
 
 /// The PNG export of `doc` at each of `dpis`, cut to a square `side` points
 /// across around `focus`, a point of the drawing: the same pixels at each
-/// setting as the exported file has there.
+/// setting as the exported file has there. With no focus point, center the
+/// crop on the drawing's bounds.
 pub fn png_close_ups(
     doc: &Document,
     background: Background,
-    focus: crate::document::Point,
+    focus: impl Into<Option<crate::document::Point>>,
     side: f32,
     dpis: &[u32],
 ) -> Result<CloseUps, String> {
     doc.validate()?;
     let (doc, paper) = background.apply(doc);
     let doc = doc.as_ref();
-    let tree = parse_svg(scene::svg_on(doc, paper))?;
-    let (lo, _) = scene::bounds(&scene::primitives(doc));
+    let drawing = scene::primitives(doc);
+    let (lo, hi) = scene::bounds(&drawing);
+    let focus = focus
+        .into()
+        .unwrap_or_else(|| crate::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.));
+    let tree = parse_svg(scene::svg_of(doc, drawing, paper))?;
     // Inches per drawing unit.
     let scale = crate::style::DEFAULT.points_per_world() / 72.;
     let side = side / 72.;
@@ -954,10 +959,47 @@ pub fn png_preview(
 ) -> Result<Fitted, String> {
     doc.validate()?;
     let (doc, paper) = background.apply(doc);
-    let tree = parse_svg(scene::svg_on(doc.as_ref(), paper))?;
-    let (width, height) = (tree.size().width(), tree.size().height());
+    fit_png(scene::svg_on(doc.as_ref(), paper), paper, fit, dpi)
+}
+
+/// Side-by-side previews. Canvas and transparent paper share the same ink
+/// geometry, but each needs its own SVG for halos and knockout masks.
+pub fn png_preview_pair(
+    doc: &Document,
+    fit: (u32, u32),
+    [copy, export]: [(Background, Option<u32>); 2],
+) -> Result<[Fitted; 2], String> {
+    if matches!(copy.0, Background::Color(_)) || matches!(export.0, Background::Color(_)) {
+        return Ok([
+            png_preview(doc, copy.0, fit, copy.1)?,
+            png_preview(doc, export.0, fit, export.1)?,
+        ]);
+    }
+    doc.validate()?;
+    let drawing = scene::primitives(doc);
+    let render = |(background, dpi): (Background, Option<u32>), drawing| {
+        let (_, paper) = background.apply(doc);
+        fit_png(scene::svg_of(doc, drawing, paper), paper, fit, dpi)
+    };
+    Ok([render(copy, drawing.clone())?, render(export, drawing)?])
+}
+
+/// Exact raster scale used by a fitted preview. Two requested resolutions
+/// above this limit give identical pixels, including at the last row and column.
+pub fn png_preview_dpi((width, height): (f32, f32), fit: (u32, u32), dpi: Option<u32>) -> f32 {
     let fitted = 96. * (fit.0 as f32 / width).min(fit.1 as f32 / height);
-    let dpi = dpi.map_or(fitted, |dpi| fitted.min(dpi as f32));
+    dpi.map_or(fitted, |dpi| fitted.min(dpi as f32))
+}
+
+fn fit_png(
+    svg: String,
+    paper: Option<[u8; 3]>,
+    fit: (u32, u32),
+    dpi: Option<u32>,
+) -> Result<Fitted, String> {
+    let tree = parse_svg(svg)?;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let dpi = png_preview_dpi((width, height), fit, dpi);
     let side = |css: f32, fit: u32| ((css * dpi / 96.).ceil() as u32).clamp(1, fit);
     let size = (side(width, fit.0), side(height, fit.1));
     let pixmap = raster(&tree, paper, dpi, size, (0., 0.))?;

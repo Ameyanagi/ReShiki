@@ -246,11 +246,15 @@ impl Widget<Message, Theme, Renderer> for Panel<'_> {
         let heights = heights(fixed, body_node.size().height, &rows.0);
         let height = floating_height(self.requested, heights, limits.max().height);
         let body_space = (height - fixed).max(0.);
-        body_node = body.as_widget_mut().layout(
-            body_tree,
-            renderer,
-            &layout::Limits::new(Size::new(width, 0.), Size::new(width, body_space)),
-        );
+        // The shrink-to-fit scrollable already has its final size when all
+        // rows fit. Relayout only when it needs a smaller viewport.
+        if body_node.size().height > body_space {
+            body_node = body.as_widget_mut().layout(
+                body_tree,
+                renderer,
+                &layout::Limits::new(Size::new(width, 0.), Size::new(width, body_space)),
+            );
+        }
         let body_y = header_node.size().height + GAP;
         let body_node = body_node.move_to(Point::new(0., body_y));
         let footer_y = (height - footer_node.size().height).max(body_y);

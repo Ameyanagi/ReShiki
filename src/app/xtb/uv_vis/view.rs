@@ -1,9 +1,12 @@
 //! The UV-Vis tab's widgets: the chart with ε on the left axis and
 //! oscillator strength on the right, its controls and the chosen state's
 //! orbital pairs; and the Properties card of a placed figure.
+use super::super::SpectrumSource;
 use super::plot::tick_text;
 use super::{Action, Chart, FigureEdit, Link};
-use crate::app::widgets::{BandWidth, Fit, NumberField, Segment, SpectrumEditor, segmented};
+use crate::app::widgets::{
+    BandWidth, Fit, NumberField, PlotCache, Segment, SpectrumEditor, segmented,
+};
 use crate::app::workspace::{accessible_command, hover_hint, section};
 use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
@@ -79,7 +82,7 @@ impl App {
         };
         let (chosen, list) = self.xtb_uv_panel(
             result,
-            (&chart.rows, chart.widths),
+            &chart,
             selected,
             self.xtb_uv_shape_hint(result),
             panel,
@@ -235,13 +238,13 @@ impl App {
         let edit = move |edit| -> Message { Action::Figure(id, edit).into() };
         let mut link = Column::new().spacing(4);
         match super::link(&self.tab.doc, figure, &self.tab.xtb.uv_vis.keys) {
-            Link::Current(warning) => {
+            Link::Current(warning, total) => {
                 link = link.push(text("Linked to the calculation").size(11));
                 if let Some(warning) = warning {
                     link = link.push(line(warning, Tone::Warning));
                 }
-                if let Some(note) = super::kept_note(&self.tab.doc, figure) {
-                    link = link.push(line(note, Tone::Warning));
+                if let Some(total) = total {
+                    link = link.push(line(super::kept_text(total), Tone::Warning));
                 }
             }
             Link::Outdated(why, newer) => {
@@ -439,13 +442,18 @@ impl ChartView {
     }
 }
 
+#[derive(Default)]
+struct ChartState {
+    hovered: Option<usize>,
+    curve: PlotCache<SpectrumSource<Chart>>,
+}
+
 impl canvas::Program<Message> for ChartView {
-    /// The hovered band.
-    type State = Option<usize>;
+    type State = ChartState;
 
     fn update(
         &self,
-        hovered: &mut Option<usize>,
+        state: &mut Self::State,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -457,8 +465,8 @@ impl canvas::Program<Message> for ChartView {
         let band = at.and_then(|point| self.stick_at(bounds, point));
         match event {
             mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft => {
-                if *hovered != band {
-                    *hovered = band;
+                if state.hovered != band {
+                    state.hovered = band;
                     return Some(canvas::Action::request_redraw());
                 }
                 None
@@ -473,11 +481,11 @@ impl canvas::Program<Message> for ChartView {
 
     fn mouse_interaction(
         &self,
-        hovered: &Option<usize>,
+        state: &Self::State,
         _: Rectangle,
         _: mouse::Cursor,
     ) -> mouse::Interaction {
-        if hovered.is_some() {
+        if state.hovered.is_some() {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
@@ -486,12 +494,13 @@ impl canvas::Program<Message> for ChartView {
 
     fn draw(
         &self,
-        hovered: &Option<usize>,
+        state: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        let hovered = state.hovered;
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let plot = Self::plot(bounds);
         if plot.width <= 0. || plot.height <= 0. {
@@ -593,7 +602,7 @@ impl canvas::Program<Message> for ChartView {
             .and_then(|state| self.chart.states.iter().position(|&s| s == state));
         for &(value, f, band) in &data.sticks {
             let x = self.x(value, plot);
-            let chosen = Some(band) == selected_band || Some(band) == *hovered;
+            let chosen = Some(band) == selected_band || Some(band) == hovered;
             frame.stroke(
                 &canvas::Path::line(
                     Point::new(x, base),
@@ -604,19 +613,28 @@ impl canvas::Program<Message> for ChartView {
                     .with_width(if chosen { 2.5 } else { 1.5 }),
             );
         }
-        frame.stroke(
-            &canvas::Path::new(|path| {
-                for (i, &[value, eps]) in data.curve.iter().enumerate() {
-                    let point = Point::new(self.x(value, plot), y(data.eps_fraction(eps)));
-                    if i == 0 {
-                        path.move_to(point);
-                    } else {
-                        path.line_to(point);
-                    }
-                }
-            }),
-            canvas::Stroke::default().with_color(ink).with_width(1.4),
-        );
+        // Keep the sampled curve between pointer moves. Picking and the
+        // selected sticks above still use the current pointer and axes.
+        let source = SpectrumSource(Arc::downgrade(&self.chart));
+        let curve = state
+            .curve
+            .draw(renderer, theme, bounds.size(), source, |frame| {
+                frame.stroke(
+                    &canvas::Path::new(|path| {
+                        for (i, &[value, eps]) in data.curve.iter().enumerate() {
+                            let point = Point::new(self.x(value, plot), y(data.eps_fraction(eps)));
+                            if i == 0 {
+                                path.move_to(point);
+                            } else {
+                                path.line_to(point);
+                            }
+                        }
+                    }),
+                    canvas::Stroke::default().with_color(ink).with_width(1.4),
+                );
+            });
+        let sticks = frame.into_geometry();
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
         // Degenerate states share a stick: the hover lists each of them.
         let shown = hovered.or(selected_band).map(|band| {
             if hovered.is_some() {
@@ -639,7 +657,7 @@ impl canvas::Program<Message> for ChartView {
                 )
             });
         }
-        vec![frame.into_geometry()]
+        vec![sticks, curve, frame.into_geometry()]
     }
 }
 

@@ -1,5 +1,8 @@
 //! A linear mass scale shared by compact cards and the molecular inspector.
-use super::{layered::Frame, overlay::ACCENT};
+use super::{
+    layered::{Frame, FrameKey, RetainedGeometry},
+    overlay::ACCENT,
+};
 use iced::{
     Color, Event, Font, Point, Rectangle, Renderer, Size, Theme, alignment, mouse,
     widget::canvas::{self, LineCap, Path, Stroke, Text},
@@ -9,7 +12,10 @@ use reshiki_chemistry::{
     isotopes::{self, Ion, Peak},
     properties,
 };
-use std::sync::Arc;
+use std::{
+    cell::{Cell, RefCell},
+    sync::Arc,
+};
 
 const TEXT: Color = Color::from_rgb8(26, 38, 51);
 const MUTED: Color = Color::from_rgb8(80, 96, 110);
@@ -115,55 +121,148 @@ pub(crate) struct Plot {
     pub(crate) threshold: u8,
 }
 
+#[derive(Default)]
+pub(crate) struct PlotState {
+    chart: RefCell<Option<Chart>>,
+    hovered: Cell<Option<usize>>,
+    #[cfg(test)]
+    builds: Cell<usize>,
+}
+
+struct Chart {
+    size: Size,
+    ion: Ion,
+    peaks: Arc<[Peak]>,
+    threshold: u8,
+    fonts: usize,
+    axis: Axis,
+    layers: Option<Layers>,
+}
+
+struct Layers {
+    key: FrameKey,
+    sticks: Vec<RetainedGeometry>,
+    labels: Vec<RetainedGeometry>,
+}
+
+impl Plot {
+    fn chart<'a>(&self, cached: &'a mut Option<Chart>, size: Size) -> Option<&'a mut Chart> {
+        let signal = &self.signal;
+        let fonts = reshiki::style::font_generation();
+        if cached.as_ref().is_some_and(|c| {
+            c.size != size
+                || c.ion != signal.ion
+                || !Arc::ptr_eq(&c.peaks, &signal.peaks)
+                || c.threshold != self.threshold
+                || c.fonts != fonts
+        }) {
+            *cached = None;
+        }
+        let (first, last) = (signal.peaks.first()?, signal.peaks.last()?);
+        Some(cached.get_or_insert_with(|| {
+            let mut style = INSPECTOR;
+            if signal.ion != Ion::AsDrawn {
+                style.header = 19.;
+            }
+            Chart {
+                size,
+                ion: signal.ion,
+                peaks: Arc::clone(&signal.peaks),
+                threshold: self.threshold,
+                fonts,
+                axis: Axis::new(Rectangle::with_size(size), first.mass, last.mass, style),
+                layers: None,
+            }
+        }))
+    }
+}
+
 impl<M> canvas::Program<M> for Plot {
-    type State = bool;
+    type State = PlotState;
 
     fn update(
         &self,
-        inside: &mut bool,
+        state: &mut PlotState,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<M>> {
-        // The scrollable inspector supplies a translated cursor. Redraw on
-        // motion over the plot and once on leaving it to clear the readout.
-        let over = match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => cursor.is_over(bounds),
-            Event::Mouse(mouse::Event::CursorLeft) => false,
+        // The enclosing scroller translates the cursor, not the raw event.
+        let hovered = match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                cursor.position_in(bounds).and_then(|p| {
+                    let chart = self.chart(state.chart.get_mut(), bounds.size())?;
+                    chart
+                        .axis
+                        .hovered(&chart.peaks, Rectangle::with_size(bounds.size()), p)
+                })
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => None,
             _ => return None,
         };
-        let redraw = over || *inside;
-        *inside = over;
-        redraw.then(canvas::Action::request_redraw)
+        (state.hovered.replace(hovered) != hovered).then(canvas::Action::request_redraw)
     }
 
     fn draw(
         &self,
-        _: &bool,
+        state: &PlotState,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size()).with_theme(theme);
-        let mut style = INSPECTOR;
-        if self.signal.ion != Ion::AsDrawn {
-            style.header = 19.;
-            frame.fill_text(ion_label(
-                self.signal.ion,
-                Point::new(bounds.width - 3., style.header / 2.),
-                ACCENT,
-            ));
+        use iced::advanced::graphics::cache::{Cached, Group};
+        let rect = Rectangle::with_size(bounds.size());
+        let layer = || Frame::new(renderer, rect.size()).with_theme(theme);
+        let mut frame = layer();
+        let mut cached = state.chart.borrow_mut();
+        let Some(chart) = self.chart(&mut cached, rect.size()) else {
+            state.hovered.set(None);
+            return frame.finish();
+        };
+        let axis = &chart.axis;
+        let key = frame.key();
+        if chart.layers.as_ref().is_some_and(|l| l.key != key) {
+            chart.layers = None;
         }
-        paint(
-            &mut frame,
-            &self.signal,
-            Rectangle::with_size(bounds.size()),
-            ACCENT,
-            cursor.position_in(bounds),
-            self.threshold,
-            style,
-        );
+        let layers = chart.layers.get_or_insert_with(|| {
+            #[cfg(test)]
+            state.builds.set(state.builds.get() + 1);
+            let retain = |frame: Frame<'_>| {
+                frame
+                    .finish()
+                    .into_iter()
+                    .map(|geometry| geometry.cache(Group::unique(), None))
+                    .collect()
+            };
+            let mut sticks = layer();
+            if chart.ion != Ion::AsDrawn {
+                sticks.fill_text(ion_label(
+                    chart.ion,
+                    Point::new(rect.width - 3., axis.style.header / 2.),
+                    ACCENT,
+                ));
+            }
+            draw_sticks(&mut sticks, axis, &chart.peaks, ACCENT);
+            let mut labels = layer();
+            draw_labels(&mut labels, axis, &chart.peaks, rect, chart.threshold);
+            Layers {
+                key,
+                sticks: retain(sticks),
+                labels: retain(labels),
+            }
+        });
+        frame.retained(&layers.sticks, iced::Vector::ZERO);
+        // Scrolling and resizing can change the hit without a mouse event.
+        let hovered = cursor
+            .position_in(bounds)
+            .and_then(|p| axis.hovered(&chart.peaks, rect, p));
+        state.hovered.set(hovered);
+        if let Some(peak) = hovered.and_then(|index| chart.peaks.get(index)) {
+            draw_readout(&mut frame, axis, &self.signal, rect, ACCENT, peak);
+        } else {
+            frame.retained(&layers.labels, iced::Vector::ZERO);
+        }
         frame.finish()
     }
 }
@@ -218,6 +317,19 @@ impl Axis {
     // Preserve the mass defect even at high absolute masses.
     fn x(&self, mass: f64) -> f32 {
         self.plot.x + ((mass - self.origin) * self.pixels_per_da) as f32
+    }
+
+    fn hovered(&self, peaks: &[Peak], rect: Rectangle, p: Point) -> Option<usize> {
+        if !rect.contains(p) || p.y <= rect.y + self.style.header {
+            return None;
+        }
+        let distance = |peak: &Peak| (self.x(peak.mass) - p.x).abs();
+        peaks
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            .filter(|(_, peak)| distance(peak) <= 9.)
+            .map(|(index, _)| index)
     }
 
     fn stick(&self, peak: &Peak) -> Rectangle {
@@ -342,24 +454,25 @@ pub(super) fn envelope(
         header: CARD.header + ion_row(signal.ion, rect.width),
         ..CARD
     };
-    paint(frame, signal, rect, color, cursor, threshold, style);
-}
-
-fn paint(
-    frame: &mut Frame<'_>,
-    signal: &Signal,
-    rect: Rectangle,
-    color: Color,
-    cursor: Option<Point>,
-    threshold: u8,
-    style: Style,
-) {
     let peaks = &*signal.peaks;
-    let font = style.font;
     let (Some(first), Some(last)) = (peaks.first(), peaks.last()) else {
         return;
     };
     let axis = Axis::new(rect, first.mass, last.mass, style);
+    draw_sticks(frame, &axis, peaks, color);
+    if let Some(peak) = cursor
+        .and_then(|p| axis.hovered(peaks, rect, p))
+        .and_then(|i| peaks.get(i))
+    {
+        draw_readout(frame, &axis, signal, rect, color, peak);
+    } else {
+        draw_labels(frame, &axis, peaks, rect, threshold);
+    }
+}
+
+fn draw_sticks(frame: &mut Frame<'_>, axis: &Axis, peaks: &[Peak], color: Color) {
+    let style = axis.style;
+    let font = style.font;
     let plot = axis.plot;
     let base = plot.y + plot.height;
     let line = |frame: &mut Frame<'_>, a, b| {
@@ -402,43 +515,47 @@ fn paint(
         let stick = axis.stick(peak);
         frame.fill_rectangle(stick.position(), stick.size(), color);
     }
-    let hovered = cursor
-        .filter(|&p| rect.contains(p) && p.y > rect.y + style.header)
-        .and_then(|p| {
-            let distance = |peak: &Peak| (axis.x(peak.mass) - p.x).abs();
-            peaks
-                .iter()
-                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-                .filter(|peak| distance(peak) <= 9.)
-        });
-    if let Some(peak) = hovered {
-        let info = format!("{}   {:.3}%", signal.value(peak.mass), peak.relative);
+}
+
+fn draw_readout(
+    frame: &mut Frame<'_>,
+    axis: &Axis,
+    signal: &Signal,
+    rect: Rectangle,
+    color: Color,
+    peak: &Peak,
+) {
+    let style = axis.style;
+    let font = style.font;
+    let info = format!("{}   {:.3}%", signal.value(peak.mass), peak.relative);
+    frame.fill_text(centered(
+        info,
+        Point::new(rect.center_x(), rect.y + (style.header + font + 3.)),
+        font + 1.,
+        TEXT,
+    ));
+    let stick = axis.stick(peak);
+    frame.fill(
+        &Path::circle(Point::new(stick.center_x(), stick.y), 3.),
+        color,
+    );
+}
+
+fn draw_labels(frame: &mut Frame<'_>, axis: &Axis, peaks: &[Peak], rect: Rectangle, threshold: u8) {
+    let font = axis.style.font;
+    for (bounds, mass, intensity) in labels(axis, peaks, rect, threshold) {
         frame.fill_text(centered(
-            info,
-            Point::new(rect.center_x(), rect.y + (style.header + font + 3.)),
-            font + 1.,
+            mass,
+            Point::new(bounds.center_x(), bounds.y + bounds.height * 0.25),
+            font + 0.5,
             TEXT,
         ));
-        let stick = axis.stick(peak);
-        frame.fill(
-            &Path::circle(Point::new(stick.center_x(), stick.y), 3.),
-            color,
-        );
-    } else {
-        for (bounds, mass, intensity) in labels(&axis, peaks, rect, threshold) {
-            frame.fill_text(centered(
-                mass,
-                Point::new(bounds.center_x(), bounds.y + bounds.height * 0.25),
-                font + 0.5,
-                TEXT,
-            ));
-            frame.fill_text(centered(
-                intensity,
-                Point::new(bounds.center_x(), bounds.y + bounds.height * 0.75),
-                font,
-                MUTED,
-            ));
-        }
+        frame.fill_text(centered(
+            intensity,
+            Point::new(bounds.center_x(), bounds.y + bounds.height * 0.75),
+            font,
+            MUTED,
+        ));
     }
 }
 
@@ -572,29 +689,112 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "Opt-in isotope plot renderer and cache regression"]
+    async fn isotope_layers_follow_the_signal_and_style_but_survive_hover() {
+        use iced::advanced::{
+            Renderer as _, graphics::geometry::Renderer as _, renderer::Headless,
+        };
+        let mut renderer =
+            <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+                .await
+                .unwrap();
+        let mut plot = Plot {
+            signal: Signal {
+                ion: Ion::AsDrawn,
+                mass: 100.,
+                peaks: Arc::from([
+                    Peak {
+                        offset: 0,
+                        mass: 100.,
+                        relative: 100.,
+                    },
+                    Peak {
+                        offset: 2,
+                        mass: 102.,
+                        relative: 35.,
+                    },
+                ]),
+            },
+            threshold: 5,
+        };
+        let state = PlotState::default();
+        let mut render = |plot: &Plot, width: u32, theme: Theme, hover: bool| {
+            let bounds = Rectangle::with_size(Size::new(width as f32, 176.));
+            let cursor = if hover {
+                let axis = Axis::new(bounds, 100., 102., INSPECTOR);
+                mouse::Cursor::Available(Point::new(axis.x(100.), 80.))
+            } else {
+                mouse::Cursor::Unavailable
+            };
+            renderer.reset(bounds);
+            for g in
+                <Plot as canvas::Program<()>>::draw(plot, &state, &renderer, &theme, bounds, cursor)
+            {
+                renderer.draw_geometry(g);
+            }
+            Headless::screenshot(&mut renderer, Size::new(width, 176), 1., Color::WHITE)
+        };
+        let first = render(&plot, 276, Theme::Light, false);
+        assert_ne!(first, render(&plot, 276, Theme::Light, true));
+        assert_eq!(first, render(&plot, 276, Theme::Light, false));
+        assert_eq!(state.builds.get(), 1);
+        render(&plot, 276, Theme::Dark, false);
+        let wide = render(&plot, 370, Theme::Dark, false);
+        assert_eq!(state.builds.get(), 3);
+        plot.threshold = 60;
+        let high = render(&plot, 370, Theme::Dark, false);
+        assert_ne!(wide, high);
+        plot.signal.ion = Ion::Protonated;
+        let ion = render(&plot, 370, Theme::Dark, false);
+        assert_ne!(high, ion);
+        plot.signal.peaks = plot.signal.peaks[..1].into();
+        assert_ne!(ion, render(&plot, 370, Theme::Dark, false));
+        assert_eq!(state.builds.get(), 6);
+    }
+
     #[test]
-    fn inspector_hover_redraws_on_motion_and_once_on_exit() {
+    fn inspector_hover_redraws_only_for_a_new_peak_or_exit() {
         let plot = Plot {
             signal: Signal {
                 ion: Ion::AsDrawn,
-                mass: 0.,
-                peaks: Arc::from([]),
+                mass: 100.,
+                peaks: Arc::from([
+                    Peak {
+                        offset: 0,
+                        mass: 100.,
+                        relative: 100.,
+                    },
+                    Peak {
+                        offset: 2,
+                        mass: 102.,
+                        relative: 35.,
+                    },
+                ]),
             },
             threshold: 50,
         };
         let bounds = Rectangle::new(Point::new(37., 82.), Size::new(275., 176.));
-        let mut inside = false;
+        let axis = Axis::new(Rectangle::with_size(bounds.size()), 100., 102., INSPECTOR);
+        let over = |mass, dx| {
+            mouse::Cursor::Available(Point::new(bounds.x + axis.x(mass) + dx, bounds.center_y()))
+        };
+        let mut state = Default::default();
         let mut redraw = |cursor| {
             // The raw event position can be outside a scrolled inspector.
             let event = Event::Mouse(mouse::Event::CursorMoved {
                 position: Point::ORIGIN,
             });
-            <Plot as canvas::Program<()>>::update(&plot, &mut inside, &event, bounds, cursor)
+            <Plot as canvas::Program<()>>::update(&plot, &mut state, &event, bounds, cursor)
                 .is_some()
         };
         assert!(!redraw(mouse::Cursor::Unavailable));
-        assert!(redraw(mouse::Cursor::Available(bounds.center())));
-        assert!(redraw(mouse::Cursor::Available(Point::new(68., 117.))));
+        assert!(redraw(over(100., 0.)));
+        assert!(!redraw(over(100., 5.)));
+        assert!(redraw(over(102., 0.)));
+        assert!(redraw(over(101., 0.)));
+        assert!(!redraw(over(101., 4.)));
+        assert!(redraw(over(102., 0.)));
         assert!(redraw(mouse::Cursor::Unavailable));
         assert!(!redraw(mouse::Cursor::Unavailable));
     }

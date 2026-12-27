@@ -2817,6 +2817,216 @@ async fn studio_periodic_table_focus(backend: &str) {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in Studio ligand picking through native controls"]
+async fn studio_buried_ligand_picker_keeps_focus_and_exits_without_clearing_the_center() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(990., 708.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ferrocene),
+        Action::SelectPage(InspectorPage::Analyze),
+        Action::SelectAtomFromList(0),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        let tree = ui.snapshot(app);
+        assert!(tree.duplicate_ids.is_empty());
+        tree.nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let pick = "studio3d-buried-ligand";
+    let map = "studio3d-buried-map";
+    let initial = node(&mut ui, &app, map).name;
+    assert!(!node(&mut ui, &app, "studio3d-buried-selection").enabled);
+    activate(&mut ui, &mut app, pick);
+    assert_eq!(node(&mut ui, &app, pick).checked, Some(true));
+    let _ = app.studio3d_action(Action::SetMeasurementAtom("2".into()));
+    activate(&mut ui, &mut app, "studio3d-measure-pick");
+    assert!(
+        node(&mut ui, &app, "studio3d-buried-count")
+            .name
+            .contains("Fe1 fixed · 10 picked")
+    );
+    let picked = node(&mut ui, &app, map).name;
+    assert!(picked.contains("Included only"));
+
+    activate(&mut ui, &mut app, "studio3d-steric-solid");
+    let solid = node(&mut ui, &app, "studio3d-solid-map").name;
+    assert!(solid.contains("Fe1") && solid.contains("Included only"));
+    let count = "studio3d-solid-count";
+    assert_eq!(node(&mut ui, &app, count).name, "10 atoms · 5 H included");
+    for id in ["studio3d-solid-front", "studio3d-solid-back"] {
+        activate(&mut ui, &mut app, id);
+        assert_eq!(
+            node(&mut ui, &app, "studio3d-solid-shadow").checked,
+            Some(true)
+        );
+        assert_eq!(node(&mut ui, &app, "studio3d-solid-map").name, solid);
+    }
+    activate(&mut ui, &mut app, "studio3d-buried-h");
+    assert_eq!(node(&mut ui, &app, count).name, "5 atoms · 0 H included");
+    let picks = "studio3d-buried-count";
+    assert_eq!(
+        node(&mut ui, &app, picks).name,
+        "Fe1 fixed · 5 picked · 5 H off"
+    );
+    let heavy_scope = node(&mut ui, &app, "studio3d-buried-scope").name;
+    assert!(heavy_scope.contains("Included only"));
+    assert!(
+        !heavy_scope.contains('H') && heavy_scope.ends_with("+1"),
+        "{heavy_scope}"
+    );
+    activate(&mut ui, &mut app, "studio3d-steric-volume");
+    assert_eq!(
+        node(&mut ui, &app, "studio3d-buried-h").checked,
+        Some(false)
+    );
+    assert_eq!(
+        node(&mut ui, &app, picks).name,
+        "Fe1 fixed · 5 picked · 5 H off"
+    );
+    activate(&mut ui, &mut app, "studio3d-buried-h");
+    assert_eq!(node(&mut ui, &app, picks).name, "Fe1 fixed · 10 picked");
+    assert_eq!(node(&mut ui, &app, map).name, picked);
+    activate(&mut ui, &mut app, "studio3d-buried-exclude");
+    assert!(node(&mut ui, &app, map).name.contains("Excluded"));
+    let _ = app.update(Message::Escape);
+    assert_eq!(node(&mut ui, &app, pick).checked, Some(false));
+    assert!(node(&mut ui, &app, map).name.contains("Excluded"));
+    activate(&mut ui, &mut app, "studio3d-buried-reset");
+    assert_eq!(node(&mut ui, &app, map).name, initial);
+    assert!(node(&mut ui, &app, "studio3d-buried-pin").enabled);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in keyboard and accessibility regression for Tolman modes"]
+async fn studio_tolman_modes_announce_the_measured_pose_and_return_by_keyboard() {
+    use crate::app::studio3d::{Action, InspectorPage, prepare_import};
+    let size = Size::new(1080., 780.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let xyz = b"7\nCH3PF2\nP 0 0 0\nC 0.82 -1.65 0\nF 0.69 0.695 -1.21\nF 0.69 0.695 1.21\nH 1.442 -1.747 0.890\nH 1.442 -1.747 -0.890\nH 0.061 -2.433 0";
+    let _ = app.studio3d_action(Action::ImportedFile(
+        app.tab.id,
+        prepare_import("ligand.xyz".into(), xyz.to_vec()).map(Some),
+    ));
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let current = "studio3d-tolman-current";
+    let minimum = "studio3d-tolman-minimum";
+    let result = "studio3d-tolman-result";
+    let before = node(&mut ui, &app, result).name;
+    assert_eq!(before.matches("Current geometry").count(), 1);
+    assert!(before.contains("3 explicit H included"));
+    assert_eq!(node(&mut ui, &app, current).checked, Some(true));
+    activate(&mut ui, &mut app, minimum);
+    assert_eq!(node(&mut ui, &app, minimum).checked, Some(true));
+    assert_eq!(node(&mut ui, &app, current).checked, Some(false));
+    let after = node(&mut ui, &app, result).name;
+    assert_eq!(after.matches("Minimum cone").count(), 1);
+    assert!(after.contains("3 explicit H included"));
+    assert!(
+        node(&mut ui, &app, "studio3d-minimum-target")
+            .name
+            .contains("working structure")
+    );
+    activate(&mut ui, &mut app, "studio3d-minimum-return");
+    assert_eq!(node(&mut ui, &app, result).name, before);
+    assert_eq!(node(&mut ui, &app, minimum).checked, Some(false));
+}
+
+#[tokio::test]
+#[ignore = "Opt-in Studio Analyze controls and native accessibility regression"]
+async fn studio_buried_volume_controls_follow_keyboard_changes() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(1080., 854.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Analyze),
+        Action::SelectAtomFromList(0),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let map = "studio3d-buried-map";
+    let pin = "studio3d-buried-pin";
+    let align = "studio3d-buried-align";
+    let volume = "studio3d-buried-volume";
+    let h = "studio3d-buried-h";
+    let more = "studio3d-buried-increase";
+    let less = "studio3d-buried-decrease";
+    let initial = node(&mut ui, &app, map);
+    assert_eq!(initial.role, reshiki::accessibility::Role::Image);
+    assert!(initial.name.contains("Northwest") && initial.name.contains("southeast"));
+    assert!(initial.visible_bounds.is_some());
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(false));
+    activate(&mut ui, &mut app, align);
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(true));
+    activate(&mut ui, &mut app, volume);
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(false));
+    activate(&mut ui, &mut app, pin);
+    let _ = app.studio3d_action(Action::SelectAtomFromList(2));
+    assert_eq!(node(&mut ui, &app, map).name, initial.name);
+    activate(&mut ui, &mut app, pin);
+    let oxygen = node(&mut ui, &app, map).name;
+    assert!(oxygen.contains("O3"));
+    activate(&mut ui, &mut app, h);
+    assert_eq!(node(&mut ui, &app, h).checked, Some(false));
+    assert_ne!(node(&mut ui, &app, map).name, oxygen);
+    activate(&mut ui, &mut app, more);
+    assert!(node(&mut ui, &app, map).name.contains("3.6 Å"));
+    activate(&mut ui, &mut app, less);
+    assert!(node(&mut ui, &app, map).name.contains("3.5 Å"));
+    for (limit, id) in [(6., more), (2., less)] {
+        let _ = app.studio3d_action(Action::SetBuriedRadius(limit));
+        assert!(!node(&mut ui, &app, id).enabled);
+        assert!(matches!(ui.activate(&app, id), operation::Outcome::None));
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in Studio keyboard and linked drawing regression"]
 async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
     use crate::app::studio3d::Action;
