@@ -132,7 +132,17 @@ fn place(
                 let to = polar(metal.position, radius, angle);
                 moved(current, &ligand.atoms, from, turn, to)?
             }
-            [a, b] => chelate(doc, metal, ligand, [a, b], angle, step / 2., radius)?,
+            [a, b] => {
+                // Keep the donors in their drawn order around the metal: the
+                // order of the bond list must not turn a cis pair into trans.
+                let (p, q) = (*current.get(&a)?, *current.get(&b)?);
+                let donors = if in_order(metal.position, p, q) {
+                    [a, b]
+                } else {
+                    [b, a]
+                };
+                chelate(doc, metal, ligand, donors, angle, step / 2., radius)?
+            }
             _ => return None,
         });
     }
@@ -175,7 +185,8 @@ fn ligands(doc: &Document, metal: u64) -> Option<Vec<Ligand>> {
     (seen.len() == doc.atoms.len()).then_some(found)
 }
 
-/// Place a chelate symmetrically about `angle`, with its bridge outside.
+/// Place a chelate symmetrically about `angle`, with its bridge outside and
+/// its first donor at the smaller angle.
 fn chelate(
     doc: &Document,
     metal: &Atom,
@@ -216,8 +227,14 @@ fn chelate(
 
     // Draw any other ligand on its own with the metal, because a crowded spiro
     // layout can collapse it.
-    let shape = redraw(doc, metal.id, ligand)?;
+    let mut shape = redraw(doc, metal.id, ligand)?;
     let [a, b] = donors;
+    if !in_order(*shape.get(&metal.id)?, *shape.get(&a)?, *shape.get(&b)?) {
+        // Turning over a flat ligand without stereochemistry is safe.
+        for point in shape.values_mut() {
+            point.x = -point.x;
+        }
+    }
     let (a, b) = (*shape.get(&a)?, *shape.get(&b)?);
     let center = *shape.get(&metal.id)?;
     let middle = a.lerp(b, 0.5);
@@ -336,6 +353,11 @@ fn moved(
             Some((*id, point.offset(to.x - from.x, to.y - from.y)))
         })
         .collect()
+}
+
+/// Whether the angle about `center` grows from `a` to `b`.
+fn in_order(center: Point, a: Point, b: Point) -> bool {
+    (a.x - center.x) * (b.y - center.y) >= (a.y - center.y) * (b.x - center.x)
 }
 
 fn heading(from: Point, to: Point) -> f32 {

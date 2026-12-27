@@ -339,7 +339,7 @@ pub fn prepare(source: &Document, options: Options, selection: &[u64]) -> Result
         // length also applies in RDKit parity mode and to molecules without bonds.
         let style = f64::from(source.drawing_style.bond_length_world) / 28.;
         let bond_length = if !options.style_bond_length && molecular::refine() {
-            median_bond(molecule.state.graph.bonds.iter(), &molecule.positions).unwrap_or(style)
+            median_bond(&molecule.state, &molecule.positions).unwrap_or(style)
         } else {
             style
         };
@@ -391,8 +391,25 @@ impl Part {
     }
 }
 
-/// The median bond length; a stretched bond does not change it.
-fn median_bond<'a>(
+/// The median bond length; a stretched bond does not change it. The longer
+/// contacts of a coordination centre count only when there are no other bonds.
+fn median_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
+    median_ligand_bond(state, points).or_else(|| median_length(state.graph.bonds.iter(), points))
+}
+
+/// The median length of the bonds that do not end at a dative acceptor.
+fn median_ligand_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
+    let bonds = &state.graph.bonds;
+    let acceptors: HashSet<_> = bonds.iter().filter(|b| b.order == 5).map(|b| b.b).collect();
+    median_length(
+        bonds
+            .iter()
+            .filter(|b| !acceptors.contains(&b.a) && !acceptors.contains(&b.b)),
+        points,
+    )
+}
+
+fn median_length<'a>(
     bonds: impl Iterator<Item = &'a super::graph::Bond>,
     points: &[Point3],
 ) -> Option<f64> {
@@ -475,7 +492,7 @@ impl Prepared {
             let refine = molecular::refine();
             if part.fixed.len() < 2
                 && refine
-                && let Some(median) = median_bond(part.molecule.state.graph.bonds.iter(), &layout)
+                && let Some(median) = median_bond(&part.molecule.state, &layout)
             {
                 let scale = part.bond_length / median;
                 let pivot = part
@@ -513,17 +530,10 @@ impl Prepared {
                 && {
                     let mut style = part.base.drawing_style.clone();
                     // Preserve enlarged ligand skeletons without feeding the
-                    // longer dative contacts back into the next cleanup.
+                    // longer metal contacts back into the next cleanup.
                     if !self.options.style_bond_length
-                        && let Some(length) = median_bond(
-                            part.molecule
-                                .state
-                                .graph
-                                .bonds
-                                .iter()
-                                .filter(|b| b.order != 5),
-                            &part.molecule.positions,
-                        )
+                        && let Some(length) =
+                            median_ligand_bond(&part.molecule.state, &part.molecule.positions)
                     {
                         style.bond_length_world = style
                             .bond_length_world

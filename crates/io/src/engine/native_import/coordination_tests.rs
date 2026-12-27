@@ -128,6 +128,21 @@ fn check_cp_lines(doc: &Document, count: usize) {
         }
         center.x /= 5.;
         center.y /= 5.;
+        // A projected ring is flattened towards the metal and clear of it.
+        let metal = doc.atom(face.metal).unwrap().position;
+        let reach = center.distance(metal);
+        assert!(reach > 1.4 * doc.drawing_style.bond_length_world, "{reach}");
+        let axis = ((center.x - metal.x) / reach, (center.y - metal.y) / reach);
+        let extent = |x: f32, y: f32| {
+            let along = face.ring.map(|id| {
+                let p = doc.atom(id).unwrap().position;
+                p.x * x + p.y * y
+            });
+            along.iter().fold(f32::MIN, |m, v| m.max(*v))
+                - along.iter().fold(f32::MAX, |m, v| m.min(*v))
+        };
+        let ratio = extent(axis.0, axis.1) / extent(-axis.1, axis.0);
+        assert!((0.5..0.65).contains(&ratio), "{ratio}");
         let touches_center = ink.iter().any(|p| match p {
             scene::Primitive::Line(a, b, _) => a.distance(center).min(b.distance(center)) < 0.001,
             scene::Primitive::Polyline {
@@ -263,6 +278,74 @@ fn cleanup_respects_enlarged_covalent_bonds_without_repeated_growth() -> anyhow:
                 .position
                 .distance(doc.atom(bond.b).unwrap().position);
             assert!((length - 84.).abs() < 0.1, "{length}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_cleanup_keeps_covalent_and_carbonyl_complexes_the_same_size() -> anyhow::Result<()> {
+    for text in [
+        "N->[Pt](Cl)(Cl)<-N",
+        "[Cr](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]",
+    ] {
+        let mut doc = imported(text)?;
+        let lengths = |doc: &Document| -> Vec<f32> {
+            let at = |id| doc.atom(id).unwrap().position;
+            doc.bonds
+                .iter()
+                .map(|b| at(b.a).distance(at(b.b)))
+                .collect()
+        };
+        let first = lengths(&doc);
+        for _ in 0..3 {
+            doc = native_cleanup::prepare(&Request::molecule("clean", doc))?.document;
+            for (a, b) in first.iter().zip(lengths(&doc)) {
+                assert!((a - b).abs() < 0.5, "{text}: {a} became {b}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn bond_list_order_does_not_turn_cis_donors_into_trans() -> anyhow::Result<()> {
+    use crate::document::Point;
+    for text in [
+        "[Pt+2]12(<-NCC[S-]->1)<-NCC[S-]->2",
+        "[Pt+2]12(<-n3ccccc3C(=O)[O-]->1)<-n3ccccc3C(=O)[O-]->2",
+    ] {
+        let mut doc = imported(text)?;
+        let metal = doc.atoms.iter().find(|a| a.element == "Pt").unwrap().id;
+        let contacts: Vec<_> = (0..doc.bonds.len())
+            .filter(|&i| doc.bonds[i].is_dative())
+            .collect();
+        let mut donors: Vec<_> = contacts.iter().map(|&i| doc.bonds[i].a).collect();
+        donors.sort_unstable();
+        for (i, atom) in doc.atoms.iter_mut().enumerate() {
+            atom.position = Point::new(400. + 50. * i as f32, 400.);
+        }
+        doc.atom_mut(metal).unwrap().position = Point::default();
+        // One ligand on each side of the metal, both nitrogens above it.
+        for (&id, (x, y)) in donors
+            .iter()
+            .zip([(-60., -40.), (-60., 40.), (60., -40.), (60., 40.)])
+        {
+            doc.atom_mut(id).unwrap().position = Point::new(x, y);
+        }
+        for (i, j) in [(0, 0), (0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
+            let mut doc = doc.clone();
+            doc.bonds.swap(contacts[i], contacts[j]);
+            assert!(crate::engine::coordination::layout(&mut doc), "{text}");
+            let n: Vec<_> = doc
+                .atoms
+                .iter()
+                .filter(|a| a.element == "N")
+                .map(|a| a.position)
+                .collect();
+            let (a, b) = (n[0], n[1]);
+            let cos = (a.x * b.x + a.y * b.y) / (a.x.hypot(a.y) * b.x.hypot(b.y));
+            assert!(cos > -0.5, "{text}: contacts {i} and {j} swapped: {cos}");
         }
     }
     Ok(())
