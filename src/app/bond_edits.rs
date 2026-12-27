@@ -96,9 +96,7 @@ impl App {
         picked
     }
     fn explain_ring_line(&mut self) {
-        self.status = "This line stands for the ring's five contacts. \
-                       It can be solid (Single or Dative) or Dashed"
-            .into();
+        self.status = "Use Single, Dative or Dashed for all five contacts".into();
         self.error = false;
     }
     /// Restyles the line between a Cp ring and its metal and picks it, so
