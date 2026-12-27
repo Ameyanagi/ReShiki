@@ -93,15 +93,17 @@ impl<'a> AttachmentInk<'a> {
         measured_side_rail(faces, faces.doc().bonds.get(index)?, self.opacity())
     }
     pub(crate) fn label_hit(&self, p: Point, radius: f32) -> Option<u64> {
-        let isotopes = HydrogenIsotopeLabels::new(&self.drawn);
+        let grouped = haptic::labels(&self.drawn);
+        let isotopes = HydrogenIsotopeLabels::new(&grouped);
         self.doc
             .atoms
             .iter()
             .rev()
             .filter(|a| self.doc.atom_drawn(a.id) && self.cells.contains(a.id, p))
             .find_map(|a| {
-                (label_ink_boxes(&atom_label_shown(a, &self.drawn, &isotopes, || {
-                    visible(a, &self.drawn)
+                let shown = grouped.atom(a.id).unwrap_or(a);
+                (label_ink_boxes(&atom_label_shown(shown, &grouped, &isotopes, || {
+                    visible(shown, &grouped)
                 }))
                 .into_iter()
                 .any(|(lo, hi)| {

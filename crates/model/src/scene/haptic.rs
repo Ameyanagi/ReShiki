@@ -48,11 +48,6 @@ pub fn contact_starts(doc: &Document) -> HashMap<usize, Point> {
         .collect()
 }
 
-/// Whether grouping paints this atom's charge inside its ring.
-pub(crate) fn centers_charge(doc: &Document, atom: u64) -> bool {
-    groups(doc).iter().any(|g| g.charged == Some(atom))
-}
-
 fn groups(doc: &Document) -> Vec<Group> {
     let mut groups = Vec::new();
     if doc.bonds.iter().filter(|b| b.is_dative()).take(5).count() < 5 {
@@ -126,6 +121,12 @@ fn groups(doc: &Document) -> Vec<Group> {
         });
     }
     groups
+}
+
+/// The drawing as painted, for measuring labels: a metal's charge avoids the
+/// painted lines, and a ring's charge leaves its carbon.
+pub(super) fn labels(doc: &Document) -> Cow<'_, Document> {
+    drawing(doc).0
 }
 
 pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
@@ -216,9 +217,60 @@ mod tests {
         assert!(crate::scene::atom_label_ink_bounds(charged, &doc).is_none());
         let ink = crate::scene::attachment_ink::AttachmentInk::new(&doc);
         assert!((0..10).all(|i| ink.bond(i, 0.5) != doc.bonds[i].is_dative()));
+        // A ring too small for a circle keeps the sign beside its atom.
+        let mut small = doc.clone();
+        for atom in &mut small.atoms {
+            atom.position = Point::new(atom.position.x * 0.1, atom.position.y * 0.1);
+        }
+        let charged = small.atom(ring[0]).unwrap();
+        assert!(crate::scene::atom_label_ink_bounds(charged, &small).is_some());
+        // Kekulé bonds are painted as the same circle.
+        let mut kekule = doc.clone();
+        for (bond, order) in kekule.bonds.iter_mut().step_by(2).zip([1, 2, 1, 2, 1]) {
+            bond.order = order;
+        }
+        kekule
+            .atom_mut(ring[0])
+            .unwrap()
+            .display
+            .center_charge_in_ring = true;
+        let charged = kekule.atom(ring[0]).unwrap();
+        assert!(crate::scene::atom_label_ink_bounds(charged, &kekule).is_none());
         // Depth fading sees one line, starting at the ring centre.
         let sources = crate::scene::occlusion_ink(&doc);
         assert_eq!(sources.iter().filter(|s| s.owners.contains(&fe)).count(), 2);
+    }
+
+    #[test]
+    fn metal_charge_is_measured_where_it_is_painted() {
+        let (mut doc, fe, _) = half_sandwich();
+        doc.atom_mut(fe).unwrap().charge = 4;
+        let metal = doc.atom(fe).unwrap().position;
+        for degrees in [35_f32, 90., 145.] {
+            let (s, c) = degrees.to_radians().sin_cos();
+            let cl = doc.add_atom("Cl", metal.offset(65. * c, 65. * s));
+            doc.add_bond(cl, fe, 5, "plain");
+        }
+        let painted: Vec<_> = crate::scene::primitives(&doc)
+            .into_iter()
+            .filter(
+                |p| matches!(p, crate::scene::Primitive::Text { text, .. } if text.contains('4')),
+            )
+            .collect();
+        assert_eq!(painted.len(), 1);
+        let measured = crate::scene::atom_label_ink_boxes(doc.atom(fe).unwrap(), &doc);
+        let glyphs = crate::scene::label_ink_boxes(&painted);
+        assert!(!glyphs.is_empty());
+        for (lo, hi) in glyphs {
+            assert!(
+                measured
+                    .iter()
+                    .any(|(a, b)| a.distance(lo) < 0.01 && b.distance(hi) < 0.01),
+                "{lo:?} {hi:?} missing from {measured:?}"
+            );
+            let hit = crate::scene::atom_label_hit(&doc, lo.lerp(hi, 0.5), 0.);
+            assert_eq!(hit, Some(fe));
+        }
     }
 
     #[test]

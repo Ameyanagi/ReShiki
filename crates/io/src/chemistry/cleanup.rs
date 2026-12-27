@@ -394,16 +394,22 @@ impl Part {
 /// The bond length of a coordinated Cp ring, in layout units. A projected ring
 /// shortens every edge except the one across its axis.
 fn ring_bond(doc: &Document) -> Option<f64> {
-    let ring = crate::attachments::cp::recognize(doc).first()?.ring;
-    let points: Vec<_> = ring
+    let longest = |ring: [u64; 5]| {
+        let points: Vec<_> = ring
+            .iter()
+            .filter_map(|&id| Some(doc.atom(id)?.position))
+            .collect();
+        points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(a, b)| f64::from(a.distance(*b)) / molecular::WORLD_PER_DEPICT_UNIT)
+            .max_by(f64::total_cmp)
+    };
+    // A stretched atom in one ring does not enlarge a sandwich.
+    crate::attachments::cp::recognize(doc)
         .iter()
-        .filter_map(|&id| Some(doc.atom(id)?.position))
-        .collect();
-    points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| f64::from(a.distance(*b)) / molecular::WORLD_PER_DEPICT_UNIT)
-        .max_by(f64::total_cmp)
+        .filter_map(|cp| longest(cp.ring))
+        .min_by(f64::total_cmp)
 }
 
 /// The median bond length; a stretched bond does not change it. The longer

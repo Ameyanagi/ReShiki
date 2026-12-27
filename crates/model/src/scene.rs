@@ -358,13 +358,14 @@ pub fn atom_label_ink_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)>
 pub fn participant_label_ink_boxes(doc: &Document, atoms: &[u64]) -> Vec<(Point, Point)> {
     let drawn = doc.abbreviation_render_copy();
     let doc = drawn.as_ref();
-    let isotopes = HydrogenIsotopeLabels::new(doc);
+    let grouped = haptic::labels(doc);
+    let isotopes = HydrogenIsotopeLabels::new(&grouped);
     let mut ink: Vec<_> = atoms
         .iter()
-        .filter_map(|id| doc.atom(*id))
+        .filter_map(|id| grouped.atom(*id))
         .flat_map(|atom| {
-            label_ink_boxes(&atom_label_shown(atom, doc, &isotopes, || {
-                visible(atom, doc)
+            label_ink_boxes(&atom_label_shown(atom, &grouped, &isotopes, || {
+                visible(atom, &grouped)
             }))
         })
         .collect();
@@ -404,7 +405,8 @@ pub fn atom_label_hit_where(
     allowed: impl Fn(u64) -> bool,
 ) -> Option<u64> {
     let drawn = doc.abbreviation_render_copy();
-    let doc = drawn.as_ref();
+    let grouped = haptic::labels(&drawn);
+    let doc = grouped.as_ref();
     let reach = LabelReach::new(doc);
     let isotopes = HydrogenIsotopeLabels::new(doc);
     let cells = table::Layout::new(doc);
@@ -642,6 +644,22 @@ fn label_ink_shapes(runs: &[Primitive]) -> Vec<((Point, Point), f32)> {
 }
 
 fn atom_label(a: &Atom, doc: &Document) -> Vec<Primitive> {
+    // Only charges depend on grouped contacts.
+    let grouped = if a.charge == 0 {
+        std::borrow::Cow::Borrowed(doc)
+    } else {
+        haptic::labels(doc)
+    };
+    let doc = grouped.as_ref();
+    let mut shown = std::borrow::Cow::Borrowed(a);
+    if doc
+        .atom(a.id)
+        .is_some_and(|atom| atom.display.center_charge_in_ring)
+        && !a.display.center_charge_in_ring
+    {
+        shown.to_mut().display.center_charge_in_ring = true;
+    }
+    let a = shown.as_ref();
     atom_label_shown(a, doc, &HydrogenIsotopeLabels::new(doc), || visible(a, doc))
 }
 fn atom_label_shown(
@@ -1887,13 +1905,14 @@ fn selections_bounds_with_indicators(
             }
         }
     }
-    let graph = graph::Graph::new(doc);
-    let isotopes = HydrogenIsotopeLabels::indexed(doc, &graph);
-    for atom in doc.atoms.iter().filter(|a| {
+    let grouped = haptic::labels(doc);
+    let graph = graph::Graph::new(&grouped);
+    let isotopes = HydrogenIsotopeLabels::indexed(&grouped, &graph);
+    for atom in grouped.atoms.iter().filter(|a| {
         owners.contains_key(&a.id) && graph.atom_visible(a.id) && !hidden.contains(&a.id)
     }) {
         grow(atom.id, &mut std::iter::once(atom.position));
-        for part in crate::scientific::document_mark_parts(atom, doc) {
+        for part in crate::scientific::document_mark_parts(atom, &grouped) {
             grow(
                 atom.id,
                 &mut part
@@ -1902,7 +1921,7 @@ fn selections_bounds_with_indicators(
                     .flat_map(crate::graphics::PathCommand::iter_points),
             );
         }
-        if let Some((lo, hi)) = text_bounds(&atom_label_shown(atom, doc, &isotopes, || {
+        if let Some((lo, hi)) = text_bounds(&atom_label_shown(atom, &grouped, &isotopes, || {
             graph.visible(atom)
         })) {
             grow(atom.id, &mut [lo, hi].into_iter());
