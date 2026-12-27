@@ -732,11 +732,21 @@ impl Viewport<'_> {
         self.show_hydrogens || self.structure.atoms.iter().all(|a| a.element == "H")
     }
 
+    fn minimum_pose(&self) -> Option<&Structure> {
+        self.tolman_cone.as_ref()?.pose().map(Arc::as_ref)
+    }
+
     fn atom_xyz(&self, idx: usize) -> Option<[f64; 3]> {
         let position = self
             .preview_coords
             .and_then(|coords| coords.get(idx).copied())
-            .or_else(|| self.structure.atoms.get(idx).map(|atom| atom.xyz))?;
+            .or_else(|| {
+                self.minimum_pose()
+                    .unwrap_or(self.structure)
+                    .atoms
+                    .get(idx)
+                    .map(|atom| atom.xyz)
+            })?;
         Some(
             self.mode_displacement
                 .and_then(|(vectors, amplitude)| {
@@ -780,6 +790,13 @@ impl Viewport<'_> {
             let look = surface.figure.look;
             surface.id.hash(&mut h);
             (look.fill as u8, look.mesh, look.opacity, look.phase_colors).hash(&mut h);
+        }
+        // The torsion search is deterministic for one geometry, site and
+        // apex. Orbiting and zooming reuse the resulting molecular scene.
+        if let Some(cone) = &self.tolman_cone
+            && cone.pose().is_some()
+        {
+            (cone.donor, cone.metal, cone.apex.map(f64::to_bits)).hash(&mut h);
         }
         self.preview_frame_id.hash(&mut h);
         self.preview_coords.is_some().hash(&mut h);
@@ -843,7 +860,10 @@ impl Viewport<'_> {
             canvas_theme: self.canvas_theme,
             color_theme: self.color_theme,
         };
-        let doc = self.structure.to_reshiki_document(opts);
+        let doc = self
+            .minimum_pose()
+            .unwrap_or(self.structure)
+            .to_reshiki_document(opts);
         // The transient model already has all atoms in calculation order,
         // including generated H. Hiding them only changes site visibility.
         #[cfg(not(target_arch = "wasm32"))]
@@ -1491,6 +1511,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     (_, Tool::Lasso) => DragMode::LassoSelect { points: vec![pos] },
                     (_, Tool::Move)
                         if self.preview_coords.is_none()
+                            && self.minimum_pose().is_none()
                             && self.mode_displacement.is_none()
                             && !self.animating =>
                     {
@@ -2794,6 +2815,43 @@ mod tests {
         assert!(first.same(&render(&vp)));
         vp.preview_frame_id = Some(1);
         assert!(!first.same(&render(&vp)));
+    }
+
+    #[test]
+    fn minimum_cone_uses_the_same_pose_for_rendering_contacts_and_picking() {
+        use crate::app::studio3d::{
+            Action, InspectorPage, TolmanMode, handle_studio_local_action as act,
+            tolman::tests::twisted_methyls,
+        };
+        let mut s = Studio::new(None, twisted_methyls(60.), None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        s.show_tolman_cone = true;
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(860., 720.));
+        let draw = |studio: &Studio| {
+            let vp = view::viewport(studio, CanvasTheme::Light, ColorTheme::default());
+            let projection = vp.projection(&state, bounds, false).unwrap();
+            let cone = vp.tolman_cone.as_ref().unwrap();
+            for contact in cone.contacts {
+                let i = contact.atom;
+                let site = projection.atom_screen(i).unwrap().0;
+                assert_eq!(vp.atom_xyz(i), Some(contact.center));
+                assert!(site.distance(projection.project_world(contact.center).0) < 0.01);
+            }
+            assert!(cone.contacts.iter().any(|c| {
+                vp.pick_atom(&state, projection.project_world(c.center).0, bounds) == Some(c.atom)
+            }));
+            (vp.scene_key(), projection.sites)
+        };
+        let input = draw(&s);
+        act(&mut s, Action::SetTolmanMode(TolmanMode::Minimum));
+        let pose = draw(&s);
+        assert_ne!(pose.0, input.0);
+        assert_ne!(pose.1, input.1);
+        act(&mut s, Action::SetTolmanObserved(true));
+        assert_ne!(draw(&s).0, pose.0);
+        act(&mut s, Action::SetTolmanMode(TolmanMode::Current));
+        assert_eq!(draw(&s), input);
     }
 
     #[test]

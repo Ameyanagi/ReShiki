@@ -54,6 +54,7 @@ use structure::{
     FragmentCategory, Lattice, SmartSelectKind, SolventKind, Structure, add3,
 };
 pub(super) use structure::{FragmentKind, Preset};
+pub use tolman::Mode as TolmanMode;
 pub(super) use view::GroupClipboard;
 use viewport::{Camera3d, LabelMode, RenderStyle};
 pub(super) use viewport::{Tool, ViewportEvent};
@@ -450,6 +451,7 @@ pub enum Action {
     ToggleTolmanCone,
     AlignTolmanCone,
     SetTolmanObserved(bool),
+    SetTolmanMode(TolmanMode),
     SnapshotReferenceOverlay,
     ImportReferenceOverlay,
     ImportedReferenceOverlay(TabId, Result<Option<persistence::StudioImport>, String>),
@@ -843,6 +845,7 @@ pub(super) struct Studio {
     show_solid_shadow: bool,
     show_tolman_cone: bool,
     tolman_observed: bool,
+    tolman_mode: TolmanMode,
     reference_overlay: Option<analyze::ReferenceOverlay>,
     reference_overlay_rev: u64,
     show_reference_overlay: bool,
@@ -1302,6 +1305,7 @@ impl Studio {
             show_solid_shadow: false,
             show_tolman_cone: false,
             tolman_observed: false,
+            tolman_mode: TolmanMode::Current,
             reference_overlay: None,
             reference_overlay_rev: 0,
             show_reference_overlay: true,
@@ -1684,6 +1688,9 @@ impl Studio {
     }
 
     pub(super) fn preview_edit_block(&self) -> Option<&'static str> {
+        if self.minimum_pose().is_some() {
+            return Some("Switch to Current geometry or hide the 3D cone before editing.");
+        }
         self.previewing().then(|| {
             if self.mode_preview() {
                 "Return to the working structure before editing."
@@ -2066,7 +2073,10 @@ impl Studio {
 
     fn selected_xyz(&self) -> Option<(usize, String)> {
         use std::fmt::Write;
-        let structure = self.displayed_structure();
+        let pose = self.minimum_pose();
+        let structure = pose
+            .as_deref()
+            .unwrap_or_else(|| self.displayed_structure());
         let mut body = String::new();
         let mut count = 0;
         let mut append = |a: &structure::Atom3| {
@@ -2099,6 +2109,8 @@ impl Studio {
                 .collect::<Vec<_>>()
                 .join(" ");
             format!("Lattice=\"{vectors}\" Properties=species:S:1:pos:R:3")
+        } else if pose.is_some() {
+            format!("{} · Minimum cone preview", structure.name)
         } else {
             structure.name.clone()
         };
@@ -2107,7 +2119,10 @@ impl Studio {
 
     pub(super) fn geometry_readout(&self) -> Option<String> {
         self.selection.first()?;
-        let structure = self.displayed_structure();
+        let pose = self.minimum_pose();
+        let structure = pose
+            .as_deref()
+            .unwrap_or_else(|| self.displayed_structure());
         let z0 = |v: f64| if v.abs() < 0.0005 { 0.0 } else { v };
         match self.selection.as_slice() {
             [i] => {
@@ -2905,6 +2920,7 @@ impl App {
             Action::FitCamera
             | Action::AlignBuriedVolume
             | Action::AlignTolmanCone
+            | Action::SetTolmanMode(_)
             | Action::AlignSolidAngle { .. } => {
                 let width = self.studio_inspector_width();
                 if let Some(studio) = &mut self.tab.studio3d {
@@ -3693,7 +3709,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
     }
     // Keyboard, tool rail, context menu and viewport commands share the same
     // boundary. Selection, measurement and camera navigation remain available.
-    if studio.previewing() {
+    if studio.preview_edit_block().is_some() {
         use Action::*;
         let edits = match &action {
             SetTool(
@@ -3912,6 +3928,25 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             | Action::Viewport(ViewportEvent::HoverAtom(_))
     ) {
         studio.active_slider = None;
+    }
+    // These overlays describe the working structure. Choosing one leaves
+    // the torsion preview, without discarding the cached minimum.
+    let resume_working = matches!(
+        action,
+        Action::ToggleSterimolAxes
+            | Action::SetSterimolFromSelection
+            | Action::ToggleSolidShadow
+            | Action::SetSolidAngleMode(_)
+            | Action::ToggleBuriedVolume
+            | Action::AlignBuriedVolume
+            | Action::AlignSolidAngle { .. }
+            | Action::ToggleShowReferenceOverlay
+            | Action::SnapshotReferenceOverlay
+            | Action::SetReferenceFromFrame0
+            | Action::ApplyTrajectoryFrame
+    ) && studio.minimum_pose().is_some();
+    if resume_working {
+        studio.show_tolman_cone = false;
     }
     match action {
         Action::Undo => {
@@ -5331,7 +5366,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::ToggleSterimolAxes => {
-            studio.show_sterimol_axes = !studio.show_sterimol_axes;
+            studio.show_sterimol_axes = resume_working || !studio.show_sterimol_axes;
         }
         Action::SetSolidAngleMode(solid) => {
             studio.solid_angle_mode = solid;
@@ -5343,7 +5378,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             .into();
         }
         Action::ToggleSolidShadow => {
-            studio.show_solid_shadow = !studio.show_solid_shadow;
+            studio.show_solid_shadow = resume_working || !studio.show_solid_shadow;
         }
         Action::AlignSolidAngle { back } => {
             if let Ok(angle) = studio.solid_angle_result() {
@@ -5360,6 +5395,15 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     "Showing the front hemisphere"
                 }
                 .into();
+            }
+        }
+        Action::SetTolmanMode(mode) => {
+            studio.tolman_mode = mode;
+            if mode == TolmanMode::Minimum {
+                studio.show_tolman_cone = true;
+                studio.status = "Minimum cone · Ligand torsions only".into();
+            } else {
+                studio.status = "Cone measured on the working structure".into();
             }
         }
         Action::ToggleTolmanCone => {
@@ -5393,7 +5437,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.status = "Center follows the first selected atom".into();
         }
         Action::ToggleBuriedVolume => {
-            studio.show_buried_volume = !studio.show_buried_volume;
+            studio.show_buried_volume = resume_working || !studio.show_buried_volume;
         }
         Action::AlignBuriedVolume => {
             if let Some(vb) = studio.buried_volume_result() {
@@ -5476,7 +5520,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.status = "Cleared overlay reference".into();
         }
         Action::ToggleShowReferenceOverlay => {
-            studio.show_reference_overlay = !studio.show_reference_overlay;
+            studio.show_reference_overlay = resume_working || !studio.show_reference_overlay;
         }
         Action::ToggleOverlayHeavyOnly => {
             studio.overlay_heavy_only = !studio.overlay_heavy_only;

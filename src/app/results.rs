@@ -809,6 +809,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ToggleTolmanCone
                 | Action::AlignTolmanCone
                 | Action::SetTolmanObserved(..)
+                | Action::SetTolmanMode(..)
                 | Action::SnapshotReferenceOverlay
                 | Action::ImportReferenceOverlay
                 | Action::SetReferenceFromFrame0

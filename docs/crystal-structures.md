@@ -520,7 +520,8 @@ After aligning frames, apply the frame again to use the aligned coordinates.
 Outside **Compute**, the energy badge appears only when the selected result
 matches the working geometry. If it differs, **Analyze** and the working
 structure section of **Input** let you apply the selected frame directly.
-Descriptors, including the cone angle, use the working coordinates.
+Descriptors use the working coordinates. **Minimum cone** starts from
+those coordinates and previews a separate ligand conformation.
 
 After a conformer search, select another row in **Compute** and choose
 **Compare vs #1**. The overlay and RMSD follow the selected conformer as
@@ -713,6 +714,13 @@ Studio needs three separate substituents attached to P by single bonds.
 Rings within one arm are fine. Linked arms and extended periodic networks
 do not have three independent half-angles.
 
+- **Current geometry** measures the working structure as drawn or imported.
+  This is the default. To measure a computed result, apply its frame first.
+- **Minimum cone** rotates the three substituents about the P–X bonds and
+  searches single bonds within each arm. It keeps rings rigid and preserves
+  bond lengths, bond angles and the M–P axis. The result shows the smallest
+  angle sampled and the change from the current geometry. A rigid ligand
+  gives the same angle in both modes.
 - **Standard 2.28 Å** places a virtual metal on the M–P axis, 2.28 Å from
   phosphorus. **M–P** uses the metal position in your structure. Neither
   option moves any atom. For a free phosphine, Studio estimates the axis
@@ -724,7 +732,7 @@ do not have three independent half-angles.
   **Side view** aligns the axis vertically and puts the
   first contact in the screen plane. The other contacts may overlap in
   projection. Orbit to see them separately.
-- The estimate uses the current conformation. For each arm Studio finds
+- In both modes, for each arm Studio finds
   the widest tangent from the apex to any atom’s van der Waals sphere.
   It doubles the mean of the three half-angles, following
   [Tolman’s equation 2](https://doi.org/10.1021/cr60307a002).
@@ -734,11 +742,34 @@ do not have three independent half-angles.
   only buried volume. **Include H** affects buried volume and solid angle.
   The Tolman estimate always includes explicit H. Add missing hydrogens
   before comparing ligands. The card shows how many H atoms were included,
-  even when other atoms determine the angles. Studio does not minimize
-  torsions, so the estimate can differ from historical tabulated values.
+  even when other atoms determine the angles.
 - Newly placed PMe₃ groups use tetrahedral methyl hydrogens staggered about
   each P–C bond. Saved and imported coordinates stay as supplied. To compare
   an older structure, check the hydrogen positions as well as the M–P distance.
+
+#### Inspect the minimum
+
+When the search finds a smaller cone, **3D cone** shows the rotated
+ligand and its contact atoms. Orbit, measure or use **Side view** to
+inspect it. Right-click and choose **Copy preview XYZ** to copy the
+visible coordinates. Clear the selection first to copy the whole model.
+**Current geometry** or hiding **3D cone** returns to the working pose.
+**Save**, **Send to 2D**, input export and the other descriptors continue
+to use the working structure. The search leaves the Undo history intact.
+
+The search compares combinations of all three P–X rotations, adjusts
+internal torsions, then refines the angles on progressively finer grids.
+It checks the selected ligand alone, including the phosphorus. To reject
+overlap, a pair may approach to 85% of the sum of its van der Waals
+radii. A pair already closer may not move closer still. This cutoff is a
+Studio modeling choice. It does not scale the radii used for the cone
+angle. The search excludes other ligands and the metal from this clash
+check and supports up to 240 atoms across the three arms.
+
+**Minimum cone** estimates a geometric minimum. It does not minimize
+energy or guarantee a global minimum. Flexible ligands, differences in
+coordinates and the choice of radii can all affect comparisons with
+tabulated angles.
 
 ### Put the vacuum above a slab
 

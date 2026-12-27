@@ -761,6 +761,74 @@ async fn steric_controls_show_the_ligand_center_and_keep_both_axis_commands_reac
 }
 
 #[tokio::test]
+async fn tolman_mode_controls_fit_and_select_the_other_mode_in_a_narrow_inspector() {
+    use crate::app::studio3d::{handle_studio_local_action, tolman::tests::twisted_methyls};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut studio = Studio::new(None, twisted_methyls(60.), None, None, [1; 3]);
+    studio.page = InspectorPage::Analyze;
+    let size = Size::new(306., 2400.);
+    let mut following_section = None;
+    for (label, mode, angle) in [
+        ("Minimum cone", TolmanMode::Minimum, "133.8°"),
+        ("Current geometry", TolmanMode::Current, "118.8°"),
+    ] {
+        let mut ui = UserInterface::build(
+            analyze::analyze_page(&studio),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let rect = |name: &str| {
+            let r = labels
+                .0
+                .iter()
+                .find(|(s, _)| s == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .1;
+            assert!(
+                r.width > 0. && r.is_within(&Rectangle::with_size(size)),
+                "{name}: {r:?}"
+            );
+            r
+        };
+        assert!(
+            rect("Current geometry").x + rect("Current geometry").width < rect("Minimum cone").x
+        );
+        assert!(rect(angle).y > rect("Standard 2.28 Å").y);
+        let next = rect("Structure Overlay & RMSD").y;
+        if let Some(previous) = following_section.replace(next) {
+            assert_eq!(
+                next, previous,
+                "mode change shifted the scrollable inspector"
+            );
+        }
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(rect(label).center()),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        drop(ui);
+        assert!(matches!(&*actions,[Action::SetTolmanMode(m)] if *m==mode));
+        handle_studio_local_action(&mut studio, actions.pop().unwrap());
+    }
+    assert_eq!(studio.tolman_mode, TolmanMode::Current);
+}
+
+#[tokio::test]
 async fn long_reference_names_leave_clear_reachable_and_comparisons_explain_save_scope() {
     use super::super::compute::ComputeTask;
     let mut renderer = <iced::Renderer as Headless>::new(

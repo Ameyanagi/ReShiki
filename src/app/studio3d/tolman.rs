@@ -1,12 +1,28 @@
-//! Estimate the Tolman cone angle of the current phosphine conformer.
-//! Use unscaled Bondi radii without minimizing torsions.
+//! Estimate a phosphine’s Tolman angle at its current geometry or after a torsion search.
+//! Both modes measure tangent angles with unscaled Bondi-based radii.
 //! See Tolman, Chem. Rev. 1977, 77, 313–348, eq 2.
+mod minimum;
+pub(super) use minimum::CLEARANCE;
+
 use super::{
     Contributors, Structure,
     analyze::{bondi_vdw_radius, norm3, orthonormal_basis},
     structure::{add3, cross3, dot3, is_metal_element, len3, scale3, sub3},
 };
 use std::{f64::consts::TAU, sync::Arc};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Current,
+    Minimum,
+}
+
+#[derive(Debug)]
+pub(super) struct Minimum {
+    pub current_degrees: f64,
+    pub torsions: usize,
+    pub pose: Option<Arc<Structure>>,
+}
 
 pub(super) const STANDARD_DISTANCE: f64 = 2.28;
 pub(super) type Outcome = Option<Result<Arc<Cone>, Problem>>;
@@ -29,6 +45,69 @@ type Point3 = [f64; 3];
 pub(super) const RIM_STEPS: usize = 96;
 
 #[derive(Debug, Clone, Copy)]
+struct Site {
+    id: usize,
+    center: Point3,
+    input: Point3,
+    radius: f64,
+}
+
+#[derive(Clone, Copy)]
+struct Axis {
+    apex: Point3,
+    direction: Point3,
+}
+
+impl Axis {
+    // Score the search and place the contact markers with the same tangency
+    // rule. An invalid trial orientation never replaces a valid input.
+    fn widest(self, arm: &[Site]) -> Result<(Site, f64), &'static str> {
+        let mut best = None;
+        for &site in arm {
+            let v = sub3(site.center, self.apex);
+            let d = len3(v);
+            if d <= site.radius {
+                return Err(
+                    "The cone apex lies inside a substituent. Check the geometry and M–P distance.",
+                );
+            }
+            let polar = len3(cross3(self.direction, v)).atan2(dot3(self.direction, v));
+            let angle = polar + (site.radius / d).asin();
+            if angle > std::f64::consts::PI {
+                return Err(
+                    "A substituent wraps around the cone axis. Inspect its solid angle instead.",
+                );
+            }
+            if best.is_none_or(|(_, previous)| angle > previous) {
+                best = Some((site, angle));
+            }
+        }
+        best.ok_or("Choose a phosphorus with three complete substituents.")
+    }
+
+    fn contact(self, arm: &[Site]) -> Result<Contact, &'static str> {
+        let (site, angle) = self.widest(arm)?;
+        let v = sub3(site.center, self.apex);
+        let radial = sub3(v, scale3(self.direction, dot3(self.direction, v)));
+        let u = if len3(radial) > 1e-8 {
+            norm3(radial)
+        } else {
+            orthonormal_basis(self.direction).0
+        };
+        let (sin, cos) = angle.sin_cos();
+        let ray = add3(scale3(self.direction, cos), scale3(u, sin));
+        let distance = (dot3(v, v) - site.radius * site.radius).sqrt();
+        Ok(Contact {
+            atom: site.id,
+            center: site.center,
+            radius: site.radius,
+            tangent: add3(self.apex, scale3(ray, distance)),
+            half_degrees: angle.to_degrees(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Contact {
     pub atom: usize,
     pub center: Point3,
@@ -43,6 +122,7 @@ pub(super) struct Cone {
     pub metal: Option<usize>,
     pub observed_distance: Option<f64>,
     pub contacts: [Contact; 3],
+    pub minimum: Option<Minimum>,
     pub hydrogens: usize,
     pub apex: Point3,
     pub axis: Point3,
@@ -50,13 +130,17 @@ pub(super) struct Cone {
     pub rim: [Point3; RIM_STEPS],
 }
 
+fn degrees(contacts: &[Contact; 3]) -> f64 {
+    contacts.iter().map(|c| c.half_degrees).sum::<f64>() * (2.0 / 3.0)
+}
+
 impl Cone {
     pub fn degrees(&self) -> f64 {
-        self.contacts
-            .iter()
-            .map(|contact| contact.half_degrees)
-            .sum::<f64>()
-            * (2.0 / 3.0)
+        degrees(&self.contacts)
+    }
+
+    pub fn pose(&self) -> Option<&Arc<Structure>> {
+        self.minimum.as_ref()?.pose.as_ref()
     }
 }
 
@@ -68,6 +152,7 @@ pub(super) fn for_selection(
     selected: Option<(usize, Option<usize>)>,
     contributors: Option<&Contributors>,
     observed: bool,
+    mode: Mode,
 ) -> Outcome {
     let eligible = |i: usize| contributors.is_none_or(|set| set.includes(i));
     let mut sites = structure
@@ -92,7 +177,7 @@ pub(super) fn for_selection(
         }
         (p, None)
     };
-    Some(calculate(structure, donor, metal, observed).map(Arc::new))
+    Some(calculate(structure, donor, metal, observed, mode).map(Arc::new))
 }
 
 fn calculate(
@@ -100,6 +185,7 @@ fn calculate(
     donor: usize,
     selected_metal: Option<usize>,
     observed: bool,
+    mode: Mode,
 ) -> Result<Cone, Problem> {
     let s = structure.with_displayed_bonds();
     let graph = s.adjacency();
@@ -176,11 +262,9 @@ fn calculate(
     // A ring within a single substituent is fine. Two arms joined away
     // from phosphorus do not define independent Tolman half-angles.
     let mut owner = vec![None; s.atoms.len()];
-    let mut contacts: [Option<Contact>; 3] = [None; 3];
+    let mut groups: [Vec<Site>; 3] = Default::default();
     let mut hydrogens = 0;
-    let mut extent = distance;
-    let mut height = distance;
-    for (arm, (root, limiting)) in arms.into_iter().zip(&mut contacts).enumerate() {
+    for (arm, (root, sites)) in arms.into_iter().zip(&mut groups).enumerate() {
         let mut remaining = vec![root];
         while let Some(i) = remaining.pop() {
             let Some(assigned) = owner.get_mut(i) else {
@@ -206,52 +290,79 @@ fn calculate(
                 remaining.extend_from_slice(neighbors);
             }
             let center = xyz(i)?;
-            let v = sub3(center, apex);
-            let d = len3(v);
             let atom = s.atoms.get(i).ok_or("Choose a complete ligand.")?;
             hydrogens += usize::from(atom.element == "H");
-            let radius = bondi_vdw_radius(&atom.element);
-            if d <= radius {
-                return Err(Problem {
-                    message: "The cone apex lies inside a substituent. Check the geometry and M–P distance.",
-                    observed_distance,
-                });
-            }
-            let axial = dot3(axis, v);
-            let polar = len3(cross3(axis, v)).atan2(axial);
-            let angle = polar + (radius / d).asin();
-            if angle > std::f64::consts::PI {
-                return Err(Problem {
-                    message: "A substituent wraps around the cone axis. Inspect its solid angle instead.",
-                    observed_distance,
-                });
-            }
-            if limiting.is_none_or(|contact| angle.to_degrees() > contact.half_degrees) {
-                let radial = sub3(v, scale3(axis, axial));
-                let u = if len3(radial) > 1e-8 {
-                    norm3(radial)
-                } else {
-                    orthonormal_basis(axis).0
-                };
-                let (sin, cos) = angle.sin_cos();
-                let ray = add3(scale3(axis, cos), scale3(u, sin));
-                *limiting = Some(Contact {
-                    atom: i,
-                    center,
-                    radius,
-                    tangent: add3(apex, scale3(ray, (d * d - radius * radius).sqrt())),
-                    half_degrees: angle.to_degrees(),
-                });
-            }
-            extent = extent.max(d);
-            height = height.max(axial);
+            sites.push(Site {
+                id: i,
+                center,
+                input: center,
+                radius: bondi_vdw_radius(&atom.element),
+            });
         }
     }
 
-    let [Some(a), Some(b), Some(c)] = contacts else {
-        return Err("Choose a phosphorus with three complete substituents.".into());
+    let frame = Axis {
+        apex,
+        direction: axis,
     };
-    let contacts = [a, b, c];
+    let problem = |message| Problem {
+        message,
+        observed_distance,
+    };
+    let measure = |groups: &[Vec<Site>; 3]| {
+        let [a, b, c] = groups;
+        Ok::<_, Problem>([
+            frame.contact(a).map_err(problem)?,
+            frame.contact(b).map_err(problem)?,
+            frame.contact(c).map_err(problem)?,
+        ])
+    };
+    let mut contacts = measure(&groups)?;
+    let minimum = if mode == Mode::Minimum {
+        let current_degrees = degrees(&contacts);
+        let phosphorus = Site {
+            id: donor,
+            center: p,
+            input: p,
+            radius: bondi_vdw_radius("P"),
+        };
+        let torsions =
+            minimum::search(&s, &graph, phosphorus, frame, &mut groups).map_err(problem)?;
+        contacts = measure(&groups)?;
+        let pose = (degrees(&contacts) < current_degrees - 1e-8).then(|| {
+            // Draw the finite complex in the same image as the measured P.
+            // The working structure, atom order and cell are never edited.
+            let mut pose = s.as_ref().clone();
+            let mut coords: Vec<_> = positions
+                .iter()
+                .zip(&pose.atoms)
+                .map(|(position, atom)| position.unwrap_or(atom.xyz))
+                .collect();
+            for site in groups.iter().flatten() {
+                if let Some(coord) = coords.get_mut(site.id) {
+                    *coord = site.center;
+                }
+            }
+            pose.apply_frame(&coords, None);
+            Arc::new(pose)
+        });
+        Some(Minimum {
+            current_degrees,
+            torsions,
+            pose,
+        })
+    } else {
+        None
+    };
+
+    let mut extent = distance;
+    let mut height = distance;
+    for site in groups.iter().flatten() {
+        let v = sub3(site.center, apex);
+        extent = extent.max(len3(v));
+        height = height.max(dot3(axis, v));
+    }
+    let [a, _, _] = contacts;
     // Put the first limiting contact in the plane of the side view. Its
     // radius and tangent then meet at a visible right angle.
     let ray = sub3(a.tangent, apex);
@@ -278,6 +389,7 @@ fn calculate(
         metal,
         observed_distance,
         contacts,
+        minimum,
         hydrogens,
         apex,
         axis,
@@ -287,7 +399,7 @@ fn calculate(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::app::studio3d::{
         Action, BuriedPick, FragmentKind, InspectorPage, Studio, ViewportEvent,
@@ -303,6 +415,289 @@ mod tests {
         s
     }
 
+    pub(in crate::app::studio3d) fn twisted_methyls(degrees: f64) -> Structure {
+        let mut s = complex();
+        let p = s.atoms[1].xyz;
+        for arm in s.atoms[2..].as_chunks_mut::<4>().0 {
+            let c = arm[0].xyz;
+            let axis = norm3(sub3(c, p));
+            for h in &mut arm[1..] {
+                assert_eq!(h.element, "H");
+                h.xyz = add3(
+                    c,
+                    super::super::structure::rotate_around_axis(
+                        sub3(h.xyz, c),
+                        axis,
+                        degrees.to_radians(),
+                    ),
+                );
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn tolman_minimum_recovers_the_symmetric_methyl_tangents_without_editing() {
+        // Of three H spaced 120° apart, the lowest axial height is maximized
+        // when two tie, as in the template. A 73° twist is off the coarse grid.
+        let expected = calculate(&complex(), 1, None, false, Mode::Current)
+            .unwrap()
+            .degrees();
+        for twist in [60., 73.] {
+            let s = twisted_methyls(twist);
+            let original = s.clone();
+            let current = calculate(&s, 1, None, false, Mode::Current).unwrap();
+            let minimum = calculate(&s, 1, None, false, Mode::Minimum).unwrap();
+            assert!(current.degrees() > 133.);
+            assert!(current.minimum.is_none());
+            assert!(
+                (minimum.degrees() - expected).abs() < 0.01,
+                "{}",
+                minimum.degrees()
+            );
+            let result = minimum.minimum.as_ref().unwrap();
+            assert_eq!(result.torsions, 3);
+            assert_eq!(result.current_degrees, current.degrees());
+            let pose = result.pose.as_ref().unwrap();
+            assert_eq!(s, original);
+            for i in [0, 1, 2, 6, 10] {
+                assert_eq!(pose.atoms[i].xyz, s.atoms[i].xyz);
+            }
+            for contact in minimum.contacts {
+                let center = pose.atoms[contact.atom].xyz;
+                assert_eq!(center, contact.center);
+                assert!(len3(sub3(center, s.atoms[contact.atom].xyz)) > 0.5);
+                let normal = sub3(contact.tangent, center);
+                assert!((len3(normal) - contact.radius).abs() < 1e-8);
+                assert!(dot3(normal, sub3(contact.tangent, minimum.apex)).abs() < 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn tolman_minimum_chooses_compatible_arms_instead_of_three_independent_minima() {
+        // Three symmetric forks. Pointing all three sideways minimizes
+        // each angle in isolation but puts neighboring tips 2.49 Å apart.
+        let mut s = Structure::empty();
+        let p = [0., 0., STANDARD_DISTANCE];
+        let donor = s.add_atom("P", p, None);
+        s.add_atom("Pd", [0.; 3], Some(donor));
+        for a in 0..3 {
+            let (sin, cos) = (TAU * f64::from(a) / 3.).sin_cos();
+            let arm = [1.8 * cos, 1.8 * sin, 0.5];
+            let root = add3(p, arm);
+            let id = s.add_atom("C", root, Some(donor));
+            let center = add3(root, scale3(norm3(arm), 0.5));
+            let up = cross3(norm3(arm), [-sin, cos, 0.]);
+            for d in [-1.46, 1.46] {
+                s.add_atom("C", add3(center, scale3(up, d)), Some(id));
+            }
+        }
+        let cone = calculate(&s, donor, None, false, Mode::Minimum).unwrap();
+        let pose = cone.pose().unwrap();
+        // A 60° rotation of each fork is feasible and gives 160.223°.
+        // The colliding independent minima would give 136.42°.
+        assert!(cone.degrees() > 136.5 && cone.degrees() < 160.23);
+        let arms = pose.atoms[2..].as_chunks::<3>().0;
+        for (i, arm) in arms.iter().enumerate() {
+            for a in arm {
+                for b in arms[i + 1..].iter().flatten() {
+                    assert!(len3(sub3(a.xyz, b.xyz)) >= 2.89 - 1e-8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tolman_rigid_arms_and_internal_single_bonds_respect_ring_connectivity() {
+        let mut s = Structure::empty();
+        let p = s.add_atom("P", [0., 0., 2.28], None);
+        let pd = s.add_atom("Pd", [0.; 3], Some(p));
+        s.add_atom("F", [-0.72, 1.3, 2.9], Some(p));
+        s.add_atom("F", [-0.72, -1.3, 2.9], Some(p));
+        let a = s.add_atom("C", [1.7, 0., 2.9], Some(p));
+        let rigid = calculate(&s, p, Some(pd), false, Mode::Minimum).unwrap();
+        let result = rigid.minimum.unwrap();
+        assert_eq!(result.torsions, 0);
+        assert!(result.pose.is_none());
+
+        // The P–C bond can turn the entire ring. No ring edge may rotate.
+        let b = s.add_atom("C", [2.4, 1.2, 2.6], Some(a));
+        let c = s.add_atom("C", [2.4, 0., 1.6], Some(b));
+        s.set_bond_order(c, a, 1);
+        let ring = calculate(&s, p, None, false, Mode::Minimum).unwrap();
+        let result = ring.minimum.unwrap();
+        assert_eq!(result.torsions, 1);
+        let pose = result.pose.unwrap();
+        for i in [a, b, c] {
+            for j in [a, b, c] {
+                let d = |s: &Structure| len3(sub3(s.atoms[i].xyz, s.atoms[j].xyz));
+                assert!((d(&s) - d(&pose)).abs() < 1e-8);
+            }
+        }
+        let d = s.add_atom("C", [3.8, 1.6, 2.7], Some(b));
+        s.add_atom("H", [4.2, 1.8, 1.7], Some(d));
+        let count = |s: &Structure| {
+            calculate(s, p, None, false, Mode::Minimum)
+                .unwrap()
+                .minimum
+                .unwrap()
+                .torsions
+        };
+        assert_eq!(count(&s), 2);
+        for bond in &mut s.bonds {
+            std::mem::swap(&mut bond.a, &mut bond.b);
+        }
+        assert_eq!(count(&s), 2);
+        s.set_bond_order(b, d, 2);
+        assert_eq!(count(&s), 1);
+    }
+
+    #[test]
+    fn tolman_minimum_uses_the_unwrapped_ligand_without_rewriting_the_cell() {
+        let mut s = twisted_methyls(60.);
+        let expected = calculate(&s, 1, None, false, Mode::Minimum).unwrap();
+        s.cell = Lattice::from_parameters(20., 20., 20., 90., 90., 90.);
+        for atom in &mut s.atoms[2..6] {
+            atom.xyz[0] += 20.;
+        }
+        s.bonds
+            .retain(|b| (b.a, b.b) != (1, 2) && (b.a, b.b) != (2, 1));
+        s.crossings = Some(vec![ImageBond {
+            a: 1,
+            b: 2,
+            image: [-1, 0, 0],
+            order: 1,
+        }]);
+        let original = s.clone();
+        let across = calculate(&s, 1, None, false, Mode::Minimum).unwrap();
+        assert_eq!(s, original);
+        assert!((expected.degrees() - across.degrees()).abs() < 1e-8);
+        let pose = across.pose().unwrap();
+        assert!(pose.crossings.as_ref().unwrap().is_empty());
+        assert_eq!(pose.total_bond_count(), s.total_bond_count());
+        for contact in across.contacts {
+            assert_eq!(pose.atoms[contact.atom].xyz, contact.center);
+        }
+    }
+
+    #[test]
+    fn tolman_modes_reuse_the_pose_and_do_not_consume_an_edit() {
+        use super::super::{StudioDocument, Tool};
+        let input = twisted_methyls(73.);
+        let mut s = Studio::new(None, input.clone(), None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        s.show_buried_volume = true;
+        s.tool = Tool::Erase;
+        let original = StudioDocument::from_studio(&s).to_json_pretty().unwrap();
+        let ids = (s.state_id, s.geometry_state_id, s.undo_stack.len());
+        let current = s.tolman_cone().unwrap().unwrap();
+        let volume = s.buried_volume_result().unwrap();
+        assert_eq!(s.tolman_mode, Mode::Current);
+        act(&mut s, Action::SetTolmanMode(Mode::Minimum));
+        let minimum = s.visible_tolman().unwrap();
+        assert!(minimum.degrees() < current.degrees());
+        assert!(!s.minimum_pose().unwrap().atoms.is_empty());
+        let vp = view::viewport(&s, Default::default(), Default::default());
+        assert!(vp.buried_volume.is_none());
+        assert!(Arc::ptr_eq(&minimum, vp.tolman_cone.as_ref().unwrap()));
+        assert!(s.preview_edit_block().is_some());
+        let hit = minimum.contacts[0];
+        act(
+            &mut s,
+            Action::Viewport(ViewportEvent::ClickAtom {
+                index: hit.atom,
+                additive: false,
+                alt: false,
+            }),
+        );
+        s.selection = vec![hit.atom];
+        act(&mut s, Action::DeleteSelected);
+        let [x, y, z] = hit.center;
+        assert!(
+            s.geometry_readout()
+                .unwrap()
+                .contains(&format!("({x:.3}, {y:.3}, {z:.3})"))
+        );
+        let (n, xyz) = s.selected_xyz().unwrap();
+        assert_eq!(n, 1);
+        assert!(xyz.contains("Minimum cone preview"));
+        assert!(xyz.contains(&format!("{x:.6}")));
+        act(&mut s, Action::AlignTolmanCone);
+        act(
+            &mut s,
+            Action::Viewport(ViewportEvent::Orbit(8., 3., false)),
+        );
+        act(&mut s, Action::Viewport(ViewportEvent::EndOrbit));
+        act(&mut s, Action::ToggleBuriedIncludeH);
+        assert!(Arc::ptr_eq(&minimum, &s.visible_tolman().unwrap()));
+        assert_eq!(minimum.hydrogens, 9);
+        act(&mut s, Action::SetTolmanMode(Mode::Current));
+        assert!(Arc::ptr_eq(&current, &s.visible_tolman().unwrap()));
+        assert!(s.minimum_pose().is_none());
+        assert!(s.preview_edit_block().is_none());
+        act(&mut s, Action::SetTolmanMode(Mode::Minimum));
+        assert!(Arc::ptr_eq(&minimum, &s.visible_tolman().unwrap()));
+        act(&mut s, Action::SetTolmanObserved(true));
+        let observed = s.visible_tolman().unwrap();
+        assert!(!Arc::ptr_eq(&observed, &minimum));
+        assert!(observed.degrees() > minimum.degrees());
+        act(&mut s, Action::SelectPage(InspectorPage::Build));
+        assert!(s.minimum_pose().is_none());
+        act(&mut s, Action::SelectPage(InspectorPage::Analyze));
+        assert!(s.minimum_pose().is_some());
+        act(&mut s, Action::ToggleBuriedVolume);
+        assert!(s.visible_tolman().is_none());
+        assert!(
+            view::viewport(&s, Default::default(), Default::default())
+                .buried_volume
+                .is_some()
+        );
+        assert_ne!(
+            s.buried_volume_result().unwrap().percent_buried,
+            volume.percent_buried
+        );
+        assert_eq!(input, s.structure);
+        assert_eq!(ids, (s.state_id, s.geometry_state_id, s.undo_stack.len()));
+        assert_eq!(
+            original,
+            StudioDocument::from_studio(&s).to_json_pretty().unwrap()
+        );
+    }
+
+    #[test]
+    fn tolman_sends_working_coordinates_even_when_the_minimum_is_visible() {
+        use crate::app::App;
+        let mut app = App::new().0;
+        app.tab.busy = false;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let input = twisted_methyls(60.);
+        app.tab.studio3d = Some(Box::new(Studio::new(
+            None,
+            input.clone(),
+            None,
+            None,
+            [1; 3],
+        )));
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+        let _ = app.studio3d_action(Action::SetTolmanMode(Mode::Minimum));
+        let s = app.tab.studio3d.as_ref().unwrap();
+        assert_ne!(s.minimum_pose().unwrap().atoms, input.atoms);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+        // A fresh drawing stores the implicit H after the five drawn sites.
+        let model = &app.tab.doc.models[0];
+        assert_eq!((model.atoms.len(), model.hydrogens.len()), (5, 9));
+        let expected: Vec<_> = input
+            .atoms
+            .iter()
+            .filter(|a| a.element != "H")
+            .chain(input.atoms.iter().filter(|a| a.element == "H"))
+            .map(|a| a.xyz.map(|v| v as f32))
+            .collect();
+        assert_eq!(app.tab.doc.models[0].frame_positions(), expected);
+    }
+
     #[test]
     fn tolman_standard_and_observed_match_the_template_tangents() {
         let mut s = complex();
@@ -311,7 +706,9 @@ mod tests {
         // coincide with the standard or the sum of the two covalent radii.
         let measured = FragmentKind::PMe3.attachment_offset("Ru");
         for (observed, distance) in [(false, 2.28_f64), (true, measured)] {
-            let cone = for_selection(&s, None, None, observed).unwrap().unwrap();
+            let cone = for_selection(&s, None, None, observed, Mode::Current)
+                .unwrap()
+                .unwrap();
             assert_eq!((cone.metal, cone.donor), (Some(0), 1));
             assert_eq!(cone.hydrogens, 9);
             assert!((cone.observed_distance.unwrap() - measured).abs() < 1e-6);
@@ -359,22 +756,22 @@ mod tests {
             let (y, x) = (TAU * i as f64 / 3.).sin_cos();
             roots.push(s.add_atom("C", [4. * sin * x, 4. * sin * y, 4. * cos], Some(p)));
         }
-        let cone = calculate(&s, p, None, false).unwrap();
+        let cone = calculate(&s, p, None, false, Mode::Current).unwrap();
         assert!((cone.degrees() - 136.).abs() < 1e-7);
         let h = s.add_atom("H", [2.4, 0., 0.], Some(roots[0]));
-        let with_h = calculate(&s, p, None, false).unwrap();
+        let with_h = calculate(&s, p, None, false, Mode::Current).unwrap();
         assert_eq!(with_h.contacts[0].atom, h);
         assert_eq!(with_h.hydrogens, 1);
         assert!((with_h.contacts[0].half_degrees - 120.).abs() < 1e-7);
         for i in roots {
             s.atoms[i].xyz[2] = -0.5;
         }
-        let reflex = calculate(&s, p, None, false).unwrap();
+        let reflex = calculate(&s, p, None, false, Mode::Current).unwrap();
         assert!(reflex.degrees() > 180.);
         assert!(reflex.rim.into_iter().all(|r| r[2] < 0.));
         s.atoms[h].xyz = [0.2, 0., 0.1];
         assert!(
-            calculate(&s, p, None, false)
+            calculate(&s, p, None, false, Mode::Current)
                 .unwrap_err()
                 .message
                 .contains("apex")
@@ -384,19 +781,21 @@ mod tests {
     #[test]
     fn tolman_distinguishes_free_phosphines_manual_axes_and_reconnected_arms() {
         let mut s = complex();
-        let reference = calculate(&s, 1, None, false).unwrap();
+        let reference = calculate(&s, 1, None, false, Mode::Current).unwrap();
         s.bonds.retain(|b| b.a != 0 && b.b != 0);
-        let free = for_selection(&s, None, None, true).unwrap().unwrap();
+        let free = for_selection(&s, None, None, true, Mode::Current)
+            .unwrap()
+            .unwrap();
         assert_eq!(free.metal, None);
         assert!((free.degrees() - reference.degrees()).abs() < 1e-6);
-        let bound = for_selection(&s, Some((1, Some(0))), None, true)
+        let bound = for_selection(&s, Some((1, Some(0))), None, true, Mode::Current)
             .unwrap()
             .unwrap();
         assert!(bound.degrees() > free.degrees());
         // Connect two methyl carbons, irrespective of their limiting atoms.
         s.set_bond_order(2, 6, 1);
         assert!(
-            calculate(&s, 1, None, false)
+            calculate(&s, 1, None, false, Mode::Current)
                 .unwrap_err()
                 .message
                 .contains("reconnect")
@@ -407,7 +806,7 @@ mod tests {
             planar.add_atom("C", v, Some(0));
         }
         assert!(
-            calculate(&planar, 0, None, false)
+            calculate(&planar, 0, None, false, Mode::Current)
                 .unwrap_err()
                 .message
                 .contains("planar")
@@ -417,12 +816,12 @@ mod tests {
     #[test]
     fn tolman_follows_periodic_bonds_without_changing_the_document() {
         let mut s = complex();
-        let reference = calculate(&s, 1, None, false).unwrap();
+        let reference = calculate(&s, 1, None, false, Mode::Current).unwrap();
         s.cell = Lattice::from_parameters(20., 20., 20., 90., 90., 90.);
         s.atoms[0].xyz[2] += 20.;
         s.bonds.retain(|b| b.a != 0 && b.b != 0);
         s.crossings = Some(Vec::new());
-        let manual = calculate(&s, 1, Some(0), false).unwrap();
+        let manual = calculate(&s, 1, Some(0), false, Mode::Current).unwrap();
         assert!(len3(sub3(manual.apex, reference.apex)) < 1e-6);
         assert!(
             (manual.observed_distance.unwrap() - reference.observed_distance.unwrap()).abs() < 1e-6
@@ -433,7 +832,7 @@ mod tests {
             image: [0, 0, 1],
             order: 1,
         }]);
-        let across = calculate(&s, 1, None, false).unwrap();
+        let across = calculate(&s, 1, None, false, Mode::Current).unwrap();
         assert!((reference.degrees() - across.degrees()).abs() < 1e-6);
         assert!(len3(sub3(across.apex, reference.apex)) < 1e-6);
         assert_eq!(s.atoms[0].xyz[2], 20.);
@@ -444,7 +843,7 @@ mod tests {
             order: 1,
         });
         assert!(
-            calculate(&s, 1, None, false)
+            calculate(&s, 1, None, false, Mode::Current)
                 .unwrap_err()
                 .message
                 .contains("periodic")

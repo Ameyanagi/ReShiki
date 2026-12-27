@@ -92,6 +92,7 @@ pub(in super::super) struct ViewCache {
     buried_volume: Cached<BuriedKey, Option<Arc<BuriedVolumeResult>>>,
     solid_angle: Cached<SolidKey, Result<Arc<solid::SolidAngle>, String>>,
     tolman: Cached<TolmanKey, tolman::Outcome>,
+    minimum_cone: Cached<TolmanKey, tolman::Outcome>,
     overlay_alignment: Cached<(u64, u64, bool), Result<Arc<OverlayAlignment>, String>>,
     conformer_overlay: Cached<(u64, usize), Result<Arc<OverlayAlignment>, String>>,
     geometry_series: Cached<(u64, u64, Vec<usize>), Option<Arc<GeometrySeries>>>,
@@ -338,7 +339,7 @@ impl Studio {
     // The HUD's point group and space group describe the working structure.
     // Never infer a match from a frame number, task or trajectory length.
     pub(super) fn show_working_symmetry(&self) -> bool {
-        if self.geometry_gesture_start().is_some() {
+        if self.geometry_gesture_start().is_some() || self.minimum_pose().is_some() {
             return false;
         }
         if self.show_working {
@@ -548,14 +549,38 @@ impl Studio {
             self.active_contributors().cloned(),
             self.tolman_observed,
         );
-        cached(&self.view_cache.tolman, key, || {
+        // Toggling the two modes for comparison must not repeat the search.
+        let slot = match self.tolman_mode {
+            tolman::Mode::Current => &self.view_cache.tolman,
+            tolman::Mode::Minimum => &self.view_cache.minimum_cone,
+        };
+        cached(slot, key, || {
             tolman::for_selection(
                 s,
                 selected,
                 self.active_contributors(),
                 self.tolman_observed,
+                self.tolman_mode,
             )
         })
+    }
+
+    pub(in super::super) fn visible_tolman(&self) -> Option<Arc<tolman::Cone>> {
+        if self.page != super::InspectorPage::Analyze
+            || !self.show_tolman_cone
+            || self.geometry_gesture_start().is_some()
+            || self.mode_animating
+        {
+            return None;
+        }
+        self.tolman_cone()?.ok()
+    }
+
+    pub(in super::super) fn minimum_pose(&self) -> Option<Arc<Structure>> {
+        if self.tolman_mode != tolman::Mode::Minimum {
+            return None;
+        }
+        self.visible_tolman()?.pose().cloned()
     }
 
     // Compute compares two result frames. Analyze retains its own reference

@@ -280,7 +280,8 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
 - `src/app/studio3d/structure/selection_transform.rs`: Camera-independent rigid edits of the current Studio selection.
 - `src/app/studio3d/surface.rs`: Per-tab adsorption preview, site markers and placement feedback.
-- `src/app/studio3d/tolman.rs`: Estimate the Tolman cone angle of the current phosphine conformer.
+- `src/app/studio3d/tolman.rs`: Estimate a phosphine’s Tolman angle at its current geometry or after a torsion search.
+- `src/app/studio3d/tolman/minimum.rs`: Search ligand torsions while keeping the P–X framework and cone axis fixed.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
 - `src/app/studio3d/transfer/handedness.rs`: Check the copied double bonds and draw new tetrahedral centers without changing user marks.
 - `src/app/studio3d/transfer/layout.rs`: Position new branches without moving any retained drawing atom.
@@ -303,7 +304,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
 - `src/app/studio3d/viewport/draw/buried.rs`: Clipped buried volume or angular shadows on a sphere.
-- `src/app/studio3d/viewport/draw/tolman.rs`: A finite guide through the actual ligand.
+- `src/app/studio3d/viewport/draw/tolman.rs`: A finite guide through the measured ligand.
 - `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.
 - `src/app/studio3d/zmatrix.rs`: Bidirectional Cartesian (XYZ) ↔ Internal Coordinates (Z-Matrix) conversion using bond-graph spanning trees and NeRF Cartesian reconstruction.
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.

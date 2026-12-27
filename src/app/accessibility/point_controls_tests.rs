@@ -2911,6 +2911,57 @@ async fn studio_buried_ligand_picker_keeps_focus_and_exits_without_clearing_the_
 }
 
 #[tokio::test]
+#[ignore = "Opt-in keyboard and accessibility regression for Tolman modes"]
+async fn studio_tolman_modes_announce_the_measured_pose_and_return_by_keyboard() {
+    use crate::app::studio3d::{Action, InspectorPage, prepare_import};
+    let size = Size::new(1080., 780.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let xyz = b"7\nCH3PF2\nP 0 0 0\nC 0.82 -1.65 0\nF 0.69 0.695 -1.21\nF 0.69 0.695 1.21\nH 1.442 -1.747 0.890\nH 1.442 -1.747 -0.890\nH 0.061 -2.433 0";
+    let _ = app.studio3d_action(Action::ImportedFile(
+        app.tab.id,
+        prepare_import("ligand.xyz".into(), xyz.to_vec()).map(Some),
+    ));
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let current = "studio3d-tolman-current";
+    let minimum = "studio3d-tolman-minimum";
+    let result = "studio3d-tolman-result";
+    let before = node(&mut ui, &app, result).name;
+    assert_eq!(before.matches("Current geometry").count(), 1);
+    assert!(before.contains("3 explicit H included"));
+    assert_eq!(node(&mut ui, &app, current).checked, Some(true));
+    activate(&mut ui, &mut app, minimum);
+    assert_eq!(node(&mut ui, &app, minimum).checked, Some(true));
+    assert_eq!(node(&mut ui, &app, current).checked, Some(false));
+    let after = node(&mut ui, &app, result).name;
+    assert_eq!(after.matches("Minimum cone").count(), 1);
+    assert!(after.contains("3 explicit H included"));
+    assert!(
+        node(&mut ui, &app, "studio3d-minimum-target")
+            .name
+            .contains("working structure")
+    );
+    activate(&mut ui, &mut app, "studio3d-minimum-return");
+    assert_eq!(node(&mut ui, &app, result).name, before);
+    assert_eq!(node(&mut ui, &app, minimum).checked, Some(false));
+}
+
+#[tokio::test]
 #[ignore = "Opt-in Studio Analyze controls and native accessibility regression"]
 async fn studio_buried_volume_controls_follow_keyboard_changes() {
     use crate::app::studio3d::{Action, InspectorPage, Preset};

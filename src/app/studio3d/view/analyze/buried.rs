@@ -324,7 +324,7 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
     .align_y(Alignment::Center);
     let percentage = |name: &'static str, value: f64, color: Color| {
         let mut row = row![].align_y(Alignment::Center).spacing(5);
-        if studio.show_buried_volume {
+        if studio.show_buried_volume && studio.minimum_pose().is_none() {
             row = row.push(container(Space::new()).width(7).height(7).style(move |_| {
                 container::Style::default()
                     .background(color)
@@ -382,7 +382,7 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
                 studio,
                 "studio3d-buried-volume",
                 "3D volume",
-                studio.show_buried_volume,
+                studio.show_buried_volume && studio.minimum_pose().is_none(),
                 Action::ToggleBuriedVolume
             ),
             Space::new().width(Length::Fill),

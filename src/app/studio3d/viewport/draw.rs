@@ -714,23 +714,22 @@ fn draw_measurement_overlay(
         *point = projection.atom_screen(idx)?.0;
     }
     let [pa, pb, pc, _] = points;
+    let measured = vp.minimum_pose().unwrap_or(vp.measurement_structure);
     let (pos, label) = match rest {
         [] => {
-            let d = vp.measurement_structure.measure_distance(*a, *b)?;
+            let d = measured.measure_distance(*a, *b)?;
             let mid = Point::new((pa.x + pb.x) * 0.5 + 8.0, (pa.y + pb.y) * 0.5 - 12.0);
             (mid, format!("{d:.3} Å"))
         }
         [c] => {
-            let ang = vp.measurement_structure.measure_angle_deg(*a, *b, *c)?;
+            let ang = measured.measure_angle_deg(*a, *b, *c)?;
             (
                 Point::new(pb.x + 12.0, pb.y - 16.0),
                 format!("θ = {ang:.1}°"),
             )
         }
         [c, d, ..] => {
-            let dih = vp
-                .measurement_structure
-                .measure_dihedral_deg(*a, *b, *c, *d)?;
+            let dih = measured.measure_dihedral_deg(*a, *b, *c, *d)?;
             // Offset the readout perpendicular to the central bond.
             let bx = pc.x - pb.x;
             let by = pc.y - pb.y;

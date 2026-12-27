@@ -1,4 +1,4 @@
-//! A finite guide through the actual ligand. The translucent spheres
+//! A finite guide through the measured ligand. The translucent spheres
 //! and their tangent points use the same coordinates as the calculation.
 use super::{
     Color, Frame, Path, Point, Projection, Stroke, Vector, add3, canvas, dashed_stroke,
@@ -195,7 +195,11 @@ pub(super) fn draw(
         &Path::circle(apex, 3.),
         Stroke::default().with_width(1.5).with_color(ink),
     );
-    let label = format!("θ {:.1}°", cone.degrees());
+    let label = if cone.minimum.is_some() {
+        format!("Minimum {:.1}°", cone.degrees())
+    } else {
+        format!("θ {:.1}°", cone.degrees())
+    };
     let width = ghost_tag_width(&label);
     let size = guides.size();
     let area = super::super::fit_area(size);

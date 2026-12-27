@@ -5,7 +5,7 @@ issues: []
 
 - In 3D Studio, open **Analyze** to map buried volume around an atom. **Pick ligand**, **Pick atom** and **Use selection** let you include or exclude parts of the structure while keeping the center fixed. **Match map** aligns the view with the quadrants. The model stays sharp while you rotate it or adjust the radius.
 - Switch to **Solid angle** to see how much of the view from the center is blocked. Compare the two hemispheres or rotate the 3D shadow. The angle uses the whole ligand, including atoms beyond the buried-volume sphere.
-- **Tolman cone angle** estimates the angle of a three-arm phosphorus ligand in its current conformation. Compare the standard 2.28 Å distance with the structure’s metal–phosphorus distance. **Side view** shows the atoms that set the angle, including explicit hydrogens.
+- In 3D Studio, **Analyze → Tolman cone angle** now offers **Current geometry** and **Minimum cone**. Compare the angle of a three-arm phosphorus ligand with the smallest angle found by rotating its substituents. The preview leaves the working structure and linked drawing unchanged.
 - With **Include H** off, the picker counts the selected heavy atoms and shows how many hydrogens it left out. Turn it back on to restore those hydrogens.
 - Picking a ligand or atom stays active when you fit the view, copy or save. New PMe₃ fragments have tetrahedral methyl groups. Existing coordinates stay unchanged.
 

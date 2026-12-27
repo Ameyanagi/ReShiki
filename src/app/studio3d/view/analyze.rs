@@ -127,7 +127,7 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
                 studio,
                 "studio3d-sterimol-axes",
                 "3D axes",
-                studio.show_sterimol_axes,
+                studio.show_sterimol_axes && studio.minimum_pose().is_none(),
                 Action::ToggleSterimolAxes,
             ),
         ]
@@ -299,7 +299,7 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
         studio,
         "studio3d-overlay-ghost",
         "Show ghost",
-        studio.show_reference_overlay,
+        studio.show_reference_overlay && studio.minimum_pose().is_none(),
         Action::ToggleShowReferenceOverlay,
     )]
     .spacing(6);

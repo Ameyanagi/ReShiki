@@ -2523,7 +2523,7 @@ fn convex_hull_faces(pts: &[[f64; 3]], center: [f64; 3]) -> Vec<[[f64; 3]; 3]> {
     faces
 }
 
-fn rotate_around_axis(v: [f64; 3], axis_u: [f64; 3], angle_rad: f64) -> [f64; 3] {
+pub(super) fn rotate_around_axis(v: [f64; 3], axis_u: [f64; 3], angle_rad: f64) -> [f64; 3] {
     let c = angle_rad.cos();
     let s = angle_rad.sin();
     let term1 = scale3(v, c);
@@ -2787,7 +2787,7 @@ pub(super) fn is_metal_element(sym: &str) -> bool {
     )
 }
 
-fn bfs_component(
+pub(super) fn bfs_component(
     adj: &[Vec<usize>],
     start: usize,
     cut_edge: Option<(usize, usize)>,

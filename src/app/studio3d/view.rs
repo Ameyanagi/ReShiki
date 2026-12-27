@@ -17,7 +17,9 @@ mod inspector;
 use super::icons::{StudioGlyph, StudioIcon};
 use super::structure::{Preset, SmartSelectKind};
 use super::viewport::{RenderStyle, Tool, Viewport, ViewportEvent};
-use super::{Action, BuriedPick, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
+use super::{
+    Action, BuriedPick, INSPECTOR_SCROLL_ID, InspectorPage, Studio, TolmanMode, ViewDirection,
+};
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{
     SEGMENT_MARGIN, control, disclosure, error_text, inspector_tabs, muted_text, panel, segment,
@@ -131,6 +133,7 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
     let preset_picker = starter_picker(studio.active_preset);
 
     let energy_badge: Element<'_, Action> = if !studio.show_working
+        && studio.minimum_pose().is_none()
         && studio.geometry_gesture_start().is_none()
         && (studio.page == InspectorPage::Compute || studio.frame_matches_working())
         && let Some(res) = &studio.compute_result
@@ -497,7 +500,12 @@ pub(super) fn viewport(
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
 ) -> Viewport<'_> {
-    // Read-only trajectory preview on Compute; all other pages display the committed working structure.
+    // Compute previews a trajectory frame. Analyze can preview ligand
+    // torsions without changing the working structure or its descriptors.
+    let tolman_cone = studio.visible_tolman();
+    let minimum = tolman_cone
+        .as_ref()
+        .is_some_and(|cone| cone.pose().is_some());
     let preview = (studio.page == InspectorPage::Compute && !studio.show_working)
         .then(|| studio.preview_frame(studio.mode_preview()))
         .flatten();
@@ -532,6 +540,7 @@ pub(super) fn viewport(
     let adsorption_sites = if let Some(pending) = pending_cluster {
         pending.sites.clone()
     } else if !dragging
+        && !minimum
         && studio.pending_cluster.is_none()
         && studio.show_adsorption_sites
         && analysis.is_slab
@@ -545,13 +554,14 @@ pub(super) fn viewport(
     let structure = preview_frame
         .and(studio.pre_apply_structure.as_ref())
         .unwrap_or(&studio.structure);
-    let polyhedra = if dragging || !studio.show_polyhedra || analysis.polyhedra.is_empty() {
-        Default::default()
-    } else if let (Some(id), Some(coords)) = (preview_frame_id, preview_coords) {
-        studio.frame_polyhedra(id, structure, coords, preview_cell)
-    } else {
-        analysis.polyhedra.clone()
-    };
+    let polyhedra =
+        if dragging || minimum || !studio.show_polyhedra || analysis.polyhedra.is_empty() {
+            Default::default()
+        } else if let (Some(id), Some(coords)) = (preview_frame_id, preview_coords) {
+            studio.frame_polyhedra(id, structure, coords, preview_cell)
+        } else {
+            analysis.polyhedra.clone()
+        };
     Viewport {
         plain_canvas: studio.plain_canvas(),
         structure,
@@ -566,7 +576,11 @@ pub(super) fn viewport(
         placement_depth: &studio.placement_depth,
         compute_result_rev: studio.compute_result_rev,
         #[cfg(not(target_arch = "wasm32"))]
-        orbital: studio.visible_orbital(),
+        orbital: if minimum {
+            None
+        } else {
+            studio.visible_orbital()
+        },
         preview_frame_id,
         preview_coords,
         animating: studio.page == InspectorPage::Compute && studio.mode_animating,
@@ -574,9 +588,9 @@ pub(super) fn viewport(
         mode_displacement: mode,
         preview_cell,
         camera: studio.camera,
-        interaction_frame: studio
-            .interaction_frame
-            .filter(|_| preview_coords.is_none() && mode.is_none() && !studio.mode_animating),
+        interaction_frame: studio.interaction_frame.filter(|_| {
+            !minimum && preview_coords.is_none() && mode.is_none() && !studio.mode_animating
+        }),
         selection: &studio.selection,
         hover: studio.hover,
         bond_anchor: studio.bond_anchor,
@@ -600,7 +614,7 @@ pub(super) fn viewport(
         show_hydrogens: studio.show_hydrogens,
         show_bond_orders: studio.show_bond_orders,
         polyhedra,
-        clashes: if dragging {
+        clashes: if dragging || minimum {
             Default::default()
         } else {
             analysis.clashes.clone()
@@ -614,7 +628,7 @@ pub(super) fn viewport(
             || studio.context_menu.is_some()
             || studio.page != InspectorPage::Build,
         force_vectors,
-        reference_overlay: if mode.is_some() || studio.mode_animating {
+        reference_overlay: if minimum || mode.is_some() || studio.mode_animating {
             None
         } else if preview_coords.is_some() {
             studio.conformer_overlay().and_then(Result::ok)
@@ -628,17 +642,9 @@ pub(super) fn viewport(
         } else {
             None
         },
-        tolman_cone: if studio.page == InspectorPage::Analyze
-            && studio.show_tolman_cone
-            && !dragging
-            && mode.is_none()
-            && !studio.mode_animating
-        {
-            studio.tolman_cone().and_then(Result::ok)
-        } else {
-            None
-        },
+        tolman_cone,
         solid_angle: if studio.page == InspectorPage::Analyze
+            && !minimum
             && studio.solid_angle_mode
             && studio.show_solid_shadow
             && !dragging
@@ -650,6 +656,7 @@ pub(super) fn viewport(
             None
         },
         buried_volume: if studio.page == InspectorPage::Analyze
+            && !minimum
             && !studio.solid_angle_mode
             && studio.show_buried_volume
             && !dragging
@@ -660,7 +667,11 @@ pub(super) fn viewport(
         } else {
             None
         },
-        sterimol_overlay: if preview_coords.is_none() && mode.is_none() && !studio.mode_animating {
+        sterimol_overlay: if !minimum
+            && preview_coords.is_none()
+            && mode.is_none()
+            && !studio.mode_animating
+        {
             studio.active_sterimol_overlay()
         } else {
             None
@@ -717,7 +728,39 @@ fn viewport_area(
         layers = layers.push(context_menu_overlay(studio, menu));
     }
 
-    let frame_bar: Element<'_, Action> = if studio.page == InspectorPage::Compute
+    let frame_bar: Element<'_, Action> = if studio.minimum_pose().is_some() {
+        let target = "Save and Send to 2D use the working structure.";
+        container(
+            row![
+                accessibility::status(
+                    "studio3d-minimum-preview",
+                    "Minimum cone preview",
+                    text("Minimum cone preview").size(12).font(semibold()),
+                ),
+                accessibility::static_text(
+                    "studio3d-minimum-target",
+                    target,
+                    text(target).size(11).style(muted_text),
+                ),
+                accessible_button(
+                    "studio3d-minimum-return",
+                    "Return to current geometry",
+                    text("Current geometry").size(11.5),
+                )
+                .owner(studio.image_owner)
+                .padding([5, 8])
+                .style(secondary)
+                .on_press(Action::SetTolmanMode(TolmanMode::Current)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .wrap(),
+        )
+        .width(Length::Fill)
+        .padding([5, 12])
+        .style(panel)
+        .into()
+    } else if studio.page == InspectorPage::Compute
         && let Some(result) = &studio.compute_result
         && (result.frames.len() > 1
             || studio.previewing()
@@ -1386,8 +1429,16 @@ fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Eleme
     let mut items = column![].spacing(2).width(Length::Fill);
     let has_atoms = !studio.structure.atoms.is_empty();
     let sel_len = studio.selection.len();
-    let previewing = studio.previewing();
-    if previewing {
+    let minimum = studio.minimum_pose().is_some();
+    let previewing = minimum || studio.previewing();
+    if minimum {
+        items = items.push(context_menu_item(
+            "Current geometry",
+            false,
+            Action::SetTolmanMode(TolmanMode::Current),
+        ));
+        items = items.push(h_divider(menu_w - 16.0));
+    } else if previewing {
         if !studio.mode_preview() && !studio.compute_job.running() {
             let label = if studio.showing_neb_images() {
                 "Apply this image"
@@ -1421,7 +1472,11 @@ fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Eleme
             container(text(header).size(10.5).font(semibold()).style(muted_text)).padding([3, 8]),
         );
         items = items.push(context_menu_item(
-            "Copy XYZ",
+            if minimum {
+                "Copy preview XYZ"
+            } else {
+                "Copy XYZ"
+            },
             false,
             Action::CopySelectedXyz,
         ));
@@ -1499,7 +1554,11 @@ fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Eleme
                 Action::SelectAllAtoms,
             ));
             items = items.push(context_menu_item(
-                "Copy XYZ",
+                if minimum {
+                    "Copy preview XYZ"
+                } else {
+                    "Copy XYZ"
+                },
                 false,
                 Action::CopySelectedXyz,
             ));

@@ -69,7 +69,7 @@ pub(super) fn card<'a>(studio: &'a Studio, center: &str, scope: &str) -> Element
     );
     column![
         row![
-            pill_toggle(studio, "studio3d-solid-shadow", "3D shadow", studio.show_solid_shadow, Action::ToggleSolidShadow),
+            pill_toggle(studio, "studio3d-solid-shadow", "3D shadow", studio.show_solid_shadow && studio.minimum_pose().is_none(), Action::ToggleSolidShadow),
             Space::new().width(Length::Fill),
             static_text("studio3d-solid-count",counts.clone(),text(counts).size(10.5).style(muted_text)),
         ].align_y(Alignment::Center).spacing(4),
