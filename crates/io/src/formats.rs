@@ -41,6 +41,16 @@ pub async fn read_with_warnings(
     format: &str,
     engine: &LocalEngine,
 ) -> Result<(Document, Vec<String>), String> {
+    read_with_options(data, format, engine, Default::default()).await
+}
+
+/// [`read_with_warnings`] with the depiction preferences for new structures.
+pub async fn read_with_options(
+    data: Vec<u8>,
+    format: &str,
+    engine: &LocalEngine,
+    options: crate::chemistry::document::DrawingOptions,
+) -> Result<(Document, Vec<String>), String> {
     if matches!(format, "rsk" | "reshiki") {
         return Document::from_native_file(&data).map(|doc| (doc, Vec::new()));
     }
@@ -50,6 +60,7 @@ pub async fn read_with_warnings(
         format => format,
     };
     let mut request = Request::import(format, "");
+    request.drawing_options = Some(options);
     request.text = Some(text);
     let response = engine.request(request).await?;
     let document = response.document.ok_or("Import returned no drawing")?;

@@ -66,7 +66,7 @@ fn join_coordinates_all_six_en_donors_in_either_selection_order_without_moving_a
         assert_eq!(app.tab.doc.bonds.len(), 10 + index);
         let contact = app.tab.doc.bonds.last().unwrap();
         assert_eq!((contact.a, contact.b, contact.order), (donor, 1, 5));
-        assert_eq!(contact.display, "plain");
+        assert_eq!(contact.display, "solid");
         assert!(!contact.projection);
         assert!(contact.stereo.is_none());
         app.tab.doc.validate().unwrap();
@@ -337,4 +337,82 @@ fn join_still_fuses_two_ordinary_bonds_and_undo_restores_both_fragments() {
     assert!(!app.tab.history.can_undo());
     let _ = app.update(Message::Redo);
     assert_eq!(app.tab.doc, fused);
+}
+
+#[test]
+fn join_draws_new_contacts_in_the_preferred_dative_style() {
+    for (arrows, display) in [(false, "solid"), (true, "plain")] {
+        let mut app = refreshed();
+        // An existing contact keeps its own look under either setting.
+        app.tab.doc.add_bond(2, 1, 5, "dashed");
+        app.appearance.dative_arrows = arrows;
+        let all: Vec<u64> = (1..=13).collect();
+        join_selection(&mut app, &all);
+        assert!(!app.error, "{}", app.status);
+        let drawn: Vec<_> = app.tab.doc.bonds[9..]
+            .iter()
+            .map(|bond| (bond.a, bond.order, bond.display.as_str()))
+            .collect();
+        let mut expected = vec![(2, 5, "dashed")];
+        expected.extend([5, 6, 9, 10, 13].map(|donor| (donor, 5, display)));
+        assert_eq!(drawn, expected);
+    }
+}
+
+/// A Cp ring whose five contacts to Fe are painted as one line, and a point
+/// on that line.
+fn cp_ring() -> (App, u64, u64, Point) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Document::default();
+    let doc = &mut app.tab.doc;
+    let (fe, ring) = crate::canvas::add_cp_ring(doc, Point::default());
+    assert!(ring_contacts(doc, ring[0], fe).is_some());
+    (app, ring[0], fe, Point::new(0., 85.))
+}
+
+fn size(app: &App) -> (usize, usize) {
+    (app.tab.doc.atoms.len(), app.tab.doc.bonds.len())
+}
+
+#[test]
+fn delete_after_a_key_on_a_cp_ring_line_removes_the_line_and_no_atoms() {
+    use crate::canvas::Edit;
+    for keyboard in [false, true] {
+        // `2` and `w` have no meaning on the line and only explain it.
+        for key in ["d", "1", "2", "w", "f", "l", "c", "r", "g", "/"] {
+            let (mut app, _, _, line) = cp_ring();
+            if !keyboard {
+                app.tab.keyboard_drawing.leave();
+            }
+            let _ = app.update(Message::Canvas(Edit::Hover(Some(line))));
+            let _ = app.update(Message::ContextKey(key.into()));
+            assert!(app.selected_bond().is_some(), "{key}: {}", app.status);
+            let _ = app.update(Message::Canvas(Edit::Hover(None)));
+            let _ = app.update(Message::Shortcut(Action::DeleteKey));
+            assert_eq!(size(&app), (6, 5), "{key}, keyboard {keyboard}");
+            let _ = app.update(Message::Undo);
+            assert_eq!(size(&app), (6, 10), "{key}, keyboard {keyboard}");
+        }
+    }
+}
+
+#[test]
+fn two_selected_cp_line_atoms_stay_an_atom_selection_after_styling() {
+    use reshiki::bonds::BondPreset;
+    for message in [
+        Message::ContextKey("d".into()),
+        Message::ContextKey("2".into()),
+        Message::ContextKey("f".into()),
+        Message::ApplyBondPreset(BondPreset::Dashed),
+        Message::ApplyBondPreset(BondPreset::Double),
+    ] {
+        let (mut app, carbon, fe, _) = cp_ring();
+        app.set_selection(vec![carbon, fe]);
+        let _ = app.update(message.clone());
+        assert_eq!(app.selected_bond(), None, "{message:?}");
+        let _ = app.update(Message::Shortcut(Action::DeleteKey));
+        assert!(app.tab.doc.atom(carbon).is_none(), "{message:?}");
+        assert!(app.tab.doc.atom(fe).is_none(), "{message:?}");
+    }
 }

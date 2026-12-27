@@ -733,6 +733,26 @@ fn join_routes_statuses_and_generic_admission_match_the_baseline_table() {
 }
 
 #[test]
+fn canvas_coordination_draws_the_preferred_dative_style() {
+    for (arrows, display) in [(false, "solid"), (true, "plain")] {
+        for begin in [
+            vec![Action::BeginCoordination],
+            vec![Action::Begin, Action::Mode(Connection::Coordinate)],
+        ] {
+            let (mut app, co, donor, _) = coordination();
+            app.appearance.dative_arrows = arrows;
+            for action in begin {
+                let _ = app.update(Message::Join(action));
+            }
+            let _ = app.update(Message::Join(Action::Anchor(Anchor::Atom(donor))));
+            let _ = app.update(Message::Canvas(Edit::Template(Point::default(), None)));
+            let (_, contact) = app.tab.doc.bond_between(donor, co).unwrap();
+            assert_eq!((contact.order, contact.display.as_str()), (5, display));
+        }
+    }
+}
+
+#[test]
 fn repeated_canvas_coordination_reports_duplicate_without_another_history_frame() {
     let (mut app, co, donor, _) = coordination();
     let original = app.tab.doc.clone();

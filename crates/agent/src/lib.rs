@@ -215,6 +215,8 @@ pub struct DrawingSettings {
     pub bond_color: crate::palette::Color,
     pub arrow_style: crate::arrows::ArrowStyle,
     pub labels: crate::atom_labels::Settings,
+    /// Show dative bonds in molecules drawn from SMILES as arrows, not lines.
+    pub dative_arrows: bool,
 }
 impl Default for DrawingSettings {
     fn default() -> Self {
@@ -225,6 +227,7 @@ impl Default for DrawingSettings {
             bond_color: crate::palette::Color::Ink,
             arrow_style: Default::default(),
             labels: Default::default(),
+            dative_arrows: false,
         }
     }
 }
@@ -247,6 +250,7 @@ impl DrawingSettings {
                 ..Default::default()
             },
             labels: doc.atom_labels.clone(),
+            dative_arrows: false,
         }
     }
 }

@@ -580,7 +580,9 @@ fn variable_pose_cached_boxes_contain_saved_and_refreshed_charged_label_ink() {
                 for ink in crate::scene::atom_label_ink_boxes(atom, state) {
                     contained(cached.unwrap(), ink);
                 }
-                if let Some(highlight) = crate::highlights::atom_bounds(state, atom) {
+                if let Some(highlight) =
+                    crate::highlights::atom_bounds(&crate::scene::LabelInk::new(state), atom)
+                {
                     contained(bounds, highlight);
                 }
             }

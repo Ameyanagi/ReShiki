@@ -1519,13 +1519,26 @@ impl Document {
         }
     }
     pub fn delete(&mut self, ids: &[u64]) {
+        let rings = crate::scene::painted_rings(self);
         let ids = crate::graphics::table::with_contents(self, ids);
         let ids = self
             .expand_abbreviation_selection(&ids)
             .into_iter()
             .collect();
         self.delete_objects(&ids);
+        crate::scene::keep_released_rings(self, &rings);
         crate::arrow_anchors::reconcile(self);
+    }
+    /// Remove the bonds between these pairs and refresh what depended on them.
+    pub fn delete_bonds(&mut self, pairs: &[(u64, u64)]) {
+        let rings = crate::scene::painted_rings(self);
+        let affected: Vec<_> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+        self.invalidate_chemistry(&affected);
+        self.bonds
+            .retain(|bond| !pairs.iter().any(|&(a, b)| bond.connects(a, b)));
+        crate::scene::keep_released_rings(self, &rings);
+        crate::ring_fills::prune(self);
+        crate::generic::prune(self);
     }
     /// Prune an extracted drawing without repairing the surviving geometry.
     /// Return the removed IDs so selection can check the original model links.

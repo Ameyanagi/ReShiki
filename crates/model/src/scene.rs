@@ -19,6 +19,12 @@ mod charge_placement;
 pub(crate) mod depth_field;
 pub(crate) mod graph;
 mod group_labels;
+pub(crate) mod haptic;
+pub use haptic::{
+    complete_ring_lines, contact_starts, grouped_cp_rings, label_view, restyle_ring_contact,
+    ring_contacts, ring_line_atoms,
+};
+pub(crate) use haptic::{keep_released_rings, painted_rings};
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
 pub use model_preview::{
@@ -340,7 +346,11 @@ pub fn atom_label_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)> {
 /// Ink extents for persistent label backgrounds, excluding font line padding.
 /// Pass a document prepared with [`Document::abbreviation_render_copy`].
 pub fn atom_label_ink_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)> {
-    label_ink_boxes(&atom_label(a, doc))
+    ink_bounds(&atom_label(a, doc))
+}
+
+fn ink_bounds(runs: &[Primitive]) -> Option<(Point, Point)> {
+    label_ink_boxes(runs)
         .into_iter()
         .reduce(|(lo, hi), (a, b)| {
             (
@@ -356,17 +366,18 @@ pub fn atom_label_ink_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)>
 pub fn participant_label_ink_boxes(doc: &Document, atoms: &[u64]) -> Vec<(Point, Point)> {
     let drawn = doc.abbreviation_render_copy();
     let doc = drawn.as_ref();
-    let isotopes = HydrogenIsotopeLabels::new(doc);
+    let grouped = haptic::label_view(doc);
+    let isotopes = HydrogenIsotopeLabels::new(&grouped);
     let mut ink: Vec<_> = atoms
         .iter()
-        .filter_map(|id| doc.atom(*id))
+        .filter_map(|id| grouped.atom(*id))
         .flat_map(|atom| {
-            label_ink_boxes(&atom_label_shown(atom, doc, &isotopes, || {
-                visible(atom, doc)
+            label_ink_boxes(&atom_label_shown(atom, &grouped, &isotopes, || {
+                visible(atom, &grouped)
             }))
         })
         .collect();
-    ink.extend(participant_indicator_ink_boxes(doc, atoms));
+    ink.extend(participant_indicator_ink_boxes(&grouped, atoms));
     ink
 }
 
@@ -402,12 +413,14 @@ pub fn atom_label_hit_where(
     allowed: impl Fn(u64) -> bool,
 ) -> Option<u64> {
     let drawn = doc.abbreviation_render_copy();
-    let doc = drawn.as_ref();
+    let grouped = haptic::label_view(&drawn);
+    let doc = grouped.as_ref();
     let reach = LabelReach::new(doc);
     let isotopes = HydrogenIsotopeLabels::new(doc);
     let cells = table::Layout::new(doc);
     let mut best: Option<(bool, f32, u64)> = None;
-    for atom in doc.atoms.iter().rev() {
+    // The view appends ring centres, which are not atoms of the drawing.
+    for atom in doc.atoms.iter().take(drawn.atoms.len()).rev() {
         // Laying out a label is costly, so skip atoms it cannot reach from.
         let limit = reach.of(atom).map_or(f32::INFINITY, |reach| reach + radius);
         if (atom.position.x - point.x).abs() > limit
@@ -640,8 +653,63 @@ fn label_ink_shapes(runs: &[Primitive]) -> Vec<((Point, Point), f32)> {
 }
 
 fn atom_label(a: &Atom, doc: &Document) -> Vec<Primitive> {
-    atom_label_shown(a, doc, &HydrogenIsotopeLabels::new(doc), || visible(a, doc))
+    // Most atoms are plain skeletal carbons: settle them before grouping.
+    if a.charge == 0 && doc.abbreviation(a.id).is_none() && !visible(a, doc) {
+        return vec![];
+    }
+    LabelInk::new(&haptic::label_view(doc)).runs(a)
 }
+
+/// Measures many labels of one [`label_view`], finding its rings only once.
+pub struct LabelInk<'d> {
+    view: &'d Document,
+    isotopes: HydrogenIsotopeLabels<'d>,
+}
+
+impl<'d> LabelInk<'d> {
+    pub fn new(view: &'d Document) -> Self {
+        Self {
+            view,
+            isotopes: HydrogenIsotopeLabels::new(view),
+        }
+    }
+
+    pub(crate) fn view(&self) -> &'d Document {
+        self.view
+    }
+
+    fn runs(&self, a: &Atom) -> Vec<Primitive> {
+        // The caller's copy of the atom may predate the view.
+        let mut shown = std::borrow::Cow::Borrowed(a);
+        if a.charge != 0
+            && !a.display.center_charge_in_ring
+            && self
+                .view
+                .atom(a.id)
+                .is_some_and(|atom| atom.display.center_charge_in_ring)
+        {
+            shown.to_mut().display.center_charge_in_ring = true;
+        }
+        let a = shown.as_ref();
+        atom_label_shown(a, self.view, &self.isotopes, || visible(a, self.view))
+    }
+
+    /// [`atom_label_bounds`]
+    pub fn bounds(&self, a: &Atom) -> Option<(Point, Point)> {
+        text_bounds(&self.runs(a))
+    }
+
+    /// [`atom_label_ink_bounds`]
+    pub fn ink_bounds(&self, a: &Atom) -> Option<(Point, Point)> {
+        ink_bounds(&self.runs(a))
+    }
+
+    /// [`atom_label_ink_boxes`]
+    pub fn ink_boxes(&self, a: &Atom) -> Vec<(Point, Point)> {
+        label_ink_boxes(&self.runs(a))
+    }
+}
+
 fn atom_label_shown(
     a: &Atom,
     doc: &Document,
@@ -932,7 +1000,7 @@ fn label_runs(
         push_radicals(a, frame, &mut cursor);
     }
     let charge_start = cursor.runs.len();
-    if !crate::aromatic::charge_is_centered(doc, a) {
+    if !isotopes.charge_is_centered(a) {
         push_charge(a, frame, &mut cursor);
     }
     let automatic_charge = cursor.runs.len() > charge_start;
@@ -1795,8 +1863,9 @@ fn selections_bounds_with_indicators(
         }
     };
     let hidden = crate::models3d::hidden_atom_ids(doc);
+    let grouped = haptic::label_view(doc);
     if indicators {
-        for label in crate::atom_labels::indicators_with_geometry(doc, doc) {
+        for label in crate::atom_labels::indicators_with_geometry(&grouped, &grouped) {
             let id = match label.owner {
                 Owner::Number(id)
                 | Owner::Mapping(id)
@@ -1885,13 +1954,14 @@ fn selections_bounds_with_indicators(
             }
         }
     }
-    let graph = graph::Graph::new(doc);
-    let isotopes = HydrogenIsotopeLabels::indexed(doc, &graph);
-    for atom in doc.atoms.iter().filter(|a| {
+    let labels = LabelInk::new(&grouped);
+    let graph = graph::Graph::new(&grouped);
+    let isotopes = HydrogenIsotopeLabels::indexed(&grouped, &graph);
+    for atom in grouped.atoms.iter().filter(|a| {
         owners.contains_key(&a.id) && graph.atom_visible(a.id) && !hidden.contains(&a.id)
     }) {
         grow(atom.id, &mut std::iter::once(atom.position));
-        for part in crate::scientific::document_mark_parts(atom, doc) {
+        for part in crate::scientific::document_mark_parts(atom, &grouped) {
             grow(
                 atom.id,
                 &mut part
@@ -1900,12 +1970,12 @@ fn selections_bounds_with_indicators(
                     .flat_map(crate::graphics::PathCommand::iter_points),
             );
         }
-        if let Some((lo, hi)) = text_bounds(&atom_label_shown(atom, doc, &isotopes, || {
+        if let Some((lo, hi)) = text_bounds(&atom_label_shown(atom, &grouped, &isotopes, || {
             graph.visible(atom)
         })) {
             grow(atom.id, &mut [lo, hi].into_iter());
         }
-        if let Some((lo, hi)) = crate::highlights::atom_bounds(doc, atom) {
+        if let Some((lo, hi)) = crate::highlights::atom_bounds(&labels, atom) {
             grow(atom.id, &mut [lo, hi].into_iter());
         }
     }
@@ -2798,6 +2868,8 @@ fn primitives_with_tables(
     #[cfg(feature = "canvas-metrics")]
     SCENE_BUILDS.update(|n| n + 1);
     let cell_text = matches!(&resolve, Resolve::SceneOn(_));
+    let (grouped, contacts) = haptic::drawing(flat);
+    let flat = grouped.as_ref();
     let inputs = BondInputs::prepare(flat, opacity, resolve);
     let doc = inputs.doc();
     let style = &doc.drawing_style;
@@ -2820,7 +2892,7 @@ fn primitives_with_tables(
     let cage = cage_bonds::CageBonds::new(flat, opacity);
     let pass = BondPass::new(&inputs);
     let cage_ink = cage.ink(&pass.faces, opacity);
-    let rings = push_ring_strokes(&mut out, doc, opacity, &cage, &cage_ink);
+    let rings = push_ring_strokes(&mut out, doc, opacity, &cage, &cage_ink, &contacts);
     let doc = pass.doc;
     let scene = BondScene {
         lines,
@@ -3427,6 +3499,7 @@ fn push_ring_strokes(
     opacity: &crate::rear_opacity::Paint,
     cage: &cage_bonds::CageBonds,
     cage_ink: &cage_bonds::CageInk,
+    contacts: &haptic::Contacts,
 ) -> RingStrokes {
     // Ring knockouts decide crossings with a Paint of the canonical document
     // they cut: its RGB colors can split one ring arc into several pieces, so
@@ -3482,9 +3555,16 @@ fn push_ring_strokes(
             .iter()
             .map(|(_, hi)| hi.x)
             .fold(f32::NEG_INFINITY, f32::max);
+        let shift = circle
+            .atoms
+            .iter()
+            .find_map(|id| contacts.get(id))
+            .map_or_else(Point::default, |&contact| {
+                haptic::charge_offset(&circle, contact)
+            });
         let position = circle.center.offset(
-            -(left + right) * 0.5,
-            -crate::style::label_vertical_center(&text, size, &style),
+            shift.x - (left + right) * 0.5,
+            shift.y - crate::style::label_vertical_center(&text, size, &style),
         );
         let sign = Primitive::Text {
             position,

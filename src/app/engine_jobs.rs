@@ -3,6 +3,7 @@ use super::{App, Job, Message, export_file, input_request};
 use crate::canvas::Tool;
 use iced::{Subscription, Task};
 use reshiki::{
+    chemistry::document::DrawingOptions,
     document::{Document, Point},
     editing,
     engine::{Analysis, ChemistryEngine, Request, Response},
@@ -62,12 +63,20 @@ impl Pending {
 }
 
 impl App {
+    /// How new structures are drawn: this drawing's style and the app's setting.
+    pub(super) fn drawing_options(&self) -> DrawingOptions {
+        DrawingOptions {
+            dative_arrows: self.appearance.dative_arrows,
+            ..(&self.tab.doc.drawing_style).into()
+        }
+    }
+
     pub(super) fn run(&mut self, mut request: Request, kind: Job) -> Task<Message> {
         if self.tab.busy {
             return Task::none();
         }
         if request.operation == "import" {
-            request.drawing_options = Some((&self.tab.doc.drawing_style).into());
+            request.drawing_options = Some(self.drawing_options());
         }
         let engine = self.engine.clone();
         let aromatic_selection = matches!(kind, Job::AromaticDisplay);

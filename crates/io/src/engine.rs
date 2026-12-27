@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(all(target_arch = "wasm32", feature = "browser"), test))]
 pub mod browser;
 mod coordgen;
+mod coordination;
+pub(crate) mod coordination_layout;
 pub(crate) mod export_notices;
 pub mod native_aromatic;
 pub mod native_cleanup;

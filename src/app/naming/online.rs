@@ -59,7 +59,7 @@ impl App {
         self.tab.naming.candidates.clear();
         self.tab.naming.preview_open = true;
         let engine = self.engine.clone();
-        let options = (&self.tab.doc.drawing_style).into();
+        let options = self.drawing_options();
         Task::perform(
             async move {
                 let record = naming::resolve_name_online(&name, cancel).await?;

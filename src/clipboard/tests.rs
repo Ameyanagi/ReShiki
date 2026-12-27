@@ -2126,6 +2126,41 @@ async fn text_only_clipboard_reports_no_picture_for_picture_paste() {
 }
 
 #[tokio::test]
+async fn pasted_smiles_draw_dative_bonds_in_the_requested_style() {
+    let smiles = "[Fe+3]123(<-O=C(C)C=C(C)[O-]->1)(<-O=C(C)C=C(C)[O-]->2)<-O=C(C)C=C(C)[O-]->3";
+    for (dative_arrows, display) in [(false, "solid"), (true, "plain")] {
+        let options = DrawingOptions {
+            dative_arrows,
+            ..Default::default()
+        };
+        let item = Representation::new("public.utf8-plain-text", smiles.as_bytes());
+        // The pasteboard reader is the step before this one on macOS.
+        #[cfg(target_os = "macos")]
+        let outcome = macos::paste(LocalEngine::in_process(), false, options, |_| {
+            std::future::ready(
+                serde_json::from_value(serde_json::json!({
+                    "item_count": 1, "generation": "42", "representations": [item],
+                }))
+                .map_err(|error| error.to_string()),
+            )
+        })
+        .await;
+        #[cfg(not(target_os = "macos"))]
+        let outcome = import_candidate(LocalEngine::in_process(), item, false, false, options)
+            .await
+            .result;
+        let doc = outcome.unwrap().unwrap().document;
+        let drawn: Vec<_> = doc
+            .bonds
+            .iter()
+            .filter(|bond| bond.is_dative())
+            .map(|bond| bond.display.as_str())
+            .collect();
+        assert_eq!(drawn, [display; 6]);
+    }
+}
+
+#[tokio::test]
 async fn lazy_paste_reads_only_until_success_and_explicit_picture_paste_ignores_text() {
     let png = paste_test_picture("public.png", image::ImageFormat::Png);
     for (text, picture_only, expected_reads, atoms) in [
@@ -2159,7 +2194,13 @@ async fn lazy_paste_reads_only_until_success_and_explicit_picture_paste_ignores_
                 }))
             },
             |item, drawing_failed| {
-                import_candidate(Default::default(), item, picture_only, drawing_failed)
+                import_candidate(
+                    Default::default(),
+                    item,
+                    picture_only,
+                    drawing_failed,
+                    Default::default(),
+                )
             },
         )
         .await
@@ -2207,7 +2248,15 @@ async fn failed_office_drawing_retries_standalone_native_without_repeating_offic
                 }],
             }))
         },
-        |item, drawing_failed| import_candidate(Default::default(), item, false, drawing_failed),
+        |item, drawing_failed| {
+            import_candidate(
+                Default::default(),
+                item,
+                false,
+                drawing_failed,
+                Default::default(),
+            )
+        },
     )
     .await
     .unwrap()
@@ -2243,7 +2292,15 @@ async fn failed_transport_alias_is_consumed_once_before_the_next_alias() {
                 representations: item.into_iter().collect(),
             }))
         },
-        |item, drawing_failed| import_candidate(Default::default(), item, false, drawing_failed),
+        |item, drawing_failed| {
+            import_candidate(
+                Default::default(),
+                item,
+                false,
+                drawing_failed,
+                Default::default(),
+            )
+        },
     )
     .await
     .unwrap()
@@ -2312,7 +2369,15 @@ async fn later_clipboard_owner_failure_keeps_the_newer_drawing_diagnostic() {
                 Err("The clipboard owner is unavailable".into())
             })
         },
-        |item, drawing_failed| import_candidate(Default::default(), item, false, drawing_failed),
+        |item, drawing_failed| {
+            import_candidate(
+                Default::default(),
+                item,
+                false,
+                drawing_failed,
+                Default::default(),
+            )
+        },
     )
     .await
     .unwrap_err();

@@ -264,8 +264,16 @@ impl App {
         // its model and tilt turns it, while a flip has no 3D equivalent (a
         // mirrored model would be the other enantiomer), so it skips them.
         let selected = &self.tab.selected;
+        let tilt_line = matches!(
+            transform,
+            editing::Transform::TiltX(_) | editing::Transform::TiltY(_)
+        )
+        .then(|| reshiki::scene::ring_line_atoms(&self.tab.doc, selected))
+        .flatten();
         let ids = match transform {
-            editing::Transform::TiltX(_) | editing::Transform::TiltY(_) => selected.clone(),
+            editing::Transform::TiltX(_) | editing::Transform::TiltY(_) => {
+                tilt_line.clone().unwrap_or_else(|| selected.clone())
+            }
             editing::Transform::Rotate(_) => {
                 reshiki::models3d::without_hidden(&self.tab.doc, selected)
             }
@@ -285,6 +293,12 @@ impl App {
         editing::transform(&mut self.tab.doc, &ids, transform);
         let revision = self.tab.revision;
         self.changed(before);
+        if self.tab.revision != revision
+            && let Some(ids) = tilt_line
+            && reshiki::scene::ring_line_atoms(&self.tab.doc, &self.tab.selected).is_none()
+        {
+            self.set_selection(ids);
+        }
         if self.tab.revision != revision
             && let editing::Transform::Rotate(degrees) = transform
         {
@@ -341,9 +355,15 @@ impl App {
     }
     pub(super) fn delete_bond(&mut self, a: u64, b: u64) {
         let before = self.tab.doc.clone();
-        self.tab.doc.invalidate_chemistry(&[a, b]);
-        self.tab.doc.bonds.retain(|bond| !bond.connects(a, b));
-        reshiki::generic::prune(&mut self.tab.doc);
+        // A Cp ring's line takes its five contacts with it.
+        let removed: Vec<_> = reshiki::scene::ring_contacts(&before, a, b)
+            .into_iter()
+            .flatten()
+            .filter_map(|index| before.bonds.get(index))
+            .map(|bond| (bond.a, bond.b))
+            .chain([(a, b)])
+            .collect();
+        self.tab.doc.delete_bonds(&removed);
         self.tab.selected.clear();
         self.tab.selected_bond = None;
         self.tab

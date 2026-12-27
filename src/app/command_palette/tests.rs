@@ -1121,6 +1121,34 @@ fn double_bond_edits_the_selected_then_the_pointed_bond_or_chooses_the_tool() {
 }
 
 #[test]
+fn a_bond_command_on_a_pointed_cp_line_keeps_its_atoms_from_delete() {
+    // The triple bond has no meaning on the line and only explains it.
+    for name in ["Coordination (dashed) bond", "Triple bond"] {
+        for pointed in [true, false] {
+            let mut app = app();
+            app.tab.doc = Document::default();
+            let doc = &mut app.tab.doc;
+            let (fe, ring) = crate::canvas::add_cp_ring(doc, Point::default());
+            app.tab.keyboard_drawing.leave();
+            if pointed {
+                app.tab.hover = Some((Point::new(0., 85.), app.tab.file_epoch));
+            } else {
+                app.tab.selected = vec![ring[0], fe];
+            }
+            search(&mut app, name);
+            let index = row(&app, name);
+            let _ = app.update(Message::Commands(Action::Run(index)));
+            assert_eq!(app.selected_bond().is_some(), pointed, "{name}");
+            app.tab.hover = None;
+            let _ = app.update(Message::Delete);
+            // Two atoms selected as atoms are still deleted as atoms.
+            let left = (app.tab.doc.atoms.len(), app.tab.doc.bonds.len());
+            assert_eq!(left, if pointed { (6, 5) } else { (4, 3) }, "{name}");
+        }
+    }
+}
+
+#[test]
 fn element_and_group_label_the_target_atom_or_insert_at_the_center() {
     let mut app = app();
     let (a, _) = ethane(&mut app);

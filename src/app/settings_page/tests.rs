@@ -2619,3 +2619,199 @@ async fn local_test_connection_shows_its_result_in_settings() {
                 && node.value.as_deref() == Some(success))
     );
 }
+
+#[test]
+fn dative_bonds_setting_defaults_persists_searches_and_restores() {
+    use reshiki::document::Point;
+
+    let legacy: Settings = serde_json::from_str(r#"{"mode":"dark","smart_guides":false}"#).unwrap();
+    assert!(!legacy.dative_arrows);
+    assert!(!legacy.smart_guides);
+
+    let mut app = app();
+    assert!(!app.appearance.dative_arrows);
+    assert!(app.at_defaults(Section::Drawing));
+
+    let donor = app.tab.doc.add_atom("O", Point::default());
+    let metal = app.tab.doc.add_atom("Fe", Point::new(50., 0.));
+    app.tab.doc.atom_mut(donor).unwrap().charge = -1;
+    app.tab.doc.atom_mut(donor).unwrap().display.hide_charge = true;
+    app.tab.doc.atom_mut(metal).unwrap().charge = 3;
+    app.tab.doc.atom_mut(metal).unwrap().display.hide_charge = true;
+    app.tab.doc.add_bond(donor, metal, 5, "plain");
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+
+    // Opening Settings and changing the default must not edit the drawing.
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Drawing))));
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+
+    let _ = app.update(Message::Settings(Action::DativeArrows(true)));
+    assert!(app.appearance.dative_arrows);
+    assert!(!app.at_defaults(Section::Drawing));
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.revision, revision);
+    assert!(!app.tab.history.can_undo());
+
+    let saved = serde_json::to_vec(&app.appearance).unwrap();
+    assert!(
+        serde_json::from_slice::<Settings>(&saved)
+            .unwrap()
+            .dative_arrows
+    );
+
+    for query in [
+        "dative",
+        "dative bonds",
+        "solid line",
+        "arrow",
+        "coordination",
+        "smiles",
+    ] {
+        let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        let matches = app
+            .settings_groups(Section::Drawing)
+            .into_iter()
+            .any(|(title, items)| {
+                items.iter().any(|item| {
+                    item.name == "Dative bonds" && found(&words, Section::Drawing, title, item)
+                })
+            });
+        assert!(matches, "query {query} missed Dative bonds");
+    }
+
+    let _ = app.update(Message::Settings(Action::Restore(Section::Drawing)));
+    assert!(!app.appearance.dative_arrows);
+    assert!(app.at_defaults(Section::Drawing));
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[test]
+fn apply_dative_style_updates_only_ordinary_visible_dative_bonds_with_undo() {
+    use reshiki::document::Point;
+    use reshiki::models3d::{Display, Model3d, Placed};
+
+    let mut app = app();
+    let doc = &mut app.tab.doc;
+
+    // Complex with ordinary plain, ordinary solid, dashed, projected, and covalent bonds.
+    let metal = doc.add_atom("Fe", Point::new(0., 0.));
+    doc.atom_mut(metal).unwrap().charge = 3;
+    doc.atom_mut(metal).unwrap().display.hide_charge = true;
+    let o_plain = doc.add_atom("O", Point::new(-50., 0.));
+    doc.atom_mut(o_plain).unwrap().charge = -1;
+    doc.atom_mut(o_plain).unwrap().display.hide_charge = true;
+    let o_solid = doc.add_atom("O", Point::new(50., 0.));
+    let o_dashed = doc.add_atom("O", Point::new(0., -50.));
+    let o_proj = doc.add_atom("O", Point::new(0., 50.));
+    let c_cov = doc.add_atom("C", Point::new(-92., 0.));
+    doc.add_bond(o_plain, metal, 5, "plain");
+    let custom_color = reshiki::palette::Color::Custom([32, 80, 145]);
+    let custom_highlight = Some(reshiki::palette::Color::Custom([250, 220, 80]));
+    {
+        let bond = doc
+            .bonds
+            .iter_mut()
+            .find(|b| b.a == o_plain && b.b == metal)
+            .unwrap();
+        bond.color = custom_color;
+        bond.highlight = custom_highlight;
+    }
+    doc.add_bond(o_solid, metal, 5, "solid");
+    doc.add_bond(o_dashed, metal, 5, "dashed");
+    doc.add_bond(o_proj, metal, 5, "wedge");
+    doc.bonds
+        .iter_mut()
+        .find(|b| b.a == o_proj && b.b == metal)
+        .unwrap()
+        .projection = true;
+    doc.add_bond(c_cov, o_plain, 1, "plain");
+
+    // Grouped η⁵-Cp ring (five plain dative contacts painted as one centre line).
+    crate::canvas::add_cp_ring(doc, Point::new(260., 0.));
+    assert_eq!(reshiki::scene::contact_starts(doc).len(), 5);
+
+    // Multi-centre attachment contacts (plain and solid must stay untouched).
+    let attach_a = doc.add_atom("C", Point::new(560., 0.));
+    let attach_b = doc.add_atom("C", Point::new(602., 0.));
+    doc.add_bond(attach_a, attach_b, 2, "plain");
+    let attach_center = reshiki::attachments::add(
+        doc,
+        &[attach_a, attach_b],
+        reshiki::attachments::Kind::MultiCenter,
+    )
+    .unwrap();
+    let attach_metal = doc.add_atom("Pd", Point::new(581., 50.));
+    doc.add_bond(attach_center, attach_metal, 5, "plain");
+    let attach_metal_solid = doc.add_atom("Pt", Point::new(581., -50.));
+    doc.add_bond(attach_center, attach_metal_solid, 5, "solid");
+
+    // Hidden dative bond (atoms shown only as a 3D model).
+    let h_donor = doc.add_atom("N", Point::new(420., 0.));
+    let h_metal = doc.add_atom("Co", Point::new(470., 0.));
+    doc.add_bond(h_donor, h_metal, 5, "plain");
+    let mut model = Model3d::new(
+        doc,
+        vec![
+            Placed {
+                id: h_donor,
+                xyz: [0., 0., 0.],
+            },
+            Placed {
+                id: h_metal,
+                xyz: [2., 0., 0.],
+            },
+        ],
+        vec![],
+        Default::default(),
+    );
+    model.display = Display::ThreeD;
+    doc.models.push(model);
+
+    // Comparing every bond also checks colors, highlights, projections, grouped
+    // contacts, attachment bonds, and bonds hidden behind the model.
+    let original = app.tab.doc.clone();
+    let expected = |display: &str| {
+        let mut bonds = original.bonds.clone();
+        for donor in [o_plain, o_solid] {
+            let i = original.bond_position(donor, metal).unwrap();
+            bonds[i].display = display.into();
+        }
+        bonds
+    };
+    assert_eq!(ordinary_dative_bonds(&app.tab.doc, false).len(), 1);
+    let _ = app.update(Message::Settings(Action::ApplyDativeStyle));
+    assert_eq!(app.tab.doc.bonds, expected("solid"));
+    assert!(app.tab.doc.atom(metal).unwrap().display.hide_charge);
+    assert!(app.tab.doc.atom(o_plain).unwrap().display.hide_charge);
+    assert!(app.tab.history.can_undo());
+
+    // Applying again when nothing differs is a no-op.
+    let after_solid = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    let _ = app.update(Message::Settings(Action::ApplyDativeStyle));
+    assert_eq!(app.tab.doc, after_solid);
+    assert_eq!(app.tab.revision, revision);
+
+    // Undo / Redo round-trip cleanly.
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, original);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, after_solid);
+
+    // Switching to Arrow leaves the drawing alone until Apply to drawing is clicked.
+    let _ = app.update(Message::Settings(Action::DativeArrows(true)));
+    assert_eq!(app.tab.doc, after_solid);
+    assert_eq!(ordinary_dative_bonds(&app.tab.doc, true).len(), 2);
+
+    let _ = app.update(Message::Settings(Action::ApplyDativeStyle));
+    assert_eq!(app.tab.doc.bonds, expected("plain"));
+    assert!(app.tab.doc.atom(metal).unwrap().display.hide_charge);
+    assert!(app.tab.doc.atom(o_plain).unwrap().display.hide_charge);
+
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, after_solid);
+}

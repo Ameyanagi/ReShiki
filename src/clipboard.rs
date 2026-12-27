@@ -1,6 +1,7 @@
 //! Explicit native Copy/Paste with editable and image representations.
 pub mod libreoffice;
 use crate::{
+    chemistry::document::DrawingOptions,
     document::Document,
     editing,
     engine::{LocalEngine, Request},
@@ -910,11 +911,20 @@ pub async fn paste_with_warnings(
     engine: LocalEngine,
     image_only: bool,
 ) -> Result<PasteOutcome, String> {
+    paste_with_options(engine, image_only, Default::default()).await
+}
+
+/// [`paste_with_warnings`] with the depiction preferences for new structures.
+pub async fn paste_with_options(
+    engine: LocalEngine,
+    image_only: bool,
+    options: DrawingOptions,
+) -> Result<PasteOutcome, String> {
     #[cfg(target_os = "macos")]
-    let result = macos::paste(engine, image_only, worker_reply).await?;
+    let result = macos::paste(engine, image_only, options, worker_reply).await?;
     #[cfg(not(target_os = "macos"))]
     let result = read_candidates(image_only, read_packet, move |item, drawing_failed| {
-        import_candidate(engine.clone(), item, image_only, drawing_failed)
+        import_candidate(engine.clone(), item, image_only, drawing_failed, options)
     })
     .await?;
     result.ok_or_else(|| {
@@ -1142,7 +1152,13 @@ async fn paste_packet_with_warnings(
             }))
         },
         move |item, drawing_failed| {
-            import_candidate(engine.clone(), item, image_only, drawing_failed)
+            import_candidate(
+                engine.clone(),
+                item,
+                image_only,
+                drawing_failed,
+                Default::default(),
+            )
         },
     )
     .await?
@@ -1162,7 +1178,7 @@ async fn paste_representation(
     item: Representation,
     image_only: bool,
 ) -> Result<PasteOutcome, String> {
-    import_candidate(engine, item, image_only, false)
+    import_candidate(engine, item, image_only, false, Default::default())
         .await
         .result?
         .ok_or_else(|| "The clipboard drawing is empty".into())
@@ -1173,6 +1189,7 @@ async fn import_candidate(
     item: Representation,
     image_only: bool,
     drawing_failed: bool,
+    options: DrawingOptions,
 ) -> Candidate<PasteOutcome> {
     let mut drawing = matches!(
         item.kind.as_str(),
@@ -1183,7 +1200,7 @@ async fn import_candidate(
         let data = item.bytes()?;
         #[cfg(target_os = "macos")]
         if !image_only && item.kind == "public.file-url" {
-            return macos::file(engine, data).await.map(Some);
+            return macos::file(engine, data, options).await.map(Some);
         }
         if item.kind == NATIVE || item.kind == "dev.moruno.drawing" {
             return crate::task::spawn_blocking(move || PasteOutcome::from_native_json(&data))
@@ -1274,7 +1291,7 @@ async fn import_candidate(
                 .into(),
         );
         }
-        let request = if item.kind.contains("cdxml") {
+        let mut request = if item.kind.contains("cdxml") {
             Request::import(
                 "cdxml",
                 std::str::from_utf8(&data).map_err(|_| "Invalid XML text encoding")?,
@@ -1313,6 +1330,7 @@ async fn import_candidate(
             Some("reshiki") => PasteSource::Native,
             _ => PasteSource::Unstyled,
         };
+        request.drawing_options = Some(options);
         let response = engine.request(request).await?;
         let doc = response
             .document

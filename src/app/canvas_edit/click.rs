@@ -131,6 +131,11 @@ impl App {
             .and_then(|index| self.tab.doc.bonds.get(index))
             .cloned();
         if let Some(b) = bond.filter(|_| atom.is_none()) {
+            if let Some(preset) = self.tool.bond_preset()
+                && self.style_ring_line(b.a, b.b, preset)
+            {
+                return;
+            }
             let shift_double = self.tool.bond_preset().is_some_and(|preset| {
                 use reshiki::bonds::BondPreset as P;
                 matches!(

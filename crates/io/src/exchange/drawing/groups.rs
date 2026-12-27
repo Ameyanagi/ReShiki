@@ -72,16 +72,43 @@ fn connected_components(doc: &Document, stereo_edges: Vec<(u64, u64)>) -> Vec<Ha
 }
 
 impl Writer<'_> {
-    pub(super) fn crossings(&mut self, middle: usize) -> Result<()> {
-        let doc = self.doc;
+    pub(super) fn crossings(
+        &mut self,
+        middle: usize,
+        rings: &[crate::attachments::cp::CpRing],
+    ) -> Result<()> {
+        // The painted view retains ordinary bonds in source order, followed by
+        // one centroid line per ring. Only the ordinary bonds have a single
+        // XML node that can be named in another bond's CrossingBonds.
+        let painted;
+        let ordinary;
+        let (doc, nodes) = if rings.is_empty() {
+            (self.doc, self.bond_nodes.as_slice())
+        } else {
+            painted = crate::scene::label_view(self.doc);
+            let contacts: HashSet<_> = rings.iter().flat_map(|r| r.dative_bonds).collect();
+            ordinary = self
+                .bond_nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &n)| (!contacts.contains(&i)).then_some(n))
+                .collect::<Vec<_>>();
+            (painted.as_ref(), ordinary.as_slice())
+        };
         let mut segments = doc
             .bonds
             .iter()
             .enumerate()
             .map(|(i, b)| {
+                let start = if i < nodes.len() {
+                    self.atom(b.a)?
+                } else {
+                    doc.atom(b.a)
+                        .ok_or_else(|| invalid("Missing ring centre"))?
+                };
                 Ok((
                     i,
-                    P::from(self.atom(b.a)?.position),
+                    P::from(start.position),
                     P::from(self.atom(b.b)?.position),
                 ))
             })
@@ -133,19 +160,15 @@ impl Writer<'_> {
                         };
                     in_front.get_mut(under).ok_or(Error::Limit)?.push(over);
                     *incoming.get_mut(over).ok_or(Error::Limit)? += 1;
-                    crossings
-                        .get_mut(i)
-                        .ok_or_else(|| invalid("Missing crossing list"))?
-                        .push(j);
-                    crossings
-                        .get_mut(j)
-                        .ok_or_else(|| invalid("Missing crossing list"))?
-                        .push(i);
+                    if i < nodes.len() && j < nodes.len() {
+                        crossings.get_mut(i).ok_or(Error::Limit)?.push(j);
+                        crossings.get_mut(j).ok_or(Error::Limit)?.push(i);
+                    }
                 }
             }
             active.push((i, a, b));
         }
-        if crossings.iter().all(Vec::is_empty) {
+        if rings.is_empty() && crossings.iter().all(Vec::is_empty) {
             return Ok(());
         }
         let mut ready: BTreeSet<_> = incoming
@@ -183,11 +206,16 @@ impl Writer<'_> {
             }
         }
         for (rank, i) in ordered.into_iter().enumerate() {
-            let n = *self
-                .bond_nodes
-                .get(i)
-                .ok_or_else(|| invalid("Missing crossing node"))?;
-            self.tree.set(n, "Z", (middle + rank).to_string())?;
+            let z = (middle + rank).to_string();
+            let Some(&n) = nodes.get(i) else {
+                let face = rings.get(i - nodes.len()).ok_or(Error::Limit)?;
+                for index in face.dative_bonds {
+                    let node = *self.bond_nodes.get(index).ok_or(Error::Limit)?;
+                    self.tree.set(node, "Z", z.clone())?;
+                }
+                continue;
+            };
+            self.tree.set(n, "Z", z)?;
             let crossing = crossings
                 .get(i)
                 .ok_or_else(|| invalid("Missing crossing list"))?;
@@ -196,8 +224,7 @@ impl Writer<'_> {
                     .iter()
                     .map(|j| {
                         self.tree.value(
-                            *self
-                                .bond_nodes
+                            *nodes
                                 .get(*j)
                                 .ok_or_else(|| invalid("Missing crossing node"))?,
                             "id",

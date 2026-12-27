@@ -207,8 +207,8 @@ impl App {
                     .min(-1)
                     .saturating_sub(1)
             };
-            for bond in &mut self.tab.doc.bonds {
-                if selected.contains(&bond.a) && selected.contains(&bond.b) {
+            for index in self.selected_bonds() {
+                if let Some(bond) = self.tab.doc.bonds.get_mut(index) {
                     bond.z_order = edge;
                 }
             }

@@ -24,10 +24,12 @@ pub use label_halo::{LABEL_HALO_PT, OrbitalHalos, label_halo_radius};
 pub fn orbital_label_halos(doc: &crate::document::Document) -> OrbitalHalos {
     let opacity = crate::rear_opacity::Paint::new(doc);
     let drawn = doc.abbreviation_render_copy();
+    let drawn = crate::scene::label_view(&drawn);
     let doc = drawn.as_ref();
+    let labels = crate::scene::LabelInk::new(doc);
     orbital_halos(doc, &doc.graphics, |atom| {
         if doc.atom_visible(atom.id) && opacity.atom(atom.id) > 0. {
-            crate::scene::atom_label_ink_boxes(atom, doc)
+            labels.ink_boxes(atom)
         } else {
             Vec::new()
         }

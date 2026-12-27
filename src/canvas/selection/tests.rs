@@ -557,3 +557,59 @@ fn an_equipment_piece_keeps_corners_and_rotation_but_not_edges() {
     let selection = SelectionBox::new(&doc, &[a, b], Camera::default(), bounds).unwrap();
     assert!((0..4).any(|i| selection.edge_enabled(i)));
 }
+
+#[test]
+fn cp_centre_line_selection_box_and_rotating_preview_match_whole_ring() {
+    let mut doc = Document::default();
+    let (fe, ring) = crate::canvas::add_cp_ring(&mut doc, World::default());
+    let methyl = doc.add_atom("C", World::new(-75., 0.));
+    doc.add_bond(ring[2], methyl, 1, "plain");
+    let line = [ring[0], fe];
+    let expanded = scene::ring_line_atoms(&doc, &line).unwrap();
+    let camera = Camera::default();
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(800., 600.));
+
+    let line_box = SelectionBox::new(&doc, &line, camera, bounds).unwrap();
+    let full_box = SelectionBox::new(&doc, &expanded, camera, bounds).unwrap();
+    assert_eq!(line_box.corners, full_box.corners);
+    assert_eq!(line_box.pivot, full_box.pivot);
+    assert_eq!(line_box.grips(), full_box.grips());
+    assert_eq!(line_box.edge_grips(), full_box.edge_grips());
+    let (pair_lo, pair_hi) = scene::drawing_selection_bounds(&doc, &line, None).unwrap();
+    assert!(line_box.corners[2].x - line_box.corners[0].x > pair_hi.x - pair_lo.x + 20.);
+
+    // Rotating preview encloses the full rotated ring + metal.
+    let mut preview = doc.clone();
+    rotate(&mut preview, &line, line_box.pivot, 1., 35.);
+    assert_eq!(
+        line_box.rotating_preview(&preview, &line, 35.).corners,
+        full_box.rotating_preview(&preview, &expanded, 35.).corners
+    );
+
+    // Dragging a corner handle on the centre-line selection matches dragging on the whole ring.
+    let start = line_box.corners[2];
+    let end = start.offset(30., 20.);
+    let mut from_line = doc.clone();
+    TransformDrag::new(line_box, Handle::Resize(2), start, &line).apply(&mut from_line, end, false);
+    let mut from_full = doc.clone();
+    TransformDrag::new(full_box, Handle::Resize(2), start, &expanded).apply(
+        &mut from_full,
+        end,
+        false,
+    );
+    assert_eq!(from_line, from_full);
+
+    // Ordinary two-atom bond selections remain unexpanded.
+    let mut ordinary = Document::default();
+    let a = ordinary.add_atom("C", World::new(0., 0.));
+    let b = ordinary.add_atom("C", World::new(42., 0.));
+    let c = ordinary.add_atom("C", World::new(120., 0.));
+    ordinary.add_bond(a, b, 1, "plain");
+    ordinary.add_bond(b, c, 1, "plain");
+    let pair_box = SelectionBox::new(&ordinary, &[a, b], camera, bounds).unwrap();
+    let (lo, hi) = scene::drawing_selection_bounds(&ordinary, &[a, b], None).unwrap();
+    assert_eq!(
+        pair_box.corners,
+        [lo, World::new(hi.x, lo.y), hi, World::new(lo.x, hi.y)]
+    );
+}

@@ -1712,6 +1712,87 @@ fn matching_dative_click_swaps_direction_like_reverse_bonds_in_one_undo_step() {
 }
 
 #[test]
+fn a_cp_ring_line_is_edited_as_one_contact() {
+    use reshiki::bonds::BondPreset;
+    use reshiki::scene::ring_contacts;
+    use reshiki::typography::StyleChange;
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::default();
+    let doc = &mut app.tab.doc;
+    let (fe, ring) = crate::canvas::add_cp_ring(doc, Point::default());
+    let original = doc.clone();
+    let line = Point::new(0., 85.);
+    let contacts = |app: &App| ring_contacts(&app.tab.doc, ring[0], fe);
+    assert!(contacts(&app).is_some());
+    // Styles without a meaning here leave the line and explain it.
+    for tool in [
+        Tool::Bond(2),
+        Tool::Bond(3),
+        Tool::Wedge,
+        Tool::StyledBond(BondPreset::Bold),
+    ] {
+        app.tool = tool;
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        assert_eq!(app.tab.doc.bonds, original.bonds, "{tool:?}");
+        assert!(!app.error && app.status.contains("five contacts"));
+    }
+    // Matching clicks never swap ring and metal.
+    for tool in [Tool::Bond(1), Tool::StyledBond(BondPreset::Dative)] {
+        app.tool = tool;
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        assert_eq!(app.tab.doc.bonds, original.bonds, "{tool:?}");
+    }
+    assert!(!app.tab.history.can_undo());
+    app.tool = Tool::StyledBond(BondPreset::Dashed);
+    for _ in 0..2 {
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        let bonds = contacts(&app).unwrap();
+        assert!(bonds.iter().all(|&i| {
+            let bond = &app.tab.doc.bonds[i];
+            bond.display == "dashed" && bond.is_dative() && bond.b == fe
+        }));
+    }
+    let _ = app.update(Message::BondColor("#205091".into()));
+    let _ = app.update(Message::ApplyBondColor);
+    let blue = reshiki::palette::Color::Custom([0x20, 0x50, 0x91]);
+    assert!(app.tab.doc.bonds[contacts(&app).unwrap()[4]].color == blue);
+    let red = reshiki::palette::Color::Custom([200, 20, 20]);
+    let _ = app.update(Message::TextStyle(StyleChange::Color(red)));
+    assert!(contacts(&app).is_some());
+    let _ = app.update(Message::BondDepth(true));
+    assert!(contacts(&app).is_some());
+    let _ = app.update(Message::ReverseBonds);
+    let bond = &app.tab.doc.bonds[contacts(&app).unwrap()[4]];
+    assert!(bond.color == red && bond.z_order > 0);
+    // A larger selection still edits the whole line.
+    let other = app.tab.doc.add_atom("Cl", Point::new(0., 200.));
+    app.tab.doc.add_bond(other, fe, 5, "plain");
+    app.set_selection(vec![ring[0], fe, other]);
+    for preset in [BondPreset::Dashed, BondPreset::SolidDative] {
+        let _ = app.update(Message::ApplyBondPreset(preset));
+        let bonds = contacts(&app).unwrap();
+        for bond in bonds.map(|i| &app.tab.doc.bonds[i]) {
+            assert_eq!(BondPreset::of(bond), Some(preset));
+        }
+    }
+    let _ = app.update(Message::ApplyBondColor);
+    assert!(contacts(&app).is_some());
+    let _ = app.update(Message::BondDepth(false));
+    assert!(contacts(&app).is_some());
+    app.tab.doc.delete(&[other]);
+    app.set_selection(vec![]);
+    app.tool = Tool::StyledBond(BondPreset::Dashed);
+    let _ = app.update(Message::Canvas(Edit::Click(line)));
+    assert!(app.selected_bond().is_some());
+    let _ = app.update(Message::Shortcut(shortcuts::Action::DeleteKey));
+    assert_eq!((app.tab.doc.bonds.len(), app.tab.doc.atoms.len()), (5, 6));
+    while app.tab.history.can_undo() {
+        let _ = app.update(Message::Undo);
+    }
+    assert_eq!(app.tab.doc.bonds, original.bonds);
+}
+
+#[test]
 fn matching_dative_click_invalidates_computed_chemistry_like_reverse_bonds() {
     use reshiki::bonds::BondPreset;
     let (mut clicked, donor, acceptor, midpoint) = dative_click_fixture();

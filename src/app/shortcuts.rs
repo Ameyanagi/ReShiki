@@ -9,6 +9,7 @@ use reshiki::{
     document::{Document, Point},
     editing::{self, Arrange, Transform},
     hotkeys,
+    scene::ring_contacts,
 };
 
 #[cfg(test)]
@@ -603,7 +604,10 @@ impl App {
                         selected,
                         "All selected contacts already exist".into(),
                     )),
-                    Ok(outcome) => {
+                    Ok(mut outcome) => {
+                        if self.appearance.dative_arrows {
+                            joining::show_new_contacts_as_arrows(doc, &mut outcome.document);
+                        }
                         let mut status =
                             format!("Coordinated {}", contacts_text(doc, &outcome.added));
                         if !outcome.skipped.is_empty() {
@@ -844,11 +848,22 @@ impl App {
         if key == "a" && !explicit && !pointed && self.aromatic_display_selection() {
             return self.update(Message::AromaticDisplay);
         }
+        // A key on a Cp ring's line picks the line. Its two end atoms, already
+        // selected as atoms, stay an ordinary selection.
+        let ring_line = bond
+            .filter(|&(a, b)| {
+                let atoms = matches!(*self.tab.selected.as_slice(),
+                    [x, y] if (x, y) == (a, b) || (x, y) == (b, a));
+                (pointed || !atoms || self.selected_bond().is_some())
+                    && ring_contacts(&self.tab.doc, a, b).is_some()
+            })
+            .map(|bond| (bond, self.tab.file_epoch));
         if key == "g" {
             if let Some(id) = atom {
                 self.edit(crate::canvas::Edit::Select(vec![id]));
             } else if let Some((a, b)) = bond {
                 self.edit(crate::canvas::Edit::Select(vec![a, b]));
+                self.tab.selected_bond = ring_line;
             }
             return Task::none();
         }
@@ -881,6 +896,7 @@ impl App {
                 }
             } else if let Some((a, b)) = bond {
                 self.edit(crate::canvas::Edit::Select(vec![a, b]));
+                self.tab.selected_bond = ring_line;
             }
             return self.update(Message::Inspector(InspectorTab::Properties));
         }
@@ -895,6 +911,10 @@ impl App {
                 {
                     self.status = "Expand the abbreviation before changing its bonds".into();
                     self.error = true;
+                    return Task::none();
+                }
+                if self.style_ring_line(a, b, preset) {
+                    self.tab.selected_bond = ring_line;
                     return Task::none();
                 }
                 self.tab.selected = vec![a, b];
@@ -918,25 +938,22 @@ impl App {
                 self.commit_hotkey(result, &format!("{preset} bond"));
                 return Task::none();
             }
-            let position = match key {
-                "l" => Some(DoublePosition::Left),
-                "c" => Some(DoublePosition::Center),
-                "r" => Some(DoublePosition::Right),
+            let message = match key {
+                "l" => Some(Message::BondPosition(DoublePosition::Left)),
+                "c" => Some(Message::BondPosition(DoublePosition::Center)),
+                "r" => Some(Message::BondPosition(DoublePosition::Right)),
+                "f" => Some(Message::BondDepth(true)),
                 _ => None,
             };
-            if let Some(position) = position {
+            if let Some(message) = message {
                 self.tab.selected = vec![a, b];
+                if ring_line.is_some() {
+                    self.tab.selected_bond = ring_line;
+                }
                 self.tab
                     .key_object
                     .refresh(&self.tab.doc, &self.tab.selected);
-                return self.update(Message::BondPosition(position));
-            }
-            if key == "f" {
-                self.tab.selected = vec![a, b];
-                self.tab
-                    .key_object
-                    .refresh(&self.tab.doc, &self.tab.selected);
-                return self.update(Message::BondDepth(true));
+                return self.update(message);
             }
         }
         let start = atom

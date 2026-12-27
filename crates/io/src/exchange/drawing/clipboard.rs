@@ -21,14 +21,12 @@ pub fn write(original: &Document) -> Result<(String, Vec<String>)> {
         scope.clear_rear_opacity();
     }
     let mut charges = 0;
+    let hidden = super::ligands::hidden_charges(source);
     let mut variables = 0;
     let mut curves = 0;
     let mut perspective = 0;
     for atom in &mut document.atoms {
-        if atom.charge != 0
-            && atom.display.hide_charge
-            && !super::ligands::hidden_charge(atom, source)
-        {
+        if atom.charge != 0 && atom.display.hide_charge && !hidden.contains(&atom.id) {
             atom.display.hide_charge = false;
             charges += 1;
         }

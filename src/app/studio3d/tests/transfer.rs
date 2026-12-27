@@ -3495,35 +3495,38 @@ fn coordinated_phosphines_count_folded_h_but_keep_drawn_deuterium() {
 }
 
 #[test]
-fn studio_dative_checkbox_sends_a_solid_line_and_leaves_the_alkoxo_single() {
+fn studio_dative_checkbox_uses_the_preferred_style_and_leaves_the_alkoxo_single() {
     use reshiki::bonds::DATIVE;
-    let (mut app, _) = App::new();
-    let _ = app.studio3d_action(Action::OpenNewTab);
-    let tab = app.tab.studio3d.as_mut().unwrap();
-    let s = &mut tab.structure;
-    let lu = s.add_atom("Lu", [0.; 3], None);
-    let p = s
-        .attach_fragment_at(None, [2.8, 0., 0.], super::FragmentKind::PMe3)
-        .0;
-    s.set_bond_order(lu, p, 1);
-    let o = s.add_atom("O", [-2., 0., 0.], Some(lu));
-    s.add_atom("C", [-3.2, 0.8, 0.], Some(o));
-    tab.selection = vec![lu, p];
-    let _ = app.studio3d_action(Action::SetSelectedBond(DATIVE));
-    let _ = app.studio3d_action(Action::AddHydrogens);
-    let _ = app.studio3d_action(Action::SendTo2d);
-    assert!(!app.error, "{}", app.status);
-    let doc = &app.tab.doc;
-    let id = |element| doc.atoms.iter().find(|a| a.element == element).unwrap().id;
-    let (lu, p, o) = (id("Lu"), id("P"), id("O"));
-    let contact = doc.bond_between(lu, p).unwrap().1;
-    assert_eq!((contact.a, contact.b, contact.order), (p, lu, DATIVE));
-    assert_eq!(contact.display, "solid");
-    assert!(!contact.projection);
-    assert_eq!(doc.bond_between(lu, o).unwrap().1.order, 1);
-    assert_eq!(doc.models[0].hydrogens.len(), 12);
-    assert_only_methyl_hydrogens(doc);
-    doc.validate().unwrap();
+    for (arrows, display) in [(false, "solid"), (true, "plain")] {
+        let (mut app, _) = App::new();
+        app.appearance.dative_arrows = arrows;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab.studio3d.as_mut().unwrap();
+        let s = &mut tab.structure;
+        let lu = s.add_atom("Lu", [0.; 3], None);
+        let p = s
+            .attach_fragment_at(None, [2.8, 0., 0.], super::FragmentKind::PMe3)
+            .0;
+        s.set_bond_order(lu, p, 1);
+        let o = s.add_atom("O", [-2., 0., 0.], Some(lu));
+        s.add_atom("C", [-3.2, 0.8, 0.], Some(o));
+        tab.selection = vec![lu, p];
+        let _ = app.studio3d_action(Action::SetSelectedBond(DATIVE));
+        let _ = app.studio3d_action(Action::AddHydrogens);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = &app.tab.doc;
+        let id = |element| doc.atoms.iter().find(|a| a.element == element).unwrap().id;
+        let (lu, p, o) = (id("Lu"), id("P"), id("O"));
+        let contact = doc.bond_between(lu, p).unwrap().1;
+        assert_eq!((contact.a, contact.b, contact.order), (p, lu, DATIVE));
+        assert_eq!(contact.display, display);
+        assert!(!contact.projection);
+        assert_eq!(doc.bond_between(lu, o).unwrap().1.order, 1);
+        assert_eq!(doc.models[0].hydrogens.len(), 12);
+        assert_only_methyl_hydrogens(doc);
+        doc.validate().unwrap();
+    }
 }
 
 #[tokio::test]

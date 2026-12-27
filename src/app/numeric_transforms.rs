@@ -380,7 +380,8 @@ fn transform_candidate(
     input: &str,
     lock: bool,
 ) -> Result<Option<String>, String> {
-    let ids = document.expand_abbreviation_selection(selected);
+    let line = reshiki::scene::ring_line_atoms(document, selected);
+    let ids = document.expand_abbreviation_selection(line.as_deref().unwrap_or(selected));
     let lock = proportions_locked(document, &ids, lock);
     if reshiki::scene::selection_bounds(document, &ids).is_none() {
         return Err("Select objects to transform".into());
@@ -551,7 +552,9 @@ impl App {
     // Chemistry checks can refresh hydrogen/CIP labels without a revision or
     // Undo entry. Refresh untouched readouts without discarding typed values.
     pub(super) fn refresh_numeric_dimensions(&mut self) {
-        let (width, height) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+        let line = reshiki::scene::ring_line_atoms(&self.tab.doc, &self.tab.selected);
+        let ids = line.as_deref().unwrap_or(&self.tab.selected);
+        let (width, height) = reshiki::scene::selection_bounds(&self.tab.doc, ids)
             .map(|(lo, hi)| {
                 let scale = self.tab.doc.drawing_style.points_per_world();
                 (
@@ -590,6 +593,7 @@ impl App {
         } else {
             self.tab.selected.clone()
         };
+        let selected = reshiki::scene::ring_line_atoms(&source, &selected).unwrap_or(selected);
         let mut document = source.clone();
         let mut notes = vec![];
         for &field in fields {
@@ -646,6 +650,11 @@ impl App {
     /// Applies `fields`; with `keep`, values typed in other fields stay for
     /// their own Enter or Apply.
     fn apply_numeric_transforms(&mut self, fields: &[Field], keep: bool) {
+        let tilt_line = fields
+            .iter()
+            .any(|field| matches!(field, Field::TiltX | Field::TiltY))
+            .then(|| reshiki::scene::ring_line_atoms(&self.tab.doc, &self.tab.selected))
+            .flatten();
         match self.numeric_transform_candidate(fields) {
             Ok((document, notes)) => {
                 if document.is_some() && !self.finish_inline(true) {
@@ -668,7 +677,15 @@ impl App {
                 };
                 if let Some(document) = document {
                     let before = std::mem::replace(&mut self.tab.doc, document);
+                    let revision = self.tab.revision;
                     self.changed(before);
+                    if self.tab.revision != revision
+                        && let Some(ids) = tilt_line
+                        && reshiki::scene::ring_line_atoms(&self.tab.doc, &self.tab.selected)
+                            .is_none()
+                    {
+                        self.set_selection(ids);
+                    }
                 }
                 // Show size notes after the commit sets its status.
                 if !notes.is_empty() && !self.error {

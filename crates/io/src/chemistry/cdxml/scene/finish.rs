@@ -229,6 +229,7 @@ impl CdxmlScene {
                 // kekulization may choose the opposite, equivalent assignment.
                 bond.order = old.order;
             }
+            bond.stereo_authoritative = old.stereo_authoritative;
             bond.display = old.display;
             // Aromatic import uses a narrower rule than bonds::dative_projects.
             if bond.order == 4 && matches!(bond.display.as_str(), "bold" | "wedge")

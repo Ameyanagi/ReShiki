@@ -844,7 +844,7 @@ impl App {
                         return Task::none();
                     }
                     let engine = self.engine.clone();
-                    let options = (&self.tab.doc.drawing_style).into();
+                    let options = self.drawing_options();
                     let canvas_theme = self.tab.doc.canvas_theme;
                     let skipped = unsupported(&paths);
                     let load = async move {
@@ -996,7 +996,7 @@ impl App {
                             into_tab: ticket.into_tab,
                             ..self.import_ticket()
                         };
-                        let options = (&self.tab.doc.drawing_style).into();
+                        let options = self.drawing_options();
                         let canvas_theme = self.tab.doc.canvas_theme;
                         let skipped = unsupported(&paths);
                         files.retain(|file| insert.contains(&file.path));

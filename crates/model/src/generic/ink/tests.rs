@@ -200,7 +200,9 @@ fn generated_paint_bounds_contain_extreme_highlights_and_joined_bonds() {
                 );
             };
             for a in &shown.atoms {
-                if let Some((a, z)) = crate::highlights::atom_bounds(&shown, a) {
+                if let Some((a, z)) =
+                    crate::highlights::atom_bounds(&crate::scene::LabelInk::new(&shown), a)
+                {
                     contains(a);
                     contains(z);
                 }

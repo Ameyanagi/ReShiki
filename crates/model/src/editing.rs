@@ -137,10 +137,16 @@ pub(crate) fn selection_with_diagrams(
     part
 }
 
+/// A table carries its contents and a painted ring line carries its entire ligand.
+fn transform_ids(doc: &Document, ids: &[u64]) -> Vec<u64> {
+    crate::scene::ring_line_atoms(doc, ids)
+        .unwrap_or_else(|| crate::graphics::table::with_contents(doc, ids))
+}
+
 /// The IDs covered by `ids` after table, generic, attachment and abbreviation
 /// expansion, matching [`selection`] without cloning the drawing.
 pub fn selection_ids(doc: &Document, ids: &[u64]) -> Vec<u64> {
-    let ids = crate::graphics::table::with_contents(doc, ids);
+    let ids = transform_ids(doc, ids);
     let ids = crate::generic::selection(doc, &ids);
     let ids = crate::attachments::selection(doc, &ids);
     doc.expand_abbreviation_selection(&ids)
@@ -177,7 +183,9 @@ fn selection_part(doc: &Document, ids: &[u64]) -> Document {
     if !removed.is_empty() {
         // Deletion records crystal bond provenance and can shorten live links.
         // Test the original links against the same set used for removal.
+        let rings = crate::scene::painted_rings(doc);
         let removed = part.delete_preserving_layout(&removed);
+        crate::scene::keep_released_rings(&mut part, &rings);
         part.models = doc
             .models
             .iter()
@@ -1044,7 +1052,7 @@ pub fn center(doc: &Document, ids: &[u64]) -> Point {
 }
 
 pub fn transform(doc: &mut Document, ids: &[u64], transform: Transform) {
-    let ids = crate::graphics::table::with_contents(doc, ids);
+    let ids = transform_ids(doc, ids);
     let ids = ids.as_slice();
     if let Transform::TiltX(degrees) | Transform::TiltY(degrees) = transform {
         crate::projection::tilt(doc, ids, degrees, matches!(transform, Transform::TiltX(_)));
@@ -1086,7 +1094,7 @@ pub fn transform(doc: &mut Document, ids: &[u64], transform: Transform) {
 
 /// Uniform, orientation-preserving transform used by the selection handles.
 pub fn transform_about(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32, degrees: f32) {
-    let ids = crate::graphics::table::with_contents(doc, ids);
+    let ids = transform_ids(doc, ids);
     let ids = ids.as_slice();
     if !scale.is_finite()
         || scale <= 0.0
@@ -1247,7 +1255,7 @@ fn transform_hydrogen_positions(doc: &mut Document, ids: &[u64], vector: impl Fn
 /// Stretch the drawing in its plane without reflecting atoms or resizing text.
 /// Projection depth stays unchanged: this changes X/Y, not the Z axis.
 pub fn scale_axes_about(doc: &mut Document, ids: &[u64], pivot: Point, x: f32, y: f32) {
-    let ids = crate::graphics::table::with_contents(doc, ids);
+    let ids = transform_ids(doc, ids);
     let ids = ids.as_slice();
     if !x.is_finite()
         || !y.is_finite()
@@ -1728,12 +1736,14 @@ pub fn nearest_bond_where(
         .map(|atom| (atom.id, atom.position))
         .collect();
     let two_sided = doc.abbreviations.iter().any(|group| group.exit.is_some());
+    let grouped = crate::scene::contact_starts(doc);
     doc.bonds
         .iter()
         .enumerate()
         .filter_map(|(i, b)| {
             let (a_id, z_id) = (b.a, b.b);
             let (a, z) = (*positions.get(&a_id)?, *positions.get(&z_id)?);
+            let a = grouped.get(&i).copied().unwrap_or(a);
             if !cells.contains(a_id, p) {
                 return None;
             }

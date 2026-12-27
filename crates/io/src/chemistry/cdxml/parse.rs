@@ -347,6 +347,7 @@ fn fragment(node: Node<'_, '_>, bond_length: f64) -> Result<Fragment> {
         }
     }
     let mut pairs = HashSet::new();
+    let mut authoritative = Vec::new();
     for child in node.children().filter(|n| n.has_tag_name("b")) {
         let endpoint = |name| -> Result<usize> {
             let id = u32::try_from(integer(child, name, 0)?)
@@ -401,6 +402,7 @@ fn fragment(node: Node<'_, '_>, bond_length: f64) -> Result<Fragment> {
             order,
             aromatic,
         });
+        authoritative.push(super::bonds::unspecified_stereo(child));
         result.bond_ids.push(id(child)?);
         result.directions.push(direction);
         result.bond_cfg.push(cfg);
@@ -476,6 +478,6 @@ fn fragment(node: Node<'_, '_>, bond_length: f64) -> Result<Fragment> {
             }
         }
     }
-    stereo::finish(&mut result)?;
+    stereo::finish(&mut result, &authoritative)?;
     Ok(result)
 }

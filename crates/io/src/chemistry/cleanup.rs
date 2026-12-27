@@ -391,12 +391,71 @@ impl Part {
     }
 }
 
-/// The median bond length; a stretched bond does not change it.
-fn median_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
-    let mut lengths: Vec<_> = state
-        .graph
-        .bonds
+/// The bond length of a coordinated Cp ring, in layout units. A projected ring
+/// shortens every edge except the one across its axis.
+fn ring_bond(doc: &Document) -> Option<f64> {
+    let longest = |ring: [u64; 5]| {
+        let points: Vec<_> = ring
+            .iter()
+            .filter_map(|&id| Some(doc.atom(id)?.position))
+            .collect();
+        points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(a, b)| f64::from(a.distance(*b)) / molecular::WORLD_PER_DEPICT_UNIT)
+            .max_by(f64::total_cmp)
+    };
+    // A stretched atom in one ring does not enlarge a sandwich.
+    crate::attachments::cp::recognize(doc)
         .iter()
+        .filter_map(|cp| longest(cp.ring))
+        .min_by(f64::total_cmp)
+}
+
+/// The median bond length; a stretched bond does not change it. The longer
+/// contacts of a coordination centre count only when there are no other bonds.
+fn median_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
+    median_ligand_bond(state, points).or_else(|| median_length(state.graph.bonds.iter(), points))
+}
+
+/// The median length of the bonds outside the metal centres that
+/// `coordination::layout` spreads out: a dative contact and 4 or 6 in all.
+fn median_ligand_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
+    let bonds = &state.graph.bonds;
+    let mut centres = HashMap::new();
+    for i in bonds
+        .iter()
+        .filter(|b| b.order == 5)
+        .flat_map(|b| [b.a, b.b])
+    {
+        let metal = state.graph.atoms.get(i).is_some_and(|atom| {
+            super::ELEMENTS
+                .get(usize::from(atom.atomic_number))
+                .is_some_and(|e| crate::joining::coordination_metal_element(e.symbol))
+        });
+        if metal {
+            centres.insert(i, 0);
+        }
+    }
+    for i in bonds.iter().flat_map(|b| [b.a, b.b]) {
+        if let Some(contacts) = centres.get_mut(&i) {
+            *contacts += 1;
+        }
+    }
+    centres.retain(|_, contacts| matches!(contacts, 4 | 6));
+    median_length(
+        bonds
+            .iter()
+            .filter(|b| !centres.contains_key(&b.a) && !centres.contains_key(&b.b)),
+        points,
+    )
+}
+
+fn median_length<'a>(
+    bonds: impl Iterator<Item = &'a super::graph::Bond>,
+    points: &[Point3],
+) -> Option<f64> {
+    let mut lengths: Vec<_> = bonds
         .filter_map(|b| {
             let (a, b) = (points.get(b.a)?, points.get(b.b)?);
             Some((b.x - a.x).hypot(b.y - a.y))
@@ -494,20 +553,68 @@ impl Prepared {
                 &mut layout,
                 &part.fixed,
             );
+            // Rebuild the coordination sphere after median-length normalization.
+            // A collapsed set of contacts must not set its own label clearance.
+            let coordinated = refine
+                && part.fixed.is_empty()
+                && self.options.layout == crate::cleanup::Layout::Automatic
+                && part.base.bonds.iter().any(|b| b.is_dative())
+                && !part
+                    .base
+                    .atoms
+                    .iter()
+                    .any(|a| a.depth != 0. || !a.centroid.is_empty())
+                && !part
+                    .base
+                    .bonds
+                    .iter()
+                    .any(|b| b.projection || crate::bonds::is_stereo_marker(&b.display))
+                && {
+                    let mut style = part.base.drawing_style.clone();
+                    // Preserve enlarged ligand skeletons without feeding the
+                    // longer metal contacts back into the next cleanup.
+                    if !self.options.style_bond_length
+                        && let Some(length) = ring_bond(&part.base).or_else(|| {
+                            median_ligand_bond(&part.molecule.state, &part.molecule.positions)
+                        })
+                    {
+                        style.bond_length_world = style
+                            .bond_length_world
+                            .max((length * molecular::WORLD_PER_DEPICT_UNIT) as f32);
+                    }
+                    // Draw every ligand at the size used around the metal.
+                    let scale = f64::from(style.bond_length_world)
+                        / (part.bond_length * molecular::WORLD_PER_DEPICT_UNIT);
+                    let mut spread = layout.clone();
+                    for point in &mut spread {
+                        point.x *= scale;
+                        point.y *= scale;
+                    }
+                    let done = crate::engine::coordination_layout::refine(
+                        &part.molecule.state,
+                        &mut spread,
+                        &style,
+                    )
+                    .is_some();
+                    if done {
+                        layout = spread;
+                    }
+                    done
+                };
             numeric::orient(
                 &part.molecule.positions,
                 &mut layout,
                 &part.fixed,
                 self.options.orientation() == Orientation::Keep,
             )?;
-            let free = part.fixed.is_empty() && refine;
+            let free = part.fixed.is_empty() && refine && !coordinated;
             // Keep and Free stand six-membered rings upright, like a new
             // depiction; upright rings set the orientation, so straightening
             // the rest would only tilt them. IUPAC sets its own rotation.
             let upright = free
                 && self.options.orientation() != Orientation::Iupac
                 && super::layout_refinement::upright_rings(&part.molecule.state, &mut layout);
-            if part.fixed.len() < 2 && refine && !upright {
+            if part.fixed.len() < 2 && refine && !upright && !coordinated {
                 let pivot = part.fixed.keys().next().copied();
                 super::layout_refinement::straighten(&part.molecule.state, &mut layout, pivot);
             }

@@ -851,7 +851,7 @@ impl App {
                 self.tab.naming.preview = None;
                 self.tab.naming.candidates.clear();
                 let engine = self.engine.clone();
-                let options = (&self.tab.doc.drawing_style).into();
+                let options = self.drawing_options();
                 return Task::perform(
                     resolve_preview(engine, name, cancel, options),
                     move |result| Message::Naming(Action::Finished(ticket, Box::new(result))),
@@ -898,7 +898,7 @@ impl App {
                 };
                 let ticket = self.naming_preview_ticket();
                 let engine = self.engine.clone();
-                let options = (&self.tab.doc.drawing_style).into();
+                let options = self.drawing_options();
                 return Task::perform(
                     async move {
                         prepare_preview(engine, record, smiles, options)

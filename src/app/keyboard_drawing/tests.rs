@@ -1462,6 +1462,29 @@ fn marked_coordination_is_explicit_and_preserves_ordinary_connect_checks() {
 }
 
 #[test]
+fn marked_coordination_draws_the_preferred_dative_style() {
+    for (arrows, display) in [(false, "solid"), (true, "plain")] {
+        let mut app = app();
+        app.appearance.dative_arrows = arrows;
+        let metal = app.tab.doc.add_atom("Co", Point::default());
+        app.tab.doc.atom_mut(metal).unwrap().charge = 3;
+        let donor = app.tab.doc.add_atom("N", Point::new(40., 0.));
+        app.tab.doc.atom_mut(donor).unwrap().explicit_h = 3;
+        app.tab
+            .keyboard_drawing
+            .set_target(Target::Atom(donor), &app.tab.doc);
+        let _ = app.keyboard_drawing_action(Action::Mark);
+        app.tab
+            .keyboard_drawing
+            .set_target(Target::Atom(metal), &app.tab.doc);
+        let _ = app.keyboard_context_key("}");
+        assert!(!app.error, "{}", app.status);
+        let (_, contact) = app.tab.doc.bond_between(donor, metal).unwrap();
+        assert_eq!((contact.order, contact.display.as_str()), (5, display));
+    }
+}
+
+#[test]
 fn repeated_marked_coordination_reports_duplicate_without_another_history_frame() {
     let mut app = app();
     let metal = app.tab.doc.add_atom("Co", Point::default());

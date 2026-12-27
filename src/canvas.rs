@@ -1473,7 +1473,7 @@ pub(crate) fn select_drag(
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::profile_animation_gesture;
+pub(crate) use tests::{add_cp_ring, profile_animation_gesture};
 
 #[cfg(test)]
 pub(crate) fn measure_referenced_profile_drag(doc: &Document, id: u64) -> bool {

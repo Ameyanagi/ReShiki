@@ -145,7 +145,8 @@ Styled metal contacts are also retained when chemical normalization would otherw
 | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Cp/arene perspective, aromatic ellipse and attachment targets           | Preserved in the tested desktop round trip.                                                               |
 | Hidden ±1 charge on an aromatic carbon without other marks              | Retained as an invisible attached symbol.                                                                 |
-| Other hidden charge labels                                              | Shown in the external copy; charge values are retained.                                                   |
+| Hidden charges on a metal and its dative donors without other marks     | Retained as invisible attached symbols, including in ferrocene and Fe(acac)₃.                             |
+| Other unsupported hidden charge labels                                  | Shown in the external copy with their original charge values.                                             |
 | R/X and other variable text                                             | Kept as an uninterpreted atom label; variable/query semantics are omitted.                                |
 | ChemDraw 26 groups with numbered attachment points, such as SiMe₃       | Pasted or opened as editable structures; each numbered attachment point becomes an ordinary bond.         |
 | Partial inner-ring curves                                               | Omitted; the underlying bond orders remain.                                                               |

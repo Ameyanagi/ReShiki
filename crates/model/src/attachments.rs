@@ -1,5 +1,7 @@
 //! Semantic attachment nodes. The legacy `centroid` member list remains the
 //! native-file storage so old drawing anchors are never silently reinterpreted.
+pub mod cp;
+
 use crate::document::{Atom, Document};
 use serde::{Deserialize, Serialize};
 
@@ -175,6 +177,9 @@ pub fn selection(doc: &Document, ids: &[u64]) -> Vec<u64> {
 /// This is an editor selection rule, not chemical graph connectivity.
 pub fn movement_selection(doc: &Document, ids: &[u64]) -> Vec<u64> {
     use std::collections::{HashMap, HashSet};
+    if let Some(atoms) = crate::scene::ring_line_atoms(doc, ids) {
+        return atoms;
+    }
     let mut selected: HashSet<_> = doc.expand_abbreviation_selection(ids).into_iter().collect();
     let points: Vec<_> = doc
         .atoms

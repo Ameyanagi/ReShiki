@@ -199,8 +199,10 @@ pub(in crate::engine::native_import) fn labels(
         .enumerate()
         .map(|(i, a)| (a.id, i))
         .collect();
+    let view = crate::scene::label_view(doc);
+    let labels = crate::scene::LabelInk::new(&view);
     for atom in &doc.atoms {
-        if let Some((lo, hi)) = crate::scene::atom_label_ink_bounds(atom, doc) {
+        if let Some((lo, hi)) = labels.ink_bounds(atom) {
             let Some(&id) = ids.get(&atom.id) else {
                 return Quality::Unchecked;
             };

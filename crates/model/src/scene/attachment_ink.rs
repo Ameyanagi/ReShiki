@@ -11,6 +11,7 @@ pub(crate) struct AttachmentInk<'a> {
     active: bool,
     opacity: OnceCell<Rc<crate::rear_opacity::Paint>>,
     bonds: OnceCell<Vec<Vec<Primitive>>>,
+    grouped: OnceCell<std::collections::HashMap<usize, Point>>,
     incidents: OnceCell<std::collections::HashMap<u64, Vec<(usize, f32)>>>,
 }
 impl<'a> AttachmentInk<'a> {
@@ -22,6 +23,7 @@ impl<'a> AttachmentInk<'a> {
             active: crate::rear_opacity::present(doc),
             opacity: OnceCell::new(),
             bonds: OnceCell::new(),
+            grouped: OnceCell::new(),
             incidents: OnceCell::new(),
         }
     }
@@ -91,15 +93,17 @@ impl<'a> AttachmentInk<'a> {
         measured_side_rail(faces, faces.doc().bonds.get(index)?, self.opacity())
     }
     pub(crate) fn label_hit(&self, p: Point, radius: f32) -> Option<u64> {
-        let isotopes = HydrogenIsotopeLabels::new(&self.drawn);
+        let grouped = haptic::label_view(&self.drawn);
+        let isotopes = HydrogenIsotopeLabels::new(&grouped);
         self.doc
             .atoms
             .iter()
             .rev()
             .filter(|a| self.doc.atom_drawn(a.id) && self.cells.contains(a.id, p))
             .find_map(|a| {
-                (label_ink_boxes(&atom_label_shown(a, &self.drawn, &isotopes, || {
-                    visible(a, &self.drawn)
+                let shown = grouped.atom(a.id).unwrap_or(a);
+                (label_ink_boxes(&atom_label_shown(shown, &grouped, &isotopes, || {
+                    visible(shown, &grouped)
                 }))
                 .into_iter()
                 .any(|(lo, hi)| {
@@ -135,6 +139,11 @@ impl<'a> AttachmentInk<'a> {
             || !fraction.is_finite()
             || !(0.0..=1.).contains(&fraction)
         {
+            return false;
+        }
+        // A grouped contact has no line of its own to hold an arrow end.
+        let grouped = self.grouped.get_or_init(|| contact_starts(&self.drawn));
+        if grouped.contains_key(&index) {
             return false;
         }
         // Keep the original fully opaque picker behavior. When opacity is
@@ -184,7 +193,14 @@ pub(super) fn rendered_bond_parts(
     let cage = cage_bonds::CageBonds::new(doc, opacity);
     let pass = BondPass::new(&inputs);
     let cage_ink = cage.ink(&pass.faces, opacity);
-    let rings = push_ring_strokes(&mut Vec::new(), inputs.doc(), opacity, &cage, &cage_ink);
+    let rings = push_ring_strokes(
+        &mut Vec::new(),
+        inputs.doc(),
+        opacity,
+        &cage,
+        &cage_ink,
+        &Default::default(),
+    );
     let doc = pass.doc;
     let scene = pass.scene(&doc.drawing_style, &rings, opacity);
     doc.bonds

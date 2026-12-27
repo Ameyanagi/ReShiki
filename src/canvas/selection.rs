@@ -76,6 +76,8 @@ impl SelectionBox {
         {
             return None;
         }
+        let line = scene::ring_line_atoms(doc, ids);
+        let ids = line.as_deref().unwrap_or(ids);
         let hidden = reshiki::models3d::hidden_atom_ids(doc);
         let drawn: Vec<_> = ids
             .iter()
@@ -159,6 +161,8 @@ impl SelectionBox {
         ids: &[u64],
         degrees: f32,
     ) -> Self {
+        let line = scene::ring_line_atoms(preview, ids);
+        let ids = line.as_deref().unwrap_or(ids);
         if let Some((lo, hi)) =
             scene::drawing_selection_bounds(preview, ids, Some((self.pivot, degrees)))
         {
