@@ -60,11 +60,13 @@ For ferrocene, each Cp ring can supply five explicit carbon-to-iron contacts.
 [Fe+2]12345678(<-[cH-]9c->1c->2c->3c->49)<-[cH-]1c->5c->6c->7c->81
 ```
 
-For Cp⁻ and Cp\*⁻ rings, ReShiki draws five matching dative contacts as one
-solid or dashed line from the ring centre to the metal. Restyling or coloring
-the line changes all five contacts together. The molecular graph and SMILES
-keep the five individual bonds. Erasing the line removes all five and leaves
-the ring intact, with its circle and any visible minus sign inside.
+In [ferrocene](images/coordination-layout/cp-shown-erase.png), ReShiki hides
+the balanced charge labels and draws one solid line from Fe to the **centroid**
+of each ring, the average position of its five carbon atoms. Both rings stay
+attached. For Cp⁻ and Cp\*⁻ rings, each line represents five matching dative
+contacts. You can [dash a line](images/coordination-layout/cp-shown-dash.png)
+or color it in one edit. The molecular graph and SMILES keep all five
+individual bonds per ring.
 Dot-separated ions have no specified contacts and stay separate.
 
 Try this SMILES for Fe(acac)₃. The three chelate rings are arranged 120° apart

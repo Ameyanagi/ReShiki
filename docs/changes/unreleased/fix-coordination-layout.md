@@ -22,7 +22,7 @@ issues: []
   drawing in one undoable edit. Compare Fe(acac)₃ in the
   [earlier preview](images/coordination-layout/acac3-draft.png) and the
   [current arrow style](images/coordination-layout/acac3-arrows.png).
-- Five matching dative contacts from a Cp⁻ or Cp\*⁻ ring to one metal appear
-  as a single line. You can [dash the line](images/coordination-layout/cp-shown-dash.png),
-  color it or erase it as one bond.
-  A [released ring](images/coordination-layout/cp-shown-erase.png) keeps its circle and any visible minus sign inside.
+- Ferrocene shows [one solid line from Fe to the centroid of each ring](images/coordination-layout/cp-shown-erase.png).
+  Both rings stay attached and the charge labels are hidden. You can
+  [dash one line](images/coordination-layout/cp-shown-dash.png) or change its color.
+  Each line represents five carbon-to-metal contacts.
