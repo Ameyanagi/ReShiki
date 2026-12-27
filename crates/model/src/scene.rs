@@ -20,7 +20,7 @@ pub(crate) mod depth_field;
 pub(crate) mod graph;
 mod group_labels;
 pub(crate) mod haptic;
-pub use haptic::contact_starts;
+pub use haptic::{contact_starts, label_view};
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
 pub use model_preview::{
@@ -358,7 +358,7 @@ pub fn atom_label_ink_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)>
 pub fn participant_label_ink_boxes(doc: &Document, atoms: &[u64]) -> Vec<(Point, Point)> {
     let drawn = doc.abbreviation_render_copy();
     let doc = drawn.as_ref();
-    let grouped = haptic::labels(doc);
+    let grouped = haptic::label_view(doc);
     let isotopes = HydrogenIsotopeLabels::new(&grouped);
     let mut ink: Vec<_> = atoms
         .iter()
@@ -405,13 +405,14 @@ pub fn atom_label_hit_where(
     allowed: impl Fn(u64) -> bool,
 ) -> Option<u64> {
     let drawn = doc.abbreviation_render_copy();
-    let grouped = haptic::labels(&drawn);
+    let grouped = haptic::label_view(&drawn);
     let doc = grouped.as_ref();
     let reach = LabelReach::new(doc);
     let isotopes = HydrogenIsotopeLabels::new(doc);
     let cells = table::Layout::new(doc);
     let mut best: Option<(bool, f32, u64)> = None;
-    for atom in doc.atoms.iter().rev() {
+    // The view appends ring centres, which are not atoms of the drawing.
+    for atom in doc.atoms.iter().take(drawn.atoms.len()).rev() {
         // Laying out a label is costly, so skip atoms it cannot reach from.
         let limit = reach.of(atom).map_or(f32::INFINITY, |reach| reach + radius);
         if (atom.position.x - point.x).abs() > limit
@@ -644,12 +645,7 @@ fn label_ink_shapes(runs: &[Primitive]) -> Vec<((Point, Point), f32)> {
 }
 
 fn atom_label(a: &Atom, doc: &Document) -> Vec<Primitive> {
-    // Only charges depend on grouped contacts.
-    let grouped = if a.charge == 0 {
-        std::borrow::Cow::Borrowed(doc)
-    } else {
-        haptic::labels(doc)
-    };
+    let grouped = haptic::label_view(doc);
     let doc = grouped.as_ref();
     let mut shown = std::borrow::Cow::Borrowed(a);
     if doc
@@ -1905,7 +1901,7 @@ fn selections_bounds_with_indicators(
             }
         }
     }
-    let grouped = haptic::labels(doc);
+    let grouped = haptic::label_view(doc);
     let graph = graph::Graph::new(&grouped);
     let isotopes = HydrogenIsotopeLabels::indexed(&grouped, &graph);
     for atom in grouped.atoms.iter().filter(|a| {
@@ -1926,7 +1922,7 @@ fn selections_bounds_with_indicators(
         })) {
             grow(atom.id, &mut [lo, hi].into_iter());
         }
-        if let Some((lo, hi)) = crate::highlights::atom_bounds(doc, atom) {
+        if let Some((lo, hi)) = crate::highlights::atom_bounds(&grouped, atom) {
             grow(atom.id, &mut [lo, hi].into_iter());
         }
     }

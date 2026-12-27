@@ -1279,6 +1279,10 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
     if labels.is_empty() {
         return vec![];
     }
+    let (doc, drawn) = (
+        &*crate::scene::label_view(doc),
+        &*crate::scene::label_view(drawn),
+    );
     // Shift labels go last, around the centre of their molecule in turn, so
     // each takes the next free spot beside its neighbour's. Other indicators
     // keep their order and so their layout.

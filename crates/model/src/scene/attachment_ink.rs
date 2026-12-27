@@ -93,7 +93,7 @@ impl<'a> AttachmentInk<'a> {
         measured_side_rail(faces, faces.doc().bonds.get(index)?, self.opacity())
     }
     pub(crate) fn label_hit(&self, p: Point, radius: f32) -> Option<u64> {
-        let grouped = haptic::labels(&self.drawn);
+        let grouped = haptic::label_view(&self.drawn);
         let isotopes = HydrogenIsotopeLabels::new(&grouped);
         self.doc
             .atoms

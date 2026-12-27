@@ -6,7 +6,10 @@ use crate::{
     attachments::cp::CpRing,
     document::{Bond, Document, Point},
 };
-use std::{borrow::Cow, collections::HashMap};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 
 /// Unit directions from ring centre to metal, by charged ring atom.
 pub(super) type Contacts = HashMap<u64, Point>;
@@ -50,11 +53,25 @@ pub fn contact_starts(doc: &Document) -> HashMap<usize, Point> {
 
 fn groups(doc: &Document) -> Vec<Group> {
     let mut groups = Vec::new();
-    if doc.bonds.iter().filter(|b| b.is_dative()).take(5).count() < 5 {
+    // Label measurement asks for every atom, so rule out other drawings, and
+    // ones already grouped, before recognizing rings.
+    let donors: HashSet<_> = doc
+        .bonds
+        .iter()
+        .filter(|b| b.is_dative())
+        .map(|b| b.a)
+        .collect();
+    if donors.len() < 5 {
         return groups;
     }
-    // Most coordination spheres consist only of N, O or P donors.
-    if !doc.atoms.iter().any(|a| a.element == "C" && a.charge == -1) {
+    let charges = |charge| {
+        doc.atoms
+            .iter()
+            .filter(|a| a.element == "C" && a.charge == charge && donors.contains(&a.id))
+            .take(4)
+            .count()
+    };
+    if charges(-1) == 0 || charges(0) < 4 {
         return groups;
     }
     let faces = crate::attachments::cp::recognize(doc);
@@ -124,8 +141,9 @@ fn groups(doc: &Document) -> Vec<Group> {
 }
 
 /// The drawing as painted, for measuring labels: a metal's charge avoids the
-/// painted lines, and a ring's charge leaves its carbon.
-pub(super) fn labels(doc: &Document) -> Cow<'_, Document> {
+/// painted lines, and a ring's charge leaves its carbon. Passes over many
+/// labels take this once; measuring in the result does not group again.
+pub fn label_view(doc: &Document) -> Cow<'_, Document> {
     drawing(doc).0
 }
 
@@ -271,6 +289,56 @@ mod tests {
             let hit = crate::scene::atom_label_hit(&doc, lo.lerp(hi, 0.5), 0.);
             assert_eq!(hit, Some(fe));
         }
+    }
+
+    #[test]
+    fn neutral_labels_and_numbers_are_measured_where_they_are_painted() {
+        let (mut doc, fe, ring) = half_sandwich();
+        doc.atom_mut(fe).unwrap().explicit_h = 1;
+        let neutral = doc.atom_mut(ring[1]).unwrap();
+        neutral.display.number = Some(crate::atom_labels::Number {
+            text: "7".into(),
+            offset: None,
+            style: crate::atom_labels::number_style(),
+        });
+        let painted = crate::scene::primitives(&doc);
+        let painted = |wanted: &str| {
+            let texts: Vec<_> = painted
+                .iter()
+                .filter(
+                    |p| matches!(p, crate::scene::Primitive::Text { text, .. } if text == wanted),
+                )
+                .cloned()
+                .collect();
+            let boxes = crate::scene::label_ink_boxes(&texts);
+            assert_eq!(boxes.len(), 1, "{wanted}");
+            boxes[0]
+        };
+        let near = |boxes: &[(Point, Point)], (lo, hi): (Point, Point)| {
+            boxes
+                .iter()
+                .any(|(a, b)| a.distance(lo) < 0.01 && b.distance(hi) < 0.01)
+        };
+        let hydrogen = painted("H");
+        let metal = doc.atom(fe).unwrap();
+        assert!(near(
+            &crate::scene::atom_label_ink_boxes(metal, &doc),
+            hydrogen
+        ));
+        let center = hydrogen.0.lerp(hydrogen.1, 0.5);
+        let mut erased = doc.clone();
+        crate::erasing::stroke(&mut erased, center, center, 0.5);
+        assert!(erased.atom(fe).is_none());
+        assert!(near(
+            &crate::scene::participant_label_ink_boxes(&doc, &[ring[1]]),
+            painted("7")
+        ));
+        // Ring centres stay internal, and a grouped view is not grouped again.
+        crate::scene::atom_label_hit_where(&doc, Point::default(), 5., |id| {
+            assert!(doc.atom(id).is_some());
+            true
+        });
+        assert!(matches!(label_view(&label_view(&doc)), Cow::Borrowed(_)));
     }
 
     #[test]

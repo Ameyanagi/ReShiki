@@ -476,9 +476,10 @@ pub fn internal_overlaps(doc: &Document) -> Vec<String> {
         .filter(|a| a.centroid.is_empty() && doc.atom_visible(a.id))
         .take(1500)
         .collect();
+    let view = scene::label_view(doc);
     let labels: Vec<_> = atoms
         .iter()
-        .map(|a| scene::atom_label_bounds(a, doc))
+        .map(|a| scene::atom_label_bounds(a, &view))
         .collect();
     let mut crowded = Vec::new();
     for (i, a) in atoms.iter().enumerate() {

@@ -150,6 +150,7 @@ pub(super) fn orbit(
 
 pub(super) fn lone_pair(doc: &Document, atom: &Atom, kind: MarkKind) -> (Point, f32) {
     let drawn = doc.abbreviation_render_copy();
+    let drawn = crate::scene::label_view(&drawn);
     let (font_pt, gap) = font_gap(doc, atom);
     let owner_ink = crate::scene::atom_label_ink_boxes(atom, &drawn);
     // Anchor the pair to the glyph nearest the atom center. Hydrogens and
@@ -244,6 +245,7 @@ pub(super) fn lone_pair(doc: &Document, atom: &Atom, kind: MarkKind) -> (Point, 
 /// Called only for a newly attached charge or radical, after its label refresh.
 pub(super) fn charge_click(doc: &Document, atom: &Atom, mark: &AtomMark) -> Point {
     let drawn = doc.abbreviation_render_copy();
+    let drawn = crate::scene::label_view(&drawn);
     let (_, gap) = font_gap(doc, atom);
     let labels: Vec<_> = doc
         .atoms

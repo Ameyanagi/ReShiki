@@ -112,6 +112,7 @@ impl Ink {
     pub(super) fn new(doc: &Document, scene: &[Primitive]) -> Self {
         let hidden = reshiki::models3d::hidden_atom_ids(doc);
         let drawn = doc.abbreviation_render_copy();
+        let drawn = reshiki::scene::label_view(&drawn);
         let doc = drawn.as_ref();
         let mut anchors = HashMap::new();
         let mut sites = Vec::new();
