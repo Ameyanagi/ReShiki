@@ -131,6 +131,8 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
     let preset_picker = starter_picker(studio.active_preset);
 
     let energy_badge: Element<'_, Action> = if !studio.show_working
+        && studio.geometry_gesture_start().is_none()
+        && (studio.page == InspectorPage::Compute || studio.frame_matches_working())
         && let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
     {
@@ -279,6 +281,54 @@ fn context_bar(studio: &Studio, linked: bool, destination: Option<String>) -> El
         .width(Length::Fill)
         .padding([6, 14])
         .style(panel)
+        .into()
+}
+
+// The Input and Analyze pages always use the working geometry, even if
+// Compute is previewing a different result.
+fn working_geometry(studio: &Studio, page: &str, description: &str) -> Element<'static, Action> {
+    let geometry = if let Some(res) = &studio.compute_result
+        && let Some(k) = res.applied_frame
+    {
+        format!("Working structure (applied {})", res.frame_label(k))
+    } else {
+        description.to_owned()
+    };
+    let mut row = row![accessibility::static_text(
+        format!("studio3d-{page}-geometry"),
+        geometry.clone(),
+        text(geometry)
+            .size(10.5)
+            .style(muted_text)
+            .width(Length::Fill)
+    )]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if let Some(res) = &studio.compute_result
+        && !studio.frame_matches_working()
+    {
+        let label = format!("Apply {}", res.frame_label(res.active_frame));
+        row = row.push(
+            accessible_button(
+                format!("studio3d-{page}-apply"),
+                label.clone(),
+                text(label).size(10.5),
+            )
+            .owner(studio.image_owner)
+            .padding([3, 9])
+            .style(crate::appearance::primary)
+            .on_press_maybe((!studio.compute_job.running()).then(|| {
+                Action::CellInput(
+                    studio.viewport_scope(),
+                    Box::new(Action::ApplyTrajectoryFrame),
+                )
+            })),
+        );
+    }
+    container(row)
+        .width(Length::Fill)
+        .padding([5, 7])
+        .style(notice_surface)
         .into()
 }
 
@@ -564,10 +614,12 @@ pub(super) fn viewport(
             || studio.context_menu.is_some()
             || studio.page != InspectorPage::Build,
         force_vectors,
-        reference_overlay: if preview_coords.is_none() && mode.is_none() && !studio.mode_animating {
-            studio.active_reference_overlay()
-        } else {
+        reference_overlay: if mode.is_some() || studio.mode_animating {
             None
+        } else if preview_coords.is_some() {
+            studio.conformer_overlay().and_then(Result::ok)
+        } else {
+            studio.active_reference_overlay()
         },
         picking_buried: studio.buried_pick.is_some(),
         buried_include_h: studio.buried_include_h,

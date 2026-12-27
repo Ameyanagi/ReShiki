@@ -1030,8 +1030,9 @@ impl App {
             }
         }
         if let Some(Update::Geometry(model_idx)) = update
-            && let Some(mut model) = before.models.get(model_idx).cloned()
+            && let Some(original) = before.models.get(model_idx)
         {
+            let mut model = original.clone();
             model.style = model_style;
             model.look = look;
             model.rotation = rotation;
@@ -1088,8 +1089,7 @@ impl App {
             };
             // Orbital figures and sampled fields depend on geometry and formal
             // charges. Keep them on camera and style edits.
-            let mut fields_stale = structure.cell.is_some()
-                || bonds_changed
+            let mut geometry_changed = bonds_changed
                 || previous_positions
                     .iter()
                     .copied()
@@ -1128,7 +1128,7 @@ impl App {
                         && atom.charge != charge
                     {
                         atom.charge = charge;
-                        fields_stale = true;
+                        geometry_changed = true;
                     }
                 }
                 // Expanded contacts belong to Studio only. Rewriting an unchanged
@@ -1184,7 +1184,15 @@ impl App {
                     );
                 }
             }
-            if fields_stale {
+            geometry_changed |= model.cell != original.cell;
+            if geometry_changed {
+                model.studio_geometry = true;
+                model.coordination_guess = false;
+                if let Some(complex) = &mut model.encounter {
+                    complex.forget_route();
+                }
+            }
+            if geometry_changed || structure.cell.is_some() {
                 model.panels.clear();
                 model.surface = None;
                 model.volume = None;
@@ -1536,7 +1544,8 @@ impl App {
         }
         let skeletal_count = placed.len();
         let implicit_h_count = hydrogens.len();
-        let field = models3d::ForceField::Mmff94s;
+        // Only a preference for future regeneration. Studio supplies the positions.
+        let field = models3d::ForceField::default();
         let mut model = if let Some(lattice) = structure.cell {
             // Crystal sites use drawing IDs. Keep them intact instead of freezing
             // a generated molecule and fitting it before applying the Studio view.
@@ -1565,6 +1574,7 @@ impl App {
             sync_drawing_seed_metadata(&mut model, &structure, &placed_studio_indices, false);
             model
         };
+        model.studio_geometry = true;
         let mut model_frame_order = placed_studio_indices;
         model_frame_order.extend(hydrogen_studio_indices);
         structure.record_slab(&mut model);

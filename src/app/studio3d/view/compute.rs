@@ -868,7 +868,9 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         } else {
             amber_notice_surface
         };
-        let frame_tag = if res.task == ComputeTask::Neb || res.active_frame < max_frame {
+        let frame_tag = if res.task == ComputeTask::Conformers {
+            format!("#{}", res.active_frame + 1)
+        } else if res.task == ComputeTask::Neb || res.active_frame < max_frame {
             res.frame_label(res.active_frame)
         } else {
             "final".into()
@@ -942,17 +944,25 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             } else {
                 "—".into()
             };
-            res_col = res_col.push(row![
-                text(if is_periodic {
-                    "RMS shift (PBC)"
-                } else {
-                    "RMSD vs start"
-                })
-                .size(11.5)
-                .style(muted_text),
-                Space::new().width(Length::Fill),
-                text(displacement).size(11.5).font(Font::MONOSPACE),
-            ]);
+            let metric = if is_periodic {
+                "RMS shift (PBC)"
+            } else if res.task == ComputeTask::Conformers {
+                "All-atom RMSD vs #1"
+            } else {
+                "RMSD vs start"
+            };
+            res_col = res_col.push(reshiki::accessibility::static_text(
+                "studio3d-frame-displacement",
+                format!("{metric} · {displacement}"),
+                row![
+                    text(metric)
+                        .size(11.5)
+                        .style(muted_text)
+                        .width(Length::Fill),
+                    text(displacement).size(11.5).font(Font::MONOSPACE),
+                ]
+                .spacing(6),
+            ));
         }
 
         if let (Some(value), Some(unit)) = (frame.scan_value, frame.scan_unit.as_deref()) {
@@ -1019,7 +1029,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         if let Some(neb) = &studio.neb_summary {
             res_col = res_col.push(neb_results_block(studio, neb, res.active_frame));
         } else if let Some(ens) = &studio.conformer_ensemble {
-            res_col = res_col.push(conformer_ensemble_block(studio, ens, res.active_frame));
+            res_col = res_col.push(conformer_ensemble_block(studio, ens, res));
         } else if show_convergence_chart(res) {
             res_col = res_col.push(
                 canvas(ConvergenceChart {
@@ -1260,25 +1270,41 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
 fn conformer_ensemble_block<'a>(
     studio: &Studio,
     ens: &'a ConformerEnsemble,
-    active_frame: usize,
+    result: &ComputeResult,
 ) -> Element<'a, Action> {
+    let active_frame = result.active_frame;
+    let preview = result.is_local_preview();
+    let heavy = studio.structure.conformer_heavy_fit();
+    let kind = if heavy { "Heavy-atom" } else { "All-atom" };
     let header = row![
-        text("#").width(26).size(10.0).style(muted_text),
+        text("#").width(31).size(10.0).style(muted_text),
         text("ΔE (kcal/mol)")
             .width(Length::Fill)
             .size(10.0)
             .style(muted_text),
-        text("Pop (%)").width(52).size(10.0).style(muted_text),
-        text("RMSD").width(46).size(10.0).style(muted_text),
+        text(if preview { "Weight" } else { "Pop (%)" })
+            .width(52)
+            .size(10.0)
+            .style(muted_text),
+        text(if heavy { "Heavy RMSD" } else { "All RMSD" })
+            .width(64)
+            .size(10.0)
+            .style(muted_text),
     ]
     .padding([0, 7]);
 
     let mut rows = column![].spacing(2);
     for entry in &ens.entries {
-        let active = entry.frame_index == active_frame;
+        let active = !studio.show_working && entry.frame_index == active_frame;
+        let mark = if entry.converged { "" } else { "*" };
+        let status = if entry.converged {
+            ""
+        } else {
+            " · Step limit reached"
+        };
         let line = row![
-            text(format!("#{}", entry.rank))
-                .width(26)
+            text(format!("#{}{mark}", entry.rank))
+                .width(31)
                 .size(11.0)
                 .font(semibold()),
             text(format!("{:+.2}", entry.rel_kcal))
@@ -1290,7 +1316,7 @@ fn conformer_ensemble_block<'a>(
                 .size(11.0)
                 .font(Font::MONOSPACE),
             text(format!("{:.2} Å", entry.rmsd_to_best_ang))
-                .width(46)
+                .width(64)
                 .size(10.5)
                 .style(muted_text),
         ]
@@ -1300,7 +1326,7 @@ fn conformer_ensemble_block<'a>(
                 studio,
                 &format!("conformer-{}", entry.rank),
                 format!(
-                    "Conformer {} · ΔE {:+.2} kcal/mol · {:.1}% · RMSD {:.2} Å",
+                    "Conformer {}{status} · ΔE {:+.2} kcal/mol · Weight {:.1}% · {kind} RMSD vs #1 {:.2} Å",
                     entry.rank, entry.rel_kcal, entry.boltzmann_pct, entry.rmsd_to_best_ang
                 ),
                 line,
@@ -1313,13 +1339,24 @@ fn conformer_ensemble_block<'a>(
         );
     }
 
-    column![
-        text(format!(
-            "{} rotatable bonds · {} starts · T = {:.1} K",
-            ens.rotatable_bonds, ens.generated_starts, ens.temperature_k
-        ))
-        .size(10.5)
-        .style(muted_text),
+    let overlay = studio.conformer_overlay();
+    let comparing = overlay.is_some();
+    let mut details = format!(
+        "{} rotatable bonds · {} starts · T = {} K",
+        ens.rotatable_bonds, ens.generated_starts, ens.temperature_k
+    );
+    if preview {
+        details.push_str("\nWeights use Local Preview strain energies.");
+    }
+    if !result.converged {
+        details.push_str("\n* Step limit reached before convergence.");
+    }
+    let mut block = column![
+        reshiki::accessibility::static_text(
+            "studio3d-conformer-details",
+            details.clone(),
+            text(details).size(10.5).style(muted_text),
+        ),
         header,
         scrollable(rows)
             .height((ens.entries.len() as f32 * 27.0).clamp(56.0, 154.0))
@@ -1328,11 +1365,24 @@ fn conformer_ensemble_block<'a>(
             compute_button(
                 studio,
                 "studio3d-compare-conformer",
-                "Compare to conformer 1",
-                text("Compare vs #1").size(11).width(Length::Fill).center(),
-                Some(Action::CompareConformerToBest)
+                if comparing {
+                    "Hide conformer 1 overlay"
+                } else {
+                    "Compare to conformer 1"
+                },
+                text(if comparing {
+                    "Hide overlay"
+                } else {
+                    "Compare vs #1"
+                })
+                .size(11)
+                .width(Length::Fill)
+                .center(),
+                (!studio.show_working && (comparing || active_frame != 0))
+                    .then_some(Action::CompareConformerToBest)
             )
-            .style(secondary)
+            .checked(comparing)
+            .style(control(comparing))
             .width(Length::Fill)
             .padding([5, 8]),
             compute_button(
@@ -1351,8 +1401,26 @@ fn conformer_ensemble_block<'a>(
         ]
         .spacing(6),
     ]
-    .spacing(6)
-    .into()
+    .spacing(6);
+    if let Some(comparison) = overlay {
+        let label = match comparison {
+            Ok(fit) => {
+                let rmsd = if heavy {
+                    fit.heavy_rmsd_ang.unwrap_or(fit.all_rmsd_ang)
+                } else {
+                    fit.all_rmsd_ang
+                };
+                format!("#{} vs #1 · {kind} RMSD {rmsd:.3} Å", active_frame + 1)
+            }
+            Err(error) => error,
+        };
+        block = block.push(reshiki::accessibility::static_text(
+            "studio3d-conformer-comparison",
+            label.clone(),
+            text(label).size(11).style(muted_text),
+        ));
+    }
+    block.into()
 }
 
 // Native activation reads the button's local action before Element::map.

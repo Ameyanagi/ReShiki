@@ -109,45 +109,11 @@ pub(super) fn input_page<'a>(
             text(note).size(10.5).style(muted_text),
         ));
     } else {
-        let geometry = if let Some(res) = &studio.compute_result
-            && let Some(k) = res.applied_frame
-        {
-            format!("Working structure (applied {})", res.frame_label(k))
-        } else {
-            "Exporting working structure".into()
-        };
-        let mut row = row![static_text(
-            "studio3d-input-geometry",
-            geometry.clone(),
-            text(geometry)
-                .size(10.5)
-                .style(muted_text)
-                .width(Length::Fill)
-        ),]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        if let Some(res) = &studio.compute_result
-            && studio.has_trajectory()
-            && res.applied_frame != Some(res.active_frame)
-        {
-            let label = format!("Apply {}", res.frame_label(res.active_frame));
-            row = row.push(
-                button(
-                    "studio3d-input-apply",
-                    label.clone(),
-                    text(label).size(10.5),
-                )
-                .padding([3, 9])
-                .style(primary)
-                .on_press(Action::ApplyTrajectoryFrame),
-            );
-        }
-        cfg_col = cfg_col.push(
-            container(row)
-                .width(Length::Fill)
-                .padding([5, 7])
-                .style(notice_surface),
-        );
+        cfg_col = cfg_col.push(super::working_geometry(
+            studio,
+            "input",
+            "Exporting working structure",
+        ));
     }
 
     if is_periodic && inp.format.is_molecular_qc() {

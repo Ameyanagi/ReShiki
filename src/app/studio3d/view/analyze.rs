@@ -23,16 +23,29 @@ use reshiki::accessibility::{button, static_text};
 use std::sync::Arc;
 
 pub(super) fn analyze_page(studio: &Studio) -> Element<'_, Action> {
-    column![
-        section_card_lazy(studio, "Molecular & Steric Descriptors", || {
-            descriptors_card(studio)
-        }),
-        section_card_lazy(studio, "Structure Overlay & RMSD", || overlay_card(studio)),
-        section_card_lazy(studio, "Trajectory & MD Analysis", || trajectory_card(
-            studio
-        )),
-    ]
-    .spacing(10)
+    let mut page = column![].spacing(10);
+    if !studio.frame_matches_working() {
+        page = page.push(super::working_geometry(
+            studio,
+            "analyze",
+            "Analyzing working structure",
+        ));
+    }
+    page.push(section_card_lazy(
+        studio,
+        "Molecular & Steric Descriptors",
+        || descriptors_card(studio),
+    ))
+    .push(section_card_lazy(
+        studio,
+        "Structure Overlay & RMSD",
+        || overlay_card(studio),
+    ))
+    .push(section_card_lazy(
+        studio,
+        "Trajectory & MD Analysis",
+        || trajectory_card(studio),
+    ))
     .into()
 }
 

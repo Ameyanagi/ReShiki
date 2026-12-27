@@ -61,12 +61,10 @@ pub(in crate::app) mod wh;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use job::Event;
 
-/// After new coordinates from a calculation at `settings` are committed to
-/// `atoms`: each encounter complex they moved holds that level's geometry
-/// now. Every coordinate commit calls this. Coordinates no stored result
-/// made (`None`), such as a complex's placement, have no known level: the
-/// complex forgets its route, so no search reuses it, but its reactants
-/// still get models of their own.
+/// Record the calculation level of an encounter complex after applying
+/// coordinates from the worker or the results palette. For a placement
+/// without a stored result, forget the route but retain the reactants.
+/// Studio geometry edits also call `EncounterComplex::forget_route`.
 pub(super) fn retag(
     doc: &mut Document,
     atoms: &[Option<u64>],
@@ -85,11 +83,7 @@ pub(super) fn retag(
                 complex.method = level.method;
                 complex.solvent = level.solvent.map(str::to_owned);
             }
-            (None, Some(complex)) => {
-                complex.form.clear();
-                complex.break_.clear();
-                complex.hydrogen_moves.clear();
-            }
+            (None, Some(complex)) => complex.forget_route(),
             (_, None) => {}
         }
     }

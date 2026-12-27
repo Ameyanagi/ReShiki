@@ -355,6 +355,46 @@ fn assistant_app() -> App {
 }
 
 #[tokio::test]
+async fn send_to_2d_distinguishes_same_named_tabs_and_close_buttons() {
+    use super::studio3d::{Action as StudioAction, Preset};
+
+    let mut ui = Ui::with_backend(Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(StudioAction::OpenNewTab);
+    let _ = app.studio3d_action(StudioAction::LoadPreset(Preset::Ethanol));
+    let studio = app.tab.id.0;
+    let title = app.tab.name();
+    let _ = app.studio3d_action(StudioAction::SendTo2d);
+    let drawing = app.tab.id.0;
+    assert_ne!(studio, drawing);
+    assert_eq!(app.tab.name(), title);
+
+    let snapshot = ui.semantics(&app);
+    let name = |id: String| {
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .name
+            .as_str()
+    };
+    assert!(
+        name(format!("document-tab-{studio}")).starts_with(&format!("{title} (3D Studio) tab"))
+    );
+    assert!(name(format!("document-tab-{drawing}")).starts_with(&format!("{title} tab")));
+    assert_eq!(
+        name(format!("document-tab-close-{studio}")),
+        format!("Close {title} (3D Studio)")
+    );
+    assert_eq!(
+        name(format!("document-tab-close-{drawing}")),
+        format!("Close {title}")
+    );
+}
+
+#[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn tabs_style_buttons_and_canvas_theme_are_named_controls() {
     use reshiki::accessibility::Role;

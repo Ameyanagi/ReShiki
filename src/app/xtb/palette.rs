@@ -117,6 +117,19 @@ impl Default for Dock {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FRESHNESS_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The chemistry of a linked molecule is independent of which result,
+/// inspector or dock row is asking for it. Arrow and path checks stay live.
+#[derive(Default)]
+struct AttachmentChecks {
+    drawing: Option<(crate::app::document_tab::TabId, u64, u64)>,
+    freshness: HashMap<u64, Freshness>,
+}
+
 /// One document's palette.
 #[derive(Default)]
 pub(crate) struct Palette {
@@ -157,6 +170,7 @@ pub(crate) struct Palette {
     headline: Option<String>,
     /// Arrow path choices for one drawing revision; freshness is too slow per frame.
     picks: RefCell<Vec<(PickKey, Option<usize>)>>,
+    attachments: RefCell<AttachmentChecks>,
     hovered_bond: Option<hover::Preview>,
     /// The reaction and its species calculation level, if the overview has one.
     pub(super) reaction_energy: Option<(u64, Option<Level>)>,
@@ -668,6 +682,19 @@ impl App {
         } else {
             None
         };
+        let freshness = {
+            let mut checks = self.tab.xtb.palette.attachments.borrow_mut();
+            let drawing = (self.tab.id, self.tab.file_epoch, self.tab.revision);
+            if checks.drawing != Some(drawing) {
+                checks.drawing = Some(drawing);
+                checks.freshness.clear();
+            }
+            *checks.freshness.entry(link.id).or_insert_with(|| {
+                #[cfg(test)]
+                FRESHNESS_CHECKS.set(FRESHNESS_CHECKS.get() + 1);
+                link.freshness(doc)
+            })
+        };
         Some(Shown {
             metrics: &self.tab.xtb.palette.metrics,
             index,
@@ -675,7 +702,7 @@ impl App {
             input: science.frame(&link.frame)?,
             frame: science.frame(&stored.result.frame)?,
             atoms: &link.atoms,
-            stale: link.freshness(doc) == Freshness::Stale
+            stale: freshness == Freshness::Stale
                 || is_ts && (arrow.is_none() || self.xtb_ts_search_stale(&stored.result)),
             arrow,
             info: self.tab.xtb.info(&stored.result),

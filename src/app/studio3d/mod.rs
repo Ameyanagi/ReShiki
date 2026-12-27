@@ -852,6 +852,7 @@ pub(super) struct Studio {
     conformer_starts_input: String,
     conformer_window_input: String,
     conformer_ensemble: Option<ensemble::ConformerEnsemble>,
+    compare_conformers: bool,
     neb_revision: u64,
     neb_sources_open: bool,
     neb_reactant: Option<Structure>,
@@ -1310,6 +1311,7 @@ impl Studio {
             conformer_starts_input: "12".into(),
             conformer_window_input: "10.0".into(),
             conformer_ensemble: None,
+            compare_conformers: false,
             neb_revision: 0,
             neb_sources_open: false,
             neb_reactant: None,
@@ -1715,17 +1717,22 @@ impl Studio {
         Some((result.active_frame, result.current_frame()?))
     }
 
+    fn structure_for_frame(&self, frame: &compute::TrajectoryFrame) -> Structure {
+        // Image indices and symmetry are relative to the start of the run,
+        // even when another frame has already been applied.
+        let source = self.pre_apply_structure.as_ref().unwrap_or(&self.structure);
+        let mut structure = source.clone();
+        structure.apply_frame(&frame.coords, frame.cell);
+        structure.retire_changed_symmetry(source);
+        structure
+    }
+
     fn trajectory_structure(&self) -> Option<&Structure> {
         let (_, frame) = self.preview_frame(self.mode_preview())?;
-        Some(self.preview_structure.get_or_init(|| {
-            // Image indices and symmetry are relative to the start of the run,
-            // even when another frame has already been applied.
-            let source = self.pre_apply_structure.as_ref().unwrap_or(&self.structure);
-            let mut preview = source.clone();
-            preview.apply_frame(&frame.coords, frame.cell);
-            preview.retire_changed_symmetry(source);
-            preview
-        }))
+        Some(
+            self.preview_structure
+                .get_or_init(|| self.structure_for_frame(frame)),
+        )
     }
 
     fn equilibrium_structure(&self) -> &Structure {
@@ -1810,6 +1817,7 @@ impl Studio {
         self.result_history.take();
         self.show_working = false;
         self.conformer_ensemble = None;
+        self.compare_conformers = false;
         self.neb_summary = None;
         self.bump_compute_rev();
         self.pre_apply_structure = None;
@@ -2834,6 +2842,7 @@ impl App {
                                     "Calculation finished".into()
                                 };
                                 studio.conformer_ensemble = ensemble;
+                                studio.compare_conformers = false;
                                 studio.neb_summary = neb;
                                 studio.compute_source_state_id = Some(source_geom_id);
                                 studio.compute_result = Some(comp);
@@ -3922,13 +3931,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SelectPage(page) => {
+            let was_preview = studio.previewing();
+            let was_vibration = studio.mode_preview();
             if page != InspectorPage::Compute {
                 studio.mode_animating = false;
                 studio.mode_last_tick = None;
             }
-            let was_preview = studio.previewing();
             studio.page = page;
-            if was_preview != studio.previewing() || studio.mode_phase != 0.0 {
+            if was_vibration != studio.mode_preview() {
+                studio.refresh_displayed_frame();
+            } else if was_preview != studio.previewing() {
                 studio.sync_selection_inputs();
             }
             studio.status = if was_preview && !studio.previewing() {
@@ -5167,8 +5179,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(res) = &studio.compute_result
                 && let Some(frame) = res.current_frame()
                 && frame.coords.len() == studio.structure.atoms.len()
-                && let Some(next) = studio.trajectory_structure().cloned()
             {
+                // The vibration preview may be a refined saddle, distinct
+                // from the numbered image selected for Apply.
+                let next = studio.structure_for_frame(frame);
                 let idx = res.active_frame;
                 let label = res.frame_label(idx);
                 let before = studio.snapshot();
@@ -5446,15 +5460,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 .compute_result
                 .as_ref()
                 .and_then(|r| r.frames.first())
-                .cloned()
             {
-                let mut ref_struct = studio.structure.clone();
-                for (a, &xyz) in ref_struct.atoms.iter_mut().zip(&frame0.coords) {
-                    a.xyz = xyz;
-                }
-                if let Some(cell) = frame0.cell {
-                    ref_struct.cell = Some(cell);
-                }
+                let ref_struct = studio.structure_for_frame(frame0);
                 let label = studio.first_frame_label();
                 studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
                     label: label.into(),
@@ -5510,22 +5517,13 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetConformerStarts(v) => studio.conformer_starts_input = v,
         Action::SetConformerWindow(v) => studio.conformer_window_input = v,
         Action::CompareConformerToBest => {
-            if let Some(frame0) = studio
-                .compute_result
-                .as_ref()
-                .and_then(|r| r.frames.first())
-                .cloned()
-            {
-                let mut best = studio.structure.clone();
-                for (a, &xyz) in best.atoms.iter_mut().zip(&frame0.coords) {
-                    a.xyz = xyz;
-                }
-                studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
-                    label: "Conformer #1 (Global min)".into(),
-                    structure: best,
-                }));
-                studio.show_reference_overlay = true;
-                studio.status = "Set Conformer #1 as overlay reference".into();
+            if studio.conformer_ensemble.is_some() && !studio.show_working {
+                studio.compare_conformers = !studio.compare_conformers;
+                studio.status = if studio.compare_conformers {
+                    "Comparing the displayed conformer with #1".into()
+                } else {
+                    "Conformer overlay hidden".into()
+                };
             }
         }
         Action::ToggleNebSources => studio.neb_sources_open = !studio.neb_sources_open,

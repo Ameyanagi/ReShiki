@@ -105,6 +105,35 @@ fn unsaved_changes_follow_save_edit_undo_and_redo() {
 }
 
 #[test]
+fn pointer_camera_and_inspector_motion_reuse_the_dirty_check_until_a_real_edit() {
+    use crate::canvas::Edit;
+    use reshiki::document::Point;
+    let (mut app, _) = App::new();
+    app.show_opened(
+        reshiki::rings::Preset::Benzene.document(42., false),
+        Some("motion.rsk".into()),
+    );
+    assert_eq!(app.title(), "motion.rsk — ReShiki");
+    for message in [
+        Message::Canvas(Edit::PointerHover(None)),
+        Message::Canvas(Edit::Hover(Some(Point::default()))),
+        Message::Canvas(Edit::Pan(2., 3.)),
+        Message::Canvas(Edit::Zoom(1.1, Point::default())),
+        Message::InspectorScroll(0.5),
+    ] {
+        let _ = app.update(message);
+        assert!(app.tab.unsaved.get().is_some());
+        assert_eq!(app.title(), "motion.rsk — ReShiki");
+    }
+    let before = app.tab.doc.clone();
+    app.tab.doc.add_atom("O", Point::new(500., 0.));
+    app.changed(before);
+    assert_eq!(app.title(), "motion.rsk • — ReShiki");
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.title(), "motion.rsk — ReShiki");
+}
+
+#[test]
 fn hue_previews_show_the_unsaved_dot_until_cancelled() {
     use crate::app::color_popover::Action;
     let (mut app, _) = App::new();

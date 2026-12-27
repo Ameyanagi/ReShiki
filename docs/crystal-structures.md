@@ -292,6 +292,12 @@ If you change the model style, lighting or rotation in the drawing,
 Studio keeps those choices when you send geometry back. Changing a
 setting in Studio updates that setting in the drawing.
 
+The drawing’s input-file dialog identifies new or edited Studio coordinates
+as **3D Studio geometry** unless they match a saved xTB optimization or
+conformer search result.
+Changing only the view preserves the previous source. A force field saved
+for regenerating the model does not identify how Studio obtained its coordinates.
+
 If you undo the first update in the drawing, Studio shows **Send 2D copy**
 while the linked model is missing. Redo in the drawing restores the link
 if you have not sent a copy.
@@ -511,6 +517,24 @@ frame. **Save** and **Send to 2D** use the working structure. Choose
 **Apply this frame** (or **Apply this image** for NEB) to use the preview
 for editing, or **Return to working structure** to leave it unchanged.
 After aligning frames, apply the frame again to use the aligned coordinates.
+Outside **Compute**, the energy badge appears only when the selected result
+matches the working geometry. If it differs, **Analyze** and the working
+structure section of **Input** let you apply the selected frame directly.
+Descriptors, including the cone angle, use the working coordinates.
+
+After a conformer search, select another row in **Compute** and choose
+**Compare vs #1**. The overlay and RMSD follow the selected conformer as
+you step through the rows. The table and overlay compare heavy atoms when
+there are at least two, otherwise all atoms. The frame summary always
+compares all atoms with conformer #1, so hydrogen positions can change its
+RMSD even when the heavy atoms coincide. **Hide overlay** ends the comparison
+and leaves the working structure and the reference in **Analyze** unchanged.
+
+A star beside a rank marks a relaxation that reached the step limit before
+converging. **Local Preview** uses approximate strain energies for the
+weights. **Export multi-XYZ** preserves isotope labels and identifies the
+RMSD reference, temperature, engine and convergence status for each conformer.
+
 To keep the whole trajectory, use **Input → Export trajectory (.xyz)**.
 The export includes available cell vectors, isotope labels, energies and forces.
 

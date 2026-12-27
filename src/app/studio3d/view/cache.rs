@@ -93,6 +93,7 @@ pub(in super::super) struct ViewCache {
     solid_angle: Cached<SolidKey, Result<Arc<solid::SolidAngle>, String>>,
     tolman: Cached<TolmanKey, tolman::Outcome>,
     overlay_alignment: Cached<(u64, u64, bool), Result<Arc<OverlayAlignment>, String>>,
+    conformer_overlay: Cached<(u64, usize), Result<Arc<OverlayAlignment>, String>>,
     geometry_series: Cached<(u64, u64, Vec<usize>), Option<Arc<GeometrySeries>>>,
     rdf_pairs: Cached<u64, Arc<[String]>>,
     rdf: Cached<(u64, u64, String), Option<Arc<RdfSeries>>>,
@@ -557,6 +558,23 @@ impl Studio {
         })
     }
 
+    // Compute compares two result frames. Analyze retains its own reference
+    // and always uses the working structure.
+    pub(super) fn conformer_overlay(&self) -> Option<Result<Arc<OverlayAlignment>, String>> {
+        if !self.compare_conformers || self.show_working || self.conformer_ensemble.is_none() {
+            return None;
+        }
+        let result = self.compute_result.as_ref()?;
+        let first = result.frames.first()?;
+        let current = self.trajectory_structure()?;
+        let key = (self.compute_result_rev, result.active_frame);
+        Some(cached(&self.view_cache.conformer_overlay, key, || {
+            let best = self.structure_for_frame(first);
+            analyze::compute_overlay_alignment(current, &best, current.conformer_heavy_fit())
+                .map(Arc::new)
+        }))
+    }
+
     pub(in super::super) fn overlay_alignment_result(
         &self,
     ) -> Option<Result<Arc<OverlayAlignment>, String>> {
@@ -928,6 +946,83 @@ mod tests {
         studio.finish_compute(studio.geometry_state_id, false, Ok(result));
         assert_eq!(labels(&studio)[0].name, "Mode 1 · 920.0 cm⁻¹ · 8.0 km/mol");
         assert!(shift(&studio) < 1e-6);
+    }
+
+    #[test]
+    fn conformer_comparison_tracks_the_viewed_frame_and_keeps_the_analysis_reference() {
+        use crate::app::studio3d::{
+            InspectorPage,
+            ensemble::{ConformerEnsemble, ConformerEntry},
+        };
+        let (mut studio, mut result) = symmetry_preview(Preset::Ethanol);
+        let original = studio.structure.clone();
+        let make_frame = |dz: f64| {
+            let mut frame = result.frames[0].clone();
+            frame.coords[0][2] += dz;
+            frame
+        };
+        result.frames = vec![make_frame(0.3), make_frame(0.6), make_frame(1.1)];
+        result.task = ComputeTask::Conformers;
+        let best = result.frames[0].coords.clone();
+        let expected = |s: &Studio| {
+            let mut reference = original.clone();
+            reference.apply_frame(&best, None);
+            analyze::compute_overlay_alignment(s.displayed_structure(), &reference, true).unwrap()
+        };
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+        studio.conformer_ensemble = Some(ConformerEnsemble {
+            backend_label: "Local Preview".into(),
+            temperature_k: 298.,
+            rotatable_bonds: 1,
+            generated_starts: 3,
+            entries: (0..3)
+                .map(|i| ConformerEntry {
+                    rank: i + 1,
+                    frame_index: i,
+                    rel_kcal: i as f64,
+                    boltzmann_pct: 0.,
+                    rmsd_to_best_ang: 0.,
+                    converged: true,
+                })
+                .collect(),
+        });
+        let ghost = |studio: &Studio| {
+            view::viewport(studio, CanvasTheme::Light, ColorTheme::default()).reference_overlay
+        };
+        handle_studio_local_action(&mut studio, Action::SnapshotReferenceOverlay);
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(2));
+        handle_studio_local_action(&mut studio, Action::CompareConformerToBest);
+        let third = ghost(&studio).expect("ghost for the conformer being previewed");
+        let aligned = expected(&studio);
+        assert!(aligned.heavy_rmsd_ang.unwrap() > 0.01);
+        assert_eq!(third.heavy_rmsd_ang, aligned.heavy_rmsd_ang);
+        assert_eq!(
+            third.reference_in_current_frame,
+            aligned.reference_in_current_frame
+        );
+        assert!(Arc::ptr_eq(&third, &ghost(&studio).unwrap()));
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+        let second = ghost(&studio).unwrap();
+        assert_ne!(second.heavy_rmsd_ang, third.heavy_rmsd_ang);
+        assert_eq!(second.heavy_rmsd_ang, expected(&studio).heavy_rmsd_ang);
+        assert_eq!(studio.structure, original);
+        assert!(
+            studio
+                .compute_result
+                .as_ref()
+                .unwrap()
+                .applied_frame
+                .is_none()
+        );
+        handle_studio_local_action(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+        assert_eq!(
+            studio.reference_overlay.as_ref().unwrap().structure,
+            original
+        );
+        assert!(ghost(&studio).unwrap().all_rmsd_ang < 1e-6);
+        handle_studio_local_action(&mut studio, Action::SelectPage(InspectorPage::Compute));
+        handle_studio_local_action(&mut studio, Action::CompareConformerToBest);
+        assert!(ghost(&studio).is_none());
     }
 
     #[test]

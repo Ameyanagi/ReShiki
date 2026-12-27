@@ -1,7 +1,6 @@
-//! Where a molecule's 3D coordinates came from (an xTB conformer, an
-//! optimized geometry or step, the file or the force field) and the other
-//! geometries its current xTB results hold, for the input-file dialog and
-//! the Undo status.
+//! Sources of a molecule's 3D coordinates for the input-file dialog and
+//! Undo status, including saved xTB results, Studio, imported files,
+//! metal coordination and force-field generation.
 use super::{conformers, model_matches, model_shows, results};
 use crate::app::App;
 use reshiki::models3d::{ForceField, Model3d};
@@ -189,7 +188,9 @@ impl App {
             Some(source)
         });
         source.unwrap_or_else(|| {
-            let (label, short) = if model.is_file_derived() {
+            let (label, short) = if model.studio_geometry {
+                ("3D Studio geometry".into(), "3D Studio geometry".into())
+            } else if model.is_file_derived() {
                 ("From the file".into(), "geometry from the file".into())
             } else if model.coordination_guess {
                 (
@@ -275,6 +276,42 @@ mod tests {
     use super::super::tests::{MOVED, START, event, optimized, water};
     use super::*;
     use crate::app::xtb::CalcTask;
+
+    #[test]
+    fn studio_xyz_transfer_and_optimization_track_the_displayed_source_through_undo() {
+        use super::super::{Action as XtbAction, tests::send};
+        use crate::app::{
+            Message,
+            studio3d::{Action, prepare_import},
+        };
+
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::ImportedFile(
+            app.tab.id,
+            prepare_import(
+                "water.xyz".into(),
+                "3\nwater\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n",
+            )
+            .map(Some),
+        ));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.doc.models[0].frame_positions().len(), 3);
+        let source = |app: &App| app.xtb_model_source(&app.tab.doc.models[0]).short;
+        assert_eq!(source(&app), "3D Studio geometry");
+
+        app.xtb.settings.task = CalcTask::Optimize;
+        send(&mut app, XtbAction::Run);
+        assert!(app.xtb_running(), "{}", app.status);
+        event(&mut app, optimized(&START, &MOVED));
+        assert_eq!(source(&app), "GFN2-xTB optimized geometry");
+        let _ = app.update(Message::Undo);
+        assert_eq!(source(&app), "3D Studio geometry");
+        let _ = app.update(Message::Redo);
+        assert_eq!(source(&app), "GFN2-xTB optimized geometry");
+    }
 
     #[test]
     fn an_optimization_names_the_model_and_offers_its_start() {

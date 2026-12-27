@@ -1556,10 +1556,7 @@ pub(super) fn trajectory_xyz(
         }
         out.push('\n');
         for (i, (atom, [x, y, z])) in structure.atoms.iter().zip(&frame.coords).enumerate() {
-            if let Some(mass) = atom.isotope {
-                let _ = write!(out, "{mass}");
-            }
-            let _ = write!(out, "{} {x} {y} {z}", atom.element);
+            let _ = write!(out, "{} {x} {y} {z}", atom.xyz_species());
             if forces && let Some([fx, fy, fz]) = frame.forces.get(i) {
                 let _ = write!(out, " {fx} {fy} {fz}");
             }

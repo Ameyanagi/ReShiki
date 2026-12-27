@@ -81,6 +81,178 @@ async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_r
 struct HudText(Vec<(String, Rectangle)>);
 
 #[tokio::test]
+async fn studio_badge_follows_the_visible_geometry_and_analysis_can_apply_the_selected_frame() {
+    use super::super::{
+        compute::{ComputeConfig, ComputeTask, run_local_calculation},
+        handle_studio_local_action,
+    };
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let mut result = run_local_calculation(
+        &studio.structure,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        },
+    );
+    result.executed_backend = "GFN2-xTB".into();
+    result.task = ComputeTask::GeometryOpt;
+    let mut optimized = result.frames[0].clone();
+    optimized.coords[0][2] += 0.5;
+    result.frames.push(optimized.clone());
+    result.active_frame = 1;
+    studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+    let mut labels = |s: &Studio| {
+        let mut page = iced::widget::column![context_bar(s, false, None)];
+        if s.page == InspectorPage::Analyze {
+            page = page.push(container(analyze::analyze_page(s)).width(310));
+        }
+        let mut ui =
+            UserInterface::build(page, Size::new(1120., 1600.), Cache::new(), &mut renderer);
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        labels
+            .0
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>()
+    };
+    for page in [
+        InspectorPage::Compute,
+        InspectorPage::Build,
+        InspectorPage::Input,
+        InspectorPage::Analyze,
+    ] {
+        handle_studio_local_action(&mut studio, Action::SelectPage(page));
+        let shown = labels(&studio);
+        assert_eq!(
+            shown.iter().any(|s| s.contains("GFN2-xTB #2")),
+            page == InspectorPage::Compute,
+            "{page:?}: {shown:?}"
+        );
+        if page == InspectorPage::Analyze {
+            assert!(shown.iter().any(|s| s == "Apply frame 2"));
+        }
+    }
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    assert_eq!(studio.structure.atoms[0].xyz, optimized.coords[0]);
+    let shown = labels(&studio);
+    assert!(shown.iter().any(|s| s.contains("GFN2-xTB #2")));
+    assert!(!shown.iter().any(|s| s == "Apply frame 2"));
+}
+
+#[tokio::test]
+async fn conformer_labels_distinguish_all_atom_displacement_from_the_table_fit() {
+    use super::super::{
+        compute::{ComputeConfig, ComputeTask, run_local_calculation},
+        ensemble::{ConformerEnsemble, ConformerEntry},
+        handle_studio_local_action,
+    };
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mlip = MlipState::default();
+    let mut water = Structure::empty();
+    water.add_atom("O", [0.; 3], None);
+    water.add_atom("H", [0.96, 0., 0.], Some(0));
+    water.add_atom("H", [-0.24, 0.93, 0.], Some(0));
+    for (structure, header, kind) in [
+        (
+            Structure::preset(Preset::Ethanol),
+            "Heavy RMSD",
+            "Heavy-atom",
+        ),
+        (water, "All RMSD", "All-atom"),
+    ] {
+        let mut studio = Studio::new(None, structure, None, None, [1; 3]);
+        let mut result = run_local_calculation(
+            &studio.structure,
+            &ComputeConfig {
+                task: ComputeTask::SinglePoint,
+                ..Default::default()
+            },
+        );
+        result.task = ComputeTask::Conformers;
+        result.converged = false;
+        result.executed_backend = "Local Preview · Conformers".into();
+        let mut second = result.frames[0].clone();
+        let h = studio
+            .structure
+            .atoms
+            .iter()
+            .position(|a| a.element == "H")
+            .unwrap();
+        second.coords[h][0] += 0.4;
+        result.frames.push(second);
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+        studio.conformer_ensemble = Some(ConformerEnsemble {
+            backend_label: "Local Preview".into(),
+            temperature_k: 298.,
+            rotatable_bonds: 0,
+            generated_starts: 2,
+            entries: (0..2)
+                .map(|i| ConformerEntry {
+                    rank: i + 1,
+                    frame_index: i,
+                    rel_kcal: 0.,
+                    boltzmann_pct: 50.,
+                    rmsd_to_best_ang: 0.,
+                    converged: i == 0,
+                })
+                .collect(),
+        });
+        handle_studio_local_action(&mut studio, Action::SelectPage(InspectorPage::Compute));
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+        handle_studio_local_action(&mut studio, Action::CompareConformerToBest);
+        let rmsd = studio
+            .frame_displacement(studio.compute_result.as_ref().unwrap())
+            .unwrap()
+            .0;
+        assert!(rmsd > 0.01);
+        let expected = if kind == "Heavy-atom" { 0. } else { rmsd };
+        let mut ui = UserInterface::build(
+            container(compute_page(&studio, &mlip)).width(310),
+            Size::new(310., 2400.),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        assert!(
+            labels
+                .0
+                .iter()
+                .any(|(s, _)| s.contains("Local Preview strain energies")
+                    && s.contains("Step limit reached"))
+        );
+        for label in [
+            "All-atom RMSD vs #1",
+            header,
+            "ΔE (#2)",
+            "#2*",
+            "Weight",
+            &format!("#2 vs #1 · {kind} RMSD {expected:.3} Å"),
+        ] {
+            assert!(
+                labels.0.iter().any(|(s, _)| s == label),
+                "missing {label}: {:?}",
+                labels.0
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn single_point_energy_matches_the_completed_backend_in_the_badge_and_card() {
     use super::super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
     let mut renderer = <iced::Renderer as Headless>::new(

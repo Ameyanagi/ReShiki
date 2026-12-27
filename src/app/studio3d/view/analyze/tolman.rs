@@ -46,7 +46,7 @@ pub(super) fn card(studio: &Studio) -> Option<Element<'_, Action>> {
     let degrees = format!("{:.1}°", cone.degrees());
     let mut values = row![].spacing(6);
     let mut summary = format!(
-        "Tolman cone angle estimate {degrees}. Current conformer, {axis}, {distance:.2} Å. Unscaled Bondi-based radii. Contact half-angles"
+        "Tolman cone angle estimate {degrees}. Current conformer, {axis}, {distance:.2} Å. No torsion search. Unscaled Bondi-based radii. Contact half-angles"
     );
     for contact in cone.contacts {
         let half = contact.half_degrees;
@@ -120,7 +120,7 @@ pub(super) fn card(studio: &Studio) -> Option<Element<'_, Action>> {
                     cone.hydrogens
                 ),
                 text(format!(
-                    "Estimate · All three arms · {} H included",
+                    "All three arms · {} H included · No torsion search",
                     cone.hydrogens
                 ))
                 .size(10.5)

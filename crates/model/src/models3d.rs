@@ -160,7 +160,8 @@ pub enum Background {
     Card,
 }
 
-/// The force field that minimized the conformer.
+/// Force field for generating or regenerating a conformer. Imported and
+/// edited coordinates can also carry this setting without minimization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForceField {
@@ -205,6 +206,14 @@ pub struct EncounterComplex {
 }
 
 impl EncounterComplex {
+    /// Keep the reactant membership but prevent a new search from reusing
+    /// coordinates edited outside the original calculation.
+    pub fn forget_route(&mut self) {
+        self.form.clear();
+        self.break_.clear();
+        self.hydrogen_moves.clear();
+    }
+
     /// Whether every index is one of `count` frame atoms, each pair is sorted
     /// and listed once, and each move names three atoms and its own hydrogen.
     fn indices_valid(&self, count: usize) -> bool {
@@ -260,6 +269,10 @@ pub struct Model3d {
     /// Starting geometry fitted to the drawn metal and ligand coordination.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub coordination_guess: bool,
+    /// Studio supplied the current geometry. This is independent of whether
+    /// the atom IDs and site metadata came from an imported file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub studio_geometry: bool,
     #[serde(default, skip_serializing_if = "polish::is_zero")]
     pub seed: i32,
     /// The unit cell of a crystal or periodic structure.
@@ -824,6 +837,7 @@ impl Model3d {
             linked_atoms,
             file_geometry: false,
             coordination_guess: false,
+            studio_geometry: false,
             drawing_seeds: Vec::new(),
             drawing_seed_positions: Vec::new(),
             encounter: None,

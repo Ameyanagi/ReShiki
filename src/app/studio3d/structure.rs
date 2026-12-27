@@ -184,6 +184,14 @@ impl Atom3 {
         }
     }
 
+    /// Plain XYZ uses a mass prefix, unlike the superscripts in display labels.
+    pub(super) fn xyz_species(&self) -> std::borrow::Cow<'_, str> {
+        match self.isotope {
+            Some(mass) => format!("{mass}{}", self.element).into(),
+            None => self.element.as_str().into(),
+        }
+    }
+
     pub(super) fn display_symbol(&self) -> String {
         display_symbol(&self.element, self.isotope)
     }
@@ -1950,6 +1958,15 @@ impl Structure {
     }
 
     /// Whether this structure contains at least one metal atom (organometallic / slab / crystal).
+    // The conformer table, overlay and multi-XYZ use the same RMSD basis.
+    pub(super) fn conformer_heavy_fit(&self) -> bool {
+        self.atoms
+            .iter()
+            .filter(|a| a.element != "H")
+            .nth(1)
+            .is_some()
+    }
+
     pub(super) fn has_metals(&self) -> bool {
         self.atoms.iter().any(|a| is_metal_element(&a.element))
     }

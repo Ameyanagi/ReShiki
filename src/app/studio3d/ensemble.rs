@@ -90,6 +90,9 @@ fn eval_angstrom(
 }
 
 fn heavy_rmsd_ang(structure: &Structure, a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
+    if !structure.conformer_heavy_fit() {
+        return reshiki::materials3d::kabsch_align(a, b).map_or(f64::INFINITY, |fit| fit.rmsd_ang);
+    }
     let heavy_a: Vec<[f64; 3]> = structure
         .atoms
         .iter()
@@ -102,12 +105,7 @@ fn heavy_rmsd_ang(structure: &Structure, a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 
         .zip(b)
         .filter_map(|(at, &p)| (at.element != "H").then_some(p))
         .collect();
-    if heavy_a.len() >= 2 && heavy_a.len() == heavy_b.len() {
-        reshiki::materials3d::kabsch_align(&heavy_a, &heavy_b)
-            .map_or(f64::INFINITY, |fit| fit.rmsd_ang)
-    } else {
-        reshiki::materials3d::kabsch_align(a, b).map_or(f64::INFINITY, |fit| fit.rmsd_ang)
-    }
+    reshiki::materials3d::kabsch_align(&heavy_a, &heavy_b).map_or(f64::INFINITY, |fit| fit.rmsd_ang)
 }
 
 // ---------------------------------------------------------------------------
@@ -140,6 +138,7 @@ pub struct ConformerEntry {
     pub rel_kcal: f64,
     pub boltzmann_pct: f64,
     pub rmsd_to_best_ang: f64,
+    pub converged: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -487,7 +486,7 @@ pub(super) fn run_conformer_search_with_potential(
 
     let mut entries = Vec::with_capacity(unique.len());
     let mut frames = Vec::with_capacity(unique.len());
-    for (i, ((e_ha, coords, fmax, _), &w)) in unique.iter().zip(&weights).enumerate() {
+    for (i, ((e_ha, coords, fmax, converged), &w)) in unique.iter().zip(&weights).enumerate() {
         let rel_kcal = (*e_ha - best_e) * KCAL_PER_HARTREE;
         let rel_ev = (*e_ha - best_e) * EV_PER_HARTREE;
         let rmsd = if i == 0 {
@@ -509,6 +508,7 @@ pub(super) fn run_conformer_search_with_potential(
             rel_kcal,
             boltzmann_pct: w * 100.0,
             rmsd_to_best_ang: rmsd,
+            converged: *converged,
         });
         frames.push(TrajectoryFrame {
             energy_ev: Some(*e_ha * EV_PER_HARTREE),
@@ -554,25 +554,44 @@ pub(super) fn format_conformer_multixyz(
     result: &ComputeResult,
     ensemble: &ConformerEnsemble,
 ) -> String {
+    use std::fmt::Write as _;
     let mut out = String::new();
+    let atoms = if structure.conformer_heavy_fit() {
+        "heavy atoms"
+    } else {
+        "all atoms"
+    };
+    let energy = if result.is_local_preview() {
+        "preview strain"
+    } else {
+        "energy"
+    };
     for entry in &ensemble.entries {
         let Some(frame) = result.frames.get(entry.frame_index) else {
             continue;
         };
-        out.push_str(&format!(
-            "{}\nConformer #{} | dE = {:+.2} kcal/mol | Pop = {:.1}% | RMSD = {:.3} A | {}\n",
+        let status = if entry.converged {
+            "converged"
+        } else {
+            "step limit reached"
+        };
+        let _ = writeln!(
+            out,
+            "{}\nConformer #{} | dE = {:+.2} kcal/mol | Pop = {:.1}% ({energy} weights at {} K) | RMSD = {:.3} A ({atoms} vs #1) | {} | {status}",
             structure.atoms.len(),
             entry.rank,
             entry.rel_kcal,
             entry.boltzmann_pct,
+            ensemble.temperature_k,
             entry.rmsd_to_best_ang,
             ensemble.backend_label,
-        ));
-        for (atom, &xyz) in structure.atoms.iter().zip(&frame.coords) {
-            out.push_str(&format!(
-                "{:<2} {:>12.6} {:>12.6} {:>12.6}\n",
-                atom.element, xyz[0], xyz[1], xyz[2]
-            ));
+        );
+        for (atom, [x, y, z]) in structure.atoms.iter().zip(&frame.coords) {
+            let _ = writeln!(
+                out,
+                "{:<2} {x:>12.6} {y:>12.6} {z:>12.6}",
+                atom.xyz_species()
+            );
         }
     }
     out
@@ -1619,6 +1638,11 @@ mod tests {
         }
         let multixyz = format_conformer_multixyz(&s, &res, &ens);
         assert!(multixyz.contains("Conformer #1"));
+        assert!(multixyz.contains("heavy atoms vs #1"));
+        assert_eq!(
+            ens.entries.iter().all(|entry| entry.converged),
+            res.converged
+        );
     }
 
     #[test]
@@ -2467,6 +2491,24 @@ mod tests {
         let _ = app.studio3d_action(Action::Import2dTsResult(drawing, row));
         let _ = app.studio3d_action(Action::SetModeAmplitude(0.25));
         app
+    }
+
+    #[test]
+    fn applying_a_numbered_image_from_input_never_installs_the_cached_vibration_saddle() {
+        use super::super::{Action, InspectorPage};
+        let (doc, mut calc) = stored_ts(0, 2);
+        saved_search(&mut calc).irc = None;
+        calc.trajectory.as_mut().unwrap().positions_angstrom[15] = 1.9;
+        let mut app = path_with_modes(doc, calc);
+        let _ = app.studio3d_action(Action::ToggleModeAnimation);
+        let path = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(path.displayed_structure().atoms[2].xyz, [1.5, 1., 0.]);
+        assert_eq!(path.compute_result.as_ref().unwrap().active_frame, 1);
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Input));
+        let _ = app.studio3d_action(Action::ApplyTrajectoryFrame);
+        let path = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(path.structure.atoms[2].xyz, [1.9, 1., 0.]);
+        assert_eq!(path.compute_result.as_ref().unwrap().applied_frame, Some(1));
     }
 
     #[test]

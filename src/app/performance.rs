@@ -152,7 +152,7 @@ fn manual_unsaved_changes_check() {
         app.tab.doc = doc.clone();
         app.tab.saved = doc;
         // What one update's views ask: the title, then the front tab's dot
-        // twice in the tab strip. Each update forgets the answer.
+        // twice in the tab strip. Measure a cold lookup after a possible edit.
         let view = |app: &App, name: &str| {
             measure(name, || {
                 app.tab.forget_unsaved();

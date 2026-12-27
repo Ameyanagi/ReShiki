@@ -966,7 +966,7 @@ impl App {
         let close = || {
             reshiki::accessibility::button(
                 format!("document-tab-close-{}", tab.id.0),
-                format!("Close {}", tab.name()),
+                format!("Close {}", spoken_tab_name(tab)),
                 text("×").size(15).center(),
             )
             .width(CLOSE)
@@ -1024,6 +1024,9 @@ impl App {
             Some(path) => path.display().to_string(),
             None => format!("{} · Not saved to a file", tab.name()),
         });
+        if is_3d {
+            hint.push_str(" · 3D Studio");
+        }
         if edited {
             hint.push_str(" · Edited");
         }
@@ -1060,7 +1063,7 @@ impl App {
     fn tab_label(&self, tab: &DocumentTab, repo: Option<&str>) -> String {
         format!(
             "{} tab{}{}{}{}",
-            tab.name(),
+            spoken_tab_name(tab),
             repo.map(|repo| format!(", {repo}")).unwrap_or_default(),
             if self.shown_edited(tab) {
                 ", edited"
@@ -1092,7 +1095,9 @@ impl App {
             let mut items = column![].spacing(1);
             for tab in tabs {
                 let active = tab.id == self.tab.id;
-                let mut label = row![text(tab.label()).size(12).width(Length::Fill)]
+                let mut label = row![]
+                    .push(tab.studio3d.is_some().then(studio3d_tab_badge))
+                    .push(text(tab.label()).size(12).width(Length::Fill))
                     .spacing(SPACING)
                     .align_y(Alignment::Center);
                 if self.shown_edited(tab) {
@@ -1213,6 +1218,15 @@ fn close_style(theme: &Theme, status: button::Status) -> button::Style {
         },
         ..Default::default()
     }
+}
+
+// A Studio structure and its 2D drawing can share a file name.
+fn spoken_tab_name(tab: &DocumentTab) -> String {
+    let mut name = tab.name();
+    if tab.studio3d.is_some() {
+        name.push_str(" (3D Studio)");
+    }
+    name
 }
 
 fn studio3d_tab_badge() -> Element<'static, Message> {

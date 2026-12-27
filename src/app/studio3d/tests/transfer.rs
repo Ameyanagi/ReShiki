@@ -112,6 +112,62 @@ fn edit_in_3d_opens_the_right_clicked_model_even_in_a_multi_selection() {
 }
 
 #[test]
+fn studio_only_replaces_the_linked_source_when_geometry_changes() {
+    use reshiki::models3d::{Display, EncounterComplex};
+    for source in [
+        "Force-field model (MMFF94s)",
+        "From the file",
+        "From the drawn metal coordination",
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let (mut doc, _, [c, n]) = two_models(Display::Both);
+        let model = &mut doc.models[1];
+        if source == "From the file" {
+            doc.models[1] = doc.models[1].clone().with_cell(&doc, None, vec![]);
+        } else if source == "From the drawn metal coordination" {
+            model.coordination_guess = true;
+        } else {
+            model.encounter = Some(EncounterComplex {
+                form: vec![[0, 1]],
+                break_: vec![],
+                hydrogen_moves: vec![],
+                method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+                solvent: None,
+                free_energy: false,
+            });
+        }
+        reshiki::models3d::require_version(&mut doc);
+        app.tab.doc = doc;
+        app.set_selection(vec![c, n]);
+        let _ = app.studio3d_action(Action::OpenLinkedModel(c));
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SetRenderStyle(super::super::RenderStyle::Stick));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let label = |app: &App| app.xtb_model_source(&app.tab.doc.models[1]).label;
+        assert_eq!(label(&app), source);
+        if let Some(complex) = &app.tab.doc.models[1].encounter {
+            assert_eq!(complex.form, [[0, 1]]);
+        }
+        app.select_tab(app.tab_index(studio).unwrap());
+        app.tab.studio3d.as_mut().unwrap().selection = vec![1];
+        let _ = app.studio3d_action(Action::NudgeSelected([0., 0., 0.5]));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert_eq!(label(&app), "3D Studio geometry");
+        if let Some(complex) = &app.tab.doc.models[1].encounter {
+            assert!(complex.form.is_empty());
+        }
+        app.step_history(false);
+        assert_eq!(label(&app), source);
+        app.step_history(true);
+        assert_eq!(label(&app), "3D Studio geometry");
+    }
+}
+
+#[test]
 fn linked_send_selects_the_updated_model_and_keeps_its_existing_picks() {
     let (mut app, _) = App::new();
     app.tab.busy = false;

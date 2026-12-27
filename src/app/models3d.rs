@@ -38,12 +38,18 @@ pub(crate) struct Key {
     serial: u64,
 }
 
-/// Shared by the canvas, inspector and menus for one immutable view build.
+/// Shared by the canvas, inspector and menus while navigating the same selection.
 /// Edit handlers always resolve against the live drawing, including mid-gesture.
 #[derive(Default)]
 pub(super) struct ViewSelection {
-    model: std::cell::OnceCell<Option<(Vec<u64>, Option<usize>)>>,
-    frame: std::cell::OnceCell<Option<u64>>,
+    pub(super) drawing: Option<(TabId, u64, u64)>,
+    pub(super) selected: Vec<u64>,
+    pub(super) model_view: Option<(u64, u64)>,
+    pub(super) model: std::cell::OnceCell<Option<(Vec<u64>, Option<usize>)>>,
+    pub(super) frame: std::cell::OnceCell<Option<u64>>,
+    pub(super) summary: std::cell::OnceCell<String>,
+    pub(super) contrast: std::cell::OnceCell<Vec<u64>>,
+    pub(super) notice_anchor: std::cell::OnceCell<Option<reshiki::document::Point>>,
     pub(super) property_target: std::cell::OnceCell<Option<Vec<u64>>>,
     pub(super) selected_atoms: std::cell::OnceCell<Vec<u64>>,
     pub(super) chemical_atoms: std::cell::OnceCell<Vec<u64>>,
@@ -1376,13 +1382,16 @@ impl App {
         .width(width)
         .padding([4, 8])
         .style(super::workspace::panel);
-        let at = reshiki::scene::selection_bounds(&self.tab.doc, &atoms)
-            .map(|(lo, hi)| {
-                self.tab.camera.screen(
-                    reshiki::document::Point::new((lo.x + hi.x) / 2., lo.y),
-                    paper,
-                )
-            })
+        let anchor = || {
+            reshiki::scene::selection_bounds(&self.tab.doc, &atoms)
+                .map(|(lo, hi)| reshiki::document::Point::new((lo.x + hi.x) / 2., lo.y))
+        };
+        let point = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => *view.notice_anchor.get_or_init(anchor),
+            None => anchor(),
+        };
+        let at = point
+            .map(|p| self.tab.camera.screen(p, paper))
             .unwrap_or_default();
         let x = (paper.x + at.x - width / 2.).clamp(
             paper.x + 6.,

@@ -31,8 +31,8 @@ pub(super) struct DocumentTab {
     pub(super) doc: Document,
     pub(super) saved: Document,
     /// [`Self::dirty`] as views showed it, at this revision and file epoch.
-    /// `App::update` forgets it as it returns, as some changes (previews,
-    /// background labels) keep the revision.
+    /// Retain across pointer and camera motion. Previews and background
+    /// labels can change the drawing without changing the revision.
     unsaved: std::cell::Cell<Option<((u64, u64), bool)>>,
     pub(super) history: History,
     pub(super) revision: u64,
@@ -95,7 +95,9 @@ pub(super) struct DocumentTab {
     pub(super) seeded_model_job: Option<super::models3d::refine::SeededJob>,
     pub(super) model_failure: Option<super::models3d::ModelFailure>,
     pub(super) model_serial: u64,
-    pub(super) view_selection: std::cell::RefCell<Option<super::models3d::ViewSelection>>,
+    /// Only expose the memoized selection during the immutable view pass.
+    pub(super) view_selection: std::cell::RefCell<Option<Box<super::models3d::ViewSelection>>>,
+    pub(super) last_selection: std::cell::Cell<Option<Box<super::models3d::ViewSelection>>>,
     pub(super) model_stale: std::cell::RefCell<super::models3d::StaleCache>,
     pub(super) export_source: std::cell::RefCell<Option<super::figure_export::SourceHint>>,
     /// The revision, model and slider a 3D-model slider drag has reached;
@@ -295,6 +297,7 @@ impl DocumentTab {
             model_failure: None,
             model_serial: 0,
             view_selection: Default::default(),
+            last_selection: Default::default(),
             model_stale: Default::default(),
             export_source: Default::default(),
             model_sliding: None,
@@ -436,8 +439,8 @@ impl DocumentTab {
         self.inline_changed() || !super::same_drawing(&self.doc, &self.saved)
     }
 
-    /// Views and subscriptions share one comparison until the next update
-    /// returns. Never query this during an edit that can still change `doc`.
+    /// Views and subscriptions share one comparison until an update can
+    /// edit the drawing. Never query this in the middle of an edit.
     pub(super) fn shown_dirty(&self) -> bool {
         let key = (self.revision, self.file_epoch);
         if let Some((cached, dirty)) = self.unsaved.get()
