@@ -77,13 +77,21 @@ impl App {
     ) -> std::cell::Ref<'_, Table> {
         let revision = (self.tab.file_epoch, self.tab.revision);
         let cache = &self.tab.xtb.palette.ensemble.table;
-        let fresh = {
-            let table = cache.borrow();
-            table.revision == revision
-                && table.attachment == shown.stored.attachment
-                && crate::app::xtb::is(&table.result, &shown.stored.result)
-        };
-        if !fresh {
+        let table = cache.borrow();
+        let same_result = table.revision.0 == revision.0
+            && table.attachment == shown.stored.attachment
+            && table.stale == shown.stale
+            && table.input.as_ptr() == Arc::as_ptr(shown.input)
+            && crate::app::xtb::is(&table.result, &shown.stored.result);
+        if same_result && table.revision == revision {
+            return table;
+        }
+        let drawing = super::TableDrawing::new(&self.tab.doc, shown.atoms);
+        let reuse = same_result && table.drawing.as_deref() == Some(&drawing);
+        drop(table);
+        if reuse {
+            cache.borrow_mut().revision = revision;
+        } else {
             let rows = super::rows(
                 &self.tab.doc,
                 shown.atoms,
@@ -93,6 +101,9 @@ impl App {
             let stereo_note = self.xtb_conformer_stereo_note(shown, &rows);
             *cache.borrow_mut() = Table {
                 result: Arc::downgrade(&shown.stored.result),
+                input: Arc::downgrade(shown.input),
+                stale: shown.stale,
+                drawing: Some(Box::new(drawing)),
                 attachment: shown.stored.attachment,
                 revision,
                 rows,

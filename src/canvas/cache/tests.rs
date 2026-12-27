@@ -91,27 +91,17 @@ const PUBLISH_DURING_CAPTION_HIT: &str = "RESHIKI_TEST_PUBLISH_DURING_CAPTION_HI
 #[test]
 fn caption_hit_font_change_refreshes_bond_targets_before_the_next_draw() {
     let publish = std::env::var_os(PUBLISH_DURING_CAPTION_HIT).is_some();
-    for attempt in 0..32 {
-        if check_caption_hit_sample(publish && attempt == 0) {
-            assert!(
-                !publish || attempt > 0,
-                "the forced mesh must interrupt the first sample"
-            );
+    for _ in 0..32 {
+        if check_caption_hit_sample(publish) {
             return;
         }
     }
-    panic!("mesh or font registration interrupted 32 consecutive caption-hit samples");
+    panic!("font registration interrupted 32 consecutive caption-hit samples");
 }
 
-// A concurrent mesh or font can clear the same cache as our font. Return
-// false when it interrupts the sample, including after we load the fixture.
+// Retry only for unrelated font changes. A mesh arriving mid-sample
+// must preserve the three targets built before the font change.
 fn check_caption_hit_sample(publish_mesh: bool) -> bool {
-    let generations = || {
-        (
-            reshiki::models3d::surface::draw::generation(),
-            reshiki::style::font_generation(),
-        )
-    };
     let mut doc = Document::default();
     let source = doc.add_atom("C", Point::default());
     let mut caption = Annotation {
@@ -124,7 +114,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
     };
     caption.format.style.family = "ReShiki Font Export Fixture".into();
     doc.annotations.push(caption);
-    let (meshes, fonts) = generations();
+    let fonts = reshiki::style::font_generation();
     let pointer = reshiki::atom_text::text_first_glyph_center(&doc.annotations[0]).unwrap();
     let mut cache = SceneCache::default();
     let resolve = |cache: &mut SceneCache, point| {
@@ -147,7 +137,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
     resolve(&mut cache, pointer.offset(100., 100.)).unwrap();
     resolve(&mut cache, pointer).unwrap();
     let old_sizes = cache.caption_sizes(&doc).unwrap();
-    if generations() != (meshes, fonts) {
+    if reshiki::style::font_generation() != fonts {
         return false;
     }
     assert_eq!(cache.bond_target.target_builds, 3);
@@ -169,7 +159,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
         reshiki::chains::BondDrawing::default(),
         super::super::Tool::Bond(1),
     );
-    if generations() != (meshes, fonts + 1) {
+    if reshiki::style::font_generation() != fonts + 1 {
         return false;
     }
     assert_eq!(cache.bond_target.target_builds, 1);

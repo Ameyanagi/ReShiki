@@ -327,11 +327,38 @@ pub(crate) struct Ensemble {
 #[derive(Default)]
 pub(crate) struct Table {
     result: std::sync::Weak<CalcResult>,
+    input: std::sync::Weak<qcdata::Frame>,
+    stale: bool,
+    drawing: Option<Box<TableDrawing>>,
     /// Copies of a molecule share a result but not their attachment.
     attachment: u64,
     revision: (u64, u64),
     pub rows: Vec<Row>,
     pub stereo_note: Option<String>,
+}
+
+/// A displayed conformer may move the model without changing either the
+/// drawing used to assess stereo or the hydrogen parents used for RMSD.
+#[derive(PartialEq)]
+struct TableDrawing {
+    atoms: Vec<Option<u64>>,
+    molecule: reshiki::document::Document,
+    bonds: Option<Vec<(usize, usize, u8)>>,
+}
+
+impl TableDrawing {
+    fn new(doc: &reshiki::document::Document, atoms: &[Option<u64>]) -> Self {
+        let ids: Vec<_> = atoms.iter().flatten().copied().collect();
+        let mut molecule = reshiki::editing::analysis_document(doc, &ids);
+        molecule.models = Vec::new();
+        // Applying a model can also advance the file format version.
+        molecule.version = reshiki::document::VERSION;
+        Self {
+            atoms: atoms.to_vec(),
+            molecule,
+            bonds: science::frame_bonds(doc, atoms).ok(),
+        }
+    }
 }
 
 impl Table {
@@ -392,39 +419,37 @@ pub(crate) fn rows(
         return vec![];
     };
     let field = start_field(result).is_some();
-    let ids: Vec<_> = atoms.iter().flatten().copied().collect();
-    let rows: Vec<_> =
-        reshiki_xtb_jobs::conformers::trajectory_rows(doc, atoms, path, reference_energy)
-            .into_iter()
-            .enumerate()
-            .map(|(i, row)| {
-                let frame = (!stale).then(|| path.frame(i)).flatten();
-                Row {
-                    step: i,
-                    delta_kcal: row.delta_kcal,
-                    start_kcal: row.start_kcal.filter(|_| field),
-                    percent: row.percent,
-                    rmsd: row.rmsd,
-                    cluster: row.cluster,
-                    stereo: frame.as_ref().and_then(|frame| {
-                        science::stereo_changes(doc, atoms, frame)
-                            .ok()
-                            .map(|changes| changes.is_empty())
-                    }),
-                    tetrahedral: frame.as_ref().and_then(|frame| {
-                        let mut stereo =
-                            science::tetrahedral_stereo(doc, &ids, Some((atoms, frame))).ok()?;
-                        stereo.undefined.sort_by_key(|centre| {
-                            atoms.iter().position(|&id| id == Some(centre.atom))
-                        });
-                        Some(stereo)
-                    }),
-                    mirror_step: None,
-                }
-            })
-            .collect();
+    let analyze = (!stale).then(|| science::conformer_stereo(doc, atoms));
+    let table = reshiki_xtb_jobs::conformers::trajectory_table(doc, atoms, path, reference_energy);
+    let rows: Vec<_> = table
+        .rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let (stereo, mut tetrahedral) = analyze
+                .as_ref()
+                .and_then(|check| path.frame(i).map(|frame| check(&frame)))
+                .unwrap_or_default();
+            if let Some(sites) = &mut tetrahedral {
+                sites
+                    .undefined
+                    .sort_by_key(|centre| atoms.iter().position(|&id| id == Some(centre.atom)));
+            }
+            Row {
+                step: i,
+                delta_kcal: row.delta_kcal,
+                start_kcal: row.start_kcal.filter(|_| field),
+                percent: row.percent,
+                rmsd: row.rmsd,
+                cluster: row.cluster,
+                stereo,
+                tetrahedral,
+                mirror_step: None,
+            }
+        })
+        .collect();
     #[cfg(not(target_arch = "wasm32"))]
-    let rows = merge_mirrors(doc, atoms, path, rows);
+    let rows = merge_mirrors(doc, atoms, path, rows, table.alignment);
     rows
 }
 
@@ -434,6 +459,10 @@ fn merge_mirrors(
     atoms: &[Option<u64>],
     path: &qcdata::Trajectory,
     rows: Vec<Row>,
+    alignment: Option<(
+        reshiki_optimize::conformers::Topology,
+        reshiki_optimize::conformers::Automorphisms,
+    )>,
 ) -> Vec<Row> {
     use reshiki_optimize::conformers::rmsd;
     use reshiki_xtb_jobs::conformers::{KCAL_PER_HARTREE, populations, trajectory_alignment};
@@ -446,10 +475,14 @@ fn merge_mirrors(
     {
         return rows;
     }
-    let Some((topology, autos)) = path
-        .frame(0)
-        .and_then(|first| trajectory_alignment(doc, atoms, &first))
-    else {
+    // Runs that saved their RMSDs skipped alignment while building the table.
+    let alignment = if path.rmsd_to_best_angstrom.is_empty() {
+        alignment
+    } else {
+        path.frame(0)
+            .and_then(|first| trajectory_alignment(doc, atoms, &first))
+    };
+    let Some((topology, autos)) = alignment else {
         return rows;
     };
     let count = rows.len();

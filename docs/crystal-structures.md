@@ -278,6 +278,11 @@ drawing reverses the update in one step. If you selected another molecule
 while Studio was open, the drawing selects the updated molecule and
 brings it into view.
 
+When you send a molecule to a drawing, ReShiki saves its Studio atom
+numbers in the `.rsk` file. **Edit in 3D** restores those numbers, including
+hydrogens folded into 2D labels. Calculations keep their own frame order.
+Older drawings without this mapping open in calculation order.
+
 If you froze atoms or set a distance, angle or dihedral constraint, save
 the **Studio file** as well. **Send to 2D** and **Update 2D model** keep
 the coordinates in the drawing. Reopen the Studio file to continue with
@@ -483,7 +488,11 @@ For **η⁵-Cp** or **bpy**, click a metal to attach the ligand or empty space
 to place it separately. The preview shows why a fragment cannot attach.
 An empty-space click near an ineligible atom places the fragment separately.
 Bound Cp uses five metal contacts as in the ferrocene preset. Bipyridine uses two
-nitrogen-to-metal dative bonds. These templates give starting geometries.
+nitrogen-to-metal dative bonds. Attaching **PMe₃** through its phosphorus
+to a metal in the same cell creates a solid [coordination bond](bond-tools.md#show-a-coordination-bond-as-a-solid-line).
+For molecular files with single P–metal bonds, **Send to 2D** offers
+**Use dative** when a neutral phosphine's hydrogen count could change.
+These templates give starting geometries.
 Attaching an element or fragment to a metal, including a metal ion, has
 no fixed coordination cap. Automatic hydrogen completion skips metals.
 When you attach a fragment to a metal, Studio checks for overlaps with
@@ -728,7 +737,9 @@ do not have three independent half-angles.
   import missing an M–P bond, select the metal and P together to set the axis.
 - **3D cone** shows the angle on the molecule. The three amber spheres
   show one limiting atom per arm. More than one atom on the same arm
-  can give the same angle. Each dot marks a point of tangency.
+  can give the same angle. When half-angles differ by less than
+  0.000007°, Studio uses the higher atom number for the marker and keeps
+  the widest angle for the calculation. Each dot marks a point of tangency.
   **Side view** aligns the axis vertically and puts the
   first contact in the screen plane. The other contacts may overlap in
   projection. Orbit to see them separately.
@@ -751,9 +762,14 @@ do not have three independent half-angles.
 
 When the search finds a smaller cone, **3D cone** shows the rotated
 ligand and its contact atoms. Orbit, measure or use **Side view** to
-inspect it. Right-click and choose **Copy preview XYZ** to copy the
-visible coordinates. Clear the selection first to copy the whole model.
-**Current geometry** or hiding **3D cone** returns to the working pose.
+inspect it. Selecting atoms or clearing the selection keeps the same P
+and metal axis, even when another P is part of the measurement. To change
+sites, choose **Current geometry** or hide **3D cone**, then select the new
+P or metal–P pair. You can also change the **Pick ligand** filter.
+
+Right-click and choose **Copy preview XYZ** to copy the visible coordinates
+as text. Use **Ctrl+C** (**⌘C** on macOS) to copy the same pose for pasting
+into another Studio tab. Clear the selection first to copy the whole model.
 **Save**, **Send to 2D**, input export and the other descriptors continue
 to use the working structure. The search leaves the Undo history intact.
 

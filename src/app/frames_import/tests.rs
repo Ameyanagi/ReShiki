@@ -49,6 +49,103 @@ async fn import_calculation(app: &mut App) {
 }
 
 #[tokio::test]
+async fn selection_reveals_the_picked_row_without_scrolling_on_overlay_or_keep() {
+    use iced::advanced::widget::{Id, operation};
+    use iced::futures::StreamExt;
+
+    struct Row;
+    impl operation::Focusable for Row {
+        fn is_focused(&self) -> bool {
+            false
+        }
+        fn focus(&mut self) {
+            panic!("revealing the row stole focus")
+        }
+        fn unfocus(&mut self) {
+            panic!("revealing the row removed focus")
+        }
+    }
+
+    async fn reveals(task: Task<Message>, index: usize) -> bool {
+        let id = Id::from(format!("frames-row-{index}"));
+        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+            while let Some(action) = stream.next().await {
+                if let iced_runtime::Action::Widget(mut operation) = action {
+                    operation.focusable(Some(&id), iced::Rectangle::default(), &mut Row);
+                    if let operation::Outcome::Chain(mut reveal) = operation.finish() {
+                        reveal.focusable(Some(&id), iced::Rectangle::default(), &mut Row);
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    let mut app = App::new().0;
+    let path = PathBuf::from("trajectory.xyz");
+    let file = detect(&path, CREST.repeat(8).as_bytes()).unwrap();
+    let start = app.file_prepared(Some((
+        path.clone(),
+        Ok(Prepared::Frames(Box::new(file.clone()))),
+    )));
+    assert!(reveals(start, 23).await);
+    let choose = |choice| Action::Choose(choice);
+    for (action, row) in [
+        (choose(Choice::First), 0),
+        (choose(Choice::Last), 23),
+        (Action::Move(-1), 22),
+        (choose(Choice::Lowest), 1),
+        (choose(Choice::Frame(19)), 19),
+    ] {
+        let task = app.frames_import_action(action);
+        assert_eq!(app.frames_import.as_ref().unwrap().index(), row);
+        assert!(reveals(task, row).await);
+    }
+    for action in [Action::Overlay(true), Action::Keep(true)] {
+        assert!(!reveals(app.frames_import_action(action), 19).await);
+    }
+    app.frames_queue.push_back((path, file));
+    let _ = app.frames_import_action(Action::Close);
+    assert!(reveals(app.frames_import_action(Action::Next), 23).await);
+}
+
+#[test]
+fn repeated_geometries_share_results_but_keep_their_own_energies() {
+    let source = include_bytes!("../../../tests/fixtures/qc/cclib/g16_dvb_gopt.out");
+    let mut file = qcread::read("opt.log", source).unwrap();
+    let job = &mut file.jobs[0];
+    let mut first = job.result_step().unwrap().clone();
+    first.energy_hartree = Some(-383.);
+    let mut repeated = first.clone();
+    repeated.energy_hartree = None;
+    let mut independent = first.clone();
+    independent.energy_hartree = Some(-382.);
+    let mut other = first.clone();
+    other.frame.positions_angstrom[0][0] += 0.1;
+    other.energy_hartree = None;
+    job.steps = vec![other, first, repeated, independent];
+
+    let rows = JobRows::new(job);
+    assert!(rows.has_results);
+    assert_eq!(rows.preferred, Some(1));
+    assert_eq!(rows.result_rows, [1, 2, 3]);
+    assert_eq!(rows.energies, [None, Some(-383.), Some(-383.), Some(-382.)]);
+    assert!(rows.complete.is_none());
+    assert!(!rows.has_results_at(0));
+    assert!(rows.has_results_at(2));
+    let labels = job_step_options(&rows);
+    assert!(labels[3].label.contains("Results"));
+    assert!(!labels[1].label.contains("Results"));
+
+    job.separate_reference = true;
+    let separate = JobRows::new(job);
+    assert!(separate.has_results);
+    assert!(separate.result_rows.is_empty());
+    assert_eq!(separate.energies.len(), 3);
+}
+
+#[tokio::test]
 async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
     use crate::app::xtb::{View, headline, method_line};
     use reshiki::models3d::Display;
@@ -62,13 +159,15 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
     );
     assert_eq!(dialog.index(), 2);
     assert!(dialog.add_2d && !dialog.keep && !dialog.include_results);
-    let rows: Vec<_> = dialog.file.file.jobs.iter().map(job_cells).collect();
+    let rows = &dialog.file.rows;
     assert_eq!(
-        rows.iter().map(|row| row[1].as_str()).collect::<Vec<_>>(),
+        rows.iter()
+            .map(|row| row.cells[1].as_str())
+            .collect::<Vec<_>>(),
         ["CH₂O", "CO₂", "CO₂"]
     );
     assert_eq!(
-        rows[0],
+        rows[0].cells,
         [
             "1",
             "CH₂O",
@@ -77,9 +176,9 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
             "−114.461136600"
         ]
     );
-    assert!(rows[1][2].starts_with("Optimization"));
-    assert!(rows[2][2].starts_with("Frequencies"));
-    assert_eq!(dialog.preview.as_ref().unwrap().atoms.len(), 3);
+    assert!(rows[1].cells[2].starts_with("Optimization"));
+    assert!(rows[2].cells[2].starts_with("Frequencies"));
+    assert_eq!(dialog.preview.as_ref().unwrap().borrow().atoms.len(), 3);
 
     send(&mut app, Action::Move(-1));
     let dialog = app.frames_import.as_ref().unwrap();
@@ -88,8 +187,7 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
     send(&mut app, Action::Choose(Choice::Frame(0)));
     let dialog = app.frames_import.as_ref().unwrap();
     assert!(!dialog.include_results);
-    let preview = dialog.preview.as_ref().unwrap();
-    assert_eq!(preview.atoms.len(), 4);
+    assert_eq!(dialog.preview.as_ref().unwrap().borrow().atoms.len(), 4);
     send(&mut app, Action::IncludeResults(true));
     assert!(app.frames_import.as_ref().unwrap().include_results);
     import_calculation(&mut app).await;
@@ -209,7 +307,7 @@ async fn gaussian_optimization_opens_at_the_chosen_step() {
     assert!(!dialog.keep && !dialog.include_results && dialog.add_2d);
     let steps = dialog.file.steps();
     let last = &steps[5];
-    assert_eq!(eh(dialog.file.step_energy(last), true), "−382.308266602");
+    assert_eq!(eh(dialog.file.rows[0].energies[5], true), "−382.308266602");
     let (input, final_frame) = (steps[0].frame.hash(), last.frame.hash());
 
     // By default an optimization opens its final complete geometry only,
@@ -341,7 +439,8 @@ async fn interrupted_gaussian_optimization_defaults_to_final_geometry_and_opts_i
     let open = |contents: &str| {
         super::super::files::prepare_contents(path.clone(), Ok(contents.as_bytes().to_vec()))
     };
-    let preview_xyz = |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].atoms[0].xyz;
+    let preview_xyz =
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().borrow().models[0].atoms[0].xyz;
 
     // Single-job interrupted optimization defaults to the final complete geometry only.
     let _ = app.update(Message::FilePrepared(open(truncated).await));
@@ -733,10 +832,18 @@ fn picking_moves_and_frames_without_energies_cannot_be_kept() {
 #[test]
 fn records_split_on_their_delimiters() {
     let text = "a\nM  END\n$$$$\n\nb\nM  END\n$$$$\nc\nM  END\n";
-    assert_eq!(record(text, 0).as_deref(), Some("a\nM  END\n$$$$\n"));
-    assert_eq!(record(text, 1).as_deref(), Some("\nb\nM  END\n$$$$\n"));
-    assert_eq!(record(text, 2).as_deref(), Some("c\nM  END\n"));
-    assert_eq!(record(text, 3), None);
+    let record = |i| crate::app::import::sd_records(text).nth(i);
+    assert_eq!(record(0), Some("a\nM  END\n$$$$\n"));
+    assert_eq!(record(1), Some("\nb\nM  END\n$$$$\n"));
+    assert_eq!(record(2), Some("c\nM  END\n"));
+    assert_eq!(record(3), None);
+    let text = "α\r\nM  END\r\n$$$$ note\r\nβ\r\nM  END\r\n$$$$\r\n \r\n";
+    let records: Vec<_> = crate::app::import::sd_records(text).collect();
+    assert_eq!(
+        records,
+        ["α\r\nM  END\r\n$$$$ note\r\n", "β\r\nM  END\r\n$$$$\r\n"]
+    );
+    assert_eq!(records[0].as_ptr(), text.as_ptr());
 }
 
 #[test]
@@ -812,7 +919,7 @@ fn an_sd_file_asks_only_for_3d_records_of_one_molecule() {
         water("water conformer 1", 0.1, -5.06) + &water("water conformer 2", -0.1, -5.07);
     let file = detect(Path::new("w.sdf"), conformers.as_bytes()).expect("conformers ask");
     // ReShiki's own SDF export carries the energies back.
-    assert_eq!(file.energies(), Some(vec![-5.06, -5.07]));
+    assert_eq!(file.energies(), Some([-5.06, -5.07].as_slice()));
     let (mut app, _) = App::new();
     open(&mut app, "w.sdf", &conformers);
     let dialog = app.frames_import.as_ref().unwrap();
@@ -875,6 +982,61 @@ fn the_sheets_keys_leave_return_to_the_focused_control() {
         modal_key(&Key::Named(Named::Escape), Modifiers::empty()),
         Some(Message::FramesImport(Action::Close))
     ));
+}
+
+#[tokio::test]
+async fn the_import_sheet_keeps_both_button_labels_visible_with_an_energy_plot() {
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::widget::{Id, Operation, operation};
+
+    #[derive(Default)]
+    struct Sheet(Option<(f32, f32)>);
+    impl Operation for Sheet {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+            visit(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: iced::Rectangle,
+            content: iced::Rectangle,
+            _: iced::Vector,
+            _: &mut dyn operation::Scrollable,
+        ) {
+            if id == Some(&Id::new("frames-import-body")) {
+                self.0 = Some((bounds.height, content.height));
+            }
+        }
+    }
+
+    for (width, height) in [(1024., 680.), (960., 600.), (1280., 800.)] {
+        let size = iced::Size::new(width, height);
+        let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let _ = app.update(Message::WindowSize(size));
+        open(&mut app, "frames.xyz", &CREST.repeat(6));
+        let mut sheet = Sheet::default();
+        ui.operate(&app, &mut sheet);
+        let (viewport, content) = sheet.0.expect("import sheet");
+        assert!(
+            content <= viewport,
+            "{size:?} charge and spin warning below the fold: {content} > {viewport}",
+        );
+        let snapshot = ui.semantics(&app);
+        for id in ["frames-cancel", "frames-import"] {
+            let action = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+            assert!(
+                action.enabled
+                    && action.bounds.width >= 48.
+                    && action.bounds.height >= 26.
+                    && action.bounds.is_within(&iced::Rectangle::with_size(size)),
+                "{size:?} {id}: {:?}",
+                action.bounds
+            );
+        }
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -955,7 +1117,7 @@ fn reshikis_own_xyz_export_reopens_with_energies_charge_and_spin() {
     };
     let text = frame(1, -5.0, 0.90) + &frame(2, -4.99, 0.95);
     let file = detect(Path::new("water conformers.xyz"), text.as_bytes()).unwrap();
-    assert_eq!(file.energies(), Some(vec![-5.0, -4.99]));
+    assert_eq!(file.energies(), Some([-5.0, -4.99].as_slice()));
     let first = &file.steps()[0].frame;
     assert_eq!((first.charge, first.multiplicity), (1, 2));
     let dialog = Dialog::new("water conformers.xyz".into(), file);
@@ -975,7 +1137,16 @@ fn a_sorted_file_is_an_ensemble_with_a_turnable_preview_and_the_lowest_overlaid(
     assert_eq!(dialog.file.layout(), Some(Layout::Levels));
     assert_eq!((dialog.choice, dialog.index()), (Choice::Lowest, 0));
     assert!(dialog.keep);
-    let preview = |app: &App| app.frames_import.as_ref().unwrap().preview.clone().unwrap();
+    let preview = |app: &App| {
+        app.frames_import
+            .as_ref()
+            .unwrap()
+            .preview
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .clone()
+    };
     assert!(preview(&app).models[0].overlay.is_empty());
 
     // Picking frame 3 with the overlay shows the lowest behind it.
@@ -984,8 +1155,51 @@ fn a_sorted_file_is_an_ensemble_with_a_turnable_preview_and_the_lowest_overlaid(
     let shown = preview(&app);
     assert_eq!(shown.models[0].overlay.len(), 1);
     let turned = shown.models[0].rotation;
-    send(&mut app, Action::Turn(30., 0.));
-    assert_ne!(preview(&app).models[0].rotation, turned);
+    {
+        use canvas::Program;
+        let canvas = FramePreview(
+            app.frames_import
+                .as_ref()
+                .unwrap()
+                .preview
+                .as_ref()
+                .unwrap(),
+        );
+        let mut state = Default::default();
+        let bounds = iced::Rectangle::new(iced::Point::new(10., 10.), iced::Size::new(100., 100.));
+        let cursor = mouse::Cursor::Available(iced::Point::new(30., 30.));
+        let mut update =
+            |event| canvas.update(&mut state, &iced::Event::Mouse(event), bounds, cursor);
+        update(mouse::Event::ButtonPressed(mouse::Button::Left)).unwrap();
+        for x in [42., 60.] {
+            let action = update(mouse::Event::CursorMoved {
+                position: iced::Point::new(x, 30.),
+            })
+            .unwrap();
+            let (message, redraw, status) = action.into_inner();
+            assert!(
+                message.is_none(),
+                "a drag should not rebuild the import sheet"
+            );
+            assert_eq!(redraw, iced::window::RedrawRequest::NextFrame);
+            assert_eq!(status, iced::event::Status::Captured);
+        }
+        update(mouse::Event::ButtonReleased(mouse::Button::Left));
+        assert!(
+            update(mouse::Event::CursorMoved {
+                position: iced::Point::new(64., 30.)
+            })
+            .is_none()
+        );
+    }
+    let expected = reshiki::models3d::turn(
+        reshiki::models3d::turn(turned, 12., 0., false),
+        18.,
+        0.,
+        false,
+    );
+    assert_eq!(preview(&app).models[0].rotation, expected);
+    assert_ne!(expected, turned);
     // The turn stays when another frame is picked.
     let after = preview(&app).models[0].rotation;
     send(&mut app, Action::Move(-1));
@@ -1035,13 +1249,15 @@ fn each_step_previews_with_its_own_cell() {
     // Gaussian log with Tv vectors does.
     file.format = Format::GaussianLog;
     file.jobs[0].steps[1].cell = Some([[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]]);
-    app.ask_frames_import(
+    let _ = app.ask_frames_import(
         "cells.log".into(),
         File::calculation("cells.log".into(), file),
     );
     let cell = |app: &App| {
         let dialog = app.frames_import.as_ref().unwrap();
-        dialog.preview.as_ref().unwrap().models[0].cell.is_some()
+        dialog.preview.as_ref().unwrap().borrow().models[0]
+            .cell
+            .is_some()
     };
     send(&mut app, Action::Choose(Choice::Frame(0)));
     assert!(!cell(&app));
@@ -1059,7 +1275,7 @@ async fn final_geometry_only_open_retains_charge_spin_and_cell_without_result_or
     }
     let last = file.jobs[0].steps.last().unwrap().frame.clone();
     let (mut app, _) = App::new();
-    app.ask_frames_import(
+    let _ = app.ask_frames_import(
         "g16_dvb_gopt.out".into(),
         File::calculation("g16_dvb_gopt.out".into(), file),
     );
@@ -1099,7 +1315,7 @@ async fn final_geometry_only_open_retains_charge_spin_and_cell_without_result_or
     let cell = [[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]];
     periodic.jobs[0].steps.last_mut().unwrap().cell = Some(cell);
     let (mut app, _) = App::new();
-    app.ask_frames_import(
+    let _ = app.ask_frames_import(
         "periodic.log".into(),
         File::calculation("periodic.log".into(), periodic),
     );
@@ -1122,7 +1338,7 @@ fn empty_jobs_and_steps_and_option_isolation_are_handled_cleanly() {
     empty.jobs[0].kind = qcread::JobKind::Optimization;
     empty.jobs[0].steps.clear();
     let (mut app, _) = App::new();
-    app.ask_frames_import(
+    let _ = app.ask_frames_import(
         "empty.log".into(),
         File::calculation("empty.log".into(), empty),
     );
@@ -1143,7 +1359,7 @@ fn empty_jobs_and_steps_and_option_isolation_are_handled_cleanly() {
     multi.jobs[0].steps.clear();
     multi.jobs.push(populated);
     let (mut app, _) = App::new();
-    app.ask_frames_import(
+    let _ = app.ask_frames_import(
         "multi.log".into(),
         File::calculation("multi.log".into(), multi),
     );
@@ -1188,7 +1404,7 @@ async fn molden_separate_reference_uses_trajectory_geometries_and_opts_into_refe
     let open_molden =
         || super::super::files::prepare_contents(path.clone(), Ok(molden.as_bytes().to_vec()));
     let preview_h =
-        |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].frame_positions()[1];
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().borrow().models[0].frame_positions()[1];
 
     let (mut app, _) = App::new();
     let _ = app.update(Message::FilePrepared(open_molden().await));
@@ -1204,7 +1420,7 @@ async fn molden_separate_reference_uses_trajectory_geometries_and_opts_into_refe
         "{}",
         dialog.file.subtitle()
     );
-    assert_eq!(dialog.file.energies(), Some(vec![-74.9, -75.0]));
+    assert_eq!(dialog.file.energies(), Some([-74.9, -75.0].as_slice()));
     assert_eq!(dialog.file.layout(), Some(Layout::Line));
     assert_eq!(dialog.file.result_step_index(), None);
     assert!(dialog.file.job_has_results(0));
@@ -1303,7 +1519,7 @@ async fn linked_multi_job_chooses_earlier_optimization_step_while_keeping_job_se
     let open_linked =
         || super::super::files::prepare_contents(path.clone(), Ok(linked.as_bytes().to_vec()));
     let preview_atom0 =
-        |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].frame_positions()[0];
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().borrow().models[0].frame_positions()[0];
 
     let (mut app, _) = App::new();
     let _ = app.update(Message::FilePrepared(open_linked().await));
@@ -1386,7 +1602,7 @@ async fn linked_multi_job_chooses_earlier_optimization_step_while_keeping_job_se
     assert_eq!(dialog.index(), 0);
     assert!(!dialog.include_results);
     assert_eq!(dialog.job_step_choice, None);
-    assert_eq!(dialog.preview.as_ref().unwrap().atoms.len(), 3);
+    assert_eq!(dialog.preview.as_ref().unwrap().borrow().atoms.len(), 3);
 
     send(&mut app, Action::Move(1));
     let dialog = app.frames_import.as_ref().unwrap();
@@ -1506,7 +1722,7 @@ async fn multi_job_step_controls_are_accessible_only_for_multi_step_jobs() {
 
     // Setting the accessible step picker selects step 1 of job 2.
     let step1_label =
-        job_step_options(&app.frames_import.as_ref().unwrap().file.file.jobs[1])[0].to_string();
+        job_step_options(&app.frames_import.as_ref().unwrap().file.rows[1])[0].to_string();
     let action = {
         let base = Space::new().width(Length::Fill).height(Length::Fill).into();
         let mut ui = UserInterface::build(
@@ -1578,7 +1794,7 @@ async fn single_step_calculation_outputs_default_to_geometry_only_and_opt_into_r
             .map(|p| p.map(|v| v as f32))
             .collect();
         assert_eq!(
-            dialog.preview.as_ref().unwrap().models[0].frame_positions(),
+            dialog.preview.as_ref().unwrap().borrow().models[0].frame_positions(),
             expected_xyz,
             "{fixture}"
         );
@@ -1716,7 +1932,7 @@ async fn single_step_molden_separate_reference_and_job_transitions_stay_in_sync(
     let open_molden =
         || super::super::files::prepare_contents(path.clone(), Ok(molden.as_bytes().to_vec()));
     let preview_h =
-        |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].frame_positions()[1];
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().borrow().models[0].frame_positions()[1];
 
     let (mut app, _) = App::new();
     let _ = app.update(Message::FilePrepared(open_molden().await));
@@ -1792,7 +2008,7 @@ async fn linked_duplicate_final_geometry_steps_back_from_results_without_stickin
     let open_linked =
         || super::super::files::prepare_contents(path.clone(), Ok(linked.as_bytes().to_vec()));
     let preview_atom0 =
-        |dialog: &Dialog| dialog.preview.as_ref().unwrap().models[0].frame_positions()[0];
+        |dialog: &Dialog| dialog.preview.as_ref().unwrap().borrow().models[0].frame_positions()[0];
 
     let (mut app, _) = App::new();
     let _ = app.update(Message::FilePrepared(open_linked().await));

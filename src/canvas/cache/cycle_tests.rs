@@ -117,6 +117,20 @@ fn distant_cycle_hover_reuses_layout_and_keeps_exact_label_hits() {
 }
 
 #[test]
+fn unrelated_orbital_mesh_keeps_the_flat_scene_and_cycle_hits() {
+    let doc = named_cycle(3);
+    let mut cache = SceneCache::default();
+    let (_, before) = cache.render(&doc, &[], &[]);
+    agrees(&mut cache, &doc);
+    let layouts = cache.cycle_hit_layouts;
+    // Simulate a different tab finishing a cube without publishing global test data.
+    cache.meshes = cache.meshes.wrapping_sub(1);
+    agrees(&mut cache, &doc);
+    assert_eq!(cache.cycle_hit_layouts, layouts);
+    assert!(Rc::ptr_eq(&before, &cache.render(&doc, &[], &[]).1));
+}
+
+#[test]
 fn cycle_hit_cache_invalidates_for_edits_history_load_and_shapes() {
     let mut doc = named_cycle(3);
     let mut cache = SceneCache::default();

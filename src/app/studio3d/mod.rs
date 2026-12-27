@@ -213,6 +213,10 @@ pub enum Action {
     OpenLinkedModel(u64),
     /// Send or apply this 3D tab's structure to the linked 2D tab (or a 2D tab).
     SendTo2d,
+    SendWithPhosphines {
+        source: (u64, u64),
+        contacts: Vec<(usize, usize)>,
+    },
     OpenHelp,
     Undo,
     Redo,
@@ -846,6 +850,7 @@ pub(super) struct Studio {
     show_tolman_cone: bool,
     tolman_observed: bool,
     tolman_mode: TolmanMode,
+    minimum_target: Option<tolman::Target>,
     reference_overlay: Option<analyze::ReferenceOverlay>,
     reference_overlay_rev: u64,
     show_reference_overlay: bool,
@@ -1306,6 +1311,7 @@ impl Studio {
             show_tolman_cone: false,
             tolman_observed: false,
             tolman_mode: TolmanMode::Current,
+            minimum_target: None,
             reference_overlay: None,
             reference_overlay_rev: 0,
             show_reference_overlay: true,
@@ -1520,6 +1526,16 @@ impl Studio {
             self.buried_center_atom = snap.buried_center_atom;
             self.buried_contributors = snap.buried_contributors;
         }
+        // A bond-only Undo or Redo can keep the measured cone on the same
+        // donor. Re-evaluate it against the restored graph and geometry.
+        if let Some(target) = &mut self.minimum_target
+            && snap.replaced_input.is_none()
+            && !periodicity_changed
+            && self.structure.same_atom_order(&snap.structure)
+            && self.structure.same_site_positions(&snap.structure)
+        {
+            target.geometry = snap.geometry_state_id;
+        }
         self.structure = snap.structure;
         self.active_preset = snap.active_preset;
         self.interaction_frame = snap.interaction_frame;
@@ -1685,6 +1701,16 @@ impl Studio {
                     || ((result.frames.len() > 1 || !self.frame_matches_working())
                         && result.applied_frame != Some(result.active_frame))
             })
+    }
+
+    fn sync_minimum_target(&mut self) {
+        self.minimum_target = self.minimum_pose().map(|_| self.tolman_target());
+        // Leaving an edit tool active would block even the first click on a
+        // contact atom. Measurement and selection tools remain usable.
+        if self.minimum_target.is_some() && self.tool.edits_structure() {
+            self.tool = Tool::Select;
+            self.bond_anchor = None;
+        }
     }
 
     pub(super) fn preview_edit_block(&self) -> Option<&'static str> {
@@ -2619,7 +2645,7 @@ impl App {
             return Task::none();
         }
         match action {
-            Action::FitCamera | Action::CopyCluster => self.finish_studio_drag(),
+            Action::FitCamera | Action::CopyCluster | Action::SendTo2d => self.finish_studio_drag(),
             Action::Undo
             | Action::Redo
             | Action::PasteCluster
@@ -2700,7 +2726,11 @@ impl App {
                 Task::none()
             }
             Action::SendTo2d => {
-                self.send_studio3d_to_2d();
+                self.request_studio_transfer();
+                Task::none()
+            }
+            Action::SendWithPhosphines { source, contacts } => {
+                self.send_with_phosphines(source, contacts);
                 Task::none()
             }
             Action::OpenHelp => self.toggle_help(),
@@ -3001,6 +3031,7 @@ impl App {
                         .as_ref()
                         .filter(|_| studio.page == InspectorPage::Compute && !studio.show_working)
                         .and_then(|r| r.current_frame().map(|frame| (r.active_frame, frame)));
+                    let minimum = studio.minimum_pose();
                     let copied = match preview {
                         Some((_, frame))
                             if studio.compute_source_state_id != Some(studio.geometry_state_id)
@@ -3008,17 +3039,19 @@ impl App {
                         {
                             Err("Frame out of date. Copy the structure from Build.".into())
                         }
-                        Some(_) => studio
-                            .displayed_structure()
-                            .clone()
-                            .into_surface_cluster(&studio.selection),
-                        None => studio.structure.copy_surface_cluster(&studio.selection),
+                        _ => minimum
+                            .as_deref()
+                            .unwrap_or_else(|| studio.displayed_structure())
+                            .copy_surface_cluster(&studio.selection),
                     };
                     match copied {
                         Ok(cluster) => {
                             let count = plural(cluster.atoms.len(), "atom", "atoms");
                             studio.status = match preview {
                                 Some((i, _)) => format!("Copied {count} from frame {}", i + 1),
+                                None if minimum.is_some() => {
+                                    format!("Copied {count} from Minimum cone preview")
+                                }
                                 None => format!("Copied {count} for pasting in Studio"),
                             };
                             self.studio_cluster = Some(ClusterClipboard(Arc::new(cluster)));
@@ -3687,6 +3720,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             )
             | Action::SelectAtomFromList(index) => {
                 studio.pick_contributor(*index, kind);
+                studio.sync_minimum_target();
                 studio.measurement_atom.clear();
                 return;
             }
@@ -3712,15 +3746,8 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
     if studio.preview_edit_block().is_some() {
         use Action::*;
         let edits = match &action {
-            SetTool(
-                Tool::Atom
-                | Tool::AddValence
-                | Tool::Fragment
-                | Tool::Bond
-                | Tool::Move
-                | Tool::Erase,
-            )
-            | SetActiveElement(_)
+            SetTool(tool) => tool.edits_structure(),
+            SetActiveElement(_)
             | PickPeriodicElement(..)
             | SetElementGeometry(_)
             | SetBuildPalette(_)
@@ -3825,6 +3852,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             | Action::BakeSupercell
     );
     apply_local_action(studio, action);
+    studio.sync_minimum_target();
     // Local path previews and TS jumps can replace the displayed frame
     // without editing the structure or starting a new calculation.
     #[cfg(not(target_arch = "wasm32"))]
@@ -4452,6 +4480,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::ClearSelection => {
+            if studio.tool == Tool::Measure && !studio.selection.is_empty() {
+                studio.status = "Measurement cleared".into();
+            }
             studio.selection.clear();
             studio.bond_anchor = None;
             studio.periodic_picker_opener = None;
@@ -6074,6 +6105,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::OpenLinkedFromSelection
         | Action::OpenLinkedModel(_)
         | Action::SendTo2d
+        | Action::SendWithPhosphines { .. }
         | Action::OpenHelp
         | Action::ViewportInput(..)
         | Action::CellInput(..)

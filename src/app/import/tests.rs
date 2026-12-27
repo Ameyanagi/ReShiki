@@ -681,6 +681,39 @@ async fn dropped_drawings_open_in_tabs_without_a_save_dialog() {
     assert_eq!(app.tab.doc.atoms[0].element, "S");
 }
 
+#[test]
+fn sd_records_keep_their_spacing_and_centers_across_different_sizes() {
+    let mut drawings = vec![];
+    for i in 0..20 {
+        let mut doc = Document::default();
+        let x = 17. * i as f32;
+        let h = 20. + 13. * (i % 3) as f32;
+        doc.add_atom("O", Point::new(x, h));
+        doc.add_atom("Cl", Point::new(x + h, 2. * h));
+        drawings.push(doc.current());
+    }
+    drawings.insert(8, Document::default());
+    let (doc, placed, total) = side_by_side(drawings).unwrap();
+    assert_eq!((placed, total), (20, 21));
+    let groups: Vec<_> = doc
+        .atoms
+        .chunks(2)
+        .map(|atoms| atoms.iter().map(|a| a.id).collect())
+        .collect();
+    let all = reshiki::scene::selections_bounds(&doc, &groups);
+    assert_eq!(all.len(), placed);
+    for pair in all.windows(2) {
+        let (a, b) = pair[0].unwrap();
+        let (c, d) = pair[1].unwrap();
+        let gap = c.x - b.x;
+        assert!(
+            (gap - doc.drawing_style.bond_length_world).abs() < 0.002,
+            "{gap}"
+        );
+        assert!((a.y + b.y - c.y - d.y).abs() < 0.002);
+    }
+}
+
 #[tokio::test]
 async fn files_insert_side_by_side_at_the_pointer_as_one_undo_step() -> Result<(), String> {
     let folder = tempfile::tempdir().map_err(|e| e.to_string())?;

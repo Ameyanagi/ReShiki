@@ -103,6 +103,7 @@ fn rotors(s: &Structure, graph: &[Vec<usize>], p: Site, sites: &[Site]) -> Rotor
 }
 
 struct Candidate {
+    trial: i32,
     angle: f64,
     sites: Vec<Site>,
 }
@@ -142,6 +143,7 @@ fn samples(
         }
         if let Ok((_, angle)) = frame.widest(&moved) {
             poses.push(Candidate {
+                trial: i,
                 angle,
                 sites: moved,
             });
@@ -173,10 +175,34 @@ fn joint(
     let a = samples(frame, p, a, ar.root.as_ref(), grid);
     let b = samples(frame, p, b, br.root.as_ref(), grid);
     let c = samples(frame, p, c, cr.root.as_ref(), grid);
-    let (Some(first_b), Some(first_c)) = (b.first(), c.first()) else {
+    let (Some(first_a), Some(first_b), Some(first_c)) = (a.first(), b.first(), c.first()) else {
         return Ok(());
     };
     let mut best = frame.score(arms)?;
+    if first_a.angle + first_b.angle + first_c.angle + EPS >= best {
+        return Ok(());
+    }
+    // If the three independent minima fit together, no combination can
+    // improve on them beyond coordinate precision. Prefer the shortest
+    // rotation on each arm (positive first for ± ties). A clash falls
+    // through to the full, strictly sorted search, including all ties.
+    let nearest = [&a, &b, &c].map(|poses| {
+        let limit = poses.first()?.angle + super::ANGULAR_TIE;
+        poses
+            .iter()
+            .take_while(|p| p.angle <= limit)
+            .min_by_key(|p| p.trial)
+    });
+    if let [Some(x), Some(y), Some(z)] = nearest
+        && compatible(&x.sites, &y.sites)
+        && compatible(&x.sites, &z.sites)
+        && compatible(&y.sites, &z.sites)
+    {
+        if x.angle + y.angle + z.angle + EPS < best {
+            *arms = [x, y, z].map(|pose| pose.sites.clone());
+        }
+        return Ok(());
+    }
     let mut selected = None;
     let mut bc = vec![None; b.len()];
     for left in &a {

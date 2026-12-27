@@ -273,6 +273,10 @@ pub struct Model3d {
     /// the atom IDs and site metadata came from an imported file.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub studio_geometry: bool,
+    /// Index in the original Studio molecule for each calculation frame atom.
+    /// Empty for identity order. This editor mapping never reorders xTB data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studio_atom_order: Vec<usize>,
     #[serde(default, skip_serializing_if = "polish::is_zero")]
     pub seed: i32,
     /// The unit cell of a crystal or periodic structure.
@@ -838,6 +842,7 @@ impl Model3d {
             file_geometry: false,
             coordination_guess: false,
             studio_geometry: false,
+            studio_atom_order: vec![],
             drawing_seeds: Vec::new(),
             drawing_seed_positions: Vec::new(),
             encounter: None,
@@ -2710,6 +2715,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         let linked: HashSet<_> = m.linked_atoms.iter().copied().collect();
         let norm = m.rotation.iter().map(|v| v * v).sum::<f32>();
         let count = m.atoms.len() + m.hydrogens.len();
+        let permutation = |order: &[usize]| {
+            order.len() == count
+                && order.iter().all(|&i| i < count)
+                && order.iter().collect::<HashSet<_>>().len() == count
+        };
         if m.atoms.is_empty()
             || m.atoms.len() > MAX_ATOMS
             || m.hydrogens.len() > m.atoms.len().saturating_mul(4)
@@ -2718,10 +2728,8 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 && (m.drawing_seed_positions.len() != m.drawing_seeds.len()
                     || !m.drawing_seed_positions.iter().all(finite))
             || !m.frame_atom_order.is_empty()
-                && (!m.is_file_derived()
-                    || m.frame_atom_order.len() != count
-                    || m.frame_atom_order.iter().any(|&i| i >= count)
-                    || m.frame_atom_order.iter().collect::<HashSet<_>>().len() != count)
+                && (!m.is_file_derived() || !permutation(&m.frame_atom_order))
+            || !m.studio_atom_order.is_empty() && !permutation(&m.studio_atom_order)
             || ids.len() != m.atoms.len()
             || m.atoms.iter().any(|a| !finite(&a.xyz))
             || linked.len() != m.linked_atoms.len()

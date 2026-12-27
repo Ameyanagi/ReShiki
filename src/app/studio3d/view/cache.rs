@@ -18,12 +18,7 @@ type Cached<K, V> = RefCell<Option<(K, V)>>;
 type AtomCacheKey = (u64, usize, Option<(FragmentKind, Option<usize>)>);
 type BuriedKey = (u64, usize, u64, bool, Option<super::super::Contributors>);
 type SolidKey = (u64, usize, bool, Option<super::super::Contributors>);
-type TolmanKey = (
-    u64,
-    Option<(usize, Option<usize>)>,
-    Option<super::super::Contributors>,
-    bool,
-);
+type TolmanKey = (tolman::Target, bool);
 
 #[derive(PartialEq)]
 struct InputPreviewKey {
@@ -530,8 +525,15 @@ impl Studio {
         })
     }
 
-    pub(in super::super) fn tolman_cone(&self) -> tolman::Outcome {
-        let (id, s) = self.analysis_source();
+    pub(in super::super) fn tolman_target(&self) -> tolman::Target {
+        let (geometry, s) = self.analysis_source();
+        let contributors = self.active_contributors();
+        if let Some(target) = &self.minimum_target
+            && target.geometry == geometry
+            && target.contributors.as_ref() == contributors
+        {
+            return target.clone();
+        }
         let phosphorus = |i: usize| s.atoms.get(i).is_some_and(|a| a.element == "P");
         let metal = |i: usize| {
             s.atoms
@@ -543,12 +545,17 @@ impl Studio {
             &[.., p] if phosphorus(p) => Some((p, None)),
             _ => None,
         };
-        let key = (
-            id,
+        tolman::Target {
+            geometry,
             selected,
-            self.active_contributors().cloned(),
-            self.tolman_observed,
-        );
+            contributors: contributors.cloned(),
+        }
+    }
+
+    pub(in super::super) fn tolman_cone(&self) -> tolman::Outcome {
+        let target = self.tolman_target();
+        let selected = target.selected;
+        let key = (target, self.tolman_observed);
         // Toggling the two modes for comparison must not repeat the search.
         let slot = match self.tolman_mode {
             tolman::Mode::Current => &self.view_cache.tolman,
@@ -556,7 +563,7 @@ impl Studio {
         };
         cached(slot, key, || {
             tolman::for_selection(
-                s,
+                self.analysis_source().1,
                 selected,
                 self.active_contributors(),
                 self.tolman_observed,

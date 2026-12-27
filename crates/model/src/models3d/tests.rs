@@ -701,6 +701,37 @@ fn an_encounter_complex_with_bad_indices_is_refused() {
 }
 
 #[test]
+fn studio_numbering_is_optional_and_independent_of_calculation_order() {
+    let (mut doc, ..) = drawing();
+    let version = doc.file_version();
+    let frames = doc.models[0].frame_positions();
+    let sources = doc.models[0].frame_sources();
+    let legacy = doc.file_json().unwrap();
+    assert!(
+        !std::str::from_utf8(&legacy)
+            .unwrap()
+            .contains("studio_atom_order")
+    );
+    assert!(
+        Document::from_native_file(&legacy).unwrap().models[0]
+            .studio_atom_order
+            .is_empty()
+    );
+    doc.models[0].studio_geometry = true;
+    doc.models[0].studio_atom_order = vec![0, 3, 4, 1, 2];
+    let saved = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(saved.file_version(), version);
+    assert_eq!(saved.models[0].studio_atom_order, [0, 3, 4, 1, 2]);
+    assert_eq!(saved.models[0].frame_positions(), frames);
+    assert_eq!(saved.models[0].frame_sources(), sources);
+    for bad in [vec![0, 1], vec![0, 1, 2, 3, 3], vec![0, 1, 2, 3, 5]] {
+        doc.models[0].studio_atom_order = bad;
+        let bytes = serde_json::to_vec(&doc.current()).unwrap();
+        assert!(Document::from_json(&bytes).is_err());
+    }
+}
+
+#[test]
 fn validation_rejects_malformed_models_and_older_versions() {
     let (doc, atoms, methane) = drawing();
     doc.validate().unwrap();

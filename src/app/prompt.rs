@@ -43,6 +43,12 @@ pub(super) enum Prompt {
         lighter: Option<(usize, usize)>,
         then: Box<Message>,
     },
+    /// Resolve single P–metal contacts before sending a Studio structure.
+    PhosphineBonds {
+        description: String,
+        source: (u64, u64),
+        contacts: Vec<(usize, usize)>,
+    },
     /// A notice with one OK button, which sends `then`.
     Notice {
         title: String,
@@ -85,6 +91,19 @@ impl Prompt {
                 Answer::Save => Message::SaveFormat(reshiki::compatibility::NATIVE_EXTENSION),
                 Answer::DontSave => Message::KeepFormat,
                 _ => Message::Cancel,
+            },
+            Self::PhosphineBonds {
+                source, contacts, ..
+            } => match answer {
+                Answer::Cancel => Message::Cancel,
+                _ => Message::Studio3d(super::studio3d::Action::SendWithPhosphines {
+                    source,
+                    contacts: if answer == Answer::Save {
+                        contacts
+                    } else {
+                        Vec::new()
+                    },
+                }),
             },
             Self::Notice { then, .. } => *then,
             Self::SaveConflict { owner, .. } => match answer {
@@ -239,6 +258,15 @@ impl App {
                 let description = "A lighter copy keeps energies and final geometries. It omits intermediate optimization coordinates, gradients, Hessians, vibration modes, unpinned orbital coefficients, small bond orders and some reaction path data. The original stays open and unchanged.";
                 (title, description.into(), buttons)
             }
+            Prompt::PhosphineBonds { description, .. } => (
+                "Send phosphine bonds to 2D?".into(),
+                description.clone(),
+                row![
+                    button("prompt-cancel", "Cancel", Answer::Cancel, false),
+                    button("prompt-keep-single", "Keep single", Answer::DontSave, false),
+                    button("prompt-use-dative", "Use dative", Answer::Save, true),
+                ],
+            ),
             Prompt::Notice { title, text, .. } => (
                 title.clone(),
                 text.clone(),

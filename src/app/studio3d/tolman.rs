@@ -17,6 +17,15 @@ pub enum Mode {
     Minimum,
 }
 
+// Hold even an automatic choice while inspecting a pose. A measurement
+// ending at another phosphorus must not change which molecule is on screen.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Target {
+    pub geometry: u64,
+    pub selected: Option<(usize, Option<usize>)>,
+    pub contributors: Option<Contributors>,
+}
+
 #[derive(Debug)]
 pub(super) struct Minimum {
     pub current_degrees: f64,
@@ -42,6 +51,9 @@ impl From<&'static str> for Problem {
     }
 }
 type Point3 = [f64; 3];
+// A drawing stores coordinates as f32. Treat angular differences of this
+// scale (under 0.000007°) as ties only when choosing a representative.
+const ANGULAR_TIE: f64 = f32::EPSILON as f64;
 pub(super) const RIM_STEPS: usize = 96;
 
 #[derive(Debug, Clone, Copy)]
@@ -59,25 +71,29 @@ struct Axis {
 }
 
 impl Axis {
-    // Score the search and place the contact markers with the same tangency
-    // rule. An invalid trial orientation never replaces a valid input.
+    fn half_angle(self, site: Site) -> Result<f64, &'static str> {
+        let v = sub3(site.center, self.apex);
+        let d = len3(v);
+        if d <= site.radius {
+            return Err(
+                "The cone apex lies inside a substituent. Check the geometry and M–P distance.",
+            );
+        }
+        let polar = len3(cross3(self.direction, v)).atan2(dot3(self.direction, v));
+        let angle = polar + (site.radius / d).asin();
+        if angle > std::f64::consts::PI {
+            return Err(
+                "A substituent wraps around the cone axis. Inspect its solid angle instead.",
+            );
+        }
+        Ok(angle)
+    }
+
+    // Use the exact maximum for scoring and for the stationary-atom bound.
     fn widest(self, arm: &[Site]) -> Result<(Site, f64), &'static str> {
         let mut best = None;
         for &site in arm {
-            let v = sub3(site.center, self.apex);
-            let d = len3(v);
-            if d <= site.radius {
-                return Err(
-                    "The cone apex lies inside a substituent. Check the geometry and M–P distance.",
-                );
-            }
-            let polar = len3(cross3(self.direction, v)).atan2(dot3(self.direction, v));
-            let angle = polar + (site.radius / d).asin();
-            if angle > std::f64::consts::PI {
-                return Err(
-                    "A substituent wraps around the cone axis. Inspect its solid angle instead.",
-                );
-            }
+            let angle = self.half_angle(site)?;
             if best.is_none_or(|(_, previous)| angle > previous) {
                 best = Some((site, angle));
             }
@@ -86,7 +102,20 @@ impl Axis {
     }
 
     fn contact(self, arm: &[Site]) -> Result<Contact, &'static str> {
-        let (site, angle) = self.widest(arm)?;
+        let (mut site, maximum) = self.widest(arm)?;
+        let mut angle = maximum;
+        // Symmetric methyls have two limiting H. Prefer the higher atom
+        // number on a tie, regardless of bond list order. Construct the
+        // marker from that atom's own tangent, keeping the measured maximum.
+        for &other in arm {
+            if other.id > site.id {
+                let candidate = self.half_angle(other)?;
+                if maximum - candidate <= ANGULAR_TIE {
+                    site = other;
+                    angle = candidate;
+                }
+            }
+        }
         let v = sub3(site.center, self.apex);
         let radial = sub3(v, scale3(self.direction, dot3(self.direction, v)));
         let u = if len3(radial) > 1e-8 {
@@ -102,7 +131,7 @@ impl Axis {
             center: site.center,
             radius: site.radius,
             tangent: add3(self.apex, scale3(ray, distance)),
-            half_degrees: angle.to_degrees(),
+            half_degrees: maximum.to_degrees(),
         })
     }
 }
@@ -437,6 +466,83 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn tied_contact_is_stable_without_rounding_the_half_angle_or_the_tangent() {
+        let axis = Axis {
+            apex: [0.; 3],
+            direction: [0., 0., 1.],
+        };
+        let atom = |id, polar: f64| {
+            let center = [3. * polar.sin(), 0., 3. * polar.cos()];
+            Site {
+                id,
+                center,
+                input: center,
+                radius: 1.2,
+            }
+        };
+        let widest = atom(1, 0.7);
+        for (delta, expected) in [(0.5 * ANGULAR_TIE, 2), (2. * ANGULAR_TIE, 1)] {
+            let next = atom(2, 0.7 - delta);
+            for arm in [[widest, next], [next, widest]] {
+                let contact = axis.contact(&arm).unwrap();
+                assert_eq!(contact.atom, expected);
+                assert_eq!(
+                    contact.half_degrees,
+                    axis.half_angle(widest).unwrap().to_degrees()
+                );
+                let normal = sub3(contact.tangent, contact.center);
+                assert!(dot3(normal, contact.tangent).abs() < 1e-10);
+                assert!((len3(normal) - contact.radius).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn minimum_keeps_equivalent_methyl_rotations_and_contacts_across_drawing_precision() {
+        let mut input = twisted_methyls(60.);
+        input.attach_fragment_with_site(Some(0), [0., 0., -1.], FragmentKind::PMe3, None);
+        // Give the opposite ligand the same three methyl torsions.
+        for i in 1..14 {
+            let [x, y, z] = input.atoms[i].xyz;
+            input.atoms[i + 13].xyz = [-x, -y, z];
+        }
+        let mut saved = input.clone();
+        for a in &mut saved.atoms {
+            a.xyz = a.xyz.map(|x| f64::from(x as f32));
+        }
+        for donor in [1, 14] {
+            for observed in [false, true] {
+                let measure = |s| calculate(s, donor, None, observed, Mode::Minimum).unwrap();
+                let before = measure(&input);
+                let after = measure(&saved);
+                assert_eq!(
+                    before.contacts.map(|c| c.atom),
+                    after.contacts.map(|c| c.atom),
+                    "donor {donor}, observed {observed}"
+                );
+                assert!((before.degrees() - after.degrees()).abs() < 1e-5);
+                for (a, b) in before
+                    .pose()
+                    .unwrap()
+                    .atoms
+                    .iter()
+                    .zip(&after.pose().unwrap().atoms)
+                {
+                    assert!(
+                        len3(sub3(a.xyz, b.xyz)) < 1e-6,
+                        "donor {donor}, observed {observed}"
+                    );
+                }
+                for contact in after.contacts {
+                    let normal = sub3(contact.tangent, contact.center);
+                    assert!((len3(normal) - contact.radius).abs() < 1e-9);
+                    assert!(dot3(normal, sub3(contact.tangent, after.apex)).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn tolman_minimum_recovers_the_symmetric_methyl_tangents_without_editing() {
         // Of three H spaced 120° apart, the lowest axial height is maximized
         // when two tie, as in the template. A 73° twist is off the coarse grid.
@@ -611,7 +717,8 @@ pub(super) mod tests {
                 alt: false,
             }),
         );
-        s.selection = vec![hit.atom];
+        assert_eq!(s.tool, Tool::Select);
+        assert_eq!(s.selection, [hit.atom]);
         act(&mut s, Action::DeleteSelected);
         let [x, y, z] = hit.center;
         assert!(
@@ -663,6 +770,137 @@ pub(super) mod tests {
             original,
             StudioDocument::from_studio(&s).to_json_pretty().unwrap()
         );
+    }
+
+    #[test]
+    fn tolman_minimum_keeps_the_site_when_measuring_and_copying_two_phosphines() {
+        use super::super::Tool;
+        let mut m = twisted_methyls(60.);
+        let second = m.atoms.len();
+        m.attach_fragment_with_site(Some(0), [0., 0., -1.], FragmentKind::PMe3, None);
+        let mut s = Studio::new(None, m.clone(), None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        s.selection = vec![1];
+        act(&mut s, Action::SetTolmanMode(Mode::Minimum));
+        let first = s.visible_tolman().unwrap();
+        let pose = first.pose().unwrap();
+        act(&mut s, Action::SetTool(Tool::Measure));
+        let click = |index| {
+            Action::Viewport(ViewportEvent::ClickAtom {
+                index,
+                additive: false,
+                alt: false,
+            })
+        };
+        act(&mut s, click(2));
+        assert_eq!(s.selection, [1, 2]);
+        assert!(Arc::ptr_eq(&first, &s.visible_tolman().unwrap()));
+        act(&mut s, Action::ClearSelection);
+        assert_eq!(s.status, "Measurement cleared");
+        let (count, xyz) = s.selected_xyz().unwrap();
+        assert_eq!(count, m.atoms.len());
+        assert!(xyz.contains("Minimum cone preview"));
+        act(&mut s, click(3));
+        act(&mut s, click(6));
+        let distance = pose.measure_distance(3, 6).unwrap();
+        assert!((distance - m.measure_distance(3, 6).unwrap()).abs() > 0.01);
+        assert!(
+            s.geometry_readout()
+                .unwrap()
+                .contains(&format!("{distance:.3} Å"))
+        );
+        act(&mut s, click(second));
+        assert!(Arc::ptr_eq(&first, &s.visible_tolman().unwrap()));
+        act(
+            &mut s,
+            Action::Viewport(ViewportEvent::ContextMenu {
+                pos: iced::Point::ORIGIN,
+                atom: Some(2),
+            }),
+        );
+        assert_eq!(s.selection, [2]);
+        assert!(s.preview_edit_block().is_some());
+        act(&mut s, Action::DeleteSelected);
+        assert_eq!(s.structure, m);
+
+        // Changing the ligand filter is an explicit request for another site.
+        act(&mut s, Action::SetBuriedCenterAtom(0));
+        act(&mut s, Action::PickBuried(Some(BuriedPick::Ligand)));
+        act(&mut s, Action::SelectAtomFromList(second));
+        act(&mut s, Action::PickBuried(None));
+        assert_eq!(s.visible_tolman().unwrap().donor, second);
+        act(&mut s, Action::ResetBuriedPicks);
+        assert!(s.visible_tolman().is_none());
+        act(&mut s, Action::SelectAtomFromList(1));
+        assert_eq!(s.visible_tolman().unwrap().donor, 1);
+        act(&mut s, Action::SetTolmanMode(Mode::Current));
+        assert!(s.minimum_pose().is_none());
+        act(&mut s, Action::SelectAtomFromList(second));
+        assert_eq!(s.tolman_cone().unwrap().unwrap().donor, second);
+    }
+
+    #[test]
+    fn tolman_minimum_keeps_the_manual_metal_until_the_cone_is_hidden() {
+        let mut m = twisted_methyls(60.);
+        m.bonds.retain(|b| b.a != 0 && b.b != 0);
+        m.atoms[0].xyz[0] = 0.35;
+        let mut s = Studio::new(None, m, None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        s.selection = vec![1, 0];
+        act(&mut s, Action::SetTolmanObserved(true));
+        act(&mut s, Action::SetTolmanMode(Mode::Minimum));
+        let manual = s.visible_tolman().unwrap();
+        assert_eq!(manual.metal, Some(0));
+        assert!(manual.pose().is_some());
+        act(&mut s, Action::SelectAtomFromList(3));
+        assert!(Arc::ptr_eq(&manual, &s.visible_tolman().unwrap()));
+        act(&mut s, Action::SetTolmanObserved(false));
+        let standard = s.visible_tolman().unwrap();
+        assert_eq!(standard.metal, Some(0));
+        assert_eq!(standard.axis, manual.axis);
+        assert_ne!(standard.apex, manual.apex);
+        act(&mut s, Action::ToggleTolmanCone);
+        assert!(s.minimum_pose().is_none());
+        assert_eq!(s.tolman_cone().unwrap().unwrap().metal, None);
+    }
+
+    #[test]
+    fn tolman_minimum_studio_clipboard_copies_the_same_pose_as_xyz() {
+        use crate::app::App;
+        let mut app = App::new().0;
+        app.tab.busy = false;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let input = twisted_methyls(60.);
+        app.tab.studio3d = Some(Box::new(Studio::new(
+            None,
+            input.clone(),
+            None,
+            None,
+            [1; 3],
+        )));
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+        let _ = app.studio3d_action(Action::SetTolmanMode(Mode::Minimum));
+        let s = app.tab.studio3d.as_ref().unwrap();
+        let pose = s.minimum_pose().unwrap();
+        let start = (s.state_id, s.undo_stack.len());
+        for selection in [vec![], vec![1, 2, 3, 4, 5]] {
+            app.tab.studio3d.as_mut().unwrap().selection = selection.clone();
+            let _ = app.studio3d_action(Action::CopyCluster);
+            let s = app.tab.studio3d.as_ref().unwrap();
+            let copied = &app.studio_cluster.as_ref().unwrap().0;
+            assert_eq!(**copied, pose.copy_surface_cluster(&selection).unwrap());
+            assert!(s.status.contains("Minimum cone preview"));
+            assert_eq!((s.state_id, s.undo_stack.len()), start);
+            assert_eq!(s.structure, input);
+        }
+        let _ = app.studio3d_action(Action::SetTolmanMode(Mode::Current));
+        let _ = app.studio3d_action(Action::CopyCluster);
+        let s = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(
+            *app.studio_cluster.as_ref().unwrap().0,
+            input.copy_surface_cluster(&s.selection).unwrap()
+        );
+        assert!(!s.status.contains("preview"));
     }
 
     #[test]

@@ -53,6 +53,13 @@ impl Tool {
         Self::Erase,
     ];
 
+    pub(super) fn edits_structure(self) -> bool {
+        matches!(
+            self,
+            Self::Atom | Self::AddValence | Self::Bond | Self::Fragment | Self::Move | Self::Erase
+        )
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Select => "Rotate / Select",

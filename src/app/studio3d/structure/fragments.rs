@@ -1863,8 +1863,18 @@ impl Structure {
             // back to the parent can cross a cell boundary.
             for &offset in plan.contacts {
                 let site = base_idx + offset;
-                let dative = kind == FragmentKind::Bipy
-                    && (attach_site.is_none() || matches!(attach_site, Some(0 | 6)));
+                let dative = match kind {
+                    FragmentKind::Bipy => matches!(attach_site, None | Some(0 | 6)),
+                    FragmentKind::PMe3 => {
+                        plan.parent_image == [0; 3]
+                            && self.atoms.get(site).is_some_and(|a| a.element == "P")
+                            && self
+                                .atoms
+                                .get(parent)
+                                .is_some_and(|a| is_metal_element(&a.element))
+                    }
+                    _ => false,
+                };
                 let (a, b, image, order) = if dative {
                     (site, parent, plan.parent_image, reshiki::bonds::DATIVE)
                 } else {

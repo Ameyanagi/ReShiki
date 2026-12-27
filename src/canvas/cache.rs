@@ -174,7 +174,10 @@ impl SceneCache {
             self.comparisons += 1;
         }
         let meshes = reshiki::models3d::surface::draw::generation();
-        let changed = self.document.as_ref() != Some(doc) || self.meshes != meshes;
+        // Mesh registration is process-wide. A cube arriving in another tab
+        // cannot change the scene, hit regions or bond targets of a flat drawing.
+        let changed = self.document.as_ref() != Some(doc)
+            || (!doc.models.is_empty() && self.meshes != meshes);
         // Orbital captions affect panel positions and the selection outline.
         let fonts = reshiki::style::font_generation();
         if changed || self.model_fonts != fonts {

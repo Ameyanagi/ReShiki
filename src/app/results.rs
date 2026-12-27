@@ -604,6 +604,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::OpenLinkedFromSelection
                 | Action::OpenLinkedModel(_)
                 | Action::SendTo2d
+                | Action::SendWithPhosphines { .. }
                 | Action::OpenHelp
                 | Action::Undo
                 | Action::Redo

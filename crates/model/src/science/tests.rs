@@ -2549,6 +2549,38 @@ fn tetrahedral_stereo_ibuprofen_uses_frame_cip_and_retains_flat_targets() {
 }
 
 #[test]
+fn conformer_stereo_matches_single_frame_checks_in_any_order() {
+    for defined in [false, true] {
+        let (doc, ids, frame) = ibuprofen_stereo(defined);
+        let map: Vec<_> = ids.iter().copied().map(Some).collect();
+        let before = doc.clone();
+        let check = conformer_stereo(&doc, &map);
+        let mut mirror = frame.clone();
+        let mut flat = frame.clone();
+        for xyz in &mut mirror.positions_angstrom {
+            xyz[0] = -xyz[0];
+        }
+        for xyz in &mut flat.positions_angstrom {
+            xyz[2] = 0.;
+        }
+        let mut incomplete = frame.clone();
+        incomplete.positions_angstrom.pop();
+        for geometry in [&frame, &mirror, &flat, &incomplete, &frame] {
+            assert_eq!(
+                check(geometry),
+                (
+                    stereo_changes(&doc, &map, geometry)
+                        .ok()
+                        .map(|changes| changes.is_empty()),
+                    tetrahedral_stereo(&doc, &ids, Some((&map, geometry))).ok(),
+                )
+            );
+        }
+        assert_eq!(doc, before);
+    }
+}
+
+#[test]
 fn tetrahedral_stereo_wavy_touch_overrides_explicit_winding() {
     let (mut doc, ids, frame) = ibuprofen_stereo(true);
     doc.atom_mut(ids[0]).unwrap().stereo = Some(crate::document::AtomStereo {
