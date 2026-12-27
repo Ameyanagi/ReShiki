@@ -3,6 +3,7 @@
 use super::graph::Graph;
 use crate::{
     aromatic::Circle,
+    attachments::cp::CpRing,
     document::{Bond, Document, Point},
 };
 use std::{borrow::Cow, collections::HashMap};
@@ -30,22 +31,42 @@ pub(super) fn charge_offset(circle: &Circle, contact: Point) -> Point {
     Point::new(shift * x, shift * y)
 }
 
-pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
-    let mut contacts = Contacts::new();
-    let mut drawing = Cow::Borrowed(doc);
+/// A ring whose five contacts are painted as one line from its centre.
+struct Group {
+    face: CpRing,
+    center: Point,
+    /// The atom whose charge is painted inside the ring.
+    charged: Option<u64>,
+}
+
+/// Where the painted line of each grouped contact starts, by bond index.
+/// Picking, erasing and selection follow this line, not the hidden chords.
+pub fn contact_starts(doc: &Document) -> HashMap<usize, Point> {
+    groups(doc)
+        .iter()
+        .flat_map(|g| g.face.dative_bonds.map(|bond| (bond, g.center)))
+        .collect()
+}
+
+/// Whether grouping paints this atom's charge inside its ring.
+pub(crate) fn centers_charge(doc: &Document, atom: u64) -> bool {
+    groups(doc).iter().any(|g| g.charged == Some(atom))
+}
+
+fn groups(doc: &Document) -> Vec<Group> {
+    let mut groups = Vec::new();
     if doc.bonds.iter().filter(|b| b.is_dative()).take(5).count() < 5 {
-        return (drawing, contacts);
+        return groups;
     }
     // Most coordination spheres consist only of N, O or P donors.
     if !doc.atoms.iter().any(|a| a.element == "C" && a.charge == -1) {
-        return (drawing, contacts);
+        return groups;
     }
     let faces = crate::attachments::cp::recognize(doc);
     if faces.is_empty() {
-        return (drawing, contacts);
+        return groups;
     }
     let graph = Graph::new(doc);
-    let mut replaced = HashMap::new();
     for face in faces {
         if graph.atom(face.metal).is_none_or(|a| a.depth != 0.)
             || doc.depth_appearance.iter().any(|scope| {
@@ -91,24 +112,44 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
         if !plain {
             continue;
         }
-        let metal = face.metal;
-        let copy = drawing.to_mut();
-        // The minus sign belongs to the whole ring: paint it inside, beside
-        // the contact that starts at the centre.
-        if let Some(charged) = face
+        let charged = face
             .ring
             .iter()
             .filter_map(|id| graph.atom(*id))
             .find(|a| a.charge == -1)
-            && !charged.display.hide_charge
-            && !charged.marks.iter().any(|m| m.kind.charge())
-            && let Some(atom) = copy.atom_mut(charged.id)
-            && let Some(acceptor) = graph.atom(metal)
+            .filter(|a| !a.display.hide_charge && !a.marks.iter().any(|m| m.kind.charge()))
+            .map(|a| a.id);
+        groups.push(Group {
+            face,
+            center,
+            charged,
+        });
+    }
+    groups
+}
+
+pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
+    let mut contacts = Contacts::new();
+    let mut drawing = Cow::Borrowed(doc);
+    let mut replaced = HashMap::new();
+    for Group {
+        face,
+        center,
+        charged,
+    } in groups(doc)
+    {
+        let metal = face.metal;
+        let copy = drawing.to_mut();
+        // The minus sign belongs to the whole ring: paint it inside, beside
+        // the contact that starts at the centre.
+        if let Some(charged) = charged
+            && let Some(atom) = copy.atom_mut(charged)
+            && let Some(acceptor) = doc.atom(metal)
         {
             atom.display.center_charge_in_ring = true;
             let length = center.distance(acceptor.position).max(f32::EPSILON);
             contacts.insert(
-                charged.id,
+                charged,
                 Point::new(
                     (acceptor.position.x - center.x) / length,
                     (acceptor.position.y - center.y) / length,
@@ -139,8 +180,7 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_a_complete_unstyled_cp_face_collapses_for_paint() {
+    fn half_sandwich() -> (Document, u64, Vec<u64>) {
         let mut doc = Document::default();
         let fe = doc.add_atom("Fe", Point::new(0., 90.));
         let ring: Vec<_> = (0..5)
@@ -154,6 +194,36 @@ mod tests {
             doc.add_bond(ring[i], ring[(i + 1) % 5], 4, "plain");
             doc.add_bond(ring[i], fe, 5, "plain");
         }
+        (doc, fe, ring)
+    }
+
+    #[test]
+    fn picking_erasing_and_bounds_follow_the_painted_contact() {
+        let (doc, fe, ring) = half_sandwich();
+        // Halfway along the hidden contact of the outermost carbon.
+        let (blank, line) = (Point::new(20., 45.), Point::new(0., 60.));
+        assert_eq!(crate::editing::nearest_bond(&doc, blank, 4.), None);
+        let hit = crate::editing::nearest_bond(&doc, line, 4.).unwrap();
+        assert!(doc.bonds[hit].is_dative());
+        let mut missed = doc.clone();
+        crate::erasing::stroke(&mut missed, blank, blank, 4.);
+        assert_eq!(missed.bonds.len(), 10);
+        let mut erased = doc.clone();
+        crate::erasing::stroke(&mut erased, line, line, 4.);
+        assert_eq!((erased.bonds.len(), erased.atoms.len()), (5, 6));
+        // The charge is inside the ring, so none is measured beside the atom.
+        let charged = doc.atom(ring[0]).unwrap();
+        assert!(crate::scene::atom_label_ink_bounds(charged, &doc).is_none());
+        let ink = crate::scene::attachment_ink::AttachmentInk::new(&doc);
+        assert!((0..10).all(|i| ink.bond(i, 0.5) != doc.bonds[i].is_dative()));
+        // Depth fading sees one line, starting at the ring centre.
+        let sources = crate::scene::occlusion_ink(&doc);
+        assert_eq!(sources.iter().filter(|s| s.owners.contains(&fe)).count(), 2);
+    }
+
+    #[test]
+    fn only_a_complete_unstyled_cp_face_collapses_for_paint() {
+        let (mut doc, fe, ring) = half_sandwich();
         let (view, directions) = drawing(&doc);
         let contacts: Vec<_> = view.bonds.iter().filter(|b| b.is_dative()).collect();
         assert_eq!(contacts.len(), 1);

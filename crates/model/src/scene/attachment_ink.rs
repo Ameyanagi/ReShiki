@@ -11,6 +11,7 @@ pub(crate) struct AttachmentInk<'a> {
     active: bool,
     opacity: OnceCell<Rc<crate::rear_opacity::Paint>>,
     bonds: OnceCell<Vec<Vec<Primitive>>>,
+    grouped: OnceCell<std::collections::HashMap<usize, Point>>,
     incidents: OnceCell<std::collections::HashMap<u64, Vec<(usize, f32)>>>,
 }
 impl<'a> AttachmentInk<'a> {
@@ -22,6 +23,7 @@ impl<'a> AttachmentInk<'a> {
             active: crate::rear_opacity::present(doc),
             opacity: OnceCell::new(),
             bonds: OnceCell::new(),
+            grouped: OnceCell::new(),
             incidents: OnceCell::new(),
         }
     }
@@ -135,6 +137,11 @@ impl<'a> AttachmentInk<'a> {
             || !fraction.is_finite()
             || !(0.0..=1.).contains(&fraction)
         {
+            return false;
+        }
+        // A grouped contact has no line of its own to hold an arrow end.
+        let grouped = self.grouped.get_or_init(|| contact_starts(&self.drawn));
+        if grouped.contains_key(&index) {
             return false;
         }
         // Keep the original fully opaque picker behavior. When opacity is

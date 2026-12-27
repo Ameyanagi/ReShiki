@@ -128,10 +128,15 @@ pub(crate) fn centered_charges(doc: &Document) -> Vec<(Circle, i32)> {
 
 pub(crate) fn charge_is_centered(doc: &Document, atom: &crate::document::Atom) -> bool {
     atom.charge != 0
-        && atom.display.center_charge_in_ring
-        && centered_charges(doc)
-            .iter()
-            .any(|(ring, _)| ring.atoms.contains(&atom.id))
+        && if atom.display.center_charge_in_ring {
+            centered_charges(doc)
+                .iter()
+                .any(|(ring, _)| ring.atoms.contains(&atom.id))
+        } else {
+            atom.element == "C"
+                && atom.charge == -1
+                && crate::scene::haptic::centers_charge(doc, atom.id)
+        }
 }
 
 pub(crate) fn ring_circles(doc: &Document, aromatic_only: bool) -> Vec<Circle> {

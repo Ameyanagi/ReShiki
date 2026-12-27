@@ -19,7 +19,8 @@ mod charge_placement;
 pub(crate) mod depth_field;
 pub(crate) mod graph;
 mod group_labels;
-mod haptic;
+pub(crate) mod haptic;
+pub use haptic::contact_starts;
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
 pub use model_preview::{

@@ -1728,12 +1728,14 @@ pub fn nearest_bond_where(
         .map(|atom| (atom.id, atom.position))
         .collect();
     let two_sided = doc.abbreviations.iter().any(|group| group.exit.is_some());
+    let grouped = crate::scene::contact_starts(doc);
     doc.bonds
         .iter()
         .enumerate()
         .filter_map(|(i, b)| {
             let (a_id, z_id) = (b.a, b.b);
             let (a, z) = (*positions.get(&a_id)?, *positions.get(&z_id)?);
+            let a = grouped.get(&i).copied().unwrap_or(a);
             if !cells.contains(a_id, p) {
                 return None;
             }

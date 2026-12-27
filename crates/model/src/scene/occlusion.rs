@@ -16,7 +16,8 @@ pub(crate) struct OcclusionSource {
 /// Clearing only display scopes prevents visibility from recursively querying
 /// itself; coordinate, bond, label and projected-rail geometry remain exact.
 pub(crate) fn occlusion_ink(doc: &Document) -> Vec<OcclusionSource> {
-    let mut drawing = doc.clone();
+    // Group contacts before clearing the scopes that keep them separate.
+    let mut drawing = super::haptic::drawing(doc).0.into_owned();
     drawing.depth_appearance.clear();
     let doc = &drawing;
     let opacity = crate::rear_opacity::Paint::new(doc);

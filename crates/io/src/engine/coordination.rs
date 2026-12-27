@@ -135,6 +135,7 @@ fn place(
             [a, b] => {
                 // Keep the donors in their drawn order around the metal: the
                 // order of the bond list must not turn a cis pair into trans.
+                let (a, b) = (a.min(b), a.max(b));
                 let (p, q) = (*current.get(&a)?, *current.get(&b)?);
                 let donors = if in_order(metal.position, p, q) {
                     [a, b]

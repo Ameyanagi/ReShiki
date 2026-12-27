@@ -391,20 +391,56 @@ impl Part {
     }
 }
 
+/// The bond length of a coordinated Cp ring, in layout units. A projected ring
+/// shortens every edge except the one across its axis.
+fn ring_bond(doc: &Document) -> Option<f64> {
+    let ring = crate::attachments::cp::recognize(doc).first()?.ring;
+    let points: Vec<_> = ring
+        .iter()
+        .filter_map(|&id| Some(doc.atom(id)?.position))
+        .collect();
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| f64::from(a.distance(*b)) / molecular::WORLD_PER_DEPICT_UNIT)
+        .max_by(f64::total_cmp)
+}
+
 /// The median bond length; a stretched bond does not change it. The longer
 /// contacts of a coordination centre count only when there are no other bonds.
 fn median_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
     median_ligand_bond(state, points).or_else(|| median_length(state.graph.bonds.iter(), points))
 }
 
-/// The median length of the bonds that do not end at a dative acceptor.
+/// The median length of the bonds outside the metal centres that
+/// `coordination::layout` spreads out: a dative contact and 4 or 6 in all.
 fn median_ligand_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
     let bonds = &state.graph.bonds;
-    let acceptors: HashSet<_> = bonds.iter().filter(|b| b.order == 5).map(|b| b.b).collect();
+    let mut centres = HashMap::new();
+    for i in bonds
+        .iter()
+        .filter(|b| b.order == 5)
+        .flat_map(|b| [b.a, b.b])
+    {
+        let metal = state.graph.atoms.get(i).is_some_and(|atom| {
+            super::ELEMENTS
+                .get(usize::from(atom.atomic_number))
+                .is_some_and(|e| crate::joining::coordination_metal_element(e.symbol))
+        });
+        if metal {
+            centres.insert(i, 0);
+        }
+    }
+    for i in bonds.iter().flat_map(|b| [b.a, b.b]) {
+        if let Some(contacts) = centres.get_mut(&i) {
+            *contacts += 1;
+        }
+    }
+    centres.retain(|_, contacts| matches!(contacts, 4 | 6));
     median_length(
         bonds
             .iter()
-            .filter(|b| !acceptors.contains(&b.a) && !acceptors.contains(&b.b)),
+            .filter(|b| !centres.contains_key(&b.a) && !centres.contains_key(&b.b)),
         points,
     )
 }
@@ -532,19 +568,32 @@ impl Prepared {
                     // Preserve enlarged ligand skeletons without feeding the
                     // longer metal contacts back into the next cleanup.
                     if !self.options.style_bond_length
-                        && let Some(length) =
+                        && let Some(length) = ring_bond(&part.base).or_else(|| {
                             median_ligand_bond(&part.molecule.state, &part.molecule.positions)
+                        })
                     {
                         style.bond_length_world = style
                             .bond_length_world
                             .max((length * molecular::WORLD_PER_DEPICT_UNIT) as f32);
                     }
-                    crate::engine::coordination_layout::refine(
+                    // Draw every ligand at the size used around the metal.
+                    let scale = f64::from(style.bond_length_world)
+                        / (part.bond_length * molecular::WORLD_PER_DEPICT_UNIT);
+                    let mut spread = layout.clone();
+                    for point in &mut spread {
+                        point.x *= scale;
+                        point.y *= scale;
+                    }
+                    let done = crate::engine::coordination_layout::refine(
                         &part.molecule.state,
-                        &mut layout,
+                        &mut spread,
                         &style,
                     )
-                    .is_some()
+                    .is_some();
+                    if done {
+                        layout = spread;
+                    }
+                    done
                 };
             numeric::orient(
                 &part.molecule.positions,

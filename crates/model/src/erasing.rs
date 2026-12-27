@@ -331,22 +331,25 @@ pub fn stroke(doc: &mut Document, from: Point, to: Point, radius: f32) {
             })
             .map(|g| g.id),
     );
+    let grouped = crate::scene::contact_starts(&drawn);
     let bonds: Vec<_> = doc
         .bonds
         .iter()
         .zip(&drawn.bonds)
-        .filter(|(_, b)| drawn.bond_drawn(b.a, b.b))
-        .filter(|(_, b)| {
+        .enumerate()
+        .filter(|(_, (_, b))| drawn.bond_drawn(b.a, b.b))
+        .filter(|(i, (_, b))| {
             let Some((from, to)) = clips.segment(b.a, from, to) else {
                 return false;
             };
             drawn.atom(b.a).zip(drawn.atom(b.b)).is_some_and(|(a, z)| {
+                let start = grouped.get(i).copied().unwrap_or(a.position);
                 clips.frame(b.a).map_or_else(
-                    || crossed(from, to, a.position, z.position, radius),
+                    || crossed(from, to, start, z.position, radius),
                     |frame| {
                         clip::line_hit(
                             frame,
-                            a.position,
+                            start,
                             z.position,
                             doc.drawing_style.world(doc.drawing_style.line_width_pt) * 0.5,
                             from,
@@ -357,7 +360,7 @@ pub fn stroke(doc: &mut Document, from: Point, to: Point, radius: f32) {
                 )
             })
         })
-        .map(|(b, _)| (b.a, b.b))
+        .map(|(_, (b, _))| (b.a, b.b))
         .collect();
     drop(drawn);
     if !ids.is_empty() {

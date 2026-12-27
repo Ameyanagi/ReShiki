@@ -219,7 +219,8 @@ impl Markers {
         };
         let mut bonds = Vec::new();
         let mut key_bonds = Vec::new();
-        for bond in doc.bonds.iter().filter(|bond| {
+        let grouped = reshiki::scene::contact_starts(doc);
+        for (index, bond) in doc.bonds.iter().enumerate().filter(|(_, bond)| {
             selected.contains(&bond.a)
                 && selected.contains(&bond.b)
                 && doc.bond_visible(bond.a, bond.b)
@@ -232,11 +233,16 @@ impl Markers {
             else {
                 continue;
             };
-            let ends = (from.position, to.position);
-            if key.contains(&bond.a) && key.contains(&bond.b) {
-                key_bonds.push(ends);
+            let start = grouped.get(&index);
+            let ends = (start.copied().unwrap_or(from.position), to.position);
+            let bands = if key.contains(&bond.a) && key.contains(&bond.b) {
+                &mut key_bonds
             } else {
-                bonds.push(ends);
+                &mut bonds
+            };
+            // The five contacts of a grouped ring share one painted line.
+            if start.is_none() || !bands.contains(&ends) {
+                bands.push(ends);
             }
         }
         // A key that is a standalone arrow or graphic has no atom markers: its

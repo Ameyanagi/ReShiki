@@ -284,10 +284,16 @@ fn cleanup_respects_enlarged_covalent_bonds_without_repeated_growth() -> anyhow:
 }
 
 #[test]
-fn repeated_cleanup_keeps_covalent_and_carbonyl_complexes_the_same_size() -> anyhow::Result<()> {
-    for text in [
-        "N->[Pt](Cl)(Cl)<-N",
-        "[Cr](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]",
+fn repeated_cleanup_keeps_complexes_the_same_size() -> anyhow::Result<()> {
+    for (text, scale) in [
+        ("N->[Pt](Cl)(Cl)<-N", 1.),
+        (
+            "[Cr](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]",
+            1.,
+        ),
+        ("[Pt](Cl)(Cl)(Cl)->[BH2]", 1.),
+        (FERROCENE, 1.),
+        (FERROCENE, 2.),
     ] {
         let mut doc = imported(text)?;
         let lengths = |doc: &Document| -> Vec<f32> {
@@ -298,9 +304,14 @@ fn repeated_cleanup_keeps_covalent_and_carbonyl_complexes_the_same_size() -> any
                 .collect()
         };
         let first = lengths(&doc);
+        for atom in &mut doc.atoms {
+            atom.position.x *= scale;
+            atom.position.y *= scale;
+        }
         for _ in 0..3 {
             doc = native_cleanup::prepare(&Request::molecule("clean", doc))?.document;
             for (a, b) in first.iter().zip(lengths(&doc)) {
+                let a = a * scale;
                 assert!((a - b).abs() < 0.5, "{text}: {a} became {b}");
             }
         }
@@ -347,6 +358,43 @@ fn bond_list_order_does_not_turn_cis_donors_into_trans() -> anyhow::Result<()> {
             let cos = (a.x * b.x + a.y * b.y) / (a.x.hypot(a.y) * b.x.hypot(b.y));
             assert!(cos > -0.5, "{text}: contacts {i} and {j} swapped: {cos}");
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn shrunken_complex_returns_to_one_bond_length_in_a_single_cleanup() -> anyhow::Result<()> {
+    let mut doc = imported("c1cccn->2c1-c1ccccn1->[Cu]2(C#N)C#N")?;
+    for atom in &mut doc.atoms {
+        atom.position.x *= 0.5;
+        atom.position.y *= 0.5;
+    }
+    let doc = native_cleanup::prepare(&Request::molecule("clean", doc))?.document;
+    let cu = doc.atoms.iter().find(|a| a.element == "Cu").unwrap().id;
+    for bond in doc.bonds.iter().filter(|b| b.a != cu && b.b != cu) {
+        let at = |id| doc.atom(id).unwrap().position;
+        let length = at(bond.a).distance(at(bond.b));
+        assert!((length - 42.).abs() < 2., "{length}");
+    }
+    Ok(())
+}
+
+#[test]
+fn stretched_bond_beside_a_five_coordinate_centre_does_not_set_the_size() -> anyhow::Result<()> {
+    let mut doc = imported("CN->[Fe](Cl)(Cl)(Cl)Cl")?;
+    let place = |doc: &Document, element: &str| {
+        let atom = doc.atoms.iter().find(|a| a.element == element).unwrap();
+        (atom.id, atom.position)
+    };
+    let (_, n) = place(&doc, "N");
+    let (carbon, c) = place(&doc, "C");
+    doc.atom_mut(carbon).unwrap().position = n.lerp(c, 100. / 42.);
+    let doc = native_cleanup::prepare(&Request::molecule("clean", doc))?.document;
+    let (fe, center) = place(&doc, "Fe");
+    for bond in doc.bonds.iter().filter(|b| b.a == fe || b.b == fe) {
+        let other = if bond.a == fe { bond.b } else { bond.a };
+        let length = doc.atom(other).unwrap().position.distance(center);
+        assert!((length - 42.).abs() < 5., "{length}");
     }
     Ok(())
 }
