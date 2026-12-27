@@ -16,6 +16,39 @@ The bond palette and contextual menu offer **18 presets**. Single, double and tr
 | Crossed double                                      | Double bond with unspecified E/Z stereochemistry                               |
 | Quadruple                                           | Four-line bond and quadruple order; shortcut `4`                               |
 
+## Draw a metal complex from SMILES
+
+Paste a SMILES into **Import → Structure** and click **Insert**. The arrow
+points from the donor to the metal. For example, `N->[Ag+]<-N` has two
+ammonia donors. ReShiki keeps the direction when you copy the SMILES.
+
+Try these cobalt(III) complexes to see the difference between six individual
+donors and three ligands that each bind twice.
+
+| Complex                          | SMILES                                     |
+| -------------------------------- | ------------------------------------------ |
+| Hexaamminecobalt(III)            | `[Co+3](<-N)(<-N)(<-N)(<-N)(<-N)<-N`       |
+| Tris(ethylenediamine)cobalt(III) | `[Co+3]123(<-NCCN->1)(<-NCCN->2)<-NCCN->3` |
+
+For a supported four- or six-coordinate metal, **Automatic** cleanup places
+each pair of chelating donors next to each other and leaves space for the
+labels and arrows. Clean the whole molecule so the ligands can move. A
+flat layout alone does not assign cis/trans, Δ/Λ or a 3D geometry. Check
+the relative positions of different ligands before publishing.
+
+For ferrocene, each Cp ring can supply five explicit carbon-to-iron contacts.
+
+```text
+[Fe+2]12345678(<-[cH-]9c->1c->2c->3c->49)<-[cH-]1c->5c->6c->7c->81
+```
+
+For Cp⁻ and Cp\*⁻ rings, ReShiki draws the five unstyled dative contacts as
+one solid line from the ring centroid to the metal. The molecular graph and SMILES
+retain the five individual bonds. Dot-separated ions have no specified
+contacts and stay separate.
+The **j** shortcut creates a native multi-center attachment, which has
+different [exchange limits](generic-structures.md).
+
 ## Show a coordination bond as a solid line
 
 Draw a single P–Lu bond, select the bond, and check **Dative · P → Lu** in **Properties**. The line stays solid and the phosphine keeps its three covalent bonds. Leave **Dative** unchecked on the Lu–O single bonds of alkoxide ligands. You can now clean up the drawing. Use **Undo** to step back through the edits.

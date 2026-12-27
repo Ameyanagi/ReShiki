@@ -950,6 +950,9 @@ explains how the crates and modules fit together.
 - `crates/io/src/engine/browser.rs`: Editor chemistry work runs outside the page.
 - `crates/io/src/engine/coordgen.rs`: Atom-ordered 2D coordinates from COSMolKit's Rust port of CoordGen.
 - `crates/io/src/engine/coordgen/symmetry.rs`: Orient porphyrins rigidly.
+- `crates/io/src/engine/coordination.rs`: Conventional flat drawings of mononuclear coordination complexes.
+- `crates/io/src/engine/coordination/cp.rs`: Projected 2D layouts for mononuclear η⁵ Cp and Cp\* complexes.
+- `crates/io/src/engine/coordination_layout.rs`: Translate only the coordinates of complete, unconstrained metal complexes.
 - `crates/io/src/engine/export_notices.rs`: Ordered export loss notices for each native response route.
 - `crates/io/src/engine/native_aromatic.rs`: Finish a selected aromatic display edit without changing the source snapshot.
 - `crates/io/src/engine/native_cleanup.rs`: Atomic cleanup using the detached Rust layout and drawing pipeline.
@@ -1113,6 +1116,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/atom_text/hydride.rs`: Explicit atom labels are chemical input, independent of valence checking.
 - `crates/model/src/atom_text/stereo.rs`: Relabelling a ligand does not rotate the unchanged tetrahedral atom beside it.
 - `crates/model/src/attachments.rs`: Semantic attachment nodes.
+- `crates/model/src/attachments/cp.rs`: Coordinate-independent recognition of explicit η⁵ Cp / Cp\* rings.
 - `crates/model/src/bond_joins.rs`: Shared, bounded corners for normal, bold and tapered bond outlines.
 - `crates/model/src/bonds.rs`: Bond appearance is independent of chemical order and absolute stereochemistry.
 - `crates/model/src/canvas_theme.rs`: Document page colors, independent of journal dimensions and application chrome.
@@ -1339,6 +1343,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/scene/depth_field.rs`: Depth interpolation for scene ink and view-occlusion geometry.
 - `crates/model/src/scene/graph.rs`: Atom and bond lookups by atom ID, built once per scene stage instead of scanning the whole drawing for every atom or bond.
 - `crates/model/src/scene/group_labels.rs`: Decisions made when a chemical label is placed, using its actual glyph ink.
+- `crates/model/src/scene/haptic.rs`: An explicit η⁵-Cp graph carries five donor edges for SMILES.
 - `crates/model/src/scene/model_preview.rs`: Keep the drawing's expensive bond and label scene while a molecular model moves.
 - `crates/model/src/scene/occlusion.rs`: Vector ink sources for chemical depth occlusion.
 - `crates/model/src/scene/performance.rs`: Opt-in release-mode measurements of how model queries grow with the drawing.

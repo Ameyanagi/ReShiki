@@ -339,7 +339,7 @@ pub fn prepare(source: &Document, options: Options, selection: &[u64]) -> Result
         // length also applies in RDKit parity mode and to molecules without bonds.
         let style = f64::from(source.drawing_style.bond_length_world) / 28.;
         let bond_length = if !options.style_bond_length && molecular::refine() {
-            median_bond(&molecule.state, &molecule.positions).unwrap_or(style)
+            median_bond(molecule.state.graph.bonds.iter(), &molecule.positions).unwrap_or(style)
         } else {
             style
         };
@@ -392,11 +392,11 @@ impl Part {
 }
 
 /// The median bond length; a stretched bond does not change it.
-fn median_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
-    let mut lengths: Vec<_> = state
-        .graph
-        .bonds
-        .iter()
+fn median_bond<'a>(
+    bonds: impl Iterator<Item = &'a super::graph::Bond>,
+    points: &[Point3],
+) -> Option<f64> {
+    let mut lengths: Vec<_> = bonds
         .filter_map(|b| {
             let (a, b) = (points.get(b.a)?, points.get(b.b)?);
             Some((b.x - a.x).hypot(b.y - a.y))
@@ -475,7 +475,7 @@ impl Prepared {
             let refine = molecular::refine();
             if part.fixed.len() < 2
                 && refine
-                && let Some(median) = median_bond(&part.molecule.state, &layout)
+                && let Some(median) = median_bond(part.molecule.state.graph.bonds.iter(), &layout)
             {
                 let scale = part.bond_length / median;
                 let pivot = part
@@ -494,20 +494,62 @@ impl Prepared {
                 &mut layout,
                 &part.fixed,
             );
+            // Rebuild the coordination sphere after median-length normalization.
+            // A collapsed set of contacts must not set its own label clearance.
+            let coordinated = refine
+                && part.fixed.is_empty()
+                && self.options.layout == crate::cleanup::Layout::Automatic
+                && part.base.bonds.iter().any(|b| b.is_dative())
+                && !part
+                    .base
+                    .atoms
+                    .iter()
+                    .any(|a| a.depth != 0. || !a.centroid.is_empty())
+                && !part
+                    .base
+                    .bonds
+                    .iter()
+                    .any(|b| b.projection || crate::bonds::is_stereo_marker(&b.display))
+                && {
+                    let mut style = part.base.drawing_style.clone();
+                    // Preserve enlarged ligand skeletons without feeding the
+                    // longer dative contacts back into the next cleanup.
+                    if !self.options.style_bond_length
+                        && let Some(length) = median_bond(
+                            part.molecule
+                                .state
+                                .graph
+                                .bonds
+                                .iter()
+                                .filter(|b| b.order != 5),
+                            &part.molecule.positions,
+                        )
+                    {
+                        style.bond_length_world = style
+                            .bond_length_world
+                            .max((length * molecular::WORLD_PER_DEPICT_UNIT) as f32);
+                    }
+                    crate::engine::coordination_layout::refine(
+                        &part.molecule.state,
+                        &mut layout,
+                        &style,
+                    )
+                    .is_some()
+                };
             numeric::orient(
                 &part.molecule.positions,
                 &mut layout,
                 &part.fixed,
                 self.options.orientation() == Orientation::Keep,
             )?;
-            let free = part.fixed.is_empty() && refine;
+            let free = part.fixed.is_empty() && refine && !coordinated;
             // Keep and Free stand six-membered rings upright, like a new
             // depiction; upright rings set the orientation, so straightening
             // the rest would only tilt them. IUPAC sets its own rotation.
             let upright = free
                 && self.options.orientation() != Orientation::Iupac
                 && super::layout_refinement::upright_rings(&part.molecule.state, &mut layout);
-            if part.fixed.len() < 2 && refine && !upright {
+            if part.fixed.len() < 2 && refine && !upright && !coordinated {
                 let pivot = part.fixed.keys().next().copied();
                 super::layout_refinement::straighten(&part.molecule.state, &mut layout, pivot);
             }

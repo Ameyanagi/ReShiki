@@ -19,6 +19,7 @@ mod charge_placement;
 pub(crate) mod depth_field;
 pub(crate) mod graph;
 mod group_labels;
+mod haptic;
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
 pub use model_preview::{
@@ -2798,6 +2799,8 @@ fn primitives_with_tables(
     #[cfg(feature = "canvas-metrics")]
     SCENE_BUILDS.update(|n| n + 1);
     let cell_text = matches!(&resolve, Resolve::SceneOn(_));
+    let (grouped, contacts) = haptic::drawing(flat);
+    let flat = grouped.as_ref();
     let inputs = BondInputs::prepare(flat, opacity, resolve);
     let doc = inputs.doc();
     let style = &doc.drawing_style;
@@ -2820,7 +2823,7 @@ fn primitives_with_tables(
     let cage = cage_bonds::CageBonds::new(flat, opacity);
     let pass = BondPass::new(&inputs);
     let cage_ink = cage.ink(&pass.faces, opacity);
-    let rings = push_ring_strokes(&mut out, doc, opacity, &cage, &cage_ink);
+    let rings = push_ring_strokes(&mut out, doc, opacity, &cage, &cage_ink, &contacts);
     let doc = pass.doc;
     let scene = BondScene {
         lines,
@@ -3427,6 +3430,7 @@ fn push_ring_strokes(
     opacity: &crate::rear_opacity::Paint,
     cage: &cage_bonds::CageBonds,
     cage_ink: &cage_bonds::CageInk,
+    contacts: &haptic::Contacts,
 ) -> RingStrokes {
     // Ring knockouts decide crossings with a Paint of the canonical document
     // they cut: its RGB colors can split one ring arc into several pieces, so
@@ -3482,9 +3486,16 @@ fn push_ring_strokes(
             .iter()
             .map(|(_, hi)| hi.x)
             .fold(f32::NEG_INFINITY, f32::max);
+        let shift = circle
+            .atoms
+            .iter()
+            .find_map(|id| contacts.get(id))
+            .map_or_else(Point::default, |&contact| {
+                haptic::charge_offset(&circle, contact)
+            });
         let position = circle.center.offset(
-            -(left + right) * 0.5,
-            -crate::style::label_vertical_center(&text, size, &style),
+            shift.x - (left + right) * 0.5,
+            shift.y - crate::style::label_vertical_center(&text, size, &style),
         );
         let sign = Primitive::Text {
             position,

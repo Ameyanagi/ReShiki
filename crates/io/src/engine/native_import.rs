@@ -34,6 +34,8 @@ pub(super) mod chain_layout;
 #[cfg(test)]
 mod coordgen_tests;
 #[cfg(test)]
+mod coordination_tests;
+#[cfg(test)]
 mod molfile_atrop_tests;
 #[cfg(test)]
 mod partial_tests;
@@ -946,6 +948,7 @@ fn coordinates(state: &State, properties: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<
         {
             chemistry::layout_refinement::conventional_orientation(state, &mut layout.positions);
         }
+        super::coordination_layout::refine(state, &mut layout.positions, &Default::default());
         layout_refinement::arrange_components(state, &mut layout.positions)
     } else {
         ComponentRow::default()

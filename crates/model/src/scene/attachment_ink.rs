@@ -184,7 +184,14 @@ pub(super) fn rendered_bond_parts(
     let cage = cage_bonds::CageBonds::new(doc, opacity);
     let pass = BondPass::new(&inputs);
     let cage_ink = cage.ink(&pass.faces, opacity);
-    let rings = push_ring_strokes(&mut Vec::new(), inputs.doc(), opacity, &cage, &cage_ink);
+    let rings = push_ring_strokes(
+        &mut Vec::new(),
+        inputs.doc(),
+        opacity,
+        &cage,
+        &cage_ink,
+        &Default::default(),
+    );
     let doc = pass.doc;
     let scene = pass.scene(&doc.drawing_style, &rings, opacity);
     doc.bonds

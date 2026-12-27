@@ -1,5 +1,7 @@
 //! Semantic attachment nodes. The legacy `centroid` member list remains the
 //! native-file storage so old drawing anchors are never silently reinterpreted.
+pub mod cp;
+
 use crate::document::{Atom, Document};
 use serde::{Deserialize, Serialize};
 
