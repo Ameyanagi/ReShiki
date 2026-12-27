@@ -1719,18 +1719,7 @@ fn a_cp_ring_line_is_edited_as_one_contact() {
     let (mut app, _) = App::new();
     app.tab.doc = Document::default();
     let doc = &mut app.tab.doc;
-    let fe = doc.add_atom("Fe", Point::new(0., 120.));
-    let ring: Vec<_> = (0..5)
-        .map(|i| {
-            let (s, c) = (std::f32::consts::TAU * i as f32 / 5.).sin_cos();
-            doc.add_atom("C", Point::new(60. * c, 40. * s))
-        })
-        .collect();
-    doc.atom_mut(ring[0]).unwrap().charge = -1;
-    for i in 0..5 {
-        doc.add_bond(ring[i], ring[(i + 1) % 5], 4, "plain");
-        doc.add_bond(ring[i], fe, 5, "plain");
-    }
+    let (fe, ring) = crate::canvas::add_cp_ring(doc, Point::default());
     let original = doc.clone();
     let line = Point::new(0., 85.);
     let contacts = |app: &App| ring_contacts(&app.tab.doc, ring[0], fe);
@@ -1765,16 +1754,37 @@ fn a_cp_ring_line_is_edited_as_one_contact() {
     }
     let _ = app.update(Message::BondColor("#205091".into()));
     let _ = app.update(Message::ApplyBondColor);
-    assert!(contacts(&app).is_some());
+    let blue = reshiki::palette::Color::Custom([0x20, 0x50, 0x91]);
+    assert!(app.tab.doc.bonds[contacts(&app).unwrap()[4]].color == blue);
     let red = reshiki::palette::Color::Custom([200, 20, 20]);
     let _ = app.update(Message::TextStyle(StyleChange::Color(red)));
     assert!(contacts(&app).is_some());
     let _ = app.update(Message::BondDepth(true));
     assert!(contacts(&app).is_some());
     let _ = app.update(Message::ReverseBonds);
+    let bond = &app.tab.doc.bonds[contacts(&app).unwrap()[4]];
+    assert!(bond.color == red && bond.z_order > 0);
+    // A larger selection still edits the whole line.
+    let other = app.tab.doc.add_atom("Cl", Point::new(0., 200.));
+    app.tab.doc.add_bond(other, fe, 5, "plain");
+    app.set_selection(vec![ring[0], fe, other]);
+    for preset in [BondPreset::Dashed, BondPreset::SolidDative] {
+        let _ = app.update(Message::ApplyBondPreset(preset));
+        let bonds = contacts(&app).unwrap();
+        for bond in bonds.map(|i| &app.tab.doc.bonds[i]) {
+            assert_eq!(BondPreset::of(bond), Some(preset));
+        }
+    }
+    let _ = app.update(Message::ApplyBondColor);
     assert!(contacts(&app).is_some());
-    let (a, b) = (ring[0], fe);
-    app.delete_bond(a, b);
+    let _ = app.update(Message::BondDepth(false));
+    assert!(contacts(&app).is_some());
+    app.tab.doc.delete(&[other]);
+    app.set_selection(vec![]);
+    app.tool = Tool::StyledBond(BondPreset::Dashed);
+    let _ = app.update(Message::Canvas(Edit::Click(line)));
+    assert!(app.selected_bond().is_some());
+    let _ = app.update(Message::Shortcut(shortcuts::Action::DeleteKey));
     assert_eq!((app.tab.doc.bonds.len(), app.tab.doc.atoms.len()), (5, 6));
     while app.tab.history.can_undo() {
         let _ = app.update(Message::Undo);

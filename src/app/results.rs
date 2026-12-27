@@ -343,6 +343,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ClearQuery
                 | Action::NewCanvas(..)
                 | Action::DrawingFocus(..)
+                | Action::DativeArrows(..)
+                | Action::ApplyDativeStyle
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)
                 | Action::UpdateProfileUnits

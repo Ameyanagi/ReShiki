@@ -130,6 +130,16 @@ impl Coordination {
     }
 }
 
+/// Show the contacts that coordination appended to `source` as arrows
+/// instead of the default plain lines.
+pub fn show_new_contacts_as_arrows(source: &Document, doc: &mut Document) {
+    for bond in doc.bonds.iter_mut().skip(source.bonds.len()) {
+        if bond.is_dative() {
+            bond.display = "plain".into();
+        }
+    }
+}
+
 /// Connect an existing lone-pair donor to a supported metal without changing
 /// either atom's identity, position, charge, hydrogen metadata or covalent bonds.
 /// This explicit drawing operation does not infer metal geometry or complex stereo.
@@ -218,7 +228,7 @@ pub fn coordinate_atoms(source: &Document, donor: u64, metal: u64) -> Result<Coo
         donor,
         metal,
         crate::bonds::DATIVE,
-        "plain",
+        "solid",
     ));
     candidate.reconcile_molecule_groups();
     crate::reactions::reconcile(&mut candidate)?;

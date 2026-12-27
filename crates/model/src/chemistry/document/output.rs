@@ -29,6 +29,10 @@ pub struct DrawingOptions {
     pub two_wedge_stereocentres: bool,
     pub ring_fusion_hydrogens: bool,
     pub wavy_unknown_alkenes: bool,
+    /// Draw imported dative bonds that carry no style of their own as arrows,
+    /// not plain lines. An app preference, so a drawing style never sets it.
+    #[serde(default)]
+    pub dative_arrows: bool,
 }
 impl Default for DrawingOptions {
     fn default() -> Self {
@@ -36,6 +40,7 @@ impl Default for DrawingOptions {
             two_wedge_stereocentres: false,
             ring_fusion_hydrogens: true,
             wavy_unknown_alkenes: false,
+            dative_arrows: false,
         }
     }
 }
@@ -45,6 +50,7 @@ impl From<&crate::style::DrawingStyle> for DrawingOptions {
             two_wedge_stereocentres: style.two_wedge_stereocentres,
             ring_fusion_hydrogens: style.ring_fusion_hydrogens,
             wavy_unknown_alkenes: style.wavy_unknown_alkenes,
+            dative_arrows: false,
         }
     }
 }

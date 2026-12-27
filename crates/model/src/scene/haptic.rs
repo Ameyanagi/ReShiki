@@ -54,16 +54,49 @@ pub fn contact_starts(doc: &Document) -> HashMap<usize, Point> {
         .collect()
 }
 
+/// Rings whose five contacts are currently painted as one line.
+pub fn grouped_cp_rings(doc: &Document) -> impl Iterator<Item = CpRing> {
+    groups(doc).into_iter().map(|group| group.face)
+}
+
 /// The five contacts painted as one line with bond `a`–`b`, by bond index.
 pub fn ring_contacts(doc: &Document, a: u64, b: u64) -> Option<[usize; 5]> {
     let (index, bond) = doc.bond_between(a, b)?;
     if !bond.is_dative() {
         return None;
     }
-    groups(doc)
-        .into_iter()
-        .map(|g| g.face.dative_bonds)
+    grouped_cp_rings(doc)
+        .map(|face| face.dative_bonds)
         .find(|bonds| bonds.contains(&index))
+}
+
+/// Picking any contact of a painted line picks all five.
+pub fn complete_ring_lines(doc: &Document, picked: &mut HashSet<usize>) {
+    for group in groups(doc) {
+        if group.face.dative_bonds.iter().any(|b| picked.contains(b)) {
+            picked.extend(group.face.dative_bonds);
+        }
+    }
+}
+
+/// What a picked ring line joins: the ring with its substituents, and the
+/// metal. `None` unless `ids` are the two ends of such a line.
+pub fn ring_line_atoms(doc: &Document, ids: &[u64]) -> Option<Vec<u64>> {
+    let [a, b] = *ids else {
+        return None;
+    };
+    let (index, _) = doc.bond_between(a, b).filter(|(_, b)| b.is_dative())?;
+    let face = grouped_cp_rings(doc).find(|face| face.dative_bonds.contains(&index))?;
+    let mut atoms = vec![face.metal];
+    atoms.extend(face.ring);
+    atoms.extend(doc.bonds.iter().filter(|b| !b.is_dative()).filter_map(|b| {
+        match (face.ring.contains(&b.a), face.ring.contains(&b.b)) {
+            (true, false) => Some(b.b),
+            (false, true) => Some(b.a),
+            _ => None,
+        }
+    }));
+    Some(atoms)
 }
 
 /// A ring drawn with a circle only because its contacts are grouped.
@@ -86,27 +119,42 @@ pub(crate) fn painted_rings(doc: &Document) -> Vec<PaintedRing> {
 /// sign inside it instead of falling back to their stored double bonds.
 pub(crate) fn keep_released_rings(doc: &mut Document, rings: &[PaintedRing]) {
     for PaintedRing { ring, charged } in rings {
-        let edges: Vec<_> = doc
+        if doc
             .bonds
             .iter()
-            .enumerate()
-            .filter(|(_, b)| ring.contains(&b.a) && ring.contains(&b.b))
-            .map(|(index, _)| index)
-            .collect();
-        let bound = doc
-            .bonds
-            .iter()
-            .any(|b| b.is_dative() && ring.contains(&b.a));
-        if edges.len() != 5 || bound {
+            .any(|b| b.is_dative() && ring.contains(&b.a))
+        {
             continue;
         }
-        for index in edges {
-            if let Some(bond) = doc.bonds.get_mut(index) {
-                bond.order = 4;
-            }
+        let edges: Vec<_> = doc
+            .bonds
+            .iter_mut()
+            .filter(|b| ring.contains(&b.a) && ring.contains(&b.b))
+            .collect();
+        if edges.len() != 5 {
+            continue;
         }
-        if let Some(atom) = charged.and_then(|id| doc.atom_mut(id)) {
-            atom.display.center_charge_in_ring = true;
+        let kekule = edges.iter().any(|b| b.order == 2);
+        for bond in edges {
+            bond.order = 4;
+        }
+        for atom in doc.atoms.iter_mut().filter(|a| ring.contains(&a.id)) {
+            // Only conversion from two single bonds removes an implied H on C⁻.
+            if kekule
+                && atom.charge == -1
+                && atom.explicit_h == 0
+                && !atom.no_implicit
+                && atom.radical_electrons == 0
+                && doc
+                    .bonds
+                    .iter()
+                    .filter(|b| b.a == atom.id || b.b == atom.id)
+                    .count()
+                    == 2
+            {
+                atom.explicit_h = 1;
+            }
+            atom.display.center_charge_in_ring |= charged.is_some();
         }
     }
 }
@@ -116,8 +164,8 @@ pub(crate) fn keep_released_rings(doc: &mut Document, rings: &[PaintedRing]) {
 pub fn restyle_ring_contact(bond: &mut Bond, preset: BondPreset) -> bool {
     use BondPreset as P;
     match preset {
-        P::Single | P::Dative | P::SolidDative => P::Dative.apply(bond),
-        P::Dashed => P::Dashed.apply(bond),
+        P::Single | P::Dative => P::Dative.apply(bond),
+        P::SolidDative | P::Dashed => preset.apply(bond),
         _ => return false,
     }
     true
@@ -186,11 +234,12 @@ fn groups(doc: &Document) -> Vec<Group> {
                 if b.is_dative() {
                     b.a == id
                         && b.b == face.metal
-                        && matches!(b.display.as_str(), "plain" | "dashed")
+                        && matches!(b.display.as_str(), "plain" | "solid" | "dashed")
                         && b.display == line.display
                         && b.z_order == line.z_order
                         && !b.projection
-                        && b.highlight.is_none()
+                        && b.highlight == line.highlight
+                        && b.highlight_style == line.highlight_style
                         && b.color == line.color
                         && graph.bond_visible(b.a, b.b)
                 } else if face.ring.contains(&other) {
@@ -220,6 +269,8 @@ fn groups(doc: &Document) -> Vec<Group> {
         let line = Bond {
             color: line.color,
             z_order: line.z_order,
+            highlight: line.highlight,
+            highlight_style: line.highlight_style,
             ..Bond::plain(0, face.metal, 5, display)
         };
         groups.push(Group {
@@ -297,6 +348,149 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn released_and_copied_rings_keep_their_chemistry() {
+        let (mut doc, fe, ring) = half_sandwich();
+        for (bond, order) in doc.bonds.iter_mut().step_by(2).zip([1, 2, 1, 2, 1]) {
+            bond.order = order;
+        }
+        let text = |doc: &Document| {
+            let state = crate::chemistry::document::prepare(doc).unwrap().state;
+            crate::chemistry::smiles::write::write(&state, Default::default())
+                .unwrap()
+                .text
+        };
+        for methyls in [0, 1, 5] {
+            let mut doc = doc.clone();
+            for &id in ring.iter().take(methyls) {
+                let at = doc.atom(id).unwrap().position;
+                let methyl = doc.add_atom("C", at.offset(at.x, at.y));
+                doc.add_bond(id, methyl, 1, "plain");
+            }
+            let mut kekule = doc.clone();
+            kekule.bonds.retain(|b| !b.is_dative());
+            kekule.atoms.retain(|a| a.id != fe);
+            let mut released = doc.clone();
+            released.delete(&[fe]);
+            assert_eq!(text(&released), text(&kekule), "{methyls} methyls");
+            // A copy without the metal looks and reads the same.
+            let ligand: Vec<_> = kekule.atoms.iter().map(|a| a.id).collect();
+            let copied = crate::editing::selection(&doc, &ligand);
+            assert_eq!(text(&copied), text(&kekule), "{methyls} methyls");
+            assert!(copied.bonds.iter().filter(|b| b.order == 4).count() == 5);
+            assert_eq!(crate::aromatic::centered_charges(&copied).len(), 1);
+            // The picked line stands for the ring, its substituents and metal.
+            let line = ring_line_atoms(&doc, &[ring[2], fe]).unwrap();
+            assert_eq!(line.len(), doc.atoms.len());
+            let moved = crate::attachments::movement_selection(&doc, &[ring[2], fe]);
+            assert_eq!(moved.len(), doc.atoms.len());
+            let copy = crate::editing::selection(&doc, &[ring[2], fe]);
+            assert_eq!(copy.bonds.len(), doc.bonds.len());
+        }
+        assert!(ring_line_atoms(&doc, &ring[..2]).is_none());
+    }
+
+    #[test]
+    fn releasing_an_aromatic_ring_does_not_add_hydrogen() {
+        use crate::chemistry::document::drawing_graph;
+
+        let (mut doc, fe, ring) = half_sandwich();
+        let mut ligand = doc.clone();
+        ligand.bonds.retain(|b| !b.is_dative());
+        ligand.atoms.retain(|a| a.id != fe);
+        let expected = drawing_graph(&ligand).unwrap();
+        let copy = crate::editing::selection(&doc, &ring);
+        doc.delete(&[fe]);
+        for released in [&doc, &copy] {
+            assert_eq!(drawing_graph(released).unwrap(), expected);
+            assert_eq!(crate::aromatic::centered_charges(released).len(), 1);
+        }
+    }
+
+    #[test]
+    fn transforming_a_picked_line_moves_its_ring_substituents_and_metal() {
+        use crate::editing::{self, Transform};
+
+        let (mut doc, fe, ring) = half_sandwich();
+        let methyl = doc.add_atom("C", Point::new(80., 0.));
+        doc.add_bond(ring[0], methyl, 1, "plain");
+        let line = [ring[0], fe];
+        let whole = doc.all_ids();
+        let cl = doc.add_atom("Cl", Point::new(60., 90.));
+        doc.add_bond(cl, fe, 5, "plain");
+        assert_eq!(
+            editing::rotation_center(&doc, &line),
+            editing::rotation_center(&doc, &whole)
+        );
+        for transform in [
+            Transform::Rotate(45.),
+            Transform::FlipHorizontal,
+            Transform::FlipVertical,
+            Transform::TiltX(25.),
+            Transform::TiltY(40.),
+        ] {
+            let mut actual = doc.clone();
+            let mut expected = doc.clone();
+            editing::transform(&mut actual, &line, transform);
+            editing::transform(&mut expected, &whole, transform);
+            assert_eq!(actual, expected, "{transform:?}");
+            assert_eq!(actual.bonds, doc.bonds);
+            let tilted = matches!(transform, Transform::TiltX(_) | Transform::TiltY(_));
+            assert_eq!(contact_starts(&actual).is_empty(), tilted);
+        }
+        let pivot = Point::new(-10., 20.);
+        let mut actual = doc.clone();
+        let mut expected = doc.clone();
+        editing::transform_about(&mut actual, &line, pivot, 1.5, 30.);
+        editing::transform_about(&mut expected, &whole, pivot, 1.5, 30.);
+        assert_eq!(actual, expected);
+        editing::scale_axes_about(&mut actual, &line, pivot, 1., 2.);
+        editing::scale_axes_about(&mut expected, &whole, pivot, 1., 2.);
+        assert_eq!(actual, expected);
+        crate::projection::tilt(&mut actual, &line, 20., true);
+        crate::projection::tilt(&mut expected, &whole, 20., true);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn ring_line_swatch_includes_every_atom_that_would_be_painted() {
+        let (mut doc, fe, ring) = half_sandwich();
+        let ids = [ring[0], fe];
+        let yellow = crate::palette::Color::Custom([250, 220, 80]);
+        crate::highlights::apply(&mut doc, &ids, Some(yellow));
+        doc.atom_mut(ring[3]).unwrap().display.highlight = None;
+        let colors = crate::highlights::selected_colors(&doc, &ids);
+        assert!(colors.contains(&None));
+        assert!(colors.contains(&Some(yellow)));
+        assert_eq!(
+            colors,
+            crate::highlights::selected_colors(&doc, &doc.all_ids())
+        );
+    }
+
+    #[test]
+    fn solid_and_highlighted_contacts_stay_one_line() {
+        let (mut doc, fe, ring) = half_sandwich();
+        for bond in doc.bonds.iter_mut().filter(|b| b.is_dative()) {
+            assert!(restyle_ring_contact(bond, BondPreset::SolidDative));
+            assert_eq!(BondPreset::of(bond), Some(BondPreset::SolidDative));
+        }
+        assert_eq!(contact_starts(&doc).len(), 5);
+        for ids in [vec![ring[0], fe], vec![ring[0], ring[1], fe]] {
+            let mut doc = doc.clone();
+            for rgb in [[250, 220, 80], [0, 100, 255]] {
+                let color = crate::palette::Color::Custom(rgb);
+                crate::highlights::apply(&mut doc, &ids, Some(color));
+                let view = label_view(&doc);
+                let line = view.bonds.iter().find(|b| b.is_dative()).unwrap();
+                assert_eq!(line.highlight, Some(color));
+                assert_eq!(contact_starts(&doc).len(), 5);
+            }
+            crate::highlights::apply(&mut doc, &ids, None);
+            assert!(!crate::highlights::any(&doc));
+        }
+    }
 
     fn half_sandwich() -> (Document, u64, Vec<u64>) {
         let mut doc = Document::default();

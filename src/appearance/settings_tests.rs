@@ -384,3 +384,27 @@ fn chemdraw_format_defaults_to_cdxml_and_survives_reload() {
         ChemDrawFormat::Cdx
     );
 }
+
+#[test]
+fn dative_arrows_defaults_to_solid_line_and_survives_reload() {
+    assert!(!Settings::default().dative_arrows);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    // Settings from before the preference existed default to solid lines.
+    std::fs::write(&path, r#"{"mode":"dark","smart_guides":false}"#).unwrap();
+    let mut settings = Settings::load_from(&path);
+    assert!(!settings.dative_arrows);
+    assert_eq!(settings.mode, Mode::Dark);
+    assert!(!settings.smart_guides);
+    for arrows in [true, false] {
+        settings.dative_arrows = arrows;
+        settings.save_to(&path).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["dative_arrows"], arrows);
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.dative_arrows, arrows);
+        assert_eq!(loaded.mode, Mode::Dark);
+        assert!(!loaded.smart_guides);
+    }
+}

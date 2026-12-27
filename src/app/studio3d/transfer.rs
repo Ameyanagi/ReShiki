@@ -261,14 +261,19 @@ impl Studio {
     }
 }
 
-fn drawing_bond_display(order: u8) -> &'static str {
-    if order == DATIVE { "solid" } else { "plain" }
+fn drawing_bond_display(order: u8, dative_arrows: bool) -> &'static str {
+    if order == DATIVE && !dative_arrows {
+        "solid"
+    } else {
+        "plain"
+    }
 }
 
 fn sync_drawing_bonds(
     doc: &mut Document,
     before: &Document,
     bonds: &[super::structure::Bond3],
+    dative_arrows: bool,
     id: impl Fn(usize) -> Option<u64>,
     members: impl Fn(u64) -> bool,
 ) {
@@ -293,7 +298,12 @@ fn sync_drawing_bonds(
         {
             continue;
         }
-        doc.add_bond(a, b, bond.order, drawing_bond_display(bond.order));
+        doc.add_bond(
+            a,
+            b,
+            bond.order,
+            drawing_bond_display(bond.order, dative_arrows),
+        );
         if bond.order == 7
             && let Some(edge) = doc.bonds.iter_mut().find(|edge| edge.connects(a, b))
         {
@@ -851,6 +861,7 @@ impl App {
     /// Send the active 3D tab's structure back into its linked 2D tab or an open 2D tab,
     /// leaving the 3D tab open.
     pub(super) fn send_studio3d_to_2d(&mut self) {
+        let dative_arrows = self.appearance.dative_arrows;
         let studio_tab_id = self.tab.id;
         let Some(studio) = self.tab.studio3d.as_mut() else {
             return;
@@ -1290,9 +1301,14 @@ impl App {
                 // Expanded contacts belong to Studio only. Rewriting an unchanged
                 // graph would add ordinary bonds alongside the drawing anchors.
                 if bonds_changed {
-                    sync_drawing_bonds(&mut self.tab.doc, &before, &direct, drawing_id, |id| {
-                        linked_charges.contains_key(&id)
-                    });
+                    sync_drawing_bonds(
+                        &mut self.tab.doc,
+                        &before,
+                        &direct,
+                        dative_arrows,
+                        drawing_id,
+                        |id| linked_charges.contains_key(&id),
+                    );
                 }
                 // Model slots put implicit hydrogens last. The frame and Studio
                 // can each use a different order. Resolve both permutations once.
@@ -1622,15 +1638,25 @@ impl App {
                     .delete(&removed.iter().copied().collect::<Vec<_>>());
                 fixed_h.retain(|id, _| !removed.contains(id));
             }
-            sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
-                existing.contains(&id)
-            });
+            sync_drawing_bonds(
+                &mut self.tab.doc,
+                &before,
+                &direct,
+                dative_arrows,
+                id,
+                |id| existing.contains(&id),
+            );
         } else {
             // A disconnected insertion has no existing bonds or stereo to
             // invalidate. The edit commit clears computed labels once.
             self.tab.doc.bonds.extend(direct.iter().filter_map(|edge| {
                 let (a, b) = (id(edge.a)?, id(edge.b)?);
-                let mut bond = Bond::plain(a, b, edge.order, drawing_bond_display(edge.order));
+                let mut bond = Bond::plain(
+                    a,
+                    b,
+                    edge.order,
+                    drawing_bond_display(edge.order, dative_arrows),
+                );
                 if edge.order == 7 {
                     BondPreset::DashedDouble.apply(&mut bond);
                 }

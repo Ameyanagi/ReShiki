@@ -357,6 +357,9 @@ pub struct Settings {
     pub arrange_controls: bool,
     /// Snap dragged objects to other objects' edges, centers and gaps.
     pub smart_guides: bool,
+    /// Draw new coordination contacts and SMILES-imported dative bonds as arrows
+    /// instead of solid lines (off = solid line by default).
+    pub dative_arrows: bool,
     /// Include advisory IUPAC stereochemical drawing conventions in Check drawing.
     pub iupac_style_notes: bool,
     /// Display molecular weight with two decimal places instead of three.
@@ -419,6 +422,7 @@ impl Default for Settings {
             drawing_focus: false,
             arrange_controls: true,
             smart_guides: true,
+            dative_arrows: false,
             iupac_style_notes: false,
             two_decimal_weight: false,
             name_typography: true,

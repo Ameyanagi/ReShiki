@@ -78,7 +78,7 @@ impl App {
             placement,
         });
         let engine = self.engine.clone();
-        let options = (&self.tab.doc.drawing_style).into();
+        let options = self.drawing_options();
         Task::perform(
             resolve_preview(engine, name, cancel, options),
             move |result| Message::Naming(Action::Finished(ticket, Box::new(result))),

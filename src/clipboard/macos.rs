@@ -5,7 +5,8 @@ use super::{
     priority, read_candidates,
 };
 use crate::{
-    compatibility, document::Point, editing, engine::LocalEngine, formats, payload, scene, task,
+    chemistry::document::DrawingOptions, compatibility, document::Point, editing,
+    engine::LocalEngine, formats, payload, scene, task,
 };
 use serde::Deserialize;
 
@@ -19,6 +20,7 @@ pub(super) struct Item {
 pub(super) async fn paste<Reply: Future<Output = Result<Item, String>>>(
     engine: LocalEngine,
     image_only: bool,
+    options: DrawingOptions,
     mut request: impl FnMut(Vec<u8>) -> Reply,
 ) -> Result<Option<PasteOutcome>, String> {
     // The first reply pins the generation and item count across every
@@ -60,7 +62,7 @@ pub(super) async fn paste<Reply: Future<Output = Result<Item, String>>>(
                     })
                 }
             },
-            |item, failed| import_candidate(engine.clone(), item, image_only, failed),
+            |item, failed| import_candidate(engine.clone(), item, image_only, failed, options),
         )
         .await;
         if let Some((_, total)) = owner.get() {
@@ -171,7 +173,11 @@ fn join(
 }
 
 /// Finder supplies a local URL. Do not follow network URLs or read other file kinds.
-pub(super) async fn file(engine: LocalEngine, data: Vec<u8>) -> Result<PasteOutcome, String> {
+pub(super) async fn file(
+    engine: LocalEngine,
+    data: Vec<u8>,
+    options: DrawingOptions,
+) -> Result<PasteOutcome, String> {
     let path = std::str::from_utf8(&data)
         .ok()
         .and_then(|s| url::Url::parse(s).ok())
@@ -210,7 +216,8 @@ pub(super) async fn file(engine: LocalEngine, data: Vec<u8>) -> Result<PasteOutc
     .await
     .map_err(|e| e.to_string())??;
     if let Some(format) = format {
-        let (document, warnings) = formats::read_with_warnings(contents, format, &engine).await?;
+        let (document, warnings) =
+            formats::read_with_options(contents, format, &engine, options).await?;
         let source = match format {
             "reshiki" => PasteSource::Native,
             "cdx" | "cdxml" => PasteSource::ChemDraw,
@@ -278,23 +285,28 @@ mod tests {
             vec![atom("O")],
         ];
         let mut requested = Vec::new();
-        let result = paste(LocalEngine::in_process(), false, |input: Vec<u8>| {
-            let request: Value = serde_json::from_slice(&input).unwrap();
-            let index = request["item"].as_u64().unwrap() as usize;
-            if !requested.is_empty() {
-                assert_eq!(request["generation"], "42");
-            }
-            requested.push(index);
-            let formats = request["formats"].as_array().unwrap();
-            let found = source[index]
-                .iter()
-                .find(|r| formats.iter().any(|f| f == &r.kind));
-            std::future::ready(Ok(Item {
-                representations: found.cloned().into_iter().collect(),
-                generation: "42".to_owned(),
-                item_count: source.len(),
-            }))
-        })
+        let result = paste(
+            LocalEngine::in_process(),
+            false,
+            Default::default(),
+            |input: Vec<u8>| {
+                let request: Value = serde_json::from_slice(&input).unwrap();
+                let index = request["item"].as_u64().unwrap() as usize;
+                if !requested.is_empty() {
+                    assert_eq!(request["generation"], "42");
+                }
+                requested.push(index);
+                let formats = request["formats"].as_array().unwrap();
+                let found = source[index]
+                    .iter()
+                    .find(|r| formats.iter().any(|f| f == &r.kind));
+                std::future::ready(Ok(Item {
+                    representations: found.cloned().into_iter().collect(),
+                    generation: "42".to_owned(),
+                    item_count: source.len(),
+                }))
+            },
+        )
         .await
         .unwrap()
         .unwrap();
@@ -333,21 +345,26 @@ mod tests {
                 <b id="5" B="3" E="4"/></fragment></page></CDXML>"#,
             ),
         ];
-        let result = paste(LocalEngine::in_process(), false, |input: Vec<u8>| {
-            let request: Value = serde_json::from_slice(&input).unwrap();
-            let item = &items[request["item"].as_u64().unwrap() as usize];
-            let formats = request["formats"].as_array().unwrap();
-            std::future::ready(Ok(Item {
-                representations: formats
-                    .iter()
-                    .any(|f| *f == item.kind)
-                    .then(|| item.clone())
-                    .into_iter()
-                    .collect(),
-                item_count: items.len(),
-                generation: "42".to_owned(),
-            }))
-        })
+        let result = paste(
+            LocalEngine::in_process(),
+            false,
+            Default::default(),
+            |input: Vec<u8>| {
+                let request: Value = serde_json::from_slice(&input).unwrap();
+                let item = &items[request["item"].as_u64().unwrap() as usize];
+                let formats = request["formats"].as_array().unwrap();
+                std::future::ready(Ok(Item {
+                    representations: formats
+                        .iter()
+                        .any(|f| *f == item.kind)
+                        .then(|| item.clone())
+                        .into_iter()
+                        .collect(),
+                    item_count: items.len(),
+                    generation: "42".to_owned(),
+                }))
+            },
+        )
         .await
         .unwrap()
         .unwrap();
@@ -371,14 +388,19 @@ mod tests {
 
     #[tokio::test]
     async fn changed_ownership_discards_the_entire_paste() {
-        let result = paste(LocalEngine::in_process(), false, |input: Vec<u8>| {
-            let request: Value = serde_json::from_slice(&input).unwrap();
-            std::future::ready(Ok(Item {
-                item_count: 2,
-                generation: request["item"].to_string(),
-                representations: vec![atom("F")],
-            }))
-        })
+        let result = paste(
+            LocalEngine::in_process(),
+            false,
+            Default::default(),
+            |input: Vec<u8>| {
+                let request: Value = serde_json::from_slice(&input).unwrap();
+                std::future::ready(Ok(Item {
+                    item_count: 2,
+                    generation: request["item"].to_string(),
+                    representations: vec![atom("F")],
+                }))
+            },
+        )
         .await;
         assert_eq!(result.unwrap_err(), priority::CLIPBOARD_CHANGED);
     }
@@ -386,28 +408,33 @@ mod tests {
     #[tokio::test]
     async fn finder_skips_the_filename_and_icon_after_an_unreadable_file() {
         let mut requested = Vec::new();
-        let outcome = paste(LocalEngine::in_process(), false, |input: Vec<u8>| {
-            let request: Value = serde_json::from_slice(&input).unwrap();
-            let index = request["item"].as_u64().unwrap();
-            requested.push(index);
-            let item = match index {
-                0 if request["formats"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|f| f == "public.file-url") =>
-                {
-                    Representation::new("public.file-url", b"file:///tmp/CCO")
-                }
-                0 => Representation::new("public.utf8-plain-text", b"CCO"),
-                _ => atom("O"),
-            };
-            std::future::ready(Ok(Item {
-                item_count: 2,
-                generation: "42".into(),
-                representations: vec![item],
-            }))
-        })
+        let outcome = paste(
+            LocalEngine::in_process(),
+            false,
+            Default::default(),
+            |input: Vec<u8>| {
+                let request: Value = serde_json::from_slice(&input).unwrap();
+                let index = request["item"].as_u64().unwrap();
+                requested.push(index);
+                let item = match index {
+                    0 if request["formats"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|f| f == "public.file-url") =>
+                    {
+                        Representation::new("public.file-url", b"file:///tmp/CCO")
+                    }
+                    0 => Representation::new("public.utf8-plain-text", b"CCO"),
+                    _ => atom("O"),
+                };
+                std::future::ready(Ok(Item {
+                    item_count: 2,
+                    generation: "42".into(),
+                    representations: vec![item],
+                }))
+            },
+        )
         .await
         .unwrap()
         .unwrap();
@@ -422,9 +449,13 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/editable-drawing/python-ethanol.png");
         let url = url::Url::from_file_path(path).unwrap();
-        let pasted = file(LocalEngine::in_process(), url.as_str().as_bytes().to_vec())
-            .await
-            .unwrap();
+        let pasted = file(
+            LocalEngine::in_process(),
+            url.as_str().as_bytes().to_vec(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(pasted.document.atoms.len(), 3);
         assert_eq!(pasted.source, PasteSource::Native);
         for url in [
@@ -433,9 +464,13 @@ mod tests {
             "file:///tmp/clipboard.unsupported",
         ] {
             assert!(
-                file(LocalEngine::in_process(), url.as_bytes().to_vec())
-                    .await
-                    .is_err()
+                file(
+                    LocalEngine::in_process(),
+                    url.as_bytes().to_vec(),
+                    Default::default()
+                )
+                .await
+                .is_err()
             );
         }
     }

@@ -12,7 +12,9 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::text::{Span, Wrapping};
 use iced::widget::{Space, column, container, rich_text, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length, Task};
-use reshiki::{atom_text::Mode, document::Point, keyboard_drawing::Target as Hotspot};
+use reshiki::{
+    atom_text::Mode, document::Point, keyboard_drawing::Target as Hotspot, scene::ring_contacts,
+};
 use std::{
     borrow::Cow,
     cmp::Reverse,
@@ -1210,6 +1212,11 @@ impl App {
     fn select_target(&mut self, target: &Target) {
         if target.pointed {
             self.tab.selected = target.ids();
+            // A Cp ring's line stays picked, so Delete keeps its end atoms.
+            self.tab.selected_bond = target
+                .bond()
+                .filter(|&(a, b)| ring_contacts(&self.tab.doc, a, b).is_some())
+                .map(|bond| (bond, self.tab.file_epoch));
         }
     }
 

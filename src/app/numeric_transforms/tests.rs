@@ -1282,3 +1282,115 @@ fn rotation_rolls_a_model_shown_only_in_3d_and_other_edits_leave_its_drawing() {
     assert_ne!(app.tab.doc.models[0].rotation, doc.models[0].rotation);
     assert_eq!(app.tab.selected, mixed);
 }
+
+#[test]
+fn numeric_tilt_expands_cp_centre_line_for_multi_axis_and_keeps_selection_stable_on_non_tilts() {
+    let mut doc = Document::default();
+    let (fe, ring) = crate::canvas::add_cp_ring(&mut doc, Point::default());
+    let line = vec![ring[0], fe];
+    let expanded = reshiki::scene::ring_line_atoms(&doc, &line).unwrap();
+    let selected = || {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = doc.clone();
+        app.tab.selected = line.clone();
+        app.sync_numeric_transforms();
+        app
+    };
+
+    let mut app = selected();
+    apply(&mut app, Field::TiltX, "bad");
+    assert!(app.error);
+    assert_eq!(app.tab.selected, line);
+    for (field, value) in [(Field::TiltX, "0"), (Field::Rotation, "30")] {
+        apply(&mut app, field, value);
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.selected, line);
+    }
+
+    // After the first tilt the contacts are drawn separately. The second
+    // axis must still transform the whole ligand and the metal.
+    let mut expected = doc.clone();
+    editing::transform(&mut expected, &expanded, Transform::TiltX(25.));
+    editing::transform(&mut expected, &expanded, Transform::TiltY(40.));
+    for together in [false, true] {
+        let mut app = selected();
+        if together {
+            input(&mut app, Field::TiltX, "25");
+            input(&mut app, Field::TiltY, "40");
+            let _ = app.update(Message::NumericTransform(Action::ApplyAll));
+        } else {
+            apply(&mut app, Field::TiltX, "25");
+            assert_eq!(app.tab.selected, expanded);
+            apply(&mut app, Field::TiltY, "40");
+        }
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.selected, expanded);
+        assert_eq!(app.tab.doc, expected);
+    }
+}
+
+#[test]
+fn cp_centre_line_width_and_height_readout_matches_whole_ring_and_reapply_is_noop() {
+    let mut doc = Document::default();
+    let (fe, ring) = crate::canvas::add_cp_ring(&mut doc, Point::default());
+    let methyl = doc.add_atom("C", Point::new(-75., 0.));
+    doc.add_bond(ring[2], methyl, 1, "plain");
+    let line = vec![ring[0], fe];
+    let expanded = reshiki::scene::ring_line_atoms(&doc, &line).unwrap();
+
+    let (pair_lo, pair_hi) = reshiki::scene::selection_bounds(&doc, &line).unwrap();
+    let (full_lo, full_hi) = reshiki::scene::selection_bounds(&doc, &expanded).unwrap();
+    let scale = doc.drawing_style.points_per_world();
+    let expected_w = format!("{:.2}", (full_hi.x - full_lo.x) * scale);
+    let expected_h = format!("{:.2}", (full_hi.y - full_lo.y) * scale);
+    assert!(full_hi.x - full_lo.x > pair_hi.x - pair_lo.x + 20.);
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc.clone();
+    app.tab.selected = line.clone();
+    app.sync_numeric_transforms();
+    assert_eq!(app.tab.numeric_transforms.dimensions.0, expected_w);
+    assert_eq!(app.tab.numeric_transforms.dimensions.1, expected_h);
+    assert_eq!(app.tab.numeric_transforms.value(Field::Width), expected_w);
+    assert_eq!(app.tab.numeric_transforms.value(Field::Height), expected_h);
+
+    // Reapplying the displayed width or height must not shrink the ring.
+    for field in [Field::Width, Field::Height] {
+        let _ = app.update(Message::NumericTransform(Action::Apply(field)));
+        assert!(!app.error, "{field:?}: {}", app.status);
+        assert_eq!(app.tab.doc, doc, "{field:?} should be a no-op");
+        assert!(!app.tab.history.can_undo());
+        assert_eq!(app.tab.selected, line);
+    }
+
+    // Resizing via Width matches resizing the full expanded ring + metal.
+    let target = format!("{:.2}", (full_hi.x - full_lo.x) * scale * 1.5);
+    apply(&mut app, Field::Width, &target);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.selected, line);
+    let expected = transformed(&doc, &expanded, Field::Width, &target, true).unwrap();
+    assert_eq!(app.tab.doc, expected);
+
+    // Ordinary two-atom selections keep measuring only those two atoms.
+    let mut ordinary = Document::default();
+    let a = ordinary.add_atom("C", Point::new(0., 0.));
+    let b = ordinary.add_atom("C", Point::new(42., 0.));
+    let c = ordinary.add_atom("C", Point::new(120., 0.));
+    ordinary.add_bond(a, b, 1, "plain");
+    ordinary.add_bond(b, c, 1, "plain");
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = ordinary.clone();
+    app.tab.selected = vec![a, b];
+    app.sync_numeric_transforms();
+    let (lo, hi) = reshiki::scene::selection_bounds(&ordinary, &[a, b]).unwrap();
+    assert_eq!(
+        app.tab.numeric_transforms.dimensions.0,
+        format!(
+            "{:.2}",
+            (hi.x - lo.x) * ordinary.drawing_style.points_per_world()
+        )
+    );
+}

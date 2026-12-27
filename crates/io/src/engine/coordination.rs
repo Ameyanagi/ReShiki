@@ -4,7 +4,7 @@
 //! order, and a chelate spans two adjacent sites. Only positions change.
 //! The caller leaves out components with stereochemistry or projected bonds.
 use crate::{
-    chemistry::{depict, document as molecular},
+    chemistry::{depict, document as molecular, ranking},
     document::{Atom, Document, Point},
 };
 use std::{
@@ -23,11 +23,11 @@ struct Ligand {
 }
 
 /// Lay out one connected component. `false` leaves the document untouched.
-pub(super) fn layout(doc: &mut Document) -> bool {
+pub(super) fn layout(doc: &mut Document, original: Option<&Positions>) -> bool {
     if cp::layout(doc) {
         return true;
     }
-    let Some(positions) = arrange(doc) else {
+    let Some(positions) = arrange(doc, original) else {
         return false;
     };
     for atom in &mut doc.atoms {
@@ -38,7 +38,7 @@ pub(super) fn layout(doc: &mut Document) -> bool {
     true
 }
 
-fn arrange(doc: &Document) -> Option<Positions> {
+fn arrange(doc: &Document, original: Option<&Positions>) -> Option<Positions> {
     let mut metals = doc
         .atoms
         .iter()
@@ -70,13 +70,27 @@ fn arrange(doc: &Document) -> Option<Positions> {
         _ => 0.,
     };
     let current: Positions = doc.atoms.iter().map(|a| (a.id, a.position)).collect();
+    // The provisional solver can mirror or permute a whole ligand on cleanup.
+    // Read the cyclic order from the drawing, and shapes from the new layout.
+    let reference = original.unwrap_or(&current);
+    let center = *reference.get(&metal.id)?;
+    for ligand in &mut ligands {
+        if let [a, b] = ligand.donors.as_mut_slice() {
+            let (lo, hi) = ((*a).min(*b), (*a).max(*b));
+            (*a, *b) = if in_order(center, *reference.get(&lo)?, *reference.get(&hi)?) {
+                (lo, hi)
+            } else {
+                (hi, lo)
+            };
+        }
+    }
     let direction = |ligand: &Ligand| {
         let (x, y) = ligand
             .donors
             .iter()
-            .filter_map(|id| current.get(id))
+            .filter_map(|id| reference.get(id))
             .fold((0., 0.), |(x, y), p| {
-                (x + p.x - metal.position.x, y + p.y - metal.position.y)
+                (x + p.x - center.x, y + p.y - center.y)
             });
         (y.atan2(x) - first + step / 2.).rem_euclid(TAU)
     };
@@ -132,18 +146,7 @@ fn place(
                 let to = polar(metal.position, radius, angle);
                 moved(current, &ligand.atoms, from, turn, to)?
             }
-            [a, b] => {
-                // Keep the donors in their drawn order around the metal: the
-                // order of the bond list must not turn a cis pair into trans.
-                let (a, b) = (a.min(b), a.max(b));
-                let (p, q) = (*current.get(&a)?, *current.get(&b)?);
-                let donors = if in_order(metal.position, p, q) {
-                    [a, b]
-                } else {
-                    [b, a]
-                };
-                chelate(doc, metal, ligand, donors, angle, step / 2., radius)?
-            }
+            [a, b] => chelate(doc, metal, ligand, [a, b], angle, step / 2., radius)?,
             _ => return None,
         });
     }
@@ -228,7 +231,8 @@ fn chelate(
 
     // Draw any other ligand on its own with the metal, because a crowded spiro
     // layout can collapse it.
-    let mut shape = redraw(doc, metal.id, ligand)?;
+    let mut donors = donors;
+    let mut shape = redraw(doc, metal.id, ligand, &mut donors)?;
     let [a, b] = donors;
     if !in_order(*shape.get(&metal.id)?, *shape.get(&a)?, *shape.get(&b)?) {
         // Turning over a flat ligand without stereochemistry is safe.
@@ -309,7 +313,7 @@ fn arc(bonds: usize, length: f32, chord: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
-fn redraw(doc: &Document, metal: u64, ligand: &Ligand) -> Option<Positions> {
+fn redraw(doc: &Document, metal: u64, ligand: &Ligand, donors: &mut [u64; 2]) -> Option<Positions> {
     let keep = |id: u64| id == metal || ligand.atoms.contains(&id);
     let part = Document {
         atoms: doc.atoms.iter().filter(|a| keep(a.id)).cloned().collect(),
@@ -329,6 +333,37 @@ fn redraw(doc: &Document, metal: u64, ligand: &Ligand) -> Option<Positions> {
     };
     let ranks = vec![None; molecule.ids.len()];
     let drawn = depict::compute(&molecule.state, &ranks, None, options).ok()?;
+    // In a symmetric chelate such as acac, the choice of which oxygen
+    // carries the minus sign is a resonance convention. Put the carbonyl
+    // first in each copy. Keep the drawn order for inequivalent ends.
+    let [a, b] = *donors;
+    let (left, right) = (doc.atom(a)?, doc.atom(b)?);
+    if left.element == "O" && right.element == "O" && (left.charge, right.charge) == (-1, 0) {
+        let i = molecule.ids.iter().position(|&id| id == a)?;
+        let j = molecule.ids.iter().position(|&id| id == b)?;
+        let mut state = molecule.state;
+        state.graph.atoms.get_mut(i)?.charge = 0;
+        for (bond, conjugated) in state.graph.bonds.iter_mut().zip(state.conjugated) {
+            if conjugated && bond.order == 2 {
+                bond.order = 1;
+            }
+        }
+        let options = ranking::Options {
+            break_ties: false,
+            ..Default::default()
+        };
+        // Use the original H counts when comparing the two ligand arms.
+        if let Ok(classes) = ranking::rank_cached(
+            &state.graph,
+            &state.rings.atoms,
+            &state.metadata,
+            options,
+            &state.valences,
+        ) && classes.get(i) == classes.get(j)
+        {
+            donors.swap(0, 1);
+        }
+    }
     Some(
         molecule
             .ids

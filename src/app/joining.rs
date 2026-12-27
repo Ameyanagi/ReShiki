@@ -314,7 +314,8 @@ impl App {
                     Connection::Connect
                 };
                 match Prepared::with_mode(&self.tab.doc, &self.tab.selected, mode) {
-                    Ok(prepared) => {
+                    Ok(mut prepared) => {
+                        prepared.dative_arrows = self.appearance.dative_arrows;
                         let selected_donor = (mode == Connection::Coordinate)
                             .then(|| {
                                 self.tab.selected.iter().copied().find(|id| {
@@ -396,7 +397,10 @@ impl App {
                             &state.prepared.moving,
                             mode,
                         ) {
-                            Ok(prepared) => state.prepared = prepared,
+                            Ok(mut prepared) => {
+                                prepared.dative_arrows = state.prepared.dative_arrows;
+                                state.prepared = prepared;
+                            }
                             Err(error) => {
                                 self.status = error;
                                 self.error = true;

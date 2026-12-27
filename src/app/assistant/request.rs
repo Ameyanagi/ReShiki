@@ -78,6 +78,7 @@ impl App {
                 ),
             arrow_style: self.tab.arrows.style.clone(),
             labels: self.tab.doc.atom_labels.clone(),
+            dative_arrows: self.appearance.dative_arrows,
         };
         let request = if let Some(context) = context {
             json!({"request":prompt,"conversation":self.assistant.conversation(),"previous_proposal":self.assistant.draft.as_ref().map(|d|&d.proposal),"drawing_summary":{"atoms":context.atoms.len(),"bonds":context.bonds.len(),"arrows":context.arrows.len()},"selected_ids":self.tab.selected,"placement":if self.assistant.replace {"replace selected objects"} else {"add new drawing objects"},"style":{"name":self.tab.doc.drawing_style.name,"bond_length_pt":self.tab.bond_drawing.length * reshiki::style::DEFAULT.points_per_world(),"text":settings.format,"bond_color":settings.bond_color}}).to_string()

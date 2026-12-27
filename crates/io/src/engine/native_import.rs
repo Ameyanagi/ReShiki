@@ -290,7 +290,7 @@ fn prepare(request: Request) -> Result<Preparation, Error> {
     if !matches!(format, "rxn" | "rsmi" | "prepared") && text.trim().is_empty() {
         return Err(Error::Empty);
     }
-    let prepared = match format {
+    let mut prepared = match format {
         "prepared" => {
             let imported = request.prepared.ok_or(Error::Parse)?;
             let mut molecule = molecule(imported.state)?;
@@ -468,8 +468,138 @@ fn prepare(request: Request) -> Result<Preparation, Error> {
             .or_else(|error| prepare_reaction_smiles(&text, true).map_err(|_| error))?,
         _ => return Err(Error::Format),
     };
+    let smiles = matches!(format, "smiles" | "naming_smiles" | "prepared" | "rsmi");
+    if smiles {
+        hide_neutral_complex_charges(&mut prepared.document);
+    }
+    // These formats store dative bonds without a line style.
+    if !drawing_options.dative_arrows && (smiles || matches!(format, "mol" | "rxn")) {
+        draw_dative_lines(&mut prepared.document);
+    }
     prepared.document.validate().map_err(Error::Document)?;
     Ok(Preparation::Complete(Box::new(prepared)))
+}
+
+/// Draw dative bonds as plain lines, once, on import. Grouped ring contacts
+/// already share one line. MOL cannot store a styled multi-center attachment.
+fn draw_dative_lines(doc: &mut Document) {
+    if !doc.bonds.iter().any(|b| b.is_dative()) {
+        return;
+    }
+    let grouped = crate::scene::contact_starts(doc);
+    let attachments: HashSet<_> = doc
+        .atoms
+        .iter()
+        .filter(|a| a.attachment.is_some())
+        .map(|a| a.id)
+        .collect();
+    for (index, bond) in doc.bonds.iter_mut().enumerate() {
+        if bond.is_dative()
+            && bond.display == "plain"
+            && !grouped.contains_key(&index)
+            && !attachments.contains(&bond.a)
+            && !attachments.contains(&bond.b)
+        {
+            bond.display = "solid".into();
+        }
+    }
+}
+
+// Set the existing label preference once, on import. A later cleanup must
+// respect Show charge labels. Counterions never contribute to neutrality.
+fn hide_neutral_complex_charges(doc: &mut Document) {
+    let metals: HashSet<_> = doc
+        .atoms
+        .iter()
+        .filter(|a| a.charge > 0 && crate::joining::coordination_metal(a))
+        .map(|a| a.id)
+        .collect();
+    if !doc
+        .bonds
+        .iter()
+        .any(|b| b.is_dative() && metals.contains(&b.b))
+    {
+        return;
+    }
+    let mut rings = HashMap::<u64, Vec<u64>>::new();
+    for face in crate::scene::grouped_cp_rings(doc) {
+        rings.entry(face.metal).or_default().extend(face.ring);
+    }
+    // Each grouped η⁵ ring accounts for five donor bonds to the same metal.
+    rings.retain(|_, ring| ring.len() == 10);
+    let mut donors = chelate_donors(doc, &metals);
+    for (metal, ring) in rings {
+        donors.entry(metal).or_default().extend(ring);
+    }
+
+    let parts = crate::molecule_names::components(doc, donors.keys().copied());
+    let mut atoms: HashMap<_, _> = doc.atoms.iter_mut().map(|a| (a.id, a)).collect();
+    for part in parts {
+        let members = part.iter().filter_map(|id| atoms.get(id));
+        let mut metals = members
+            .clone()
+            .filter(|a| crate::joining::coordination_metal(a));
+        let Some(metal) = metals.next() else { continue };
+        let Some(donors) = donors.get(&metal.id) else {
+            continue;
+        };
+        let anions = members
+            .clone()
+            .filter(|a| a.charge < 0 && donors.contains(&a.id));
+        // These donors alone must balance the metal. Do not conceal an ionic
+        // core balanced by another ligand, or charges on the substituents.
+        if metal.charge + anions.clone().map(|a| a.charge).sum::<i32>() != 0
+            || metals.next().is_some()
+            || members.map(|a| a.charge).sum::<i32>() != 0
+        {
+            continue;
+        }
+        let hidden: Vec<_> = anions.map(|a| a.id).chain([metal.id]).collect();
+        for id in hidden {
+            if let Some(atom) = atoms.get_mut(&id) {
+                atom.display.hide_charge = true;
+            }
+        }
+    }
+}
+
+/// By metal, the N, O, S and P atoms of ligands that donate to it through at
+/// least two of them.
+fn chelate_donors(doc: &Document, metals: &HashSet<u64>) -> HashMap<u64, Vec<u64>> {
+    let mut contacts = HashMap::new();
+    let mut neighbors = HashMap::<u64, Vec<u64>>::new();
+    for bond in &doc.bonds {
+        if !metals.contains(&bond.a) && !metals.contains(&bond.b) {
+            neighbors.entry(bond.a).or_default().push(bond.b);
+            neighbors.entry(bond.b).or_default().push(bond.a);
+        } else if bond.is_dative()
+            && metals.contains(&bond.b)
+            && doc
+                .atom(bond.a)
+                .is_some_and(crate::joining::coordination_donor)
+        {
+            contacts.insert(bond.a, bond.b);
+        }
+    }
+    let mut chelates = HashMap::<u64, Vec<u64>>::new();
+    let mut seen = HashSet::new();
+    for (&start, &metal) in &contacts {
+        // Without the metal, the atoms reached from a donor are its ligand.
+        let mut donors = Vec::new();
+        let mut pending = vec![start];
+        while let Some(id) = pending.pop() {
+            if seen.insert(id) {
+                if contacts.contains_key(&id) {
+                    donors.push(id);
+                }
+                pending.extend(neighbors.get(&id).into_iter().flatten());
+            }
+        }
+        if donors.len() > 1 {
+            chelates.entry(metal).or_default().extend(donors);
+        }
+    }
+    chelates
 }
 
 fn ordinary_steps<'a>(

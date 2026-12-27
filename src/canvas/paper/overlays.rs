@@ -1570,9 +1570,12 @@ impl MoleculeCanvas<'_> {
         selected: &[u64],
         bounds: Rectangle,
     ) {
-        if self.tool == Tool::Tilt
-            && let Some((lo, hi)) = reshiki::scene::selection_bounds(preview, selected)
-        {
+        if self.tool != Tool::Tilt {
+            return;
+        }
+        let line = reshiki::scene::ring_line_atoms(preview, selected);
+        let ids = line.as_deref().unwrap_or(selected);
+        if let Some((lo, hi)) = reshiki::scene::selection_bounds(preview, ids) {
             let lo = self.camera.screen(lo, bounds);
             let hi = self.camera.screen(hi, bounds);
             frame.stroke(

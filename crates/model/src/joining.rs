@@ -14,7 +14,7 @@ mod coordination;
 pub use coordination::{
     Coordination, CoordinationPlan, ManyError, ManyOutcome, Skip, coordinate_atoms,
     coordinate_many, coordination_donor, coordination_metal, coordination_metal_element,
-    coordination_plan,
+    coordination_plan, show_new_contacts_as_arrows,
 };
 mod plan;
 pub use plan::{JoinPlan, join_plan};
@@ -111,6 +111,8 @@ pub struct Prepared {
     pub fragment: Document,
     pub base: Document,
     pub moving: Vec<u64>,
+    /// Show an added donor–metal contact as an arrow, not a plain line.
+    pub dative_arrows: bool,
 }
 impl Prepared {
     pub fn new(doc: &Document, selected: &[u64]) -> Result<Self, String> {
@@ -150,6 +152,7 @@ impl Prepared {
             fragment,
             base,
             moving,
+            dative_arrows: false,
         })
     }
 
@@ -281,10 +284,13 @@ impl Prepared {
             match self.resolve_destination(point, radius, anchor, mode)? {
                 Destination::Coordinate { donor, metal } => {
                     crate::graphics::table::require_same_cell(&self.original, &[donor, metal])?;
-                    return Ok((
-                        Placed::Coordinated(coordinate_atoms(&self.original, donor, metal)?),
-                        vec![donor, metal],
-                    ));
+                    let mut outcome = coordinate_atoms(&self.original, donor, metal)?;
+                    if self.dative_arrows
+                        && let Coordination::Added(doc) = &mut outcome
+                    {
+                        show_new_contacts_as_arrows(&self.original, doc);
+                    }
+                    return Ok((Placed::Coordinated(outcome), vec![donor, metal]));
                 }
                 Destination::Attach {
                     source_ids,

@@ -861,6 +861,64 @@ fn only_an_empty_solid_dative_marker_on_its_own_bond_changes_an_arrow()
 }
 
 #[test]
+fn unspecified_marker_respects_explicit_stereo_and_independent_alkenes() -> anyhow::Result<()> {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::new(0., 36.));
+    let b = doc.add_atom("C", Point::new(21., 0.));
+    let c = doc.add_atom("C", Point::new(63., 0.));
+    let d = doc.add_atom("N", Point::new(84., -36.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 2, "plain");
+    doc.add_bond(c, d, 1, "plain");
+    doc.bonds[1].stereo_authoritative = true;
+    let xml = drawing::write(&doc, Default::default())?;
+    assert!(!xml.contains(crate::exchange::UNSPECIFIED_STEREO_TAG));
+    let unmarked = super::import_cdxml(&xml)?;
+    assert!(unmarked.document.bonds[1].stereo.is_some());
+    assert!(!unmarked.document.bonds[1].stereo_authoritative);
+
+    let metal = doc.add_atom("Cu", Point::new(126., -36.));
+    doc.atom_mut(metal).unwrap().charge = 2;
+    doc.add_bond(d, metal, 5, "solid");
+    doc.bonds[1].stereo_authoritative = true;
+    doc.bonds[1].stereo = Some("e".into());
+    doc.bonds[1].stereo_atoms = vec![a, d];
+    let xml = drawing::write(&doc, Default::default())?;
+    assert!(!xml.contains(crate::exchange::UNSPECIFIED_STEREO_TAG));
+    let explicit = super::import_cdxml(&xml)?;
+    assert_eq!(explicit.document.bonds[1].cip_label.as_deref(), Some("E"));
+    assert!(explicit.document.bonds[1].stereo.is_some());
+    Ok(())
+}
+
+#[test]
+fn unspecified_stereo_marker_rejects_conflicting_or_malformed_tags() {
+    let tag = "<objecttag Name='ReShikiUnspecifiedStereo'/>";
+    let xml = format!(
+        "<CDXML BondLength='14.4'><page id='1'><fragment id='2'>
+        <n id='3' p='0 0'/><n id='4' p='40 0'/>
+        <b id='5' B='3' E='4' Order='2' Display='Solid'>{tag}</b>
+        </fragment></page></CDXML>"
+    );
+    for invalid in [
+        xml.replace("Order='2'", "Order='1'"),
+        xml.replace("Order='2'", "Order='2' BS='E'"),
+        xml.replace("Display='Solid'", "Display='Wavy'"),
+        xml.replace(tag, &tag.repeat(2)),
+        xml.replace(
+            tag,
+            "<objecttag Name='ReShikiUnspecifiedStereo' Visible='yes'/>",
+        ),
+        xml.replace(
+            tag,
+            "<objecttag Name='ReShikiUnspecifiedStereo'>text</objecttag>",
+        ),
+    ] {
+        assert!(super::import_cdxml(&invalid).is_err(), "accepted {invalid}");
+    }
+}
+
+#[test]
 fn explicit_external_end_projection_retains_donor_metal_direction()
 -> Result<(), Box<dyn std::error::Error>> {
     for (display, retained) in [

@@ -102,6 +102,8 @@ pub(super) struct Layout {
 }
 impl Layout {
     pub fn new(doc: &Document, ids: &[u64]) -> Option<Self> {
+        let line = reshiki::scene::ring_line_atoms(doc, ids);
+        let ids = line.as_deref().unwrap_or(ids);
         let (lo, hi) = reshiki::scene::selection_bounds(doc, ids)?;
         let dragged: HashSet<_> = doc.expand_abbreviation_selection(ids).into_iter().collect();
         let groups = reshiki::editing::groups(doc, &doc.all_ids());

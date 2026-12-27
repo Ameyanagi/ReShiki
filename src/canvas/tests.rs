@@ -1225,6 +1225,21 @@ fn ring_modifier_draws_a_circle_and_does_not_change_chairs_or_haworth() -> Resul
     Ok(())
 }
 
+/// A flat Cp ring whose five contacts to Fe are drawn as one centre line.
+pub(crate) fn add_cp_ring(doc: &mut Document, center: World) -> (u64, [u64; 5]) {
+    let fe = doc.add_atom("Fe", center.offset(0., 120.));
+    let ring = std::array::from_fn(|i| {
+        let (s, c) = (std::f32::consts::TAU * i as f32 / 5.).sin_cos();
+        doc.add_atom("C", center.offset(60. * c, 40. * s))
+    });
+    doc.atom_mut(ring[0]).unwrap().charge = -1;
+    for i in 0..5 {
+        doc.add_bond(ring[i], ring[(i + 1) % 5], 4, "plain");
+        doc.add_bond(ring[i], fe, 5, "plain");
+    }
+    (fe, ring)
+}
+
 pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_> {
     static STYLE: std::sync::LazyLock<GraphicStyle> =
         std::sync::LazyLock::new(GraphicStyle::default);

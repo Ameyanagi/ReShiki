@@ -2,7 +2,7 @@
 use super::App;
 use crate::canvas::Tool;
 use reshiki::bonds::BondPreset;
-use reshiki::scene::{contact_starts, restyle_ring_contact, ring_contacts};
+use reshiki::scene::{complete_ring_lines, contact_starts, restyle_ring_contact, ring_contacts};
 use std::collections::HashSet;
 
 impl App {
@@ -84,18 +84,16 @@ impl App {
     /// The bonds between selected atoms. A picked Cp line is five contacts.
     pub(super) fn selected_bonds(&self) -> HashSet<usize> {
         let doc = &self.tab.doc;
-        if let [a, b] = self.tab.selected.as_slice()
-            && let Some(contacts) = ring_contacts(doc, *a, *b)
-        {
-            return contacts.into();
-        }
         let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
-        doc.bonds
+        let mut picked = doc
+            .bonds
             .iter()
             .enumerate()
             .filter(|(_, b)| selected.contains(&b.a) && selected.contains(&b.b))
             .map(|(index, _)| index)
-            .collect()
+            .collect();
+        complete_ring_lines(doc, &mut picked);
+        picked
     }
     fn explain_ring_line(&mut self) {
         self.status = "This line stands for the ring's five contacts. \
@@ -103,14 +101,16 @@ impl App {
             .into();
         self.error = false;
     }
-    /// Restyles the line between a Cp ring and its metal. False when the bond
-    /// is not such a line.
+    /// Restyles the line between a Cp ring and its metal and picks it, so
+    /// Delete removes the line and not its end atoms. False when the bond is
+    /// not such a line.
     pub(super) fn style_ring_line(&mut self, a: u64, b: u64, preset: BondPreset) -> bool {
         let Some(contacts) = ring_contacts(&self.tab.doc, a, b) else {
             return false;
         };
         let before = self.tab.doc.clone();
         self.tab.selected = vec![a, b];
+        self.tab.selected_bond = Some(((a, b), self.tab.file_epoch));
         self.tab
             .key_object
             .refresh(&self.tab.doc, &self.tab.selected);
@@ -136,16 +136,27 @@ impl App {
         }
         let before = self.tab.doc.clone();
         if self.tab.doc.set_dative(*a, *b, enabled) {
+            if enabled
+                && self.appearance.dative_arrows
+                && let Some(bond) = self.tab.doc.bonds.iter_mut().find(|o| o.connects(*a, *b))
+                && bond.display == "solid"
+            {
+                bond.display = "plain".into();
+            }
             self.changed(before);
         }
     }
     pub(super) fn apply_bond_preset(&mut self, preset: BondPreset) {
+        let picked = self.tab.selected_bond;
         if let [a, b] = *self.tab.selected.as_slice()
             && self.style_ring_line(a, b, preset)
         {
+            // Two selected atoms stay a selection of atoms.
+            self.tab.selected_bond = picked;
             return;
         }
         let lines = contact_starts(&self.tab.doc);
+        let picked = self.selected_bonds();
         if preset == reshiki::bonds::BondPreset::SolidDative {
             let before = self.tab.doc.clone();
             for (index, bond) in before.bonds.iter().enumerate() {
@@ -156,11 +167,10 @@ impl App {
                     .get_mut(index)
                     .filter(|b| lines.contains_key(&index) && b.connects(bond.a, bond.b))
                 {
-                    if self.tab.selected.contains(&bond.a) && self.tab.selected.contains(&bond.b) {
+                    if picked.contains(&index) {
                         restyle_ring_contact(contact, preset);
                     }
-                } else if self.tab.selected.contains(&bond.a) && self.tab.selected.contains(&bond.b)
-                {
+                } else if picked.contains(&index) {
                     preset.place(&mut self.tab.doc, bond.a, bond.b);
                 }
             }
@@ -186,8 +196,7 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(index, bond)| {
-                self.tab.selected.contains(&bond.a)
-                    && self.tab.selected.contains(&bond.b)
+                picked.contains(index)
                     && !lines.contains_key(index)
                     && !preset.preserves_chemistry(bond)
             })
@@ -195,7 +204,7 @@ impl App {
             .collect();
         self.tab.doc.invalidate_chemistry(&affected);
         for (index, bond) in self.tab.doc.bonds.iter_mut().enumerate() {
-            if self.tab.selected.contains(&bond.a) && self.tab.selected.contains(&bond.b) {
+            if picked.contains(&index) {
                 if lines.contains_key(&index) {
                     restyle_ring_contact(bond, preset);
                 } else {

@@ -16,7 +16,8 @@ use std::collections::HashSet;
 /// A selected table contributes its affine center without weighting its contents.
 /// Bounds-based layout and explicit-pivot transforms use their own centers.
 pub fn center(doc: &Document, ids: &[u64]) -> Option<Point> {
-    let expanded = doc.expand_abbreviation_selection(ids);
+    let line = crate::scene::ring_line_atoms(doc, ids);
+    let expanded = doc.expand_abbreviation_selection(line.as_deref().unwrap_or(ids));
     let selected: HashSet<_> = crate::graphics::table::reference_ids(doc, &expanded)
         .into_iter()
         .collect();

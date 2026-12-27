@@ -419,6 +419,22 @@ impl Writer<'_> {
     }
     pub(super) fn bonds(&mut self) -> Result<()> {
         let doc = self.doc;
+        // A generated ligand's folded coordinates need not specify E/Z.
+        // Keep independent molecules in the drawing on the ordinary path.
+        let mut donors = doc
+            .bonds
+            .iter()
+            .filter(|b| b.is_dative())
+            .map(|b| b.a)
+            .peekable();
+        let coordinated: HashSet<_> = if donors.peek().is_some() {
+            crate::molecule_names::components(doc, donors)
+                .into_iter()
+                .flatten()
+                .collect()
+        } else {
+            HashSet::new()
+        };
         for b in &doc.bonds {
             let id = self.id()?;
             let order = match b.order {
@@ -464,12 +480,22 @@ impl Writer<'_> {
                     ("color", color),
                 ],
             )?;
-            if solid_dative {
-                self.tree.add(
-                    Some(n),
-                    "objecttag",
-                    [("Name", crate::exchange::SOLID_DATIVE_TAG.into())],
-                )?;
+            let marker = if solid_dative {
+                Some(crate::exchange::SOLID_DATIVE_TAG)
+            } else if b.order == 2
+                && b.stereo_authoritative
+                && b.stereo.is_none()
+                && b.display == "plain"
+                && b.secondary_display.is_none()
+                && coordinated.contains(&b.a)
+            {
+                Some(crate::exchange::UNSPECIFIED_STEREO_TAG)
+            } else {
+                None
+            };
+            if let Some(name) = marker {
+                self.tree
+                    .add(Some(n), "objecttag", [("Name", name.into())])?;
             }
             if b.order == 4 && b.projection {
                 self.tree.set(n, "IgnoreWarnings", "yes")?;

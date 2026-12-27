@@ -2744,10 +2744,10 @@ async fn reaction_wedges_on_nonsingle_bonds_warn_and_keep_molecular_chemistry() 
                         .collect(),
                     ..Document::default()
                 };
-                assert!(
-                    participant.bonds.iter().all(|b| b.display == "plain"),
-                    "{reaction_text}"
-                );
+                for bond in &participant.bonds {
+                    let unwedged = if bond.is_dative() { "solid" } else { "plain" };
+                    assert_eq!(bond.display, unwedged, "{reaction_text}");
+                }
                 let expected = molecular::prepare(&expected.document.unwrap())?;
                 let actual = molecular::prepare(&participant)?;
                 assert_eq!(

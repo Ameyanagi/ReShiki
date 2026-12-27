@@ -381,10 +381,11 @@ fn write_visible(
         options
     };
     document.validate().map_err(invalid)?;
+    let hidden = ligands::hidden_charges(document);
     if document
         .atoms
         .iter()
-        .any(|a| a.charge != 0 && a.display.hide_charge && !ligands::hidden_charge(a, document))
+        .any(|a| a.charge != 0 && a.display.hide_charge && !hidden.contains(&a.id))
     {
         return Err(invalid(
             "CDXML cannot yet preserve hidden charge labels. Show charges before editable export, or use ReShiki (.rsk), SVG, PNG or PDF. The chemical charges are retained.",
@@ -541,7 +542,7 @@ fn write_visible(
     w.labels()?;
     let cell_sizes = w.annotations()?;
     w.marks()?;
-    w.hidden_charges()?;
+    w.hidden_charges(&hidden)?;
     w.arrows()?;
     // Resolve complete roles before testing for an exported fragment per
     // participant. Pruning hidden atoms first could invent a smaller reaction.
@@ -665,6 +666,18 @@ fn write_visible(
         layers.sort_by_key(|(z, _)| *z);
         for (rank, (_, key)) in layers.into_iter().enumerate() {
             w.tree.set(key, "Z", (rank + 1).to_string())?;
+        }
+    }
+    // Crossing and fill ordering assigns distinct layers to separate bonds.
+    // The five contacts of a painted Cp line share one layer on reopening.
+    for face in crate::scene::grouped_cp_rings(document) {
+        let [first, rest @ ..] = face.dative_bonds;
+        let node = *w.bond_nodes.get(first).ok_or(Error::Limit)?;
+        if let Some(z) = w.z(node)? {
+            for index in rest {
+                let node = *w.bond_nodes.get(index).ok_or(Error::Limit)?;
+                w.tree.set(node, "Z", z.to_string())?;
+            }
         }
     }
     let payload = w.cycles(&written_cycles)?;

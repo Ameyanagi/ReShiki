@@ -276,7 +276,14 @@ impl App {
                         if coordinate {
                             reshiki::joining::coordinate_atoms(&self.tab.doc, a, b).map(|outcome| {
                                 let status = super::joining::coordination_status(&outcome, true);
-                                (outcome.into_document(&self.tab.doc), status)
+                                let mut doc = outcome.into_document(&self.tab.doc);
+                                if self.appearance.dative_arrows {
+                                    reshiki::joining::show_new_contacts_as_arrows(
+                                        &self.tab.doc,
+                                        &mut doc,
+                                    );
+                                }
+                                (doc, status)
                             })
                         } else {
                             connect_atoms(&self.tab.doc, a, b)

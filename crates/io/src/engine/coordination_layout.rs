@@ -52,17 +52,23 @@ pub(crate) fn refine(state: &State, points: &mut [Point3], style: &DrawingStyle)
             drawing_style: style.clone(),
             ..Document::default()
         };
-        for &i in ids {
-            let atom = state.graph.atoms.get(i)?;
-            let p = points.get(i)?;
-            let position = Point::new(
+        let position = |p: &Point3| {
+            Point::new(
                 (p.x * WORLD_PER_DEPICT_UNIT) as f32,
                 (-p.y * WORLD_PER_DEPICT_UNIT) as f32,
-            );
+            )
+        };
+        let original = state.conformer.as_ref().filter(|c| !c.is_3d);
+        let mut reference = std::collections::HashMap::new();
+        for &i in ids {
+            let atom = state.graph.atoms.get(i)?;
             let id = doc.add_atom(
                 ELEMENTS.get(usize::from(atom.atomic_number))?.symbol,
-                position,
+                position(points.get(i)?),
             );
+            if let Some(previous) = original {
+                reference.insert(id, position(previous.positions.get(i)?));
+            }
             let a = doc.atom_mut(id)?;
             a.charge = i32::from(atom.charge);
             a.aromatic = atom.aromatic;
@@ -74,9 +80,15 @@ pub(crate) fn refine(state: &State, points: &mut [Point3], style: &DrawingStyle)
         }
         doc.bonds = edges
             .into_iter()
-            .map(|(a, b, order, _)| Bond::plain(a, b, order, "plain"))
+            .map(|(a, b, order, _)| {
+                // These are provisional coordinates for a stereo-free component.
+                // A folded chelate must not impose E/Z on its own redraw.
+                let mut bond = Bond::plain(a, b, order, "plain");
+                bond.stereo_authoritative = order == 2;
+                bond
+            })
             .collect();
-        if super::coordination::layout(&mut doc) {
+        if super::coordination::layout(&mut doc, original.map(|_| &reference)) {
             for (&i, a) in ids.iter().zip(&doc.atoms) {
                 let p = points.get_mut(i)?;
                 p.x = f64::from(a.position.x) / WORLD_PER_DEPICT_UNIT;

@@ -1544,7 +1544,7 @@ impl App {
                 };
                 let engine = self.engine.clone();
                 let read = self.in_tab(tab, |app| {
-                    let options = (&app.tab.doc.drawing_style).into();
+                    let options = app.drawing_options();
                     let theme = app.tab.doc.canvas_theme;
                     Task::perform(
                         import::load(engine, vec![file], options, theme),

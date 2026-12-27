@@ -115,6 +115,8 @@ pub enum Action {
     ClearQuery,
     NewCanvas(CanvasTheme),
     DrawingFocus(bool),
+    DativeArrows(bool),
+    ApplyDativeStyle,
     DrawingUnit(Unit),
     EnergyUnit(EnergyUnit),
     UpdateProfileUnits,
@@ -303,6 +305,37 @@ fn render_once<K: Copy + PartialEq + Send + 'static, T: Send + 'static>(
     )
 }
 
+/// Indices of ordinary visible dative bonds (`plain` or `solid`) whose drawn
+/// style differs from `arrows`, skipping multi-centre/variable attachments,
+/// grouped Cp centre lines, dashed, projected, arc, distance-derived and hidden bonds.
+fn ordinary_dative_bonds(doc: &Document, arrows: bool) -> Vec<usize> {
+    let target = if arrows { "plain" } else { "solid" };
+    let attachment = |id| doc.atom(id).is_some_and(|atom| atom.attachment.is_some());
+    let candidate = |bond: &reshiki::document::Bond| {
+        bond.is_dative()
+            && !bond.projection
+            && !bond.distance_derived
+            && !bond.ring_arc
+            && bond.secondary_display.is_none()
+            && matches!(bond.display.as_str(), "plain" | "solid")
+            && bond.display != target
+            && !attachment(bond.a)
+            && !attachment(bond.b)
+    };
+    if !doc.bonds.iter().any(candidate) {
+        return Vec::new();
+    }
+    let grouped = reshiki::scene::contact_starts(doc);
+    doc.bonds
+        .iter()
+        .enumerate()
+        .filter_map(|(index, bond)| {
+            (candidate(bond) && !grouped.contains_key(&index) && doc.bond_drawn(bond.a, bond.b))
+                .then_some(index)
+        })
+        .collect()
+}
+
 /// Reset the section's choices while keeping saved colors, imports, and
 /// the last style and theme applied to a drawing.
 fn restored(section: Section, a: &Settings) -> Settings {
@@ -319,6 +352,7 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.drawing_focus = d.drawing_focus;
             a.smart_guides = d.smart_guides;
             a.arrange_controls = d.arrange_controls;
+            a.dative_arrows = d.dative_arrows;
             a.drawing_style_unit = d.drawing_style_unit;
             a.ruler_unit = d.ruler_unit;
         }
@@ -524,6 +558,13 @@ impl App {
                 self.appearance.drawing_focus = enabled;
                 self.sync_drawing_focus();
                 self.save_preference(Section::Drawing, "2D drawing mode");
+            }
+            Action::DativeArrows(arrows) => {
+                self.appearance.dative_arrows = arrows;
+                self.save_preference(Section::Drawing, "dative bond style");
+            }
+            Action::ApplyDativeStyle => {
+                self.apply_dative_style_to_drawing();
             }
             Action::DrawingUnit(unit) => {
                 self.appearance.drawing_style_unit = unit;
@@ -918,6 +959,31 @@ impl App {
             .map(|(_, error)| error.as_str()))
     }
 
+    fn apply_dative_style_to_drawing(&mut self) {
+        if self.active_is_studio3d() {
+            return;
+        }
+        let arrows = self.appearance.dative_arrows;
+        let indices = ordinary_dative_bonds(&self.tab.doc, arrows);
+        if indices.is_empty() {
+            return;
+        }
+        let target = if arrows { "plain" } else { "solid" };
+        let before = self.tab.doc.clone();
+        let updated = indices.len();
+        for index in indices {
+            if let Some(bond) = self.tab.doc.bonds.get_mut(index) {
+                bond.display = target.into();
+            }
+        }
+        self.changed(before);
+        if !self.error {
+            let plural = if updated == 1 { "" } else { "s" };
+            let style = if arrows { "arrow" } else { "solid line" };
+            self.status = format!("Applied the {style} style to {updated} dative bond{plural}");
+        }
+    }
+
     /// Saves the preferences. A failure shows in the status bar and in
     /// `section` of Settings until a save works.
     pub(super) fn save_preference(&mut self, section: Section, name: &str) {
@@ -1204,6 +1270,41 @@ impl App {
                 )]
             }
             Section::Drawing => {
+                let dative_choices = choices(
+                    "settings-dative-bonds",
+                    &[(false, "Solid line".into()), (true, "Arrow".into())],
+                    a.dative_arrows,
+                    |arrows| Message::Settings(Action::DativeArrows(arrows)),
+                );
+                let pending = if self.active_is_studio3d() {
+                    0
+                } else {
+                    ordinary_dative_bonds(&self.tab.doc, a.dative_arrows).len()
+                };
+                let dative_control: Element<'_, Message> = if pending > 0 {
+                    let style = if a.dative_arrows {
+                        "arrow"
+                    } else {
+                        "solid line"
+                    };
+                    let plural = if pending == 1 { "" } else { "s" };
+                    column![
+                        dative_choices,
+                        text_button(
+                            "settings-dative-apply",
+                            format!(
+                                "Apply the {style} style to {pending} dative bond{plural} in this drawing"
+                            ),
+                            "Apply to drawing",
+                            Some(Message::Settings(Action::ApplyDativeStyle)),
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::End)
+                    .into()
+                } else {
+                    dative_choices
+                };
                 let mut items = vec![
                     Item::check(
                         "settings-smart-guides",
@@ -1220,6 +1321,11 @@ impl App {
                         Message::ObjectToolbar(object_toolbar::Action::Visible(
                             !a.arrange_controls,
                         )),
+                    ),
+                    Item::choice(
+                        "Dative bonds",
+                        "Solid line or arrow for new coordination contacts and SMILES imports. Independent of charge labels.",
+                        dative_control,
                     ),
                     Item::choice(
                         "Drawing Style units",

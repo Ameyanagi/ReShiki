@@ -117,7 +117,8 @@ pub fn tilt(doc: &mut Document, ids: &[u64], degrees: f32, around_x: bool) {
     // of the page; reject the whole tilt if its projected children cannot fit.
     let fitted = crate::cycles::has_fits(doc).then(|| doc.clone());
     // A molecule shown as a 3D model turns its model and keeps its 2D drawing.
-    let mut ids = doc.expand_abbreviation_selection(ids);
+    let line = crate::scene::ring_line_atoms(doc, ids);
+    let mut ids = doc.expand_abbreviation_selection(line.as_deref().unwrap_or(ids));
     crate::models3d::tilt(doc, &ids, degrees, around_x);
     ids.retain(|id| !crate::models3d::shows_3d(doc, &[*id]));
     let selected: Vec<_> = doc

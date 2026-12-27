@@ -4,6 +4,8 @@ use crate::{cleanup, document::Document, engine::native_cleanup, scene};
 const EN: &str = "[Co+3]123(<-NCCN->1)(<-NCCN->2)<-NCCN->3";
 const AMMINE: &str = "[Co+3](<-N)(<-N)(<-N)(<-N)(<-N)<-N";
 const FERROCENE: &str = "[Fe+2]12345678(<-[cH-]9c->1c->2c->3c->49)<-[cH-]1c->5c->6c->7c->81";
+const FE_ACAC3: &str =
+    "[Fe+3]123(<-O=C(C)C=C(C)[O-]->1)(<-O=C(C)C=C(C)[O-]->2)<-O=C(C)C=C(C)[O-]->3";
 
 fn imported(text: &str) -> anyhow::Result<Document> {
     let Preparation::Complete(import) = prepare(Request::import_smiles(text))? else {
@@ -34,7 +36,7 @@ fn check_cobalt(doc: &Document) {
     for pair in angles.windows(2) {
         assert!((pair[1] - pair[0] - std::f32::consts::FRAC_PI_3).abs() < 0.01);
     }
-    assert_eq!(arrowheads(doc), 6);
+    assert_eq!(arrowheads(doc), 0);
     let labels: Vec<_> = doc
         .atoms
         .iter()
@@ -157,6 +159,271 @@ fn check_cp_lines(doc: &Document, count: usize) {
 }
 
 #[test]
+fn acac_chelate_rings_and_methyls_match_under_threefold_rotation() -> anyhow::Result<()> {
+    let reversed = FE_ACAC3.replacen("O=C(C)C=C(C)[O-]", "[O-]C(C)=CC(C)=O", 1);
+    for text in [FE_ACAC3, &reversed] {
+        let doc = imported(text)?;
+        let cleaned = native_cleanup::prepare(&Request::molecule("clean", doc.clone()))?.document;
+        for atom in &doc.atoms {
+            let after = cleaned.atom(atom.id).unwrap();
+            assert!(
+                atom.position.distance(after.position) < 0.01,
+                "cleanup moved atom {}",
+                atom.id
+            );
+        }
+        for drawing in [&doc, &cleaned] {
+            let fe = drawing.atoms.iter().find(|a| a.element == "Fe").unwrap();
+            let length = drawing.drawing_style.bond_length_world;
+            assert_eq!(drawing.atoms.iter().filter(|a| a.label_h == 3).count(), 6);
+            for atom in &drawing.atoms {
+                let rotated = atom.position.turned(fe.position, 120.);
+                assert!(
+                    drawing.atoms.iter().any(|other| {
+                        other.element == atom.element
+                            && other.charge == atom.charge
+                            && other.label_h == atom.label_h
+                            && other.position.distance(rotated) < 0.01 * length
+                    }),
+                    "no rotated counterpart for {atom:?}"
+                );
+                if atom.label_h == 3 {
+                    assert!(atom.position.distance(fe.position) > 3. * length);
+                }
+            }
+            for bond in &drawing.bonds {
+                let a = drawing.atom(bond.a).unwrap();
+                let b = drawing.atom(bond.b).unwrap();
+                if bond.is_dative() {
+                    assert_eq!((a.element.as_str(), b.id), ("O", fe.id));
+                } else {
+                    assert!((a.position.distance(b.position) - length).abs() < 0.01 * length);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dative_arrows_are_independent_of_charge_labels_and_survive_cleanup() -> anyhow::Result<()> {
+    for (text, arrows, hidden) in [(FE_ACAC3, 6, 4), (EN, 6, 0), (FERROCENE, 0, 3)] {
+        let mut request = Request::import_smiles(text);
+        request.drawing_options = Some(molecular::DrawingOptions {
+            dative_arrows: true,
+            ..Default::default()
+        });
+        let Preparation::Complete(import) = prepare(request)? else {
+            anyhow::bail!("expected a molecular drawing");
+        };
+        let doc = import.document;
+        let cleaned = native_cleanup::prepare(&Request::molecule("clean", doc.clone()))?.document;
+        for drawing in [&doc, &cleaned] {
+            assert_eq!(arrowheads(drawing), arrows);
+            assert_eq!(
+                drawing
+                    .atoms
+                    .iter()
+                    .filter(|a| a.display.hide_charge)
+                    .count(),
+                hidden
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn neutral_complex_charge_labels_are_an_editable_import_default() -> anyhow::Result<()> {
+    let charges = |doc: &Document| {
+        scene::primitives(doc)
+            .into_iter()
+            .filter(
+                |p| matches!(p, scene::Primitive::Text { text, .. } if matches!(text.as_str(), "−" | "2+" | "3+")),
+            )
+            .count()
+    };
+    for (text, count) in [(FERROCENE, 3), (FE_ACAC3, 4)] {
+        let doc = imported(text)?;
+        assert_eq!(charges(&doc), 0);
+        assert_eq!(arrowheads(&doc), 0);
+        let mut reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+        assert_eq!(
+            reopened
+                .atoms
+                .iter()
+                .filter(|a| a.display.hide_charge)
+                .count(),
+            count
+        );
+        assert_eq!(charges(&reopened), 0);
+        for a in &mut reopened.atoms {
+            a.display.hide_charge = false;
+        }
+        assert_eq!(charges(&reopened), count);
+        let cleaned = native_cleanup::prepare(&Request::molecule("clean", reopened))?.document;
+        assert_eq!(charges(&cleaned), count);
+        assert_eq!(arrowheads(&cleaned), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn coordination_styles_and_unspecified_alkenes_survive_editable_exchange() -> anyhow::Result<()> {
+    use crate::exchange::{drawing, from_cdx, to_cdx};
+    use smiles::write::write;
+
+    for (text, expected, contacts, alkenes) in [
+        (FERROCENE, &[-1, -1, 2][..], 10, 0),
+        (FE_ACAC3, &[-1, -1, -1, 3][..], 6, 3),
+        (
+            "[Cu+2]12(<-O=C(C)C=C(C)[O-]->1)<-O=C(C)C=C(C)[O-]->2",
+            &[-1, -1, 2][..],
+            4,
+            2,
+        ),
+    ] {
+        let doc = imported(text)?;
+        let smiles = write(&molecular::prepare(&doc)?.state, Default::default())?.text;
+        let request = Request::molecule("export", doc.clone());
+        let xml = drawing::write(&doc, (&request).into())?;
+        let (clipboard, notices) = drawing::write_clipboard(&doc)?;
+        assert!(notices.iter().all(|n| !n.contains("hidden charge")));
+        let binary = to_cdx(&clipboard).map_err(anyhow::Error::msg)?;
+        for input in [xml, from_cdx(&binary).map_err(anyhow::Error::msg)?] {
+            let imported = crate::chemistry::cdxml::import_cdxml(&input)?;
+            let reopened = imported.document;
+            assert_eq!(
+                write(&imported.molecule.state, Default::default())?.text,
+                smiles
+            );
+            assert_eq!(
+                write(&molecular::prepare(&reopened)?.state, Default::default())?.text,
+                smiles
+            );
+            let unspecified = reopened.bonds.iter().filter(|b| b.stereo_authoritative);
+            assert_eq!(unspecified.clone().count(), alkenes);
+            for bond in unspecified {
+                assert!(bond.order == 2 && bond.stereo.is_none() && bond.stereo_atoms.is_empty());
+            }
+            let mut charges: Vec<_> = reopened
+                .atoms
+                .iter()
+                .filter(|a| a.charge != 0)
+                .map(|a| {
+                    assert!(a.display.hide_charge, "{}", a.element);
+                    a.charge
+                })
+                .collect();
+            charges.sort_unstable();
+            assert_eq!(charges, expected);
+            assert_eq!(arrowheads(&reopened), 0);
+            assert_eq!(
+                reopened.bonds.iter().filter(|b| b.is_dative()).count(),
+                contacts
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hidden_metallocene_labels_remain_exportable_after_edits() -> anyhow::Result<()> {
+    use crate::exchange::drawing;
+    let doc = imported(FERROCENE)?;
+    let request = Request::molecule("export", doc.clone());
+    // Styling a single contact separates its five donor lines on canvas.
+    // The metal and ring charges are still exportable as invisible symbols.
+    let mut styled = doc.clone();
+    styled
+        .bonds
+        .iter_mut()
+        .find(|b| b.is_dative())
+        .unwrap()
+        .display = "dashed".into();
+    assert_eq!(scene::contact_starts(&styled).len(), 5);
+    drawing::write(&styled, (&request).into())?;
+    let mut rings = doc;
+    rings.bonds.retain(|b| !b.is_dative());
+    rings.atoms.retain(|a| a.element == "C");
+    for b in &mut rings.bonds {
+        b.order = 4;
+    }
+    drawing::write(&rings, (&request).into())?;
+    Ok(())
+}
+
+#[test]
+fn charges_must_balance_within_each_complex() -> anyhow::Result<()> {
+    let mixed = "[Ti+3]123456789(<-[cH-]%10c->1c->2c->3c->4%10)(<-[cH-]%11c->5c->6c->7c->8%11)<-O=C(C)C=C(C)[O-]->9";
+    let anion = FE_ACAC3.replace("[Fe+3]", "[Fe+2]");
+    let cation = FERROCENE.replace("[Fe+2]", "[Fe+3]");
+    for (text, expected_hidden, expected_visible) in [
+        // Both Cp rings and the chelate contribute to the same balance.
+        (mixed.to_owned(), &[-1, -1, -1, 3][..], &[][..]),
+        (
+            format!("{FE_ACAC3}.{anion}.[Na+]"),
+            &[-1, -1, -1, 3][..],
+            &[-1, -1, -1, 1, 2][..],
+        ),
+        (
+            format!("{FERROCENE}.{cation}.[Cl-]"),
+            &[-1, -1, 2][..],
+            &[-1, -1, -1, 3][..],
+        ),
+    ] {
+        let doc = imported(&text)?;
+        let mut hidden = Vec::new();
+        let mut visible = Vec::new();
+        for atom in doc.atoms.iter().filter(|a| a.charge != 0) {
+            if atom.display.hide_charge {
+                hidden.push(atom.charge);
+            } else {
+                visible.push(atom.charge);
+            }
+        }
+        hidden.sort_unstable();
+        visible.sort_unstable();
+        assert_eq!(hidden, expected_hidden);
+        assert_eq!(visible, expected_visible);
+    }
+    Ok(())
+}
+
+#[test]
+fn only_incoming_chelate_donors_can_balance_the_metal() -> anyhow::Result<()> {
+    for covalent in [false, true] {
+        let mut doc = imported(FE_ACAC3)?;
+        for atom in &mut doc.atoms {
+            atom.display.hide_charge = false;
+        }
+        let bond = doc.bonds.iter_mut().find(|b| b.is_dative()).unwrap();
+        if covalent {
+            bond.order = 1;
+            bond.display = "plain".into();
+        } else {
+            std::mem::swap(&mut bond.a, &mut bond.b);
+        }
+        super::hide_neutral_complex_charges(&mut doc);
+        assert!(doc.atoms.iter().all(|a| !a.display.hide_charge));
+    }
+    Ok(())
+}
+
+#[test]
+fn metallocene_substituent_charges_stay_visible() -> anyhow::Result<()> {
+    let doc =
+        imported("[Fe+2]12345678(<-[c-]9([NH3+])c->1c->2c->3c->49)<-[c-]1([O-])c->5c->6c->7c->81")?;
+    for atom in doc.atoms.iter().filter(|a| a.charge != 0) {
+        assert_eq!(
+            atom.display.hide_charge,
+            matches!(atom.element.as_str(), "Fe" | "C")
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn ferrocene_keeps_ten_directed_edges_but_paints_two_centered_lines() -> anyhow::Result<()> {
     let doc = imported(FERROCENE)?;
     let fe = doc.atoms[0].position;
@@ -189,24 +456,25 @@ fn ferrocene_keeps_ten_directed_edges_but_paints_two_centered_lines() -> anyhow:
     );
     let ions = imported("[Fe+2].[cH-]1cccc1.[cH-]1cccc1")?;
     assert!(!ions.bonds.iter().any(|b| b.is_dative()));
+    assert!(ions.atoms.iter().all(|a| !a.display.hide_charge));
     Ok(())
 }
 
 #[test]
 fn substituted_and_half_sandwiches_retain_substituents_and_terminal_ligands() -> anyhow::Result<()>
 {
-    for (text, element, contacts, arrows) in [
+    for (text, element, contacts, rings) in [
         (
             "[Fe+2]12345678(<-[c-]9(C)c->1(C)c->2(C)c->3(C)c->49C)<-[c-]1(C)c->5(C)c->6(C)c->7(C)c->81C",
             "Fe",
             10,
-            0,
+            2,
         ),
         (
             "[Ti+4]1234(<-[cH-]5c->1c->2c->3c->45)(<-[Cl-])(<-[Cl-])<-[Cl-]",
             "Ti",
             8,
-            3,
+            1,
         ),
     ] {
         let doc = imported(text)?;
@@ -218,8 +486,14 @@ fn substituted_and_half_sandwiches_retain_substituents_and_terminal_ligands() ->
                 .count(),
             contacts
         );
-        assert_eq!(arrowheads(&doc), arrows);
-        check_cp_lines(&doc, (contacts - arrows) / 5);
+        assert_eq!(arrowheads(&doc), 0);
+        check_cp_lines(&doc, rings);
+        assert!(
+            doc.atoms
+                .iter()
+                .filter(|a| a.charge != 0)
+                .all(|a| a.display.hide_charge == (element == "Fe"))
+        );
         if element == "Fe" {
             assert_eq!(doc.atoms.iter().filter(|a| a.label_h == 3).count(), 10);
         } else {
@@ -258,8 +532,9 @@ fn bent_cp_star_methyl_groups_stay_separate() -> anyhow::Result<()> {
         "[Ti+4]12345678(<-[c-]9(C)c->1(C)c->2(C)c->3(C)c->49C)(<-[c-]1(C)c->5(C)c->6(C)c->7(C)c->81C)(<-[Cl-])<-[Cl-]",
     )?;
     let methyls: Vec<_> = doc.atoms.iter().filter(|a| a.label_h == 3).collect();
+    assert!(doc.atoms.iter().all(|a| !a.display.hide_charge));
     check_cp_lines(&doc, 2);
-    assert_eq!(arrowheads(&doc), 2);
+    assert_eq!(arrowheads(&doc), 0);
     assert_eq!(methyls.len(), 10);
     for (i, a) in methyls.iter().enumerate() {
         assert!(
@@ -356,7 +631,10 @@ fn bond_list_order_does_not_turn_cis_donors_into_trans() -> anyhow::Result<()> {
         for (i, j) in [(0, 0), (0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)] {
             let mut doc = doc.clone();
             doc.bonds.swap(contacts[i], contacts[j]);
-            assert!(crate::engine::coordination::layout(&mut doc), "{text}");
+            assert!(
+                crate::engine::coordination::layout(&mut doc, None),
+                "{text}"
+            );
             let n: Vec<_> = doc
                 .atoms
                 .iter()
