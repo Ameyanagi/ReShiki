@@ -1010,13 +1010,20 @@ async fn the_import_sheet_keeps_both_button_labels_visible_with_an_energy_plot()
         }
     }
 
-    for (width, height) in [(1024., 680.), (960., 600.), (1280., 800.)] {
+    // Force an extra line even on platforms with narrower UI fonts.
+    let long_name = format!("{}frames.xyz", "conformer search ".repeat(8));
+    for (width, height, name) in [
+        (1024., 680., "frames.xyz"),
+        (960., 600., "frames.xyz"),
+        (960., 600., long_name.as_str()),
+        (1280., 800., "frames.xyz"),
+    ] {
         let size = iced::Size::new(width, height);
         let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
         let (mut app, _) = App::new();
         app.tab.busy = false;
         let _ = app.update(Message::WindowSize(size));
-        open(&mut app, "frames.xyz", &CREST.repeat(6));
+        open(&mut app, name, &CREST.repeat(6));
         let mut sheet = Sheet::default();
         ui.operate(&app, &mut sheet);
         let (viewport, content) = sheet.0.expect("import sheet");

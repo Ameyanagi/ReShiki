@@ -1098,14 +1098,19 @@ impl App {
             .into()
         }))
         .spacing(1);
+        // On short screens, give up to two lines to a wrapped subtitle or
+        // ensemble note so the file warnings stay visible.
+        let list_height = 280. - (SHEET_HEIGHT - self.window_size.height).clamp(0., 32.);
         let list = if job_rows {
-            job_list(file, index)
+            job_list(file, index, list_height)
         } else if single_step_calculation {
             single_job_summary(file, (!separate_ref && has_row).then_some(0))
         } else {
             column![
                 header,
-                scrollable(rows).id("frames-import-list").height(280)
+                scrollable(rows)
+                    .id("frames-import-list")
+                    .height(list_height)
             ]
             .spacing(2)
             .into()
@@ -1122,7 +1127,7 @@ impl App {
         } else if file.sdf.is_some() {
             "Up to 32 frames, the lowest in energy, are kept. With an ensemble the record opens as a 3D model; bonds are perceived from the coordinates."
         } else {
-            "Up to 32 frames, the lowest in energy, are kept with the molecule and saved in the file."
+            "Saves up to 32 of the lowest-energy frames with the molecule."
         };
         let import_key = super::shortcuts::keys(Modifiers::COMMAND, "Enter");
         let can_include_results = if job_rows {
@@ -1599,7 +1604,7 @@ fn single_job_summary(file: &File, selected: Option<usize>) -> Element<'static, 
     column![header, rows].spacing(2).into()
 }
 
-fn job_list(file: &File, selected: usize) -> Element<'static, Message> {
+fn job_list(file: &File, selected: usize, height: f32) -> Element<'static, Message> {
     let columns = |cells: [String; 5]| {
         row(cells
             .into_iter()
@@ -1640,7 +1645,7 @@ fn job_list(file: &File, selected: usize) -> Element<'static, Message> {
     .spacing(1);
     column![
         header,
-        scrollable(rows).id("frames-import-list").height(280)
+        scrollable(rows).id("frames-import-list").height(height)
     ]
     .spacing(2)
     .into()
