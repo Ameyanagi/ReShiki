@@ -18,9 +18,27 @@ The bond palette and contextual menu offer **18 presets**. Single, double and tr
 
 ## Draw a metal complex from SMILES
 
-Paste a SMILES into **Import → Structure** and click **Insert**. The arrow
-points from the donor to the metal. For example, `N->[Ag+]<-N` has two
-ammonia donors. ReShiki keeps the direction when you copy the SMILES.
+Paste a SMILES into **Import → Structure** and click **Insert**. In the SMILES,
+`->` and `<-` point from the donor to the metal. For example, `N->[Ag+]<-N` has
+two ammonia donors. ReShiki draws these dative bonds as plain lines and keeps
+the direction when you copy the SMILES.
+
+To draw them as arrows, set **Settings → Drawing → Dative bonds** to **Arrow**.
+The following actions use the saved choice.
+
+- Structures from SMILES, names, reaction SMILES, MOL and RXN files.
+- Contacts added with **Join**, **Coordinate in place…** or keyboard drawing.
+- Bonds you switch to **Dative** in **Properties**, and new dative bonds sent
+  from 3D Studio.
+
+ReShiki and ChemDraw drawings keep the styles saved in them. The
+**Coordination (solid)**, **Coordination (dashed)** and **Dative** tools always
+draw their own style. Cleanup keeps the style of every bond.
+
+To change the solid and arrow dative bonds already in the open drawing, click
+**Apply to drawing** next to the setting. For a single bond, select it and
+choose **Coordination (solid)** or **Dative** (arrow) under **Style** in
+**Properties**.
 
 Try these cobalt(III) complexes to see the difference between six individual
 donors and three ligands that each bind twice.
@@ -32,7 +50,7 @@ donors and three ligands that each bind twice.
 
 For a supported four- or six-coordinate metal, **Automatic** cleanup places
 each pair of chelating donors next to each other and leaves space for the
-labels and arrows. Clean the whole molecule so the ligands can move. A
+labels and bonds. Clean the whole molecule so the ligands can move. A
 flat layout alone does not assign cis/trans, Δ/Λ or a 3D geometry. Check
 the relative positions of different ligands before publishing.
 
@@ -42,17 +60,43 @@ For ferrocene, each Cp ring can supply five explicit carbon-to-iron contacts.
 [Fe+2]12345678(<-[cH-]9c->1c->2c->3c->49)<-[cH-]1c->5c->6c->7c->81
 ```
 
-For Cp⁻ and Cp\*⁻ rings, ReShiki draws the five dative contacts as one line
-from the ring centroid to the metal when they are all solid or all dashed in one
-color. Restyle, color or delete the line as one contact. The molecular graph and
-SMILES retain the five individual bonds. Dot-separated ions have no specified
-contacts and stay separate.
+For Cp⁻ and Cp\*⁻ rings, ReShiki draws five matching dative contacts as one
+solid or dashed line from the ring centre to the metal. Restyling or coloring
+the line changes all five contacts together. The molecular graph and SMILES
+keep the five individual bonds. Erasing the line removes all five and leaves
+the ring intact, with its circle and any visible minus sign inside.
+Dot-separated ions have no specified contacts and stay separate.
+
+Try this SMILES for Fe(acac)₃. The three chelate rings are arranged 120° apart
+with their methyl groups pointing outwards. Import hides the metal and donor
+charge labels for this complex and for ferrocene.
+
+```text
+[Fe+3]123(<-O=C(C)C=C(C)[O-]->1)(<-O=C(C)C=C(C)[O-]->2)<-O=C(C)C=C(C)[O-]->3
+```
+
+| Solid line (default)                                                                  | Arrow                                                                                                         |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| ![Fe(acac)₃ with six solid Fe–O contacts](images/coordination-layout/acac3-after.png) | ![The same complex with arrows from the six oxygen donors to Fe](images/coordination-layout/acac3-arrows.png) |
+
+ReShiki hides these labels only in neutral complexes with one supported
+transition metal or lanthanide. The metal charge must balance the negative
+charges on chelating N, O, S or P donors, two grouped Cp⁻ or Cp\*⁻ rings,
+or a combination of both. Charges on halides, substituents and counterions
+stay visible. A charged complex such as ferrocenium keeps its labels.
+The **Dative bonds** setting controls bond style independently.
+
+To restore the labels, click the blank canvas with the selection tool, open
+**Properties → Labels & chemistry → Atom labels & numbering…** and check
+**Show charge labels**. Cleanup keeps your choice, and the formal charges in the
+SMILES never change.
+
 The **j** shortcut creates a native multi-center attachment, which has
 different [exchange limits](generic-structures.md).
 
 ## Show a coordination bond as a solid line
 
-Draw a single P–Lu bond, select the bond, and check **Dative · P → Lu** in **Properties**. The line stays solid and the phosphine keeps its three covalent bonds. Leave **Dative** unchecked on the Lu–O single bonds of alkoxide ligands. You can now clean up the drawing. Use **Undo** to step back through the edits.
+Draw a single P–Lu bond, select the bond, and check **Dative · P → Lu** in **Properties**. The line stays solid, unless **Settings → Drawing → Dative bonds** is set to **Arrow**, and the phosphine keeps its three covalent bonds. Leave **Dative** unchecked on the Lu–O single bonds of alkoxide ligands. You can now clean up the drawing. Use **Undo** to step back through the edits.
 
 For repeated contacts, choose **Coordination (solid)** in the bond palette. With one recognized coordination metal the other atom is the donor, even if you draw from the metal. Otherwise the first atom is the donor. In 3D Studio, select the two bonded atoms with Shift and use **Dative** under **Build → Selection**.
 
@@ -105,7 +149,8 @@ Live file exchange exposed encoding details absent from the older SDK:
 
 - The supported external hydrogen-bond encoding is `Display="Dash" Display2="DottedHydrogen"`, with ordinary/default order. ReShiki restores its noncovalent meaning and emits that encoding.
 - ReShiki writes `Order="dative"` with the donor first. Dashed coordination uses `Display="Dash"`. Import also recognizes older dashed contacts with ordinary or default order.
-- **Coordination (solid)** includes a `ReShikiSolidDative` object tag in CDXML and CDX. ReShiki uses it to distinguish the line from the default dative arrow. A program that drops the tag may show an arrow. Native drawings with a solid contact require version 62 or later.
+- **Coordination (solid)** includes a `ReShikiSolidDative` object tag in CDXML and CDX. ReShiki uses it to distinguish a solid line from an arrow on import. A program that drops the tag may show an arrow. Native drawings with a solid contact require version 62 or later.
+- ReShiki marks plain double bonds with unspecified stereochemistry in generated coordination complexes with `ReShikiUnspecifiedStereo`. This lets ReShiki reopen a chelate without reading the drawn angles as E/Z assignments. Keep the native file if another editor strips these tags.
 - Double-dashed partial bonds need an explicit second `Dash` display when exported.
 - Import supplies the ordinary secondary display when a bold double bond omits it.
 
