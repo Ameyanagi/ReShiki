@@ -262,6 +262,16 @@ mod tests {
             .center_charge_in_ring = true;
         let charged = kekule.atom(ring[0]).unwrap();
         assert!(crate::scene::atom_label_ink_bounds(charged, &kekule).is_none());
+        // A charge mark hides wherever the ring already shows the sign.
+        let owner = kekule.atom(ring[0]).unwrap();
+        let mark = crate::scientific::AtomMark {
+            id: None,
+            kind: crate::scientific::MarkKind::Charge,
+            offset: Point::new(10., 0.),
+            angle: 0.,
+            size_pt: None,
+        };
+        assert!(!crate::scientific::mark_drawn(&kekule, owner, &mark));
         // Depth fading sees one line, starting at the ring centre.
         let sources = crate::scene::occlusion_ink(&doc);
         assert_eq!(sources.iter().filter(|s| s.owners.contains(&fe)).count(), 2);

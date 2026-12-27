@@ -1279,10 +1279,10 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
     if labels.is_empty() {
         return vec![];
     }
-    let (doc, drawn) = (
-        &*crate::scene::label_view(doc),
-        &*crate::scene::label_view(drawn),
-    );
+    let drawn_view = (!std::ptr::eq(doc, drawn)).then(|| crate::scene::label_view(drawn));
+    let view = crate::scene::label_view(doc);
+    let doc = view.as_ref();
+    let drawn = drawn_view.as_deref().unwrap_or(doc);
     let ink = crate::scene::LabelInk::new(drawn);
     // Shift labels go last, around the centre of their molecule in turn, so
     // each takes the next free spot beside its neighbour's. Other indicators

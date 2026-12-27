@@ -268,7 +268,8 @@ impl<'a> LabelPlan<'a> {
         // charge, and mark ink comes only from `marks`, so skipping both here
         // drops no ink.
         let mut bounds = if self.main_label || self.marks {
-            crate::highlights::label_bounds(self.doc, a)
+            let view = crate::scene::label_view(self.doc);
+            crate::highlights::label_bounds(&crate::scene::LabelInk::new(&view), a)
         } else {
             None
         };

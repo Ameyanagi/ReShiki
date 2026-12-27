@@ -129,7 +129,8 @@ pub(crate) fn centered_charges(doc: &Document) -> Vec<(Circle, i32)> {
 pub(crate) fn charge_is_centered(doc: &Document, atom: &crate::document::Atom) -> bool {
     atom.charge != 0
         && atom.display.center_charge_in_ring
-        && centered_charges(doc)
+        // As painted: a grouped Cp ring shows a circle even with Kekulé bonds.
+        && centered_charges(&crate::scene::label_view(doc))
             .iter()
             .any(|(ring, _)| ring.atoms.contains(&atom.id))
 }

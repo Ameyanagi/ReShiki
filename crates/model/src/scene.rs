@@ -373,7 +373,7 @@ pub fn participant_label_ink_boxes(doc: &Document, atoms: &[u64]) -> Vec<(Point,
             }))
         })
         .collect();
-    ink.extend(participant_indicator_ink_boxes(doc, atoms));
+    ink.extend(participant_indicator_ink_boxes(&grouped, atoms));
     ink
 }
 
@@ -668,6 +668,10 @@ impl<'d> LabelInk<'d> {
             view,
             isotopes: HydrogenIsotopeLabels::new(view),
         }
+    }
+
+    pub(crate) fn view(&self) -> &'d Document {
+        self.view
     }
 
     fn runs(&self, a: &Atom) -> Vec<Primitive> {
@@ -1855,8 +1859,9 @@ fn selections_bounds_with_indicators(
         }
     };
     let hidden = crate::models3d::hidden_atom_ids(doc);
+    let grouped = haptic::label_view(doc);
     if indicators {
-        for label in crate::atom_labels::indicators_with_geometry(doc, doc) {
+        for label in crate::atom_labels::indicators_with_geometry(&grouped, &grouped) {
             let id = match label.owner {
                 Owner::Number(id)
                 | Owner::Mapping(id)
@@ -1945,7 +1950,7 @@ fn selections_bounds_with_indicators(
             }
         }
     }
-    let grouped = haptic::label_view(doc);
+    let labels = LabelInk::new(&grouped);
     let graph = graph::Graph::new(&grouped);
     let isotopes = HydrogenIsotopeLabels::indexed(&grouped, &graph);
     for atom in grouped.atoms.iter().filter(|a| {
@@ -1966,7 +1971,7 @@ fn selections_bounds_with_indicators(
         })) {
             grow(atom.id, &mut [lo, hi].into_iter());
         }
-        if let Some((lo, hi)) = crate::highlights::atom_bounds(&grouped, atom) {
+        if let Some((lo, hi)) = crate::highlights::atom_bounds(&labels, atom) {
             grow(atom.id, &mut [lo, hi].into_iter());
         }
     }
