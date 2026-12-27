@@ -97,6 +97,7 @@ pub(super) struct DocumentTab {
     pub(super) model_serial: u64,
     pub(super) view_selection: std::cell::RefCell<Option<super::models3d::ViewSelection>>,
     pub(super) model_stale: std::cell::RefCell<super::models3d::StaleCache>,
+    pub(super) export_source: std::cell::RefCell<Option<super::figure_export::SourceHint>>,
     /// The revision, model and slider a 3D-model slider drag has reached;
     /// the drag is one Undo step until release, another slider or any other
     /// commit.
@@ -295,6 +296,7 @@ impl DocumentTab {
             model_serial: 0,
             view_selection: Default::default(),
             model_stale: Default::default(),
+            export_source: Default::default(),
             model_sliding: None,
             model_morph: None,
             analysis: None,

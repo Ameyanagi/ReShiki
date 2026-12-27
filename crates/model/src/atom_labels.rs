@@ -1169,12 +1169,21 @@ fn indicator_style(style: &TextStyle, text: &str) -> TextStyle {
 /// atom-number text is justified away from the atom. Manual offsets remain
 /// exact. The same positions are used by canvas and all exports.
 pub fn indicators(doc: &Document) -> Vec<Indicator> {
+    if !has_indicator_candidates(doc) {
+        return Vec::new();
+    }
     let drawn = doc.abbreviation_render_copy();
-    indicators_with_geometry(doc, &drawn)
+    layout_indicators(doc, &drawn)
+}
+
+/// A cheap check before laying out labels against the full source drawing.
+/// Collapsed abbreviations may still hide some candidates.
+pub fn has_indicator_candidates(doc: &Document) -> bool {
+    indicator_atoms(doc).next().is_some()
 }
 
 pub(crate) fn indicators_with_geometry(doc: &Document, drawn: &Document) -> Vec<Indicator> {
-    if indicator_atoms(doc).next().is_none() {
+    if !has_indicator_candidates(doc) {
         return Vec::new();
     }
     layout_indicators(doc, drawn)

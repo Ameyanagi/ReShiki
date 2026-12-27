@@ -88,6 +88,7 @@ pub(in super::super) struct ViewCache {
     descriptors: Cached<u64, Option<Arc<MolecularDescriptors>>>,
     sterimol: Cached<(u64, usize, usize), Option<Arc<SterimolResult>>>,
     buried_center: Cached<u64, Option<usize>>,
+    ligand_center: Cached<(u64, Vec<usize>), Result<usize, &'static str>>,
     buried_volume: Cached<BuriedKey, Option<Arc<BuriedVolumeResult>>>,
     solid_angle: Cached<SolidKey, Result<Arc<solid::SolidAngle>, String>>,
     tolman: Cached<TolmanKey, tolman::Outcome>,
@@ -431,6 +432,62 @@ impl Studio {
                     analyze::default_buried_center(s)
                 })
             })
+    }
+
+    /// Use selection consumes the selected sites as contributors. A ligand
+    /// selection starts with the clicked donor or carbon, not its metal.
+    pub(in super::super) fn buried_selection_center(&self) -> Result<usize, &'static str> {
+        use super::super::structure::is_metal_element;
+
+        let center = self.steric_center().ok_or("Choose a center.")?;
+        if self.buried_contributors.is_some()
+            || self.buried_center_atom.is_some()
+            || self.selection.is_empty()
+        {
+            return Ok(center);
+        }
+        let (id, s) = self.analysis_source();
+        let metal = |i: usize| s.atoms.get(i).is_some_and(|a| is_metal_element(&a.element));
+        if metal(center) {
+            return Ok(center);
+        }
+        let mut cache = self.view_cache.ligand_center.borrow_mut();
+        if let Some(((rev, sites), result)) = cache.as_ref()
+            && *rev == id
+            && *sites == self.selection
+        {
+            return *result;
+        }
+        let result = if !s.has_metals() {
+            Ok(center)
+        } else {
+            let mut metals = self.selection.iter().copied().filter(|&i| metal(i));
+            if let Some(first) = metals.next() {
+                if metals.next().is_none() {
+                    Ok(first)
+                } else {
+                    Err("Pin a center first. Multiple metals selected.")
+                }
+            } else {
+                let graph = s.with_displayed_bonds().adjacency();
+                let mut neighbors = self
+                    .selection
+                    .iter()
+                    .filter_map(|&i| graph.get(i))
+                    .flatten()
+                    .copied()
+                    .filter(|&i| metal(i));
+                match neighbors.next() {
+                    Some(first) if neighbors.all(|i| i == first) => Ok(first),
+                    Some(_) => {
+                        Err("Pin a center first. The selected atoms contact multiple metals.")
+                    }
+                    None => Err("Pin a center first. No metal is bonded to the selected atoms."),
+                }
+            }
+        };
+        *cache = Some(((id, self.selection.clone()), result));
+        result
     }
 
     pub(in super::super) fn solid_angle_result(&self) -> Result<Arc<solid::SolidAngle>, String> {

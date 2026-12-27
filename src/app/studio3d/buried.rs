@@ -186,8 +186,12 @@ impl Studio {
     }
 
     pub(super) fn use_buried_selection(&mut self) {
-        let Some(center) = self.steric_center() else {
-            return;
+        let center = match self.buried_selection_center() {
+            Ok(center) => center,
+            Err(message) => {
+                self.status = message.into();
+                return;
+            }
         };
         let mut picked = vec![false; self.structure.atoms.len()];
         for &i in &self.selection {
@@ -414,6 +418,155 @@ mod tests {
         act(&mut s, Action::SelectAtomFromList(19));
         act(&mut s, Action::SelectPage(InspectorPage::Build));
         assert!(s.buried_contributors.is_none());
+    }
+
+    #[test]
+    fn clearing_a_measurement_keeps_fixed_analysis_sites() {
+        let mut m = Structure::empty();
+        m.add_atom("Fe", [-7., 0., 0.], None);
+        let pd = m.add_atom("Pd", [0., 0., 0.], None);
+        m.add_atom("Cl", [2.3, 0., 0.], Some(pd));
+        let mut s = Studio::new(None, m, None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        act(&mut s, Action::SetBuriedCenterAtom(pd));
+        s.selection = vec![pd, 2];
+        act(&mut s, Action::SetSterimolFromSelection);
+        let volume = s.buried_volume_result().unwrap();
+        s.selection = vec![0, 2];
+        act(&mut s, Action::ClearSelection);
+        assert!(s.selection.is_empty());
+        assert_eq!(s.steric_center(), Some(pd));
+        assert!(Arc::ptr_eq(&volume, &s.buried_volume_result().unwrap()));
+        assert_eq!(s.effective_sterimol_pair(), Some((pd, 2)));
+        act(&mut s, Action::UnpinBuriedCenter);
+        assert_eq!(s.steric_center(), Some(0));
+        assert!(s.undo_stack.is_empty());
+    }
+
+    #[test]
+    fn buried_selection_from_smart_ligand_keeps_the_entire_ligand() {
+        use crate::app::studio3d::{FragmentKind, structure::SmartSelectKind};
+        let mut m = Structure::empty();
+        let ru = m.add_atom("Ru", [0.; 3], None);
+        m.attach_fragment_with_site(Some(ru), [0., 0., 1.], FragmentKind::PMe3, None);
+        let mut s = Studio::new(None, m, None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        s.selection = vec![2];
+        act(&mut s, Action::SmartSelect(SmartSelectKind::Ligand));
+        assert_eq!(s.selection.len(), 13);
+        let selection = s.selection.clone();
+        act(&mut s, Action::UseBuriedSelection);
+        assert_eq!(s.steric_center(), Some(ru));
+        let set = s.active_contributors().unwrap();
+        assert_eq!(set.count, 13);
+        assert!(selection.iter().all(|&i| set.includes(i)));
+        assert_eq!(s.selection, selection);
+        assert!(s.solid_angle_result().is_ok());
+        assert!(s.tolman_cone().unwrap().is_ok());
+        assert!(s.undo_stack.is_empty());
+    }
+
+    #[test]
+    fn buried_selection_requires_a_pin_for_a_bridging_ligand() {
+        let mut m = Structure::empty();
+        let a = m.add_atom("Pd", [-2., 0., 0.], None);
+        let b = m.add_atom("Pd", [2., 0., 0.], None);
+        let o = m.add_atom("O", [0., 0., 0.], Some(a));
+        m.toggle_or_set_bond(o, b, 1);
+        let h = m.add_atom("H", [0., 1., 0.], Some(o));
+        let mut s = Studio::new(None, m, None, None, [1; 3]);
+        s.selection = vec![o, h];
+        act(&mut s, Action::UseBuriedSelection);
+        assert!(s.active_contributors().is_none());
+        assert!(s.status.contains("Pin"), "{}", s.status);
+        act(&mut s, Action::SetBuriedCenterAtom(b));
+        act(&mut s, Action::UseBuriedSelection);
+        assert_eq!(s.steric_center(), Some(b));
+        assert_eq!(s.active_contributors().unwrap().count, 2);
+    }
+
+    #[test]
+    fn selection_center_respects_explicit_choices_and_avoids_unbonded_guesses() {
+        let mut m = Structure::empty();
+        let a = m.add_atom("Pd", [0.; 3], None);
+        let b = m.add_atom("Pt", [8., 0., 0.], None);
+        let x = m.add_atom("Cl", [3., 0., 0.], None);
+        let mut s = Studio::new(None, m, None, None, [1; 3]);
+        s.selection = vec![x];
+        assert!(s.buried_selection_center().is_err());
+        s.selection = vec![x, b];
+        assert_eq!(s.buried_selection_center(), Ok(b));
+        s.selection.push(a);
+        assert!(s.buried_selection_center().is_err());
+        s.selection = vec![b, x, a];
+        assert_eq!(s.buried_selection_center(), Ok(b));
+        act(&mut s, Action::SetBuriedCenterAtom(x));
+        assert_eq!(s.buried_selection_center(), Ok(x));
+        act(&mut s, Action::LoadPreset(Preset::Ethanol));
+        s.selection = vec![2, 0, 1];
+        act(&mut s, Action::UseBuriedSelection);
+        assert_eq!(s.steric_center(), Some(2));
+        assert_eq!(s.active_contributors().unwrap().count, 2);
+    }
+
+    #[test]
+    fn buried_picks_follow_a_substituted_site_through_undo_and_redo() {
+        let mut m = Structure::empty();
+        let pd = m.add_atom("Pd", [0.; 3], None);
+        let x = m.add_atom("Cl", [2.3, 0., 0.], Some(pd));
+        let mut s = Studio::new(None, m, None, None, [1; 3]);
+        s.page = InspectorPage::Analyze;
+        act(&mut s, Action::SetBuriedCenterAtom(pd));
+        s.selection = vec![pd, x];
+        act(&mut s, Action::SetSterimolFromSelection);
+        act(&mut s, Action::UseBuriedSelection);
+        s.selection = vec![x];
+        for (action, element) in [
+            (Action::SubstituteSelected("Br".into()), "Br"),
+            (Action::Undo, "Cl"),
+            (Action::Redo, "Br"),
+        ] {
+            act(&mut s, action);
+            assert_eq!(s.structure.atoms[x].element, element);
+            assert_eq!(s.buried_center_atom, Some(pd));
+            assert_eq!(s.effective_sterimol_pair(), Some((pd, x)));
+            assert!(s.active_contributors().unwrap().includes(x));
+        }
+    }
+
+    #[test]
+    fn appending_hydrogens_keeps_exact_site_picks_and_removing_sites_invalidates_them() {
+        let mut m = Structure::empty();
+        let pd = m.add_atom("Pd", [0.; 3], None);
+        let carbon = m.add_atom("C", [2.1, 0., 0.], Some(pd));
+        let mut s = Studio::new(None, m, None, None, [1; 3]);
+        s.selection = vec![carbon];
+        act(&mut s, Action::UseBuriedSelection);
+        assert_eq!(s.steric_center(), Some(pd));
+        let before = s.active_contributors().unwrap().clone();
+        act(&mut s, Action::AddHydrogens);
+        assert_eq!(s.structure.atoms.len(), 5);
+        let after = s.active_contributors().unwrap().clone();
+        assert_eq!(&*after.picked, &[false, true, false, false, false]);
+        assert_eq!(after.count, 1);
+        assert!(s.status.contains("not picked"));
+        act(&mut s, Action::Undo);
+        assert_eq!(s.active_contributors(), Some(&before));
+        act(&mut s, Action::Redo);
+        assert_eq!(s.active_contributors(), Some(&after));
+        s.selection = vec![carbon];
+        act(&mut s, Action::SubstituteSelected("O".into()));
+        assert!(s.structure.atoms.len() < 5);
+        assert!(s.buried_contributors.is_none());
+        assert!(s.status.contains("pins and picks reset"));
+        act(&mut s, Action::Undo);
+        assert_eq!(s.active_contributors(), Some(&after));
+        act(&mut s, Action::Undo);
+        act(&mut s, Action::ExcludeBuriedPicks(true));
+        act(&mut s, Action::AddHydrogens);
+        let excluded = s.active_contributors().unwrap();
+        assert!(!excluded.includes(carbon));
+        assert!((2..5).all(|h| excluded.includes(h)));
     }
 
     #[test]

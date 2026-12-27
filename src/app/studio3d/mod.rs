@@ -428,6 +428,7 @@ pub enum Action {
     SavedStudioDoc(TabId, u64, Result<Option<StudioSave>, String>),
     // Analyze tab: steric descriptors, structure overlay and trajectories
     SetSterimolFromSelection,
+    UnpinSterimolAxis,
     SwapSterimolAxis,
     ToggleSterimolAxes,
     SetBuriedCenterAtom(usize),
@@ -1505,7 +1506,9 @@ impl Studio {
         // Pins are independent of edit history while they still refer to
         // the same sites. Even a same-formula import replaces those sites.
         if snap.replaced_input.is_some()
-            || (structure_changed && !self.structure.same_atom_order(&snap.structure))
+            || (structure_changed
+                && !self.structure.same_atom_order(&snap.structure)
+                && !self.structure.same_site_positions(&snap.structure))
         {
             self.sterimol_axis = snap.sterimol_axis;
             self.buried_center_atom = snap.buried_center_atom;
@@ -1822,7 +1825,9 @@ impl Studio {
         if before.structure.cell.is_some() != self.structure.cell.is_some() {
             before.mode_input = Some(Box::new(self.input.clone()));
         }
-        if !before.structure.same_atom_order(&self.structure) {
+        if !before.structure.same_atom_order(&self.structure)
+            && !before.structure.same_site_positions(&self.structure)
+        {
             self.sterimol_axis = None;
             self.buried_center_atom = None;
             self.buried_contributors = None;
@@ -3778,6 +3783,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
     }
     let previous_geometry = studio.geometry_state_id;
     let edited_isotope = matches!(action, Action::ApplyAtomProperties);
+    let appended_hydrogens = matches!(action, Action::AddHydrogens);
     let preserve_group = matches!(
         action,
         Action::Undo
@@ -3828,10 +3834,30 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             studio.structure.name = studio.structure.formula_unicode();
         }
         if atom_identities_changed {
-            studio.sterimol_axis = None;
-            studio.buried_center_atom = None;
-            studio.buried_contributors = None;
-            studio.buried_pick = None;
+            if appended_hydrogens {
+                // Add H only appends new sites. Keep the exact picked sites,
+                // including the distinction between Include and Exclude.
+                studio.sterimol_axis = previous.sterimol_axis;
+                studio.buried_center_atom = previous.buried_center_atom;
+                if let Some(mut set) = previous.buried_contributors.clone() {
+                    let mut picked = set.picked.to_vec();
+                    picked.resize(studio.structure.atoms.len(), false);
+                    set.picked = picked.into();
+                    studio.buried_contributors = Some(set);
+                    studio.status.push_str(" · New H are not picked");
+                }
+            } else if !previous.structure.same_site_positions(&studio.structure) {
+                if previous.sterimol_axis.is_some()
+                    || previous.buried_center_atom.is_some()
+                    || previous.buried_contributors.is_some()
+                {
+                    studio.status.push_str(" · Analysis pins and picks reset");
+                }
+                studio.sterimol_axis = None;
+                studio.buried_center_atom = None;
+                studio.buried_contributors = None;
+                studio.buried_pick = None;
+            }
             // Keep the substrate title useful after removing the starter CO,
             // even if a different adsorbate is placed later.
             let s = &mut studio.structure;
@@ -4380,8 +4406,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::ClearSelection => {
             studio.selection.clear();
-            studio.sterimol_axis = None;
-            studio.buried_center_atom = None;
             studio.bond_anchor = None;
             studio.periodic_picker_opener = None;
         }
@@ -5281,6 +5305,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.show_sterimol_axes = true;
                 studio.status = format!("Pinned Sterimol axis: #{} → #{}", a + 1, b + 1);
             }
+        }
+        Action::UnpinSterimolAxis => {
+            studio.sterimol_axis = None;
+            studio.status = "Sterimol follows the first two selected atoms".into();
         }
         Action::SwapSterimolAxis => {
             if let Some((a, b)) = studio.effective_sterimol_pair() {

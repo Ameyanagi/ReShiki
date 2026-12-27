@@ -1,7 +1,8 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
 use super::paper::{
-    CellPlan, ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart, Translation,
+    CellPlan, ContactPlan, EditPlan, FigurePlan, Remainder, SceneGeometryCache, ScenePart,
+    Translation,
 };
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
@@ -52,8 +53,9 @@ pub(super) struct SceneCache {
     cycle_hits: HashMap<u64, reshiki::cycles::HitLayout>,
     caption_sizes: Option<(usize, Option<Rc<super::hit::CaptionSizes>>)>,
     bond_target: super::hit::BondTargetCache,
-    /// Keyed by the objects a preview redraws itself.
-    remainder: Option<(Vec<u64>, Option<Rc<ScenePart>>)>,
+    /// A linked edit and a rigid drag can exclude the very same molecule
+    /// but need different paint bands around its model.
+    remainder: Option<(Vec<u64>, bool, Option<Remainder>)>,
     /// The base scene of the objects that move together.
     moved_part: Option<(Vec<u64>, Rc<ScenePart>)>,
     figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
@@ -545,13 +547,19 @@ impl SceneCache {
 
     /// The drawing without the sorted `excluded` objects, which a preview
     /// redraws itself; `None` when they cannot be drawn apart.
-    pub fn remainder(&mut self, doc: &Document, excluded: &[u64]) -> Option<Rc<ScenePart>> {
+    pub fn remainder(
+        &mut self,
+        doc: &Document,
+        excluded: &[u64],
+        split_model: bool,
+    ) -> Option<Remainder> {
         self.document(doc);
-        if !matches!(&self.remainder, Some((key, _)) if key == excluded) {
-            let part = ScenePart::remainder(doc, excluded, || self.scene(doc)).map(Rc::new);
-            self.remainder = Some((excluded.to_vec(), part));
+        if !matches!(&self.remainder, Some((key, split, _)) if key == excluded && *split == split_model)
+        {
+            let part = ScenePart::remainder(doc, excluded, split_model, || self.scene(doc));
+            self.remainder = Some((excluded.to_vec(), split_model, part));
         }
-        self.remainder.as_ref().and_then(|(_, part)| part.clone())
+        self.remainder.as_ref()?.2.clone()
     }
 
     pub fn figure_plan(

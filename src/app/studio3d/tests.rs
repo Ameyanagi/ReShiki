@@ -159,6 +159,9 @@ fn analysis_pins_follow_atom_identity_across_undo_and_redo() {
     assert_eq!(pins(&studio), swapped);
     act(&mut studio, Action::ToggleShowCell);
     act(&mut studio, Action::ClearSelection);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::UnpinSterimolAxis);
+    act(&mut studio, Action::UnpinBuriedCenter);
     act(&mut studio, Action::Undo);
     assert_eq!(pins(&studio), (None, None));
 }

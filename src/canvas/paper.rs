@@ -3,7 +3,7 @@
 mod bond_text;
 mod draft;
 mod fragment;
-pub(super) use fragment::{CellPlan, ContactPlan, EditPlan, FigurePlan, ScenePart};
+pub(super) use fragment::{CellPlan, ContactPlan, EditPlan, FigurePlan, Remainder, ScenePart};
 #[cfg(test)]
 pub(super) use fragment::{EDIT_CACHE, LAYOUT_BUILDS, SPLIT};
 mod geometry;

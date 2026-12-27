@@ -177,18 +177,39 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
             .style(muted_text),
         );
     }
-    if can_pick_sel {
-        sterimol_col = sterimol_col.push(
-            button(
-                "studio3d-sterimol-pin",
-                "Pin selected pair as Sterimol axis",
-                text("Pin selected pair as Sterimol axis").size(11.0),
-            )
-            .owner(studio.image_owner)
-            .padding([5, 10])
-            .style(secondary)
-            .on_press(Action::SetSterimolFromSelection),
-        );
+    if can_pick_sel || studio.sterimol_axis.is_some() {
+        let mut controls = row![].spacing(6);
+        if can_pick_sel
+            && studio
+                .sterimol_axis
+                .is_none_or(|(a, b)| !studio.selection.starts_with(&[a, b]))
+        {
+            controls = controls.push(
+                button(
+                    "studio3d-sterimol-pin",
+                    "Pin selected pair as Sterimol axis",
+                    text("Pin selected pair").size(11.0),
+                )
+                .owner(studio.image_owner)
+                .padding([5, 10])
+                .style(secondary)
+                .on_press(Action::SetSterimolFromSelection),
+            );
+        }
+        if studio.sterimol_axis.is_some() {
+            controls = controls.push(
+                button(
+                    "studio3d-sterimol-unpin",
+                    "Unpin Sterimol axis and follow selection",
+                    text("Unpin axis").size(11.0),
+                )
+                .owner(studio.image_owner)
+                .padding([5, 10])
+                .style(secondary)
+                .on_press(Action::UnpinSterimolAxis),
+            );
+        }
+        sterimol_col = sterimol_col.push(controls);
     }
 
     column![shape_strip, sterimol_col, buried::card(studio)]

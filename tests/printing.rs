@@ -101,12 +101,40 @@ fn preparing_a_print_retains_all_page_dimensions_and_bounds_the_title() {
         ..Layout::around(&doc)
     });
     let snapshot = printing::snapshot(&doc, &[], Scope::Document).unwrap();
+    #[cfg(windows)]
+    let native_snapshot = snapshot.clone();
+    reshiki::scene::SCENE_BUILDS.set(0);
     let job = printing::prepare(snapshot, format!("\n{}\t", "酸素".repeat(200))).unwrap();
     assert_eq!(job.title.chars().count(), 200);
     assert!(!job.title.contains('\n'));
     let pdf = String::from_utf8_lossy(&job.pdf);
     assert_eq!(pdf.matches("/MediaBox [0 0 792 612]").count(), 2);
     assert!(pdf.contains("/Count 2"));
+    #[cfg(not(windows))]
+    assert_eq!(
+        reshiki::scene::SCENE_BUILDS.get(),
+        1,
+        "one scene for both pages"
+    );
+    #[cfg(windows)]
+    {
+        reshiki::scene::SCENE_BUILDS.set(0);
+        let dialog =
+            printing::windows::prepare(native_snapshot, format!("\n{}\t", "酸素".repeat(200)))
+                .unwrap();
+        assert_eq!(
+            reshiki::scene::SCENE_BUILDS.get(),
+            1,
+            "one native scene for both pages"
+        );
+        assert_eq!(dialog.title, job.title);
+        assert_eq!(dialog.native, job.native);
+        let job: serde_json::Value = serde_json::from_slice(&dialog.native).unwrap();
+        assert_eq!(job["width_pt"].as_f64(), Some(792.));
+        assert_eq!(job["height_pt"].as_f64(), Some(612.));
+        assert_eq!(job["pages"].as_array().unwrap().len(), 2);
+        assert!(!job["primitives"].as_array().unwrap().is_empty());
+    }
 }
 
 #[test]

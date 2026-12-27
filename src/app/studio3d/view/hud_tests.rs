@@ -516,6 +516,79 @@ fn escape_dismisses_the_table_without_losing_the_selected_site() {
 }
 
 #[tokio::test]
+async fn steric_controls_show_the_ligand_center_and_keep_both_axis_commands_reachable() {
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut m = Structure::empty();
+    let pd = m.add_atom("Pd", [0.; 3], None);
+    let n = m.add_atom("N", [2., 0., 0.], Some(pd));
+    let c = m.add_atom("C", [3., 1., 0.], Some(n));
+    let mut studio = Studio::new(None, m, None, None, [1; 3]);
+    studio
+        .collapsed_sections
+        .remove("Molecular & Steric Descriptors");
+    studio.sterimol_axis = Some((pd, n));
+    studio.selection = vec![c, n];
+    let size = Size::new(306., 2400.);
+    let mut ui = UserInterface::build(
+        analyze::analyze_page(&studio),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut labels = HudText::default();
+    ui.operate(&renderer, &mut labels);
+    let bounds = |label: &str| {
+        let rect = labels
+            .0
+            .iter()
+            .find(|(s, _)| s == label)
+            .unwrap_or_else(|| panic!("missing {label}"))
+            .1;
+        assert!(
+            rect.width > 0. && rect.is_within(&Rectangle::with_size(size)),
+            "{label} {rect:?}"
+        );
+        rect
+    };
+    let hint = bounds(&format!(
+        "Use selection will center on {}.",
+        studio.atom_label(pd)
+    ));
+    assert!(hint.y > bounds("Use selection").y);
+    let pin = bounds("Pin selected pair");
+    assert!(pin.x + pin.width < bounds("Unpin axis").x);
+    let mut click = |label: &str| {
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(bounds(label).center()),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        actions
+    };
+    assert!(matches!(&*click("Unpin axis"), [Action::UnpinSterimolAxis]));
+    assert!(matches!(
+        &*click("Pin selected pair"),
+        [Action::SetSterimolFromSelection]
+    ));
+    assert!(matches!(
+        &*click("Use selection"),
+        [Action::UseBuriedSelection]
+    ));
+}
+
+#[tokio::test]
 async fn long_reference_names_leave_clear_reachable_and_comparisons_explain_save_scope() {
     use super::super::compute::ComputeTask;
     let mut renderer = <iced::Renderer as Headless>::new(

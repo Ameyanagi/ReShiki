@@ -1298,6 +1298,17 @@ impl Structure {
                 .all(|(a, b)| a.element == b.element)
     }
 
+    /// An in-place substitution can change the element without changing the
+    /// indexed sites. Replacing the whole document resets pins separately.
+    pub(super) fn same_site_positions(&self, other: &Self) -> bool {
+        self.atoms.len() == other.atoms.len()
+            && self
+                .atoms
+                .iter()
+                .zip(&other.atoms)
+                .all(|(a, b)| a.xyz == b.xyz && a.source == b.source)
+    }
+
     /// Blank standalone 3D workspace ready for building from scratch or loading a preset.
     pub(super) fn empty() -> Self {
         Self {

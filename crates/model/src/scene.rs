@@ -4892,8 +4892,52 @@ fn polyline_outline(points: &[Point], closed: bool, width: f32) -> Vec<Point> {
     }
     out
 }
+// Accumulate the extents while visiting the ink. Keeping every point
+// temporarily is especially costly for projected surfaces and plots.
+#[derive(Default)]
+struct InkBounds(Option<(Point, Point)>);
+
+impl InkBounds {
+    fn extend<P: std::borrow::Borrow<Point>>(&mut self, points: impl IntoIterator<Item = P>) {
+        for point in points {
+            let p = *point.borrow();
+            let (lo, hi) = self.0.get_or_insert((p, p));
+            lo.x = lo.x.min(p.x);
+            lo.y = lo.y.min(p.y);
+            hi.x = hi.x.max(p.x);
+            hi.y = hi.y.max(p.y);
+        }
+    }
+
+    fn add_path(&mut self, commands: &[crate::graphics::PathCommand], radius: f32) {
+        for p in commands
+            .iter()
+            .flat_map(crate::graphics::PathCommand::iter_points)
+        {
+            self.extend([p.offset(-radius, -radius), p.offset(radius, radius)]);
+        }
+    }
+
+    fn padded(self) -> (Point, Point) {
+        let Some((lo, hi)) = self.0 else {
+            return (Point::default(), Point::new(100., 100.));
+        };
+        let pad = STYLE.world(4.);
+        (lo.offset(-pad, -pad), hi.offset(pad, pad))
+    }
+}
+
+pub(crate) fn path_bounds(
+    commands: &[crate::graphics::PathCommand],
+    radius: f32,
+) -> (Point, Point) {
+    let mut points = InkBounds::default();
+    points.add_path(commands, radius);
+    points.padded()
+}
+
 pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
-    let mut points = vec![];
+    let mut points = InkBounds::default();
     for p in drawing {
         match p {
             Primitive::Clip { corners, .. } => points.extend(corners),
@@ -4929,13 +4973,7 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
             Primitive::Path {
                 commands, style, ..
             } => {
-                let pad = style.width() * 0.5;
-                for p in commands
-                    .iter()
-                    .flat_map(crate::graphics::PathCommand::iter_points)
-                {
-                    points.extend([p.offset(-pad, -pad), p.offset(pad, pad)]);
-                }
+                points.add_path(commands, style.width() * 0.5);
             }
             Primitive::Line(a, b, _) => points.extend([*a, *b]),
             Primitive::Polyline {
@@ -5037,13 +5075,7 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
                 blur,
                 ..
             } => {
-                let r = glow_reach(*spread, *blur);
-                for p in commands
-                    .iter()
-                    .flat_map(crate::graphics::PathCommand::iter_points)
-                {
-                    points.extend([p.offset(-r, -r), p.offset(r, r)]);
-                }
+                points.add_path(commands, glow_reach(*spread, *blur));
             }
             Primitive::Text {
                 position,
@@ -5062,17 +5094,7 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
             }
         }
     }
-    let Some(first) = points.first().copied() else {
-        return (Point::default(), Point::new(100.0, 100.0));
-    };
-    let (lo, hi) = points.into_iter().fold((first, first), |(lo, hi), p| {
-        (
-            Point::new(lo.x.min(p.x), lo.y.min(p.y)),
-            Point::new(hi.x.max(p.x), hi.y.max(p.y)),
-        )
-    });
-    let pad = STYLE.world(4.0);
-    (lo.offset(-pad, -pad), hi.offset(pad, pad))
+    points.padded()
 }
 /// The themed drawing with a transparent surround, for compositing and geometry checks.
 pub fn svg(doc: &Document) -> String {

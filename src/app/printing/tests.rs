@@ -312,7 +312,7 @@ fn old_print_layout_errors_leave_the_current_drawing_and_page_editor_alone() {
 fn prepared_handoff_updates_status_for_current_ticket_and_ignores_stale_jobs() {
     let mut app = ready();
     let snapshot = reshiki::printing::snapshot(&app.tab.doc, &[], Scope::Document).unwrap();
-    let prepared = reshiki::printing::prepare(snapshot, "Test".into()).unwrap();
+    let prepared = dialog::prepare(snapshot, "Test".into()).unwrap();
 
     // A stale Prepared receipt neither schedules a dialog nor touches the active job.
     let old = ticket(&app, 1);

@@ -29,7 +29,8 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
     } else {
         format!("Sphere R = {:.1} Å", studio.buried_radius_a)
     };
-    let selection = studio.selection.iter().any(|&i| i != center_atom);
+    let selection_center = studio.buried_selection_center();
+    let selection = selection_center.is_ok_and(|i| studio.selection.iter().any(|&j| j != i));
     let pick = |kind, id: &'static str, label: &'static str, name: &'static str| {
         let active = studio.buried_pick == Some(kind);
         button(
@@ -85,6 +86,23 @@ pub(super) fn card(studio: &Studio) -> Element<'_, Action> {
         .spacing(5)
     ]
     .spacing(5);
+    if studio.buried_pick.is_none() && !studio.selection.is_empty() {
+        let hint = match selection_center {
+            Ok(i) if i != center_atom => Some(format!(
+                "Use selection will center on {}.",
+                studio.atom_label(i)
+            )),
+            Err(message) => Some(message.to_string()),
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            filters = filters.push(static_text(
+                "studio3d-buried-selection-center",
+                hint.clone(),
+                text(hint).size(10.5).style(muted_text),
+            ));
+        }
+    }
     let mut scope = String::new();
     let mut pick_summary = None;
     if let Some(set) = &studio.buried_contributors {

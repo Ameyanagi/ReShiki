@@ -1,6 +1,10 @@
 use super::{App, Message};
 use iced::Task;
-use reshiki::printing::{Outcome, Prepared, Scope};
+#[cfg(not(windows))]
+use reshiki::printing as dialog;
+#[cfg(windows)]
+use reshiki::printing::windows as dialog;
+use reshiki::printing::{Outcome, Scope};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Ticket {
@@ -12,7 +16,7 @@ pub struct Ticket {
 pub enum Action {
     Start(Scope),
     InvalidSnapshot(Ticket, String),
-    Prepared(Ticket, Result<Prepared, String>),
+    Prepared(Ticket, Result<dialog::Prepared, String>),
     Finished(Ticket, Result<Outcome, String>),
 }
 #[derive(Default)]
@@ -145,9 +149,7 @@ impl App {
                         }
                         #[cfg(not(target_arch = "wasm32"))]
                         reshiki::task::spawn_blocking(move || match snapshot() {
-                            Ok(doc) => {
-                                Action::Prepared(ticket, reshiki::printing::prepare(doc, title))
-                            }
+                            Ok(doc) => Action::Prepared(ticket, dialog::prepare(doc, title)),
                             Err(error) => Action::InvalidSnapshot(ticket, error),
                         })
                         .await
@@ -189,7 +191,7 @@ impl App {
                             self.error = false;
                             self.status = dialog_status(cfg!(target_arch = "wasm32")).into();
                         }
-                        return Task::perform(reshiki::printing::show_dialog(job), move |result| {
+                        return Task::perform(dialog::show_dialog(job), move |result| {
                             Message::Printing(Action::Finished(ticket, result))
                         });
                     }

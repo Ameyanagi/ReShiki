@@ -789,6 +789,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SaveActiveInput
                 | Action::SaveInputBundle
                 | Action::SetSterimolFromSelection
+                | Action::UnpinSterimolAxis
                 | Action::SwapSterimolAxis
                 | Action::ToggleSterimolAxes
                 | Action::SetBuriedCenterAtom(..)

@@ -591,7 +591,9 @@ Select an atom in the viewport to center the sphere. With several atoms
 selected, the first pick sets the center. With no selection, Studio uses
 the first metal atom or, if there is no metal, the first atom. Choose
 **Pin selected atom** to keep that center while inspecting other atoms.
-**Unpin center** makes it follow the selection again.
+Clearing a measurement or deselecting atoms keeps a pinned center.
+Choose **Unpin center** to follow the selection again. The Sterimol axis
+has its own **Pin selected pair** and **Unpin axis** controls.
 
 - Adjust the sphere radius from 2 to 6 Å with the slider or use **−** and
   **+** for 0.1 Å steps. The initial radius is 3.5 Å. **Include H** controls
@@ -610,8 +612,16 @@ the first metal atom or, if there is no metal, the first atom. Choose
   restores the previous center rule.
 - The filter applies to all periodic images of a site. Turning off
   **Include H** hides H from the filter list and rings without forgetting
-  the picks. To reuse an ordinary selection, pin the center first, select
-  the atoms, and choose **Use selection**.
+  the picks. **Add H** leaves newly added hydrogens unpicked. With
+  **Include H** on, these new sites contribute in **Exclude** mode and
+  are skipped in **Include only** mode.
+- To reuse a selection, including one made with Smart Select, choose
+  **Use selection**. A pinned center or an existing filter keeps its center.
+  Otherwise, Studio uses the first pick if it is a metal, the only selected
+  metal, or the single metal bonded to the selected ligand. If this changes
+  the center, the button shows a note below it. For a bridging ligand, an ambiguous
+  selection or an unbonded ligand, pin the intended center first. In a
+  molecule without metals, the first selected atom remains the center.
 - **Buried** is the percentage of the sphere occupied by neighboring atoms.
   **Free** is the remaining percentage. Studio uses van der Waals radii
   scaled by 1.17, excludes the center atom and includes nearby periodic

@@ -32,6 +32,7 @@ const CLOSE_UP_POINTS: f32 = 12.;
 const CLOSE_UP_SIZE: f32 = 120.;
 /// The box a whole picture fits on screen.
 const PICTURE: (f32, f32) = (240., 140.);
+const PREVIEW_FIT: (u32, u32) = ((PICTURE.0 * 2.) as u32, (PICTURE.1 * 2.) as u32);
 const SAVED_FOOTER: &str = "Saved automatically.";
 const AGENTS_SESSION_NOTE: &str = "For this session only. Access is not saved across restarts.";
 const MIXED_SEARCH_FOOTER: &str =
@@ -191,19 +192,18 @@ impl Preview {
     /// Retina screens.
     fn render(doc: &Document, pictures: Pictures) -> Result<Self, String> {
         let sample = doc.all_ids().is_empty().then(|| sample_structure(doc));
-        let fit = ((PICTURE.0 * 2.) as u32, (PICTURE.1 * 2.) as u32);
-        let render = |(paper, dpi)| {
-            reshiki::export::png_preview(sample.as_ref().unwrap_or(doc), paper, fit, dpi)
-        };
+        let doc = sample.as_ref().unwrap_or(doc);
         let handle =
             |p: reshiki::export::Fitted| image::Handle::from_rgba(p.pixels.0, p.pixels.1, p.rgba);
-        let export = render(pictures[1])?;
-        let size = export.size;
-        let export = handle(export);
-        let copy = if pictures[0] == pictures[1] {
-            export.clone()
+        let (size, copy, export) = if pictures[0] == pictures[1] {
+            let (paper, dpi) = pictures[1];
+            let picture = reshiki::export::png_preview(doc, paper, PREVIEW_FIT, dpi)?;
+            let size = picture.size;
+            let export = handle(picture);
+            (size, export.clone(), export)
         } else {
-            handle(render(pictures[0])?)
+            let [copy, export] = reshiki::export::png_preview_pair(doc, PREVIEW_FIT, pictures)?;
+            (export.size, handle(copy), handle(export))
         };
         Ok(Self {
             size,
@@ -276,14 +276,14 @@ fn close_ups(doc: &Document, paper: CanvasTheme) -> Result<Vec<image::Handle>, S
 /// `key` is being rendered or is the latest result.
 fn render_once<K: Copy + PartialEq + Send + 'static, T: Send + 'static>(
     rendering: &mut Option<K>,
-    latest: Option<&K>,
+    current: bool,
     key: K,
     shown: bool,
     doc: &Document,
     render: impl FnOnce(&Document) -> Result<T, String> + Send + 'static,
     done: fn(K, Result<T, String>) -> Action,
 ) -> Task<Message> {
-    if latest == Some(&key) {
+    if current {
         // Back to the latest result: a render still running is stale.
         *rendering = None;
         return Task::none();
@@ -753,11 +753,37 @@ impl App {
         )
     }
 
+    // A color change on one side leaves the other side visible. Only an
+    // exact key can reuse an error, as it may come from either paper.
+    fn matching_pictures(&self, (drawing, pictures): PreviewKey) -> [bool; 2] {
+        let Some(((shown, previous), result)) = &self.settings.preview else {
+            return [false; 2];
+        };
+        if *shown != drawing {
+            return [false; 2];
+        }
+        if *previous == pictures {
+            return [true; 2];
+        }
+        let Ok(preview) = result else {
+            return [false; 2];
+        };
+        // The file label follows the requested DPI even when both
+        // resolutions are above the preview's raster limit.
+        let scale = |dpi| reshiki::export::png_preview_dpi(preview.size, PREVIEW_FIT, dpi);
+        let same =
+            |(paper, old), (next, new)| paper == next && (old == new || scale(old) == scale(new));
+        [
+            same(previous[0], pictures[0]),
+            same(previous[1], pictures[1]),
+        ]
+    }
+
     pub(super) fn current_preview(&self) -> Option<&(PreviewKey, Result<Preview, String>)> {
         self.settings
             .preview
             .as_ref()
-            .filter(|(key, _)| *key == self.preview_key())
+            .filter(|_| self.matching_pictures(self.preview_key())[1])
     }
 
     fn close_up_key(&self, drawing: Drawing) -> CloseUpKey {
@@ -775,6 +801,8 @@ impl App {
     pub(super) fn render_png_preview(&mut self) -> Task<Message> {
         let key = self.preview_key();
         let close_up = self.close_up_key(key.0);
+        let [copy_ready, export_ready] = self.matching_pictures(key);
+        let mut current = export_ready && (!self.settings.open || copy_ready);
         let (doc, settings) = (&self.tab.doc, &mut self.settings);
         let (pictures, tiles) = if !settings.open {
             (
@@ -787,20 +815,60 @@ impl App {
         } else {
             settings.matching_previews
         };
+        let keep = if (pictures || tiles)
+            && !current
+            && copy_ready != export_ready
+            && settings.rendering != Some(key)
+            && let Some((previous, Ok(preview))) = &mut settings.preview
+        {
+            let [copied, exported] = &mut preview.pictures;
+            if key.1[0] == key.1[1] {
+                if copy_ready {
+                    *exported = copied.clone();
+                } else {
+                    *copied = exported.clone();
+                }
+                *previous = key;
+                current = true;
+                None
+            } else {
+                let unchanged = if copy_ready { copied } else { exported };
+                Some((unchanged.clone(), preview.size))
+            }
+        } else {
+            None
+        };
         Task::batch([
             render_once(
                 &mut settings.rendering,
-                settings.preview.as_ref().map(|(key, _)| key),
+                current,
                 key,
                 // The resolution strip uses the whole picture's dimensions.
                 pictures || tiles,
                 doc,
-                move |doc| Preview::render(doc, key.1),
+                move |doc| {
+                    let Some((unchanged, size)) = keep else {
+                        return Preview::render(doc, key.1);
+                    };
+                    let [copy, export] = key.1;
+                    let changed = if copy_ready { export } else { copy };
+                    let mut next = Preview::render(doc, [changed; 2])?;
+                    if copy_ready {
+                        next.pictures[0] = unchanged;
+                    } else {
+                        next.pictures[1] = unchanged;
+                        next.size = size;
+                    }
+                    Ok(next)
+                },
                 Action::Preview,
             ),
             render_once(
                 &mut settings.rendering_close_ups,
-                settings.close_ups.as_ref().map(|(key, _)| key),
+                settings
+                    .close_ups
+                    .as_ref()
+                    .is_some_and(|(key, _)| *key == close_up),
                 close_up,
                 tiles,
                 doc,
@@ -1556,7 +1624,10 @@ impl App {
     /// checkerboard where it is transparent. Just a preview: it does nothing
     /// when clicked, and takes no focus.
     pub(super) fn picture(&self, id: &str, exported: bool) -> Element<'_, Message> {
-        let content: Element<'_, Message> = match self.current_preview() {
+        let [copy_ready, export_ready] = self.matching_pictures(self.preview_key());
+        let current = if exported { export_ready } else { copy_ready };
+        let content: Element<'_, Message> = match self.settings.preview.as_ref().filter(|_| current)
+        {
             Some(((_, [(copy_paper, _), (export_paper, _)]), Ok(preview))) => {
                 let [copy, export] = &preview.pictures;
                 let (handle, paper) = if exported {

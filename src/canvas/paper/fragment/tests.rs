@@ -365,10 +365,10 @@ fn linked_plots_keep_their_sources_and_reject_external_geometry() {
     assert!(EditPlan::new(&surface, atom).is_some(), "hidden frame");
     let mut inferred = doc.clone();
     inferred.reactions.clear();
-    assert!(ScenePart::remainder(&inferred, reactant, || unreachable!()).is_none());
+    assert!(ScenePart::remainder(&inferred, reactant, false, || unreachable!()).is_none());
     let mut source = doc.models[0].linked_atoms.clone();
     source.sort_unstable();
-    assert!(ScenePart::remainder(&doc, &source, || unreachable!()).is_none());
+    assert!(ScenePart::remainder(&doc, &source, false, || unreachable!()).is_none());
 }
 
 #[test]
@@ -423,6 +423,42 @@ fn unresolved_profile_keeps_the_molecular_ring_preview_split() {
         assert!(Rc::ptr_eq(&first.remainder, &next.remainder));
         assert_eq!(SCENE_BUILDS.get(), 1, "only the edited molecule is built");
         assert_eq!(LAYOUTS.get(), 0, "the stationary plots stay cached");
+    }
+}
+
+#[test]
+fn partial_and_rigid_drags_of_the_same_model_keep_their_paint_order() {
+    use crate::canvas::performance::{drag_audit::rectangle, placed_figures};
+    let fixture = placed_figures();
+    let ids = &fixture.models[0].linked_atoms;
+    let mut doc = reshiki::editing::drag_selection(&fixture, ids).unwrap();
+    doc.models[0].display = reshiki::models3d::Display::Both;
+    let (_, hi) = doc.bounds();
+    for layer in [-2, 2] {
+        let mut rect = rectangle(&doc, hi.offset(160., 0.), 80., 140.);
+        rect.style.fill = Some(reshiki::palette::Color::Ink);
+        rect.style.effects.opacity = Some(0.55);
+        rect.layer = layer;
+        doc.graphics.push(rect);
+    }
+    let mut cache = SceneCache::default();
+    let camera = Camera {
+        zoom: 1.25,
+        ..Default::default()
+    };
+    let delta = World::new(10., 0.);
+    let mut drag = |selection: &[u64]| {
+        let mut preview = doc.clone();
+        preview.translate(selection, delta.x, delta.y);
+        Fragment::new(&mut cache, &doc, &preview, camera, Some(delta))
+    };
+    for _ in 0..2 {
+        let partial = drag(&ids[..1]).expect("repaint the edited molecule");
+        assert!(partial.after.is_some(), "keep both stationary bands");
+        assert!(
+            drag(ids).is_none(),
+            "use the original painter for a rigid shift"
+        );
     }
 }
 

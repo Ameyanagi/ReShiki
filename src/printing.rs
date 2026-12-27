@@ -66,15 +66,18 @@ pub fn snapshot_from(
         // Removing unselected molecules invalidates computed labels for editing.
         // A print snapshot must retain the visible hydrogens and stereo labels.
         crate::atom_labels::copy_computed(&mut part, doc);
-        for indicator in crate::atom_labels::indicators(doc) {
-            if let Some(anchor) = indicator.owner.anchor(&part) {
-                indicator.owner.set_offset(
-                    &mut part,
-                    Some(Point::new(
-                        indicator.center.x - anchor.x,
-                        indicator.center.y - anchor.y,
-                    )),
-                );
+        // Only selected indicators need the original drawing's collision layout.
+        if crate::atom_labels::has_indicator_candidates(&part) {
+            for indicator in crate::atom_labels::indicators(doc) {
+                if let Some(anchor) = indicator.owner.anchor(&part) {
+                    indicator.owner.set_offset(
+                        &mut part,
+                        Some(Point::new(
+                            indicator.center.x - anchor.x,
+                            indicator.center.y - anchor.y,
+                        )),
+                    );
+                }
             }
         }
         part
@@ -177,13 +180,41 @@ mod browser;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{close_dialog, show_dialog};
 
+/// The editor's Windows dialog consumes only the vector snapshot. Keep the
+/// PDF in the cross-platform `prepare` API for callers that use both formats.
+#[cfg(windows)]
+pub mod windows {
+    use super::{Arc, Document, Outcome, sanitized};
+
+    #[derive(Debug, Clone)]
+    pub struct Prepared {
+        pub native: Arc<Vec<u8>>,
+        pub title: String,
+    }
+
+    pub fn prepare(doc: Document, title: String) -> Result<Prepared, String> {
+        Ok(Prepared {
+            native: Arc::new(crate::native_windows::print_snapshot(&doc)?),
+            title: sanitized(title),
+        })
+    }
+
+    pub async fn show_dialog(job: Prepared) -> Result<Outcome, String> {
+        let completed =
+            tokio::task::spawn_blocking(move || reshiki_windows::print(&job.native, &job.title))
+                .await
+                .map_err(|e| e.to_string())??;
+        Ok(Outcome { completed })
+    }
+}
+
 #[cfg(windows)]
 pub async fn show_dialog(job: Prepared) -> Result<Outcome, String> {
-    let completed =
-        tokio::task::spawn_blocking(move || reshiki_windows::print(&job.native, &job.title))
-            .await
-            .map_err(|e| e.to_string())??;
-    Ok(Outcome { completed })
+    windows::show_dialog(windows::Prepared {
+        native: job.native,
+        title: job.title,
+    })
+    .await
 }
 
 #[cfg(not(any(windows, target_arch = "wasm32")))]

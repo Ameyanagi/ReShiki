@@ -1069,6 +1069,80 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
 }
 
 #[tokio::test]
+async fn deforming_a_linked_drawing_retains_unrelated_figures() {
+    use reshiki::models3d::Display;
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut doc = placed_figures();
+    let at = World::new(1260., -470.);
+    let molecule = planar_model(
+        &[[0., 0., 0.], [1.39, 0.7, 0.], [2.78, 0., 0.]],
+        &[(0, 1, 1), (1, 2, 1)],
+        &[],
+    );
+    reshiki::editing::append_preserving_layout(&mut doc, &molecule, at);
+    let linked = doc.models.last().unwrap().linked_ids(&doc);
+    let start = doc.atom(linked[0]).unwrap().position;
+    let bounds = Rectangle::with_size(iced::Size::new(900., 620.));
+    for display in [Display::Both, Display::TwoD] {
+        doc.models.last_mut().unwrap().display = display;
+        for ids in [&linked[..1], &linked[..2]] {
+            let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+            canvas.tool = Tool::Select;
+            canvas.bond_drawing = canvas.bond_drawing.unconstrained(true);
+            canvas.selected = ids;
+            canvas.camera = Camera {
+                center: at,
+                zoom: 1.,
+            };
+            let gesture = || Gesture::Move {
+                start,
+                ids: ids.to_vec(),
+                clicked: ids.to_vec(),
+            };
+            let warm = warm_drag_work(&canvas, &renderer, bounds, gesture, [6., 10., 14.], |dx| {
+                start.offset(-dx, 9.)
+            });
+            for (dx, work, routes) in warm {
+                assert_eq!(
+                    routes,
+                    [0, 0, 0, 1, 0],
+                    "{display:?} {ids:?} {dx} work={work:?}"
+                );
+                assert_eq!(&work[3..6], &[0; 3], "stationary diagrams and tables");
+                assert!(
+                    work[7] < 125,
+                    "only the moving component should rebuild vectors: {work:?}"
+                );
+            }
+            let state = || State {
+                gesture: Some(gesture()),
+                cursor: Some(canvas.camera.screen(start.offset(-14., 9.), bounds)),
+                ..Default::default()
+            };
+            let local = drag_pixels(&canvas, &state(), &mut renderer, bounds, true);
+            let full = drag_pixels(&canvas, &state(), &mut renderer, bounds, false);
+            let changed = local
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(full.as_chunks::<4>().0)
+                .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
+                .count();
+            assert!(
+                changed < 900 * 620 / 1000,
+                "{display:?} {ids:?} {changed} pixels"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn moving_linked_atoms_retains_the_complete_model_between_pointer_events() {
     let mut renderer = <Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
