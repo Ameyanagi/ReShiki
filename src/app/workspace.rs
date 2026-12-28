@@ -1859,12 +1859,11 @@ impl App {
                 };
                 let style_width = (size.width - context_width).clamp(0., 590.);
                 // Scrolls sideways when narrow, with a thin bar under the fields.
-                let typography = scrollable(self.style_bar())
+                // Equal padding holds the bar and keeps the fields centered
+                // whether or not it shows.
+                let typography = scrollable(container(self.style_bar()).padding([3.5, 0.]))
                     .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new()
-                            .width(4)
-                            .scroller_width(4)
-                            .spacing(2),
+                        scrollable::Scrollbar::new().width(3).scroller_width(3),
                     ))
                     .width(Length::Fill);
                 row![

@@ -322,13 +322,24 @@ async fn changed_surfaces_expose_live_controls_and_mask_foreground_backgrounds()
         );
         let _ = app.style_menu_action(super::super::color_popover::Action::Color);
         let color = snapshot(&app, &mut renderer, size);
-        assert!(color.nodes.iter().any(|node| node.id == "color-input"));
-        assert!(
-            color
-                .nodes
-                .iter()
-                .all(|node| node.id == "color-input" || node.id == "style-color-apply")
-        );
+        for id in [
+            "color-preset-strong-teal",
+            "color-preset-tint-teal",
+            "color-library-recent",
+            "color-library-document",
+            "color-library-saved",
+            "color-picker-open",
+            "color-input",
+            "style-color-apply",
+        ] {
+            assert!(color.nodes.iter().any(|node| node.id == id), "missing {id}");
+        }
+        for node in &color.nodes {
+            assert!(
+                node.id.starts_with("color-") || node.id == "style-color-apply",
+                "background control exposed under the color menu: {node:?}"
+            );
+        }
         app.style_menu = None;
         let _ = app.inline_action(super::super::inline_text::Action::Begin(
             None,
