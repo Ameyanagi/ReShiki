@@ -437,3 +437,116 @@ fn command_equals_and_minus_zoom_the_view() {
     );
     assert!(matches!(jis, Some(Message::Zoom(z)) if z > 1.));
 }
+
+#[test]
+fn escape_after_drawing_a_bond_clears_selection_so_tool_shortcuts_work() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Document::default();
+    let _ = app.update(Message::KeyboardDrawing(
+        super::super::keyboard_drawing::Action::Leave,
+    ));
+    assert!(!app.tab.keyboard_drawing.enabled());
+
+    let _ = app.update(Message::Tool(Tool::Bond(1)));
+    let _ = app.update(Message::Canvas(Edit::Bond(
+        Point::default(),
+        Point::new(42., 0.),
+        None,
+        None,
+    )));
+    assert_eq!(app.tab.doc.atoms.len(), 2);
+    assert_eq!(app.tab.selected.len(), 1);
+    let drawn = app.tab.doc.clone();
+
+    // One Escape returns to Select and clears the bond endpoint selection.
+    let _ = app.update(Message::Escape);
+    assert_eq!(app.tool, Tool::Select);
+    assert!(app.tab.selected.is_empty());
+    assert_eq!(app.tab.doc, drawn);
+
+    // Ordinary tool shortcuts now choose tools instead of mutating that atom.
+    for (key, expected) in [
+        ("2", Tool::Bond(2)),
+        ("a", Tool::Arrow),
+        ("l", Tool::Lasso),
+        ("r", Tool::Ring),
+        ("b", Tool::Bond(1)),
+        ("o", Tool::Atom),
+    ] {
+        let _ = app.context_key(key);
+        assert_eq!(app.tool, expected, "key {key:?} chooses {expected:?}");
+        assert_eq!(app.tab.doc, drawn, "key {key:?} must not edit the drawing");
+    }
+}
+
+#[test]
+fn escape_clears_an_existing_selection_in_select_and_lasso_without_breaking_keyboard_drawing() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Document::default();
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("C", Point::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    let before = app.tab.doc.clone();
+
+    // Keyboard drawing off: Escape clears an existing selection in Select/Lasso.
+    let _ = app.update(Message::KeyboardDrawing(
+        super::super::keyboard_drawing::Action::Leave,
+    ));
+    for tool in [Tool::Select, Tool::Lasso] {
+        let _ = app.update(Message::Tool(tool));
+        app.set_selection(vec![a]);
+        let _ = app.update(Message::Escape);
+        assert_eq!(app.tool, Tool::Select, "{tool:?}");
+        assert!(app.tab.selected.is_empty(), "{tool:?}");
+        let _ = app.context_key("a");
+        assert_eq!(app.tool, Tool::Arrow, "{tool:?}: tool shortcut works");
+        assert_eq!(app.tab.doc, before, "{tool:?}: drawing unchanged");
+    }
+
+    // A preserved mark from when keyboard drawing was on must not eat Escape
+    // while keyboard drawing is off, and stays available when re-enabled.
+    let _ = app.update(Message::KeyboardDrawing(
+        super::super::keyboard_drawing::Action::Toggle,
+    ));
+    app.tab
+        .keyboard_drawing
+        .set_target(reshiki::keyboard_drawing::Target::Atom(a), &app.tab.doc);
+    let _ = app.update(Message::KeyboardDrawing(
+        super::super::keyboard_drawing::Action::Mark,
+    ));
+    assert_eq!(app.tab.keyboard_drawing.marked(), Some(a));
+    let _ = app.update(Message::KeyboardDrawing(
+        super::super::keyboard_drawing::Action::Toggle,
+    ));
+    assert!(!app.tab.keyboard_drawing.enabled());
+    app.set_selection(vec![b]);
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.selected.is_empty());
+    assert_eq!(app.tab.keyboard_drawing.marked(), Some(a));
+
+    // Keyboard drawing on: Escape clears a mark first, then clears selection
+    // while keeping keyboard drawing active and usable.
+    let _ = app.update(Message::KeyboardDrawing(
+        super::super::keyboard_drawing::Action::Toggle,
+    ));
+    assert!(app.keyboard_drawing_active());
+    assert_eq!(app.tab.keyboard_drawing.marked(), Some(a));
+    app.set_selection(vec![a, b]);
+    let _ = app.update(Message::Escape);
+    assert_eq!(
+        app.tab.keyboard_drawing.marked(),
+        None,
+        "mark clears before selection"
+    );
+    assert_eq!(app.tab.selected, vec![a, b]);
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.selected.is_empty());
+    assert!(app.keyboard_drawing_active());
+    let _ = app.context_key("n");
+    assert!(
+        app.tab.doc.atoms.iter().any(|atom| atom.element == "N"),
+        "keyboard drawing stays usable after Escape clears selection"
+    );
+}

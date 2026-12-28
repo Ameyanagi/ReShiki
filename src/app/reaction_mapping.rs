@@ -19,12 +19,28 @@ const MOVE_HINT: &str = "Drag the map numbers on the canvas · Esc finishes";
 const PROPOSAL_HINT: &str =
     "Graph matching suggests correspondence; it does not determine a reaction mechanism.";
 
+struct WorkflowSnapshot {
+    tool: Tool,
+    selected: Vec<u64>,
+    arrow: Option<u64>,
+    step: Option<(u64, usize)>,
+    section_open: bool,
+    preview_arrow: Option<u64>,
+    keyboard_enabled: bool,
+    keyboard_target: reshiki::keyboard_drawing::Target,
+    keyboard_marked: Option<u64>,
+    keyboard_shown: bool,
+    keyboard_pointed: bool,
+    hovered_target: (Option<u64>, Option<(u64, u64)>),
+}
+
 #[derive(Default)]
 pub(super) struct State {
     atom: Option<u64>,
     text: String,
     serial: u64,
     pub(super) pending: Option<(u64, u64)>,
+    started: Option<WorkflowSnapshot>,
     pub(super) proposal: Option<Arc<Proposal>>,
     preview: Option<Preview>,
     inferred_arrow: Option<u64>,
@@ -191,6 +207,7 @@ impl State {
 
     pub(super) fn clear_pending(&mut self) {
         self.pending = None;
+        self.started = None;
     }
 
     #[cfg(test)]
@@ -324,6 +341,7 @@ impl App {
                 self.tab.mapping.set_proposal(None);
                 self.status = "Atom-map proposal discarded".into();
                 self.error = false;
+                return super::focus_drawing();
             }
             Action::ReviewPair(index) => self.review_pair(index),
             Action::Position => self.position_labels(),
@@ -452,6 +470,7 @@ impl App {
                         Some(false) => self.status = "No matching atoms to color".into(),
                         None => {}
                     }
+                    return super::focus_drawing();
                 }
             }
             Action::Show(show) => {
@@ -463,6 +482,55 @@ impl App {
         }
         Task::none()
     }
+    fn mapping_ready_workflow_active(
+        &self,
+        tab: InspectorTab,
+        started: Option<&WorkflowSnapshot>,
+    ) -> bool {
+        if self.tabs.temporary_depth != 0
+            || self.active_is_studio3d()
+            || !self.inspector_open
+            || self.inspector_tab != tab
+            || self.canvas_pointer.held()
+            || self.modal_dialog_open()
+            || self.tab.drawing_edit_active()
+            || self.tab.cycle_inputs.proposal.is_some()
+            || self.style_menu.is_some()
+            || self.context_menu.is_some()
+            || matches!(self.tool, Tool::MsScissors | Tool::EditPoints)
+        {
+            return false;
+        }
+        let Some(started) = started else {
+            return true;
+        };
+        if self.tool != started.tool
+            || self.tab.selected != started.selected
+            || self.reaction_preview().map(|r| r.arrow) != started.preview_arrow
+            || self.tab.keyboard_drawing.enabled() != started.keyboard_enabled
+            || self.tab.keyboard_drawing.target() != started.keyboard_target
+            || self.tab.keyboard_drawing.marked() != started.keyboard_marked
+            || self.tab.keyboard_drawing.shown() != started.keyboard_shown
+            || self.tab.keyboard_drawing.pointed() != started.keyboard_pointed
+            || self.hovered_target() != started.hovered_target
+        {
+            return false;
+        }
+        if started
+            .arrow
+            .is_some_and(|arrow| self.reaction_arrow() != Some(arrow))
+        {
+            return false;
+        }
+        if started
+            .step
+            .is_some_and(|step| self.cycle_step() != Some(step))
+        {
+            return false;
+        }
+        !(started.section_open && self.tab.inspector_ui.expanded(Section::AtomMaps) == Some(false))
+    }
+
     fn mapping_ready(
         &mut self,
         epoch: u64,
@@ -473,6 +541,7 @@ impl App {
             return Task::none();
         }
         self.tab.mapping.pending = None;
+        let started = self.tab.mapping.started.take();
         if epoch != self.tab.file_epoch {
             return Task::none();
         }
@@ -486,24 +555,30 @@ impl App {
                 .into();
                 self.error = false;
                 self.tab.mapping.set_proposal(Some(proposal));
-                self.tab
-                    .inspector_ui
-                    .update(super::inspector::Action::Section(Section::AtomMaps, true));
                 // A cycle step's review is in Properties.
                 let tab = if self.tab.mapping.step.is_some() {
                     InspectorTab::Properties
                 } else {
                     InspectorTab::Reactions
                 };
-                if self.tabs.temporary_depth == 0
-                    && self.inspector_open
-                    && self.inspector_tab == tab
-                {
+                let user_collapsed = started.as_ref().is_some_and(|s| s.section_open)
+                    && self.tab.inspector_ui.expanded(Section::AtomMaps) == Some(false);
+                let stay = self.mapping_ready_workflow_active(tab, started.as_ref());
+                if self.tab.mapping.step.is_none() && !user_collapsed {
+                    self.tab
+                        .inspector_ui
+                        .update(super::inspector::Action::Section(Section::AtomMaps, true));
+                }
+                if stay {
                     // Apply and Discard follow the heading, summary and
                     // preview: with Apply at the bottom of the view, all of
-                    // them show. The pair list follows.
+                    // them show. Focus Apply only when the user has not moved
+                    // focus to another control or overlay while mapping ran.
                     return iced::advanced::widget::operate(
-                        reshiki::accessibility::FocusControl::reveal_bottom("mapping.apply"),
+                        reshiki::accessibility::FocusControl::focus_bottom_unless_moved(
+                            "mapping.apply",
+                            "mapping.auto",
+                        ),
                     )
                     .discard();
                 }
@@ -556,7 +631,7 @@ impl App {
     ) -> Task<Message> {
         let _ = self.reaction_action(super::reactions::Action::Choose(arrow));
         self.tab.reactions.color_after_maps = None;
-        self.tab.mapping.pending = None;
+        self.tab.mapping.clear_pending();
         self.tab.mapping.step = None;
         self.tab.mapping.color_step = false;
         self.tab.mapping.inferred_arrow = projects(&self.tab.doc, arrow).then_some(arrow);
@@ -625,7 +700,27 @@ impl App {
         self.tab.mapping.serial = self.tab.mapping.serial.wrapping_add(1);
         let serial = self.tab.mapping.serial;
         let epoch = self.tab.file_epoch;
+        self.sync_keyboard_drawing();
         self.tab.mapping.pending = Some((epoch, serial));
+        self.tab.mapping.started = Some(WorkflowSnapshot {
+            tool: self.tool,
+            selected: self.tab.selected.clone(),
+            arrow: step.is_none().then(|| self.reaction_arrow()).flatten(),
+            step,
+            section_open: step.is_none()
+                && self
+                    .tab
+                    .inspector_ui
+                    .expanded(Section::AtomMaps)
+                    .unwrap_or(true),
+            preview_arrow: self.reaction_preview().map(|r| r.arrow),
+            keyboard_enabled: self.tab.keyboard_drawing.enabled(),
+            keyboard_target: self.tab.keyboard_drawing.target(),
+            keyboard_marked: self.tab.keyboard_drawing.marked(),
+            keyboard_shown: self.tab.keyboard_drawing.shown(),
+            keyboard_pointed: self.tab.keyboard_drawing.pointed(),
+            hovered_target: self.hovered_target(),
+        });
         self.tab.mapping.set_proposal(None);
         self.tab.mapping.step = step;
         self.tab.mapping.color_step = color;

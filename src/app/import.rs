@@ -1257,10 +1257,16 @@ impl App {
             .on_action(|a| Message::Imports(Action::Edit(a)))
             .key_binding(|key| {
                 use iced::keyboard::{Key, key::Named};
-                if matches!(key.status, text_editor::Status::Focused { .. })
-                    && key.modifiers.command()
-                    && key.key == Key::Named(Named::Enter)
-                {
+                if !matches!(key.status, text_editor::Status::Focused { .. }) {
+                    return text_editor::Binding::from_key_press(key);
+                }
+                if key.key == Key::Named(Named::Escape) {
+                    // A bare Unfocus deliberately bubbles in Iced. Consume
+                    // this field's Escape before drawing Escape clears selection.
+                    Some(text_editor::Binding::Sequence(vec![
+                        text_editor::Binding::Unfocus,
+                    ]))
+                } else if key.modifiers.command() && key.key == Key::Named(Named::Enter) {
                     Some(text_editor::Binding::Custom(Message::InsertInput))
                 } else {
                     text_editor::Binding::from_key_press(key)

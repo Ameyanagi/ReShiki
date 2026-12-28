@@ -183,7 +183,7 @@ fn blank_drawings_keep_imports_and_remember_explicit_edits_while_defaults_are_fi
     assert_eq!(app.tab.doc.drawing_style, style);
     assert_eq!(app.tab.doc.custom_theme.as_ref().unwrap().id, theme.id);
     let _ = app.settings_action(Action::Restore(Section::Appearance));
-    assert_eq!(app.appearance.custom_journal_styles, [style]);
+    assert!(app.style_library.styles().eq([&style]));
     assert_eq!(app.theme_library.themes(), &[theme]);
     let _ = app.update(Message::New);
     assert_eq!(app.tab.doc.drawing_style, edited);

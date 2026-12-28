@@ -310,7 +310,24 @@ impl MlipPrefs {
     }
 }
 
-/// Default journal preset or imported style for new blank documents.
+/// Whether a built-in drawing style is listed or stored under `name`.
+pub fn builtin_style_name(name: &str) -> bool {
+    name == "JACS"
+        || reshiki::document_styles::Preset::ALL
+            .into_iter()
+            .any(|preset| preset.to_string() == name || preset.style().name == name)
+}
+
+/// A saved style in a list, told apart from a built-in one of the same name.
+pub fn saved_style_label(name: &str) -> String {
+    if builtin_style_name(name) {
+        format!("{name} (saved)")
+    } else {
+        name.into()
+    }
+}
+
+/// Default journal preset or saved style for new blank documents.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JournalPresetDefault {
@@ -322,7 +339,7 @@ impl std::fmt::Display for JournalPresetDefault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Builtin(preset) => preset.fmt(f),
-            Self::Custom(name) => write!(f, "{name} (imported)"),
+            Self::Custom(name) => f.write_str(&saved_style_label(name)),
         }
     }
 }
@@ -355,6 +372,9 @@ pub struct Settings {
     /// Arrange group in the Select context row. A new key: the retired
     /// `object_toolbar` preference (off by default) must not hide it.
     pub arrange_controls: bool,
+    /// Start with keyboard drawing on. The toolbar control and F8 then change
+    /// it for the window without changing this preference.
+    pub keyboard_drawing: bool,
     /// Snap dragged objects to other objects' edges, centers and gaps.
     pub smart_guides: bool,
     /// Draw new coordination contacts and SMILES-imported dative bonds as arrows
@@ -407,7 +427,13 @@ pub struct Settings {
     pub last_color_theme: Option<ColorThemeDefault>,
     /// A fixed preset overrides the last applied style for new blank drawings.
     pub default_journal_preset: Option<JournalPresetDefault>,
-    /// Custom imported journal styles available as defaults.
+    /// The file name of a default saved style, which tells it from a style of
+    /// the same name in another file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_style_file: Option<String>,
+    /// Imported styles of earlier versions that have no file of their own yet;
+    /// see `app::style_library`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub custom_journal_styles: Vec<reshiki::style::DrawingStyle>,
     /// A fixed theme overrides the last applied colors for new blank drawings.
     pub default_color_theme: Option<ColorThemeDefault>,
@@ -421,6 +447,7 @@ impl Default for Settings {
             canvas_theme: Default::default(),
             drawing_focus: false,
             arrange_controls: true,
+            keyboard_drawing: true,
             smart_guides: true,
             dative_arrows: false,
             iupac_style_notes: false,
@@ -449,6 +476,7 @@ impl Default for Settings {
             last_drawing_style: None,
             last_color_theme: None,
             default_journal_preset: None,
+            default_style_file: None,
             custom_journal_styles: Vec::new(),
             default_color_theme: None,
             mlip: MlipPrefs::default(),
@@ -484,9 +512,6 @@ impl Settings {
     /// `None` for a file this build cannot read, such as a newer build's.
     fn parse(bytes: &[u8]) -> Option<Self> {
         let mut settings: Self = serde_json::from_slice(bytes).ok()?;
-        settings
-            .custom_journal_styles
-            .retain(|style| style.validate().is_ok());
         settings.last_drawing_style = settings
             .last_drawing_style
             .filter(|style| style.validate().is_ok());
@@ -494,10 +519,8 @@ impl Settings {
             settings
                 .default_journal_preset
                 .filter(|choice| match choice {
-                    JournalPresetDefault::Custom(name) => settings
-                        .custom_journal_styles
-                        .iter()
-                        .any(|style| style.name == *name),
+                    // Its file may only be unavailable for now.
+                    JournalPresetDefault::Custom(_) => true,
                     JournalPresetDefault::Builtin(preset) => {
                         reshiki::document_styles::Preset::ALL.contains(preset)
                     }
@@ -515,12 +538,24 @@ impl Settings {
         Some(settings)
     }
     pub fn save(&self) -> Result<(), String> {
-        if cfg!(test) {
-            return Ok(());
-        }
-        self.save_to(&Self::path()?)
+        self.save_with(vec![])
     }
+    /// Saves `files`, then the preferences; see [`reshiki::storage::write_all`].
+    pub fn save_with(&self, files: Vec<(std::path::PathBuf, Vec<u8>)>) -> Result<(), String> {
+        if cfg!(test) {
+            return reshiki::storage::write_all(&files);
+        }
+        self.save_files(&Self::path()?, files)
+    }
+    #[cfg(test)]
     fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
+        self.save_files(path, vec![])
+    }
+    fn save_files(
+        &self,
+        path: &std::path::Path,
+        mut files: Vec<(std::path::PathBuf, Vec<u8>)>,
+    ) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             reshiki::storage::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -537,7 +572,9 @@ impl Settings {
                 )
             })?;
         }
-        reshiki::storage::write_atomic(path, &serde_json::to_vec(self).map_err(|e| e.to_string())?)
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        files.push((path.to_owned(), bytes));
+        reshiki::storage::write_all(&files)
     }
 }
 

@@ -116,6 +116,7 @@ impl App {
                 self.appearance = crate::appearance::Settings::load();
                 self.sync_theme_preferences();
                 self.sync_ruler_unit();
+                self.reload_styles();
             }
             "abbreviations.json" => {
                 self.abbreviations.catalog_warning = super::abbreviations::load_user_catalog();
@@ -128,9 +129,20 @@ impl App {
                 self.theme_library.reload();
                 self.sync_theme_preferences();
             }
+            key if key.starts_with("styles/") => {
+                self.reload_styles();
+            }
             _ => {}
         }
         Task::none()
+    }
+
+    /// List the saved styles again, with any that are back in appearance.json
+    /// because their files were not kept. Nothing is written, or a full
+    /// storage would refuse it again and again; the next start tries once more.
+    fn reload_styles(&mut self) {
+        self.style_library = super::style_library::State::load(&self.appearance);
+        self.list_legacy_styles();
     }
 
     /// Interface text that can hold any script: the open tabs' names and the

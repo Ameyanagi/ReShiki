@@ -1,6 +1,6 @@
 # Journal drawing presets
 
-Open the combined preset and color theme button in the status bar, such as **JACS · Publication**, then choose a **Journal preset**. Selecting a journal applies its dimensions and scales the drawing in one Undo step. Choose **Manage styles…** below the lists for a preview and detailed settings. The selector lists **JACS / ACS**, **ACS Document 1996**, **Nature**, **RSC**, **Angewandte** and **SYNLETT / SYNTHESIS**. When the current settings match none of them, the selector shows **Custom**. Each journal choice has a **Publisher instructions ↗** link in the panel.
+Open the combined preset and color theme button in the status bar, such as **JACS · Publication**, then choose a journal under **Drawing style**. Selecting a journal applies its dimensions and scales the drawing in one Undo step. Choose **Manage styles…** below the lists for a preview and detailed settings. The selector lists **JACS / ACS**, **ACS Document 1996**, **Nature**, **RSC**, **Angewandte** and **SYNLETT / SYNTHESIS**. When the current settings match none of them, the selector shows **Custom**. Each journal choice has a **Publisher instructions ↗** link in the panel.
 
 These six presets use publisher recommendations, publisher downloads, or, for **ACS Document 1996**, the stylesheet bundled with ChemDraw. ChemDraw's other bundled variants are excluded. Publisher guidance takes precedence where written dimensions differ from older downloads.
 

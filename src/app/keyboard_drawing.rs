@@ -32,6 +32,14 @@ impl<T: 'static> Operation<T> for ReleaseFocus {
     }
 }
 
+fn status(enabled: bool) -> &'static str {
+    if enabled {
+        "Keyboard drawing on"
+    } else {
+        "Keyboard drawing off"
+    }
+}
+
 impl App {
     pub(super) fn keyboard_drawing_active(&self) -> bool {
         self.selected_model_view().is_none()
@@ -187,13 +195,24 @@ impl App {
             || self.tab.busy
     }
 
+    /// The choice belongs to the window; targets and marks to each drawing.
+    fn set_keyboard_drawing(&mut self, enabled: bool) {
+        for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
+            tab.keyboard_drawing.set_enabled(enabled);
+            // The parked message of another tab must not contradict the choice.
+            if tab.status == status(!enabled) {
+                tab.status = status(enabled).into();
+            }
+        }
+        self.status = status(enabled).into();
+        self.error = false;
+    }
+
     pub(super) fn keyboard_drawing_action(&mut self, action: Action) -> Task<Message> {
         if matches!(action, Action::Leave)
             || matches!(action, Action::Toggle) && self.tab.keyboard_drawing.enabled()
         {
-            self.tab.keyboard_drawing.leave();
-            self.status = "Keyboard drawing off".into();
-            self.error = false;
+            self.set_keyboard_drawing(false);
             return Task::none();
         }
         if self.keyboard_drawing_blocked() {
@@ -217,14 +236,13 @@ impl App {
                 self.assistant.menu = None;
                 self.context_menu = None;
                 self.close_style_menu();
+                self.set_keyboard_drawing(true);
                 self.tab.keyboard_drawing.enter(
                     &self.tab.doc,
                     &self.tab.selected,
                     self.tab.camera.center,
                     self.tab.file_epoch,
                 );
-                self.status = "Keyboard drawing on".into();
-                self.error = false;
                 return iced::advanced::widget::operate(ReleaseFocus);
             }
             Action::Navigate(direction, same_kind) if self.keyboard_drawing_active() => {

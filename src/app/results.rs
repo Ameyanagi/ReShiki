@@ -343,6 +343,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ClearQuery
                 | Action::NewCanvas(..)
                 | Action::DrawingFocus(..)
+                | Action::KeyboardDrawing(..)
                 | Action::DativeArrows(..)
                 | Action::ApplyDativeStyle
                 | Action::DrawingUnit(..)
@@ -552,6 +553,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Scale(..)
                 | Action::Load
                 | Action::Save(..)
+                | Action::SavedStyle(..)
+                | Action::SaveStyle
+                | Action::RenameStyle
+                | Action::DeleteStyle
                 | Action::ExportMenu(..) => None,
             }
         }
@@ -952,7 +957,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::OpenImage
                 | Action::ClearImage
                 | Action::ViewImage(..)
-                | Action::Example(..)
+                | Action::SetPrompt(..)
                 | Action::Model(..)
                 | Action::Menu(..)
                 | Action::Search(..)

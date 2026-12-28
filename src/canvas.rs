@@ -936,10 +936,6 @@ impl Pointer {
     }
 
     /// Down, or let go so recently that the release's edit may be queued.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no agent attach")
-    )]
     pub(crate) fn held(&self) -> bool {
         match self.0.get() {
             Held::Up => false,

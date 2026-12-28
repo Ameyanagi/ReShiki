@@ -38,8 +38,8 @@ async fn assistant_review(ui: &mut Ui) -> App {
     app
 }
 
-/// These ordinary Iced buttons currently require a pointer. The real click
-/// must release the composer before the next drawing shortcut is delivered.
+/// The composer holds focus here, so a real click on a review button must
+/// release it before the next drawing shortcut is delivered.
 async fn activate_assistant_review(ui: &mut Ui, app: &mut App, label: &'static str) {
     assert!(ui.input(app, "assistant-input").1);
     let bounds = ui.text(app, label);

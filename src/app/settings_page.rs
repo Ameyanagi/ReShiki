@@ -115,6 +115,8 @@ pub enum Action {
     ClearQuery,
     NewCanvas(CanvasTheme),
     DrawingFocus(bool),
+    /// Whether ReShiki starts with keyboard drawing on.
+    KeyboardDrawing(bool),
     DativeArrows(bool),
     ApplyDativeStyle,
     DrawingUnit(Unit),
@@ -145,7 +147,7 @@ pub enum Action {
     /// Machine learning potential model setup, download, and device preferences.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Mlip(super::mlip::Action),
-    /// Default journal preset for new blank drawings.
+    /// Default journal preset or saved style for new blank drawings.
     DefaultJournalPreset(Option<crate::appearance::JournalPresetDefault>),
     /// Default color theme for new blank drawings.
     DefaultColorTheme(Option<crate::appearance::ColorThemeDefault>),
@@ -346,10 +348,12 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.mode = d.mode;
             a.canvas_theme = d.canvas_theme;
             a.default_journal_preset = None;
+            a.default_style_file = None;
             a.default_color_theme = None;
         }
         Section::Drawing => {
             a.drawing_focus = d.drawing_focus;
+            a.keyboard_drawing = d.keyboard_drawing;
             a.smart_guides = d.smart_guides;
             a.arrange_controls = d.arrange_controls;
             a.dative_arrows = d.dative_arrows;
@@ -559,6 +563,10 @@ impl App {
                 self.sync_drawing_focus();
                 self.save_preference(Section::Drawing, "2D drawing mode");
             }
+            Action::KeyboardDrawing(enabled) => {
+                self.appearance.keyboard_drawing = enabled;
+                self.save_preference(Section::Drawing, "keyboard drawing");
+            }
             Action::DativeArrows(arrows) => {
                 self.appearance.dative_arrows = arrows;
                 self.save_preference(Section::Drawing, "dative bond style");
@@ -643,8 +651,14 @@ impl App {
                 }
             }
             Action::DefaultJournalPreset(choice) => {
+                self.appearance.default_style_file = match &choice {
+                    Some(crate::appearance::JournalPresetDefault::Custom(name)) => {
+                        self.style_library.file_name(name)
+                    }
+                    _ => None,
+                };
                 self.appearance.default_journal_preset = choice;
-                self.save_preference(Section::Appearance, "default journal preset");
+                self.save_preference(Section::Appearance, "default drawing style");
             }
             Action::DefaultColorTheme(choice) => {
                 self.appearance.default_color_theme = choice;
@@ -658,15 +672,8 @@ impl App {
             Action::JournalStyleLoaded(result) => match *result {
                 Ok(Some(style)) => {
                     let name = style.name.clone();
-                    // Replace same-name entry instead of appending
-                    self.appearance
-                        .custom_journal_styles
-                        .retain(|s| s.name != name);
-                    self.appearance.custom_journal_styles.push(style);
-                    self.appearance.default_journal_preset = Some(
-                        crate::appearance::JournalPresetDefault::Custom(name.clone()),
-                    );
-                    self.save_preference(Section::Appearance, "default journal preset");
+                    let saved = self.import_default_style(style);
+                    self.preference_saved(Section::Appearance, "default drawing style", saved);
                     if self.settings.save_error.is_none() {
                         self.status = format!("{name} imported and set as default");
                         self.error = false;
@@ -1206,10 +1213,24 @@ impl App {
                     .into_iter()
                     .map(JournalPresetDefault::Builtin)
                     .chain(
-                        a.custom_journal_styles
-                            .iter()
+                        self.style_library
+                            .styles()
                             .map(|style| JournalPresetDefault::Custom(style.name.clone())),
                     );
+                let (journal, journal_detail) = match &a.default_journal_preset {
+                    Some(JournalPresetDefault::Custom(name))
+                        if self.style_library.default_style(a).is_none() =>
+                    {
+                        let detail = format!(
+                            "The default style {name} is not available, so new drawings use the last style you applied."
+                        );
+                        (None, detail)
+                    }
+                    choice => (
+                        choice.clone(),
+                        "New drawings use the last style you applied, a journal preset or one of your saved styles.".into(),
+                    ),
+                };
                 let theme_options = reshiki::canvas_theme::ColorTheme::ALL
                     .into_iter()
                     .map(ColorThemeDefault::Builtin)
@@ -1243,11 +1264,11 @@ impl App {
                             ),
                         ),
                         Item::choice(
-                            "Default journal preset",
-                            "New drawings use the last style you applied or a fixed preset.",
+                            "Default drawing style",
+                            journal_detail,
                             drawing_default(
                                 journal_options,
-                                a.default_journal_preset.clone(),
+                                journal,
                                 Action::DefaultJournalPreset,
                                 "settings-import-journal-style",
                                 "Import styles…",
@@ -1306,6 +1327,13 @@ impl App {
                     dative_choices
                 };
                 let mut items = vec![
+                    Item::check(
+                        "settings-keyboard-drawing",
+                        "Keyboard drawing at startup",
+                        "Draw from the keyboard in Select and Lasso. F8 turns it on or off in every open tab until you quit.",
+                        a.keyboard_drawing,
+                        Message::Settings(Action::KeyboardDrawing(!a.keyboard_drawing)),
+                    ),
                     Item::check(
                         "settings-smart-guides",
                         "Smart guides",

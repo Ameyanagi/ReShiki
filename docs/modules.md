@@ -307,6 +307,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/viewport/draw/tolman.rs`: A finite guide through the measured ligand.
 - `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.
 - `src/app/studio3d/zmatrix.rs`: Bidirectional Cartesian (XYZ) ↔ Internal Coordinates (Z-Matrix) conversion using bond-graph spanning trees and NeRF Cartesian reconstruction.
+- `src/app/style_library.rs`: Named drawing styles the user saved or imported, one file each in the application data folder.
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.
 - `src/app/tables.rs`: Native table creation and explicit cell editing.
 - `src/app/tabs.rs`: Document tabs
@@ -823,6 +824,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/smiles.rs`: SMILES graph construction adapted from RDKit smiles.ll/smiles.yy, SmilesParseOps.cpp and Canon.cpp (2026.03.6).
 - `crates/chemistry/src/smiles/atom.rs`
 - `crates/chemistry/src/smiles/chirality.rs`: Coordination permutation tables adapted from RDKit NontetrahedralStereo.cpp.
+- `crates/chemistry/src/smiles/coordination.rs`: Coordination tags in bond insertion order.
 - `crates/chemistry/src/smiles/prepare.rs`
 - `crates/chemistry/src/smiles/read.rs`: Default SMILES import annotations adapted from SmilesParse.cpp and CXSmilesOps.cpp, Copyright (C) 2001-2022 Greg Landrum and contributors.
 - `crates/chemistry/src/smiles/read/retained_properties.rs`
@@ -936,7 +938,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/chemistry/reaction/smiles.rs`: Reaction framing adapted from RDKit DaylightParser.cpp (2026.03.6).
 - `crates/io/src/cleanup.rs`: Cleanup request options; these are session state, not document formatting.
 - `crates/io/src/compatibility.rs`: Read earlier installations and share file-import compatibility rules.
-- `crates/io/src/coordination_geometry.rs`: Recognize depiction-only wedge/hash bonds at coordination-frame metals.
+- `crates/io/src/coordination_geometry.rs`: Recognize depiction-only wedge/hash bonds at coordination centers.
 - `crates/io/src/crystal.rs`: Crystal and periodic structures (#417)
 - `crates/io/src/crystal/build.rs`: From atoms and a lattice to a drawing
 - `crates/io/src/crystal/cif.rs`: CIF
@@ -950,8 +952,23 @@ explains how the crates and modules fit together.
 - `crates/io/src/engine/browser.rs`: Editor chemistry work runs outside the page.
 - `crates/io/src/engine/coordgen.rs`: Atom-ordered 2D coordinates from COSMolKit's Rust port of CoordGen.
 - `crates/io/src/engine/coordgen/symmetry.rs`: Orient porphyrins rigidly.
-- `crates/io/src/engine/coordination.rs`: Conventional flat drawings of mononuclear coordination complexes.
-- `crates/io/src/engine/coordination/cp.rs`: Projected 2D layouts for mononuclear η⁵ Cp and Cp\* complexes.
+- `crates/io/src/engine/coordination.rs`: Draw metal complexes from their coordination sites and ligand connectivity.
+- `crates/io/src/engine/coordination/branches.rs`: Cut only independent substituents at a donor.
+- `crates/io/src/engine/coordination/carbon.rs`: Coordinated carbon donors need a visible C.
+- `crates/io/src/engine/coordination/cp.rs`: Projected 2D layouts for η⁵ Cp and Cp\* complexes.
+- `crates/io/src/engine/coordination/pi.rs`: Projected π ligands and metal clusters.
+- `crates/io/src/engine/coordination/pi/arene.rs`: Project a complete conjugated ring and carry each pendant fragment rigidly with its attachment point.
+- `crates/io/src/engine/coordination/pi/bridges.rs`: Project both ends of a bridge together.
+- `crates/io/src/engine/coordination/pi/clusters.rs`: Project shared donors from the connectivity of the whole metal core.
+- `crates/io/src/engine/coordination/pi/scaffold.rs`: Collapse metal contacts into a skeleton.
+- `crates/io/src/engine/coordination/pi/scaffold/arms.rs`: Fit each ligand as a single rigid group.
+- `crates/io/src/engine/coordination/pi/scaffold/network.rs`: Views of an irregular or nonplanar core.
+- `crates/io/src/engine/coordination/pincer.rs`: Three-donor ligands with two equivalent arms.
+- `crates/io/src/engine/coordination/quality.rs`: Compare completed projections in the same view that supplies the ink to the renderer.
+- `crates/io/src/engine/coordination/relax.rs`: Last resort for cages and multidentate ligands that cannot be split into independently movable arms.
+- `crates/io/src/engine/coordination/rigid.rs`: Draw a fused or multiply bound ligand without its metal and orient the intact skeleton around its actual donors.
+- `crates/io/src/engine/coordination/tripod.rs`: Project three independent arms between a common hub and the metal.
+- `crates/io/src/engine/coordination/turns.rs`: A terminal branch may still be folded over the metal or a neighbour.
 - `crates/io/src/engine/coordination_layout.rs`: Translate only the coordinates of complete, unconstrained metal complexes.
 - `crates/io/src/engine/export_notices.rs`: Ordered export loss notices for each native response route.
 - `crates/io/src/engine/native_aromatic.rs`: Finish a selected aromatic display edit without changing the source snapshot.
@@ -1131,6 +1148,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/chemistry/abbreviations/residues.rs`: Two-sided amino-acid residues.
 - `crates/model/src/chemistry/document.rs`: Prepare the molecular graph from an editable drawing without changing it.
 - `crates/model/src/chemistry/document/aromatic.rs`: Selected aromatic rings can change presentation without changing chemistry.
+- `crates/model/src/chemistry/document/coordination.rs`: Read the final clockwise order on the page, after layout rotations or reflections.
 - `crates/model/src/chemistry/document/output.rs`: Convert verified chemistry back to an editable drawing.
 - `crates/model/src/chemistry/document/output/fusion_hydrogens.rs`: Clear generated fusion H labels before assigning their stereobonds.
 - `crates/model/src/chemistry/mod.rs`: The reshiki-chemistry core plus the document and abbreviation adapters.
@@ -1343,7 +1361,8 @@ explains how the crates and modules fit together.
 - `crates/model/src/scene/depth_field.rs`: Depth interpolation for scene ink and view-occlusion geometry.
 - `crates/model/src/scene/graph.rs`: Atom and bond lookups by atom ID, built once per scene stage instead of scanning the whole drawing for every atom or bond.
 - `crates/model/src/scene/group_labels.rs`: Decisions made when a chemical label is placed, using its actual glyph ink.
-- `crates/model/src/scene/haptic.rs`: An explicit η⁵-Cp graph carries five donor edges for SMILES.
+- `crates/model/src/scene/haptic.rs`: Paint explicitly donated π systems at their centroids without changing the individual donor bonds in the editable molecular graph.
+- `crates/model/src/scene/haptic/pi.rs`: Recognize explicit donations by alkenes, conjugated chains and aromatic faces.
 - `crates/model/src/scene/model_preview.rs`: Keep the drawing's expensive bond and label scene while a molecular model moves.
 - `crates/model/src/scene/occlusion.rs`: Vector ink sources for chemical depth occlusion.
 - `crates/model/src/scene/performance.rs`: Opt-in release-mode measurements of how model queries grow with the drawing.

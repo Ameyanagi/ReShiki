@@ -52,7 +52,8 @@ pub enum Action {
     },
     ClearImage,
     ViewImage(Option<reshiki::pictures::Picture>),
-    Example(&'static str),
+    /// Replaces the whole prompt, from an example or assistive technology.
+    SetPrompt(String),
     Model(Option<String>),
     Menu(Option<Menu>),
     Search(String),
@@ -341,8 +342,12 @@ impl App {
                 text,
             } => return self.assistant_text_pasted(serial, epoch, text),
             Action::ClearImage => self.assistant_clear_image(),
-            Action::Example(value) => {
-                self.assistant.input = text_editor::Content::with_text(value);
+            Action::SetPrompt(value) => {
+                self.assistant.input = text_editor::Content::with_text(&value);
+                // Typing continues after the text.
+                self.assistant
+                    .input
+                    .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
             }
             Action::Replace(value) => {
                 self.assistant.replace = value && !self.assistant.preferences.local;
