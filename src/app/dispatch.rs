@@ -124,6 +124,7 @@ impl App {
             Message::Pictures(action) => return Some(self.picture_action(action)),
             Message::ContextKey(key) => return Some(self.context_key(&key)),
             Message::StyleMenu(action) => return Some(self.style_menu_action(action)),
+            Message::ColorStudio(action) => return Some(self.color_studio_action(action)),
             Message::Shortcut(action) => return Some(self.shortcut_action(action)),
             Message::AromaticDisplay => return Some(self.request_aromatic_display()),
             Message::CancelEngine(key) => self.cancel_engine_request(key),

@@ -2416,23 +2416,17 @@ async fn orbital_phase_colors_follow_theme_and_support_per_orbital_overrides() {
         ui.capture(&app, Some(&dir.join("orbitals-vesta-theme.png")));
 
         // 3. Theme Editor showing Light and Dark orbital phase controls.
-        let _ = app.update(Message::ThemeGenerator(
-            crate::app::theme_generator::Action::Open,
-        ));
-        let _ = app.update(Message::ThemeGenerator(
-            crate::app::theme_generator::Action::OrbitalPhase(
-                CanvasTheme::Dark,
-                0,
-                "#F5D656".into(),
-            ),
-        ));
-        let _ = app.update(Message::ThemeGenerator(
-            crate::app::theme_generator::Action::OrbitalPhase(
-                CanvasTheme::Dark,
-                1,
-                "#60C4E0".into(),
-            ),
-        ));
+        use crate::app::color_editor::Action::HexInput;
+        use crate::app::theme_generator::{Action as ThemeAction, Target as ThemeTarget};
+        for (phase, hex) in ["#F5D656", "#60C4E0"].into_iter().enumerate() {
+            for edit in [
+                ThemeAction::EditColor(ThemeTarget::Phase(phase)),
+                ThemeAction::Mode(CanvasTheme::Dark),
+                ThemeAction::Color(HexInput(hex.into())),
+            ] {
+                let _ = app.update(Message::ThemeGenerator(edit));
+            }
+        }
         ui.capture(&app, Some(&dir.join("theme-editor-orbital-phases.png")));
     } else {
         act(&mut app, Action::ResetPhaseColors);

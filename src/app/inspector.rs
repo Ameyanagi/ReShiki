@@ -2468,8 +2468,10 @@ impl App {
                         .size(12)
                         .padding(7),
                     panel_action("Apply", Message::ApplyBondColor),
+                    self.color_well(super::color_popover::Entry::Bond),
                 ]
-                .spacing(6),
+                .spacing(6)
+                .align_y(Alignment::Center),
             );
         if atoms.len() >= 3 {
             controls = controls.push(

@@ -35,6 +35,12 @@ pub struct State {
     themes: Vec<ThemeFile>,
     pub(super) serial: u64,
     pub(super) editor: Option<super::theme_generator::Editor>,
+    /// Drafts with unsaved edits, left by closing the editor or opening another
+    /// theme in it. Each stays until it is resumed or its theme is deleted.
+    pub(super) set_aside: Vec<super::theme_generator::Editor>,
+    /// Fail the next library writes, as a full or read-only disk does.
+    #[cfg(test)]
+    pub(super) fail_writes: bool,
 }
 pub(super) fn directory() -> Result<PathBuf, String> {
     let root = reshiki::compatibility::data_directory_location()?.path;
@@ -76,6 +82,10 @@ impl State {
         }
     }
     pub(super) fn persist(&mut self, theme: ThemeFile) -> Result<(), String> {
+        #[cfg(test)]
+        if self.fail_writes {
+            return Err("The disk is full".into());
+        }
         if !cfg!(test) {
             let dir = directory()?;
             reshiki::storage::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -87,6 +97,10 @@ impl State {
     pub(super) fn remove(&mut self, id: &str) -> Result<(), String> {
         if !self.themes.iter().any(|t| t.id == id) {
             return Err("Theme is not in the library".into());
+        }
+        #[cfg(test)]
+        if self.fail_writes {
+            return Err("The disk is full".into());
         }
         if !cfg!(test) {
             self.archive_from(&directory()?, id)?;
@@ -287,6 +301,84 @@ impl App {
                 false
             }
         }
+    }
+    /// Save an edited theme to the library, use it in the current drawing as one
+    /// Undo step, and start future drawings with it. Unlike choosing a theme,
+    /// this keeps colors the user set on individual objects. Nothing changes
+    /// unless the library file was written.
+    pub(super) fn save_theme(&mut self, theme: ThemeFile) -> bool {
+        if !self.finish_inline(true) {
+            return false;
+        }
+        let mut themed = reshiki::document::Document::default();
+        if let Err(error) = theme
+            .clone()
+            .apply(&mut themed)
+            .and_then(|()| self.theme_library.persist(theme.clone()))
+        {
+            self.status = format!("Could not save theme: {error}");
+            self.error = true;
+            return false;
+        }
+        let before = self.tab.doc.clone();
+        self.tab.doc.color_theme = themed.color_theme;
+        self.tab.doc.custom_theme = themed.custom_theme;
+        self.tab.doc.require_version(themed.version);
+        self.error = false;
+        self.changed(before);
+        self.sync_color_input();
+        if self.error {
+            return false;
+        }
+        let ThemeFile { id, name, .. } = theme;
+        let choice = ColorThemeDefault::Library { id, name };
+        self.appearance.default_color_theme = Some(choice.clone());
+        self.appearance.last_color_theme = Some(choice);
+        self.save_preference(
+            super::settings_page::Section::Appearance,
+            "default color theme",
+        );
+        true
+    }
+    /// Save hues edited from the drawing, which must still have its original
+    /// theme. A library theme is updated from its latest version, so colors
+    /// saved since the drawing took its copy stay; any other becomes a new theme.
+    /// All hues are taken, as the user saw and accepted them.
+    pub(in crate::app) fn save_edited_hues(&mut self, hues: reshiki::palette::Hues) -> bool {
+        use super::theme_generator::{fresh_id, unique_name, with_hues};
+        if hues == reshiki::palette::Hues::of(&self.tab.doc) {
+            return true;
+        }
+        let library = self.theme_library.themes();
+        let embedded = self.tab.doc.custom_theme.as_ref();
+        let latest = embedded.and_then(|theme| library.iter().find(|t| t.id == theme.id));
+        let theme = latest.cloned().unwrap_or_else(|| {
+            let mut theme = ThemeFile::capture(&self.tab.doc);
+            theme.id = fresh_id();
+            theme.name = if embedded.is_some() {
+                unique_name(&theme.name, library)
+            } else {
+                unique_name(&format!("{} · custom hues", theme.name), library)
+            };
+            theme
+        });
+        let theme = with_hues(theme, hues);
+        let (id, name) = (theme.id.clone(), theme.name.clone());
+        if !self.save_theme(theme) {
+            return false;
+        }
+        // Unsaved drafts of this theme take the new hues, or saving one later
+        // would bring the old hues back.
+        let State {
+            editor, set_aside, ..
+        } = &mut self.theme_library;
+        for draft in editor.iter_mut().chain(set_aside) {
+            draft.take_hues(&id, hues);
+        }
+        if !self.error {
+            self.status = format!("Hues saved in “{name}”");
+        }
+        true
     }
     pub(super) fn apply_color_theme(&mut self, theme: ColorTheme) {
         if !self.finish_inline(true) {

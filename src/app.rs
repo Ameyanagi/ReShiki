@@ -47,8 +47,10 @@ mod browser_fonts_tests;
 mod canvas_edit;
 mod cleanup;
 mod clipboard;
+mod color_editor;
 mod color_pick;
 mod color_popover;
+mod color_swatches;
 mod command_palette;
 mod context_menu;
 mod cycles;
@@ -246,6 +248,7 @@ pub enum Message {
     Agent(agent::Action),
     ContextMenu(context_menu::Action),
     StyleMenu(color_popover::Action),
+    ColorStudio(color_popover::StudioAction),
     ObjectToolbar(object_toolbar::Action),
     InspectorAction(inspector::Action),
     NumericTransform(numeric_transforms::Action),
@@ -583,6 +586,7 @@ pub struct App {
     tabs: tabs::State,
     context_menu: Option<context_menu::State>,
     style_menu: Option<color_popover::Menu>,
+    color_studio: color_popover::Studio,
     updates: updates::State,
     star: star_prompt::State,
     #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
@@ -841,6 +845,7 @@ impl App {
             generic: Default::default(),
             context_menu: None,
             style_menu: None,
+            color_studio: Default::default(),
             tool: Tool::Select,
             element: "C".into(),
             printing: printing::State::default(),

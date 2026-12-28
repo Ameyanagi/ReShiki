@@ -247,7 +247,7 @@ impl App {
             )
             .into()
         };
-        let mut tools = row![
+        row![
             reshiki::accessibility::select(
                 "text-style-font",
                 "Font",
@@ -325,13 +325,10 @@ impl App {
                     Script::Superscript
                 })
             ),
-            divider(),
         ]
         .spacing(4)
-        .align_y(Alignment::Center);
-        tools = tools.push(self.alignment_menu());
-        tools = tools.push(self.color_button());
-        tools.into()
+        .align_y(Alignment::Center)
+        .into()
     }
 
     // The 3D inspector needs space for all three coordinate columns.
@@ -1851,7 +1848,7 @@ impl App {
             responsive(move |size| {
                 let context_width = if self.tool.selects() && self.appearance.arrange_controls {
                     // Keep Arrange accessible alongside the font and size controls.
-                    (size.width * 0.62).clamp(280., 640.)
+                    (size.width * 0.5).clamp(280., 640.)
                 } else {
                     165.
                 };
@@ -1861,18 +1858,27 @@ impl App {
                     context_width
                 };
                 let style_width = (size.width - context_width).clamp(0., 590.);
-                // Scrolls sideways when narrow, without a bar under the fields.
+                // Scrolls sideways when narrow, with a thin bar under the fields.
                 let typography = scrollable(self.style_bar())
                     .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::hidden(),
+                        scrollable::Scrollbar::new()
+                            .width(4)
+                            .scroller_width(4)
+                            .spacing(2),
                     ))
                     .width(Length::Fill);
                 row![
                     container(self.context_row(size.width - style_width)).width(Length::Fill),
-                    row![typography, self.symbol_button()]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .width(style_width),
+                    // The menus stay outside the scrolling part, which would clip them.
+                    row![
+                        typography,
+                        self.alignment_menu(),
+                        self.color_button(),
+                        self.symbol_button()
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .width(style_width),
                 ]
                 .align_y(Alignment::Center)
                 .into()
