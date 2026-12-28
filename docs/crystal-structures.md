@@ -820,10 +820,17 @@ Save a Studio document to remember which atoms you placed with the
 adsorbate tool. Desktop **Save As** suggests a `.rsk3d` filename and
 keeps the counts in formulas such as `C6H18LuO3P`. Studio also opens and
 saves `.rsk3d.json`, the default for browser downloads. Both extensions
-use the same JSON format. Studio saves the working structure and input
-settings, including the calculation task, force threshold, step count and
-temperature. Worker commands, device preferences and local paths stay on
-this machine. Export a trajectory separately to keep every frame.
+use the same JSON format. Studio saves the working structure, input
+settings and active **Compute** method (separately from the input
+generator’s method), along with the calculation task, tolerance preset,
+force threshold, step count and temperature. Reopening restores the saved
+Compute method without starting a calculation; if that method is
+unavailable on this machine or build, Studio keeps it selected and
+disables **Run** until you set it up or choose another method. Older
+Studio files without a saved Compute method open with this machine’s
+default and show a notice in **Compute**. Worker commands, device
+preferences and local paths stay on this machine. Export a trajectory
+separately to keep every frame.
 
 When you switch between **Molecule** and **Periodic**, Studio remembers
 the input program for each mode while the tab is open. For example, if

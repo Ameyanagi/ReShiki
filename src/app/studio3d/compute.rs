@@ -322,6 +322,64 @@ impl XtbMethod {
     }
 }
 
+/// Serializable Compute method identity for `.rsk3d` files, separate from
+/// `InputConfig::method` (the quantum-chemistry input generator).
+/// Stores only the engine/method choice — never worker commands, devices or paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SavedComputeMethod {
+    Mlip(MlipModel),
+    ForceField(ForceFieldKind),
+    Xtb(XtbMethod),
+    /// A method identifier written by another build/version that this build does not recognize.
+    Unknown(String),
+}
+
+impl SavedComputeMethod {
+    pub(super) fn as_id(&self) -> &str {
+        match self {
+            Self::Mlip(model) => model.short_id(),
+            Self::ForceField(ForceFieldKind::Mmff94s) => "mmff94s",
+            Self::ForceField(ForceFieldKind::Uff) => "uff",
+            Self::Xtb(XtbMethod::Gfn2Xtb) => "gfn2-xtb",
+            Self::Xtb(XtbMethod::GfnFf) => "gfn-ff",
+            Self::Xtb(XtbMethod::GXtb) => "g-xtb",
+            Self::Unknown(id) => id.as_str(),
+        }
+    }
+
+    pub(super) fn from_id(id: &str) -> Self {
+        match id {
+            "orbmol-v2-fp16" => Self::Mlip(MlipModel::OrbMolV2Fp16),
+            "orbmol-v2" => Self::Mlip(MlipModel::OrbMolV2Fp32),
+            "orb-v3-conservative-20-omat" => Self::Mlip(MlipModel::OrbV3Omat),
+            "uma-s-1p1" => Self::Mlip(MlipModel::UmaS1p1),
+            "mace-mp-0b3" => Self::Mlip(MlipModel::MaceMp0b3),
+            "sevennet-mf-ompa" => Self::Mlip(MlipModel::SevenNetOmpa),
+            "local-preview-lj" => Self::Mlip(MlipModel::LocalDemo),
+            "custom-jsonl-stdio" => Self::Mlip(MlipModel::CustomStdio),
+            "mmff94s" => Self::ForceField(ForceFieldKind::Mmff94s),
+            "uff" => Self::ForceField(ForceFieldKind::Uff),
+            "gfn2-xtb" => Self::Xtb(XtbMethod::Gfn2Xtb),
+            "gfn-ff" => Self::Xtb(XtbMethod::GfnFf),
+            "g-xtb" => Self::Xtb(XtbMethod::GXtb),
+            other => Self::Unknown(other.to_owned()),
+        }
+    }
+}
+
+impl serde::Serialize for SavedComputeMethod {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_id())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SavedComputeMethod {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Ok(Self::from_id(&id))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComputeTask {
     SinglePoint,
@@ -414,6 +472,14 @@ pub(super) struct ComputeConfig {
     pub worker_status: String,
     pub show_protocol: bool,
     pub show_force_vectors: bool,
+    /// Preserves a saved molecular-only MLIP choice on a periodic document across sync/Undo.
+    pub(super) saved_periodic_mlip: Option<MlipModel>,
+    /// Unrecognized saved Compute method from another build/version.
+    /// Cleared as soon as the user explicitly chooses a method.
+    pub unavailable_saved_method: Option<String>,
+    /// True when an older `.rsk3d` document had no saved Compute method.
+    /// Cleared as soon as the user explicitly chooses a method.
+    pub legacy_method_unset: bool,
 }
 
 impl Default for ComputeConfig {
@@ -450,11 +516,55 @@ impl Default for ComputeConfig {
             worker_status: String::new(),
             show_protocol: false,
             show_force_vectors: false,
+            saved_periodic_mlip: None,
+            unavailable_saved_method: None,
+            legacy_method_unset: false,
         }
     }
 }
 
 impl ComputeConfig {
+    pub(super) fn saved_method(&self) -> SavedComputeMethod {
+        if let Some(id) = &self.unavailable_saved_method {
+            return SavedComputeMethod::Unknown(id.clone());
+        }
+        match self.family {
+            BackendFamily::Mlip => SavedComputeMethod::Mlip(self.mlip_model),
+            BackendFamily::ForceField => SavedComputeMethod::ForceField(self.force_field),
+            BackendFamily::Xtb => SavedComputeMethod::Xtb(self.xtb_method),
+        }
+    }
+
+    pub(super) fn apply_saved_method(&mut self, method: SavedComputeMethod, periodic: bool) {
+        self.clear_saved_method_notices();
+        self.saved_periodic_mlip = None;
+        self.worker_status.clear();
+        match method {
+            SavedComputeMethod::Mlip(model) => {
+                self.family = BackendFamily::Mlip;
+                self.set_mlip_model_for(model, periodic);
+                self.saved_periodic_mlip =
+                    (periodic && !model.supports_periodic()).then_some(model);
+            }
+            SavedComputeMethod::ForceField(ff) => {
+                self.family = BackendFamily::ForceField;
+                self.force_field = ff;
+            }
+            SavedComputeMethod::Xtb(xtb) => {
+                self.family = BackendFamily::Xtb;
+                self.xtb_method = xtb;
+            }
+            SavedComputeMethod::Unknown(id) => {
+                self.unavailable_saved_method = Some(id);
+            }
+        }
+    }
+
+    pub(super) fn clear_saved_method_notices(&mut self) {
+        self.unavailable_saved_method = None;
+        self.legacy_method_unset = false;
+    }
+
     pub(super) fn set_mlip_model_for(&mut self, model: MlipModel, periodic: bool) {
         if self.mlip_model != model {
             if self.mlip_model.is_external_worker() {
@@ -474,6 +584,7 @@ impl ComputeConfig {
         if periodic {
             if model.supports_periodic() {
                 self.periodic_mlip_model = model;
+                self.saved_periodic_mlip = None;
             }
         } else {
             self.molecular_mlip_model = model;
@@ -483,7 +594,9 @@ impl ComputeConfig {
     pub(super) fn sync_for_structure(&mut self, structure: &Structure) {
         let periodic = structure.cell.is_some();
         let target = if periodic {
-            if self.periodic_mlip_model.supports_periodic() {
+            if let Some(saved) = self.saved_periodic_mlip {
+                saved
+            } else if self.periodic_mlip_model.supports_periodic() {
                 self.periodic_mlip_model
             } else {
                 MlipModel::LocalDemo
@@ -492,6 +605,13 @@ impl ComputeConfig {
             self.molecular_mlip_model
         };
         self.set_mlip_model_for(target, periodic);
+    }
+
+    fn clean_base(&self) -> Self {
+        let mut base = self.clone();
+        base.clear_saved_method_notices();
+        base.saved_periodic_mlip = None;
+        base
     }
 
     /// Native engines in cleanup order for both free and constrained relaxation.
@@ -511,13 +631,14 @@ impl ComputeConfig {
                     && model.input_unavailability(input).is_none()
                     && model.unavailability(periodic, false).is_none()
             });
+        let base = self.clean_base();
         let mut engines = Vec::new();
         if let Some(mlip_model) = model {
             engines.push(ComputeConfig {
                 family: BackendFamily::Mlip,
                 mlip_model,
                 task: ComputeTask::GeometryOpt,
-                ..self.clone()
+                ..base.clone()
             });
         }
         if !periodic && reshiki_xtb_worker::INCLUDED {
@@ -530,7 +651,7 @@ impl ComputeConfig {
                         family: BackendFamily::Xtb,
                         xtb_method,
                         task: ComputeTask::GeometryOpt,
-                        ..self.clone()
+                        ..base.clone()
                     }),
             );
         }
@@ -539,6 +660,9 @@ impl ComputeConfig {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn native_engine_ready(&self, is_periodic: bool) -> bool {
+        if self.unavailable_saved_method.is_some() {
+            return false;
+        }
         match self.family {
             BackendFamily::ForceField => !is_periodic,
             BackendFamily::Xtb => !is_periodic && reshiki_xtb_worker::INCLUDED,
@@ -557,6 +681,9 @@ impl ComputeConfig {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn native_engine_status(&self, is_periodic: bool) -> Option<String> {
+        if self.unavailable_saved_method.is_some() {
+            return None;
+        }
         match self.family {
             BackendFamily::ForceField => {
                 Some(format!("Built-in {} (COSMolKit)", self.force_field.label()))
@@ -630,6 +757,9 @@ impl ComputeConfig {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn scan_unavailability(&self, input: EngineInput) -> Option<&'static str> {
+        if self.unavailable_saved_method.is_some() {
+            return Some(UNAVAILABLE_SAVED_METHOD_ERROR);
+        }
         if self.family == BackendFamily::Mlip && self.mlip_model.is_external_worker() {
             return Some("Relaxed scans need a built-in engine or Local Preview.");
         }
@@ -647,7 +777,8 @@ impl ComputeConfig {
     }
 
     pub(super) fn worker_is_available(&self) -> bool {
-        self.family == BackendFamily::Mlip
+        self.unavailable_saved_method.is_none()
+            && self.family == BackendFamily::Mlip
             && self.mlip_model.is_external_worker()
             && worker_command_available(&self.worker_cmd)
     }
@@ -663,6 +794,9 @@ impl ComputeConfig {
         structure: &Structure,
         force_local: bool,
     ) -> Option<&'static str> {
+        if self.unavailable_saved_method.is_some() {
+            return Some(UNAVAILABLE_SAVED_METHOD_ERROR);
+        }
         if self.task != ComputeTask::SinglePoint && has_frozen_internal(structure) {
             return Some(BROWSER_CONSTRAINT_ERROR);
         }
@@ -698,6 +832,9 @@ impl ComputeConfig {
         if structure.atoms.is_empty() {
             return Some("Add atoms or load a structure to run a calculation.");
         }
+        if self.unavailable_saved_method.is_some() {
+            return Some(UNAVAILABLE_SAVED_METHOD_ERROR);
+        }
         #[cfg(target_arch = "wasm32")]
         if let Some(reason) = self.browser_unavailability(structure, force_local) {
             return Some(reason);
@@ -728,6 +865,9 @@ impl ComputeConfig {
         is_periodic: bool,
         force_local: bool,
     ) -> Option<&'static str> {
+        if self.unavailable_saved_method.is_some() {
+            return Some(UNAVAILABLE_SAVED_METHOD_ERROR);
+        }
         if self.task == ComputeTask::Frequencies
             && (is_periodic
                 || force_local
@@ -787,6 +927,13 @@ impl ComputeConfig {
     }
 
     pub(super) fn target_engine_label(&self, structure: &Structure) -> String {
+        if let Some(saved) = &self.unavailable_saved_method {
+            return if saved.trim().is_empty() {
+                "Unavailable method".to_owned()
+            } else {
+                saved.clone()
+            };
+        }
         match self.family {
             BackendFamily::Mlip => {
                 if self.mlip_model == MlipModel::UmaS1p1 {
@@ -822,6 +969,8 @@ pub(super) fn has_frozen_internal(structure: &Structure) -> bool {
 
 const CONSTRAINT_TASK_ERROR: &str =
     "Frozen internal coordinates require Optimize atoms or a relaxed scan.";
+const UNAVAILABLE_SAVED_METHOD_ERROR: &str =
+    "Saved method is unavailable. Choose another method to run.";
 const BROWSER_MLIP_ERROR: &str = "Native MLIP and external workers run in the desktop app.";
 const WORKER_ENSEMBLE_ERROR: &str =
     "Conformers and NEB require a built-in engine or Local Preview.";
@@ -1284,7 +1433,7 @@ impl ComputeConfig {
             mlip_model: MlipModel::LocalDemo,
             task: ComputeTask::GeometryOpt,
             steps_input: max_steps.min(35).to_string(),
-            ..self.clone()
+            ..self.clean_base()
         }
     }
 }
@@ -1404,7 +1553,7 @@ pub(super) fn run_clean_cascade(
             mlip_model: config.periodic_mlip_model,
             task: ComputeTask::GeometryOpt,
             steps_input: max_steps.to_string(),
-            ..config.clone()
+            ..config.clean_base()
         };
         let result = try_run_stdio_worker_cancellable(structure, &engine, cancel_flag);
         if let Some(outcome) = try_engine("external MLIP", result)? {
@@ -1420,7 +1569,7 @@ pub(super) fn run_clean_cascade(
                 force_field: ff,
                 task: ComputeTask::GeometryOpt,
                 steps_input: max_steps.max(60).to_string(),
-                ..config.clone()
+                ..config.clean_base()
             };
             if let Ok(mut res) = run_native_forcefield(structure, &ff_cfg) {
                 res.executed_backend = ff.label().to_owned();
@@ -1979,4 +2128,46 @@ pub(super) fn native_job(
     };
 
     Ok((job, backend_tag, target_engine))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn clean_fallback_engines_clear_saved_method_markers_and_keep_original_setup() {
+    let ethanol = Structure::preset(super::Preset::Ethanol);
+    let cfg = ComputeConfig {
+        unavailable_saved_method: Some("future-method".into()),
+        legacy_method_unset: true,
+        saved_periodic_mlip: Some(MlipModel::OrbMolV2Fp16),
+        ..ComputeConfig::default()
+    };
+    assert_eq!(cfg.target_engine_label(&ethanol), "future-method");
+
+    let native = cfg.native_clean_engines(&ethanol);
+    if reshiki_xtb_worker::INCLUDED {
+        assert!(!native.is_empty());
+    }
+    let local = cfg.local_clean_config(20);
+    assert_eq!(
+        local.target_engine_label(&ethanol),
+        MlipModel::LocalDemo.label()
+    );
+    for engine in native.iter().chain(std::iter::once(&local)) {
+        assert!(engine.unavailable_saved_method.is_none());
+        assert!(!engine.legacy_method_unset);
+        assert!(engine.saved_periodic_mlip.is_none());
+        assert_ne!(engine.target_engine_label(&ethanol), "future-method");
+        assert!(
+            engine
+                .unavailability_for_structure(&ethanol, false)
+                .is_none()
+        );
+    }
+
+    assert_eq!(
+        cfg.unavailable_saved_method.as_deref(),
+        Some("future-method")
+    );
+    assert!(cfg.legacy_method_unset);
+    assert_eq!(cfg.saved_periodic_mlip, Some(MlipModel::OrbMolV2Fp16));
+    assert_eq!(cfg.target_engine_label(&ethanol), "future-method");
 }

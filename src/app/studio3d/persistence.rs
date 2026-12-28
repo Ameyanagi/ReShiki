@@ -5,7 +5,9 @@ use super::{
 };
 use super::{
     App, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio, StudioDocument,
-    TabId, compute::TrajectoryFrame, is_studio3d_path, plural,
+    TabId,
+    compute::{SavedComputeMethod, TrajectoryFrame},
+    is_studio3d_path, plural,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::app::files::watch;
@@ -102,12 +104,16 @@ pub(in crate::app) fn prepare_import(
     })))
 }
 
-/// Only the parameters used by input generation travel with a structure.
+/// Calculation and input-generation settings that travel with a `.rsk3d` file.
 /// Worker commands, device choices and local paths belong to this machine.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct InputSetup {
     input: InputConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compute_method: Option<SavedComputeMethod>,
     task: ComputeTask,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    native_tight: bool,
     fmax: String,
     steps: String,
     temperature: String,
@@ -117,7 +123,9 @@ impl InputSetup {
     pub(super) fn capture(input: &InputConfig, compute: &ComputeConfig) -> Self {
         Self {
             input: input.clone(),
+            compute_method: (!compute.legacy_method_unset).then(|| compute.saved_method()),
             task: compute.task,
+            native_tight: compute.native_tight,
             fmax: compute.fmax_input.clone(),
             steps: compute.steps_input.clone(),
             temperature: compute.temp_k_input.clone(),
@@ -125,8 +133,11 @@ impl InputSetup {
     }
 
     pub(super) fn matches(&self, input: &InputConfig, compute: &ComputeConfig) -> bool {
+        let method = (!compute.legacy_method_unset).then(|| compute.saved_method());
         &self.input == input
+            && self.compute_method == method
             && self.task == compute.task
+            && self.native_tight == compute.native_tight
             && self.fmax == compute.fmax_input
             && self.steps == compute.steps_input
             && self.temperature == compute.temp_k_input
@@ -169,14 +180,22 @@ impl StudioDocument {
         studio.look = self.look;
         studio.show_cell = self.show_cell;
         studio.show_polyhedra = self.show_polyhedra;
+        let periodic = studio.structure.cell.is_some();
+        let mut has_saved_method = false;
         if let Some(setup) = self.setup {
             studio.input = setup.input;
+            if let Some(method) = setup.compute_method {
+                studio.compute.apply_saved_method(method, periodic);
+                has_saved_method = true;
+            }
             studio.compute.task = setup.task;
+            studio.compute.native_tight = setup.native_tight;
             studio.compute.fmax_input = setup.fmax;
             studio.compute.steps_input = setup.steps;
             studio.compute.temp_k_input = setup.temperature;
-            studio.mark_saved();
         }
+        studio.compute.legacy_method_unset = !has_saved_method;
+        studio.mark_saved();
         studio
     }
 }
@@ -204,7 +223,15 @@ impl App {
         source: Option<&std::path::Path>,
         original: reshiki::recovery::Source,
     ) {
+        let stripped_blank_recovery = source.is_none()
+            && doc.setup.is_none()
+            && doc.structure.atoms.is_empty()
+            && doc.structure.cell.is_none();
         let mut studio = doc.into_studio();
+        if stripped_blank_recovery {
+            studio.compute.legacy_method_unset = false;
+            studio.mark_saved();
+        }
         // Recovered unsaved work must remain dirty until explicitly saved.
         studio.saved_state_id = 0;
         studio.recovered_name = source
@@ -1886,5 +1913,570 @@ Lattice="5 0 0 0 5 0 0 0 5"
                 .unwrap();
             assert_eq!(text, file.text);
         }
+    }
+
+    #[test]
+    fn ferrocene_xtb_methods_mark_dirty_save_distinct_files_and_reopen_without_running() {
+        use super::super::compute::{BackendFamily, XtbMethod};
+
+        let ferrocene = include_bytes!("../../../tests/fixtures/xtb/ferrocene.xyz");
+        let imported = prepare_import("ferrocene.xyz".into(), ferrocene.as_slice()).unwrap();
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab.id;
+        let _ = app.studio3d_action(Action::ImportedFile(tab, Ok(Some(imported))));
+
+        // Select Compute → xTB → GFN2-xTB single point and save.
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Compute));
+        let _ = app.studio3d_action(Action::SetBackendFamily(BackendFamily::Xtb));
+        let _ = app.studio3d_action(Action::SetXtbMethod(XtbMethod::Gfn2Xtb));
+        let _ = app.studio3d_action(Action::SetComputeTask(ComputeTask::SinglePoint));
+        assert!(app.dirty());
+        assert!(app.tab.shown_dirty());
+
+        let gfn2_json = {
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            StudioDocument::from_studio(studio)
+                .to_json_pretty()
+                .unwrap()
+        };
+        let state_id = app.tab.studio3d.as_ref().unwrap().state_id;
+        let _ = app.prepare_studio3d_save();
+        #[cfg(not(target_arch = "wasm32"))]
+        let save_result = Ok(Some((
+            PathBuf::from("ferrocene-gfn2.rsk3d"),
+            watch::Fingerprint::exact(gfn2_json.as_bytes()),
+        )));
+        #[cfg(target_arch = "wasm32")]
+        let save_result = Ok(None);
+        let _ = app.finish_studio3d_save(tab, state_id, save_result);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert!(!app.dirty());
+            assert!(!app.tab.shown_dirty());
+        }
+        #[cfg(target_arch = "wasm32")]
+        app.tab.studio3d.as_mut().unwrap().mark_saved();
+
+        // Change only from GFN2-xTB to g-xTB and Save As.
+        let revision = app.tab.revision;
+        let _ = app.studio3d_action(Action::SetXtbMethod(XtbMethod::GXtb));
+        assert!(app.dirty(), "changing only the xTB method must mark dirty");
+        assert!(app.tab.shown_dirty());
+        assert_ne!(app.tab.revision, revision);
+
+        let gxtb_json = {
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            StudioDocument::from_studio(studio)
+                .to_json_pretty()
+                .unwrap()
+        };
+        assert_ne!(gfn2_json, gxtb_json);
+        let gfn2_value: serde_json::Value = serde_json::from_str(&gfn2_json).unwrap();
+        let gxtb_value: serde_json::Value = serde_json::from_str(&gxtb_json).unwrap();
+        assert_eq!(gfn2_value["setup"]["compute_method"], "gfn2-xtb");
+        assert_eq!(gxtb_value["setup"]["compute_method"], "g-xtb");
+        assert_eq!(gfn2_value["setup"]["task"], "SinglePoint");
+        assert_eq!(gxtb_value["setup"]["task"], "SinglePoint");
+        // Input generator method remains separate and untouched.
+        assert_eq!(
+            gfn2_value["setup"]["input"]["method"],
+            gxtb_value["setup"]["input"]["method"]
+        );
+
+        // Reverting back to GFN2-xTB restores clean state before saving the g-xTB copy.
+        let _ = app.studio3d_action(Action::SetXtbMethod(XtbMethod::Gfn2Xtb));
+        assert!(!app.dirty());
+        assert!(!app.tab.shown_dirty());
+
+        // Reopen both saved files and verify exact method restoration with no auto-calculation.
+        for (name, json, expected) in [
+            ("ferrocene-gfn2.rsk3d", gfn2_json, XtbMethod::Gfn2Xtb),
+            ("ferrocene-gxtb.rsk3d", gxtb_json, XtbMethod::GXtb),
+        ] {
+            let (mut reopened, _) = App::new();
+            assert!(
+                reopened
+                    .open_studio3d_from_file(PathBuf::from(name), json)
+                    .is_some()
+            );
+            let studio = reopened.tab.studio3d.as_ref().unwrap();
+            assert_eq!(studio.compute.family, BackendFamily::Xtb);
+            assert_eq!(studio.compute.xtb_method, expected);
+            assert_eq!(studio.compute.task, ComputeTask::SinglePoint);
+            assert!(!studio.compute.legacy_method_unset);
+            assert!(studio.compute.unavailable_saved_method.is_none());
+            assert!(!reopened.dirty());
+            assert!(!studio.compute_job.running());
+            assert!(studio.compute_result.is_none());
+        }
+    }
+
+    #[test]
+    fn builtin_compute_methods_round_trip_without_machine_settings_and_track_dirty() {
+        use super::super::compute::{BackendFamily, Device, ForceFieldKind, MlipModel, XtbMethod};
+        use crate::appearance::MlipDevicePref;
+
+        let cases = [
+            SavedComputeMethod::Mlip(MlipModel::LocalDemo),
+            SavedComputeMethod::Mlip(MlipModel::OrbMolV2Fp16),
+            SavedComputeMethod::Mlip(MlipModel::OrbMolV2Fp32),
+            SavedComputeMethod::Mlip(MlipModel::OrbV3Omat),
+            SavedComputeMethod::ForceField(ForceFieldKind::Mmff94s),
+            SavedComputeMethod::ForceField(ForceFieldKind::Uff),
+            SavedComputeMethod::Xtb(XtbMethod::Gfn2Xtb),
+            SavedComputeMethod::Xtb(XtbMethod::GfnFf),
+            SavedComputeMethod::Xtb(XtbMethod::GXtb),
+        ];
+        for method in cases {
+            let mut studio =
+                Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+            studio.input.format = InputFormat::Orca;
+            studio.input.method = "PBE0".into();
+            studio.compute.apply_saved_method(method.clone(), false);
+            studio.compute.native_tight = true;
+            studio.compute.device = Device::Metal;
+            studio.compute.native_device = MlipDevicePref::Gpu;
+            studio.compute.worker_cmd = "/private/machine/worker --gpu".into();
+            studio
+                .compute
+                .worker_commands
+                .insert(MlipModel::UmaS1p1, "/private/uma/path".into());
+
+            let json = StudioDocument::from_studio(&studio)
+                .to_json_pretty()
+                .unwrap();
+            for forbidden in [
+                "/private/machine/worker",
+                "/private/uma/path",
+                "\"Metal\"",
+                "\"Gpu\"",
+                "worker_cmd",
+                "native_device",
+            ] {
+                assert!(
+                    !json.contains(forbidden),
+                    "saved file leaked machine setting {forbidden}: {json}"
+                );
+            }
+
+            let opened = StudioDocument::from_json(&json).unwrap().into_studio();
+            assert_eq!(opened.compute.saved_method(), method);
+            assert!(opened.compute.native_tight);
+            assert_eq!(opened.input.format, InputFormat::Orca);
+            assert_eq!(opened.input.method, "PBE0");
+            assert_eq!(opened.compute.device, Device::Auto);
+            assert_eq!(opened.compute.native_device, MlipDevicePref::Auto);
+            assert!(!opened.compute.worker_cmd.contains("/private"));
+            assert!(opened.compute.worker_commands.is_empty());
+            assert!(!opened.compute.legacy_method_unset);
+            assert!(!opened.is_dirty());
+        }
+
+        // Verify dirty/clean behavior for method vs machine-local actions.
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let _ = app.studio3d_action(Action::SetBackendFamily(BackendFamily::ForceField));
+        let _ = app.studio3d_action(Action::SetForceField(ForceFieldKind::Mmff94s));
+        app.tab.studio3d.as_mut().unwrap().mark_saved();
+        app.tab.forget_unsaved();
+        assert!(!app.dirty());
+
+        // Machine-local settings never mark the document dirty.
+        for local_action in [
+            Action::SetDevice(Device::Cuda),
+            Action::SetNativeDevice(MlipDevicePref::Cpu),
+            Action::SetWorkerCmd("/private/worker".into()),
+        ] {
+            let _ = app.studio3d_action(local_action);
+            assert!(!app.dirty());
+        }
+
+        // Compute method & tolerance edits mark dirty and revert cleanly.
+        for (edit, revert) in [
+            (
+                Action::SetForceField(ForceFieldKind::Uff),
+                Action::SetForceField(ForceFieldKind::Mmff94s),
+            ),
+            (Action::SetNativeTight(true), Action::SetNativeTight(false)),
+            (
+                Action::SetBackendFamily(BackendFamily::Xtb),
+                Action::SetBackendFamily(BackendFamily::ForceField),
+            ),
+            (
+                Action::SetupMlipWorker(MlipModel::CustomStdio),
+                Action::SetBackendFamily(BackendFamily::ForceField),
+            ),
+        ] {
+            let rev = app.tab.revision;
+            let _ = app.studio3d_action(edit);
+            assert!(app.dirty());
+            assert!(app.tab.shown_dirty());
+            assert_ne!(app.tab.revision, rev);
+            let _ = app.studio3d_action(revert);
+            assert!(!app.dirty());
+            assert!(!app.tab.shown_dirty());
+        }
+    }
+
+    #[test]
+    fn older_studio_documents_open_clean_without_inferring_compute_method_from_input() {
+        use super::super::compute::{BackendFamily, XtbMethod};
+
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        studio.input.format = InputFormat::Orca;
+        studio.input.method = "r2SCAN-3c".into();
+        studio.compute.task = ComputeTask::SinglePoint;
+        studio.compute.steps_input = "77".into();
+        let json = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+
+        // Older v1 file with `setup`, but before `compute_method` existed.
+        let mut old_with_setup: serde_json::Value = serde_json::from_str(&json).unwrap();
+        old_with_setup["setup"]
+            .as_object_mut()
+            .unwrap()
+            .remove("compute_method");
+        let default_compute = ComputeConfig::default();
+
+        let (mut app, _) = App::new();
+        assert!(
+            app.open_studio3d_from_file(
+                PathBuf::from("legacy-setup.rsk3d"),
+                old_with_setup.to_string(),
+            )
+            .is_some()
+        );
+        {
+            let opened = app.tab.studio3d.as_ref().unwrap();
+            assert!(!app.dirty());
+            assert_eq!(opened.input.format, InputFormat::Orca);
+            assert_eq!(opened.input.method, "r2SCAN-3c");
+            assert_eq!(opened.compute.task, ComputeTask::SinglePoint);
+            assert_eq!(opened.compute.steps_input, "77");
+            assert_eq!(opened.compute.family, default_compute.family);
+            assert_eq!(opened.compute.mlip_model, default_compute.mlip_model);
+            assert!(opened.compute.legacy_method_unset);
+            assert!(opened.compute.unavailable_saved_method.is_none());
+            assert!(!opened.compute_job.running());
+        }
+
+        // Explicitly choosing a method clears the legacy notice and marks dirty.
+        let _ = app.studio3d_action(Action::SetMlipModel(default_compute.mlip_model));
+        assert!(app.dirty());
+        assert!(
+            !app.tab
+                .studio3d
+                .as_ref()
+                .unwrap()
+                .compute
+                .legacy_method_unset
+        );
+        let saved = StudioDocument::from_studio(app.tab.studio3d.as_ref().unwrap())
+            .to_json_pretty()
+            .unwrap();
+        assert!(saved.contains("\"compute_method\""));
+
+        // Older v1 files without `setup` (populated or empty) still show the legacy notice
+        // and omit `compute_method` on resave, while new empty tabs stay unaffected.
+        for structure in [Structure::preset(Preset::Ethanol), Structure::empty()] {
+            let base = Studio::new(None, structure, None, None, [1; 3]);
+            let mut old: serde_json::Value =
+                serde_json::from_str(&StudioDocument::from_studio(&base).to_json_pretty().unwrap())
+                    .unwrap();
+            old.as_object_mut().unwrap().remove("setup");
+            let opened = StudioDocument::from_json(&old.to_string())
+                .unwrap()
+                .into_studio();
+            assert!(!opened.is_dirty() && opened.compute.legacy_method_unset);
+            assert_eq!(opened.compute.family, default_compute.family);
+            assert_eq!(opened.compute.mlip_model, default_compute.mlip_model);
+            let resaved = StudioDocument::from_studio(&opened)
+                .to_json_pretty()
+                .unwrap();
+            assert!(!resaved.contains("\"compute_method\""));
+        }
+        assert!(
+            !Studio::new(None, Structure::empty(), None, None, [1; 3])
+                .compute
+                .legacy_method_unset
+        );
+
+        // Switching to xTB on a legacy file clears the legacy notice and marks dirty.
+        let (mut app2, _) = App::new();
+        let _ = app2.open_studio3d_from_file(
+            PathBuf::from("legacy-xtb.rsk3d"),
+            old_with_setup.to_string(),
+        );
+        let _ = app2.studio3d_action(Action::SetBackendFamily(BackendFamily::Xtb));
+        let _ = app2.studio3d_action(Action::SetXtbMethod(XtbMethod::GXtb));
+        assert!(app2.dirty());
+        assert!(
+            !app2
+                .tab
+                .studio3d
+                .as_ref()
+                .unwrap()
+                .compute
+                .legacy_method_unset
+        );
+    }
+
+    #[test]
+    fn unavailable_saved_compute_methods_stay_selected_block_run_and_require_explicit_choice() {
+        use super::super::compute::{BackendFamily, Device, ForceFieldKind, MlipModel, XtbMethod};
+
+        let base = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let base_json = StudioDocument::from_studio(&base).to_json_pretty().unwrap();
+
+        // 1. Unknown method identifier from another build/version.
+        let mut unknown: serde_json::Value = serde_json::from_str(&base_json).unwrap();
+        unknown["setup"]["compute_method"] = serde_json::json!("future-xtb-v9");
+        let (mut app, _) = App::new();
+        assert!(
+            app.open_studio3d_from_file(PathBuf::from("future.rsk3d"), unknown.to_string())
+                .is_some()
+        );
+        {
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert!(!app.dirty() && !studio.compute.legacy_method_unset);
+            assert_eq!(
+                studio.compute.unavailable_saved_method.as_deref(),
+                Some("future-xtb-v9")
+            );
+            assert!(
+                studio
+                    .compute
+                    .browser_unavailability(&studio.structure, false)
+                    .is_some()
+            );
+        }
+        for run_action in [Action::RunCompute, Action::RunLocalPreview] {
+            let _ = app.studio3d_action(run_action);
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert!(!studio.compute_job.running());
+            assert!(studio.status.contains("unavailable"), "{}", studio.status);
+        }
+        let _ = app.studio3d_action(Action::SetMlipModel(MlipModel::LocalDemo));
+        {
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert!(app.dirty() && studio.compute.unavailable_saved_method.is_none());
+            assert!(
+                studio
+                    .compute
+                    .unavailability_for_structure(&studio.structure, false)
+                    .is_none()
+            );
+        }
+
+        // 2. External worker keeps model identity without leaking commands/devices and blocks Run.
+        let mut custom = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        custom
+            .compute
+            .set_mlip_model_for(MlipModel::CustomStdio, false);
+        custom.compute.worker_cmd = "/private/custom-worker --flag".into();
+        custom.compute.device = Device::Cuda;
+        let custom_json = StudioDocument::from_studio(&custom)
+            .to_json_pretty()
+            .unwrap();
+        assert!(
+            !custom_json.contains("/private/custom-worker") && !custom_json.contains("\"Cuda\"")
+        );
+        let (mut app, _) = App::new();
+        app.open_studio3d_from_file(PathBuf::from("custom.rsk3d"), custom_json);
+        let _ = app.studio3d_action(Action::RunCompute);
+        {
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(studio.compute.family, BackendFamily::Mlip);
+            assert_eq!(studio.compute.mlip_model, MlipModel::CustomStdio);
+            assert!(studio.compute.worker_cmd.is_empty() && studio.compute.device == Device::Auto);
+            assert!(!studio.compute_job.running());
+        }
+
+        // 3. Incompatible built-in engines on a periodic document stay selected across
+        // sync edits (PackSolvent) and Undo, without silently switching to Local Preview.
+        let mut boxed = Structure::preset(Preset::Ethanol);
+        boxed.enable_default_cell();
+        for (method, family) in [
+            (SavedComputeMethod::Xtb(XtbMethod::GXtb), BackendFamily::Xtb),
+            (
+                SavedComputeMethod::ForceField(ForceFieldKind::Mmff94s),
+                BackendFamily::ForceField,
+            ),
+            (
+                SavedComputeMethod::Mlip(MlipModel::OrbMolV2Fp16),
+                BackendFamily::Mlip,
+            ),
+        ] {
+            let mut periodic = Studio::new(None, boxed.clone(), None, None, [1; 3]);
+            periodic.compute.apply_saved_method(method.clone(), true);
+            periodic.compute.task = ComputeTask::SinglePoint;
+            let json = StudioDocument::from_studio(&periodic)
+                .to_json_pretty()
+                .unwrap();
+            let (mut app, _) = App::new();
+            app.open_studio3d_from_file(PathBuf::from("periodic.rsk3d"), json);
+            let initial_atoms = app.tab.studio3d.as_ref().unwrap().structure.atoms.len();
+            let _ = app.studio3d_action(Action::RunCompute);
+            assert!(!app.tab.studio3d.as_ref().unwrap().compute_job.running());
+            if family == BackendFamily::Mlip {
+                // Reselecting ML Potential (directly or after switching away and back)
+                // without choosing another model must still preserve the saved selection.
+                let _ = app.studio3d_action(Action::SetBackendFamily(BackendFamily::Mlip));
+                let _ = app.studio3d_action(Action::SetBackendFamily(BackendFamily::ForceField));
+                let _ = app.studio3d_action(Action::SetBackendFamily(BackendFamily::Mlip));
+            }
+            let _ = app.studio3d_action(Action::SetSolventCount("1".into()));
+            let _ = app.studio3d_action(Action::PackSolvent);
+            {
+                let studio = app.tab.studio3d.as_ref().unwrap();
+                assert!(
+                    studio.structure.atoms.len() > initial_atoms,
+                    "{}",
+                    studio.status
+                );
+                assert_eq!(studio.compute.family, family);
+                assert_eq!(studio.compute.saved_method(), method);
+            }
+            let _ = app.studio3d_action(Action::Undo);
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(studio.structure.atoms.len(), initial_atoms);
+            assert_eq!(studio.compute.family, family);
+            assert_eq!(studio.compute.saved_method(), method);
+            assert!(!app.dirty());
+            let _ = app.studio3d_action(Action::RunCompute);
+            assert!(!app.tab.studio3d.as_ref().unwrap().compute_job.running());
+        }
+
+        // 4. Charged molecule with Orb-v3 OMat and browser unavailability checks.
+        let mut charged = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        charged.structure.atoms[0].charge = 1;
+        charged
+            .compute
+            .apply_saved_method(SavedComputeMethod::Mlip(MlipModel::OrbV3Omat), false);
+        charged.compute.task = ComputeTask::SinglePoint;
+        let charged_json = StudioDocument::from_studio(&charged)
+            .to_json_pretty()
+            .unwrap();
+        let (mut app, _) = App::new();
+        app.open_studio3d_from_file(PathBuf::from("charged-omat.rsk3d"), charged_json);
+        let _ = app.studio3d_action(Action::RunCompute);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.compute.mlip_model, MlipModel::OrbV3Omat);
+        assert!(!studio.compute_job.running());
+
+        for method in [
+            SavedComputeMethod::Xtb(XtbMethod::GXtb),
+            SavedComputeMethod::ForceField(ForceFieldKind::Uff),
+            SavedComputeMethod::Mlip(MlipModel::OrbMolV2Fp16),
+        ] {
+            let mut s = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+            s.compute.apply_saved_method(method, false);
+            assert!(
+                s.compute
+                    .browser_unavailability(&s.structure, false)
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_preserves_compute_method_edits_on_an_empty_canvas() {
+        use super::super::compute::{BackendFamily, XtbMethod};
+        use crate::app::recovery_manager::test_draft;
+
+        let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+        studio
+            .compute
+            .apply_saved_method(SavedComputeMethod::Xtb(XtbMethod::GXtb), false);
+        assert!(studio.is_dirty());
+        let (_dir, offer) = test_draft(reshiki::recovery::Snapshot {
+            document: Default::default(),
+            source: None,
+            saved_at: 300,
+            studio3d_json: studio.to_recovery_json(),
+        });
+        assert!(!offer.blank);
+        let (mut app, _) = App::new();
+        crate::app::recovery_manager::restore_test_draft(&mut app, offer);
+        let recovered = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(recovered.compute.family, BackendFamily::Xtb);
+        assert_eq!(recovered.compute.xtb_method, XtbMethod::GXtb);
+        assert!(app.dirty());
+    }
+
+    #[test]
+    fn cleared_modern_recovery_keeps_compute_method_while_blank_untitled_filters() {
+        use crate::app::recovery_manager::test_draft;
+
+        // 1. Saved modern file whose atoms are all deleted before a crash is offered
+        // by recovery (source.is_some()) and must not turn into a legacy document.
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        studio.saved_path = Some(PathBuf::from("modern.rsk3d"));
+        studio.structure.atoms.clear();
+        studio.structure.bonds.clear();
+        let (_dir, offer) = test_draft(reshiki::recovery::Snapshot {
+            document: Default::default(),
+            source: Some(PathBuf::from("modern.rsk3d")),
+            saved_at: 300,
+            studio3d_json: studio.to_recovery_json(),
+        });
+        assert!(!offer.blank);
+        let (mut app, _) = App::new();
+        crate::app::recovery_manager::restore_test_draft(&mut app, offer);
+        let recovered = app.tab.studio3d.as_ref().unwrap();
+        assert!(app.dirty() && !recovered.compute.legacy_method_unset);
+        let resaved = StudioDocument::from_studio(recovered)
+            .to_json_pretty()
+            .unwrap();
+        assert!(resaved.contains("\"compute_method\""));
+
+        // 2. Blank untitled canvas still omits `setup` so discovery filters it as blank,
+        // and even if restored directly does not claim to be a legacy file.
+        let blank_untitled = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+        let (_dir, offer) = test_draft(reshiki::recovery::Snapshot {
+            document: Default::default(),
+            source: None,
+            saved_at: 300,
+            studio3d_json: blank_untitled.to_recovery_json(),
+        });
+        assert!(offer.blank);
+        let (mut app, _) = App::new();
+        crate::app::recovery_manager::restore_test_draft(&mut app, offer);
+        let recovered = app.tab.studio3d.as_ref().unwrap();
+        assert!(app.dirty() && !recovered.compute.legacy_method_unset);
+        let resaved = StudioDocument::from_studio(recovered)
+            .to_json_pretty()
+            .unwrap();
+        assert!(resaved.contains("\"compute_method\""));
+
+        // 3. True setup-less legacy draft with content still reports legacy_method_unset.
+        let populated = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let mut legacy: serde_json::Value = serde_json::from_str(
+            &StudioDocument::from_studio(&populated)
+                .to_json_pretty()
+                .unwrap(),
+        )
+        .unwrap();
+        legacy.as_object_mut().unwrap().remove("setup");
+        let (_dir, offer) = test_draft(reshiki::recovery::Snapshot {
+            document: Default::default(),
+            source: None,
+            saved_at: 300,
+            studio3d_json: Some(legacy.to_string()),
+        });
+        assert!(!offer.blank);
+        let (mut app, _) = App::new();
+        crate::app::recovery_manager::restore_test_draft(&mut app, offer);
+        assert!(
+            app.tab
+                .studio3d
+                .as_ref()
+                .unwrap()
+                .compute
+                .legacy_method_unset
+        );
     }
 }

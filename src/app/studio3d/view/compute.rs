@@ -341,7 +341,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
 
     let family_track = container(
         row(BackendFamily::ALL.map(|fam| {
-            let selected = cfg.family == fam;
+            let selected = cfg.unavailable_saved_method.is_none() && cfg.family == fam;
             let reason = fam.unavailability(is_periodic).or_else(|| {
                 (fam == BackendFamily::Xtb
                     && XtbMethod::ALL
@@ -372,38 +372,57 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
     .padding(3)
     .style(segment_track);
 
-    let engine_picker: Element<'_, Action> = match cfg.family {
-        BackendFamily::Mlip => {
-            let scope = studio.viewport_scope();
-            let model = cfg.mlip_model;
-            mlip_picker(studio, mlip)
-                .map(move |input| Action::MlipInput(scope, model, Box::new(input)))
+    let engine_picker: Element<'_, Action> = if let Some(saved) = &cfg.unavailable_saved_method {
+        let note = if saved.trim().is_empty() {
+            "Saved Compute method is not available in this build. Choose a method above before running."
+                .to_owned()
+        } else {
+            format!(
+                "Saved Compute method `{saved}` is not available in this build. Choose a method above before running."
+            )
+        };
+        container(reshiki::accessibility::static_text(
+            "studio3d-unavailable-saved-method",
+            note.clone(),
+            text(note).size(11).style(muted_text),
+        ))
+        .width(Length::Fill)
+        .padding([6, 8])
+        .style(amber_notice_surface)
+        .into()
+    } else {
+        match cfg.family {
+            BackendFamily::Mlip => {
+                let scope = studio.viewport_scope();
+                let model = cfg.mlip_model;
+                mlip_picker(studio, mlip)
+                    .map(move |input| Action::MlipInput(scope, model, Box::new(input)))
+            }
+            BackendFamily::ForceField => segmented_with_reasons(
+                [ForceFieldKind::Mmff94s, ForceFieldKind::Uff].map(|ff| {
+                    (
+                        ff.label(),
+                        cfg.force_field == ff,
+                        Action::SetForceField(ff),
+                        BackendFamily::ForceField.unavailability(is_periodic),
+                    )
+                }),
+                Length::Fill,
+            ),
+            BackendFamily::Xtb => segmented_with_reasons(
+                XtbMethod::ALL.map(|method| {
+                    (
+                        method.label(),
+                        cfg.xtb_method == method,
+                        Action::SetXtbMethod(method),
+                        method
+                            .input_unavailability(input)
+                            .or_else(|| BackendFamily::Xtb.unavailability(is_periodic)),
+                    )
+                }),
+                Length::Fill,
+            ),
         }
-        BackendFamily::ForceField => segmented_pair_fill(
-            (
-                ForceFieldKind::Mmff94s.label(),
-                cfg.force_field == ForceFieldKind::Mmff94s,
-                Action::SetForceField(ForceFieldKind::Mmff94s),
-            ),
-            (
-                ForceFieldKind::Uff.label(),
-                cfg.force_field == ForceFieldKind::Uff,
-                Action::SetForceField(ForceFieldKind::Uff),
-            ),
-        ),
-        BackendFamily::Xtb => segmented_with_reasons(
-            XtbMethod::ALL.map(|method| {
-                (
-                    method.label(),
-                    cfg.xtb_method == method,
-                    Action::SetXtbMethod(method),
-                    method
-                        .input_unavailability(input)
-                        .or_else(|| BackendFamily::Xtb.unavailability(is_periodic)),
-                )
-            }),
-            Length::Fill,
-        ),
     };
 
     let task_section = column![
@@ -460,8 +479,22 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             || (native_ready && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb)));
 
     let mut engine_card = column![family_track, engine_picker].spacing(7);
-    if (cfg.family == BackendFamily::Xtb
-        || cfg.family == BackendFamily::Mlip && cfg.mlip_model.is_native_mlip())
+    if cfg.legacy_method_unset && cfg.unavailable_saved_method.is_none() {
+        let note = "This older file did not save a Compute method. Using this machine's default until you choose one.";
+        engine_card = engine_card.push(
+            container(reshiki::accessibility::static_text(
+                "studio3d-legacy-compute-method",
+                note,
+                text(note).size(10.5).style(muted_text),
+            ))
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(notice_surface),
+        );
+    }
+    if cfg.unavailable_saved_method.is_none()
+        && (cfg.family == BackendFamily::Xtb
+            || cfg.family == BackendFamily::Mlip && cfg.mlip_model.is_native_mlip())
         && !studio.structure.atoms.is_empty()
     {
         let charge = input.charge;
@@ -649,7 +682,9 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             .spacing(6),
         );
     } else {
-        let preview = cfg.family == BackendFamily::Mlip && cfg.mlip_model == MlipModel::LocalDemo;
+        let preview = cfg.unavailable_saved_method.is_none()
+            && cfg.family == BackendFamily::Mlip
+            && cfg.mlip_model == MlipModel::LocalDemo;
         let (engine, action) = if preview {
             ("Local Preview".to_owned(), Action::RunLocalPreview)
         } else {

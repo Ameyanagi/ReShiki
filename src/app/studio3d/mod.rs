@@ -900,18 +900,18 @@ impl Studio {
     pub(super) fn recovery_snapshot(&self) -> Box<StudioDocument> {
         // Recovery must retain unwrapped edits even when a normal save is blocked.
         let mut doc = StudioDocument::from_studio(self);
-        // Discovery can recognize an untouched canvas without knowing the
-        // application's calculation defaults. Files always keep the setup.
-        if doc.structure.atoms.is_empty()
+        // Discovery filters only blank untitled drafts (`source.is_none()`).
+        // Keep `setup` on saved documents so recovering a cleared modern file
+        // is not mistaken for a setup-less legacy document.
+        if self.saved_path.is_none()
+            && doc.structure.atoms.is_empty()
             && doc.structure.cell.is_none()
             && doc.render_style == RenderStyle::default()
             && doc.look == Look::default()
         {
-            static DEFAULT_SETUP: std::sync::LazyLock<InputSetup> =
-                std::sync::LazyLock::new(|| {
-                    InputSetup::capture(&InputConfig::default(), &ComputeConfig::default())
-                });
-            if DEFAULT_SETUP.matches(&self.input, &self.compute) {
+            let default_setup =
+                InputSetup::capture(&InputConfig::default(), &ComputeConfig::default());
+            if default_setup.matches(&self.input, &self.compute) {
                 doc.setup = None;
             }
         }
@@ -2824,6 +2824,7 @@ impl App {
                     source.repeat,
                 );
                 path.compute = source.compute.clone();
+                path.compute.legacy_method_unset = false;
                 path.compute.sync_for_structure(&path.structure);
                 path.neb_images_input.clone_from(&source.neb_images_input);
                 path.neb_reactant = Some(reactant);
@@ -3150,10 +3151,12 @@ impl App {
                 Task::none()
             }
             Action::SetupMlipWorker(_) => {
-                let Some(studio) = &mut self.tab.studio3d else {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    handle_studio_local_action(studio, action);
+                } else {
                     return Task::none();
-                };
-                handle_studio_local_action(studio, action);
+                }
+                self.finish_studio_change(true);
                 // The picker button is gone. Reveal and focus the replacement
                 // field so Select All and Delete stay inside the command.
                 iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
@@ -3516,6 +3519,11 @@ impl App {
                         | Action::Undo
                         | Action::Redo
                         | Action::SetDirectCoords(_)
+                        | Action::SetBackendFamily(_)
+                        | Action::SetMlipModel(_)
+                        | Action::SetForceField(_)
+                        | Action::SetXtbMethod(_)
+                        | Action::SetNativeTight(_)
                         | Action::SetComputeTask(_)
                         | Action::SetFmaxInput(_)
                         | Action::SetStepsInput(_)
@@ -5159,6 +5167,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if studio.compute.family != fam {
                 studio.clear_worker_status();
             }
+            studio.compute.clear_saved_method_notices();
             studio.compute.family = fam;
         }
         Action::ToggleMlipModels => studio.mlip_models_open = !studio.mlip_models_open,
@@ -5166,11 +5175,21 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if studio.compute.mlip_model != model || matches!(action, Action::SetupMlipWorker(_)) {
                 studio.clear_worker_status();
             }
+            studio.compute.clear_saved_method_notices();
+            studio.compute.family = BackendFamily::Mlip;
             let is_periodic = studio.structure.cell.is_some();
             studio.compute.set_mlip_model_for(model, is_periodic);
         }
-        Action::SetForceField(ff) => studio.compute.force_field = ff,
-        Action::SetXtbMethod(m) => studio.compute.xtb_method = m,
+        Action::SetForceField(ff) => {
+            studio.compute.clear_saved_method_notices();
+            studio.compute.family = BackendFamily::ForceField;
+            studio.compute.force_field = ff;
+        }
+        Action::SetXtbMethod(m) => {
+            studio.compute.clear_saved_method_notices();
+            studio.compute.family = BackendFamily::Xtb;
+            studio.compute.xtb_method = m;
+        }
         Action::SetComputeTask(task) => studio.compute.task = task,
         Action::SetDevice(dev) => studio.compute.device = dev,
         Action::SetNativeDevice(dev) => studio.compute.native_device = dev,
