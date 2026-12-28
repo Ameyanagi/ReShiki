@@ -1,0 +1,12 @@
+example	smiles
+palladium-phosphines	[Pd](<-P(c1ccccc1)(c1ccccc1)c1ccccc1)(<-P(c1ccccc1)(c1ccccc1)c1ccccc1)(<-P(c1ccccc1)(c1ccccc1)c1ccccc1)<-P(c1ccccc1)(c1ccccc1)c1ccccc1
+grubbs-ii	Cl[Ru](Cl)(=Cc1ccccc1)(<-P(C1CCCCC1)(C1CCCCC1)C1CCCCC1)=C1N(c2c(C)cc(C)cc2C)CCN1c2c(C)cc(C)cc2C
+cis-palladium	Cl[Pd@SP1](Cl)(N)N
+ruthenium-hydrides	[Ru+3]1234567(<-[c-]9(C)c->1(C)c->2(C)c->3(C)c->49C)<-[H-]->[Ru+3]1234(<-[c-]9(C)c->1(C)c->2(C)c->3(C)c->49C)(<-[H-]->5)(<-[H-]->6)<-[H-]->7
+cobalt-carbonyl	[Co]12([Co](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]->1#[O+])<-[C-]->2#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]
+iron-sulfur	[Fe+2]12(<-[S-2]3->[Fe+2]4(<-[S-2]->1->[Fe+3]1(<-[S-2]->2->[Fe+3]<-3(<-[S-2]->4->1)<-[Cl-])<-[Cl-])<-[Cl-])<-[Cl-]
+titanocene	[Ti+4]12345678(<-[cH-]9c->1c->2c->3c->49)(<-[cH-]9c->5c->6c->7c->89)(<-[Cl-])<-[Cl-]
+allylpalladium	[Pd+2]123(<-[Cl-]->[Pd+2]56(<-[Cl-]->1)<-[CH2-]C->5=C->6)<-[CH2-]C->2=C->3
+scandium-crown	[Cl-]->[Sc+3]1234(<-[Cl-])<-O5CCOCCO->1CCO->2CCO->3CCO->4CC5
+cadmium-macrocycle	CC1=N2->[Cd+2]3456(<-[Br-])<-N(=C(C)c7cccc1n->37)CCS->4CCS->5CCS->6CC2
+disodium-succinate	O=C([O-])CCC(=O)[O-].[Na+].[Na+]
