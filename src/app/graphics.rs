@@ -403,6 +403,8 @@ impl App {
         // A panel's fill swatches and shadow are in its Panel card.
         let panels = selected.iter().any(|g| g.panel.is_some());
         let controls = style_controls::StyleControls {
+            app: self,
+            entry: color_popover::Entry::Shape,
             to_message: graphic_control,
             palette,
             hues,

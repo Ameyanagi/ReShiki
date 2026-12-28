@@ -1,6 +1,7 @@
 //! Theme palettes: eight named hues plus Ink, in a Strong row (bonds, text,
 //! strokes) and a Tint row (fills, ring interiors, highlight boxes). Each row has
-//! one OKLCH lightness and target chroma per theme and canvas.
+//! one OKLCH lightness and target chroma per theme and canvas, unless the
+//! author has given individual swatches an exact color.
 use crate::{
     canvas_theme::{CanvasTheme, ColorTheme},
     color_contrast::{Oklch, Rgb},
@@ -273,12 +274,19 @@ impl Tones {
             |theme| theme.tones(canvas),
         )
     }
-    /// A row's color at any hue angle; chroma drops at fixed L and h to fit sRGB.
-    pub fn rgb(&self, row: Row, degrees: u16) -> Rgb {
-        let [l, c] = match row {
+    fn row(&self, row: Row) -> [f64; 2] {
+        match row {
             Row::Strong => self.strong,
             Row::Tint => self.tint,
-        };
+        }
+    }
+    /// The theme's OKLCH lightness, before gamut mapping or RGB rounding.
+    pub fn lightness(&self, row: Row) -> f64 {
+        self.row(row)[0]
+    }
+    /// A row's color at any hue angle; chroma drops at fixed L and h to fit sRGB.
+    pub fn rgb(&self, row: Row, degrees: u16) -> Rgb {
+        let [l, c] = self.row(row);
         Oklch {
             l,
             c,
@@ -325,7 +333,17 @@ impl Palette {
         Self::in_mode(doc, doc.canvas_theme)
     }
     pub fn in_mode(doc: &Document, canvas: CanvasTheme) -> Self {
-        Self::new(Tones::of(doc, canvas), Hues::of(doc), canvas)
+        match &doc.custom_theme {
+            Some(theme) => theme.swatches(canvas),
+            None => Self::new(doc.color_theme.tones(canvas), Hues::default(), canvas),
+        }
+    }
+    pub(crate) fn set_swatch(&mut self, hue: Hue, row: Row, rgb: Rgb) {
+        let colors = match row {
+            Row::Strong => &mut self.strong,
+            Row::Tint => &mut self.tint,
+        };
+        *slot(colors.each_mut(), hue) = rgb;
     }
     pub fn swatch(&self, hue: Hue, row: Row) -> Rgb {
         slot(
@@ -540,9 +558,20 @@ pub(crate) fn for_each_canvas_color_mut(doc: &mut Document, mut visit: impl FnMu
         }
     }
 }
-/// Read-only twin of `for_each_color_mut`; a test keeps the two in step.
-pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
-    let atoms = doc.atoms.iter().flat_map(|a| {
+/// Read-only twin of `for_each_color_mut`. Keep each object's paints together
+/// so a label, its stereo indicator and its number count as one object.
+fn colors_by_object(doc: &Document) -> impl Iterator<Item = ((u8, usize), Color)> + '_ {
+    fn group<T: IntoIterator<Item = Color>>(
+        collection: u8,
+        items: impl Iterator<Item = T>,
+    ) -> impl Iterator<Item = ((u8, usize), Color)> {
+        items.enumerate().flat_map(move |(index, paints)| {
+            paints
+                .into_iter()
+                .map(move |paint| ((collection, index), paint))
+        })
+    }
+    let atoms = doc.atoms.iter().map(|a| {
         a.text_style
             .as_ref()
             .map(|s| s.color)
@@ -556,12 +585,12 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
             ])
             .chain(a.display.number.as_ref().map(|n| n.style.color))
     });
-    let bonds = doc.bonds.iter().flat_map(|b| {
+    let bonds = doc.bonds.iter().map(|b| {
         [b.color, b.indicator.style.color]
             .into_iter()
             .chain(b.highlight)
     });
-    let texts = doc.annotations.iter().flat_map(|t| {
+    let texts = doc.annotations.iter().map(|t| {
         std::iter::once(t.format.style.color)
             .chain(t.format.spans.iter().map(|s| s.style.color))
             .chain(t.background.iter().flat_map(|b| {
@@ -570,11 +599,8 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
                     .chain(b.style.effects.gradient.map(|g| g.from))
             }))
     });
-    let arrows = doc
-        .arrows
-        .iter()
-        .filter_map(|a| a.style.as_ref().map(|s| s.color));
-    let graphics = doc.graphics.iter().flat_map(|g| {
+    let arrows = doc.arrows.iter().map(|a| a.style.as_ref().map(|s| s.color));
+    let graphics = doc.graphics.iter().map(|g| {
         std::iter::once(g.style.stroke)
             .chain(g.style.fill)
             .chain(g.style.effects.gradient.map(|gradient| gradient.from))
@@ -600,7 +626,7 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
                     .flatten()
             }))
     });
-    let models = doc.models.iter().flat_map(|m| {
+    let models = doc.models.iter().map(|m| {
         std::iter::once(m.panel_label_color).chain(
             m.surface
                 .iter()
@@ -609,23 +635,46 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
                 .flatten(),
         )
     });
-    let fills = doc.ring_fills.iter().map(|f| f.color);
-    let abbreviations = doc.abbreviations.iter().flat_map(|g| {
+    let fills = doc.ring_fills.iter().map(|f| [f.color]);
+    let abbreviations = doc.abbreviations.iter().map(|g| {
         g.label_style
             .as_ref()
             .map(|style| style.color)
             .into_iter()
             .chain(g.highlight)
     });
-    atoms
-        .chain(bonds)
-        .chain(texts)
-        .chain(arrows)
-        .chain(graphics)
-        .chain(models)
-        .chain(fills)
-        .chain(abbreviations)
-        .any(test)
+    group(0, atoms)
+        .chain(group(1, bonds))
+        .chain(group(2, texts))
+        .chain(group(3, arrows))
+        .chain(group(4, graphics))
+        .chain(group(5, models))
+        .chain(group(6, fills))
+        .chain(group(7, abbreviations))
+}
+
+pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
+    colors_by_object(doc).any(|(_, paint)| test(paint))
+}
+
+/// Count each paint once per object, in first-use order. Palette references
+/// and literal colors remain distinct even when their display bytes coincide.
+pub fn color_uses(doc: &Document) -> Vec<(Color, usize)> {
+    let mut seen = std::collections::HashMap::new();
+    let mut uses = Vec::new();
+    for (owner, paint) in colors_by_object(doc) {
+        let (index, last) = seen.entry(paint).or_insert_with(|| {
+            uses.push((paint, 0));
+            (uses.len() - 1, None)
+        });
+        if *last != Some(owner)
+            && let Some((_, count)) = uses.get_mut(*index)
+        {
+            *count += 1;
+            *last = Some(owner);
+        }
+    }
+    uses
 }
 
 pub const RECENT_LIMIT: usize = 8;
@@ -649,6 +698,16 @@ pub fn set_hues(doc: &mut Document, hues: Hues) {
         doc.custom_theme = Some(Box::new(theme));
     }
     if let Some(theme) = &mut doc.custom_theme {
+        // Editing a hue regenerates its pair of swatches on both canvases.
+        // Unrelated slots keep their custom colors.
+        for hue in Hue::ALL {
+            if theme.hues.get(hue) != hues.get(hue) {
+                for mode in CanvasTheme::ALL {
+                    theme.set_swatch(mode, hue, Row::Strong, None);
+                    theme.set_swatch(mode, hue, Row::Tint, None);
+                }
+            }
+        }
         theme.hues = hues;
     }
     doc.require_version(crate::document::CUSTOM_THEMES);

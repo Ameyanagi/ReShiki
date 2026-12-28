@@ -604,6 +604,7 @@ impl App {
             Action::AddColor => {
                 if settings.color.take().is_none() {
                     settings.color = Some((String::new(), false));
+                    self.color_studio.close_background();
                     return iced::widget::operation::focus(COLOR);
                 }
             }
@@ -1531,7 +1532,7 @@ impl App {
                         Item::wide(
                             "Your colors",
                             "Pick one to use it as Custom.",
-                            self.saved_colors(),
+                            self.background_colors(),
                         ),
                     ],
                 ),
@@ -1646,7 +1647,7 @@ impl App {
         }
     }
 
-    fn saved_colors(&self) -> Element<'_, Message> {
+    fn background_colors(&self) -> Element<'_, Message> {
         let a = &self.appearance;
         let mut colors = row![].spacing(8).align_y(Alignment::Center);
         for &rgb in &a.background_colors {
@@ -1685,8 +1686,19 @@ impl App {
                     Some(Message::Settings(Action::PickColor(rgb))),
                 )
             };
+            if let Some(picker) = self.background_picker() {
+                return picker;
+            }
             let body = column![
-                text("New background color").size(13),
+                row![
+                    text("New background color").size(13).width(Length::Fill),
+                    super::color_popover::command_link(
+                        "settings-color-picker",
+                        "Color picker…".into(),
+                        Message::ColorStudio(super::color_popover::StudioAction::Background),
+                    ),
+                ]
+                .align_y(Alignment::Center),
                 super::color_popover::palette_swatches(
                     &palette,
                     Hues::default(),

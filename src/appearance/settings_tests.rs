@@ -426,3 +426,27 @@ fn dative_arrows_defaults_to_solid_line_and_survives_reload() {
         assert!(!loaded.smart_guides);
     }
 }
+
+#[test]
+fn named_colors_survive_restart_and_an_older_settings_file_starts_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    std::fs::write(&path, "{}").unwrap();
+    let mut settings = Settings::load_from(&path);
+    assert!(settings.saved_colors.is_empty());
+    settings.saved_colors = vec![
+        SavedColor {
+            name: "配位子".into(),
+            rgb: [18, 95, 139],
+        },
+        SavedColor {
+            name: "Metal".into(),
+            rgb: [0, 0, 0],
+        },
+    ];
+    settings.save_to(&path).unwrap();
+    assert_eq!(
+        Settings::load_from(&path).saved_colors,
+        settings.saved_colors
+    );
+}

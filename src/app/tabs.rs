@@ -477,7 +477,7 @@ impl App {
         self.tab.inspector_ui.close_menu();
         self.imports.menu = false;
         self.tabs.menu = false;
-        self.theme_library.editor = None;
+        self.theme_library.leave_editor();
         self.assistant.menu = None;
         // A question about the save format is about the tab it was asked on:
         // a file opened from Finder meanwhile cancels it, and its close.

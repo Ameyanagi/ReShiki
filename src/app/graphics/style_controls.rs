@@ -3,6 +3,7 @@
 //! [`GraphicStyle`] controls through it, so a textbox background is edited
 //! exactly like the rectangle it is drawn as.
 use super::super::color_pick::Field;
+use super::super::color_popover::{Entry, Part};
 use super::super::workspace::{hover_hint, muted_text};
 use super::*;
 use super::{ColorErrors, GradientChoice, color_entry_hint, color_entry_style};
@@ -38,7 +39,11 @@ pub enum Control {
 /// through the pane's `to_message`. Every widget closure here is `'static`
 /// (the fn pointer and the data are copied or owned), so a pane builds one
 /// of these beside its own drafts and pushes the rows it shows.
-pub struct StyleControls<'a> {
+pub struct StyleControls<'a, 'app> {
+    /// Shows the rich picker beside each color entry.
+    pub app: &'app App,
+    /// This pane's color fields.
+    pub entry: fn(Part) -> Entry,
     /// Wraps each control action into the pane's own message.
     pub to_message: fn(Control) -> Message,
     pub palette: Palette,
@@ -84,7 +89,7 @@ pub struct StyleControls<'a> {
     pub opacity_hint: &'a str,
 }
 
-impl<'a> StyleControls<'a> {
+impl<'app> StyleControls<'_, 'app> {
     fn message(&self, control: Control) -> Message {
         (self.to_message)(control)
     }
@@ -209,7 +214,10 @@ impl<'a> StyleControls<'a> {
 
     /// The "Stroke color" label, its swatch row, the eyedropper inline with
     /// the `#RRGGBB` entry, and the entry's error hint.
-    pub fn push_stroke<'panel>(&self, panel: Column<'panel, Message>) -> Column<'panel, Message> {
+    pub fn push_stroke<'panel>(&self, panel: Column<'panel, Message>) -> Column<'panel, Message>
+    where
+        'app: 'panel,
+    {
         let to_message = self.to_message;
         panel
             .push(text("Stroke color").size(11).style(muted_text))
@@ -246,6 +254,7 @@ impl<'a> StyleControls<'a> {
                         .size(12)
                         .padding(6)
                         .width(Length::Fill),
+                    self.app.color_well((self.entry)(Part::Stroke)),
                     self.picking_label(Field::Stroke),
                 ]
                 .spacing(6)
@@ -298,7 +307,10 @@ impl<'a> StyleControls<'a> {
     /// The fill row: its label and swatches, the eyedropper inline with the
     /// `#RRGGBB` entry, the Shaded and Shadow checkboxes, and the gradient
     /// picker with its From and Angle entries.
-    pub fn push_fill<'panel>(&self, panel: Column<'panel, Message>) -> Column<'panel, Message> {
+    pub fn push_fill<'panel>(&self, panel: Column<'panel, Message>) -> Column<'panel, Message>
+    where
+        'app: 'panel,
+    {
         // The widget closures below must outlive the row, so they capture
         // the Copy fn pointer rather than `self`.
         let to_message = self.to_message;
@@ -344,6 +356,7 @@ impl<'a> StyleControls<'a> {
                         .size(12)
                         .padding(6)
                         .width(Length::Fill),
+                    self.app.color_well((self.entry)(Part::Fill)),
                     self.picking_label(Field::Fill),
                 ]
                 .spacing(6)
@@ -419,6 +432,7 @@ impl<'a> StyleControls<'a> {
                     tooltip::Position::Top,
                 ),
             ]
+            .push(self.app.color_well((self.entry)(Part::Gradient)))
             .spacing(6)
             .align_y(Alignment::Center);
             if matches!(
@@ -442,7 +456,8 @@ impl<'a> StyleControls<'a> {
                     tooltip::Position::Top,
                 ));
             }
-            panel = panel.push(controls).push(
+            // Angle moves below in a narrow panel.
+            panel = panel.push(controls.wrap()).push(
                 self.errors
                     .gradient
                     .then(|| color_entry_hint("Use Paper or a six-digit color, such as #FFFFFF")),

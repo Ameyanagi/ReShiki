@@ -137,6 +137,14 @@ impl App {
         }
         let message = self.joining_gate(message)?;
         let message = self.inline_text_routing_gate(message)?;
+        if matches!(message, Message::Undo | Message::Redo) && self.editing_theme_draft() {
+            let action = if matches!(message, Message::Undo) {
+                theme_generator::Action::Undo
+            } else {
+                theme_generator::Action::Redo
+            };
+            return Break(self.theme_generator_action(action));
+        }
         let message = self.escape_gate(message)?;
         let message = self.inline_text_gate(message)?;
         if let Some(reason) = self.scissors_blocked_edit(&message) {
@@ -391,6 +399,21 @@ impl App {
     /// never open under the popover.
     fn style_menu_gate(&mut self, message: Message) -> Gate {
         if self.style_menu.is_some() {
+            if self.picking_studio_color() {
+                match message {
+                    Message::Escape | Message::Canvas(Edit::StopColorPick) => {
+                        self.cancel_color_pick();
+                        return Break(Task::none());
+                    }
+                    Message::Canvas(Edit::SampleColor(at, radius)) => {
+                        // A sample changes only the draft. In particular it must
+                        // not commit an inline caption or change the selection.
+                        self.sample_color_pick(at, radius);
+                        return Break(Task::none());
+                    }
+                    _ => {}
+                }
+            }
             if matches!(message, Message::Escape) {
                 return Break(self.style_menu_action(self.style_menu_escape()));
             }

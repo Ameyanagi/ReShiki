@@ -2119,7 +2119,7 @@ impl super::App {
         self.tab.doc = doc;
         self.sync_drawing_defaults();
         self.tab.styles.editor = None;
-        self.theme_library.editor = None;
+        self.theme_library.leave_editor();
         self.tab.mark_saved(self.tab.doc.clone());
         self.tab.path = path;
         self.tab.keep_format = false;

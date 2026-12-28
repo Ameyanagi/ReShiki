@@ -508,7 +508,7 @@ impl App {
             .require_version(reshiki::document::EDITOR_BASELINE);
         self.sync_drawing_defaults();
         self.tab.styles.editor = None;
-        self.theme_library.editor = None;
+        self.theme_library.leave_editor();
         self.tab.path = None;
         self.tab.untitled_name = source
             .and_then(std::path::Path::file_stem)

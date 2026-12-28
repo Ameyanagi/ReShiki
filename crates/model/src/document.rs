@@ -557,8 +557,10 @@ pub const ORBITAL_PHASE_COLORS: u32 = 61;
 pub const SOLID_DATIVE: u32 = 62;
 /// Crystal coordination polyhedra and their centre selections.
 pub const CRYSTAL_POLYHEDRA: u32 = 63;
+/// Exact Strong and Tint slot colors embedded in a drawing's theme.
+pub const CUSTOM_SWATCHES: u32 = 64;
 /// Ordered ligands for square-planar, trigonal-bipyramidal and octahedral configurations.
-pub const COORDINATION_STEREO: u32 = 64;
+pub const COORDINATION_STEREO: u32 = 65;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -643,7 +645,8 @@ pub const COORDINATION_STEREO: u32 = 64;
 /// | 61 | Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots. |
 /// | 62 | Solid-line dative contacts. |
 /// | 63 | Coordination polyhedra in crystal models. |
-/// | 64 | Explicit coordination stereochemistry. |
+/// | 64 | Custom Strong and Tint swatches in an embedded color theme. |
+/// | 65 | Explicit coordination stereochemistry. |
 pub const VERSION: u32 = COORDINATION_STEREO;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
@@ -1143,6 +1146,8 @@ impl Document {
                 .is_some()
         }) {
             COORDINATION_STEREO
+        } else if self.custom_theme.as_ref().is_some_and(|t| t.has_swatches()) {
+            CUSTOM_SWATCHES
         } else if crate::models3d::needs_polyhedra(&self.models) {
             CRYSTAL_POLYHEDRA
         } else if self

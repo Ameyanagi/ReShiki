@@ -898,6 +898,31 @@ fn partial_import_invalid_coordination_counts_warn_without_configuration() -> an
 }
 
 #[test]
+fn coordination_stereo_and_custom_swatches_use_the_newest_required_format() -> anyhow::Result<()> {
+    use crate::canvas_theme::CanvasTheme::Light;
+    use crate::palette::{Hue, Row};
+    use crate::theme_files::ThemeFile;
+
+    let mut doc = imported("smiles", "F[Pt@SP1](Cl)(Br)I")?.document;
+    let stereo = doc.atoms[1].stereo.clone().unwrap();
+    let mut theme = ThemeFile::capture(&doc);
+    let teal = [17, 101, 88];
+    theme.set_swatch(Light, Hue::Teal, Row::Strong, Some(teal));
+    theme.apply(&mut doc).map_err(anyhow::Error::msg)?;
+
+    let mut saved = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(saved.version, 65);
+    assert_eq!(saved.atoms[1].stereo.take(), Some(stereo));
+    let swatches_only = Document::from_native_file(&saved.file_json().unwrap()).unwrap();
+    assert_eq!(swatches_only.version, 64);
+    assert_eq!(
+        ThemeFile::capture(&swatches_only).swatch_override(Light, Hue::Teal, Row::Strong),
+        Some(teal)
+    );
+    Ok(())
+}
+
+#[test]
 fn coordination_stereo_survives_save_reordering_and_smiles_export() -> anyhow::Result<()> {
     // Canonical SMILES from RDKit for the six metal stereochemistry controls.
     for (text, canonical) in [

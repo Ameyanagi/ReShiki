@@ -12,6 +12,7 @@ use std::borrow::Cow;
 mod cascade;
 #[cfg(test)]
 mod cascade_tests;
+mod colors;
 use reshiki::{
     bonds::BondPreset,
     chemistry::stereo_lint,
@@ -24,6 +25,8 @@ pub enum Page {
     Main,
     Align,
     Bonds,
+    /// Colors of the clicked object, its uses and its theme.
+    Color,
     Tilt,
     /// Show the selected molecule as 2D, 3D or both.
     Model,
@@ -408,6 +411,7 @@ impl App {
                 .collect(),
             Page::Align => self.align_entries(atoms(), self.alignment_count() >= 2),
             Page::Bonds => self.bond_entries(bonds()),
+            Page::Color => self.more_color_entries(),
             // Two objects can already make a lasting row or column.
             Page::AlignObjects => {
                 let mut entries = self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]);
@@ -500,6 +504,7 @@ impl App {
         [
             first,
             self.atom_entries(atoms),
+            self.main_color_entries(),
             self.molecule_entries(atoms)
                 .into_iter()
                 .chain([self.save_template_entry()])

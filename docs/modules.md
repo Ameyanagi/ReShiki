@@ -58,8 +58,14 @@ explains how the crates and modules fit together.
 - `src/app/cleanup.rs`
 - `src/app/clipboard.rs`
 - `src/app/clipboard/latency_qa.rs`: Opt-in phase measurements; native recordings establish presented-frame timing.
+- `src/app/color_editor.rs`: Reusable native iced 0.14 color picker with perceptual OKLCH and RGB editing.
+- `src/app/color_editor/math.rs`: Perceptual color math, gamut bounds, contrast grading, and rasterizers for the native color editor.
+- `src/app/color_editor/view.rs`: Native iced 0.14 widgets and layout for the reusable color editor.
 - `src/app/color_pick.rs`: The style panels' eyedropper
 - `src/app/color_popover.rs`: Style bar menus
+- `src/app/color_popover/entry.rs`: The rich picker beside a panel's custom color field.
+- `src/app/color_popover/studio.rs`: The rich picker and color library of the color popover, and the picker for a custom background in Settings.
+- `src/app/color_swatches.rs`: The drawing owns its paint references and recent colors.
 - `src/app/command_palette.rs`: The command palette
 - `src/app/command_palette/catalog.rs`: The palette's commands
 - `src/app/command_palette/focus.rs`: F6 moves between the palette search and its live action buttons.
@@ -75,6 +81,7 @@ explains how the crates and modules fit together.
 - `src/app/compound_numbers/office_word.rs`: Append immutable Word add-in records without reserializing Office markup.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
+- `src/app/context_menu/colors.rs`: Color commands for the clicked object, all in the style bar's color popover.
 - `src/app/cube.rs`: Open and place sampled surfaces on the models they describe.
 - `src/app/cycles.rs`: Catalytic cycles
 - `src/app/cycles/layout.rs`: Explicit cycle shapes and their dimensions in Properties.
@@ -321,6 +328,7 @@ explains how the crates and modules fit together.
 - `src/app/tool_button.rs`: Direct selection with a delayed flyout and an explicit corner target.
 - `src/app/typography.rs`
 - `src/app/typography/background.rs`: The text panel's background section
+- `src/app/typography/shape_colors.rs`: Shape-only operations for the shared color menu.
 - `src/app/updates.rs`
 - `src/app/view_settings.rs`: Window, camera and view-aid preferences.
 - `src/app/viewer.rs`: The read-only editor a web page can mount
@@ -331,6 +339,7 @@ explains how the crates and modules fit together.
 - `src/app/workspace/inspector_divider.rs`: The inspector's leading edge captures a drag across both sides of the divider.
 - `src/app/workspace/inspector_motion_qa.rs`: Matched captures from the actual widget tree and renderer; opt-in only.
 - `src/app/workspace/layout_snapshots.rs`: Opt-in headless snapshots of key UI states at the default and minimum window sizes.
+- `src/app/workspace/layout_snapshots/colors.rs`: Reproduce the Color Studio review images with the application renderer.
 - `src/app/workspace/layout_snapshots/context_status.rs`: Snapshots of the context row in keyboard drawing, the Check drawing findings and the status bar at the minimum and default window sizes.
 - `src/app/workspace/layout_snapshots/features.rs`: Snapshot scenes for the UI surfaces added after the maintainability refactor (40c8d82a)
 - `src/app/workspace/layout_snapshots/ms_scissors.rs`: Exercise the real palette, viewport and canvas in a single retained tree.

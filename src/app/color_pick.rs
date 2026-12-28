@@ -14,13 +14,13 @@ use reshiki::palette::{Color as Paint, Palette};
 #[cfg(test)]
 mod tests;
 
-/// Which pane armed the pick. Both panes commit through [`GraphicChange`],
-/// but each has its own write-back path: the graphic panel styles shapes,
-/// the text panel styles the selected captions' backgrounds.
+/// The two style panels apply picks directly. A pick made inside the
+/// color editor updates its preview until the user presses Apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
     Graphic,
     TextBackground,
+    Studio,
 }
 
 /// The control waiting for the sample, named by the label above it.
@@ -53,6 +53,16 @@ impl Field {
 pub struct Pick {
     pub pane: Pane,
     pub field: Field,
+}
+
+impl Pick {
+    fn hint(self) -> &'static str {
+        if self.pane == Pane::Studio {
+            "Click the drawing to pick a color"
+        } else {
+            self.field.hint()
+        }
+    }
 }
 
 /// Pick the requested line or fill on a shape or caption background.
@@ -152,24 +162,31 @@ fn sampled_line(doc: &Document, probe: Probe) -> (f32, LinePattern) {
 }
 
 impl App {
+    pub(super) fn picking_studio_color(&self) -> bool {
+        self.tab
+            .color_pick
+            .is_some_and(|pick| pick.pane == Pane::Studio)
+    }
+
     /// Arm the eyedropper for one pane's stroke, fill, or stroke-settings
     /// control; pressing the armed control again disarms it. The status bar
     /// carries the hint until the sample lands or the pick is canceled.
     pub(super) fn arm_color_pick(&mut self, pane: Pane, field: Field) {
         self.sync_drawing_panel_context();
-        if self.tab.color_pick == Some(Pick { pane, field }) {
+        let pick = Pick { pane, field };
+        if self.tab.color_pick == Some(pick) {
             self.cancel_color_pick();
             return;
         }
-        self.tab.color_pick = Some(Pick { pane, field });
+        self.tab.color_pick = Some(pick);
         self.error = false;
-        self.status = format!("{} · Esc or right-click cancels", field.hint());
+        self.status = format!("{} · Esc or right-click cancels", pick.hint());
     }
 
     /// Clear the hint without overwriting feedback from the action that ended the pick.
     pub(super) fn cancel_color_pick(&mut self) {
         if let Some(pick) = self.tab.color_pick.take()
-            && self.status.starts_with(pick.field.hint())
+            && self.status.starts_with(pick.hint())
         {
             self.status = "Color picking canceled".into();
         }
@@ -189,6 +206,7 @@ impl App {
             match pick.pane {
                 Pane::Graphic => self.apply_graphic_styles(&changes),
                 Pane::TextBackground => self.apply_text_background_styles(&changes),
+                Pane::Studio => return,
             }
             self.status = format!("Picked the border stroke settings: {width} pt, {pattern}");
             return;
@@ -202,6 +220,7 @@ impl App {
         match pick.pane {
             Pane::Graphic => self.apply_graphic_style(change),
             Pane::TextBackground => self.apply_text_background(change),
+            Pane::Studio => self.sample_studio_paint(paint),
         }
         self.status = if paint == Paint::Paper {
             "Picked the document background".into()

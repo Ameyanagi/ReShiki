@@ -361,6 +361,13 @@ impl std::fmt::Display for ColorThemeDefault {
     }
 }
 
+/// A reusable, exact sRGB color. Renaming it never recolors existing artwork.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedColor {
+    pub name: String,
+    pub rgb: [u8; 3],
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -412,6 +419,9 @@ pub struct Settings {
     pub custom_background: [u8; 3],
     /// Saved colors for Custom, newest first.
     pub background_colors: Vec<[u8; 3]>,
+    /// Named drawing swatches, independent of document history and export paper.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub saved_colors: Vec<SavedColor>,
     /// PNG resolution of copied pictures (300 dpi by default).
     pub copy_dpi: Dpi,
     /// PNG resolution of exported files (1200 dpi by default).
@@ -468,6 +478,7 @@ impl Default for Settings {
             export_background: Background::Canvas,
             custom_background: [244, 239, 230],
             background_colors: Vec::new(),
+            saved_colors: Vec::new(),
             copy_dpi: Dpi(300),
             export_dpi: Dpi(1200),
             chemdraw_format: ChemDrawFormat::Cdxml,

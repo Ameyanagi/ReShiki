@@ -12,6 +12,7 @@ use std::ops::Range;
 pub(super) mod background;
 #[cfg(test)]
 mod caption_controls_tests;
+mod shape_colors;
 
 /// Widget id of the Properties caption editor.
 pub(super) const CAPTION_EDITOR: &str = "properties-caption-editor";
@@ -22,14 +23,18 @@ pub enum ColorScope {
     All,
     Text,
     Bonds,
+    Stroke,
+    Fill,
     Rings,
     Highlights,
 }
 impl ColorScope {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::All,
         Self::Text,
         Self::Bonds,
+        Self::Stroke,
+        Self::Fill,
         Self::Rings,
         Self::Highlights,
     ];
@@ -40,6 +45,8 @@ impl std::fmt::Display for ColorScope {
             Self::All => "All selected",
             Self::Text => "Text",
             Self::Bonds => "Bonds",
+            Self::Stroke => "Shape strokes",
+            Self::Fill => "Shape fills",
             Self::Rings => "Ring interiors",
             Self::Highlights => "Highlights",
         })
@@ -251,6 +258,9 @@ impl App {
             .collect()
     }
     pub(super) fn current_selection_color(&self) -> Option<Paint> {
+        if matches!(self.tab.color_scope, ColorScope::Stroke | ColorScope::Fill) {
+            return self.selected_shape_color();
+        }
         if self.tab.color_scope == ColorScope::Highlights {
             let colors: Vec<_> =
                 reshiki::highlights::selected_colors(&self.tab.doc, &self.tab.selected)
@@ -816,6 +826,10 @@ impl App {
         }
     }
     pub(super) fn apply_selection_color(&mut self, color: Paint) {
+        if matches!(self.tab.color_scope, ColorScope::Stroke | ColorScope::Fill) {
+            self.apply_shape_color(color);
+            return;
+        }
         if self.tab.color_scope == ColorScope::Highlights {
             self.apply_highlight_color(Some(color));
             return;

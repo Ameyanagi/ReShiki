@@ -528,6 +528,32 @@ fn isotope_envelope_targets_the_hit_molecule_inside_a_multi_selection() -> Resul
 }
 
 #[test]
+fn many_color_commands_fold_into_a_page_without_the_first() -> Result<(), String> {
+    let (mut app, _) = App::new();
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let atom = app.tab.doc.atoms.first_mut().ok_or("ring atom")?;
+    atom.display.color_override = true;
+    let id = atom.id;
+    app.edit(Edit::ContextMenu {
+        at: Default::default(),
+        position: Point::new(30., 40.),
+        selected: vec![id],
+        hit: vec![id],
+    });
+    let main = outline(&app, Page::Main);
+    assert!(
+        main.windows(2)
+            .any(|pair| pair == ["Edit atom color…", "Color options"])
+    );
+    assert!(!main.contains(&"Use theme color"));
+    assert_eq!(
+        outline(&app, Page::Color),
+        ["Use theme color", "—", "Edit element color in theme…"]
+    );
+    Ok(())
+}
+
+#[test]
 fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result<(), String> {
     let (mut app, _) = App::new();
     app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
@@ -545,6 +571,9 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
         [
             "Edit atom label…",
             "Edit atom map…",
+            "—",
+            "Edit atom color…",
+            "Edit element color in theme…",
             "—",
             "Mark as resting state",
             "Show chemical name",

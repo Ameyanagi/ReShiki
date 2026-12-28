@@ -128,6 +128,8 @@ impl App {
         let palette = Palette::of(&self.tab.doc);
         let hues = reshiki::palette::Hues::of(&self.tab.doc);
         let controls = StyleControls {
+            app: self,
+            entry: crate::app::color_popover::Entry::TextBackground,
             to_message: background_control,
             palette,
             hues,

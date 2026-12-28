@@ -932,3 +932,35 @@ fn inline_and_panel_text_superscript_and_subscript_work_across_keyboard_layouts(
         "panel JIS Ctrl++ toggles superscript back off"
     );
 }
+
+#[test]
+fn sampling_a_color_keeps_the_inline_label_and_its_undo_stack() {
+    use crate::app::color_popover::{Action as Menu, StudioAction as Studio, Target};
+    use reshiki::palette::Color;
+    let mut app = app();
+    let start = app.tab.doc.clone();
+    begin(&mut app, None);
+    type_text(&mut app, "Sample");
+    let _ = app.update(Message::StyleMenu(Menu::Color));
+    let _ = app.update(Message::ColorStudio(Studio::Pick(Target::Selection)));
+    let _ = app.update(Message::ColorStudio(Studio::Sample));
+    assert!(app.picking_studio_color());
+    let _ = app.update(Message::Escape);
+    assert!(!app.picking_studio_color());
+    assert!(app.style_menu.is_some());
+    let _ = app.update(Message::ColorStudio(Studio::Sample));
+    let _ = app.update(Message::Canvas(CanvasEdit::SampleColor(
+        Point::new(-500., -400.),
+        5.,
+    )));
+    assert!(app.tab.inline_text.is_some());
+    assert!(!app.picking_studio_color());
+    assert_eq!(app.tab.doc, start);
+    let _ = app.update(Message::ColorStudio(Studio::Apply));
+    assert_eq!(app.tab.caption_format.at(0).color, Color::Paper);
+    assert_eq!(app.tab.doc, start);
+    assert!(app.finish_inline(true));
+    assert_eq!(app.tab.doc.annotations[0].text, "Sample");
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, start);
+}

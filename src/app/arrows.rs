@@ -106,6 +106,8 @@ pub enum Action {
     ApplyNumber(Field),
     Color(String),
     ApplyColor,
+    /// A color that keeps its theme link.
+    Paint(reshiki::palette::Color),
     AttachTargets(bool),
     DetachStart,
     DetachEnd,
@@ -266,6 +268,7 @@ impl App {
                             .ok_or("Use a six-digit hex color, for example #205091")?,
                     )
                 }
+                Action::Paint(color) => s.color = color,
                 Action::ApplyNumber(f) => f.set(
                     s,
                     self.tab
@@ -321,7 +324,7 @@ impl App {
             }
         }
         let before = std::mem::replace(&mut self.tab.doc, next);
-        if matches!(action, Action::ApplyColor) {
+        if matches!(action, Action::ApplyColor | Action::Paint(_)) {
             self.remember_custom(Some(style.color), &before);
         }
         self.tab.arrows.style = style;
@@ -570,9 +573,11 @@ impl App {
                         .width(Length::Fill),
                     "Hex color · Enter applies",
                     tooltip::Position::Top,
-                )
+                ),
+                self.color_well(super::color_popover::Entry::Arrow),
             ]
-            .spacing(6),
+            .spacing(6)
+            .align_y(Alignment::Center),
             number("Line width (pt)", Field::Line),
         ]
         .spacing(8);

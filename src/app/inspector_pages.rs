@@ -40,7 +40,7 @@ impl App {
             // A nested page can return to its editor. An ordinary destination
             // abandons unrelated drafts, just like a direct tab activation.
             if tab != InspectorTab::ThemeGenerator {
-                self.theme_library.editor = None;
+                self.theme_library.leave_editor();
             }
             if tab != InspectorTab::DrawingStyle {
                 self.tab.styles.editor = None;

@@ -234,19 +234,23 @@ impl App {
     }
     pub(super) fn apply_bond_color(&mut self) {
         if let Some(rgb) = super::graphics::parse_color(&self.tab.bond_color_input) {
-            let color = reshiki::palette::Color::Custom(rgb);
-            let before = self.tab.doc.clone();
-            for index in self.selected_bonds() {
-                if let Some(bond) = self.tab.doc.bonds.get_mut(index) {
-                    bond.color = color;
-                }
-            }
-            self.remember_custom(Some(color), &before);
-            self.changed(before);
+            self.set_bond_color(reshiki::palette::Color::Custom(rgb));
         } else {
             self.error = true;
             self.status = "Enter a six-digit bond color, such as #205091".into();
         }
+    }
+    /// Color the selected bonds, keeping a color's theme link.
+    pub(super) fn set_bond_color(&mut self, color: reshiki::palette::Color) {
+        let before = self.tab.doc.clone();
+        for index in self.selected_bonds() {
+            if let Some(bond) = self.tab.doc.bonds.get_mut(index) {
+                bond.color = color;
+            }
+        }
+        self.remember_custom(Some(color), &before);
+        self.changed(before);
+        self.sync_bonds();
     }
     pub(super) fn set_purpose(&mut self, purpose: reshiki::purpose::Purpose) {
         let before = self.tab.doc.clone();
