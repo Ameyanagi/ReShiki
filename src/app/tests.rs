@@ -1932,6 +1932,7 @@ fn allyl_diene_and_arene_centroid_lines_are_edited_and_erased_as_one_contact() {
         (3usize, "all three contacts", 2usize),
         (4usize, "all four contacts", 3usize),
         (6usize, "all six contacts", 6usize),
+        (8usize, "all 8 contacts", 8usize),
     ] {
         let (mut app, _) = App::new();
         app.tab.doc = Document::default();
@@ -1973,18 +1974,18 @@ fn allyl_diene_and_arene_centroid_lines_are_edited_and_erased_as_one_contact() {
                 }
                 (fe, c, Point::new(0., 50.))
             }
-            _ => {
+            n => {
                 let cr = app.tab.doc.add_atom("Cr", Point::new(0., 120.));
-                let ring: Vec<u64> = (0..6)
+                let ring: Vec<u64> = (0..n)
                     .map(|i| {
-                        let (s, c) = (std::f32::consts::TAU * i as f32 / 6.).sin_cos();
+                        let (s, c) = (std::f32::consts::TAU * i as f32 / n as f32).sin_cos();
                         app.tab.doc.add_atom("C", Point::new(60. * c, 40. * s))
                     })
                     .collect();
-                for i in 0..6 {
+                for i in 0..n {
                     app.tab.doc.add_bond(
                         ring[i],
-                        ring[(i + 1) % 6],
+                        ring[(i + 1) % n],
                         if i % 2 == 0 { 2 } else { 1 },
                         "plain",
                     );

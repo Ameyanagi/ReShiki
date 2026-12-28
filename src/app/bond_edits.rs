@@ -101,7 +101,8 @@ impl App {
             3 => "all three",
             4 => "all four",
             5 => "all five",
-            _ => "all six",
+            6 => "all six",
+            n => &format!("all {n}"),
         };
         self.status = format!("Use solid or dashed Coordination for {which} contacts");
         self.error = false;
