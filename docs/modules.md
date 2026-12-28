@@ -955,6 +955,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/engine/coordination.rs`: Draw metal complexes from their coordination sites and ligand connectivity.
 - `crates/io/src/engine/coordination/branches.rs`: Cut only independent substituents at a donor.
 - `crates/io/src/engine/coordination/carbon.rs`: Coordinated carbon donors need a visible C.
+- `crates/io/src/engine/coordination/chelates.rs`: Put metals inside donor rings and make space beside crowded chelates.
 - `crates/io/src/engine/coordination/cp.rs`: Projected 2D layouts for η⁵ Cp and Cp\* complexes.
 - `crates/io/src/engine/coordination/pi.rs`: Projected π ligands and metal clusters.
 - `crates/io/src/engine/coordination/pi/arene.rs`: Project a complete conjugated ring and carry each pendant fragment rigidly with its attachment point.
