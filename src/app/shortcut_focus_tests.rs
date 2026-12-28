@@ -18,6 +18,7 @@ use iced::keyboard::{
 use iced::{Event, Rectangle, Size};
 
 mod blank_canvas;
+mod color_studio;
 mod hover_delete;
 mod inspector_pages;
 mod keys_palette;

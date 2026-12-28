@@ -123,6 +123,11 @@ fn a_hue_session_recolors_live_and_done_is_one_undo_step() {
     act(&mut app, Action::Done);
     assert!(editing(&app).is_none() && app.style_menu.is_some());
     let after = app.tab.doc.clone();
+    let theme = after.custom_theme.as_ref().expect("a new theme");
+    assert!(
+        app.theme_library.themes().iter().any(|t| t.id == theme.id),
+        "The hues outlive this drawing"
+    );
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, before, "The whole session is one step");
     let _ = app.update(Message::Redo);
@@ -130,7 +135,7 @@ fn a_hue_session_recolors_live_and_done_is_one_undo_step() {
 }
 
 #[test]
-fn cancel_and_escape_restore_the_theme_and_closing_keeps_edits() {
+fn leaving_the_hue_editor_restores_the_theme() {
     let mut app = app();
     let before = app.tab.doc.clone();
     act(&mut app, Action::Color);
@@ -152,14 +157,35 @@ fn cancel_and_escape_restore_the_theme_and_closing_keeps_edits() {
     act(&mut app, Action::Done);
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
-    // A click outside keeps the edits, as Done does.
-    act(&mut app, Action::EditHues);
-    act(&mut app, Action::ResetHue);
-    act(&mut app, Action::Chip(-6));
+    // Neither a click outside nor another command saves a preview.
     act(&mut app, Action::Close);
-    assert!(app.style_menu.is_none());
-    assert_eq!(Hues::of(&app.tab.doc).get(Hue::Blue), 195);
-    let _ = app.update(Message::Undo);
+    for leave in [Message::StyleMenu(Action::Close), Message::SelectAll] {
+        act(&mut app, Action::Color);
+        act(&mut app, Action::EditHues);
+        act(&mut app, Action::Chip(-6));
+        assert_ne!(app.tab.doc, before);
+        let _ = app.update(leave);
+        assert!(app.style_menu.is_none());
+        assert_eq!(app.tab.doc, before);
+        assert!(!app.tab.history.can_undo());
+    }
+    assert!(app.theme_library.themes().is_empty());
+}
+
+#[test]
+fn a_failed_theme_save_keeps_the_hue_preview_open() {
+    let mut app = app();
+    let before = app.tab.doc.clone();
+    act(&mut app, Action::Color);
+    act(&mut app, Action::EditHues);
+    act(&mut app, Action::Chip(4));
+    let preview = app.tab.doc.clone();
+    app.theme_library.fail_writes = true;
+    act(&mut app, Action::Done);
+    assert!(editing(&app).is_some());
+    assert_eq!(app.tab.doc, preview);
+    assert!(!app.tab.history.can_undo());
+    act(&mut app, Action::Cancel);
     assert_eq!(app.tab.doc, before);
 }
 
@@ -182,4 +208,26 @@ fn stepping_past_the_strip_ends_shows_the_next_six_chips() {
         act(&mut app, Action::Step(-1));
     }
     assert_eq!(Hues::of(&app.tab.doc).get(Hue::Red), 355, "Hues wrap at 0°");
+}
+
+#[test]
+fn moving_a_hue_replaces_only_that_slots_own_color() {
+    let mut app = app();
+    let own = [12, 34, 56];
+    let mode = app.tab.doc.canvas_theme;
+    let mut theme = ThemeFile::capture(&app.tab.doc);
+    theme.set_swatch(mode, Hue::Blue, Row::Strong, Some(own));
+    theme.apply(&mut app.tab.doc).unwrap();
+    let before = app.tab.doc.clone();
+    let blue = |app: &App| Palette::of(&app.tab.doc).swatch(Hue::Blue, Row::Strong);
+    act(&mut app, Action::Color);
+    act(&mut app, Action::EditHues);
+    act(&mut app, Action::Slot(Hue::Red));
+    act(&mut app, Action::Step(1));
+    assert_eq!(blue(&app), own, "Another hue keeps it");
+    act(&mut app, Action::Slot(Hue::Blue));
+    act(&mut app, Action::Step(1));
+    assert_ne!(blue(&app), own, "Moving its hue recolors it");
+    act(&mut app, Action::Cancel);
+    assert_eq!(app.tab.doc, before);
 }

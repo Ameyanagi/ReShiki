@@ -80,7 +80,7 @@ fn main() -> anyhow::Result<()> {
                     })
                     .collect();
                 let tones = file.tones(mode);
-                let palette = Palette::new(tones, file.hues, mode);
+                let palette = file.swatches(mode);
                 (
                     mode.to_string().to_lowercase(),
                     json!({

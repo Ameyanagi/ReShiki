@@ -170,10 +170,13 @@ Enhanced stereo groups are identified by `(kind, number)` across the whole drawi
 
 `VERSION` in `crates/model/src/document.rs` is the newest format this build
 reads. Its doc comment holds the table below; update both together.
-`Document::file_version` selects version 60 for double and triple bonds
+`Document::file_version` selects version 64 for custom Strong or Tint
+swatches in the embedded theme, 63 for coordination polyhedra, 62 for
+solid dative contacts, 61 for custom orbital phase colors, and 60 for
+double and triple bonds
 across a unit-cell boundary. A single boundary bond keeps its existing
 representation and does not raise the version. For drawings without features
-from versions 41–60, the app selects version 40 for the drawing elements and
+from versions 41–64, the app selects version 40 for the drawing elements and
 styling, or when a property caption sets its own decimal places for Mol. Wt. or
 Exact Mass. It selects version 39 when a property caption has a name
 line or a custom name, version 38 when a property caption is linked
@@ -252,6 +255,10 @@ or the whole style is absent, readers use 1.1 pt.
 | 58      | Route and calculation level for the encounter complex in a 2→2 search.                         |
 | 59      | Separated reactant reference and encounter complex barrier for a 2→2 search.                   |
 | 60      | Double and triple bonds across crystal unit-cell boundaries.                                   |
+| 61      | Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots.                  |
+| 62      | Solid-line dative contacts.                                                                    |
+| 63      | Coordination polyhedra in crystal models.                                                      |
+| 64      | Custom Strong and Tint swatches in an embedded color theme.                                    |
 
 ## Chemistry requests
 

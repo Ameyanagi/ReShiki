@@ -321,9 +321,19 @@ impl App {
             let pick = |c: Paint| live.then(|| Action::PhaseColor(phase, c).into());
             colors = colors.push(
                 column![
-                    text(format!("{sign} phase color"))
-                        .size(11)
-                        .style(muted_text),
+                    row![
+                        text(format!("{sign} phase color"))
+                            .size(11)
+                            .style(muted_text)
+                            .width(Length::Fill),
+                    ]
+                    .push(live.then(|| {
+                        self.color_well(crate::app::color_popover::Entry::OrbitalPhase(
+                            phase,
+                            [positive, negative][phase],
+                        ))
+                    }))
+                    .align_y(Alignment::Center),
                     crate::app::color_popover::paper(
                         crate::app::color_popover::palette_row(
                             &palette,
@@ -616,7 +626,19 @@ impl App {
         let hues = Hues::of(&self.tab.doc);
         let pick = |color: Paint| enabled.then(|| Action::PanelLabelColor(model, color).into());
         column![
-            text("Label color").size(11).style(muted_text),
+            row![
+                text("Label color")
+                    .size(11)
+                    .style(muted_text)
+                    .width(Length::Fill)
+            ]
+            .push(enabled.then(|| {
+                self.color_well(crate::app::color_popover::Entry::PanelLabel(
+                    model,
+                    palette.rgb(current),
+                ))
+            }))
+            .align_y(Alignment::Center),
             crate::app::color_popover::paper(
                 crate::app::color_popover::palette_row(
                     &palette,

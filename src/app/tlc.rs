@@ -86,7 +86,7 @@ pub(super) struct State {
     plate_settings: bool,
 }
 impl State {
-    fn input(&self, field: Field) -> &str {
+    pub(super) fn input(&self, field: Field) -> &str {
         self.fields.get(field.index()).map_or("", String::as_str)
     }
 }

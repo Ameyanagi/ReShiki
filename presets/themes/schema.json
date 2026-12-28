@@ -170,6 +170,15 @@
         }
       ]
     },
+    "swatches": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["red", "orange", "amber", "green", "teal", "blue", "indigo", "purple"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/color"
+      }
+    },
     "palette": {
       "type": "object",
       "additionalProperties": false,
@@ -431,6 +440,20 @@
             "$ref": "#/$defs/color"
           },
           "maxProperties": 118
+        },
+        "strong": {
+          "$ref": "#/$defs/swatches"
+        },
+        "tint": {
+          "$ref": "#/$defs/swatches"
+        },
+        "orbital_phases": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/color"
+          }
         },
         "ring_fills": {
           "type": "object",

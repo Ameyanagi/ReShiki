@@ -12,7 +12,7 @@ impl Operation for Paper {
         }
     }
 }
-fn paper(ui: &mut Ui, app: &App) -> Rectangle {
+pub(super) fn paper(ui: &mut Ui, app: &App) -> Rectangle {
     let mut bounds = Paper(None);
     ui.inspect(app, &mut bounds);
     bounds.0.expect("actual drawing container")

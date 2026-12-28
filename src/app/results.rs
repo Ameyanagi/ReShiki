@@ -1387,6 +1387,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Phone(..)
         | Message::CopyFrame(..)
         | Message::StyleMenu(..)
+        | Message::ColorStudio(..)
         | Message::ObjectToolbar(..)
         | Message::NumericTransform(..)
         | Message::DepthAppearance(..)

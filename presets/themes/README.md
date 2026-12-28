@@ -2,9 +2,15 @@
 
 [Browse and download the built-in color palettes](https://reshiki.com/guide/color-palettes/): the Strong and Tint rows of every built-in theme and all 118 elements in Presentation, Pastel, Jmol and VESTA, with exact RGB and derived OKLCH values for both canvas modes. Regenerate the public data and native theme downloads with `cargo run --locked --example theme_colors`, then run `bun fmt website/src/data/theme-colors.json` and `cargo test --locked -p reshiki --test it theme_reference::`.
 
-A theme controls canvas element colors, periodic-table tile seeds, and the hue angles of its eight-hue palette. It is independent of a journal's drawing style (fonts, bond lengths, stroke widths). The interface's Match canvas / Light / Dark preference remains independent. In v1, canvas paper stays white or black and neutral bonds stay black or white.
+A theme controls canvas element colors, periodic-table tile seeds, the Strong and Tint swatches, and orbital phase colors. It is independent of a journal's drawing style (fonts, bond lengths, stroke widths). The interface's Match canvas / Light / Dark preference remains independent. In v1, canvas paper stays white or black and neutral bonds stay black or white.
 
-Open **Theme → Manage themes…**. The top-right **Import**, **Save**, and **Export** icons sit beside **B**. Import validates a file and opens both palettes for preview without changing the drawing or library. Save stores it under `themes/<id>.reshiki-theme` in the application's data directory and applies it with Undo. Export writes the preview without applying or adding it to the library. The drawing embeds a snapshot, including inherited values, so a library update does not change saved drawings. Explicit pasted/object colors remain independent; choosing a theme deliberately resets atom overrides.
+Open **Manage themes…** from the status bar. **Import** previews both palettes.
+Choose **Create theme** to make a copy of a built-in preset or **Update theme**
+to replace the saved theme. Saving writes `themes/<id>.reshiki-theme`, applies
+the theme to the current drawing, and makes it the default for new drawings.
+**Export** writes a portable file without saving it to the library. Each drawing
+embeds its own snapshot. Saving a theme preserves local atom overrides. Choosing
+a different theme from the status bar resets those overrides.
 
 Select a saved theme in the manager to edit it in place or use the trash icon to remove it. Publication, Presentation, Pastel, Jmol, and VESTA are protected; saving a built-in creates a custom copy. **New theme…** starts a fresh draft with a unique name. Deleting only removes a library entry; existing drawings retain their embedded palettes. Deleted library files are archived under `themes/.deleted/` for recovery. The loader scans all saved theme files; unrelated directory entries do not limit the library. Soft Jmol is an optional example file, not automatically installed.
 
@@ -22,6 +28,8 @@ Files are UTF-8 JSON, limited to 256 KB. [schema.json](schema.json) describes ve
 | `light`, `dark`               | Independent palettes with the roles below                                   |
 | `elements`                    | Element symbols mapped to automatic label color seeds                       |
 | `tile_seeds`                  | Element symbols mapped to tile background hue/chroma seeds                  |
+| `strong`, `tint`              | Optional exact overrides keyed by hue, such as `{"teal": [16, 120, 110]}`   |
+| `orbital_phases`              | Optional pair of positive and negative orbital lobe colors, in that order   |
 | `ring_fills`                  | Earlier ring slots (`Sky` … `Sand`); still checked, no longer used          |
 | `hues`                        | Optional palette hue angles, e.g. `{ "blue": 240 }`                         |
 
@@ -29,7 +37,12 @@ A color is either an sRGB triplet, e.g. `[119, 150, 210]`, or `{ "oklch": [0.76,
 
 Missing roles inherit from `base`. A partial file is convenient for authoring; imported drawings and exported themes freeze those inherited roles. RGB exports of built-ins preserve exact color seeds. Authored OKLCH overrides remain OKLCH when re-exported. Label colors can move in lightness to remain readable; `elements` is not an instruction to bypass contrast checks. Tile states are generated separately, with neutral, regular-weight symbols.
 
-Ring fills must contrast with neutral ink by at least 5:1 in their mode. This provides a feasible foreground for automatic labels even when several fills meet. Invalid elements, unknown roles, invalid numeric ranges and low-contrast fills are rejected before application. The JSON schema checks structure; the Rust validator also checks color contrast. Explicit custom artwork is never silently recolored.
+An omitted swatch follows its generated hue and tone. Each override affects only
+the specified row, hue and canvas. For instance, `light.strong.teal` leaves
+`light.tint.teal` and both dark swatches unchanged. A drawing with an exact
+Strong or Tint override requires native document format 64.
+
+Tint swatches and legacy ring fills must contrast with neutral ink by at least 5:1 in their mode. This provides a feasible foreground for automatic labels even when several fills meet. Invalid elements, unknown roles, invalid numeric ranges and low-contrast fills are rejected before application. The JSON schema checks structure; the Rust validator also checks color contrast. Explicit custom artwork is never silently recolored.
 
 ## Validate and contribute
 

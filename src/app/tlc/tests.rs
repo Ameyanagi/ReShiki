@@ -646,3 +646,44 @@ async fn native_lane_spot_and_toggle_controls_expose_values_and_edit_the_chosen_
             .any(|node| node.id == "tlc-lane" && node.focused)
     );
 }
+#[test]
+fn the_color_picker_edits_only_the_shown_spot_in_one_undo() {
+    use crate::app::color_editor::Action as Editor;
+    use crate::app::color_popover::{Entry, StudioAction as Studio, Target as Picked};
+    let mut app = ready(plate());
+    if app.tab.tlc.target.unwrap().spot.is_none() {
+        let k = key(&app);
+        let _ = app.update(Message::Tlc(Action::AddSpot(k)));
+    }
+    let before = app.tab.doc.clone();
+    let entry = Entry::TlcSpot(key(&app));
+    for finish in [Studio::Cancel, Studio::Apply] {
+        let applies = matches!(finish, Studio::Apply);
+        for action in [
+            Studio::Pick(Picked::Entry(entry)),
+            Studio::Editor(Editor::HexInput("#B45014".into())),
+            Studio::Editor(Editor::HexSubmit),
+            finish,
+        ] {
+            let _ = app.update(Message::ColorStudio(action));
+        }
+        if !applies {
+            assert_eq!(app.tab.doc, before);
+        }
+    }
+    let k = key(&app);
+    let color = Color::Custom([180, 80, 20]);
+    let plate = app.tab.doc.graphics[0].tlc.as_deref().unwrap();
+    assert_eq!(
+        plate.lanes[k.lane].spots[k.spot.unwrap()].style.stroke,
+        color
+    );
+    let changed = plate
+        .lanes
+        .iter()
+        .flat_map(|lane| &lane.spots)
+        .filter(|spot| spot.style.stroke == color)
+        .count();
+    assert_eq!(changed, 1);
+    one_undo(&mut app, &before);
+}

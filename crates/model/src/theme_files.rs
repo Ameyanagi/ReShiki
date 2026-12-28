@@ -3,7 +3,7 @@ use crate::{
     canvas_theme::{CanvasTheme, ColorTheme},
     color_contrast::{self, Oklch, Rgb},
     document::Document,
-    palette::{Hues, Tones},
+    palette::{Hue, Hues, Row, Tones},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
@@ -53,6 +53,11 @@ pub struct Palette {
     /// Independent seeds for pale/dark interface tiles, not label ink.
     #[serde(default)]
     pub tile_seeds: BTreeMap<String, ColorValue>,
+    /// Per-slot overrides leave all other swatches on the generated row.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub strong: BTreeMap<Hue, ColorValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tint: BTreeMap<Hue, ColorValue>,
     /// Ring slots of earlier versions (Sky, Mint, Rose, Lilac, Sand). Still read
     /// and checked; ring interiors now use the palette's Tint row.
     #[serde(default)]
@@ -92,6 +97,52 @@ impl ThemeFile {
             &self.light
         }
     }
+    pub fn palette_mut(&mut self, mode: CanvasTheme) -> &mut Palette {
+        if mode.is_dark() {
+            &mut self.dark
+        } else {
+            &mut self.light
+        }
+    }
+    pub fn swatches(&self, mode: CanvasTheme) -> crate::palette::Palette {
+        let mut colors = crate::palette::Palette::new(self.tones(mode), self.hues, mode);
+        let overrides = self.palette(mode);
+        for (row, slots) in [
+            (Row::Strong, &overrides.strong),
+            (Row::Tint, &overrides.tint),
+        ] {
+            for (&hue, color) in slots {
+                colors.set_swatch(hue, row, color.rgb());
+            }
+        }
+        colors
+    }
+    pub fn swatch_override(&self, mode: CanvasTheme, hue: Hue, row: Row) -> Option<Rgb> {
+        let palette = self.palette(mode);
+        match row {
+            Row::Strong => &palette.strong,
+            Row::Tint => &palette.tint,
+        }
+        .get(&hue)
+        .map(ColorValue::rgb)
+    }
+    pub fn set_swatch(&mut self, mode: CanvasTheme, hue: Hue, row: Row, rgb: Option<Rgb>) {
+        let palette = self.palette_mut(mode);
+        let slots = match row {
+            Row::Strong => &mut palette.strong,
+            Row::Tint => &mut palette.tint,
+        };
+        if let Some(rgb) = rgb {
+            slots.insert(hue, ColorValue::Rgb(rgb));
+        } else {
+            slots.remove(&hue);
+        }
+    }
+    pub(crate) fn has_swatches(&self) -> bool {
+        [&self.light, &self.dark]
+            .into_iter()
+            .any(|p| !p.strong.is_empty() || !p.tint.is_empty())
+    }
     pub fn element_color(&self, element: &str, mode: CanvasTheme) -> Rgb {
         let seed = self
             .palette(mode)
@@ -115,13 +166,20 @@ impl ThemeFile {
             return [pos.rgb(), neg.rgb()];
         }
         if self.hues != Hues::default() {
-            let palette = crate::palette::Palette::new(self.tones(mode), self.hues, mode);
-            return [
-                palette.swatch(crate::palette::Hue::Blue, crate::palette::Row::Strong),
-                palette.swatch(crate::palette::Hue::Orange, crate::palette::Row::Strong),
-            ];
+            let palette = self.swatches(mode);
+            return [Hue::Blue, Hue::Orange].map(|hue| palette.swatch(hue, Row::Strong));
         }
-        self.base.orbital_phases(mode)
+        // Only these two presets derive the lobes from their Strong swatches.
+        // In particular a Tint edit must not change Publication's historical pair.
+        let mut phases = self.base.orbital_phases(mode);
+        if matches!(self.base, ColorTheme::Presentation | ColorTheme::Pastel) {
+            for (phase, hue) in phases.iter_mut().zip([Hue::Blue, Hue::Orange]) {
+                if let Some(rgb) = self.swatch_override(mode, hue, Row::Strong) {
+                    *phase = rgb;
+                }
+            }
+        }
+        phases
     }
     /// Palette tones: a generator recipe sets Strong lightness over Publication's
     /// values; a captured built-in keeps its base theme's tones.
@@ -173,6 +231,21 @@ impl ThemeFile {
                     value.validate()?;
                 }
             }
+            for color in palette.strong.values() {
+                color.validate()?;
+            }
+            for (hue, color) in &palette.tint {
+                color.validate()?;
+                if color_contrast::contrast(color.rgb(), mode.color([0; 3]))
+                    < color_contrast::TEXT_TARGET
+                {
+                    return Err(format!(
+                        "{mode} {} tint needs at least 5:1 contrast with {} ink",
+                        hue.name(),
+                        if mode.is_dark() { "white" } else { "black" }
+                    ));
+                }
+            }
             for (name, color) in &palette.ring_fills {
                 if !crate::ring_fills::PALETTE.iter().any(|(n, ..)| n == name) {
                     return Err(format!("Unknown ring-fill slot {name}"));
@@ -200,6 +273,9 @@ impl ThemeFile {
         self.validate()?;
         self.base.apply(doc);
         doc.require_version(crate::document::CUSTOM_THEMES);
+        if self.has_swatches() {
+            doc.require_version(crate::document::CUSTOM_SWATCHES);
+        }
         if self.light.orbital_phases.is_some() || self.dark.orbital_phases.is_some() {
             doc.require_version(crate::document::ORBITAL_PHASE_COLORS);
         }
@@ -211,11 +287,7 @@ impl ThemeFile {
     fn expanded(mut self) -> Self {
         for mode in CanvasTheme::ALL {
             let base = self.base;
-            let palette = if mode.is_dark() {
-                &mut self.dark
-            } else {
-                &mut self.light
-            };
+            let palette = self.palette_mut(mode);
             for &element in crate::editing::ELEMENTS {
                 palette
                     .elements
@@ -250,8 +322,7 @@ impl ThemeFile {
                         .map(|rgb| (e.into(), ColorValue::Rgb(rgb)))
                 })
                 .collect(),
-            ring_fills: BTreeMap::new(),
-            orbital_phases: None,
+            ..Default::default()
         };
         Self {
             version: 1,
