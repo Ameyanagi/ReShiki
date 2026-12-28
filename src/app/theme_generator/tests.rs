@@ -1094,6 +1094,222 @@ fn a_draft_of_an_older_version_becomes_a_theme_of_its_own() {
 }
 
 #[test]
+fn an_older_import_never_replaces_the_saved_one() {
+    for edit_second in [false, true] {
+        let mut app = opened();
+        let mut file = ThemeFile::capture(&Document::default());
+        file.id = "from-a-colleague".into();
+        file.name = "Group colors".into();
+        let colors = |app: &App| platinum().seed(&editor(app).palette, LIGHT);
+        app.review_imported_theme(file.clone());
+        act(&mut app, Action::EditColor(platinum()));
+        act(&mut app, Action::Use([20, 90, 160]));
+        app.review_imported_theme(file.clone());
+        if edit_second {
+            act(&mut app, Action::Use([160, 60, 20]));
+        }
+        act(&mut app, Action::Apply);
+        assert!(!app.error, "{}", app.status);
+        let saved = app.theme_library.themes().to_vec();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, file.id);
+
+        act(&mut app, Action::Restore(0));
+        assert_eq!(colors(&app), [20, 90, 160]);
+        assert_eq!(app.status, separate_status("Group colors 2"));
+        assert_eq!(
+            app.theme_library.save_command(editor(&app)).0,
+            "Create theme"
+        );
+        // No step back or forward has the saved theme's ID.
+        let id = editor(&app).palette.id.clone();
+        assert_ne!(id, file.id);
+        for event in [
+            Action::Undo,
+            Action::Redo,
+            Action::Use([90, 40, 120]),
+            Action::Undo,
+            Action::Discard,
+            Action::Undo,
+            Action::Redo,
+            Action::Undo,
+        ] {
+            act(&mut app, event);
+            assert_eq!(editor(&app).palette.id, id);
+        }
+        assert_eq!(colors(&app), [20, 90, 160]);
+        act(&mut app, Action::Apply);
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.theme_library.themes().len(), 2);
+        assert!(app.theme_library.themes().contains(&saved[0]));
+
+        // Later saves update the new theme, also after leaving it.
+        act(&mut app, Action::Use([90, 40, 120]));
+        act(&mut app, Action::Back);
+        act(&mut app, Action::Open);
+        assert_eq!(editor(&app).palette.id, id);
+        assert_eq!(
+            app.theme_library.save_command(editor(&app)).0,
+            "Update theme"
+        );
+        act(&mut app, Action::Apply);
+        assert_eq!(app.theme_library.themes().len(), 2);
+        assert!(app.theme_library.themes().contains(&saved[0]));
+    }
+}
+
+#[test]
+fn deleting_a_saved_import_keeps_the_edits_of_another_one() {
+    let mut app = opened();
+    let mut file = ThemeFile::capture(&Document::default());
+    file.id = "from-a-colleague".into();
+    file.name = "Group colors".into();
+    app.review_imported_theme(file.clone());
+    act(&mut app, Action::EditColor(platinum()));
+    act(&mut app, Action::Use([20, 90, 160]));
+    app.review_imported_theme(file);
+    act(&mut app, Action::Apply);
+    assert!(!app.error, "{}", app.status);
+    // The saved theme's own edits still go with it.
+    act(&mut app, Action::Use([160, 60, 20]));
+    act(&mut app, Action::Back);
+    act(&mut app, Action::Open);
+    act(&mut app, Action::Delete);
+    assert!(!app.error, "{}", app.status);
+    assert!(app.theme_library.themes().is_empty());
+    assert_eq!(app.theme_library.set_aside.len(), 1);
+
+    act(&mut app, Action::Restore(0));
+    assert_eq!(platinum().seed(&editor(&app).palette, LIGHT), [20, 90, 160]);
+    act(&mut app, Action::Apply);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.theme_library.themes().len(), 1);
+}
+
+#[test]
+fn discarding_a_separated_draft_keeps_its_name_distinct() {
+    let long = "é".repeat(80);
+    let long_numbered = format!("{} 2", "é".repeat(78));
+    for (file_name, renamed, numbered) in [
+        ("Group colors", None, "Group colors 2"),
+        ("Group colors", Some("Mine"), "Group colors 2"),
+        ("Group colors ", None, "Group colors 2"),
+        (long.as_str(), None, long_numbered.as_str()),
+    ] {
+        let mut app = opened();
+        let mut file = ThemeFile::capture(&Document::default());
+        file.id = "from-a-colleague".into();
+        file.name = file_name.into();
+        app.review_imported_theme(file.clone());
+        if let Some(name) = renamed {
+            act(&mut app, Action::Name(name.into()));
+        }
+        app.review_imported_theme(file);
+        act(&mut app, Action::Apply);
+        assert!(!app.error, "{}", app.status);
+        act(&mut app, Action::Restore(0));
+        let separate = renamed.unwrap_or(numbered);
+        assert_eq!(editor(&app).name, separate);
+        for (event, expected) in [
+            (Action::Discard, numbered),
+            (Action::Undo, separate),
+            (Action::Redo, numbered),
+        ] {
+            act(&mut app, event);
+            assert_eq!(editor(&app).name, expected);
+            assert!(editor(&app).candidate().is_ok());
+        }
+    }
+    // Only numbered names are shortened, never one that was typed.
+    let typed = "a".repeat(90);
+    assert_eq!(unique_name(&typed, &[]), typed);
+}
+
+#[test]
+fn hues_saved_from_the_drawing_leave_another_import_alone() {
+    let mut app = opened();
+    let mut file = ThemeFile::capture(&Document::default());
+    file.id = "from-a-colleague".into();
+    app.review_imported_theme(file.clone());
+    let swatch = Target::Swatch(Hue::Blue, Row::Strong);
+    act(&mut app, Action::EditColor(swatch.clone()));
+    act(&mut app, Action::Use([20, 90, 160]));
+    let draft = editor(&app).palette.clone();
+    app.review_imported_theme(file);
+    act(&mut app, Action::Apply);
+    assert!(!app.error, "{}", app.status);
+
+    let mut hues = Hues::of(&app.tab.doc);
+    hues.set(Hue::Blue, 300);
+    assert!(app.save_edited_hues(hues));
+    assert_eq!(editor(&app).palette.hues, hues, "the saved theme follows");
+    act(&mut app, Action::Restore(0));
+    let restored = &editor(&app).palette;
+    assert_eq!(swatch.seed(restored, LIGHT), [20, 90, 160]);
+    assert_eq!(restored.hues, draft.hues);
+    assert_eq!(
+        (&restored.light, &restored.dark),
+        (&draft.light, &draft.dark)
+    );
+}
+
+#[test]
+fn an_open_draft_never_replaces_a_version_saved_meanwhile() {
+    let mut app = opened();
+    act(&mut app, Action::EditColor(platinum()));
+    act(&mut app, Action::Use([20, 90, 160]));
+    act(&mut app, Action::Apply);
+    act(&mut app, Action::Use([160, 60, 20]));
+    let mut newer = app.theme_library.themes()[0].clone();
+    newer
+        .light
+        .elements
+        .insert("N".into(), ColorValue::Rgb([1, 2, 3]));
+    app.theme_library.persist(newer.clone()).unwrap();
+    assert_eq!(
+        app.theme_library.save_command(editor(&app)).0,
+        "Create theme"
+    );
+
+    // A save that fails leaves the draft as it was, with its Undo.
+    let state = |app: &App| {
+        let editor = editor(app);
+        (
+            editor.palette.clone(),
+            editor.name.clone(),
+            editor.selection.clone(),
+            editor.history.len(),
+            editor.edited,
+        )
+    };
+    let before = state(&app);
+    assert_eq!(before.3, 1);
+    app.theme_library.fail_writes = true;
+    act(&mut app, Action::Apply);
+    assert!(app.error);
+    assert_eq!(state(&app), before);
+    app.theme_library.fail_writes = false;
+    act(&mut app, Action::Name(String::new()));
+    let invalid = state(&app);
+    act(&mut app, Action::Apply);
+    assert!(app.error);
+    assert_eq!(state(&app), invalid);
+    act(&mut app, Action::Undo);
+    assert_eq!(state(&app), before);
+    assert_eq!(app.theme_library.themes(), [newer.clone()]);
+
+    act(&mut app, Action::Apply);
+    assert!(!app.error, "{}", app.status);
+    let saved = editor(&app);
+    assert_eq!(platinum().seed(&saved.palette, LIGHT), [160, 60, 20]);
+    assert_ne!(saved.palette.id, newer.id);
+    assert_ne!(saved.name, newer.name);
+    assert!(matches!(saved.selection, Selection::Saved { .. }));
+    assert_eq!(app.theme_library.themes().len(), 2);
+    assert!(app.theme_library.themes().contains(&newer));
+}
+
+#[test]
 fn undo_belongs_to_the_editor_only_while_it_shows_unsaved_edits() {
     let mut app = opened();
     assert!(!app.editing_theme_draft());

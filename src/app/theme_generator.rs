@@ -371,12 +371,17 @@ fn own_palette(theme: &ThemeFile, base: &ThemeFile) -> bool {
             changed * 2 > elements.len()
         })
 }
+/// The name as it is saved, numbered if a library theme has it. The number stays
+/// within the 80 characters of a theme file's name.
 pub(super) fn unique_name(name: &str, library: &[ThemeFile]) -> String {
+    let name = name.trim();
     let mut result = name.to_owned();
-    let mut suffix = 2;
-    while library.iter().any(|t| t.name == result) {
-        result = format!("{name} {suffix}");
-        suffix += 1;
+    let mut number = 2;
+    while library.iter().any(|t| t.name.trim() == result) {
+        let suffix = format!(" {number}");
+        let room = 80 - suffix.len();
+        result = format!("{name:.room$}{suffix}");
+        number += 1;
     }
     result
 }
@@ -656,9 +661,10 @@ impl Editor {
         self.last_edit = None;
         self.keep_original();
     }
-    /// Follow hues saved outside the editor in theme `id`.
+    /// Follow hues saved outside the editor in theme `id`. Another import with
+    /// that ID, not saved yet, is a different theme.
     pub(super) fn take_hues(&mut self, id: &str, hues: Hues) {
-        if self.palette.id != id {
+        if self.palette.id != id || !matches!(self.selection, Selection::Saved { .. }) {
             return;
         }
         for theme in [
@@ -1051,12 +1057,16 @@ fn preview_molecule() -> Document {
 
 /// The status while there is nothing to report but what saving would do.
 const PREVIEW_STATUS: &str = "Preview only";
+/// The status when a draft's theme was saved or deleted by other means.
+fn separate_status(name: &str) -> String {
+    format!("{name} is now a separate theme · Not in your library yet")
+}
 
 impl super::theme_files::State {
     /// The save button's label and hint, which say what pressing it does: a
     /// saved theme without edits is only applied.
     fn save_command(&self, editor: &Editor) -> (&'static str, &'static str) {
-        if !self.themes().iter().any(|t| t.id == editor.palette.id) {
+        if self.conflicts(editor) || !self.themes().iter().any(|t| t.id == editor.palette.id) {
             (
                 "Create theme",
                 "Saves a custom theme and recolors this drawing. New drawings use it; built-in themes stay as they are.",
@@ -1091,23 +1101,34 @@ impl super::theme_files::State {
         self.set_aside
             .extend(self.editor.take().filter(|e| e.edited));
     }
-    /// Reopen a draft that was set aside. If its saved theme changed or went
-    /// away meanwhile, the draft becomes a theme of its own, so that saving it
-    /// cannot bring back the older version.
-    fn resume(&mut self, index: usize, doc: &Document, epoch: u64) {
+    /// Whether saving the draft would replace a library theme it did not start
+    /// from, or bring back one that was deleted.
+    fn conflicts(&self, draft: &Editor) -> bool {
+        let saved = self.themes().iter().find(|t| t.id == draft.palette.id);
+        if matches!(draft.selection, Selection::Saved { .. }) {
+            saved != Some(draft.started.as_ref())
+        } else {
+            // Another draft with this ID, such as the same import, was saved.
+            saved.is_some()
+        }
+    }
+    /// Reopen a draft that was set aside, and say whether a conflict made it a
+    /// theme of its own.
+    fn resume(&mut self, index: usize, doc: &Document, epoch: u64) -> bool {
         if index >= self.set_aside.len() {
-            return;
+            return false;
         }
         let mut draft = self.set_aside.remove(index);
         draft.epoch = epoch;
         draft.mode = doc.canvas_theme;
-        if matches!(draft.selection, Selection::Saved { .. })
-            && self.themes().iter().find(|t| t.id == draft.palette.id)
-                != Some(draft.started.as_ref())
-        {
+        let separate = self.conflicts(&draft);
+        if separate {
             let id = fresh_id();
+            let started = Arc::make_mut(&mut draft.started);
+            // Discard returns to this name, whatever the draft is called now.
+            started.name = unique_name(&started.name, self.themes());
             for theme in [
-                Arc::make_mut(&mut draft.started),
+                started,
                 &mut draft.template,
                 &mut draft.palette,
                 &mut draft.base,
@@ -1116,11 +1137,13 @@ impl super::theme_files::State {
             }
             draft.name = unique_name(draft.name.trim(), self.themes());
             draft.selection = Selection::Draft;
+            // Undo would bring the old ID back.
             draft.forget_history();
         }
         draft.sync_color();
         self.leave_editor();
         self.editor = Some(draft);
+        separate
     }
 }
 
@@ -1154,7 +1177,7 @@ impl App {
             theme.id = fresh_id();
             theme.name = unique_name(&theme.name, library);
             status = format!(
-                "Imported as a separate theme, {} · Not in your library yet",
+                "Imported as {} · Separate theme, not in your library yet",
                 theme.name
             );
         }
@@ -1207,9 +1230,14 @@ impl App {
             .iter()
             .rposition(|draft| draft.epoch == epoch && draft.source == source)
         {
-            library.resume(index, &self.tab.doc, epoch);
+            let separate = library.resume(index, &self.tab.doc, epoch);
             if let Some(editor) = &library.editor {
-                self.status = format!("Continuing unsaved changes to {}", editor.name.trim());
+                let name = editor.name.trim();
+                self.status = if separate {
+                    separate_status(name)
+                } else {
+                    format!("Continuing unsaved changes to {name}")
+                };
             }
             return true;
         }
@@ -1240,7 +1268,7 @@ impl App {
             Action::Back => {
                 if let Some(editor) = self.theme_library.editor.as_ref().filter(|e| e.edited) {
                     self.status = format!(
-                        "{} is not saved · Manage themes brings it back until you quit",
+                        "{} is not saved · Reopen in Manage themes until you quit",
                         editor.name.trim()
                     );
                     self.error = false;
@@ -1250,9 +1278,14 @@ impl App {
             }
             Action::Restore(index) => {
                 let epoch = self.tab.file_epoch;
-                self.theme_library.resume(index, &self.tab.doc, epoch);
+                let separate = self.theme_library.resume(index, &self.tab.doc, epoch);
                 if let Some(editor) = &self.theme_library.editor {
-                    self.status = format!("Restored unsaved changes to {}", editor.name.trim());
+                    let name = editor.name.trim();
+                    self.status = if separate {
+                        separate_status(name)
+                    } else {
+                        format!("Restored unsaved changes to {name}")
+                    };
                     self.error = false;
                 }
             }
@@ -1335,9 +1368,11 @@ impl App {
                         // The deleted theme's own edits go with it.
                         editor.edited = false;
                     }
-                    self.theme_library
-                        .set_aside
-                        .retain(|draft| draft.palette.id != id);
+                    // Another import with its ID was never an edit of it.
+                    self.theme_library.set_aside.retain(|draft| {
+                        draft.palette.id != id
+                            || !matches!(draft.selection, Selection::Saved { .. })
+                    });
                     let _ = self.theme_generator_action(Action::Select(Selection::New));
                     self.status = "Theme removed · Drawings keep their colors".into();
                     self.error = false;
@@ -1358,7 +1393,7 @@ impl App {
                 } else {
                     editor.candidate()
                 };
-                let theme = match candidate {
+                let mut theme = match candidate {
                     Ok(theme) => theme,
                     Err(error) => {
                         self.status = error;
@@ -1396,6 +1431,12 @@ impl App {
                         },
                         |r| Message::ThemeFile(super::theme_files::Action::Saved(r)),
                     );
+                }
+                // The library can change while the editor is open. The draft takes
+                // the new ID and name only once they are saved.
+                if self.theme_library.conflicts(editor) {
+                    theme.id = fresh_id();
+                    theme.name = unique_name(&theme.name, self.theme_library.themes());
                 }
                 let updated = self.theme_library.themes().iter().any(|t| t.id == theme.id);
                 // A failed save leaves the drawing, the default and the draft alone.

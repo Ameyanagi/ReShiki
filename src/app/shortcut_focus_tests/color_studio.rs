@@ -123,6 +123,17 @@ async fn color_studio_click_paths() {
         assert_eq!(app.tab.doc.atoms, before.atoms);
         assert!(app.style_menu.is_none());
 
+        // Visiting the rounded C and H fields must not snap an exact RGB
+        // swatch to the theme's locked lightness on blur or Apply.
+        right_click_bond(&mut ui, &mut app);
+        for id in ["color-editor-c", "color-editor-h", "color-editor-c"] {
+            click(&mut ui, &mut app, id);
+            assert_eq!(ui.focused(&app), [id]);
+            assert_eq!(ui.input_value(&app, "color-editor-hex"), "#1265A3");
+        }
+        click(&mut ui, &mut app, "color-picker-apply");
+        assert_eq!(app.tab.doc.bonds[0].color, Paint::Custom(rgb));
+
         // The default palette remains two clicks from a fresh selection.
         let mut app = drawing(&mut ui);
         app.inspector_open = true;
@@ -359,6 +370,14 @@ async fn color_studio_theme_path() {
         let before = app.tab.doc.clone();
         assert_lightness_lock(&mut ui, &app, true);
         let lightness = displayed_l(&mut ui, &app);
+        for id in ["color-editor-h", "color-editor-c", "color-editor-h"] {
+            click(&mut ui, &mut app, id);
+            assert_eq!(ui.focused(&app), [id]);
+            assert!(
+                !app.editing_theme_draft(),
+                "focus alone must not edit a theme"
+            );
+        }
         click(&mut ui, &mut app, "color-editor-hue");
         assert_eq!(displayed_l(&mut ui, &app), lightness);
         assert_eq!(app.tab.doc, before);

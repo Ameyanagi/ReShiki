@@ -1,8 +1,9 @@
-//! Reusable native iced 0.14 color picker with perceptual OKLCH editing,
-//! unlocked white→color→black 2D surface (single drag off neutral Ink/Paper),
-//! locked fixed-L Hue × Chroma plane, independent fixed-L C and H gradient
-//! sliders in OKLCH, per-mode Lightness lock, HEX/RGB/OKLCH inputs,
-//! before/after revert, and WCAG contrast.
+//! Reusable native iced 0.14 color picker with perceptual OKLCH and RGB editing.
+//!
+//! Provides a locked fixed-L Hue × Chroma plane, an unlocked white→color→black
+//! 2D surface for neutral Ink/Paper starts, independent fixed-L C and H
+//! gradient sliders, per-canvas Lightness locks, HEX/RGB/OKLCH inputs,
+//! before/after revert, and WCAG contrast readouts.
 mod math;
 mod view;
 
@@ -327,6 +328,9 @@ impl Editor {
                     return None;
                 }
                 let slot = self.channel_inputs.get_mut(idx)?;
+                if *slot == raw {
+                    return None;
+                }
                 *slot = raw;
                 let trimmed = slot.trim();
                 if matches!(trimmed, "" | "-" | "." | "-.") {
@@ -342,23 +346,10 @@ impl Editor {
                 self.emit_if_changed(prev)
             }
             Action::ChannelCommit(idx) => {
-                if self.model == ColorModel::Oklch && idx == 0 && self.is_locked() {
-                    self.sync_channel_inputs(None);
-                    return None;
-                }
-                let parsed = self
-                    .channel_inputs
-                    .get(idx)
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                    .filter(|v| v.is_finite());
-                if let Some(val) = parsed {
-                    let current = self.channel_value(idx);
-                    if (val - current).abs() > 1e-4 {
-                        self.apply_channel_number(idx, val);
-                    }
-                }
-                self.sync_all_inputs();
-                self.emit_if_changed(prev)
+                // `ChannelInput` already parses and applies every valid number live,
+                // so commit only normalizes this field's displayed text.
+                self.sync_channel_input(idx);
+                None
             }
             Action::StepChannel(idx, delta) => {
                 if self.model == ColorModel::Oklch && idx == 0 && self.is_locked() {
@@ -566,8 +557,8 @@ impl Editor {
         self.hex_invalid = false;
     }
 
-    fn sync_channel_inputs(&mut self, skip: Option<usize>) {
-        let formatted = match self.model {
+    fn formatted_channel_inputs(&self) -> [String; 3] {
+        match self.model {
             ColorModel::Oklch => {
                 let h_rounded = rad_to_deg(self.oklch.h).round();
                 let h_display = if h_rounded >= 360.0 { 0.0 } else { h_rounded };
@@ -581,8 +572,21 @@ impl Editor {
                 let [r, g, b] = self.color;
                 [r.to_string(), g.to_string(), b.to_string()]
             }
-        };
-        let [f0, f1, f2] = formatted;
+        }
+    }
+
+    fn sync_channel_input(&mut self, idx: usize) {
+        let formatted = self.formatted_channel_inputs();
+        if let (Some(slot), Some(text)) = (
+            self.channel_inputs.get_mut(idx),
+            formatted.into_iter().nth(idx),
+        ) {
+            *slot = text;
+        }
+    }
+
+    fn sync_channel_inputs(&mut self, skip: Option<usize>) {
+        let [f0, f1, f2] = self.formatted_channel_inputs();
         let [i0, i1, i2] = &mut self.channel_inputs;
         if skip != Some(0) {
             *i0 = f0;

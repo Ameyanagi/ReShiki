@@ -228,6 +228,9 @@ The swatch changes the draft only.
 While editing a draft, **Undo** and **Redo** step through the draft's changes.
 You can undo **Discard** while the editor is open. If you return to the drawing
 without saving, **Manage themes…** can reopen the draft until you quit ReShiki.
+If you save another version of the same theme, restoring the older draft
+keeps your edits in a separate copy. Choose **Create theme** to save both
+versions. The copy starts a new undo history.
 
 Saving keeps local object colors. After saving, **Undo** reverses the change to
 the drawing. It leaves the library and the new-drawing preference as saved.

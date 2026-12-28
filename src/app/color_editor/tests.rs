@@ -526,3 +526,73 @@ fn set_original_restores_before_chip_and_set_color_resets_clamped_request() {
     assert_eq!(editor.color(), seed);
     assert_eq!(editor.update(Action::Revert), None);
 }
+
+#[test]
+fn untouched_channel_commit_never_rewrites_exact_color_or_applies_theme_l() {
+    // Exact off-theme RGB with non-integer H and rounded C & L display text.
+    let exact = [47, 124, 193];
+    let theme_l = 0.48;
+    let mut editor = Editor::new(exact, CanvasTheme::Light, theme_l);
+    assert!(editor.is_locked() && editor.off_theme_l());
+
+    let orig = editor.oklch;
+    let disp_c: f64 = editor.channel_inputs[1].parse().unwrap();
+    let disp_h: f64 = editor.channel_inputs[2].parse().unwrap();
+    assert!((disp_c - orig.c).abs() > 1e-4);
+    assert!((disp_h - rad_to_deg(orig.h)).abs() > 0.1);
+
+    // Untouched commit or identical-text input under lock must be a no-op.
+    for idx in 0..3 {
+        let shown = editor.channel_inputs[idx].clone();
+        assert_eq!(editor.update(Action::ChannelInput(idx, shown)), None);
+        assert_eq!(editor.update(Action::ChannelCommit(idx)), None);
+        assert_eq!(
+            (
+                editor.color(),
+                editor.oklch.l,
+                editor.oklch.c,
+                editor.oklch.h
+            ),
+            (exact, orig.l, orig.c, orig.h)
+        );
+    }
+
+    // Unlocking L exposes rounded actual L; untouched commits stay no-ops.
+    assert_eq!(editor.update(Action::ToggleLock), None);
+    let disp_l: f64 = editor.channel_inputs[0].parse().unwrap();
+    assert!((disp_l - orig.l * 100.0).abs() > 1e-4);
+    for idx in 0..3 {
+        assert_eq!(editor.update(Action::ChannelCommit(idx)), None);
+        assert_eq!((editor.color(), editor.oklch.l), (exact, orig.l));
+    }
+
+    // Real typing still updates color and commit normalizes only that field.
+    assert!(
+        editor
+            .update(Action::ChannelInput(0, "65".into()))
+            .is_some()
+    );
+    assert_eq!(editor.update(Action::ChannelCommit(0)), None);
+    assert_eq!(editor.channel_inputs[0], "65.0");
+
+    assert_eq!(editor.update(Action::ToggleLock), None);
+    assert!(
+        editor
+            .update(Action::ChannelInput(2, "145".into()))
+            .is_some()
+    );
+    assert_eq!(editor.oklch.l, theme_l);
+    assert!(
+        editor
+            .update(Action::ChannelInput(1, "0.12".into()))
+            .is_some()
+    );
+    let edited = editor.color();
+    // Committing H leaves an in-progress C edit untouched; committing C normalizes it.
+    assert_eq!(editor.update(Action::ChannelInput(1, "".into())), None);
+    assert_eq!(editor.update(Action::ChannelCommit(2)), None);
+    assert_eq!(editor.channel_inputs[1], "");
+    assert_eq!(editor.update(Action::ChannelCommit(1)), None);
+    assert_eq!(editor.color(), edited);
+    assert_eq!(editor.channel_inputs[1], "0.120");
+}
