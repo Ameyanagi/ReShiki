@@ -36,6 +36,8 @@ mod coordgen_tests;
 #[cfg(test)]
 mod coordination_tests;
 #[cfg(test)]
+mod cp_complex_tests;
+#[cfg(test)]
 mod molfile_atrop_tests;
 #[cfg(test)]
 mod partial_tests;
@@ -342,7 +344,7 @@ fn prepare(request: Request) -> Result<Preparation, Error> {
                 if text.len() > crate::exchange::LIMIT.div_ceil(3) * 4 {
                     return Err(Error::BinaryLimit);
                 }
-                let bytes = STANDARD.decode(text)?;
+                let bytes = STANDARD.decode(&text)?;
                 let (bytes, found) = cycles::take_cdx(&bytes);
                 (
                     crate::exchange::from_cdx_tolerant(&bytes).map_err(Error::Binary)?,
@@ -468,9 +470,26 @@ fn prepare(request: Request) -> Result<Preparation, Error> {
             .or_else(|error| prepare_reaction_smiles(&text, true).map_err(|_| error))?,
         _ => return Err(Error::Format),
     };
+    // A numbered tag or a full 3D input can supply the assignment.
+    // Check its projection only after the final drawing is assembled.
+    prepared
+        .warnings
+        .extend(molecular::project_coordination(&mut prepared.document).map(str::to_owned));
     let smiles = matches!(format, "smiles" | "naming_smiles" | "prepared" | "rsmi");
     if smiles {
-        hide_neutral_complex_charges(&mut prepared.document);
+        if format == "smiles"
+            && text.contains('.')
+            && !prepared
+                .warnings
+                .iter()
+                .any(|w| is_partial_import_warning(w))
+            && separate_metal_fragments(&prepared.molecule.state)
+        {
+            prepared.warnings.push(
+                "This SMILES places a metal and an organic fragment in separate components. No bonds were inferred between them. If they should be connected, specify the metal–ligand bonds in the SMILES.".into(),
+            );
+        }
+        coordination_labels(&mut prepared.document);
     }
     // These formats store dative bonds without a line style.
     if !drawing_options.dative_arrows && (smiles || matches!(format, "mol" | "rxn")) {
@@ -478,6 +497,49 @@ fn prepare(request: Request) -> Result<Preparation, Error> {
     }
     prepared.document.validate().map_err(Error::Document)?;
     Ok(Preparation::Complete(Box::new(prepared)))
+}
+
+/// Some database SMILES split a complex into its metal and free ligands.
+/// Check actual components, since matching ring closures can span a dot.
+fn separate_metal_fragments(state: &State) -> bool {
+    use super::coordination_layout::is_metal;
+    if !(0..state.graph.atoms.len()).any(|i| is_metal(state, i)) {
+        return false;
+    }
+    let Some(parts) = layout_refinement::molecule_components(state) else {
+        return false;
+    };
+    let mut isolated = false;
+    let mut organic = false;
+    let mut donor = false;
+    for part in parts {
+        if part.iter().any(|&i| is_metal(state, i)) {
+            isolated |= part.len() == 1;
+        } else if part.iter().any(|&i| {
+            state
+                .graph
+                .atoms
+                .get(i)
+                .is_some_and(|a| a.atomic_number == 6)
+        }) {
+            organic = true;
+            donor |= part.iter().any(|&i| {
+                state.graph.atoms.get(i).is_some_and(|a| {
+                    // Free phosphines and cyclopentadienide/enolate
+                    // carbons commonly indicate disconnected records.
+                    // Do not flag phosphate, phosphine oxide or acetate salts.
+                    (a.atomic_number == 15
+                        && a.charge == 0
+                        && state
+                            .valences
+                            .get(i)
+                            .is_some_and(|v| v.explicit_valence == 3))
+                        || (a.atomic_number == 6 && a.charge < 0)
+                })
+            });
+        }
+    }
+    (isolated && organic) || (donor && !state.graph.bonds.iter().any(|b| b.order == 5))
 }
 
 /// Draw dative bonds as plain lines, once, on import. Grouped ring contacts
@@ -505,56 +567,113 @@ fn draw_dative_lines(doc: &mut Document) {
     }
 }
 
+pub(super) fn coordination_labels(doc: &mut Document) {
+    super::coordination::label_carbon_donors(doc);
+    hide_neutral_complex_charges(doc);
+}
+
 // Set the existing label preference once, on import. A later cleanup must
 // respect Show charge labels. Counterions never contribute to neutrality.
 fn hide_neutral_complex_charges(doc: &mut Document) {
+    // Remove all metals when finding the ligand fragments. A neutral
+    // centre can share a bridge but must never connect two ligands.
     let metals: HashSet<_> = doc
         .atoms
         .iter()
-        .filter(|a| a.charge > 0 && crate::joining::coordination_metal(a))
+        .filter(|a| crate::joining::coordination_metal(a))
         .map(|a| a.id)
         .collect();
-    if !doc
+    let cations: HashSet<_> = doc
+        .atoms
+        .iter()
+        .filter(|a| a.charge > 0 && metals.contains(&a.id))
+        .map(|a| a.id)
+        .collect();
+    let direct: HashSet<_> = doc
         .bonds
         .iter()
-        .any(|b| b.is_dative() && metals.contains(&b.b))
-    {
+        .filter(|b| b.is_dative() && cations.contains(&b.b))
+        .map(|b| b.a)
+        .collect();
+    if direct.is_empty() {
         return;
     }
-    let mut rings = HashMap::<u64, Vec<u64>>::new();
+    // A single ligand can bind several metals. Count the charge on
+    // each donor atom once, even for a bridge or a three-metal face.
+    let mut donors = chelate_donors(doc, &metals, &direct);
     for face in crate::scene::grouped_cp_rings(doc) {
-        rings.entry(face.metal).or_default().extend(face.ring);
+        if cations.contains(&face.metal) {
+            donors.extend(face.ring);
+        }
     }
-    // Each grouped η⁵ ring accounts for five donor bonds to the same metal.
-    rings.retain(|_, ring| ring.len() == 10);
-    let mut donors = chelate_donors(doc, &metals);
-    for (metal, ring) in rings {
-        donors.entry(metal).or_default().extend(ring);
+    for face in crate::scene::pi_contacts(doc) {
+        if cations.contains(&face.metal) {
+            donors.extend(face.donors);
+        }
+    }
+    let mut bound = HashSet::new();
+    let mut incoming = HashMap::<u64, usize>::new();
+    let mut degree = HashMap::<u64, usize>::new();
+    for b in &doc.bonds {
+        *degree.entry(b.a).or_default() += 1;
+        *degree.entry(b.b).or_default() += 1;
+        if b.is_dative() && metals.contains(&b.b) {
+            *incoming.entry(b.a).or_default() += 1;
+            if cations.contains(&b.b) {
+                bound.insert(b.b);
+            }
+        }
+    }
+    // Count each shared donor once. A bridging O or S can carry
+    // one hydrogen or carbon substituent. Charges elsewhere
+    // in that group stay independent.
+    for a in &doc.atoms {
+        let Some(&contacts) = incoming.get(&a.id) else {
+            continue;
+        };
+        if !direct.contains(&a.id) {
+            continue;
+        }
+        let bare = degree.get(&a.id) == Some(&contacts);
+        if match (a.element.as_str(), a.charge) {
+            ("H" | "F" | "Cl" | "Br" | "I", -1) => bare,
+            ("S" | "O", -2) => bare && contacts >= 2,
+            ("S" | "O", -1) if contacts >= 2 && a.radical_electrons == 0 => {
+                (bare && a.label_h == 1)
+                    || (degree.get(&a.id) == Some(&(contacts + 1))
+                        && doc.bonds.iter().any(|b| {
+                            b.order == 1
+                                && (b.a == a.id || b.b == a.id)
+                                && doc
+                                    .atom(if b.a == a.id { b.b } else { b.a })
+                                    .is_some_and(|x| matches!(x.element.as_str(), "C" | "H"))
+                        }))
+            }
+            _ => false,
+        } {
+            donors.insert(a.id);
+        }
     }
 
-    let parts = crate::molecule_names::components(doc, donors.keys().copied());
+    let parts = crate::molecule_names::components(doc, cations.iter().copied());
     let mut atoms: HashMap<_, _> = doc.atoms.iter_mut().map(|a| (a.id, a)).collect();
     for part in parts {
         let members = part.iter().filter_map(|id| atoms.get(id));
-        let mut metals = members
-            .clone()
-            .filter(|a| crate::joining::coordination_metal(a));
-        let Some(metal) = metals.next() else { continue };
-        let Some(donors) = donors.get(&metal.id) else {
-            continue;
-        };
-        let anions = members
-            .clone()
-            .filter(|a| a.charge < 0 && donors.contains(&a.id));
-        // These donors alone must balance the metal. Do not conceal an ionic
-        // core balanced by another ligand, or charges on the substituents.
-        if metal.charge + anions.clone().map(|a| a.charge).sum::<i32>() != 0
-            || metals.next().is_some()
-            || members.map(|a| a.charge).sum::<i32>() != 0
+        if members.clone().map(|a| a.charge).sum::<i32>() != 0
+            || members.clone().any(|a| {
+                a.charge != 0 && crate::joining::coordination_metal(a) && !bound.contains(&a.id)
+            })
         {
             continue;
         }
-        let hidden: Vec<_> = anions.map(|a| a.id).chain([metal.id]).collect();
+        // Only recognized donors may balance the metals. A charged
+        // substituent and its countercharge remain independently visible.
+        let core =
+            members.filter(|a| bound.contains(&a.id) || a.charge < 0 && donors.contains(&a.id));
+        if core.clone().map(|a| a.charge).sum::<i32>() != 0 {
+            continue;
+        }
+        let hidden: Vec<_> = core.map(|a| a.id).collect();
         for id in hidden {
             if let Some(atom) = atoms.get_mut(&id) {
                 atom.display.hide_charge = true;
@@ -563,40 +682,122 @@ fn hide_neutral_complex_charges(doc: &mut Document) {
     }
 }
 
-/// By metal, the N, O, S and P atoms of ligands that donate to it through at
-/// least two of them.
-fn chelate_donors(doc: &Document, metals: &HashSet<u64>) -> HashMap<u64, Vec<u64>> {
-    let mut contacts = HashMap::new();
-    let mut neighbors = HashMap::<u64, Vec<u64>>::new();
+/// A ligand needs at least two donor atoms, including a heteroatom.
+/// Accept chelates and bridging ligands such as carboxylates. An
+/// incomplete Cp ring or a lone thiocyanate does not qualify.
+fn chelate_donors(doc: &Document, metals: &HashSet<u64>, direct: &HashSet<u64>) -> HashSet<u64> {
+    let mut contacts = HashSet::new();
+    let mut triple = HashSet::new();
+    let elements: HashMap<_, _> = doc.atoms.iter().map(|a| (a.id, a)).collect();
+    let mut neighbors = HashMap::<u64, Vec<(u64, u8)>>::new();
     for bond in &doc.bonds {
         if !metals.contains(&bond.a) && !metals.contains(&bond.b) {
-            neighbors.entry(bond.a).or_default().push(bond.b);
-            neighbors.entry(bond.b).or_default().push(bond.a);
+            if bond.order == 3 {
+                triple.extend([bond.a, bond.b]);
+            }
+            neighbors
+                .entry(bond.a)
+                .or_default()
+                .push((bond.b, bond.order));
+            neighbors
+                .entry(bond.b)
+                .or_default()
+                .push((bond.a, bond.order));
         } else if bond.is_dative()
             && metals.contains(&bond.b)
-            && doc
-                .atom(bond.a)
-                .is_some_and(crate::joining::coordination_donor)
+            && elements.get(&bond.a).is_some_and(|a| {
+                crate::joining::coordination_donor(a)
+                    || a.element == "C" && a.charge == -1 && !a.display.hide_charge
+            })
         {
-            contacts.insert(bond.a, bond.b);
+            contacts.insert(bond.a);
         }
     }
-    let mut chelates = HashMap::<u64, Vec<u64>>::new();
+    let mut chelates = HashSet::new();
     let mut seen = HashSet::new();
-    for (&start, &metal) in &contacts {
-        // Without the metal, the atoms reached from a donor are its ligand.
-        let mut donors = Vec::new();
+    for &start in &contacts {
+        // Without the metals, all atoms reached from a donor belong
+        // to the same ligand. Cyanide retains its explicit charge.
+        let mut bound = Vec::new();
         let mut pending = vec![start];
         while let Some(id) = pending.pop() {
             if seen.insert(id) {
-                if contacts.contains_key(&id) {
-                    donors.push(id);
+                if contacts.contains(&id) && !triple.contains(&id) {
+                    bound.push(id);
                 }
-                pending.extend(neighbors.get(&id).into_iter().flatten());
+                pending.extend(neighbors.get(&id).into_iter().flatten().map(|v| v.0));
             }
         }
-        if donors.len() > 1 {
-            chelates.entry(metal).or_default().extend(donors);
+        let active: Vec<_> = bound
+            .iter()
+            .copied()
+            .filter(|id| direct.contains(id))
+            .collect();
+        if active.len() >= 2
+            && active
+                .iter()
+                .any(|id| elements.get(id).is_some_and(|a| a.element != "C"))
+        {
+            chelates.extend(&active);
+        }
+        if active.is_empty() || active.len() == bound.len() {
+            continue;
+        }
+        // A neutral acceptor cannot create a chelate by itself. A bridge
+        // can, however, put its charge on either equivalent end. Follow
+        // alternating bonds from the anionic end through neutral carbons.
+        // This covers both O–C=O and the Kekulé forms of an aromatic bridge.
+        for &start in &bound {
+            let Some(ion) = elements
+                .get(&start)
+                .filter(|a| a.charge == -1 && a.element != "C")
+            else {
+                continue;
+            };
+            let mut visited = HashSet::new();
+            let mut path = vec![(start, 1)];
+            while let Some((id, order)) = path.pop() {
+                if !visited.insert((id, order)) {
+                    continue;
+                }
+                if order == 1
+                    && id != start
+                    && bound.contains(&id)
+                    && direct.contains(&id) != direct.contains(&start)
+                    && elements
+                        .get(&id)
+                        .is_some_and(|a| a.element == ion.element && a.charge == 0)
+                {
+                    chelates.insert(start);
+                    break;
+                }
+                if id != start
+                    && !elements
+                        .get(&id)
+                        .is_some_and(|a| a.element == "C" && a.charge == 0)
+                {
+                    continue;
+                }
+                for &(next, n) in neighbors.get(&id).into_iter().flatten() {
+                    // A pyrrolic N or a neutral aromatic O/S contributes a
+                    // lone pair. It cannot accept the double bond in the
+                    // alternative Kekulé form of an anionic ligand.
+                    if n == 4
+                        && order == 2
+                        && elements.get(&next).is_some_and(|a| {
+                            a.element != "C"
+                                && !(a.element == "N"
+                                    && a.label_h == 0
+                                    && neighbors.get(&next).is_some_and(|v| v.len() == 2))
+                        })
+                    {
+                        continue;
+                    }
+                    if n == order || n == 4 {
+                        path.push((next, 3 - order));
+                    }
+                }
+            }
         }
     }
     chelates
@@ -1078,7 +1279,7 @@ fn coordinates(state: &State, properties: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<
         {
             chemistry::layout_refinement::conventional_orientation(state, &mut layout.positions);
         }
-        super::coordination_layout::refine(state, &mut layout.positions, &Default::default());
+        super::coordination_layout::refine(state, &mut layout.positions, &Default::default(), None);
         layout_refinement::arrange_components(state, &mut layout.positions)
     } else {
         ComponentRow::default()
@@ -1122,7 +1323,14 @@ fn finish_molecule(
         let mut visible = document.clone();
         // Stored source windings must not conceal centres the wedges lost.
         for atom in &mut visible.atoms {
-            atom.stereo = None;
+            if atom
+                .stereo
+                .as_ref()
+                .and_then(|s| s.coordination())
+                .is_none()
+            {
+                atom.stereo = None;
+            }
         }
         // Named dummy atoms can prevent preparation; keep their import path.
         if let Ok(mut read) = molecular::prepare(&visible) {

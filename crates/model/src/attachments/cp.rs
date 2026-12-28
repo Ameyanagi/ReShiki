@@ -13,6 +13,67 @@ pub struct CpRing {
     pub metal: u64,
     pub ring: [u64; 5],
     pub dative_bonds: [usize; 5],
+    /// Pendant covalent fragments in ring order, attachment atom first.
+    /// A chelating phosphine does not pull in the receiving metal.
+    pub substituents: [Vec<u64>; 5],
+}
+
+/// A single bond out of a Cp carbon may lead to a whole ligand. A path
+/// back to the face would make a fused or bridged ring, whose bond orders
+/// must not be replaced by a circle when painting the contact.
+fn substituents(
+    ring: [u64; 5],
+    covalent: &HashMap<u64, Vec<(u64, u8)>>,
+    contacts: &HashSet<u64>,
+    atoms: &HashMap<u64, &Atom>,
+) -> Option<([Vec<u64>; 5], Option<u64>)> {
+    let mut found: [Vec<_>; 5] = Default::default();
+    let mut visited = HashSet::new();
+    let mut phosphine_metal = None;
+    for (branch, carbon) in found.iter_mut().zip(ring) {
+        for &(root, _) in covalent.get(&carbon)? {
+            if ring.contains(&root) {
+                continue;
+            }
+            if !branch.is_empty() {
+                return None;
+            }
+            let mut pending = vec![root];
+            while let Some(id) = pending.pop() {
+                if !visited.insert(id) {
+                    continue;
+                }
+                // A tether to a second coordinated ring does not turn
+                // that ring into a substituent of the picked face.
+                if contacts.contains(&id) {
+                    if ring.contains(&id) || crate::joining::coordination_metal(atoms.get(&id)?) {
+                        return None;
+                    }
+                    continue;
+                }
+                branch.push(id);
+                for &(next, order) in covalent.get(&id)? {
+                    if id == root && next == carbon {
+                        continue;
+                    }
+                    // A conventional P–metal single bond can stand in for a
+                    // donation in a diphosphine. Confirm both faces below.
+                    if id == root
+                        && order == 1
+                        && atoms.get(&root)?.element == "P"
+                        && crate::joining::coordination_metal(atoms.get(&next)?)
+                    {
+                        if phosphine_metal.replace(next).is_some() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    pending.push(next);
+                }
+            }
+        }
+    }
+    Some((found, phosphine_metal))
 }
 
 /// Recognize all explicit η⁵ Cp / Cp* rings in `doc`, independent of coordinates.
@@ -20,6 +81,12 @@ pub fn recognize(doc: &Document) -> Vec<CpRing> {
     let atoms: HashMap<u64, &Atom> = doc.atoms.iter().map(|a| (a.id, a)).collect();
     let mut metal_donors: HashMap<u64, HashMap<u64, usize>> = HashMap::new();
     let mut covalent: HashMap<u64, Vec<(u64, u8)>> = HashMap::new();
+    let mut contacts: HashSet<_> = doc
+        .atoms
+        .iter()
+        .filter(|a| crate::joining::coordination_metal(a))
+        .map(|a| a.id)
+        .collect();
 
     for (idx, bond) in doc.bonds.iter().enumerate() {
         if bond.is_covalent() {
@@ -40,6 +107,7 @@ pub fn recognize(doc: &Document) -> Vec<CpRing> {
             && d.attachment.is_none()
             && m.attachment.is_none()
         {
+            contacts.insert(d.id);
             metal_donors
                 .entry(m.id)
                 .or_default()
@@ -51,6 +119,7 @@ pub fn recognize(doc: &Document) -> Vec<CpRing> {
     let mut metals: Vec<u64> = metal_donors.keys().copied().collect();
     metals.sort_unstable();
     let mut rings = Vec::new();
+    let mut diphosphines = HashMap::<(u64, u64), Vec<CpRing>>::new();
     for metal in metals {
         let Some(donors) = metal_donors.get(&metal).filter(|d| d.len() >= 5) else {
             continue;
@@ -168,14 +237,27 @@ pub fn recognize(doc: &Document) -> Vec<CpRing> {
                     donors.get(&v3),
                     donors.get(&v4),
                 )
+                && let Some((substituents, acceptor)) =
+                    substituents(ring, &covalent, &contacts, &atoms)
             {
-                rings.push(CpRing {
+                let face = CpRing {
                     metal,
                     ring,
                     dative_bonds: [ba, bb, bc, bd, be],
-                });
+                    substituents,
+                };
+                if let Some(other) = acceptor {
+                    if other != metal {
+                        diphosphines.entry((metal, other)).or_default().push(face);
+                    }
+                } else {
+                    rings.push(face);
+                }
             }
         }
+    }
+    for faces in diphosphines.into_values().filter(|faces| faces.len() == 2) {
+        rings.extend(faces);
     }
     rings.sort_unstable_by_key(|cp| (cp.metal, cp.ring));
     rings

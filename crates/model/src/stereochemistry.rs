@@ -160,6 +160,9 @@ fn invert_branch_marks(doc: &mut Document, moved: &HashSet<u64>) {
             invert_mark(bond);
         }
     }
+    // Coordination marks follow the reflected ligand order, including
+    // dative wedges narrowed at the acceptor.
+    crate::chemistry::document::project_coordination_matching(doc, |id| moved.contains(&id));
 }
 
 fn invert_haworth(

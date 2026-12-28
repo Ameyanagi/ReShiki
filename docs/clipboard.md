@@ -145,6 +145,7 @@ Styled metal contacts are also retained when chemical normalization would otherw
 | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Cp/arene perspective, aromatic ellipse and attachment targets           | Preserved in the tested desktop round trip.                                                               |
 | Hidden ±1 charge on an aromatic carbon without other marks              | Retained as an invisible attached symbol.                                                                 |
+| Numbered square-planar, trigonal-bipyramidal and octahedral assignments | The native drawing keeps the assignment. External CDX omits it and reports a warning.                     |
 | Hidden charges on a metal and its dative donors without other marks     | Retained as invisible attached symbols, including in ferrocene and Fe(acac)₃.                             |
 | Other unsupported hidden charge labels                                  | Shown in the external copy with their original charge values.                                             |
 | R/X and other variable text                                             | Kept as an uninterpreted atom label; variable/query semantics are omitted.                                |

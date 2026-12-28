@@ -126,9 +126,19 @@ struct Draft {
     warnings: Vec<String>,
 }
 
+pub(crate) const COORDINATION_INCHI_NOTICE: &str = "InChI and InChIKey cannot preserve coordination stereochemistry. Use stereochemical SMILES or native ReShiki.";
 pub(crate) const ALLENE_INCHI_NOTICE: &str = "Allene InChI and InChIKey require an ordinary 2D depiction; use stereochemical SMILES or MOL export";
 pub const SMILES_AXIAL_NOTICE: &str =
     "SMILES has no notation for atropisomer axes; the axial configuration was dropped.";
+
+fn has_coordination_stereo(molecule: &molecular::Molecule) -> bool {
+    molecule
+        .state
+        .metadata
+        .atoms
+        .iter()
+        .any(|atom| matches!(atom.chiral_tag, 6..=8))
+}
 
 fn has_allene_stereo(molecule: &molecular::Molecule) -> bool {
     molecule
@@ -145,7 +155,9 @@ fn allene_inchi_unavailable(molecule: &molecular::Molecule, projected: bool) -> 
 }
 
 pub(super) fn identifier_notices(molecule: &molecular::Molecule, projected: bool) -> Vec<String> {
-    if allene_inchi_unavailable(molecule, projected) {
+    if has_coordination_stereo(molecule) {
+        vec![COORDINATION_INCHI_NOTICE.into()]
+    } else if allene_inchi_unavailable(molecule, projected) {
         vec![ALLENE_INCHI_NOTICE.into()]
     } else {
         Vec::new()
@@ -605,9 +617,11 @@ fn begin(request: &Request, prepared: Option<&Prepared>) -> Result<Draft, Error>
     let projected = molfile::has_projected_coordinates(document);
     if request.operation == "export"
         && request.format.as_deref() == Some("inchi")
-        && allene_inchi_unavailable(&prepared.molecule, projected)
+        && let Some(notice) = identifier_notices(&prepared.molecule, projected)
+            .into_iter()
+            .next()
     {
-        return Err(Error::Chemistry(ALLENE_INCHI_NOTICE.into()));
+        return Err(Error::Chemistry(notice));
     }
     // The original to_document pass precedes Analyze. Full CIP operates on
     // the detached drawing, never on the molecule used for identifiers.
@@ -658,6 +672,7 @@ fn prepare_identifiers(
     let inchi = if identifiers
         && inchi_groups::for_state(&molecule.state).is_ok()
         && !bonds.iter().any(|b| matches!(b.order, 5 | 6))
+        && !has_coordination_stereo(molecule)
         && !allene_inchi_unavailable(molecule, projected)
     {
         // A flattened view must not invent stereochemistry from its XY. The

@@ -1,5 +1,6 @@
-//! An explicit η⁵-Cp graph carries five donor edges for SMILES. Draw their
-//! common contact at the ring centre without modifying the editable graph.
+//! Paint explicitly donated π systems at their centroids without changing
+//! the individual donor bonds in the editable molecular graph.
+mod pi;
 use super::graph::Graph;
 use crate::{
     aromatic::Circle,
@@ -7,6 +8,7 @@ use crate::{
     bonds::BondPreset,
     document::{Bond, Document, Point},
 };
+pub use pi::PiContact;
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
@@ -35,67 +37,134 @@ pub(super) fn charge_offset(circle: &Circle, contact: Point) -> Point {
     Point::new(shift * x, shift * y)
 }
 
-/// A ring whose five contacts are painted as one line from its centre.
+enum Face {
+    Cp(CpRing),
+    Pi(PiContact),
+}
+
+impl Face {
+    fn members(&self) -> &[u64] {
+        match self {
+            Self::Cp(cp) => &cp.ring,
+            Self::Pi(pi) => &pi.donors,
+        }
+    }
+    fn bonds(&self) -> &[usize] {
+        match self {
+            Self::Cp(cp) => &cp.dative_bonds,
+            Self::Pi(pi) => &pi.dative_bonds,
+        }
+    }
+    fn metal(&self) -> u64 {
+        match self {
+            Self::Cp(cp) => cp.metal,
+            Self::Pi(pi) => pi.metal,
+        }
+    }
+}
+
+/// Several donor bonds painted as one contact at their centroid.
 struct Group {
-    face: CpRing,
-    /// The painted line, still without its ring-centre end.
+    face: Face,
     line: Bond,
     center: Point,
-    /// The atom whose charge is painted inside the ring.
     charged: Option<u64>,
 }
 
-/// Where the painted line of each grouped contact starts, by bond index.
-/// Picking, erasing and selection follow this line, not the hidden chords.
+/// Picking, erasing and selection follow the painted contact.
 pub fn contact_starts(doc: &Document) -> HashMap<usize, Point> {
+    let mut starts = HashMap::new();
+    for g in groups(doc) {
+        starts.extend(g.face.bonds().iter().map(|&i| (i, g.center)));
+    }
+    starts
+}
+
+/// Source bonds sharing a single line, in painted order.
+pub fn grouped_contacts(doc: &Document) -> Vec<Vec<usize>> {
     groups(doc)
-        .iter()
-        .flat_map(|g| g.face.dative_bonds.map(|bond| (bond, g.center)))
+        .into_iter()
+        .map(|g| g.face.bonds().to_vec())
         .collect()
 }
 
-/// Rings whose five contacts are currently painted as one line.
 pub fn grouped_cp_rings(doc: &Document) -> impl Iterator<Item = CpRing> {
-    groups(doc).into_iter().map(|group| group.face)
+    groups(doc).into_iter().filter_map(|g| match g.face {
+        Face::Cp(cp) => Some(cp),
+        Face::Pi(_) => None,
+    })
 }
 
-/// The five contacts painted as one line with bond `a`–`b`, by bond index.
-pub fn ring_contacts(doc: &Document, a: u64, b: u64) -> Option<[usize; 5]> {
-    let (index, bond) = doc.bond_between(a, b)?;
-    if !bond.is_dative() {
-        return None;
-    }
-    grouped_cp_rings(doc)
-        .map(|face| face.dative_bonds)
+pub fn pi_contacts(doc: &Document) -> Vec<PiContact> {
+    groups(doc)
+        .into_iter()
+        .filter_map(|g| match g.face {
+            Face::Pi(pi) => Some(pi),
+            Face::Cp(_) => None,
+        })
+        .collect()
+}
+
+/// All contacts painted as one line with bond `a`–`b`, by bond index.
+pub fn ring_contacts(doc: &Document, a: u64, b: u64) -> Option<Vec<usize>> {
+    let (index, _) = doc.bond_between(a, b).filter(|(_, b)| b.is_dative())?;
+    grouped_contacts(doc)
+        .into_iter()
         .find(|bonds| bonds.contains(&index))
 }
 
-/// Picking any contact of a painted line picks all five.
 pub fn complete_ring_lines(doc: &Document, picked: &mut HashSet<usize>) {
     for group in groups(doc) {
-        if group.face.dative_bonds.iter().any(|b| picked.contains(b)) {
-            picked.extend(group.face.dative_bonds);
+        let bonds = group.face.bonds();
+        if bonds.iter().any(|b| picked.contains(b)) {
+            picked.extend(bonds);
         }
     }
 }
 
-/// What a picked ring line joins: the ring with its substituents, and the
-/// metal. `None` unless `ids` are the two ends of such a line.
+/// Move the metal and its ligand, stopping at other coordination sites.
 pub fn ring_line_atoms(doc: &Document, ids: &[u64]) -> Option<Vec<u64>> {
-    let [a, b] = *ids else {
-        return None;
-    };
+    let [a, b] = *ids else { return None };
     let (index, _) = doc.bond_between(a, b).filter(|(_, b)| b.is_dative())?;
-    let face = grouped_cp_rings(doc).find(|face| face.dative_bonds.contains(&index))?;
-    let mut atoms = vec![face.metal];
-    atoms.extend(face.ring);
-    atoms.extend(doc.bonds.iter().filter(|b| !b.is_dative()).filter_map(|b| {
-        match (face.ring.contains(&b.a), face.ring.contains(&b.b)) {
-            (true, false) => Some(b.b),
-            (false, true) => Some(b.a),
-            _ => None,
+    let face = groups(doc)
+        .into_iter()
+        .find(|g| g.face.bonds().contains(&index))?
+        .face;
+    let mut atoms = vec![face.metal()];
+    match face {
+        Face::Cp(cp) => {
+            atoms.extend(cp.ring);
+            atoms.extend(cp.substituents.into_iter().flatten());
         }
-    }));
+        Face::Pi(pi) => {
+            let graph = Graph::new(doc);
+            let mut seen: HashSet<_> = doc
+                .atoms
+                .iter()
+                .filter(|a| crate::joining::coordination_metal(a))
+                .map(|a| a.id)
+                .collect();
+            seen.extend(
+                doc.bonds
+                    .iter()
+                    .filter(|b| {
+                        b.is_dative()
+                            && b.b != pi.metal
+                            && graph.atom(b.a).is_some_and(|a| a.element == "C")
+                    })
+                    .map(|b| b.a),
+            );
+            let mut pending = pi.donors;
+            while let Some(id) = pending.pop() {
+                if seen.insert(id) {
+                    atoms.push(id);
+                    for (_, edge) in graph.bonds(id).filter(|(_, e)| e.is_covalent()) {
+                        pending.push(if edge.a == id { edge.b } else { edge.a });
+                    }
+                }
+            }
+        }
+    }
     Some(atoms)
 }
 
@@ -108,9 +177,12 @@ pub(crate) struct PaintedRing {
 pub(crate) fn painted_rings(doc: &Document) -> Vec<PaintedRing> {
     groups(doc)
         .into_iter()
-        .map(|g| PaintedRing {
-            ring: g.face.ring,
-            charged: g.charged,
+        .filter_map(|g| match g.face {
+            Face::Cp(cp) => Some(PaintedRing {
+                ring: cp.ring,
+                charged: g.charged,
+            }),
+            Face::Pi(_) => None,
         })
         .collect()
 }
@@ -175,7 +247,7 @@ fn groups(doc: &Document) -> Vec<Group> {
     let mut groups = Vec::new();
     // Label measurement asks for every atom, so rule out other drawings, and
     // ones already grouped, before recognizing rings.
-    if doc.bonds.iter().filter(|b| b.is_dative()).take(5).count() < 5 {
+    if doc.bonds.iter().filter(|b| b.is_dative()).take(2).count() < 2 {
         return groups;
     }
     let donors: HashSet<_> = doc
@@ -184,56 +256,64 @@ fn groups(doc: &Document) -> Vec<Group> {
         .filter(|b| b.is_dative())
         .map(|b| b.a)
         .collect();
-    if donors.len() < 5 {
-        return groups;
-    }
-    let charges = |charge| {
-        doc.atoms
-            .iter()
-            .filter(|a| a.element == "C" && a.charge == charge && donors.contains(&a.id))
-            .take(4)
-            .count()
-    };
-    if charges(-1) == 0 || charges(0) < 4 {
-        return groups;
-    }
-    let faces = crate::attachments::cp::recognize(doc);
-    if faces.is_empty() {
+    if doc
+        .atoms
+        .iter()
+        .filter(|a| a.element == "C" && a.charge == 0 && donors.contains(&a.id))
+        .take(2)
+        .count()
+        < 2
+    {
         return groups;
     }
     let graph = Graph::new(doc);
-    for face in faces {
-        if graph.atom(face.metal).is_none_or(|a| a.depth != 0.)
+    let cp = if doc
+        .atoms
+        .iter()
+        .any(|a| a.charge == -1 && a.element == "C" && donors.contains(&a.id))
+    {
+        crate::attachments::cp::recognize(doc)
+    } else {
+        Vec::new()
+    };
+    let seen = cp.iter().flat_map(|face| face.ring).collect();
+    let pi = pi::recognize(doc, &graph, seen).into_iter().map(Face::Pi);
+    for face in cp.into_iter().map(Face::Cp).chain(pi) {
+        let metal = face.metal();
+        let ring = face.members();
+        if graph.atom(metal).is_none_or(|a| a.depth != 0.)
             || doc.depth_appearance.iter().any(|scope| {
                 scope
                     .atoms
                     .iter()
-                    .any(|&id| id == face.metal || face.ring.contains(&id))
+                    .any(|&id| id == metal || ring.contains(&id))
             })
         {
             continue;
         }
         // Contacts styled alike stay one line in that style.
-        let [first, ..] = face.dative_bonds;
-        let Some(line) = doc.bonds.get(first) else {
+        let Some(line) = face.bonds().first().and_then(|&i| doc.bonds.get(i)) else {
             continue;
         };
         let mut center = Point::default();
         // A second metal, an edited contact or a projected ring has its
         // own depiction. Never hide one of those bonds behind a group.
-        let plain = face.ring.iter().all(|&id| {
+        let plain = ring.iter().all(|&id| {
             let Some(atom) = graph.atom(id) else {
                 return false;
             };
             if atom.depth != 0. {
                 return false;
             }
-            center = center.offset(atom.position.x / 5., atom.position.y / 5.);
+            center = center.offset(
+                atom.position.x / ring.len() as f32,
+                atom.position.y / ring.len() as f32,
+            );
             graph.bonds(id).all(|(_, b)| {
                 let other = if b.a == id { b.b } else { b.a };
                 if b.is_dative() {
                     b.a == id
-                        && b.b == face.metal
+                        && b.b == metal
                         && matches!(b.display.as_str(), "plain" | "solid" | "dashed")
                         && b.display == line.display
                         && b.z_order == line.z_order
@@ -242,20 +322,19 @@ fn groups(doc: &Document) -> Vec<Group> {
                         && b.highlight_style == line.highlight_style
                         && b.color == line.color
                         && graph.bond_visible(b.a, b.b)
-                } else if face.ring.contains(&other) {
+                } else if ring.contains(&other) {
                     b.display == "plain" && !b.ring_arc && !b.projection
                 } else {
-                    // Limit grouping to terminal substituents as in layout.
-                    // A fused edge can carry a double bond in another ring.
-                    b.order == 1 && graph.degree(other) == 1
+                    // Fused aromatic systems retain the external edges.
+                    b.order == 1
+                        || matches!(face, Face::Pi(_)) && !b.projection && b.display == "plain"
                 }
             })
         });
         if !plain {
             continue;
         }
-        let charged = face
-            .ring
+        let charged = ring
             .iter()
             .filter_map(|id| graph.atom(*id))
             .find(|a| a.charge == -1)
@@ -271,7 +350,7 @@ fn groups(doc: &Document) -> Vec<Group> {
             z_order: line.z_order,
             highlight: line.highlight,
             highlight_style: line.highlight_style,
-            ..Bond::plain(0, face.metal, 5, display)
+            ..Bond::plain(0, metal, 5, display)
         };
         groups.push(Group {
             face,
@@ -301,11 +380,12 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
         charged,
     } in groups(doc)
     {
-        let metal = face.metal;
+        let metal = face.metal();
         let copy = drawing.to_mut();
         // The minus sign belongs to the whole ring: paint it inside, beside
         // the contact that starts at the centre.
-        if let Some(charged) = charged
+        if matches!(face, Face::Cp(_))
+            && let Some(charged) = charged
             && let Some(atom) = copy.atom_mut(charged)
             && let Some(acceptor) = doc.atom(metal)
         {
@@ -323,11 +403,14 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
         // Like a drawn ring centre, it keeps ring and metal one molecule.
         if let Some(atom) = copy.atom_mut(anchor) {
             atom.attachment = Some(crate::attachments::Kind::MultiCenter);
-            atom.centroid = face.ring.to_vec();
+            atom.centroid = face.members().to_vec();
         }
         line.a = anchor;
         copy.bonds.push(line);
-        replaced.extend(face.ring.into_iter().map(|id| (id, anchor)));
+        // Only Cp's alternating bonds are replaced by an aromatic circle.
+        // The alkene and arene keep their actual bond orders.
+        let cp = matches!(face, Face::Cp(_));
+        replaced.extend(face.members().iter().map(|&id| (id, (anchor, cp))));
     }
     if let Cow::Owned(copy) = &mut drawing {
         copy.bonds.retain_mut(|b| {
@@ -335,7 +418,7 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
                 if b.is_dative() {
                     return false;
                 }
-                if replaced.get(&b.b) == Some(anchor) {
+                if anchor.1 && replaced.get(&b.b) == Some(anchor) {
                     b.order = 4;
                 }
             }
@@ -348,6 +431,189 @@ pub(super) fn drawing(doc: &Document) -> (Cow<'_, Document>, Contacts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_alkene_contact_meets_both_rails_without_cutting_them() {
+        let mut doc = Document::default();
+        let m = doc.add_atom("Pt", Point::new(0., 85.));
+        let a = doc.add_atom("C", Point::new(-21., 0.));
+        let b = doc.add_atom("C", Point::new(21., 0.));
+        doc.add_bond(a, b, 2, "plain");
+        doc.add_bond(a, m, 5, "plain");
+        doc.add_bond(b, m, 5, "plain");
+        let view = label_view(&doc);
+        assert_eq!(view.bonds.len(), 2);
+        assert!(crate::crossings::gaps(&view).iter().all(Vec::is_empty));
+        assert_eq!(contact_starts(&doc).len(), 2);
+        // A separately styled or missing edge cannot be silently grouped.
+        doc.bonds.last_mut().unwrap().display = "dashed".into();
+        assert!(contact_starts(&doc).is_empty());
+        doc.bonds.pop();
+        assert!(contact_starts(&doc).is_empty());
+    }
+
+    #[test]
+    fn only_a_complete_conjugated_chain_shares_a_contact() {
+        let mut doc = Document::default();
+        let metal = doc.add_atom("Fe", Point::new(0., 85.));
+        let [a, b, c, d, e, f] =
+            [0., 1., 2., 3., 4., 5.].map(|x| doc.add_atom("C", Point::new(x * 42., 0.)));
+        for (left, right, order) in [(a, b, 2), (b, c, 1), (c, d, 2)] {
+            doc.add_bond(left, right, order, "plain");
+        }
+        for donor in [c, d, b, a] {
+            doc.add_bond(donor, metal, 5, "solid");
+        }
+        assert_eq!(grouped_contacts(&doc)[0].len(), 4);
+        doc.add_bond(d, a, 1, "plain");
+        assert_eq!(grouped_contacts(&doc)[0].len(), 4);
+        doc.bonds.pop();
+        doc.add_bond(d, e, 1, "plain");
+        doc.add_bond(e, a, 1, "plain");
+        doc.atom_mut(e).unwrap().charge = -1;
+        // The fifth donor of Cp is missing.
+        assert!(grouped_contacts(&doc).is_empty());
+        doc.bonds.pop();
+        doc.atom_mut(e).unwrap().charge = 0;
+        doc.add_bond(f, a, 1, "plain");
+        doc.add_bond(e, f, 2, "plain");
+        // Four contacts to a Kekulé benzene are not an isolated diene.
+        assert!(grouped_contacts(&doc).is_empty());
+        doc.bonds.last_mut().unwrap().order = 1;
+        assert_eq!(grouped_contacts(&doc)[0].len(), 4);
+    }
+
+    #[test]
+    fn a_shared_allyl_donor_never_leaves_a_partial_alkene() {
+        let mut doc = Document::default();
+        let pd = doc.add_atom("Pd", Point::new(0., 85.));
+        let pt = doc.add_atom("Pt", Point::new(90., 85.));
+        let [a, b, c] = [-42., 0., 42.].map(|x| doc.add_atom("C", Point::new(x, 0.)));
+        doc.add_bond(a, b, 2, "plain");
+        doc.add_bond(b, c, 1, "plain");
+        for donor in [a, b, c] {
+            doc.add_bond(donor, pd, 5, "plain");
+        }
+        // A saturated third carbon cannot complete an allyl anion.
+        assert!(grouped_contacts(&doc).is_empty());
+        doc.atom_mut(c).unwrap().charge = -1;
+        assert_eq!(grouped_contacts(&doc), [vec![2, 3, 4]]);
+        assert_eq!(label_view(&doc).bonds.len(), 3);
+        let edge = doc.bonds.pop().unwrap();
+        assert!(grouped_contacts(&doc).is_empty());
+        doc.bonds.push(edge);
+        doc.add_bond(c, pt, 5, "plain");
+        assert!(grouped_contacts(&doc).is_empty());
+        doc.bonds.reverse();
+        assert!(grouped_contacts(&doc).is_empty());
+    }
+
+    #[test]
+    fn annulated_arenes_keep_their_own_ring_bonds_in_both_kekule_forms() {
+        for (inner, outer) in [
+            ([4; 6], [4; 5]),
+            ([2, 1, 2, 1, 2, 1], [1, 2, 1, 2, 1]),
+            ([1, 1, 2, 1, 2, 1], [2, 1, 2, 1, 2]),
+        ] {
+            let mut doc = Document::default();
+            let metal = doc.add_atom("Cr", Point::new(0., 85.));
+            let ring: Vec<_> = (0..10)
+                .map(|i| doc.add_atom("C", Point::new(i as f32 * 30., 0.)))
+                .collect();
+            for (i, order) in inner.into_iter().enumerate() {
+                doc.add_bond(ring[i], ring[(i + 1) % 6], order, "plain");
+                doc.add_bond(ring[i], metal, 5, "plain");
+            }
+            for (edge, order) in [0, 6, 7, 8, 9, 1].windows(2).zip(outer) {
+                doc.add_bond(ring[edge[0]], ring[edge[1]], order, "plain");
+            }
+            // The fused neighbour can also be a pyridine nitrogen.
+            for element in ["C", "N"] {
+                doc.atom_mut(ring[6]).unwrap().element = element.into();
+                assert_eq!(pi_contacts(&doc)[0].donors.len(), 6);
+            }
+            assert_eq!(
+                label_view(&doc)
+                    .bonds
+                    .iter()
+                    .filter(|b| !b.is_dative())
+                    .map(|b| b.order)
+                    .collect::<Vec<_>>(),
+                inner.into_iter().chain(outer).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn a_fused_heterocycle_can_supply_a_lone_pair_in_kekule_form() {
+        let mut doc = Document::default();
+        let metal = doc.add_atom("Cr", Point::new(0., 80.));
+        let atoms: Vec<_> = (0..9)
+            .map(|i| doc.add_atom("C", Point::new(i as f32 * 32., 0.)))
+            .collect();
+        for (i, order) in [1, 1, 2, 1, 2, 1].into_iter().enumerate() {
+            doc.add_bond(atoms[i], atoms[(i + 1) % 6], order, "plain");
+            doc.add_bond(atoms[i], metal, 5, "solid");
+        }
+        for (edge, order) in [0, 6, 7, 8, 1].windows(2).zip([2, 1, 1, 2]) {
+            doc.add_bond(atoms[edge[0]], atoms[edge[1]], order, "plain");
+        }
+        // Saturated carbon interrupts the path. A heteroatom can complete it.
+        assert!(pi_contacts(&doc).is_empty());
+        for element in ["S", "O", "N"] {
+            doc.atom_mut(atoms[7]).unwrap().element = element.into();
+            assert_eq!(pi_contacts(&doc)[0].donors.len(), 6);
+        }
+    }
+
+    #[test]
+    fn exocyclic_alkenes_cannot_substitute_for_a_cp_double_bond() {
+        let (mut doc, _, ring) = half_sandwich();
+        for (bond, order) in doc.bonds.iter_mut().step_by(2).zip([1, 2, 1, 1, 1]) {
+            bond.order = order;
+        }
+        for &carbon in &ring[3..] {
+            let outside = doc.add_atom("C", Point::default());
+            let methyl = doc.add_atom("C", Point::default());
+            doc.add_bond(carbon, outside, 2, "plain");
+            doc.add_bond(outside, methyl, 1, "plain");
+        }
+        assert!(grouped_contacts(&doc).is_empty());
+    }
+
+    #[test]
+    fn tethered_cp_selection_stops_before_the_next_coordinated_ring() {
+        for same_metal in [false, true] {
+            let (mut doc, fe, ring) = half_sandwich();
+            let other = if same_metal {
+                fe
+            } else {
+                doc.add_atom("Fe", Point::new(180., 90.))
+            };
+            let next: Vec<_> = ring
+                .iter()
+                .map(|&id| {
+                    let p = doc.atom(id).unwrap().position;
+                    doc.add_atom("C", p.offset(180., 0.))
+                })
+                .collect();
+            doc.atom_mut(next[0]).unwrap().charge = -1;
+            for (i, order) in [1, 2, 1, 2, 1].into_iter().enumerate() {
+                doc.add_bond(next[i], next[(i + 1) % 5], order, "plain");
+                doc.add_bond(next[i], other, 5, "plain");
+            }
+            let tether = doc.add_atom("Si", Point::new(90., 0.));
+            doc.add_bond(ring[0], tether, 1, "plain");
+            doc.add_bond(tether, next[0], 1, "plain");
+            assert_eq!(grouped_cp_rings(&doc).count(), 2);
+            let selected = ring_line_atoms(&doc, &[ring[0], fe]).unwrap();
+            assert_eq!(selected.len(), 7);
+            assert!(selected.contains(&tether));
+            assert!(!next.iter().any(|id| selected.contains(id)));
+            doc.delete(&[other]);
+            assert!(doc.atom(next[0]).unwrap().display.center_charge_in_ring);
+        }
+    }
 
     #[test]
     fn released_and_copied_rings_keep_their_chemistry() {

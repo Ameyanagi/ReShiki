@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub mod browser;
 mod coordgen;
 mod coordination;
+pub(crate) use coordination::{carbon_donor_charge_pairs, expanded_ring_bond};
 pub(crate) mod coordination_layout;
 pub(crate) mod export_notices;
 pub mod native_aromatic;

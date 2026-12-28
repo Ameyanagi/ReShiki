@@ -606,19 +606,7 @@ impl Parsed {
             .map_err(ReadError::Chemistry)?;
         }
         if state.graph.atoms.iter().any(|a| a.radical_electrons > 4)
-            || state
-                .metadata
-                .atoms
-                .iter()
-                .enumerate()
-                .any(|(center, atom)| {
-                    !stereo::allene::supported(
-                        &state.graph,
-                        center,
-                        atom.chiral_tag,
-                        atom.chiral_permutation,
-                    )
-                })
+            || !crate::chemistry::smiles::drawing_stereo_supported(&state)
             || state.metadata.bonds.iter().any(|b| b.stereo > 7)
         {
             return Err(ReadError::Unsupported(

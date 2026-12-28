@@ -34,6 +34,7 @@ pub fn write(original: &Document) -> Result<(String, Vec<String>)> {
             variables += 1;
         }
     }
+    let frame_bond = crate::coordination_geometry::frame_bonds(source);
     for (i, bond) in document.bonds.iter_mut().enumerate() {
         if bond.ring_arc {
             bond.ring_arc = false;
@@ -42,7 +43,7 @@ pub fn write(original: &Document) -> Result<(String, Vec<String>)> {
         if bond.projection
             && bond.display != "plain"
             && bond.order != 5
-            && !crate::coordination_geometry::frame_bond(source, bond)
+            && !frame_bond(bond)
             && !haworth.contains(&i)
             && !(bond.order == 4 && matches!(bond.display.as_str(), "bold" | "wedge"))
             && !(bond.order == 2 && bond.display == "bold")
@@ -72,7 +73,7 @@ pub fn write(original: &Document) -> Result<(String, Vec<String>)> {
     if opacity {
         notices.push(crate::rear_opacity::EXPORT_NOTICE.into());
     }
-    crate::engine::export_notices::coordination_notices(source, "cdx", &mut notices);
+    crate::engine::export_notices::coordination_notices(source, source, "cdx", &mut notices);
     if charges != 0 {
         notices.push(format!("Editable CDX copy shows {charges} hidden charge label(s); chemical charges are unchanged"));
     }

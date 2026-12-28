@@ -483,6 +483,18 @@ pub(crate) fn gaps_with_rails(
         + crossing_gap(style, f32::INFINITY)
         + 0.001;
     let graph = sides.faces().graph();
+    // An eta-2 line meets the double bond at its midpoint. It shares
+    // both endpoints via the virtual anchor and must not cut either rail.
+    let at_alkene = |line: &crate::document::Bond, double: &crate::document::Bond| {
+        line.is_dative()
+            && double.order == 2
+            && graph.atom(line.a).is_some_and(|a| {
+                a.attachment == Some(crate::attachments::Kind::MultiCenter)
+                    && a.centroid.len() == 2
+                    && a.centroid.contains(&double.a)
+                    && a.centroid.contains(&double.b)
+            })
+    };
     let mut segments: Vec<_> = doc
         .bonds
         .iter()
@@ -562,6 +574,8 @@ pub(crate) fn gaps_with_rails(
                 continue;
             };
             if excluded(first, second)
+                || at_alkene(first, second)
+                || at_alkene(second, first)
                 || [first.a, first.b]
                     .iter()
                     .any(|id| *id == second.a || *id == second.b)

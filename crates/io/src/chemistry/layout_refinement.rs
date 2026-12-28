@@ -734,9 +734,18 @@ pub(crate) fn iupac_orientation(state: &State, points: &mut [Point3]) {
     }
 }
 
-/// Ordered rigid groups from a fresh layout, including their paired ions.
+/// Ordered components and tentative counterion positions for a fresh layout.
 #[derive(Default)]
-pub(crate) struct ComponentRow(Vec<Vec<usize>>);
+pub(crate) struct ComponentRow {
+    groups: Vec<Vec<usize>>,
+    pairs: Vec<Counterion>,
+}
+
+struct Counterion {
+    ion: usize,
+    site: usize,
+    unpaired: Point3,
+}
 
 /// Arrange fresh import components by decreasing heavy-atom count, then charge
 /// sign (cation, neutral, anion) on exact size ties, retaining input order for
@@ -797,7 +806,14 @@ pub(crate) fn arrange_components(state: &State, points: &mut [Point3]) -> Compon
         }
         let sites: Vec<_> = components
             .iter()
-            .filter(|part| part.len() > 1)
+            // A counterion balances the whole complex. Pairing it to an
+            // individual ligand charge can pin it to a neutral CO tip or Cp.
+            .filter(|part| {
+                part.len() > 1
+                    && !part
+                        .iter()
+                        .any(|&id| crate::engine::coordination_layout::is_metal(state, id))
+            })
             .flatten()
             .copied()
             .filter(|&id| {
@@ -809,13 +825,15 @@ pub(crate) fn arrange_components(state: &State, points: &mut [Point3]) -> Compon
             })
             .collect();
         let mut paired = HashSet::new();
-        let mut row = components.clone();
+        let mut pairs = Vec::new();
         for atoms in &components {
             let &[ion] = atoms.as_slice() else {
                 continue;
             };
             let charge = state.graph.atoms.get(ion)?.charge;
-            if charge == 0 {
+            // A disconnected transition metal is not a donor's counterion
+            // label. Keep its own place in the row, including its superscript.
+            if charge == 0 || crate::engine::coordination_layout::is_metal(state, ion) {
                 continue;
             }
             for &atom in &sites {
@@ -856,60 +874,115 @@ pub(crate) fn arrange_components(state: &State, points: &mut [Point3]) -> Compon
                     (a.x + t * dx - target.x).hypot(a.y + t * dy - target.y) >= length * 0.5
                 });
                 if clear_of_atoms && clear_of_bonds {
-                    *points.get_mut(ion)? = target;
+                    let unpaired = std::mem::replace(points.get_mut(ion)?, target);
+                    pairs.push(Counterion {
+                        ion,
+                        site: atom,
+                        unpaired,
+                    });
                     paired.insert(atom);
-                    row.retain(|part| part != atoms);
-                    row.iter_mut().find(|part| part.contains(&atom))?.push(ion);
                     break;
                 }
             }
         }
-        Some(ComponentRow(row))
+        Some(ComponentRow {
+            groups: components,
+            pairs,
+        })
     })()
     .unwrap_or_default()
 }
 
-/// Widen only the arranged row's gaps for the finished labels (#1033).
+/// Check proposed ion pairs and widen the row's gaps for the finished labels (#1033).
 pub(crate) fn space_component_labels(
     row: &ComponentRow,
     molecule: &mut super::document::Molecule,
     doc: &mut crate::document::Document,
 ) {
-    if row.0.len() < 2 {
+    use super::document::WORLD_PER_DEPICT_UNIT;
+    use crate::{document::Document, scene::participant_label_ink_boxes};
+
+    if row.groups.len() < 2 {
         return;
     }
-    let gap = (bond_length(&molecule.state, &molecule.positions)
-        * super::document::WORLD_PER_DEPICT_UNIT) as f32;
-    let mut right = f32::NEG_INFINITY;
-    for group in &row.0 {
-        let ids: Vec<_> = group
+    let mut groups: Vec<_> = row
+        .groups
+        .iter()
+        .map(|group| {
+            let ids: Vec<_> = group
+                .iter()
+                .filter_map(|&i| molecule.ids.get(i).copied())
+                .collect();
+            crate::reactions::molecules(doc, &ids).concat()
+        })
+        .collect();
+    // Measure each group alone so crowded neighbours cannot flip implicit H.
+    let isolate = |doc: &Document, ids: &[u64]| Document {
+        atoms: doc
+            .atoms
             .iter()
-            .filter_map(|&index| molecule.ids.get(index).copied())
-            .collect();
-        let ids = crate::reactions::molecules(doc, &ids).concat();
-        // Measure each group alone so crowded neighbours cannot flip implicit H.
-        let part = crate::document::Document {
-            atoms: doc
-                .atoms
-                .iter()
-                .filter(|a| ids.contains(&a.id))
-                .cloned()
-                .collect(),
-            bonds: doc
-                .bonds
-                .iter()
-                .filter(|b| ids.contains(&b.a))
-                .cloned()
-                .collect(),
-            drawing_style: doc.drawing_style.clone(),
-            atom_labels: doc.atom_labels.clone(),
-            ..Default::default()
+            .filter(|a| ids.contains(&a.id))
+            .cloned()
+            .collect(),
+        bonds: doc
+            .bonds
+            .iter()
+            .filter(|b| ids.contains(&b.a))
+            .cloned()
+            .collect(),
+        drawing_style: doc.drawing_style.clone(),
+        atom_labels: doc.atom_labels.clone(),
+        ..Default::default()
+    };
+    // Pairing checked centers and bonds before H and charge labels existed.
+    // Try ions in row order. A rejected ion keeps its original place in the row.
+    for &Counterion {
+        ion,
+        site,
+        unpaired,
+    } in &row.pairs
+    {
+        let (Some(&id), Some(&host)) = (molecule.ids.get(ion), molecule.ids.get(site)) else {
+            continue;
         };
+        let Some(group) = groups.iter_mut().find(|group| group.contains(&host)) else {
+            continue;
+        };
+        let mut candidate = isolate(doc, group);
+        let (Some(atom), Some(point)) = (doc.atom_mut(id), molecule.positions.get_mut(ion)) else {
+            continue;
+        };
+        candidate.atoms.push(atom.clone());
+        let occupied = participant_label_ink_boxes(&candidate, group);
+        let pad = candidate.drawing_style.line_width();
+        if participant_label_ink_boxes(&candidate, &[id])
+            .iter()
+            .any(|(lo, hi)| {
+                occupied.iter().any(|(a, b)| {
+                    lo.x < b.x + pad && a.x < hi.x + pad && lo.y < b.y + pad && a.y < hi.y + pad
+                })
+            })
+        {
+            *point = unpaired;
+            atom.position.x = (unpaired.x * WORLD_PER_DEPICT_UNIT) as f32;
+            atom.position.y = (-unpaired.y * WORLD_PER_DEPICT_UNIT) as f32;
+        } else {
+            group.push(id);
+            groups.retain(|part| part.as_slice() != [id]);
+        }
+    }
+    if groups.len() < 2 {
+        return;
+    }
+    let gap = (bond_length(&molecule.state, &molecule.positions) * WORLD_PER_DEPICT_UNIT) as f32;
+    let mut right = f32::NEG_INFINITY;
+    for ids in groups {
+        let part = isolate(doc, &ids);
         let (left, edge) = part
             .atoms
             .iter()
             .map(|a| (a.position, a.position))
-            .chain(crate::scene::participant_label_ink_boxes(&part, &ids))
+            .chain(participant_label_ink_boxes(&part, &ids))
             .fold(
                 (f32::INFINITY, f32::NEG_INFINITY),
                 |(left, right), (lo, hi)| (left.min(lo.x), right.max(hi.x)),
@@ -923,7 +996,7 @@ pub(crate) fn space_component_labels(
         }
         for (id, point) in molecule.ids.iter().zip(&mut molecule.positions) {
             if ids.contains(id) {
-                point.x += f64::from(dx) / super::document::WORLD_PER_DEPICT_UNIT;
+                point.x += f64::from(dx) / WORLD_PER_DEPICT_UNIT;
             }
         }
     }
@@ -1543,6 +1616,70 @@ mod tests {
         space_component_labels(&row, &mut molecule, &mut doc);
         assert_eq!(doc, before);
         assert_eq!(molecule.positions, original);
+        Ok(())
+    }
+
+    #[test]
+    fn counterions_do_not_pair_to_ligand_formal_charges() -> anyhow::Result<()> {
+        for input in [
+            "[Mn+](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+].[Cl-]",
+            "[Fe]1234<-[cH-]5c->1c->2c->3c->45.[Na+]",
+        ] {
+            let (state, mut points) = layout(input)?;
+            let row = arrange_components(&state, &mut points);
+            assert_eq!(row.groups.len(), 2, "{input}");
+            assert!(row.pairs.is_empty(), "{input}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn crowded_counterions_return_to_the_baseline_in_charge_order() -> anyhow::Result<()> {
+        let mut state = smiles::read("[Cl-].[Na+].[NH3+]CC(=O)[O-]")?.prepared.state;
+        let mut positions = [
+            (0., 0.),
+            (0., 0.),
+            (0., 0.),
+            (1.5, 0.),
+            (3., 0.),
+            (3., 1.5),
+            (4.5, 0.),
+        ]
+        .map(|(x, y)| Point3 { x, y, z: 0. })
+        .to_vec();
+        let row = arrange_components(&state, &mut positions);
+        assert_eq!(row.pairs.len(), 2);
+        // Force both labels to clash, independent of the installed fonts.
+        for pair in &row.pairs {
+            positions[pair.ion] = positions[pair.site];
+        }
+        state.conformer = Some(crate::chemistry::stereo::wedging::Conformer {
+            positions: positions.clone(),
+            is_3d: false,
+        });
+        let mut molecule = document::Molecule {
+            rdkit_version: crate::chemistry::RDKIT_VERSION,
+            ids: (1..=positions.len() as u64).collect(),
+            state,
+            positions,
+        };
+        let drawing = document::for_generated(&molecule, &[const { None }; 7], Default::default())?;
+        let labels = drawing.labels()?;
+        let mut doc = drawing.finish(labels)?;
+        space_component_labels(&row, &mut molecule, &mut doc);
+        let chloride = doc.atom(1).unwrap().position;
+        let sodium = doc.atom(2).unwrap().position;
+        assert!(sodium.x > doc.atom(7).unwrap().position.x && chloride.x > sodium.x);
+        for (i, p) in [chloride, sodium].into_iter().enumerate() {
+            let point = molecule.positions[i];
+            assert_eq!(point.y, 0.75);
+            assert_eq!(p.y, -21.);
+            assert!((f64::from(p.x) - point.x * document::WORLD_PER_DEPICT_UNIT).abs() < 0.0001);
+        }
+        assert_eq!(
+            molecule.state.conformer.unwrap().positions,
+            molecule.positions
+        );
         Ok(())
     }
 

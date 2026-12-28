@@ -48,11 +48,11 @@ donors and three ligands that each bind twice.
 | Hexaamminecobalt(III)            | `[Co+3](<-N)(<-N)(<-N)(<-N)(<-N)<-N`       |
 | Tris(ethylenediamine)cobalt(III) | `[Co+3]123(<-NCCN->1)(<-NCCN->2)<-NCCN->3` |
 
-For a supported four- or six-coordinate metal, **Automatic** cleanup places
-each pair of chelating donors next to each other and leaves space for the
-labels and bonds. Clean the whole molecule so the ligands can move. A
-flat layout alone does not assign cis/trans, Δ/Λ or a 3D geometry. Check
-the relative positions of different ligands before publishing.
+On SMILES import and **Automatic** cleanup, ReShiki leaves room for metal and
+donor labels and spreads bulky groups such as triphenylphosphine around the
+metal. Clean the whole molecule so the ligands can move together. Check the
+relative positions of different ligands before publishing. A flat arrangement
+alone does not assign cis/trans, Δ/Λ or a 3D geometry.
 
 For ferrocene, each Cp ring can supply five explicit carbon-to-iron contacts.
 
@@ -67,7 +67,38 @@ attached. For Cp⁻ and Cp\*⁻ rings, each line represents five matching dative
 contacts. You can [dash a line](images/coordination-layout/cp-shown-dash.png)
 or color it in one edit. The molecular graph and SMILES keep all five
 individual bonds per ring.
-Dot-separated ions have no specified contacts and stay separate.
+
+When all the carbons of a C=C bond, an allyl anion, an isolated conjugated
+diene, a pentadienyl anion or a conjugated ring donate to the same metal,
+matching contacts can also draw as one line. For example, all eight carbons
+of a cyclooctatetraenide ring can share a centroid. In Ni(COD)₂, each
+cyclooctadiene ligand has two separate double bonds, so four lines meet
+their midpoints. Selecting a line lets you change all its contacts together.
+
+```text
+[Ni]%10%11%12%13%14%15(<-C1=C->%10CCC->%11=C->%12CC1)<-C1=C->%13CCC->%14=C->%15CC1
+```
+
+For a cluster, specify which metals share each bridge. In this representation
+of Cp\*₂Ru₂H₄, each of the four hydrides binds both Ru atoms. Each Cp\* ring
+has its own centroid line. There is no direct Ru–Ru bond in the input.
+
+```text
+[Ru+3]1234567(<-[c-]9(C)c->1(C)c->2(C)c->3(C)c->49C)<-[H-]->[Ru+3]1234(<-[c-]9(C)c->1(C)c->2(C)c->3(C)c->49C)(<-[H-]->5)(<-[H-]->6)<-[H-]->7
+```
+
+ReShiki uses the bridges and any direct metal–metal bonds to arrange the
+centres. A ring of bridges can form a polygon in the drawing even when
+there are no direct bonds between the metals. When the two ends of a
+ligand bind different metals, ReShiki moves the ligand as a unit. For
+example, the methyl groups on opposite acetate bridges point away from
+the metal–metal axis. For dense cages, check which strokes pass in front
+at crossings before using the drawing.
+
+ReShiki keeps disconnected fragments separate. A dot starts a new fragment
+in SMILES, but matching ring numbers can still connect atoms across it.
+If your source lists a metal and free ligands, supply the connecting bonds
+in the SMILES or add them in the drawing.
 
 Try this SMILES for Fe(acac)₃. The three chelate rings are arranged 120° apart
 with their methyl groups pointing outwards. Import hides the metal and donor
@@ -81,12 +112,21 @@ charge labels for this complex and for ferrocene.
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | ![Fe(acac)₃ with six solid Fe–O contacts](images/coordination-layout/acac3-after.png) | ![The same complex with arrows from the six oxygen donors to Fe](images/coordination-layout/acac3-arrows.png) |
 
-ReShiki hides these labels only in neutral complexes with one supported
-transition metal or lanthanide. The metal charge must balance the negative
-charges on chelating N, O, S or P donors, two grouped Cp⁻ or Cp\*⁻ rings,
-or a combination of both. Charges on halides, substituents and counterions
-stay visible. A charged complex such as ferrocenium keeps its labels.
-The **Dative bonds** setting controls bond style independently.
+For neutral chelates, the metal charge must balance the negative charges on
+the coordinating N, O, S or P atoms or on a carbon that binds alongside one
+of these donors. A grouped Cp⁻ ring, an allyl or pentadienyl anion, a bound
+terminal halide or a hydride can also contribute to the balance. This lets
+titanocene dichloride display both Cl labels without charge marks. In a
+bridged dimer each shared anion counts once. This includes hydrides,
+halides, oxides, sulfides, hydroxides, hydrosulfides, alkoxides and
+thiolates. Counterions and charged substituents keep their labels. A
+charged complex such as ferrocenium keeps its metal and ring charges.
+
+In terminal and bridging carbonyls and in isocyanides, ReShiki labels the carbon and
+hides the paired charges of `[C-]#[O+]` and `C[N+]#[C-]` when the carbon
+donates to the metal. Cyanide keeps its negative charge. Bound N=C=S and
+N=C=O groups show the middle carbon so both double bonds are visible.
+The **Dative bonds** setting controls the line style independently.
 
 To restore the labels, click the blank canvas with the selection tool, open
 **Properties → Labels & chemistry → Atom labels & numbering…** and check
@@ -95,6 +135,22 @@ SMILES never change.
 
 The **j** shortcut creates a native multi-center attachment, which has
 different [exchange limits](generic-structures.md).
+
+## Preserve a metal configuration
+
+Use a numbered `@SP`, `@TB` or `@OH` tag with all four, five or six neighbors
+connected explicitly. For example, compare `Cl[Pt@SP1](Cl)(<-[NH3])<-[NH3]`
+with `Cl[Pt@SP2](Cl)(<-[NH3])<-[NH3]`. A hydride ligand needs its own
+`[H]` atom and bond. ReShiki warns when a configuration is incomplete or
+when the flat drawing cannot show the assigned geometry clearly.
+
+Save as native `.rsk` or stereochemical SMILES to keep the assignment.
+The SMILES number can change when the order of the neighbors changes.
+CDXML and CDX omit the numbered configuration and show a warning.
+ReShiki stops MOL, RXN and InChI export if it would lose the assignment.
+This also applies when ReShiki recognizes a configuration from 3D coordinates
+in a MOL file. Save the imported structure as `.rsk` or stereochemical SMILES
+to keep that configuration.
 
 ## Show a coordination bond as a solid line
 
@@ -123,7 +179,15 @@ When Studio builds a model from a flat drawing, an ordinary single bond between 
 
 On an aromatic edge, solid/hashed/hollow wedges, bold, parallel hashes and wavy styles preserve the aromatic bond order. They depict the ring's projection without assigning tetrahedral stereochemistry. The aromatic circle or partial inner curve remains visible, including after a 3D tilt. Clicking the same wedge again reverses its direction; Single restores a plain edge while keeping the ring aromatic. Explicit Double/Triple and coordination presets still change the bond order.
 
-This behavior is shared by bond clicks, drag previews, committed drags and Properties, with Undo/Redo. Native files and SVG/PNG/PDF retain the appearance. CDXML/CDX preserve aromatic bold edges and solid wedges, bold double bonds, supported Haworth projections and single-bond projection wedges/hashes whose narrow end is an unassigned coordination metal. Other projection styles still require plain edges before editable file export. Coordination-frame wedges carry no tetrahedral stereo; ordinary single-bond wedges retain their stereochemical meaning.
+This behavior is shared by bond clicks, drag previews, committed drags and Properties, with Undo/Redo. Native files and SVG/PNG/PDF retain the appearance. CDXML/CDX preserve aromatic bold edges and solid wedges, bold double bonds and supported Haworth projections.
+
+CDXML/CDX also preserve single-bond projection wedges and hashes that point
+their narrow end at a centre with a numbered coordination assignment. For a
+centre without a stereo assignment, the same applies to coordination metals
+and to other atoms with five or six neighbours. The projection retains its
+appearance, but the numbered assignment is lost. Other projection styles
+still require plain edges before editable file export. Ordinary single-bond
+wedges retain their stereochemical meaning.
 
 Export marks such a metal with ChemDraw's no-stereocentre flag (`AS="N"`). On import, a flagged metal's single-bond wedges/hashes are read without tetrahedral stereo and become projections, as do metal wedges that specify no tetrahedral centre (for example at a six-coordinate metal). Unflagged wedges at a four-coordinate metal keep their tetrahedral meaning.
 

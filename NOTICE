@@ -12,6 +12,7 @@ of adaptations, copyright notices, and license texts are recorded in:
   licenses/rdkit/          Molecular algorithms, data, and reference fixtures
   licenses/cclib/          Quantum chemistry input fixtures (BSD-3-Clause)
   licenses/pymatgen-test-files/  Gaussian input fixture (MIT)
+  licenses/tmqmg/          Transition metal complex SMILES test fixtures (MIT)
   licenses/centres/        Extended-tetrahedral CIP configuration (BSD-2-Clause)
   licenses/openclatura/    Structure-to-name port, rule tables, and fixtures (MIT)
   licenses/cdxml-native/   Molecular interchange parser adaptations

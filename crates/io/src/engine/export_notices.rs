@@ -118,11 +118,24 @@ fn drawing_losses(
     if matches!(format, "mol" | "smiles" | "inchi") && crate::rear_opacity::present(appearance) {
         notices.push(crate::rear_opacity::EXPORT_NOTICE.into());
     }
-    coordination_notices(document, format, &mut notices);
+    coordination_notices(document, appearance, format, &mut notices);
     notices
 }
 
-pub(crate) fn coordination_notices(document: &Document, format: &str, notices: &mut Vec<String>) {
+pub(crate) fn coordination_notices(
+    document: &Document,
+    appearance: &Document,
+    format: &str,
+    notices: &mut Vec<String>,
+) {
+    if matches!(format, "cdxml" | "cdx")
+        && appearance
+            .atoms
+            .iter()
+            .any(|a| a.stereo.as_ref().and_then(|s| s.coordination()).is_some())
+    {
+        notices.push("CDXML/CDX omits explicit coordination configurations. Use stereochemical SMILES or native ReShiki to keep them.".into());
+    }
     let exported = |bond: &crate::document::Bond| {
         !matches!(format, "cdxml" | "cdx") || !crate::models3d::hides(document, bond.a)
     };

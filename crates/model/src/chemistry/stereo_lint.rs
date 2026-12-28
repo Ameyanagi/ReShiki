@@ -906,11 +906,17 @@ pub fn redraw(source: &Document, selected: &[u64]) -> Result<(Document, usize), 
                 .into();
             }
         }
-        // Removing explicit winding here tests that the new visible wedges
-        // themselves retain every assigned tetrahedral configuration.
+        // Only tetrahedral winding should be recoverable from the new
+        // wedges. Coordination projections carry no chemical directions.
         let mut visible = edited.clone();
         for atom in &mut visible.atoms {
-            atom.stereo = None;
+            if atom
+                .stereo
+                .as_ref()
+                .is_some_and(|s| s.coordination().is_none())
+            {
+                atom.stereo = None;
+            }
         }
         let after = document::prepare(&visible)?;
         if state

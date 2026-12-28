@@ -179,6 +179,7 @@ impl Imported {
                 // A metal hydride or coordinate contact is not an ordinary
                 // implicit-H substituent, even when it is terminal and neutral.
                 ordinary_hydride_parent(parent_atom.atomic_number)
+                    && !matches!(at(&state.metadata.atoms, *parent)?.chiral_tag, 6..=8)
                     && at(&state.graph.bonds, *bond)?.order == 1
                     && !bond_meta.unknown_stereo
                     && bond_meta.stereo == 0

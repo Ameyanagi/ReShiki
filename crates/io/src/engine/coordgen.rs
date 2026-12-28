@@ -109,6 +109,11 @@ pub(super) fn generate(state: &State, indices: &[usize], length: f64) -> Option<
     }
     let mut atoms = Vec::with_capacity(indices.len());
     for &index in indices {
+        // The detached graph omits coordination permutations. Keep this
+        // component on the native path, even alongside other macrocycles.
+        if matches!(state.metadata.atoms.get(index)?.chiral_tag, 6..=8) {
+            return None;
+        }
         let atom = state.graph.atoms.get(index)?;
         let element = Element::from_atomic_number(atom.atomic_number)?;
         atoms.push(Atom::from_spec(

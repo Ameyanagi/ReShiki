@@ -6,12 +6,13 @@ use crate::document::Atom;
 /// symbols referring to their atoms, preserving chemistry and presentation.
 /// A reopened ion bracket keeps its net charge as grouped text.
 pub(super) fn hidden_charges(doc: &Document) -> HashSet<u64> {
-    let mut hidden = doc
+    let hidden: HashMap<_, _> = doc
         .atoms
         .iter()
         .filter(|atom| atom.display.hide_charge && atom.charge != 0)
-        .peekable();
-    if hidden.peek().is_none() {
+        .map(|atom| (atom.id, atom))
+        .collect();
+    if hidden.is_empty() {
         return HashSet::new();
     }
     // Use the underlying contacts, independent of whether the drawing
@@ -35,7 +36,8 @@ pub(super) fn hidden_charges(doc: &Document) -> HashSet<u64> {
         .filter(|b| b.order == 4)
         .flat_map(|b| [b.a, b.b])
         .collect();
-    hidden
+    let mut supported: HashSet<_> = hidden
+        .values()
         .filter(|atom| {
             doc.groups.iter().any(|group| {
                 group.members.contains(&atom.id)
@@ -53,7 +55,24 @@ pub(super) fn hidden_charges(doc: &Document) -> HashSet<u64> {
                     || haptic_metal(atom, doc))
         })
         .map(|atom| atom.id)
-        .collect()
+        .collect();
+    // Only the carbon touches the metal in CO and isocyanides. Preserve
+    // both hidden signs together, or let clipboard copy show both if an
+    // existing mark prevents the invisible charge symbol on either atom.
+    for (carbon, end) in crate::engine::carbon_donor_charge_pairs(doc) {
+        if hidden.contains_key(&carbon)
+            && let Some(partner) = hidden.get(&end)
+        {
+            if supported.contains(&carbon) && (partner.marks.is_empty() || supported.contains(&end))
+            {
+                supported.insert(end);
+            } else {
+                supported.remove(&carbon);
+                supported.remove(&end);
+            }
+        }
+    }
+    supported
 }
 
 fn haptic_metal(atom: &Atom, doc: &Document) -> bool {

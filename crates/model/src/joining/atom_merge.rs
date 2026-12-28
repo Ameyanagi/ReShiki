@@ -189,29 +189,40 @@ fn merge_checked_atoms(
     let depth = (atoms.iter().map(|a| f64::from(a.depth)).sum::<f64>() / n) as f32;
     let mut result = doc.clone();
     crate::models3d::crystal::mark_distance_bonds(&mut result);
+    // Check the moved ligands under their original IDs. The survivor may
+    // be a remote atom replacing a ligand, or a ligand that stayed put.
+    let mut moved = HashSet::new();
+    for atom in &mut result.atoms {
+        if selected_set.contains(&atom.id) && atom.position != center {
+            atom.position = center;
+            moved.insert(atom.id);
+        }
+        if let Some(stereo) = &atom.stereo
+            && stereo
+                .neighbors
+                .iter()
+                .filter(|&id| selected_set.contains(id))
+                .nth(1)
+                .is_some()
+        {
+            return Err("Joining would collapse distinct stereocenter neighbors.".into());
+        }
+    }
+    if !moved.is_empty() {
+        result.check_moved_coordination(|id| moved.contains(&id).then_some(0));
+    }
     result
         .atoms
         .retain(|a| !selected_set.contains(&a.id) || a.id == survivor);
     for atom in &mut result.atoms {
         if atom.id == survivor {
             atom.map_origin = atoms.iter().map(|a| a.map_origin).max().unwrap_or_default();
-            atom.position = center;
             atom.depth = depth;
             atom.label_h = 0;
         }
         if let Some(stereo) = &mut atom.stereo {
             for id in &mut stereo.neighbors {
                 *id = mapped(*id);
-            }
-            if stereo
-                .neighbors
-                .iter()
-                .copied()
-                .collect::<HashSet<_>>()
-                .len()
-                != stereo.neighbors.len()
-            {
-                return Err("Joining would collapse distinct stereocenter neighbors.".into());
             }
         }
         for id in &mut atom.centroid {

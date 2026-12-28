@@ -72,11 +72,7 @@ fn connected_components(doc: &Document, stereo_edges: Vec<(u64, u64)>) -> Vec<Ha
 }
 
 impl Writer<'_> {
-    pub(super) fn crossings(
-        &mut self,
-        middle: usize,
-        rings: &[crate::attachments::cp::CpRing],
-    ) -> Result<()> {
+    pub(super) fn crossings(&mut self, middle: usize, rings: &[Vec<usize>]) -> Result<()> {
         // The painted view retains ordinary bonds in source order, followed by
         // one centroid line per ring. Only the ordinary bonds have a single
         // XML node that can be named in another bond's CrossingBonds.
@@ -86,7 +82,7 @@ impl Writer<'_> {
             (self.doc, self.bond_nodes.as_slice())
         } else {
             painted = crate::scene::label_view(self.doc);
-            let contacts: HashSet<_> = rings.iter().flat_map(|r| r.dative_bonds).collect();
+            let contacts: HashSet<_> = rings.iter().flatten().copied().collect();
             ordinary = self
                 .bond_nodes
                 .iter()
@@ -209,7 +205,7 @@ impl Writer<'_> {
             let z = (middle + rank).to_string();
             let Some(&n) = nodes.get(i) else {
                 let face = rings.get(i - nodes.len()).ok_or(Error::Limit)?;
-                for index in face.dative_bonds {
+                for &index in face {
                     let node = *self.bond_nodes.get(index).ok_or(Error::Limit)?;
                     self.tree.set(node, "Z", z.clone())?;
                 }

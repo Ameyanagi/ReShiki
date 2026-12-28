@@ -6,6 +6,39 @@ const PROPYLBENZENE: &str = "CCCc1ccccc1";
 const ASPIRIN: &str = "CC(=O)Oc1ccccc1C(=O)O";
 
 #[test]
+fn cleanup_preserves_each_readable_metal_in_a_bridged_complex() -> anyhow::Result<()> {
+    // Only the second square-planar center shows its assigned trans pairs.
+    let doc = drawing_at(
+        "F[Pt@SP1](Cl)(Br)CC[Pt@SP1](I)(N)O",
+        &[
+            (-1., 0.),
+            (0., 0.),
+            (0., 1.),
+            (0., -1.),
+            (1., 0.),
+            (2., 0.),
+            (3., 0.),
+            (3., 1.),
+            (4., 0.),
+            (3., -1.),
+        ],
+    )?;
+    assert!(!molecular::coordination_matches(&doc, 2));
+    assert!(molecular::coordination_matches(&doc, 7));
+    let options = Options {
+        layout: crate::cleanup::Layout::Native,
+        ..Options::default()
+    };
+    let result = prepare(&doc, options, &[])?.finish_with::<Error>(|request| {
+        let mut points = request.molecule.positions.clone();
+        points.swap(7, 8);
+        Ok(points)
+    });
+    assert!(matches!(result, Err(Error::VisibleChangedWhole)));
+    Ok(())
+}
+
+#[test]
 fn stereo_groups_cleanup_preserves_all_source_members() -> anyhow::Result<()> {
     use crate::stereo_groups::{Kind, StereoGroup};
     let mut source = drawing("C[C@H](O)c1ccccc1")?;

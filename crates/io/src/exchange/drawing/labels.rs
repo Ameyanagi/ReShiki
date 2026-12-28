@@ -94,20 +94,33 @@ impl Writer<'_> {
         &mut self,
         graph: &crate::chemistry::graph::Graph,
         stereocentres: &[bool],
+        frame_bond: impl Fn(&crate::document::Bond) -> bool,
+        contacts: &[Vec<usize>],
     ) -> Result<()> {
         let doc = self.doc;
         let enhanced_stereo = doc.atoms.iter().any(|a| a.stereo_group.is_some());
         let valences = graph.provisional_valences().map_err(invalid)?;
         let isotope_labels = HydrogenIsotopeLabels::new(doc);
         let mut degrees: HashMap<u64, usize> = HashMap::new();
-        // Metals whose wedges/hashes all show frame projection.
-        let mut frame_metals: HashMap<u64, bool> = HashMap::new();
+        // Centers whose wedges/hashes all show frame projection.
+        let mut frame_centers: HashMap<u64, bool> = HashMap::new();
         for b in &doc.bonds {
             for id in [b.a, b.b] {
                 *degrees.entry(id).or_default() += 1;
             }
-            if crate::coordination_geometry::frame_bond(doc, b) {
-                *frame_metals.entry(b.a).or_insert(true) &= b.projection;
+            if frame_bond(b) {
+                *frame_centers.entry(b.a).or_insert(true) &= b.projection;
+            }
+        }
+        // A grouped donation draws one line at the metal and none at its
+        // donor carbons. Only label visibility uses this painted degree.
+        for group in contacts {
+            for (i, &index) in group.iter().enumerate() {
+                let bond = doc.bonds.get(index).ok_or(Error::Limit)?;
+                *degrees.get_mut(&bond.a).ok_or(Error::Limit)? -= 1;
+                if i != 0 {
+                    *degrees.get_mut(&bond.b).ok_or(Error::Limit)? -= 1;
+                }
             }
         }
         for (i, a) in doc.atoms.iter().enumerate() {
@@ -155,9 +168,8 @@ impl Writer<'_> {
             } else if enhanced_stereo && centre {
                 self.tree.set(node, "EnhancedStereoType", "Absolute")?;
             }
-            // ChemDraw's "not a stereocentre" tells import that this metal's
-            // wedges are frame projection, not tetrahedral stereo.
-            if frame_metals.get(&a.id) == Some(&true) {
+            // Mark depth cues so ChemDraw won't infer tetrahedral stereo.
+            if frame_centers.get(&a.id) == Some(&true) {
                 self.tree.set(node, "AS", "N")?;
             }
             if let Some(color) = a.display.highlight {

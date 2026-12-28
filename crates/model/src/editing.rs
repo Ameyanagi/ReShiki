@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod arrange_tests;
 #[cfg(test)]
+mod coordination_tests;
+#[cfg(test)]
 mod nearest_tests;
 #[cfg(test)]
 mod preserved_selection_tests;
@@ -1159,9 +1161,17 @@ pub fn transform_display(doc: &mut Document, ids: &[u64], vector: impl Fn(Point)
     let (x, y) = (vector(Point::new(1., 0.)), vector(Point::new(0., 1.)));
     let mirrored = x.x * y.y - x.y * y.x < 0.;
     let ids: HashSet<_> = doc.expand_abbreviation_selection(ids).into_iter().collect();
+    let mut reflected_centers = HashSet::new();
     for a in &mut doc.atoms {
         if !ids.contains(&a.id) {
             continue;
+        }
+        if mirrored
+            && let Some(stereo) = &a.stereo
+            && stereo.coordination().is_some()
+            && stereo.neighbors.iter().all(|id| ids.contains(id))
+        {
+            reflected_centers.insert(a.id);
         }
         for offset in [
             a.display.number.as_mut().and_then(|n| n.offset.as_mut()),
@@ -1207,7 +1217,21 @@ pub fn transform_display(doc: &mut Document, ids: &[u64], vector: impl Fn(Point)
         }
         if mirrored {
             b.double_position = b.double_position.reversed();
-            if !b.projection {
+            if b.projection {
+                // A reflected coordination sphere also turns through the
+                // page. Keep the dative donor and narrow end unchanged.
+                let tip = if b.narrowed_at_acceptor() { b.b } else { b.a };
+                if reflected_centers.contains(&tip) {
+                    b.display = match b.display.as_str() {
+                        "wedge" => "hash",
+                        "hash" => "wedge",
+                        "wedge_end" => "hash_end",
+                        "hash_end" => "wedge_end",
+                        _ => continue,
+                    }
+                    .into();
+                }
+            } else {
                 b.display = match (b.order, b.display.as_str()) {
                     (1, "wedge") => "hash",
                     (1, "hash") => "wedge",
@@ -1279,6 +1303,12 @@ pub fn scale_axes_about(doc: &mut Document, ids: &[u64], pivot: Point, x: f32, y
         },
         vector,
     );
+    // Even a whole sphere can lose its readable angles under a stretch.
+    // Keep the assignment and repaint depth only where it can still be shown.
+    if x != y {
+        let moved = doc.abbreviation_selection_set(ids);
+        crate::chemistry::document::project_coordination_matching(doc, |id| moved.contains(&id));
+    }
     if let Some(before) = fitted {
         crate::cycles::fit_transformed(&before, doc, ids);
     }
@@ -1320,14 +1350,17 @@ fn map_positions(
             }
         }
     }
-    let boundary: Vec<_> = doc
+    let boundary: HashSet<_> = doc
         .bonds
         .iter()
         .filter(|b| ids.contains(&b.a) != ids.contains(&b.b))
         .flat_map(|b| [b.a, b.b])
         .collect();
     if !boundary.is_empty() {
-        doc.invalidate_chemistry(&boundary);
+        doc.invalidate_chemistry_matching(
+            |id| boundary.contains(id),
+            crate::document::ChemistryEdit::Move,
+        );
     }
     // Offsets and the like follow `transform_display`.
     for a in &mut doc.atoms {
@@ -1372,6 +1405,9 @@ fn map_positions(
     // Derived markers must reach their final sites before attachment offsets
     // are rebased, in both the preview and the committed document.
     crate::projection::sync_centroids(doc);
+    if !boundary.is_empty() {
+        doc.check_moved_coordination(|id| ids.contains(&id).then_some(0));
+    }
     crate::arrow_anchors::transformed(doc, &ids.into_iter().collect::<Vec<_>>(), vector);
 }
 

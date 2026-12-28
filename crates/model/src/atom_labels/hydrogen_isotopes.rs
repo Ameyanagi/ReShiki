@@ -1,10 +1,10 @@
 use crate::{
-    document::{Atom, Document},
+    document::{Atom, Document, Point},
     scene::graph::Graph,
     style::HydrogenIsotopes,
 };
-use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 /// Display-only D/T substitutions, shared by scene layout and editable export.
 /// Auto checks each connected fragment once, including hidden group members.
@@ -15,6 +15,9 @@ pub struct HydrogenIsotopeLabels<'d> {
     numeric: OnceCell<HashSet<u64>>,
     graph: Option<&'d Graph<'d>>,
     centered: OnceCell<std::collections::HashSet<u64>>,
+    /// Automatic neighbour labels measured without nested hydrogen placement.
+    /// Like the ring index, these extents belong to this immutable view only.
+    pub(crate) nearby_ink: RefCell<HashMap<u64, Vec<(Point, Point)>>>,
 }
 
 impl<'d> HydrogenIsotopeLabels<'d> {
@@ -24,6 +27,7 @@ impl<'d> HydrogenIsotopeLabels<'d> {
             numeric: OnceCell::new(),
             graph: None,
             centered: OnceCell::new(),
+            nearby_ink: RefCell::default(),
         }
     }
 

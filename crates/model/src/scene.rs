@@ -21,8 +21,8 @@ pub(crate) mod graph;
 mod group_labels;
 pub(crate) mod haptic;
 pub use haptic::{
-    complete_ring_lines, contact_starts, grouped_cp_rings, label_view, restyle_ring_contact,
-    ring_contacts, ring_line_atoms,
+    PiContact, complete_ring_lines, contact_starts, grouped_contacts, grouped_cp_rings, label_view,
+    pi_contacts, restyle_ring_contact, ring_contacts, ring_line_atoms,
 };
 pub(crate) use haptic::{keep_released_rings, painted_rings};
 mod model_preview;
@@ -653,8 +653,21 @@ fn label_ink_shapes(runs: &[Primitive]) -> Vec<((Point, Point), f32)> {
 }
 
 fn atom_label(a: &Atom, doc: &Document) -> Vec<Primitive> {
-    // Most atoms are plain skeletal carbons: settle them before grouping.
-    if a.charge == 0 && doc.abbreviation(a.id).is_none() && !visible(a, doc) {
+    // Grouping can make a donor terminal. For this early rejection only,
+    // ignore outgoing dative bonds in terminal mode. The label view below
+    // still counts any contacts that are drawn individually.
+    let may_show = || {
+        crate::atom_labels::visible_with_degree(a, doc, || {
+            let terminal = a.display.carbons.unwrap_or(doc.atom_labels.carbons)
+                == crate::atom_labels::Carbons::Terminal;
+            doc.bonds
+                .iter()
+                .filter(|b| b.b == a.id || b.a == a.id && !(terminal && b.is_dative()))
+                .take(2)
+                .count()
+        })
+    };
+    if a.charge == 0 && doc.abbreviation(a.id).is_none() && !may_show() {
         return vec![];
     }
     LabelInk::new(&haptic::label_view(doc)).runs(a)
@@ -1395,11 +1408,17 @@ fn nearby_label_ink(
             Some(graph) => graph.near(a.position, size * 5.),
             None => doc.atoms.iter().collect(),
         };
-        others
+        // Only the nested, automatic runs are independent of the atom
+        // asking for space. Keep normal and charge-free runs separate.
+        // measuring() stops nested searches before they borrow this cache.
+        let mut cache = isotopes.nearby_ink.borrow_mut();
+        let mut boxes = Vec::new();
+        for other in others
             .into_iter()
             .filter(|other| other.id != a.id && nearby(a, other, size))
             .filter(|other| isotopes.atom_visible(other.id))
-            .flat_map(|other| {
+        {
+            let ink = cache.entry(other.id).or_insert_with(|| {
                 label_ink_boxes(&label_runs(
                     other,
                     doc,
@@ -1407,8 +1426,10 @@ fn nearby_label_ink(
                     isotopes,
                     || isotopes.shown(other),
                 ))
-            })
-            .collect()
+            });
+            boxes.extend_from_slice(ink);
+        }
+        boxes
     })
 }
 
@@ -2332,6 +2353,30 @@ fn rounded_label_end(
         }
     }
     origin.offset(ux * far, uy * far)
+}
+
+/// Length remaining after clearing both labels. Layout can reuse the
+/// measured ink across candidates without building a full paint scene.
+/// This precedes any shortened margins used to rescue very short bonds.
+pub fn label_free_span(
+    doc: &Document,
+    a: &Atom,
+    b: &Atom,
+    start: &[(Point, Point)],
+    end: &[(Point, Point)],
+) -> f32 {
+    let start = if start.is_empty() || label_trims_bonds(a, doc, None) {
+        start
+    } else {
+        &[]
+    };
+    let end = if end.is_empty() || label_trims_bonds(b, doc, None) {
+        end
+    } else {
+        &[]
+    };
+    let margin = doc.drawing_style.world(doc.drawing_style.margin_width_pt);
+    trimmed_span(a.position, b.position, start, end, margin).map_or(0., |s| s.along.max(0.))
 }
 
 /// Shared trimming arithmetic. Each caller keeps its own visible-span test:
