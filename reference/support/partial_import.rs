@@ -60,9 +60,8 @@ pub fn implicit_dummy_query(
     }
     let text = with_uranium_atoms(text);
     match format {
-        // Strict reading also accepts features that partial import drops with
-        // a notice (SP/TB/OH tags, `~`/`Z` bonds to a removed H), so those
-        // must not be dropped either.
+        // Strict reading can also accept features that partial import drops
+        // with a notice, such as a `~`/`Z` bond to a removed H.
         "smiles" => {
             reshiki::chemistry::smiles::read(&text).is_ok()
                 && reshiki::chemistry::smiles::read_partial(&text)
@@ -187,6 +186,7 @@ mod tests {
             "* |(0,0,)|",
             "* |atomProp:0.molAtomMapNumber.1|",
             "C* |atomProp:0._UnknownStereo.bad|",
+            "*.F[Pt@SP1](Cl)(Br)I |(0,0,;1,0,;2,0,;3,0,;4,0,;5,0,)|",
         ] {
             assert!(implicit_dummy_query("smiles", text, failure, &[]), "{text}");
         }
@@ -197,7 +197,8 @@ mod tests {
             "* |$star_e$|",
             "CC* |rb:2:2|",
             "*~[H] |(0,0,;1,0,)|",
-            "*.F[Pt@SP1](Cl)(Br)I |(0,0,;1,0,;2,0,;3,0,;4,0,;5,0,)|",
+            "*.F[Pt@SP](Cl)(Br)I |(0,0,;1,0,;2,0,;3,0,;4,0,;5,0,)|",
+            "*.F[Pt@SP1](Cl)Br |(0,0,;1,0,;2,0,;3,0,;4,0,)|",
         ] {
             assert!(
                 !implicit_dummy_query("smiles", text, failure, &[]),

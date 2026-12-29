@@ -4680,7 +4680,7 @@ dependencies = [
 
 [[package]]
 name = "reshiki"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -4893,7 +4893,7 @@ dependencies = [
 
 [[package]]
 name = "reshiki-lite"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -4992,7 +4992,7 @@ version = "0.1.0"
 
 [[package]]
 name = "reshiki-mlip"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "bytemuck",
  "directories-next",
@@ -5070,7 +5070,7 @@ dependencies = [
 
 [[package]]
 name = "reshiki-python"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "nazuchem-n2s",
  "png 0.17.16",
@@ -5144,7 +5144,7 @@ dependencies = [
 
 [[package]]
 name = "reshiki-xtb-jobs"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "glam",
  "miniz_oxide 0.8.9",
@@ -5160,7 +5160,7 @@ dependencies = [
 
 [[package]]
 name = "reshiki-xtb-web"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "reshiki-geometry",
  "reshiki-io",
@@ -5176,7 +5176,7 @@ dependencies = [
 
 [[package]]
 name = "reshiki-xtb-worker"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "axtb-driver",
  "reshiki-io",

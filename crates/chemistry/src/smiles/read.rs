@@ -465,6 +465,19 @@ fn reaction_part_with(
         annotations.apply(&mut parsed, event)?;
     }
     annotations.numeric_props(&mut parsed)?;
+    // A CX override replaces the bracket permutation even when malformed.
+    // Reactions skip prepare::finish, where molecules reject these errors.
+    // Let the normal strict and partial paths handle the missing assignment.
+    for (atom, &invalid) in parsed
+        .metadata
+        .atoms
+        .iter_mut()
+        .zip(&annotations.context.permutation_errors)
+    {
+        if invalid && atom.chiral_tag >= 4 {
+            atom.chiral_permutation = None;
+        }
+    }
     let mut dropped = Vec::new();
     if let Some(positions) = positions {
         partial_graph(&mut parsed, &mut annotations, positions, &mut dropped)?;

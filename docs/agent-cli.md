@@ -521,8 +521,8 @@ to 9 decimal places to remove floating-point noise. This is
     "analyzed_atoms": ["1", "2", "3", "4", "5", "6", "7"]
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 60,
+    "app": "0.19.0",
+    "document": 65,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -612,8 +612,8 @@ lines with the long text fields cut:
     "solvent": "CDCl3"
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 60,
+    "app": "0.19.0",
+    "document": 65,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -884,8 +884,8 @@ This is `name --smiles 'CC(=NN)C' --json`, shown on several lines:
     "status": "not_preferred"
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 60,
+    "app": "0.19.0",
+    "document": 65,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -955,7 +955,7 @@ command line reads and writes. `grants` and `files` describe the file tools of
 the MCP server; the command line uses neither.
 
 `reshiki --version` (or `reshiki --cli --version`) prints the application
-version, such as `reshiki 0.18.0`, followed by an xTB status line, and exits
+version, such as `reshiki 0.19.0`, followed by an xTB status line, and exits
 without opening a window. The second line is `xTB: not included in this build`
 or `xTB: included (axtb VERSION, LICENSE, source URL)`, with the engine version,
 license and pinned fork source URL. See [xTB licensing and packaging](xtb-licensing.md)
@@ -1083,8 +1083,8 @@ for the builds that include it.
     "stability": "experimental"
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 60,
+    "app": "0.19.0",
+    "document": 65,
     "engine_protocol": 1,
     "operation_api": 2
   },

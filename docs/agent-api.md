@@ -60,7 +60,7 @@ See [Folder grants](#folder-grants) for `--allow-read`, `--allow-write` and
 
 The rest of this section describes the headless server. Its stdout carries MCP
 messages only. Stderr carries a bounded, content-free log
-in lines such as `reshiki-mcp: info: ReShiki agent API (experimental) 0.18.0;
+in lines such as `reshiki-mcp: info: ReShiki agent API (experimental) 0.19.0;
 granted folders: 0 read, 1 write`. That startup banner is logged at every
 level; only `--log-level debug` lists the granted folders themselves.
 
@@ -391,7 +391,7 @@ The result, with the image data shortened:
     "content": [
       {
         "type": "text",
-        "text": "{\"validation\":{\"status\":\"valid\"},\"value\":{\"byte_len\":4445,\"height\":85,\"width\":177},\"versions\":{\"app\":\"0.18.0\",\"document\":60,\"engine_protocol\":1,\"operation_api\":2},\"warnings\":[]}"
+        "text": "{\"validation\":{\"status\":\"valid\"},\"value\":{\"byte_len\":4445,\"height\":85,\"width\":177},\"versions\":{\"app\":\"0.19.0\",\"document\":65,\"engine_protocol\":1,\"operation_api\":2},\"warnings\":[]}"
       },
       {
         "type": "image",
@@ -409,8 +409,8 @@ The result, with the image data shortened:
         "width": 177
       },
       "versions": {
-        "app": "0.18.0",
-        "document": 60,
+        "app": "0.19.0",
+        "document": 65,
         "engine_protocol": 1,
         "operation_api": 2
       },
@@ -457,8 +457,8 @@ Every successful `structuredContent` is one envelope,
     "revision": "0"
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 60,
+    "app": "0.19.0",
+    "document": 65,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -502,8 +502,8 @@ an old `base_revision`:
     "retryable": false
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 60,
+    "app": "0.19.0",
+    "document": 65,
     "engine_protocol": 1,
     "operation_api": 2
   }
@@ -625,7 +625,7 @@ changes independently.
 
 | Field             | Now    | Identifies                                       |
 | ----------------- | ------ | ------------------------------------------------ |
-| `app`             | 0.18.0 | The ReShiki build                                |
+| `app`             | 0.19.0 | The ReShiki build                                |
 | `operation_api`   | 2      | The operation tools and their results            |
 | `engine_protocol` | 1      | The internal chemistry engine's request protocol |
 | `document`        | 65     | The `.rsk` drawing format                        |

@@ -3,7 +3,7 @@
 These are some of the [open requests](https://github.com/Ameyanagi/ReShiki/issues)
 for ReShiki. The list does not set a release schedule. See [feature
 status](feature-status.md) for what works today, the [stable release
-notes](changes-0.18.md) for ReShiki 0.18.0 and [unreleased
+notes](changes-0.19.md) for ReShiki 0.19.0 and [unreleased
 changes](changes-unreleased.md) for work you can try in
 [Nightly](https://reshiki.com/guide/install/#nightly-builds).
 

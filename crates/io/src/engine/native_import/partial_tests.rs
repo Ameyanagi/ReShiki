@@ -790,6 +790,100 @@ fn partial_import_warning_classifier_excludes_other_notices() -> anyhow::Result<
 }
 
 #[test]
+fn malformed_cx_permutations_never_restore_the_bracket_configuration() -> anyhow::Result<()> {
+    for value in ["bad", "2.5"] {
+        for tag in ["AL1", "AL2"] {
+            let body = format!("FC=[C@{tag}]=CF");
+            let props = format!("|atomProp:2._chiralPermutation.{value}|");
+            let molecule = format!("{body} {props}");
+            for result in [smiles::read(&molecule), smiles::read_partial(&molecule)] {
+                assert!(matches!(
+                    result,
+                    Err(smiles::Error::Unsupported("invalid chiral permutation"))
+                ));
+            }
+            let text = format!("{body}>N>CC {props}");
+            assert!(reaction::read_smiles(&text).is_err(), "{text}");
+            assert_plain_import(
+                "rsmi",
+                &text,
+                "FC=[C]=CF>N>CC",
+                &[
+                    "The allene stereo tag (@AL) at C3 is invalid; ReShiki imported that atom without a configuration",
+                ],
+            )?;
+        }
+        let text = format!("F[Pt@SP1](Cl)(Br)I |atomProp:1._chiralPermutation.{value}|");
+        for result in [smiles::read(&text), smiles::read_partial(&text)] {
+            assert!(matches!(
+                result,
+                Err(smiles::Error::Unsupported("invalid chiral permutation"))
+            ));
+        }
+        for (body, index) in [
+            ("F[Pt@SP1](Cl)(Br)I>N>CC", 1),
+            ("CO>F[Pt@SP1](Cl)(Br)I>CC", 3),
+            ("CO>N>F[Pt@SP1](Cl)(Br)I", 4),
+        ] {
+            let property = format!("atomProp:{index}._chiralPermutation.{value}");
+            let text = format!("{body} |{property}|");
+            assert!(reaction::read_smiles(&text).is_err(), "{text}");
+            let warning = format!(
+                "ReShiki cannot draw the square-planar configuration (@SP) at Pt{}; it imported that atom without a configuration",
+                index + 1
+            );
+            let prepared =
+                assert_plain_import("rsmi", &text, &body.replace("@SP1", ""), &[&warning])?;
+            assert!(
+                prepared.document.atoms.iter().all(|a| a.stereo.is_none()),
+                "{text}"
+            );
+            let grouped = format!("{body} |&1:{index},{property}|");
+            assert!(
+                reaction::read_smiles_partial(&grouped).is_err(),
+                "{grouped}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cx_permutations_affect_only_the_tagged_center() -> anyhow::Result<()> {
+    for (index, value, expected) in [(1, "2", "SP2"), (0, "bad", "SP1"), (2, "2.5", "SP1")] {
+        for (format, body) in [
+            ("smiles", "F[Pt@SP1](Cl)(Br)I"),
+            ("rsmi", "F[Pt@SP1](Cl)(Br)I>N>CC"),
+        ] {
+            let text = format!("{body} |atomProp:{index}._chiralPermutation.{value}|");
+            let prepared = imported(format, &text)?;
+            assert!(prepared.warnings.is_empty(), "{text}");
+            let stereo = prepared.document.atoms[1].stereo.as_ref().unwrap();
+            assert_eq!(stereo.winding, expected, "{text}");
+        }
+    }
+    // A broken product must not invalidate the reactant's assignment.
+    for (product, tag, site, class) in [
+        ("F[P@TB20](Cl)(Br)(I)N", "TB", "P7", "trigonal-bipyramidal"),
+        ("F[Co@OH30](Cl)(Br)(I)(N)O", "OH", "Co7", "octahedral"),
+    ] {
+        let text = format!("F[Pt@SP2](Cl)(Br)I>>{product} |atomProp:6._chiralPermutation.bad|");
+        assert!(reaction::read_smiles(&text).is_err(), "{text}");
+        let prepared = imported("rsmi", &text)?;
+        assert_eq!(
+            prepared.warnings,
+            [format!(
+                "ReShiki cannot draw the {class} configuration (@{tag}) at {site}; it imported that atom without a configuration"
+            )]
+        );
+        let atoms = &prepared.document.atoms;
+        assert_eq!(atoms[1].stereo.as_ref().unwrap().winding, "SP2");
+        assert!(atoms[6].stereo.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_import_keeps_strict_successes_and_errors_unchanged() -> anyhow::Result<()> {
     for text in [
         "C~1CC:1",

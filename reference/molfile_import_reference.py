@@ -16,6 +16,7 @@ if TYPE_CHECKING or __package__:
     from .molfile_groups_reference import cases as group_cases
     from .molfile_restrictions_reference import generic_restriction
     from .perception_reference import snapshot
+    from .support.coordination import configuration
     from .support.cx_stereo_groups import query_renumbering, unwrapped_collision
     from .valence_reference import ORDERS
 else:
@@ -24,6 +25,7 @@ else:
     from molfile_groups_reference import cases as group_cases
     from molfile_restrictions_reference import generic_restriction
     from perception_reference import snapshot
+    from support.coordination import configuration
     from support.cx_stereo_groups import query_renumbering, unwrapped_collision
     from valence_reference import ORDERS
 
@@ -37,7 +39,9 @@ def read(text):
         raise ValueError("Native MOL reader rejected input")
     # Enhanced stereo groups are editable since #766.
     if any(
-        a.HasQuery() or a.GetNumRadicalElectrons() > 4 or int(a.GetChiralTag()) > 2
+        a.HasQuery()
+        or a.GetNumRadicalElectrons() > 4
+        or (int(a.GetChiralTag()) > 2 and configuration(a) is None)
         for a in mol.GetAtoms()
     ) or any(
         b.HasQuery() or b.GetBondType() not in ORDERS.values() or int(b.GetStereo()) > 5
@@ -483,12 +487,24 @@ def cases(emit):
         for path in sorted((Path(source) / "Code/GraphMol/FileParsers/test_data").glob("*.mol")):
             emit(f"source/{path.name}", path.read_text(errors="replace"))
     # Append cases to preserve the RXN participant rotation and drawing sample.
+    link_node_cases(emit)
+
+
+def link_node_cases(emit):
     emit(
         "v2 link node",
         block(
             [atom_line("O"), atom_line(), atom_line("N")],
             ["  1  2  1  0", "  2  3  1  0"],
             ["M  LIN  1   2   3   1   3"],
+        ),
+    )
+    emit(
+        "v3 link node with nonsequential atom IDs",
+        v3_block(
+            ["4 O -1 0 0 0", "7 C 0 0 0 0", "8 N 1 0 0 0"],
+            ["1 1 4 7", "2 1 7 8"],
+            ["M  V30 LINKNODE 2 4 2 7 4 7 8"],
         ),
     )
 

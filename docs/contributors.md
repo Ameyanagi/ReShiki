@@ -323,3 +323,11 @@ Python, `reshiki --cli` and MCP in
 @Ameyanagi built it in [PR #1231](https://github.com/Ameyanagi/ReShiki/pull/1231)
 and [PR #1234](https://github.com/Ameyanagi/ReShiki/pull/1234). In
 [ReShiki 0.16.0](changes-0.16.md).
+
+## ReShiki 0.19.0
+
+- @amlab-icmol contributed [centered compound numbers](https://github.com/Ameyanagi/ReShiki/pull/1746), [alignment to a key object](https://github.com/Ameyanagi/ReShiki/pull/1757), [text backgrounds](https://github.com/Ameyanagi/ReShiki/pull/1781) and [default drawing styles and themes](https://github.com/Ameyanagi/ReShiki/pull/1787).
+- @JaneConan contributed to the [browser xTB preview](https://github.com/Ameyanagi/ReShiki/pull/1835).
+- @czsy4096 suggested [saving custom drawing presets](https://github.com/Ameyanagi/ReShiki/issues/1850), [clearer keyboard drawing controls](https://github.com/Ameyanagi/ReShiki/issues/1848) and [a shortcut to clear the selection](https://github.com/Ameyanagi/ReShiki/issues/1854).
+
+See the [0.19.0 release notes](changes-0.19.md).

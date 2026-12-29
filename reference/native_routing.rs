@@ -376,7 +376,7 @@ fn equal(
     format: Option<&str>,
 ) -> anyhow::Result<()> {
     let mut actual = serde_json::to_value(actual)?;
-    let mut expected = reference_response::expected(expected)?;
+    let mut expected = reference_response::for_request(expected, operation, format)?;
     // The Python reference has no display formula or mass percentages.
     for side in [&mut actual, &mut expected] {
         if let Some(analysis) = side
