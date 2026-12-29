@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -240,6 +241,24 @@ class ReleaseSymbolsWorkflowTests(unittest.TestCase):
 
 
 class WindowsSigningWorkflowTests(unittest.TestCase):
+    def test_check_archives_do_not_match_publication_downloads(self):
+        def artifacts(workflow, action):
+            return [
+                re.search(r"^          (?:name|pattern): (.+)$", step, re.M)[1]
+                for step in workflow.split("\n      - ")
+                if f"uses: actions/{action}-artifact@" in step
+            ]
+
+        checks = (ROOT / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        uploads = artifacts(checks, "upload")
+        self.assertTrue(uploads)
+        for workflow in (RELEASE, NIGHTLY):
+            downloads = artifacts(job(workflow, "publish"), "download")
+            self.assertTrue(downloads)
+            for pattern in downloads:
+                for name in uploads:
+                    self.assertFalse(fnmatchcase(name, pattern), (name, pattern))
+
     def test_stable_tags_force_release_policy_and_callers_select_their_policy(self):
         enabled = re.search(r"^          SIGN_WINDOWS: (.*)$", RELEASE, re.M)[1]
         policy = re.search(r"^          SIGNING_POLICY: (.*)$", RELEASE, re.M)[1]

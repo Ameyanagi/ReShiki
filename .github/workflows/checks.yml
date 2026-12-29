@@ -823,7 +823,8 @@ jobs:
           if ((Get-FileHash $env:RESHIKI_TEST_PACKAGED_APP -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:RESHIKI_TEST_PACKAGED_APP_SHA256) { throw 'Smoke check modified the shipped ZIP executable' }
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: unsigned-windows-xtb-${{ matrix.arch }}
+          # The release publisher downloads unsigned-windows-* from this same run.
+          name: ci-windows-xtb-${{ matrix.arch }}
           path: |
             dist/releases/*.zip
             dist/releases/*-setup.exe
