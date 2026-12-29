@@ -125,8 +125,8 @@ impl App {
             if self.tab.doc.all_ids().is_empty() {
                 chat = chat.push(text("What would you like to draw?").size(19))
                     .push(text("Molecules, reactions, or a starting point for your next scheme.").size(13).style(super::super::workspace::muted_text))
-                    .push(action("Draw a molecule", Action::Example("Draw caffeine.")).padding([4, 8]))
-                    .push(action("Build a reaction", Action::Example("Draw the esterification of acetic acid with ethanol to ethyl acetate. Put H₂SO₄ and heat above the arrow.")).padding([4, 8]))
+                    .push(action("Draw a molecule", Action::SetPrompt("Draw caffeine.".into())).padding([4, 8]))
+                    .push(action("Build a reaction", Action::SetPrompt("Draw the esterification of acetic acid with ethanol to ethyl acetate. Put H₂SO₄ and heat above the arrow.".into())).padding([4, 8]))
                     .push((!local).then(|| action("Try example image · ethanol", Action::ImageExample).padding([4, 8])));
             } else if local {
                 chat = chat.push(text("What should I draw?").size(19));
@@ -289,54 +289,93 @@ impl App {
         let local = state.preferences.local;
         let current = draft.epoch == self.tab.file_epoch
             && (draft.replace.is_empty() || draft.revision == self.tab.revision);
+        let heading = if local {
+            "Draft preview · Not checked"
+        } else if draft.review.can_auto_apply() {
+            "Quality checked"
+        } else {
+            "Draft · Review needed"
+        };
+        let effect = if local {
+            "Insert adds these editable objects to your drawing"
+        } else if draft.replace.is_empty() {
+            "Adds editable objects to your drawing"
+        } else {
+            "Replaces the targeted objects; keeps the rest of your drawing"
+        };
+        let explanation = draft.proposal.explanation.trim();
         let mut proposal = column![
-            text(if local {
-                "Draft preview · Not checked"
-            } else if draft.review.can_auto_apply() {
-                "Quality checked"
-            } else {
-                "Draft · Review needed"
-            })
-            .size(13),
-            self.assistant_preview_canvas(&draft.fragment),
-            text(if local {
-                "Insert adds these editable objects to your drawing"
-            } else if draft.replace.is_empty() {
-                "Adds editable objects to your drawing"
-            } else {
-                "Replaces the targeted objects; keeps the rest of your drawing"
-            })
-            .size(11)
-            .style(super::super::workspace::muted_text)
+            reshiki::accessibility::status(
+                "assistant-draft-status",
+                heading,
+                text(heading).size(13)
+            ),
+            reshiki::accessibility::image(
+                "assistant-draft-preview",
+                spoken(if explanation.is_empty() {
+                    "Draft preview".into()
+                } else {
+                    format!("Draft preview: {explanation}")
+                }),
+                self.assistant_preview_canvas(&draft.fragment),
+            ),
+            reshiki::accessibility::static_text(
+                "assistant-draft-effect",
+                effect,
+                text(effect)
+                    .size(11)
+                    .style(super::super::workspace::muted_text)
+            )
         ]
         .spacing(10);
-        for change in &draft.review.changes {
-            proposal = proposal.push(text(change).size(12));
+        for (i, change) in draft.review.changes.iter().enumerate() {
+            proposal = proposal.push(review_text(
+                format!("assistant-draft-change-{i}"),
+                "",
+                change,
+                text(change).size(12),
+            ));
         }
-        proposal = proposal.push(text(&draft.review.summary).size(12));
-        for issue in &draft.review.issues {
-            proposal = proposal.push(
+        proposal = proposal.push(review_text(
+            "assistant-draft-summary".into(),
+            "",
+            &draft.review.summary,
+            text(&draft.review.summary).size(12),
+        ));
+        for (i, issue) in draft.review.issues.iter().enumerate() {
+            proposal = proposal.push(review_text(
+                format!("assistant-draft-warning-{i}"),
+                "Warning: ",
+                issue,
                 text(format!("• {issue}"))
                     .size(11)
                     .style(crate::appearance::text_color(Color::from_rgb8(151, 86, 24))),
-            );
+            ));
         }
-        for note in &draft.review.notes {
-            proposal = proposal.push(
+        for (i, note) in draft.review.notes.iter().enumerate() {
+            proposal = proposal.push(review_text(
+                format!("assistant-draft-note-{i}"),
+                "",
+                note,
                 text(note)
                     .size(11)
                     .style(super::super::workspace::muted_text),
-            );
+            ));
         }
         proposal = proposal.push(self.assistant_preview_controls(&draft.fragment));
         if !current {
-            proposal = proposal.push(
-                text("Your drawing changed. Send a follow-up to refresh this proposal.").size(11),
-            );
+            let changed = "Your drawing changed. Send a follow-up to refresh this proposal.";
+            proposal = proposal.push(reshiki::accessibility::status(
+                "assistant-draft-outdated",
+                changed,
+                text(changed).size(11),
+            ));
         }
+        let apply = if local { "Insert" } else { "Apply" };
         proposal = proposal.push(
             row![
-                action(if local { "Insert" } else { "Apply" }, Action::Apply)
+                super::super::workspace::accessible_command("assistant-apply-draft", apply, apply)
+                    .padding([7, 10])
                     .on_press_maybe(
                         (current && !state.busy).then_some(Message::Assistant(Action::Apply))
                     )
@@ -351,8 +390,13 @@ impl App {
                         (current && !state.busy).then_some(Message::Assistant(Action::Improve)),
                     )
                 }),
-                action("Discard", Action::Reject)
-                    .on_press_maybe((!state.busy).then_some(Message::Assistant(Action::Reject)))
+                super::super::workspace::accessible_command(
+                    "assistant-discard-draft",
+                    "Discard",
+                    "Discard"
+                )
+                .padding([7, 10])
+                .on_press_maybe((!state.busy).then_some(Message::Assistant(Action::Reject)))
             ]
             .spacing(6)
             .wrap(),
@@ -489,6 +533,13 @@ impl App {
                 value: crate::appearance::themed(theme, Color::from_rgb8(37, 46, 48)),
                 selection: crate::appearance::themed(theme, Color::from_rgb8(198, 223, 215)),
             });
+        let editor = reshiki::accessibility::editor(
+            "assistant-input",
+            "Assistant prompt",
+            state.input.text(),
+            editor,
+            |value| Message::Assistant(Action::SetPrompt(value)),
+        );
         let mut input = column![editor].spacing(8);
         if let Some(source) = &state.source_image
             && let Some(handle) = source.handle(false)
@@ -627,6 +678,27 @@ impl App {
             Space::new().height(0).into()
         }
     }
+}
+/// A name the native tree accepts: a longer one would drop every control.
+fn spoken(mut name: String) -> String {
+    const MAX: usize = 4096;
+    if name.len() > MAX {
+        name.truncate(name.floor_char_boundary(MAX - '…'.len_utf8()));
+        name.push('…');
+    }
+    name
+}
+/// One line of the review, read by assistive technology. The model may leave it empty.
+fn review_text<'a>(
+    id: String,
+    prefix: &str,
+    line: &str,
+    content: iced::widget::Text<'a>,
+) -> Element<'a, Message> {
+    if line.trim().is_empty() {
+        return content.into();
+    }
+    reshiki::accessibility::static_text(id, spoken(format!("{prefix}{line}")), content)
 }
 fn chat_message<'a>(message: &'a ChatMessage, speaker: &'static str) -> Element<'a, Message> {
     let role = &message.role;

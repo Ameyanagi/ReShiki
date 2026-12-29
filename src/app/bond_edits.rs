@@ -81,7 +81,7 @@ impl App {
             self.error = true;
         }
     }
-    /// The bonds between selected atoms. A picked Cp line is five contacts.
+    /// The bonds between selected atoms. A picked centroid line is all its contacts.
     pub(super) fn selected_bonds(&self) -> HashSet<usize> {
         let doc = &self.tab.doc;
         let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
@@ -95,13 +95,21 @@ impl App {
         complete_ring_lines(doc, &mut picked);
         picked
     }
-    fn explain_ring_line(&mut self) {
-        self.status = "Use Single, Dative or Dashed for all five contacts".into();
+    fn explain_ring_line(&mut self, contacts: usize) {
+        let which = match contacts {
+            2 => "both",
+            3 => "all three",
+            4 => "all four",
+            5 => "all five",
+            6 => "all six",
+            n => &format!("all {n}"),
+        };
+        self.status = format!("Use solid or dashed Coordination for {which} contacts");
         self.error = false;
     }
-    /// Restyles the line between a Cp ring and its metal and picks it, so
-    /// Delete removes the line and not its end atoms. False when the bond is
-    /// not such a line.
+    /// Restyles the line that stands for a π ligand's grouped contacts with its
+    /// metal and picks it, so Delete removes the line and not its end atoms.
+    /// False when the bond is not such a line.
     pub(super) fn style_ring_line(&mut self, a: u64, b: u64, preset: BondPreset) -> bool {
         let Some(contacts) = ring_contacts(&self.tab.doc, a, b) else {
             return false;
@@ -113,7 +121,7 @@ impl App {
             .key_object
             .refresh(&self.tab.doc, &self.tab.selected);
         let mut styled = true;
-        for index in contacts {
+        for &index in &contacts {
             if let Some(bond) = self.tab.doc.bonds.get_mut(index) {
                 styled &= restyle_ring_contact(bond, preset);
             }
@@ -121,7 +129,7 @@ impl App {
         if styled {
             self.changed(before);
         } else {
-            self.explain_ring_line();
+            self.explain_ring_line(contacts.len());
         }
         true
     }
@@ -129,8 +137,8 @@ impl App {
         let [a, b] = self.tab.selected.as_slice() else {
             return;
         };
-        if ring_contacts(&self.tab.doc, *a, *b).is_some() {
-            return self.explain_ring_line();
+        if let Some(contacts) = ring_contacts(&self.tab.doc, *a, *b) {
+            return self.explain_ring_line(contacts.len());
         }
         let before = self.tab.doc.clone();
         if self.tab.doc.set_dative(*a, *b, enabled) {
@@ -263,7 +271,7 @@ impl App {
     }
     pub(super) fn reverse_selected_bonds(&mut self) {
         let before = self.tab.doc.clone();
-        // A Cp ring always donates to its metal.
+        // A centroid line always donates to its metal.
         let lines = contact_starts(&before);
         let affected: Vec<_> = self
             .tab

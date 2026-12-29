@@ -1,6 +1,107 @@
 use super::*;
 
 #[tokio::test]
+async fn bound_carbon_donor_charge_pairs_survive_editable_exchange()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use crate::chemistry::{cdxml, document, smiles::write::write as smiles};
+
+    for (text, pairs, contacts) in [
+        (
+            "[Ni](<-[C-]#[O+])(<-[C-]#[O+])(<-[C-]#[O+])<-[C-]#[O+]",
+            4,
+            4,
+        ),
+        ("C[N+]#[C-]->[Au]Cl", 1, 1),
+        ("[Fe]<-[C-](#[O+])->[Fe]", 1, 2),
+        ("[Rh]<-[C-](#[O+])(->[Rh])->[Rh]", 1, 3),
+    ] {
+        let doc = crate::formats::read(text.as_bytes().to_vec(), "smiles").await?;
+        let expected = smiles(&document::prepare(&doc)?.state, Default::default())?.text;
+        let file = write(&doc, Options::default())?;
+        let (clipboard, notices) = write_clipboard(&doc)?;
+        assert!(!notices.iter().any(|n| n.contains("hidden charge")));
+        for xml in [file, clipboard] {
+            let cdx = crate::exchange::to_cdx(&xml)?;
+            for source in [xml, crate::exchange::from_cdx(&cdx)?] {
+                let tree = roxmltree::Document::parse(&source)?;
+                for symbol in ["Plus", "Minus"] {
+                    assert_eq!(
+                        tree.descendants()
+                            .filter(|node| node.attribute("SymbolType") == Some(symbol)
+                                && node.attribute("Visible") == Some("no"))
+                            .count(),
+                        pairs,
+                        "{text} {symbol}"
+                    );
+                }
+                let reopened = cdxml::import_cdxml(&source)?.document;
+                assert_eq!(
+                    smiles(&document::prepare(&reopened)?.state, Default::default())?.text,
+                    expected
+                );
+                assert_eq!(
+                    reopened.bonds.iter().filter(|b| b.is_dative()).count(),
+                    contacts
+                );
+                assert_eq!(
+                    reopened
+                        .atoms
+                        .iter()
+                        .filter(|a| a.display.hide_charge)
+                        .count(),
+                    2 * pairs
+                );
+                assert!(
+                    reopened
+                        .atoms
+                        .iter()
+                        .all(|a| a.display.hide_charge == (a.charge != 0))
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_carbon_donor_charge_pairs_are_revealed_together_on_copy()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use crate::scientific::{AtomMark, MarkKind};
+
+    for marked in [None, Some("C"), Some("O")] {
+        let text = if marked.is_some() {
+            "[O+]#[C-]->[Ni]"
+        } else {
+            "[O+]#[C-].[Ni]"
+        };
+        let mut doc = crate::formats::read(text.as_bytes().to_vec(), "smiles").await?;
+        for atom in doc.atoms.iter_mut().filter(|a| a.charge != 0) {
+            atom.display.hide_charge = true;
+            if marked == Some(atom.element.as_str()) {
+                atom.marks.push(AtomMark {
+                    id: None,
+                    kind: MarkKind::CircledCharge,
+                    offset: Point::new(0., -12.),
+                    angle: 0.,
+                    size_pt: None,
+                });
+            }
+        }
+        let error = write(&doc, Options::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("hidden charge labels"),
+            "{error}"
+        );
+        let (xml, notices) = write_clipboard(&doc)?;
+        assert!(notices.iter().any(|n| n.contains("shows 2 hidden charge")));
+        let reopened = crate::chemistry::cdxml::import_cdxml(&xml)?.document;
+        assert!(reopened.atoms.iter().all(|a| !a.display.hide_charge));
+        assert_eq!(reopened.atoms.iter().filter(|a| a.charge != 0).count(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn multi_node_arrow_exports_all_control_triples_to_cdxml_and_cdx() {
     use crate::{
         arrows::{ArrowStyle, Preset},

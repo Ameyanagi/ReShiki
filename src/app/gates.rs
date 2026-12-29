@@ -664,7 +664,21 @@ impl App {
             } else if self.inspector_tab == InspectorTab::Icons {
                 // Esc closes the Icons browser, even from its search.
                 self.icon_action(super::icon_browser::Action::Close)
+            } else if self.palette.is_some() {
+                self.palette = None;
+                Task::none()
+            } else if self.assistant.menu.is_some() {
+                self.assistant.menu = None;
+                Task::none()
+            } else if self.tab.arrows.source().is_some() {
+                self.edit(Edit::CancelArrowSource);
+                Task::none()
+            } else if self.tool == Tool::EditPoints {
+                self.update(Message::Tool(Tool::Select))
             } else {
+                if !self.tab.selected.is_empty() {
+                    self.set_selection(Vec::new());
+                }
                 self.update(Message::Tool(Tool::Select))
             });
         }

@@ -309,10 +309,10 @@ impl App {
         let doc = &mut self.tab.doc;
         doc.drawing_style = match &prefs.default_journal_preset {
             Some(JournalPresetDefault::Builtin(preset)) => preset.style(),
-            Some(JournalPresetDefault::Custom(name)) => prefs
-                .custom_journal_styles
-                .iter()
-                .find(|style| style.name == *name)
+            Some(JournalPresetDefault::Custom(_)) => self
+                .style_library
+                .default_style(prefs)
+                .or(prefs.last_drawing_style.as_ref())
                 .cloned()
                 .unwrap_or_default(),
             None => prefs.last_drawing_style.clone().unwrap_or_default(),
@@ -352,6 +352,9 @@ impl App {
         self.tabs.next += 1;
         tab.id = TabId(self.tabs.next);
         tab.file_epoch = self.next_epoch();
+        // Every tab in the window holds the same choice.
+        tab.keyboard_drawing
+            .set_enabled(self.tab.keyboard_drawing.enabled());
         tab.inspector_ui
             .seed_molecular(self.tabs.molecular_expanded);
         tab
@@ -398,6 +401,9 @@ impl App {
             DocumentTab::new(None, self.appearance.canvas_theme),
         );
         self.initialize_blank_drawing();
+        self.tab
+            .keyboard_drawing
+            .set_enabled(old.keyboard_drawing.enabled());
         self.tab.id = old.id;
         self.tab.recovery = old.recovery;
         self.tab.autosave = old.autosave;

@@ -250,8 +250,13 @@ impl MoleculeCanvas<'_> {
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
             }) => {
-                if matches!(state.cancel_gesture(), Some(Gesture::Erase { .. })) {
-                    return Some(Action::publish(Edit::EraseEnd));
+                let dragging_scissors = state.scissors.dragging();
+                let cancelled = state.cancel_gesture();
+                if matches!(cancelled, Some(Gesture::Erase { .. })) {
+                    return Some(Action::publish(Edit::EraseEnd).and_capture());
+                }
+                if cancelled.is_some() || dragging_scissors {
+                    return Some(Action::request_redraw().and_capture());
                 }
                 if self.arrows.source.is_some() {
                     Some(Action::publish(Edit::CancelArrowSource).and_capture())

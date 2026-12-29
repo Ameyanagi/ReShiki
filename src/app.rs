@@ -160,6 +160,7 @@ mod startup;
 mod status_style;
 mod stereo;
 mod studio3d;
+mod style_library;
 mod tabs;
 mod template_library;
 #[cfg(test)]
@@ -592,6 +593,7 @@ pub struct App {
     #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     github: github::State,
     theme_library: theme_files::State,
+    style_library: style_library::State,
     palette: Option<palettes::Family>,
     toolbar: palettes::Memory,
     assistant: assistant::State,
@@ -838,6 +840,7 @@ impl App {
             #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             github: github::State::new(),
             theme_library,
+            style_library: style_library::State::load(&appearance),
             palette: None,
             toolbar: palettes::Memory::default(),
             assistant: assistant::State::new(),
@@ -949,6 +952,10 @@ impl App {
         }
         app.sync_ruler_unit();
         app.sync_theme_preferences();
+        app.migrate_saved_styles();
+        app.tab
+            .keyboard_drawing
+            .set_enabled(app.appearance.keyboard_drawing);
         app.initialize_blank_drawing();
         let data_warning = startup.data_warning.clone();
         let task = app.open_startup(startup);

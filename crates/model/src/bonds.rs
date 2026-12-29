@@ -268,7 +268,12 @@ impl BondPreset {
             .iter_mut()
             .find(|bond| bond.connects(a, b) && self.preserves_chemistry(bond))
         {
+            let old = (bond.a, bond.display.clone());
             self.apply_from(bond, a);
+            if old.0 != bond.a || old.1 != bond.display {
+                doc.check_coordination_style(a);
+                doc.check_coordination_style(b);
+            }
             return;
         }
         let (a, b) = if self == Self::SolidDative {
@@ -509,6 +514,21 @@ impl std::fmt::Display for BondPreset {
 }
 
 impl Document {
+    /// Keep the user's new projection artwork, but do not export a
+    /// configuration contradicted by the edited wedges or hashes.
+    pub(crate) fn check_coordination_style(&mut self, center: u64) {
+        if self
+            .atom(center)
+            .and_then(|a| a.stereo.as_ref())
+            .and_then(|stereo| stereo.coordination())
+            .is_some()
+            && !crate::chemistry::document::coordination_matches(self, center)
+            && let Some(atom) = self.atom_mut(center)
+        {
+            atom.stereo = None;
+        }
+    }
+
     /// A unique metal is the acceptor. Otherwise the drawing supplies the direction.
     pub fn donor_first(&self, a: u64, b: u64) -> (u64, u64) {
         let metal = |id| {

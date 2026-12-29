@@ -44,11 +44,18 @@ fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
-/// Winding is relative to the explicit neighbor order, not a toolkit index.
+/// Winding is relative to the explicit neighbor order. Values are tetrahedral
+/// cw/ccw or a numbered SP, TB or OH coordination permutation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AtomStereo {
     pub winding: String,
     pub neighbors: Vec<u64>,
+}
+
+impl AtomStereo {
+    pub fn coordination(&self) -> Option<(crate::chemistry::smiles::Configuration, u32)> {
+        crate::chemistry::smiles::Configuration::parse(&self.winding, self.neighbors.len())
+    }
 }
 
 /// Provenance of a map number. Older drawings recorded the number alone,
@@ -552,6 +559,8 @@ pub const SOLID_DATIVE: u32 = 62;
 pub const CRYSTAL_POLYHEDRA: u32 = 63;
 /// Exact Strong and Tint slot colors embedded in a drawing's theme.
 pub const CUSTOM_SWATCHES: u32 = 64;
+/// Ordered ligands for square-planar, trigonal-bipyramidal and octahedral configurations.
+pub const COORDINATION_STEREO: u32 = 65;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -637,7 +646,8 @@ pub const CUSTOM_SWATCHES: u32 = 64;
 /// | 62 | Solid-line dative contacts. |
 /// | 63 | Coordination polyhedra in crystal models. |
 /// | 64 | Custom Strong and Tint swatches in an embedded color theme. |
-pub const VERSION: u32 = CUSTOM_SWATCHES;
+/// | 65 | Explicit coordination stereochemistry. |
+pub const VERSION: u32 = COORDINATION_STEREO;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -840,6 +850,13 @@ impl Default for Document {
         }
     }
 }
+
+pub(crate) enum ChemistryEdit {
+    Change,
+    DeleteAtoms,
+    Move,
+}
+
 impl Document {
     /// Raise the in-memory document version to at least this feature's floor.
     pub fn require_version(&mut self, floor: u32) {
@@ -1122,7 +1139,14 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if self.custom_theme.as_ref().is_some_and(|t| t.has_swatches()) {
+        let drawing_floor = if self.atoms.iter().any(|a| {
+            a.stereo
+                .as_ref()
+                .and_then(AtomStereo::coordination)
+                .is_some()
+        }) {
+            COORDINATION_STEREO
+        } else if self.custom_theme.as_ref().is_some_and(|t| t.has_swatches()) {
             CUSTOM_SWATCHES
         } else if crate::models3d::needs_polyhedra(&self.models) {
             CRYSTAL_POLYHEDRA
@@ -1466,25 +1490,45 @@ impl Document {
     pub fn invalidate_chemistry(&mut self, affected: &[u64]) {
         // Check one atom or the ends of one bond without building a set of IDs.
         if affected.len() <= 2 {
-            self.invalidate_chemistry_matching(|id| affected.contains(id));
+            self.invalidate_chemistry_matching(|id| affected.contains(id), ChemistryEdit::Change);
         } else {
             let affected: HashSet<_> = affected.iter().copied().collect();
-            self.invalidate_chemistry_matching(|id| affected.contains(id));
+            self.invalidate_chemistry_matching(|id| affected.contains(id), ChemistryEdit::Change);
         }
     }
 
-    fn invalidate_chemistry_matching(&mut self, affected: impl Fn(&u64) -> bool) {
+    pub(crate) fn invalidate_chemistry_matching(
+        &mut self,
+        affected: impl Fn(&u64) -> bool,
+        edit: ChemistryEdit,
+    ) {
         if !self.atoms.iter().any(|a| affected(&a.id)) {
             return;
         }
         crate::atom_labels::clear_computed(self);
         // Hydrogen labels stay until the edit's commit relabels its molecules.
+        let mut unpaint = Vec::new();
         for atom in &mut self.atoms {
-            if let Some(stereo) = &atom.stereo
-                && (affected(&atom.id) || stereo.neighbors.iter().any(&affected))
-            {
-                atom.stereo = None;
+            let Some(stereo) = &atom.stereo else { continue };
+            if stereo.coordination().is_some() {
+                // The permutation names the donor IDs. Editing a donor's
+                // substituents leaves its coordination site unchanged.
+                let lost = match edit {
+                    ChemistryEdit::Change => affected(&atom.id),
+                    ChemistryEdit::DeleteAtoms => stereo.neighbors.iter().any(&affected),
+                    ChemistryEdit::Move => false, // Checked after mapping the positions.
+                };
+                if !lost {
+                    continue;
+                }
+                unpaint.push(atom.id);
+            } else if !affected(&atom.id) && !stereo.neighbors.iter().any(&affected) {
+                continue;
             }
+            atom.stereo = None;
+        }
+        for center in unpaint {
+            crate::chemistry::document::clear_coordination_projection(self, center);
         }
         // A copied fragment can leave thousands of atoms outside the selection.
         // Only captured bond stereo needs the neighborhood of that cut.
@@ -1564,7 +1608,7 @@ impl Document {
         crate::models3d::crystal::mark_distance_bonds(self);
         self.abbreviations
             .retain(|group| !group.members.iter().any(|id| ids.contains(id)));
-        self.invalidate_chemistry_matching(|id| ids.contains(id));
+        self.invalidate_chemistry_matching(|id| ids.contains(id), ChemistryEdit::DeleteAtoms);
         self.atoms.retain(|a| !ids.contains(&a.id));
         self.bonds
             .retain(|b| !ids.contains(&b.a) && !ids.contains(&b.b));
@@ -1616,6 +1660,27 @@ impl Document {
         crate::generic::prune(self);
         crate::graphics::table::prune(self);
     }
+    /// A rigid move preserves the assignment even for a layout that could
+    /// not show it. A partial move must still depict the same permutation.
+    pub(crate) fn check_moved_coordination(&mut self, unit: impl Fn(u64) -> Option<usize>) {
+        let mut lost = Vec::new();
+        for atom in &self.atoms {
+            let Some(stereo) = &atom.stereo else { continue };
+            if stereo.coordination().is_some()
+                && stereo.neighbors.iter().any(|&id| unit(id) != unit(atom.id))
+                && !crate::chemistry::document::coordination_matches(self, atom.id)
+            {
+                lost.push(atom.id);
+            }
+        }
+        for center in lost {
+            crate::chemistry::document::clear_coordination_projection(self, center);
+            if let Some(atom) = self.atom_mut(center) {
+                atom.stereo = None;
+            }
+        }
+    }
+
     pub fn translate(&mut self, ids: &[u64], dx: f32, dy: f32) {
         let ids = crate::graphics::table::with_contents(self, ids);
         // Dragging the text in a shape drags the shape.
@@ -1644,6 +1709,7 @@ impl Document {
         }
         crate::projection::sync_centroids(self);
         let moved = |id| ids.contains(&id).then_some(0);
+        self.check_moved_coordination(moved);
         crate::arrow_anchors::transformed_units(self, moved, |v| v);
         crate::arrow_labels::translated_units(self, moved);
     }
@@ -1705,6 +1771,7 @@ impl Document {
             }
         }
         crate::projection::sync_centroids(self);
+        self.check_moved_coordination(|id| unit.get(&id).copied());
         crate::arrow_anchors::transformed_units(self, |id| unit.get(&id).copied(), |v| v);
         crate::arrow_labels::translated_units(self, |id| unit.get(&id).copied());
     }
@@ -1961,7 +2028,10 @@ impl Document {
             }
             if let Some(s) = &a.stereo {
                 let actual = neighbors.get(&a.id).unwrap_or(&empty_neighbors);
-                if !["cw", "ccw"].contains(&s.winding.as_str())
+                if (!["cw", "ccw"].contains(&s.winding.as_str())
+                    && (s.coordination().is_none()
+                        || a.stereo_group.is_some()
+                        || a.explicit_h != 0))
                     || actual != &s.neighbors.iter().copied().collect()
                     || actual.len() != s.neighbors.len()
                 {

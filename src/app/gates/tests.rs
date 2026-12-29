@@ -297,3 +297,141 @@ fn native_pointer_hover_preserves_the_existing_hover_gates_and_transient_menus()
         assert!(app.imports.examples_menu);
     }
 }
+
+#[test]
+fn escape_respects_higher_priority_cancellations_before_clearing_selection() {
+    use reshiki::document::Point;
+
+    let setup = || {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let a = app.tab.doc.add_atom("C", Point::default());
+        let b = app.tab.doc.add_atom("C", Point::new(42., 0.));
+        app.tab.doc.add_bond(a, b, 1, "plain");
+        app.set_selection(vec![a]);
+        (app, a)
+    };
+
+    // Help overlay, command palette, tool palette and EditPoints each consume
+    // the first Escape without clearing selection; the next Escape clears it.
+    let (mut app, a) = setup();
+    app.help_open = true;
+    let _ = app.update(Message::Escape);
+    assert!(!app.help_open);
+    assert_eq!(app.tab.selected, vec![a]);
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.selected.is_empty());
+
+    let (mut app, a) = setup();
+    app.palette = Some(crate::app::palettes::Family::Bonds);
+    let _ = app.update(Message::Escape);
+    assert!(app.palette.is_none());
+    assert_eq!(app.tab.selected, vec![a]);
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.selected.is_empty());
+
+    let (mut app, a) = setup();
+    let _ = app.update(Message::Tool(Tool::EditPoints));
+    assert_eq!(app.tool, Tool::EditPoints);
+    let _ = app.update(Message::Escape);
+    assert_eq!(app.tool, Tool::Select);
+    assert_eq!(app.tab.selected, vec![a]);
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.selected.is_empty());
+
+    let (mut app, a) = setup();
+    let _ = app.update(Message::AtomText(atom_text::Action::Begin(Some(a))));
+    assert!(app.tab.atom_text.is_some());
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.atom_text.is_none());
+    assert_eq!(app.tab.selected, vec![a]);
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.selected.is_empty());
+
+    let (mut app, a) = setup();
+    app.tab
+        .arrows
+        .begin_source(reshiki::arrow_anchors::Pick::Atom(a));
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.arrows.source().is_none());
+    assert_eq!(app.tab.selected, vec![a]);
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.selected.is_empty());
+}
+
+#[test]
+fn canvas_escape_captures_active_drag_before_app_escape() {
+    use crate::canvas::{MoleculeCanvas, PreviewStyles, State};
+    use iced::{Event, Rectangle, Size, keyboard, mouse, widget::canvas::Program};
+    use reshiki::document::Point;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    app.set_selection(vec![a]);
+    let bounds = Rectangle::with_size(Size::new(600., 400.));
+    let canvas = MoleculeCanvas::preview(
+        &app.tab.doc,
+        &app.tab.selected,
+        app.tab.camera,
+        PreviewStyles {
+            bond_drawing: app.tab.bond_drawing,
+            chain_drawing: app.tab.chain_drawing,
+            arrow_preset: app.tab.arrow_style,
+            arrow_style: &app.tab.arrows.style,
+            orbital_phase: app.tab.orbital_phase,
+            graphic_style: &app.tab.graphic_style,
+            bracket_sides: app.tab.bracket_sides,
+        },
+    );
+    let mut state = State::default();
+    let start = app.tab.camera.screen(Point::default(), bounds);
+    let dragged = iced::Point::new(start.x + 40., start.y);
+    for (event, cursor) in [
+        (mouse::Event::CursorMoved { position: start }, start),
+        (mouse::Event::ButtonPressed(mouse::Button::Left), start),
+        (mouse::Event::CursorMoved { position: dragged }, dragged),
+    ] {
+        let _ = canvas.update(
+            &mut state,
+            &Event::Mouse(event),
+            bounds,
+            mouse::Cursor::Available(cursor),
+        );
+    }
+    let escape = Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Named(keyboard::key::Named::Escape),
+        modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
+        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Escape),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    });
+    let first = canvas
+        .update(
+            &mut state,
+            &escape,
+            bounds,
+            mouse::Cursor::Available(dragged),
+        )
+        .expect("cancels active move drag");
+    assert_eq!(
+        first.into_inner().2,
+        iced::event::Status::Captured,
+        "cancelling an active gesture consumes Escape before Message::Escape"
+    );
+    let second = canvas
+        .update(
+            &mut state,
+            &escape,
+            bounds,
+            mouse::Cursor::Available(dragged),
+        )
+        .expect("idle canvas leaves Escape for app");
+    assert_eq!(
+        second.into_inner().2,
+        iced::event::Status::Ignored,
+        "a second Escape reaches Message::Escape"
+    );
+}

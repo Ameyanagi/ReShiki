@@ -152,6 +152,29 @@ pub fn write_replacing(path: &Path, bytes: &[u8], old: Option<&Path>) -> Result<
     }
 }
 
+/// [`write_atomic`] several files. The browser keeps them all or none, in one
+/// transaction. On the desktop they are written in order up to the first
+/// failure, and those before it stay: put the file that the others make
+/// obsolete, or that refers to them, last.
+pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(keys) = files
+        .iter()
+        .map(|(path, _)| browser::key(path))
+        .collect::<Option<Vec<_>>>()
+    {
+        let changes: Vec<_> = keys
+            .iter()
+            .zip(files)
+            .map(|(key, (_, bytes))| (key.as_str(), Some(bytes.as_slice())))
+            .collect();
+        return browser::apply(&changes);
+    }
+    files
+        .iter()
+        .try_for_each(|(path, bytes)| write_atomic(path, bytes))
+}
+
 /// A file's contents, as [`std::fs::read`].
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(target_arch = "wasm32")]

@@ -353,7 +353,10 @@ impl State {
 
     pub fn enter(&mut self, doc: &Document, selected: &[u64], center: Point, epoch: u64) {
         self.enabled = true;
-        self.initialized = false;
+        // Without a selection, go on from this drawing's last target.
+        if !selected.is_empty() {
+            self.initialized = false;
+        }
         self.ensure_target(doc, selected, center, epoch);
     }
 
@@ -417,9 +420,13 @@ impl State {
     }
 
     pub fn leave(&mut self) {
-        self.enabled = false;
+        self.set_enabled(false);
+    }
+
+    /// Turn drawing on or off, keeping this drawing's target and mark.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
         self.pointer_owned = false;
-        self.current.marked = None;
         self.current.chain_start = None;
     }
 

@@ -175,7 +175,14 @@ fn recover_axes(
     }
     let mut visible = drawing.clone();
     for atom in &mut visible.atoms {
-        atom.stereo = None;
+        if atom
+            .stereo
+            .as_ref()
+            .and_then(|s| s.coordination())
+            .is_none()
+        {
+            atom.stereo = None;
+        }
     }
     let mut corrected = document::prepare(&visible)?;
     let mut kept = axes(&corrected);
@@ -614,6 +621,37 @@ fn rxn_axis_repair_checks_unmarked_centres_and_reports_a_reversal_once() -> anyh
     assert_eq!(
         read.state.metadata.atoms[22].chiral_tag,
         source.state.metadata.atoms[22].chiral_tag
+    );
+    Ok(())
+}
+
+#[test]
+fn reaction_axis_repair_keeps_independent_coordination_stereo() -> anyhow::Result<()> {
+    let mut doc = crate::chemistry::axial_tests::binol("wedge");
+    let pt = doc.add_atom("Pt", Point::new(300., 100.));
+    let mut neighbors = Vec::new();
+    for (element, x, y) in [
+        ("F", 300., 70.),
+        ("Cl", 330., 100.),
+        ("Br", 300., 130.),
+        ("I", 270., 100.),
+    ] {
+        let id = doc.add_atom(element, Point::new(x, y));
+        doc.add_bond(pt, id, 1, "plain");
+        neighbors.push(id);
+    }
+    doc.atom_mut(pt).unwrap().stereo = Some(crate::document::AtomStereo {
+        winding: "SP1".into(),
+        neighbors,
+    });
+    let source = document::prepare(&doc)?;
+    doc.bonds[0].display = "hash".into();
+    let mut notices = Vec::new();
+    recover_axes(&mut doc, &source, Role::Reactant, 1, &mut notices)?;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        doc.atom(pt).unwrap().stereo.as_ref().unwrap().winding,
+        "SP1"
     );
     Ok(())
 }

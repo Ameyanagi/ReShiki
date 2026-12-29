@@ -457,8 +457,56 @@ fn covalent_coordination_frames_keep_projection_in_editable_interchange()
     Ok(())
 }
 
+#[tokio::test]
+async fn coordination_stereo_keeps_frame_depth_and_warns_on_editable_export()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{engine::LocalEngine, formats};
+
+    let engine = LocalEngine::default();
+    for (text, pairs) in [
+        ("F[Co@OH1](Cl)(Br)(I)(N)O", 2),
+        ("F[Fe@TB1](Cl)(Br)(I)N", 1),
+        ("[P@TB5](F)(Cl)(Br)(I)N", 1),
+        ("[Pt@SP1](F)(Cl)(Br)I", 0),
+    ] {
+        let doc = formats::read(text.as_bytes().to_vec(), "smiles").await?;
+        for format in ["cdxml", "cdx", "clipboard"] {
+            let (xml, notices) = if format == "clipboard" {
+                drawing::write_clipboard(&doc)?
+            } else {
+                let (bytes, notices) = formats::write_with_details(
+                    doc.clone(),
+                    format,
+                    &engine,
+                    formats::SvgText::Live,
+                )
+                .await?;
+                let xml = if format == "cdx" {
+                    crate::exchange::from_cdx(&bytes)?
+                } else {
+                    String::from_utf8(bytes)?
+                };
+                (xml, notices)
+            };
+            assert!(
+                notices
+                    .iter()
+                    .any(|n| n.contains("omits explicit coordination")),
+                "{text} {format}: {notices:?}"
+            );
+            assert!(!notices.iter().any(|n| n.contains("plain lines")));
+            assert_eq!(xml.matches("AS=\"N\"").count(), usize::from(pairs > 0));
+            assert_eq!(xml.matches("Display=\"WedgeBegin\"").count(), pairs);
+            assert_eq!(xml.matches("Display=\"WedgedHashBegin\"").count(), pairs);
+            let imported = assemble_cdxml(&prepare_cdxml(&xml)?)?.into_document()?;
+            assert_frame(&imported.document, &doc);
+        }
+    }
+    Ok(())
+}
+
 #[test]
-fn covalent_frame_export_exception_requires_an_unassigned_metal_at_the_narrow_end()
+fn four_coordinate_frame_requires_a_metal_or_coordination_assignment_at_the_narrow_end()
 -> Result<(), Box<dyn std::error::Error>> {
     for display in ["wedge", "hash", "hollow_wedge", "bold", "hashed"] {
         let mut doc = covalent_frame();

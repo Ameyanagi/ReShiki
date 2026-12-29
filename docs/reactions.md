@@ -189,7 +189,10 @@ and align the products to the reactants.
 4. To map the rest, choose **Auto-map**. **Review atom maps** shows the
    reaction with the suggested numbers, then lists each suggested pair, for
    example `Map 1 · C #1 → C #5`. Click a row to select the pair in the drawing.
-5. Choose **Apply maps** to keep the suggestion, or **Discard**.
+5. When suggestions arrive while you remain in the mapping workflow, **Apply
+   maps** takes focus so you can press **Enter/Return** to accept directly, or
+   choose **Discard**. After **Apply maps** or **Discard**, keyboard focus
+   returns to the drawing.
 6. Choose **Align mapped structures** to turn and move each product so that its
    mapped atoms line up with the reactants.
 

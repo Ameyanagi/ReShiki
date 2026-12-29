@@ -1791,7 +1791,7 @@ pub fn copy_computed(doc: &mut Document, checked: &Document) {
 }
 
 /// Slab clipping catches a bond crossing a label between sample points.
-pub(crate) fn segment_hits_rect(a: Point, b: Point, lo: Point, hi: Point) -> bool {
+pub fn segment_hits_rect(a: Point, b: Point, lo: Point, hi: Point) -> bool {
     let (mut enter, mut exit) = (0_f32, 1_f32);
     for (start, end, low, high) in [(a.x, b.x, lo.x, hi.x), (a.y, b.y, lo.y, hi.y)] {
         let delta = end - start;

@@ -500,6 +500,7 @@ fn write_visible(
         }
         Err(error) => return Err(error.into()),
     };
+    let frame_bond = crate::coordination_geometry::frame_bonds(document);
     if document.bonds.iter().enumerate().any(|(i, bond)| {
         // A chemically aromatic bold edge cannot specify a tetrahedral center.
         // Other projected styles still require a verified interchange mapping.
@@ -511,10 +512,9 @@ fn write_visible(
         // Bold double bonds have an ordinary two-rail CDXML representation;
         // unlike a bold single bond, it cannot imply tetrahedral stereo.
         let bold_double = bond.order == 2 && bond.display == "bold";
-        // Dative B/E records donor→metal. Covalent frame wedges narrow at a
-        // metal and carry projection appearance without atom stereochemistry.
-        let coordination_projection =
-            bond.order == 5 || crate::coordination_geometry::frame_bond(document, bond);
+        // Dative B/E records donor→metal. Covalent frame wedges narrow at
+        // the coordination center and show depth without specifying a tetrahedron.
+        let coordination_projection = bond.order == 5 || frame_bond(bond);
         bond.projection
             && bond.display != "plain"
             && !haworth.contains(&i)
@@ -536,7 +536,8 @@ fn write_visible(
     w.variable_labels = variable_labels;
     w.split_fragments =
         !written_cycles.is_empty() || document.graphics.iter().any(|g| g.table.is_some());
-    w.atoms(&graph, &stereocentres)?;
+    let contacts = crate::scene::grouped_contacts(document);
+    w.atoms(&graph, &stereocentres, frame_bond, &contacts)?;
     w.bonds()?;
     w.circles(&rings)?;
     w.labels()?;
@@ -623,8 +624,7 @@ fn write_visible(
         }
     }
     let model_cells = w.model_views(source, middle)?;
-    let cp_rings: Vec<_> = crate::scene::grouped_cp_rings(document).collect();
-    w.crossings(middle, &cp_rings)?;
+    w.crossings(middle, &contacts)?;
     w.groups()?;
     w.abbreviations()?;
     w.orbitals_behind_labels()?;
@@ -668,13 +668,15 @@ fn write_visible(
         for (rank, (_, key)) in layers.into_iter().enumerate() {
             w.tree.set(key, "Z", (rank + 1).to_string())?;
         }
-        // Renumbering split the five contacts of each painted centroid line.
+        // Renumbering split the contacts of each painted centroid line.
         // Restore the line's own layer so it still groups on reopening.
-        for face in cp_rings {
-            let [first, rest @ ..] = face.dative_bonds;
+        for bonds in contacts {
+            let Some((&first, rest)) = bonds.split_first() else {
+                continue;
+            };
             let node = *w.bond_nodes.get(first).ok_or(Error::Limit)?;
             if let Some(z) = w.z(node)? {
-                for index in rest {
+                for &index in rest {
                     let node = *w.bond_nodes.get(index).ok_or(Error::Limit)?;
                     w.tree.set(node, "Z", z.to_string())?;
                 }

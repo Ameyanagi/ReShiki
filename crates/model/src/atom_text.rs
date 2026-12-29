@@ -497,7 +497,8 @@ fn apply_entry(
         a.no_implicit = new_element == "*";
         a.radical_electrons = 0;
         a.singlet = false;
-        a.stereo = None;
+        // Leave the winding for invalidate_ligand_edits to clear along
+        // with any projection marks owned by this atom.
     }
     a.display.set_variable(variable);
     if let Some((isotope, _)) = nuclide {
@@ -744,4 +745,4 @@ fn manual_chemical_text(text: &str, runs: &[ScriptRun]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

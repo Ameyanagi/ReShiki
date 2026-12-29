@@ -2755,13 +2755,26 @@ fn view(app: &App) -> Vec<Command> {
             Message::ColorTheme(theme),
         ));
     }
-    for preset in reshiki::document_styles::Preset::ALL {
+    for choice in app.style_choices() {
+        use super::super::document_styles::Choice;
+        let (name, detail, synonyms) = match &choice {
+            Choice::Journal(preset) => (
+                preset.to_string(),
+                "Apply a journal drawing style",
+                "journal acs style publication",
+            ),
+            choice => (
+                choice.to_string(),
+                "Apply one of your saved drawing styles",
+                "my custom preset style",
+            ),
+        };
         list.push(send(
-            format!("Drawing style: {preset}"),
+            format!("Drawing style: {name}"),
             View,
-            "Apply a journal drawing style",
-            "journal acs style publication",
-            Message::QuickDrawingStyle(super::super::document_styles::Choice::Journal(preset)),
+            detail,
+            synonyms,
+            Message::QuickDrawingStyle(choice),
         ));
     }
     list

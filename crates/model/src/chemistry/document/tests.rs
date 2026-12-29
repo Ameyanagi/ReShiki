@@ -51,6 +51,16 @@ fn drawing_stereo_groups_build_across_components_in_label_order() -> anyhow::Res
 
 #[test]
 fn winding_uses_neighbor_order_without_losing_parity() -> anyhow::Result<()> {
+    let winding = |current: &[u64], given: &[u64], clockwise| {
+        super::winding(
+            current,
+            &AtomStereo {
+                neighbors: given.to_vec(),
+                winding: if clockwise { "cw" } else { "ccw" }.into(),
+            },
+        )
+        .map(|(tag, _)| tag)
+    };
     assert_eq!(winding(&[1, 2, 3, 4], &[1, 2, 3, 4], true)?, 1);
     assert_eq!(winding(&[1, 2, 3, 4], &[2, 1, 3, 4], true)?, 2);
     assert_eq!(winding(&[1, 2, 3, 4], &[4, 1, 2, 3], false)?, 1);
@@ -203,5 +213,32 @@ fn large_drawing_validation_uses_indexed_endpoints_and_neighbors() -> anyhow::Re
     assert_eq!(input.metadata.atoms.len(), 20_000);
     doc.atoms.resize(100_001, prototype);
     assert!(matches!(build(&doc), Err(Error::Drawing(message)) if message.contains("limit")));
+    Ok(())
+}
+
+#[test]
+fn coordination_cannot_lose_its_tag_to_an_implicit_hydrogen() -> anyhow::Result<()> {
+    let mut doc = Document::default();
+    let center = doc.add_atom("P", Point::default());
+    let mut neighbors = Vec::new();
+    for (i, label) in ["F", "Cl", "Br", "I"].iter().enumerate() {
+        let id = doc.add_atom(
+            label,
+            Point::new(0., -35.).turned(Point::default(), 90. * i as f32),
+        );
+        doc.add_bond(center, id, 1, "plain");
+        neighbors.push(id);
+    }
+    doc.atoms[0].stereo = Some(AtomStereo {
+        winding: "SP1".into(),
+        neighbors,
+    });
+    doc.atoms[0].no_implicit = true;
+    assert_eq!(prepare(&doc)?.state.metadata.atoms[0].chiral_tag, 6);
+    // P with four single bonds acquires an implicit H when permitted.
+    doc.atoms[0].no_implicit = false;
+    assert!(
+        matches!(prepare(&doc), Err(Error::Drawing(message)) if message.contains("hydrogen ligand"))
+    );
     Ok(())
 }

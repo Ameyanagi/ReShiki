@@ -558,7 +558,7 @@ fn local_send_and_retry_require_ready_blocking_unchecked_cmd_enter() {
     let mut app = fresh();
     let drawing = app.tab.doc.clone();
     assert_eq!(app.assistant_action(Action::Local(true)).units(), 0);
-    let _ = app.assistant_action(Action::Example("Draw ethanol"));
+    let _ = app.assistant_action(Action::SetPrompt("Draw ethanol".into()));
     assert_eq!(app.assistant.connection, Connection::Unchecked);
 
     // Cmd/Ctrl+Enter dispatches Action::Send even while the Send button is disabled.
@@ -611,7 +611,7 @@ fn local_send_and_retry_require_ready_blocking_unchecked_cmd_enter() {
     });
     assert!(app.assistant.retry);
     app.assistant.connection = Connection::Unchecked;
-    let _ = app.assistant_action(Action::Example("Draft kept"));
+    let _ = app.assistant_action(Action::SetPrompt("Draft kept".into()));
     assert_eq!(app.assistant_action(Action::Retry).units(), 0);
     assert!(!app.assistant.busy);
     assert_eq!(app.assistant.input_text(), "Draft kept");
@@ -623,7 +623,7 @@ fn provider_and_url_switches_clear_unsent_input_to_prevent_inadvertent_send() {
 
     let mut app = fresh();
     // Codex -> Local clears unsent Codex text.
-    let _ = app.assistant_action(Action::Example("Codex-only prompt"));
+    let _ = app.assistant_action(Action::SetPrompt("Codex-only prompt".into()));
     assert_eq!(app.assistant_action(Action::Local(true)).units(), 0);
     assert!(app.assistant.input_text().is_empty());
     app.assistant.connection = Connection::Ready;
@@ -631,7 +631,7 @@ fn provider_and_url_switches_clear_unsent_input_to_prevent_inadvertent_send() {
     assert!(!app.assistant.busy && app.assistant.messages.is_empty());
 
     // Changing Local URL clears unsent Local text and resets Ready.
-    let _ = app.assistant_action(Action::Example("Server A prompt"));
+    let _ = app.assistant_action(Action::SetPrompt("Server A prompt".into()));
     assert_eq!(
         app.assistant_action(Action::LocalUrl("http://127.0.0.1:8080/v1".into()))
             .units(),
@@ -644,7 +644,7 @@ fn provider_and_url_switches_clear_unsent_input_to_prevent_inadvertent_send() {
 
     // Local -> Codex clears unsent Local text so Codex's Unchecked Send cannot submit it.
     app.assistant.connection = Connection::Ready;
-    let _ = app.assistant_action(Action::Example("Private local prompt"));
+    let _ = app.assistant_action(Action::SetPrompt("Private local prompt".into()));
     assert_eq!(app.assistant_action(Action::Local(false)).units(), 0);
     assert!(app.assistant.input_text().is_empty());
     assert_eq!(app.assistant_action(Action::Send).units(), 0);
@@ -679,7 +679,7 @@ fn local_connection_feedback_shows_only_connection_checks_and_resets_on_change()
     );
 
     // Chat activity, chat errors, preference save errors and Reject never leak into local_connection.
-    let _ = app.assistant_action(Action::Example("Draw water"));
+    let _ = app.assistant_action(Action::SetPrompt("Draw water".into()));
     assert!(app.assistant_action(Action::Send).units() > 0);
     assert_eq!(app.assistant.status, "Asking local model…");
     assert_eq!(
@@ -760,7 +760,7 @@ fn insert_after_preview_edit_clears_preview_so_connect_stop_leaves_no_duplicate_
         connected: true,
         models: vec![local_model("qwen2.5", true)],
     });
-    let _ = app.assistant_action(Action::Example("Draw water"));
+    let _ = app.assistant_action(Action::SetPrompt("Draw water".into()));
     assert!(app.assistant_action(Action::Send).units() > 0);
     let mut fragment = Document::default();
     fragment.add_atom("O", Point::new(80., 0.));
@@ -817,7 +817,7 @@ fn local_connect_clears_stale_retry_so_failed_reconnect_cannot_retry_old_prompt(
         connected: true,
         models: vec![local_model("qwen2.5", true)],
     });
-    let _ = app.assistant_action(Action::Example("Draw methane"));
+    let _ = app.assistant_action(Action::SetPrompt("Draw methane".into()));
     assert!(app.assistant_action(Action::Send).units() > 0);
     let _ = app.assistant_action(Action::Done {
         serial: app.assistant.serial,
@@ -844,7 +844,7 @@ fn local_connect_clears_stale_retry_so_failed_reconnect_cannot_retry_old_prompt(
     assert_eq!(app.assistant_choices().local_connection, Some((err, true)));
 
     // Retry after failed reconnect is a no-op and keeps unsent input and history intact.
-    let _ = app.assistant_action(Action::Example("Unsent note"));
+    let _ = app.assistant_action(Action::SetPrompt("Unsent note".into()));
     assert_eq!(app.assistant_action(Action::Retry).units(), 0);
     assert!(!app.assistant.busy);
     assert_eq!(app.assistant.input_text(), "Unsent note");
@@ -865,7 +865,7 @@ fn fast_failed_local_done_preserves_queued_catalog_without_retaining_preview_or_
         connected: true,
         models: vec![local_model("removed-model", true)],
     });
-    let _ = app.assistant_action(Action::Example("Draw ethanol"));
+    let _ = app.assistant_action(Action::SetPrompt("Draw ethanol".into()));
     assert!(app.assistant_action(Action::Send).units() > 0);
     let serial = app.assistant.serial;
 
@@ -929,4 +929,279 @@ fn fast_failed_local_done_preserves_queued_catalog_without_retaining_preview_or_
     assert!(app.assistant.preview.is_none());
     assert!(app.assistant.draft.is_none());
     assert_eq!(app.tab.doc, drawing);
+}
+
+/// A local draft waiting for review, with the connected composer in view.
+fn local_draft() -> App {
+    let mut app = fresh();
+    app.assistant.preferences.local = true;
+    app.assistant.connection = setup::Connection::Ready;
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::Inspector(InspectorTab::Assistant));
+    let mut fragment = Document::default();
+    fragment.add_atom("O", Point::default());
+    app.assistant.draft = Some(Draft {
+        proposal: Proposal::default(),
+        fragment,
+        review: Default::default(),
+        revision: app.tab.revision,
+        epoch: app.tab.file_epoch,
+        replace: vec![],
+    });
+    app
+}
+
+fn key(named: iced::keyboard::key::Named, code: iced::keyboard::key::Code) -> iced::Event {
+    let key = iced::keyboard::Key::Named(named);
+    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        modified_key: key.clone(),
+        key,
+        physical_key: iced::keyboard::key::Physical::Code(code),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    })
+}
+
+#[tokio::test]
+async fn native_tree_edits_and_focuses_the_prompt() {
+    use crate::app::drawing_polish_qa::Ui;
+    use accesskit::{Action as Native, ActionData, ActionRequest, TreeId};
+    use iced::advanced::widget::{Operation, operation};
+    use reshiki::accessibility::{
+        FocusControl, SetValue,
+        tree::{NativeTree, Request},
+    };
+
+    let size = iced::Size::new(1024., 700.);
+    let mut app = local_draft();
+    app.assistant.draft = None;
+    let _ = app.assistant_action(Action::SetPrompt("Draw water".into()));
+    let mut ui = Ui::new(size, false).await;
+    let snapshot = ui.semantics(&app);
+    assert!(snapshot.duplicate_ids.is_empty());
+
+    // What the platform adapter receives, not only the widget snapshot.
+    let mut tree = NativeTree::default();
+    let update = tree
+        .update(&snapshot, "ReShiki", iced::Rectangle::with_size(size), 1.)
+        .unwrap();
+    let (target, prompt) = update
+        .nodes
+        .iter()
+        .find(|(_, node)| node.author_id() == Some("assistant-input"))
+        .expect("the prompt is in the native tree");
+    assert_eq!(prompt.role(), accesskit::Role::MultilineTextInput);
+    assert_eq!(prompt.label(), Some("Assistant prompt"));
+    assert_eq!(prompt.value(), Some("Draw water"));
+    assert!(!prompt.is_disabled());
+    for action in [Native::SetValue, Native::Focus, Native::ScrollIntoView] {
+        assert!(prompt.supports_action(action), "{action:?}");
+    }
+
+    // Set a value of two lines through the request path assistive tools use.
+    let request = |action, data| ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node: *target,
+        data,
+    };
+    let text = "Draw ethanol\nand acetone";
+    let Some(Request::SetValue(id, value)) = tree.resolve(&request(
+        Native::SetValue,
+        Some(ActionData::Value(text.into())),
+    )) else {
+        panic!("the prompt takes a value")
+    };
+    let mut set = SetValue::<Message>::new(id, value);
+    ui.operate(&app, &mut operation::black_box(&mut set));
+    let operation::Outcome::Some(message) = set.finish() else {
+        panic!("the live prompt accepts the value")
+    };
+    let _ = app.update(message);
+    assert_eq!(app.assistant.input_text(), text);
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        ui.semantics(app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let prompt = node(&mut ui, &app, "assistant-input");
+    assert_eq!(prompt.value.as_deref(), Some(text));
+    assert!(!prompt.focused);
+    assert!(node(&mut ui, &app, "assistant-send").enabled);
+
+    // Later typing goes after the text that was set.
+    let _ = app.assistant_action(Action::Input(text_editor::Action::Edit(
+        text_editor::Edit::Insert('!'),
+    )));
+    assert_eq!(app.assistant.input_text(), format!("{text}!"));
+
+    let Some(Request::Focus(id)) = tree.resolve(&request(Native::Focus, None)) else {
+        panic!("the prompt takes focus")
+    };
+    let mut focus: Box<dyn Operation> = Box::new(FocusControl::new(id));
+    loop {
+        ui.operate(&app, focus.as_mut());
+        let operation::Outcome::Chain(next) = focus.finish() else {
+            break;
+        };
+        focus = next;
+    }
+    assert!(node(&mut ui, &app, "assistant-input").focused);
+
+    // The focused prompt takes ordinary keys, and the tree follows.
+    let letter = iced::keyboard::Key::Character("x".into());
+    let typed = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        modified_key: letter.clone(),
+        key: letter,
+        physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyX),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::empty(),
+        text: Some("x".into()),
+        repeat: false,
+    });
+    ui.event(&mut app, typed, &mut iced::advanced::clipboard::Null);
+    let backspace = key(
+        iced::keyboard::key::Named::Backspace,
+        iced::keyboard::key::Code::Backspace,
+    );
+    let value = |ui: &mut Ui, app: &App| node(ui, app, "assistant-input").value;
+    assert_eq!(value(&mut ui, &app), Some(format!("{text}!x")));
+    ui.event(&mut app, backspace, &mut iced::advanced::clipboard::Null);
+    assert_eq!(value(&mut ui, &app), Some(format!("{text}!")));
+}
+
+#[tokio::test]
+async fn draft_buttons_report_their_live_state_and_work_from_the_keyboard() {
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::clipboard::Null;
+    use iced::keyboard::key::{Code, Named};
+    use reshiki::accessibility::Role;
+
+    const INSERT: &str = "assistant-apply-draft";
+    const DISCARD: &str = "assistant-discard-draft";
+    let size = iced::Size::new(1024., 700.);
+    let find =
+        |ui: &mut Ui, app: &App, id: &str| ui.semantics(app).nodes.into_iter().find(|n| n.id == id);
+
+    let mut app = local_draft();
+    let mut ui = Ui::new(size, false).await;
+    for (id, name) in [(INSERT, "Insert"), (DISCARD, "Discard")] {
+        let button = find(&mut ui, &app, id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(button.name, name);
+        assert_eq!(button.role, Role::Button);
+        assert!(button.enabled, "{id}");
+    }
+
+    // A replacement for a drawing that has changed can only be discarded.
+    app.assistant.draft.as_mut().unwrap().replace = vec![1];
+    app.tab.revision += 1;
+    assert!(!find(&mut ui, &app, INSERT).unwrap().enabled);
+    assert!(find(&mut ui, &app, DISCARD).unwrap().enabled);
+    app.assistant.busy = true;
+    assert!(!find(&mut ui, &app, DISCARD).unwrap().enabled);
+
+    // The hosted provider names the same command Apply.
+    app.assistant.busy = false;
+    app.assistant.preferences.local = false;
+    assert_eq!(find(&mut ui, &app, INSERT).unwrap().name, "Apply");
+
+    for (id, inserted) in [(INSERT, 1), (DISCARD, 0)] {
+        // Assistive technology presses the button.
+        let mut app = local_draft();
+        let mut ui = Ui::new(size, false).await;
+        ui.activate(&mut app, id);
+        assert!(app.assistant.draft.is_none(), "{id}");
+        assert_eq!(app.tab.doc.atoms.len(), inserted, "{id}");
+
+        // Tab reaches it, scrolling it into view, and Return presses it.
+        let mut app = local_draft();
+        let mut ui = Ui::new(size, false).await;
+        for _ in 0..200 {
+            if find(&mut ui, &app, id).is_some_and(|button| button.focused) {
+                break;
+            }
+            ui.event(&mut app, key(Named::Tab, Code::Tab), &mut Null);
+        }
+        let button = find(&mut ui, &app, id).unwrap();
+        assert!(button.focused && button.visible_bounds.is_some(), "{id}");
+        ui.event(&mut app, key(Named::Enter, Code::Enter), &mut Null);
+        assert!(app.assistant.draft.is_none(), "{id}");
+        assert_eq!(app.tab.doc.atoms.len(), inserted, "{id}");
+        assert_eq!(app.tab.history.undo_frames().len(), inserted, "{id}");
+        for id in [INSERT, DISCARD] {
+            assert!(find(&mut ui, &app, id).is_none(), "{id} left the tree");
+        }
+        assert!(ui.semantics(&app).nodes.iter().all(|node| !node.focused));
+    }
+}
+
+#[tokio::test]
+async fn draft_review_is_read_before_its_buttons() {
+    use crate::app::drawing_polish_qa::Ui;
+    use reshiki::accessibility::{Role, tree::NativeTree};
+
+    let size = iced::Size::new(1024., 700.);
+    let mut app = local_draft();
+    let draft = app.assistant.draft.as_mut().unwrap();
+    draft.proposal.explanation = "Water".into();
+    draft.review = assistant::review::Report {
+        summary: "Review the draft.".into(),
+        changes: vec!["Added water".into()],
+        // Model text can be empty or longer than a native name may be.
+        issues: vec!["Check the charge".into(), " ".into(), "é".repeat(4096)],
+        notes: vec!["Drawn at the default size".into()],
+        ..Default::default()
+    };
+    let mut ui = Ui::new(size, false).await;
+    let snapshot = ui.semantics(&app);
+    let review: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .filter(|node| node.id.starts_with("assistant-draft-"))
+        .collect();
+    let long = review
+        .iter()
+        .find(|node| node.id == "assistant-draft-warning-2")
+        .unwrap();
+    assert!(long.name.len() <= 4096 && long.name.ends_with('…'));
+    assert_eq!(
+        review
+            .iter()
+            .filter(|node| node.id != long.id)
+            .map(|node| (node.role, node.name.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (Role::Status, "Draft preview · Not checked"),
+            (Role::Image, "Draft preview: Water"),
+            (
+                Role::StaticText,
+                "Insert adds these editable objects to your drawing"
+            ),
+            (Role::StaticText, "Added water"),
+            (Role::StaticText, "Review the draft."),
+            (Role::StaticText, "Warning: Check the charge"),
+            (Role::StaticText, "Drawn at the default size"),
+        ]
+    );
+    let position = |id: &str| snapshot.nodes.iter().position(|node| node.id == id);
+    assert!(position("assistant-draft-note-0") < position("assistant-apply-draft"));
+    // One rejected name would drop every control from the native tree.
+    NativeTree::default()
+        .update(&snapshot, "ReShiki", iced::Rectangle::with_size(size), 1.)
+        .unwrap();
+
+    // Why Insert is disabled is announced too.
+    app.assistant.draft.as_mut().unwrap().replace = vec![1];
+    app.tab.revision += 1;
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "assistant-draft-outdated" && node.role == Role::Status)
+    );
 }

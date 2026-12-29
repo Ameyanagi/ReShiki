@@ -14,6 +14,9 @@ pub(super) mod background;
 mod caption_controls_tests;
 mod shape_colors;
 
+/// Widget id of the Properties caption editor.
+pub(super) const CAPTION_EDITOR: &str = "properties-caption-editor";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorScope {
     #[default]
@@ -1118,6 +1121,7 @@ impl App {
             section(if selected { "Edit text" } else { "New text" }),
             instruction,
             text_editor(&self.tab.caption_editor)
+                .id(CAPTION_EDITOR)
                 .on_action(Message::CaptionAction)
                 .placeholder("Reaction conditions, labels, notes…")
                 .height(116)
@@ -1147,6 +1151,13 @@ impl App {
     ) -> Option<text_editor::Binding<Message>> {
         if !matches!(key.status, text_editor::Status::Focused { .. }) {
             return text_editor::Binding::from_key_press(key);
+        }
+        if key.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
+            // A bare Unfocus deliberately bubbles in Iced. Consume this
+            // field's Escape before drawing Escape clears the selected caption.
+            return Some(text_editor::Binding::Sequence(vec![
+                text_editor::Binding::Unfocus,
+            ]));
         }
         let message = if let Some(script) = super::inline_text::script_key(&key) {
             Some(Message::TextStyle(StyleChange::Script(

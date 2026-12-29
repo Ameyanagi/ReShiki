@@ -336,6 +336,30 @@ fn tshape_and_reentrant_ring_advice_is_optional() {
 }
 
 #[test]
+fn redraw_keeps_coordination_stereo_while_redrawing_tetrahedral_wedges() -> anyhow::Result<()> {
+    let mut doc = crate::atom_text::tests::depicted_smiles("F[Co@OH1](Cl)(Br)(I)(N)O")?;
+    assert_eq!(document::project_coordination(&mut doc), None);
+    let metal = doc.atoms.iter().find(|a| a.element == "Co").unwrap().id;
+    assert!(document::coordination_matches(&doc, metal));
+    assert_eq!(
+        document::prepare(&doc)?.state.metadata.atoms[1].chiral_tag,
+        8
+    );
+    let contacts = doc.bonds.len();
+    let (carbon, _) = tetra(&mut doc, 400., "hollow_wedge");
+    let (after, count) = redraw(&doc, &[])?;
+    assert_eq!(count, 1);
+    assert_eq!(after.atoms, doc.atoms);
+    assert_eq!(after.bonds[..contacts], doc.bonds[..contacts]);
+    assert!(
+        after.bonds[contacts..]
+            .iter()
+            .any(|b| b.a == carbon && matches!(b.display.as_str(), "wedge" | "hash"))
+    );
+    Ok(())
+}
+
+#[test]
 fn redraw_preserves_every_property_except_stereobond_appearance_and_orientation()
 -> anyhow::Result<()> {
     let mut document = Document::default();

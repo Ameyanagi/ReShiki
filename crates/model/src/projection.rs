@@ -176,6 +176,10 @@ pub fn tilt(doc: &mut Document, ids: &[u64], degrees: f32, around_x: bool) {
         g.depth = [zo, zx - zo, zy - zo];
     }
     sync_centroids(doc);
+    doc.check_moved_coordination(|id| ids.contains(&id).then_some(0));
+    // Turning through the back of the page can reverse the projected
+    // order. The stored permutation still describes the rotated molecule.
+    crate::chemistry::document::project_coordination_matching(doc, |id| ids.contains(&id));
     refresh_depth_bonds(doc, &ids);
     crate::arrow_anchors::reconcile(doc);
     if let Some(before) = fitted {
@@ -194,7 +198,12 @@ pub fn depth_bonds(doc: &mut Document, ids: &[u64]) {
         return;
     }
     let mean = atoms.iter().map(|a| a.depth).sum::<f32>() / atoms.len() as f32;
-    let depth: std::collections::HashMap<_, _> = atoms.iter().map(|a| (a.id, a.depth)).collect();
+    // Leave a configured center's projections and in-plane axes alone.
+    let depth: std::collections::HashMap<_, _> = atoms
+        .iter()
+        .filter(|a| a.stereo.as_ref().and_then(|s| s.coordination()).is_none())
+        .map(|a| (a.id, a.depth))
+        .collect();
     for b in &mut doc.bonds {
         if matches!(b.order, 1 | 2 | 4)
             && matches!(b.display.as_str(), "plain" | "bold")
@@ -231,9 +240,12 @@ pub fn refresh_depth_bonds(doc: &mut Document, ids: &[u64]) {
             && matches!(b.order, 1 | 2 | 4)
             && matches!(b.display.as_str(), "plain" | "bold" | "wedge")
             && b.secondary_display.as_deref() != Some("dashed")
-            && [b.a, b.b]
-                .iter()
-                .all(|id| doc.atom(*id).is_some_and(|a| a.centroid.is_empty()))
+            && [b.a, b.b].iter().all(|id| {
+                doc.atom(*id).is_some_and(|a| {
+                    a.centroid.is_empty()
+                        && a.stereo.as_ref().and_then(|s| s.coordination()).is_none()
+                })
+            })
     };
     let edges: HashSet<_> = doc
         .bonds

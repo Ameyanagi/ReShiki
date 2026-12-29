@@ -253,6 +253,7 @@ pub struct FocusControl {
     target: Id,
     change_focus: bool,
     bottom: bool,
+    only_from_trigger: Option<Id>,
     targets: Targets,
 }
 impl FocusControl {
@@ -261,6 +262,7 @@ impl FocusControl {
             target: Id::from(target.into()),
             change_focus: true,
             bottom: false,
+            only_from_trigger: None,
             targets: Targets::default(),
         }
     }
@@ -276,6 +278,19 @@ impl FocusControl {
         Self {
             bottom: true,
             ..Self::reveal(target)
+        }
+    }
+    /// Reveal `target` at the bottom of its view and focus it only when no
+    /// foreground overlay is open and no control other than `target` or
+    /// `trigger` already holds focus.
+    pub fn focus_bottom_unless_moved(
+        target: impl Into<String>,
+        trigger: impl Into<String>,
+    ) -> Self {
+        Self {
+            bottom: true,
+            only_from_trigger: Some(Id::from(trigger.into())),
+            ..Self::new(target)
         }
     }
 }
@@ -308,16 +323,29 @@ impl Operation for FocusControl {
             .scrollable(id, bounds, content, translation, state);
     }
     fn finish(&self) -> Outcome<()> {
+        if let Some(trigger) = &self.only_from_trigger
+            && (self.targets.foreground
+                || self.targets.targets.iter().any(|candidate| {
+                    candidate.focused
+                        && candidate.id.as_ref() != Some(&self.target)
+                        && candidate.id.as_ref() != Some(trigger)
+                }))
+        {
+            return Outcome::None;
+        }
         let mut matches = self
             .targets
             .targets
             .iter()
             .enumerate()
             .filter(|(_, target)| target.id.as_ref() == Some(&self.target));
-        let Some((target, _)) = matches.next() else {
+        let Some((target, info)) = matches.next() else {
             return Outcome::None;
         };
-        if matches.next().is_some() {
+        if matches.next().is_some()
+            || (self.only_from_trigger.is_some()
+                && (info.bounds.width <= 0. || info.bounds.height <= 0.))
+        {
             return Outcome::None;
         }
         let mut targets = self.targets.clone();

@@ -1640,22 +1640,15 @@ async fn rust_smiles_export_preserves_analysis_and_complete_drawing() -> TestRes
         "[P@TB5](F)(Cl)(Br)(I)N",
         "[Co@OH23](F)(Cl)(Br)(I)(N)O",
     ] {
-        let partial_configuration = match text {
-            "[Pt@SP1](Cl)(F)(Br)I" => Some((
-                "Pt",
-                "ReShiki cannot draw the square-planar configuration (@SP) at Pt1; it imported that atom without a configuration",
-            )),
-            "[P@TB5](F)(Cl)(Br)(I)N" => Some((
-                "P",
-                "ReShiki cannot draw the trigonal-bipyramidal configuration (@TB) at P1; it imported that atom without a configuration",
-            )),
-            "[Co@OH23](F)(Cl)(Br)(I)(N)O" => Some((
-                "Co",
-                "ReShiki cannot draw the octahedral configuration (@OH) at Co1; it imported that atom without a configuration",
-            )),
+        // The frozen worker predates coordination stereo in the document.
+        // Compare these outputs with RDKit's canonical SMILES directly.
+        let coordination = match text {
+            "[Pt@SP1](Cl)(F)(Br)I" => Some("[F][Pt@SP3]([Cl])([Br])[I]"),
+            "[P@TB5](F)(Cl)(Br)(I)N" => Some("N[P@TB10](F)(Cl)(Br)I"),
+            "[Co@OH23](F)(Cl)(Br)(I)(N)O" => Some("[NH2][Co@OH1]([OH])([F])([Cl])([Br])[I]"),
             _ => None,
         };
-        let imported = if let Some((element, warning)) = partial_configuration {
+        let imported = if coordination.is_some() {
             let failure = reference
                 .execute(Request::import_smiles(text))
                 .await
@@ -1664,25 +1657,10 @@ async fn rust_smiles_export_preserves_analysis_and_complete_drawing() -> TestRes
                 failure, "This stereochemistry class is not supported yet.",
                 "{text}"
             );
-            let actual = local
+            local
                 .execute(Request::import_smiles(text))
                 .await
-                .map_err(anyhow::Error::msg)?;
-            assert_eq!(actual.warnings, [warning], "{text}");
-            let center = actual
-                .document
-                .as_ref()
-                .context("Missing partial-import drawing")?
-                .atoms
-                .iter()
-                .find(|atom| atom.element == element)
-                .context("Missing coordination center")?;
-            assert!(center.stereo.is_none(), "{text}: configuration retained");
-            assert!(
-                center.cip_label.is_none(),
-                "{text}: configuration label retained"
-            );
-            actual
+                .map_err(anyhow::Error::msg)?
         } else {
             match reference.execute(Request::import_smiles(text)).await {
                 Ok(response) => response,
@@ -1705,6 +1683,15 @@ async fn rust_smiles_export_preserves_analysis_and_complete_drawing() -> TestRes
                 .execute(request.clone())
                 .await
                 .map_err(anyhow::Error::msg)?;
+            if let Some(canonical) = coordination {
+                let analysis = actual.analysis.context("Missing coordination analysis")?;
+                assert_eq!(analysis.smiles, canonical, "{text}");
+                assert!(analysis.inchi.is_empty() && analysis.inchikey.is_empty());
+                if operation == "export" {
+                    assert_eq!(actual.output.as_deref(), Some(canonical), "{text}");
+                }
+                continue;
+            }
             let expected = reference
                 .execute(request)
                 .await

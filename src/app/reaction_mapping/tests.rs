@@ -1036,7 +1036,122 @@ async fn a_replacement_review_shows_its_summary_above_apply() -> Result<(), Stri
         (visible.height - apply.bounds.height).abs() < 0.5 && visible.y > size.height / 2.,
         "{visible:?}"
     );
+    assert!(
+        apply.focused,
+        "Apply maps takes focus when nothing else owns it"
+    );
     Ok(())
+}
+
+#[test]
+fn mapping_ready_focuses_only_while_the_user_remains_in_the_workflow() {
+    use crate::app::inspector::{Action as Inspector, Section};
+    use crate::app::{atom_text, inline_text};
+
+    let start_auto = |app: &mut App| -> (u64, u64, Arc<Proposal>) {
+        let _ = app.update(Message::Mapping(Action::Open));
+        let _ = app.update(Message::Mapping(Action::Auto));
+        let (epoch, serial) = app.tab.mapping.pending.unwrap();
+        let proposal = Arc::new(mapping::propose(&app.tab.doc, 3, Budget::default()).unwrap());
+        (epoch, serial, proposal)
+    };
+
+    // Staying in Reactions runs the reveal-and-focus task, including when a
+    // reaction preview was already open before Auto-map started. Call
+    // mapping_action directly so unrelated App::update side tasks (such as
+    // Export's render_png_preview) are not counted as focus or scroll tasks.
+    for existing_preview in [false, true] {
+        let mut editor = app();
+        if existing_preview {
+            let _ = editor.update(Message::Reaction(crate::app::reactions::Action::Preview));
+            assert!(editor.reaction_preview().is_some());
+        }
+        let (epoch, serial, proposal) = start_auto(&mut editor);
+        let task = editor.mapping_action(Action::Ready(epoch, serial, Ok(proposal)));
+        assert!(
+            editor.tab.mapping.proposal.is_some(),
+            "existing_preview={existing_preview}"
+        );
+        assert!(task.units() > 0, "existing_preview={existing_preview}");
+        assert_eq!(editor.inspector_tab, InspectorTab::Reactions);
+    }
+
+    // Moving to another inspector tab, closing the inspector, changing tool,
+    // changing selection, collapsing Atom maps, opening an editor/dialog/preview,
+    // navigating/toggling keyboard drawing, or holding a canvas pointer drag
+    // installs the proposal without changing tab, scrolling or stealing focus.
+    type LeaveCase = (&'static str, fn(&mut App));
+    let leave_cases: [LeaveCase; 12] = [
+        ("other inspector tab", |app| {
+            app.inspector_tab = InspectorTab::Export;
+        }),
+        ("closed inspector", |app| {
+            app.inspector_open = false;
+        }),
+        ("changed tool", |app| {
+            let _ = app.update(Message::Tool(Tool::Bond(1)));
+        }),
+        ("changed selection", |app| {
+            app.set_selection(vec![1]);
+        }),
+        ("collapsed atom maps", |app| {
+            let _ = app.update(Message::InspectorAction(Inspector::Section(
+                Section::AtomMaps,
+                false,
+            )));
+        }),
+        ("atom label editor", |app| {
+            let _ = app.update(Message::AtomText(atom_text::Action::Begin(Some(1))));
+        }),
+        ("inline text editor", |app| {
+            let _ = app.update(Message::InlineText(inline_text::Action::Begin(
+                None,
+                Point::new(0., 120.),
+            )));
+        }),
+        ("reaction preview opened after start", |app| {
+            let _ = app.update(Message::Reaction(crate::app::reactions::Action::Preview));
+        }),
+        ("keyboard hotspot navigation", |app| {
+            let _ = app.update(Message::Shortcut(crate::app::shortcuts::Action::Nudge(
+                10., 0.,
+            )));
+        }),
+        ("keyboard drawing toggle", |app| {
+            let _ = app.update(Message::KeyboardDrawing(
+                crate::app::keyboard_drawing::Action::Toggle,
+            ));
+        }),
+        ("held canvas pointer", |app| {
+            app.canvas_pointer.press();
+        }),
+        ("hovered canvas target", |app| {
+            let _ = app.update(Message::Canvas(crate::canvas::Edit::Hover(Some(
+                Point::new(250., 0.),
+            ))));
+        }),
+    ];
+    for (label, leave) in leave_cases {
+        let mut editor = app();
+        let (epoch, serial, proposal) = start_auto(&mut editor);
+        leave(&mut editor);
+        let tab_before = (editor.inspector_open, editor.inspector_tab);
+        let task = editor.mapping_action(Action::Ready(epoch, serial, Ok(proposal)));
+        assert!(editor.tab.mapping.proposal.is_some(), "{label}");
+        assert_eq!(
+            (editor.inspector_open, editor.inspector_tab),
+            tab_before,
+            "{label}: must not change inspector tab"
+        );
+        assert_eq!(task.units(), 0, "{label}: must not steal focus or scroll");
+        if label == "collapsed atom maps" {
+            assert_eq!(
+                editor.tab.inspector_ui.expanded(Section::AtomMaps),
+                Some(false),
+                "collapsed section stays collapsed"
+            );
+        }
+    }
 }
 
 #[test]

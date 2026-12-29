@@ -182,6 +182,7 @@ impl CdxmlScene {
         })
     }
     fn restore(self, document: &mut Document) -> Result<()> {
+        let frame_bond = crate::coordination_geometry::frame_bonds(document);
         let generated: HashMap<_, _> = std::mem::take(&mut document.bonds)
             .into_iter()
             .map(|b| (pair(b.a, b.b), b))
@@ -234,7 +235,7 @@ impl CdxmlScene {
             // Aromatic import uses a narrower rule than bonds::dative_projects.
             if bond.order == 4 && matches!(bond.display.as_str(), "bold" | "wedge")
                 || bond.is_dative() && dative_projects(&bond.display)
-                || crate::coordination_geometry::frame_bond(document, &bond)
+                || frame_bond(&bond)
             {
                 bond.projection = true;
             }

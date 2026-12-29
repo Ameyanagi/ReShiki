@@ -456,16 +456,18 @@ mark. Self-connections, duplicate bonds, and rejected valence changes leave the
 drawing unchanged. Committed edits are Undo steps; Undo/Redo also restore the
 hotspot and connection mark associated with the edit.
 
-Press unmodified **F8** or turn off **Keyboard drawing** in the controls for
-this tab. This restores classic pointer/selection contextual shortcuts and arrow
-nudging: arrows move a selection by 1 drawing unit, or 10 with Shift. The opt-out
-survives tool and tab changes; new tabs start with keyboard drawing on. F8 or
+Press unmodified **F8** or turn off **Keyboard drawing** in the controls. This
+applies to every tab in the window and restores classic pointer/selection contextual shortcuts and arrow
+nudging: arrows move a selection by 1 drawing unit, or 10 with Shift. The choice
+survives tool changes, and new and reopened tabs follow it. Each drawing keeps
+its own target and mark. **Settings → Drawing → Keyboard drawing at startup**
+sets how ReShiki starts, on by default. F8 or
 the **Keyboard drawing** command turns it back on and returns to Select.
 With keyboard drawing off, clear the selection and point to empty canvas to
 use **v / l** for Select/Lasso. At a classic atom or bond target, their existing
 chemical actions still apply.
 **Escape** retains ordinary cancel/return-to-Select behavior and preserves the
-tab's on/off choice; it is not a persistent off command.
+on/off choice; it is not a persistent off command.
 
 Other drawing tools suspend the hotspot and clear a pending connection mark.
 Return to Select or Lasso to resume automatically, unless this tab was opted
@@ -502,9 +504,9 @@ visible target; Left, Right, Up, and Down prefer connected targets.
 | [                               | At an open-chain endpoint, press [; repeat at a bond target                                             | Mark the atom without an edit; a bond target only shows the atom-target hint                                                                      |
 | ]                               | After [, navigate to the other nonbonded endpoint with available valence and press ]                    | Add one single bond, keep the current atom active, and clear the mark; rejected connections do not edit the graph                                 |
 | Cmd/Ctrl+Z; Cmd/Ctrl+Shift+Z    | Undo/Redo a connection, growth, or branch; Windows also accepts Ctrl+Y                                  | Restore the graph, hotspot, and mark for each committed edit; navigation and marking alone add no Undo entries                                    |
-| F8 / Keyboard drawing control   | Turn keyboard drawing off, select an atom, and use Arrow / Shift+arrow                                  | Classic 1 / 10 unit nudging returns; tool and tab changes retain this tab's opt-out                                                               |
+| F8 / Keyboard drawing control   | Turn keyboard drawing off, select an atom, and use Arrow / Shift+arrow                                  | Classic 1 / 10 unit nudging returns; tool changes, other tabs and new tabs keep it off                                                            |
 | v / l with keyboard drawing off | Clear the selection and point to empty canvas, then press v or l                                        | Classic Select/Lasso tool aliases work; classic atom/bond contextual chemistry remains available at its targets                                   |
-| F8                              | From an opted-out tab, press F8 again                                                                   | Return to Select and re-enable hotspot drawing for that tab                                                                                       |
+| F8                              | With keyboard drawing off, press F8 again in any tab                                                    | Return to Select and re-enable hotspot drawing in every tab                                                                                       |
 | Another tool / Escape           | With keyboard drawing on, choose a bond or text tool, then press Escape                                 | The other tool suspends the hotspot; Escape returns to Select and resumes it without changing the on/off preference                               |
 | Escape                          | Press Escape in Select once with keyboard drawing on, and once after F8 turned it off                   | Ordinary cancellation preserves each state; Escape does not toggle keyboard drawing                                                               |
 
@@ -518,8 +520,8 @@ steps, not additional platform-validation claims.
 ChemDraw's contextual hotkeys informed this workflow. Its
 [ChemDraw 21 manual](https://chem.beloit.edu/classes/programs/ChemDraw_21_manual.pdf)
 documents arrow hotspot navigation with a selection tool and assigns **F8** to
-**View → Reduce** (zoom out). ReShiki assigns F8 to the per-tab keyboard drawing
-toggle. ChemDraw remains the reference for contextual chemistry; ReShiki's
+**View → Reduce** (zoom out). ReShiki assigns F8 to the window-wide keyboard
+drawing toggle. ChemDraw remains the reference for contextual chemistry; ReShiki's
 default hotspot lifecycle, empty-canvas seeding, branch focus, and **[ / ]**
 connection commands follow the contract above. This is not an exact ChemDraw
 clone. Revvity's [ChemDraw tips and tricks guide](https://revvitysignals.com/sites/default/files/2024-05/rs-e-book-chemdraw-signals-chemdraw-tips-and-tricks-eBook.pdf)

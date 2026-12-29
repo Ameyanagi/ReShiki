@@ -938,6 +938,50 @@ fn other_stereochemistry_errors_keep_the_smiles_context() {
 }
 
 #[test]
+fn cx_wedge_paint_cannot_replace_coordination_stereo() -> anyhow::Result<()> {
+    for (smiles, xy) in [
+        ("F[Pt@SP3](Cl)(Br)I", "0,1,;0,0,;1,0,;0,-1,;-1,0,"),
+        (
+            "F[Fe@TB2](Cl)(Br)(I)N",
+            "0,1,;0,0,;1,0,;-1,-0.5,;-1,0.5,;0,-1,",
+        ),
+        (
+            "F[Co@OH2](Cl)(Br)(I)(N)O",
+            "0,1,;0,0,;1,0.5,;1,-0.5,;-1,-0.5,;-1,0.5,;0,-1,",
+        ),
+        (
+            "[NH3]->[Co@OH1](<-[NH3])(<-[NH3])(<-[NH3])(<-[NH3])<-[NH3]",
+            "0,1,;0,0,;1,0.5,;1,-0.5,;-1,-0.5,;-1,0.5,;0,-1,",
+        ),
+    ] {
+        let plain = super::read(smiles)?.prepared.state;
+        let expected = &plain.metadata.atoms[1];
+        for coordinates in [String::new(), format!("({xy}),")] {
+            for read in [super::read, super::read_partial] {
+                for flag in ["wU", "wD"] {
+                    let input = format!("{smiles} |{coordinates}{flag}:1.0|");
+                    let state = read(&input)?.prepared.state;
+                    let center = &state.metadata.atoms[1];
+                    assert_eq!(center.chiral_tag, expected.chiral_tag, "{input}");
+                    assert_eq!(
+                        center.chiral_permutation, expected.chiral_permutation,
+                        "{input}"
+                    );
+                    assert_eq!(state.directions, plain.directions, "{input}");
+                    assert_eq!(state.graph.bonds, plain.graph.bonds, "{input}");
+                }
+                let input = format!("{smiles} |{coordinates}w:1.0|");
+                assert!(
+                    matches!(read(&input), Err(Error::Unsupported(message)) if message.contains("conflicts with explicit coordination")),
+                    "{input}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn cx_degenerate_coordinates_preserve_smiles_configuration() -> anyhow::Result<()> {
     use crate::kekulize::Direction;
 

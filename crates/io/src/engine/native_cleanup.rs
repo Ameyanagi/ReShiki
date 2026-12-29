@@ -115,11 +115,22 @@ pub fn prepare(request: &Request) -> Result<cleanup::Cleaned, Error> {
     )?;
     let mut crowded = false;
     let mut pinned = false;
+    let mut coordination = false;
     let mut cleaned = prepared.finish_with(|request| {
         let state = &request.molecule.state;
         let use_coordgen = match options.layout {
             Layout::Automatic => super::coordgen::use_automatically(state),
             Layout::Native => false,
+            Layout::CoordGen
+                if state
+                    .metadata
+                    .atoms
+                    .iter()
+                    .any(|a| matches!(a.chiral_tag, 6..=8)) =>
+            {
+                coordination = true;
+                false
+            }
             Layout::CoordGen => true,
         };
         if use_coordgen && chemistry::document::refine() && state.graph.atoms.len() > 1 {
@@ -184,6 +195,12 @@ pub fn prepare(request: &Request) -> Result<cleanup::Cleaned, Error> {
     if pinned {
         cleaned.warnings.push(
             "Used Native to keep unselected atoms fixed. Choose Whole molecules to use CoordGen."
+                .into(),
+        );
+    }
+    if coordination {
+        cleaned.warnings.push(
+            "Used Native to retain coordination stereochemistry that CoordGen cannot depict."
                 .into(),
         );
     }

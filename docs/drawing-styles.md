@@ -1,10 +1,10 @@
 # Document drawing styles
 
-Click the combined preset and color theme button in the status bar, such as **JACS · Publication**, to open both selectors. Choose a **Journal preset** to apply its dimensions. Choose **Manage styles…** below the lists, or **Properties → Edit drawing style…**, to open the detailed editor.
+Click the combined preset and color theme button in the status bar, such as **JACS · Publication**, to open both selectors. Under **Drawing style**, choose a journal preset or one of [your saved styles](#save-your-own-styles) to apply its dimensions. Choose **Manage styles…** below the lists, or **Properties → Edit drawing style…**, to open the detailed editor.
 
-Under **Settings → Appearance**, **Default journal preset** and **Default color theme** each start at **Remember last used**. The first blank drawing uses **JACS / ACS** and **Publication**. After you apply a style or theme, new drawings use that choice even after a restart. Opening a drawing, switching tabs, and using Undo or Redo leave the remembered choices alone.
+Under **Settings → Appearance**, **Default drawing style** and **Default color theme** each start at **Remember last used**. The first blank drawing uses **JACS / ACS** and **Publication**. After you apply a style or theme, new drawings use that choice even after a restart. Opening a drawing, switching tabs, and using Undo or Redo leave the remembered choices alone.
 
-To always start with a particular style or theme, choose it in the corresponding dropdown or import it there. For example, you can fix the journal preset at **Nature** while continuing to remember the last color theme. **Restore defaults** returns both settings to **Remember last used** and keeps imported styles and themes.
+To always start with a particular style or theme, choose it in the corresponding dropdown or import it there. The drawing style dropdown also lists your saved styles. For example, you can fix the drawing style at **Nature** while continuing to remember the last color theme. **Restore defaults** returns both settings to **Remember last used** and keeps imported styles and themes.
 
 Choose **JACS / ACS**, **ACS Document 1996**, **Nature**, **RSC**, **Angewandte**, or **SYNLETT / SYNTHESIS**. Each journal choice follows publisher instructions or an official download and has a **Publisher instructions ↗** link in the panel. See [journal settings and publisher sources](journal-drawing-presets.md).
 
@@ -34,6 +34,20 @@ Atom labels without individual font overrides inherit the document style. **Upda
 
 **Scale layout with bond length** is off by default. With it off, existing positions stay fixed and the new bond length is used for subsequent drawing. With it on, object geometry scales around the drawing center by the ratio of new to old nominal bond length. This includes molecular coordinates, annotation positions, arrow paths, and graphic geometry. Paper dimensions and margins stay fixed; explicit text sizes and line widths follow the separate matching-settings option. This is a proportional layout change, not molecular cleanup.
 
+## Save your own styles
+
+1. Open **Manage styles…**. It starts from the current drawing's style.
+2. Change any settings, then type a name in **Style name**. Built-in names such as **Nature** are reserved.
+3. Click **Save as new style**.
+
+The style then appears after the built-in presets in the status bar chooser, in the list at the top of the drawing style panel, and under **Settings → Appearance → Default drawing style**.
+
+To change a saved style, choose it in the panel, edit it, and click **Replace saved style**. To rename it, type the new name and click **Rename**. **Delete** removes the style you chose, and is available while the name field shows its name. These buttons leave the drawing and its Undo history alone, and drawings that use the style keep their own copy. If you delete the default style, new drawings use the last style you applied.
+
+Each style is a `.reshiki-style` file in the `styles` folder of ReShiki's data folder. Deleted styles move to `styles/.deleted`. You can add a style by copying its file into the folder and restarting ReShiki. If two files have the same style name, the list adds the file name to one of them; rename it in the panel to give it a name of its own. A copied file never replaces your default style, even if it has the same name. While the default's own file is missing or cannot be read, new drawings use the last style you applied. A file that ReShiki cannot read stays there unchanged.
+
+Styles you imported in earlier versions move from `appearance.json` to this folder at the first start, with their names and your default. If a style cannot be moved, it stays usable in `appearance.json` and ReShiki tries again at the next start. Earlier versions do not read the `styles` folder.
+
 ## Reuse a style
 
 The footer **Export** icon saves the panel settings as a `.reshiki-style` file without changing the drawing. The **Import** icon opens a saved style into the preview; the **Save** icon still applies it to the drawing. A style file contains settings only, not molecules or page contents. Native style files are validated before use and limited to 64 KB. **Import** also accepts ChemDraw `.cds`, `.cdx` and `.cdxml` files up to 16 MB, including older journal stationery. It extracts the document label font and bond dimensions; artwork, page layout, colors and separate caption settings are not imported.
@@ -56,7 +70,7 @@ The interface was rendered offscreen at 1280 × 820 and 1040 × 680. Pointer eve
 
 ## Canvas colors and interface appearance
 
-The combined status bar button opens separate **Journal preset** and **Color theme** lists. Choosing a color theme keeps journal dimensions unchanged. The Sun/Moon button beside it in the bottom status bar shows the current canvas mode; click it to switch between white and black paper. The brightness you choose is remembered for new drawings and the next launch. Opening a saved drawing keeps that drawing’s canvas brightness, and Undo/Redo changes only the drawing. These controls are also available in **Page setup…**. They do not change bond dimensions, font sizes, or bold formatting.
+The combined status bar button opens separate **Drawing style** and **Color theme** lists. Choosing a color theme keeps journal dimensions unchanged. The Sun/Moon button beside it in the bottom status bar shows the current canvas mode; click it to switch between white and black paper. The brightness you choose is remembered for new drawings and the next launch. Opening a saved drawing keeps that drawing’s canvas brightness, and Undo/Redo changes only the drawing. These controls are also available in **Page setup…**. They do not change bond dimensions, font sizes, or bold formatting.
 
 The color theme offers:
 

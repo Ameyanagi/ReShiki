@@ -13,7 +13,10 @@ use crate::document::Document;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 mod aromatic;
+mod coordination;
 pub use aromatic::{Aromatic, AromaticEdit, aromatic_display};
+pub(crate) use coordination::project_coordination_matching;
+pub use coordination::{clear_coordination_projection, coordination_matches, project_coordination};
 mod output;
 pub use output::{
     BondLabel, Drawing, DrawingOptions, Labels, depict_unknown_alkene, for_drawing, for_generated,
@@ -113,7 +116,11 @@ fn index(indices: &HashMap<u64, usize>, id: u64) -> Result<usize, Error> {
 }
 
 // Cycle parity avoids quadratic inversion counting for high-degree centers.
-fn winding(current: &[u64], given: &[u64], clockwise: bool) -> Result<u8, Error> {
+fn winding(
+    current: &[u64],
+    stereo: &crate::document::AtomStereo,
+) -> Result<(u8, Option<u32>), Error> {
+    let given = &stereo.neighbors;
     let positions: HashMap<_, _> = given.iter().enumerate().map(|(i, &id)| (id, i)).collect();
     if current.len() != given.len() || positions.len() != given.len() {
         return Err(invalid("Stereocenter neighbor mapping changed"));
@@ -122,6 +129,12 @@ fn winding(current: &[u64], given: &[u64], clockwise: bool) -> Result<u8, Error>
         .iter()
         .map(|&id| index(&positions, id))
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some((class, value)) = stereo.coordination() {
+        let value = class
+            .reorder(value, &permutation)
+            .ok_or_else(|| invalid("Invalid coordination ligand order"))?;
+        return Ok((class as u8, Some(value)));
+    }
     let mut visited = vec![false; permutation.len()];
     let mut odd = false;
     for start in 0..permutation.len() {
@@ -139,7 +152,7 @@ fn winding(current: &[u64], given: &[u64], clockwise: bool) -> Result<u8, Error>
         }
         odd ^= length % 2 == 0;
     }
-    Ok(if clockwise ^ odd { 1 } else { 2 })
+    Ok((if (stereo.winding == "cw") ^ odd { 1 } else { 2 }, None))
 }
 
 fn build(document: &Document) -> Result<Input, Error> {
@@ -245,7 +258,7 @@ fn build(document: &Document) -> Result<Input, Error> {
             .map_err(|_| invalid("Atom map exceeds its supported range"))?;
         m.map_present = a.map_num != 0;
         if let Some(stereo) = &a.stereo {
-            m.chiral_tag = winding(&neighbors, &stereo.neighbors, stereo.winding == "cw")?;
+            (m.chiral_tag, m.chiral_permutation) = winding(&neighbors, stereo)?;
         }
     }
     // Equal labels identify one group across the whole drawing.
@@ -345,7 +358,25 @@ fn prepare_input(document: &Document, input: Input) -> Result<Molecule, Error> {
         return Err(Error::DistanceBonds);
     }
     let sanitized = sanitize::sanitize(&input.graph, &input.metadata, &input.directions)?;
-    for (requested, actual) in document.atoms.iter().zip(&sanitized.graph.atoms) {
+    for ((requested, actual), valence) in document
+        .atoms
+        .iter()
+        .zip(&sanitized.graph.atoms)
+        .zip(&sanitized.valences)
+    {
+        // Sanitization clears an overfull coordination tag before the final
+        // drawing check sees it. Check the original winding for edited atoms.
+        if (actual.explicit_hydrogens != 0 || valence.implicit_hydrogens != 0)
+            && requested
+                .stereo
+                .as_ref()
+                .and_then(|s| s.coordination())
+                .is_some()
+        {
+            return Err(invalid(
+                "Coordination stereochemistry requires a separate atom for each hydrogen ligand",
+            ));
+        }
         if requested.radical_electrons != 0
             && requested.radical_electrons != actual.radical_electrons
         {
@@ -532,9 +563,7 @@ fn prepare_input(document: &Document, input: Input) -> Result<Molecule, Error> {
     }
     // RDKit can derive more than four, as in [LiH2]; drawings keep 0-4.
     if state.graph.atoms.iter().any(|a| a.radical_electrons > 4)
-        || state.metadata.atoms.iter().enumerate().any(|(i, a)| {
-            !stereo::allene::supported(&state.graph, i, a.chiral_tag, a.chiral_permutation)
-        })
+        || !super::smiles::drawing_stereo_supported(&state)
         || state.metadata.bonds.iter().any(|b| b.stereo > 7)
     {
         return Err(invalid(

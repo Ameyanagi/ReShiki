@@ -1130,3 +1130,167 @@ async fn studio_measurement_accepts_numbered_keyboard_picks_across_atom_pages() 
     }
     assert_eq!(studio.selection, [0, 100]);
 }
+
+#[tokio::test]
+async fn compute_panel_shows_legacy_and_unavailable_saved_method_notices_and_disables_run() {
+    use crate::app::studio3d::compute::{
+        BackendFamily, ComputeTask, ForceFieldKind, MlipModel, SavedComputeMethod,
+    };
+    use crate::app::studio3d::handle_studio_local_action;
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let mlip = MlipState::default();
+    let size = Size::new(320., 1100.);
+
+    // 1. Legacy document notice appears until the user explicitly chooses a Compute method.
+    let mut legacy = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    legacy.compute.legacy_method_unset = true;
+    {
+        let mut ui = UserInterface::build(
+            compute_page(&legacy, &mlip),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        assert!(
+            labels
+                .0
+                .iter()
+                .any(|(s, _)| s.contains("This older file did not save a Compute method")),
+            "{:?}",
+            labels.0
+        );
+    }
+    handle_studio_local_action(&mut legacy, Action::SetMlipModel(MlipModel::LocalDemo));
+    {
+        let mut ui = UserInterface::build(
+            compute_page(&legacy, &mlip),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        assert!(
+            !labels
+                .0
+                .iter()
+                .any(|(s, _)| s.contains("This older file did not save a Compute method"))
+        );
+    }
+
+    // 2. Unknown saved method keeps Run disabled, states the reason, and allows choosing a family.
+    let mut unknown = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    unknown
+        .compute
+        .apply_saved_method(SavedComputeMethod::Unknown("future-xtb".into()), false);
+    unknown.compute.task = ComputeTask::SinglePoint;
+    {
+        let mut ui = UserInterface::build(
+            compute_page(&unknown, &mlip),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        assert!(labels.0.iter().any(|(s, _)| s.contains("future-xtb")));
+        assert!(
+            labels
+                .0
+                .iter()
+                .any(|(s, _)| s.contains("Saved method is unavailable"))
+        );
+        let run_bounds = labels
+            .0
+            .iter()
+            .find(|(s, _)| s.starts_with("Run future-xtb"))
+            .expect("disabled run button")
+            .1;
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(run_bounds.center()),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        assert!(actions.is_empty(), "unavailable method must not run");
+
+        let mlip_bounds = labels
+            .0
+            .iter()
+            .find(|(s, _)| s == "ML Potential")
+            .expect("ML Potential family tab")
+            .1;
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(mlip_bounds.center()),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        assert!(matches!(
+            &*actions,
+            [Action::SetBackendFamily(BackendFamily::Mlip)]
+        ));
+    }
+
+    // 3. Known built-in method incompatible with the structure keeps Run disabled and shows reason.
+    let mut periodic_ff = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+    periodic_ff.compute.apply_saved_method(
+        SavedComputeMethod::ForceField(ForceFieldKind::Mmff94s),
+        true,
+    );
+    periodic_ff.compute.task = ComputeTask::SinglePoint;
+    {
+        let mut ui = UserInterface::build(
+            compute_page(&periodic_ff, &mlip),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        assert!(
+            labels
+                .0
+                .iter()
+                .any(|(s, _)| s.contains("does not support periodic boundary conditions")),
+            "{:?}",
+            labels.0
+        );
+        let run_bounds = labels
+            .0
+            .iter()
+            .find(|(s, _)| s.starts_with("Run MMFF94s"))
+            .expect("disabled MMFF94s run button")
+            .1;
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(run_bounds.center()),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        assert!(actions.is_empty());
+    }
+}

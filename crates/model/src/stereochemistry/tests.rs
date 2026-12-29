@@ -394,6 +394,68 @@ fn fischer_inversion_reflects_complete_branches_and_rejects_reconnections_atomic
 }
 
 #[test]
+fn reflected_branches_reproject_coordination_without_inverting_the_metal() -> anyhow::Result<()> {
+    use crate::chemistry::document::{coordination_matches, project_coordination};
+
+    let fischer = crate::fischer::document(crate::fischer::Compound::LAlanine, 42.)
+        .map_err(anyhow::Error::msg)?;
+    let cross = crate::fischer::recognize(&fischer).crosses[0];
+    let sugar = sugar_document(Sugar::Glucose, Anomer::Alpha, 42.).map_err(anyhow::Error::msg)?;
+    let center = sugar.atoms[0].id;
+    let oxygen = sugar
+        .bonds
+        .iter()
+        .filter(|b| !b.projection)
+        .find_map(|b| other(b, center))
+        .unwrap();
+    for (mut doc, target, donor, winding, angles) in [
+        (
+            fischer,
+            cross.center,
+            cross.left,
+            "TB1",
+            &[90_f32, 240., 300., 180.][..],
+        ),
+        (sugar, center, oxygen, "OH1", &[60., 120., 240., 300., 180.]),
+    ] {
+        // The existing substituent donates along the upper axial direction.
+        let target_stereo = doc.atom(target).unwrap().stereo.clone();
+        let origin = doc.atom(donor).unwrap().position.offset(0., 42.);
+        let metal = doc.add_atom("Co", origin);
+        doc.add_bond(donor, metal, 5, "solid");
+        let mut neighbors = vec![donor];
+        for (&angle, element) in angles.iter().zip(["F", "Cl", "Br", "I", "N"]) {
+            let ligand = doc.add_atom(element, origin.offset(0., -42.).turned(origin, angle));
+            doc.add_bond(ligand, metal, 5, "solid");
+            neighbors.push(ligand);
+        }
+        doc.atom_mut(target).unwrap().stereo = target_stereo;
+        doc.atom_mut(metal).unwrap().stereo = Some(AtomStereo {
+            winding: winding.into(),
+            neighbors,
+        });
+        assert_eq!(project_coordination(&mut doc), None);
+        assert!(coordination_matches(&doc, metal));
+        let before = doc.clone();
+        invert_configuration(&mut doc, target).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            doc.atom(metal).unwrap().stereo,
+            before.atom(metal).unwrap().stereo
+        );
+        assert!(coordination_matches(&doc, metal), "{winding}");
+        for (old, new) in before.bonds.iter().zip(&doc.bonds) {
+            if old.b == metal && old.projection {
+                assert_eq!((new.a, new.b), (old.a, old.b));
+                assert_ne!(new.display, old.display);
+            } else {
+                assert_eq!(new.display, old.display);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn fischer_inversion_preserves_a_drawn_stereocentre_on_a_horizontal_branch() -> anyhow::Result<()> {
     let mut doc = crate::fischer::document(crate::fischer::Compound::LAlanine, 42.)
         .map_err(anyhow::Error::msg)?;

@@ -20,6 +20,34 @@ fn chelate(two_contacts: bool) -> Document {
     .unwrap()
 }
 
+#[test]
+fn shared_neighbor_measurements_match_fresh_labels_in_both_orders() {
+    let mut doc = chelate(false);
+    for pass in 0..2 {
+        if pass == 1 {
+            for atom in &mut doc.atoms {
+                atom.position = atom.position.turned(Point::default(), 35.);
+            }
+            doc.atom_mut(2).unwrap().display.hydrogen_position = HydrogenPosition::Left;
+        }
+        let fresh = |a: &Atom| LabelInk::new(&doc).ink_boxes(a);
+        let forward = LabelInk::new(&doc);
+        let graph = graph::Graph::new(&doc);
+        let reverse = LabelInk {
+            view: &doc,
+            isotopes: HydrogenIsotopeLabels::indexed(&doc, &graph),
+        };
+        for atom in &doc.atoms {
+            assert_eq!(forward.ink_boxes(atom), fresh(atom));
+        }
+        assert!(!forward.isotopes.nearby_ink.borrow().is_empty());
+        for atom in doc.atoms.iter().rev() {
+            assert_eq!(reverse.ink_boxes(atom), fresh(atom));
+        }
+        assert!(!reverse.isotopes.nearby_ink.borrow().is_empty());
+    }
+}
+
 fn charge_run(doc: &Document, atom: u64, text: &str) -> Point {
     atom_label_runs(doc.atom(atom).unwrap(), doc)
         .into_iter()

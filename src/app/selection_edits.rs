@@ -355,7 +355,7 @@ impl App {
     }
     pub(super) fn delete_bond(&mut self, a: u64, b: u64) {
         let before = self.tab.doc.clone();
-        // A Cp ring's line takes its five contacts with it.
+        // A centroid line takes all its contacts with it.
         let removed: Vec<_> = reshiki::scene::ring_contacts(&before, a, b)
             .into_iter()
             .flatten()

@@ -541,6 +541,71 @@ async fn review_close_returns_focus_structure_import_escape() {
 
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
+async fn structure_import_escape_leaves_field_first_then_next_escape_clears_selection() {
+    let mut ui = Ui::new().await;
+    let mut app = drawing_app();
+    let selected = app.tab.selected.clone();
+    open_import(&mut ui, &mut app).await;
+    assert!(ui.input(&app, crate::app::import::INPUT).1);
+
+    // First Escape leaves the focused import editor without clearing selection.
+    close(&mut ui, &mut app, false).await;
+    assert_eq!(app.inspector_tab, InspectorTab::Import);
+    ui.assert_unfocused(&app);
+    assert_eq!(app.tab.selected, selected);
+
+    // Next Escape acts on the drawing even with the Import inspector visible.
+    close(&mut ui, &mut app, false).await;
+    assert_eq!(app.inspector_tab, InspectorTab::Import);
+    assert!(app.tab.selected.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer input check"]
+async fn properties_caption_editor_escape_leaves_field_first_then_next_escape_clears_selection() {
+    use reshiki::document::Annotation;
+
+    let mut ui = Ui::new().await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let caption = app.tab.doc.next_id();
+    app.tab.doc.annotations.push(Annotation {
+        id: caption,
+        position: Point::default(),
+        text: "Condition".into(),
+        format: Default::default(),
+        angle: 0.,
+        background: None,
+    });
+    app.set_selection(vec![caption]);
+    assert!(app.inspector_open);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.tab.caption_target, Some(caption));
+
+    let (bounds, focused) = ui.input(&app, crate::app::typography::CAPTION_EDITOR);
+    assert!(!focused);
+    ui.click(&mut app, bounds.center());
+    assert!(ui.input(&app, crate::app::typography::CAPTION_EDITOR).1);
+    let _ = ui.text(&app, "EDIT TEXT");
+
+    // First Escape leaves the focused Edit text field without clearing the caption.
+    close(&mut ui, &mut app, false).await;
+    ui.assert_unfocused(&app);
+    assert_eq!(app.tab.selected, vec![caption]);
+    assert_eq!(app.tab.caption_target, Some(caption));
+    assert_eq!(app.tab.doc.annotations[0].text, "Condition");
+    let _ = ui.text(&app, "EDIT TEXT");
+    assert!(!ui.input(&app, crate::app::typography::CAPTION_EDITOR).1);
+
+    // Next Escape on the canvas clears the selected caption.
+    close(&mut ui, &mut app, false).await;
+    assert!(app.tab.selected.is_empty());
+    assert_eq!(app.tab.caption_target, None);
+    assert_eq!(app.tab.doc.annotations[0].text, "Condition");
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer input check"]
 async fn review_close_returns_focus_failed_structure_insert_keeps_editor() {
     let mut ui = Ui::new().await;
     let mut app = drawing_app();

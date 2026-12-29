@@ -33,6 +33,21 @@ pub(crate) fn en3() -> (Document, u64, Vec<u64>) {
 }
 
 #[test]
+fn coordinate_rejects_a_configured_acceptor_before_adding_a_ligand() -> anyhow::Result<()> {
+    let mut doc = crate::atom_text::tests::depicted_smiles("Cl[Pt@SP1](Cl)(<-[NH3])<-[NH3]")?;
+    let metal = doc.atoms.iter().find(|a| a.element == "Pt").unwrap();
+    let (pt, at) = (metal.id, metal.position);
+    assert_eq!(metal.stereo.as_ref().unwrap().winding, "SP1");
+    let donor = doc.add_atom("N", at.offset(40., 0.));
+    doc.atom_mut(donor).unwrap().explicit_h = 3;
+    let plan = coordination_plan(&doc, &[donor, pt]).unwrap();
+    assert_eq!(plan.pairs, [(donor, pt)]);
+    let error = coordinate_many(&doc, &plan).unwrap_err();
+    assert!(error.message.contains("atom stereochemistry"), "{error:?}");
+    Ok(())
+}
+
+#[test]
 fn all_six_chelate_contacts_retain_positions_ids_hydrogens_charge_and_skeletons() {
     let (mut doc, co, donors) = en3();
     let before = doc.clone();

@@ -4030,3 +4030,28 @@ fn print_command_remains_available_in_browser_and_keeps_assistant_excluded() {
     search(&mut app, "print");
     assert_eq!(top(&app).name, "Print…");
 }
+
+#[test]
+fn saved_and_built_in_drawing_styles_apply_from_the_palette() {
+    use reshiki::document_styles::Preset;
+    let mut app = app();
+    let mut lab = Preset::Nature.style();
+    lab.name = "Lab 7".into();
+    lab.font_size_pt = 13.;
+    app.save_style(lab.clone()).unwrap();
+    for (query, style) in [
+        ("Drawing style: Lab 7", lab),
+        ("Drawing style: RSC", Preset::Rsc.style()),
+    ] {
+        search(&mut app, query);
+        assert_eq!(top(&app).name, query);
+        let _ = app.update(Message::Commands(Action::Submit));
+        assert_eq!(app.tab.doc.drawing_style, style);
+    }
+    app.delete_style("Lab 7").unwrap();
+    assert!(
+        catalog::build(&app)
+            .iter()
+            .all(|command| command.name != "Drawing style: Lab 7")
+    );
+}

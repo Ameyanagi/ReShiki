@@ -291,3 +291,45 @@ fn a_change_that_was_not_kept_goes_back_unless_replaced() {
     browser::settle("templates.json", None, Some(b"[]".to_vec()));
     assert_eq!(browser::read("templates.json").unwrap(), b"[]");
 }
+
+#[test]
+fn files_written_together_stop_at_the_first_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let [style, refused, settings] =
+        ["style", "refused", "settings"].map(|name| dir.path().join(name));
+    std::fs::create_dir(&refused).unwrap();
+    std::fs::write(&settings, b"before").unwrap();
+    let files = [&style, &refused, &settings].map(|path| (path.clone(), b"after".to_vec()));
+    assert!(write_all(&files).is_err());
+    assert_eq!(std::fs::read(&style).unwrap(), b"after");
+    assert_eq!(std::fs::read(&settings).unwrap(), b"before");
+    std::fs::remove_dir(&refused).unwrap();
+    write_all(&files).unwrap();
+    assert_eq!(std::fs::read(&settings).unwrap(), b"after");
+}
+
+/// A migrated style and the preferences that give it up are one change, so a
+/// full browser storage cannot keep only the second.
+#[test]
+fn browser_changes_made_together_reach_the_page_storage_together() {
+    use std::{cell::RefCell, rc::Rc};
+    let batches: Rc<RefCell<Vec<Vec<String>>>> = Rc::default();
+    let seen = batches.clone();
+    browser::install(
+        [("appearance.json".to_owned(), b"legacy".to_vec())],
+        Box::new(move |changes| {
+            seen.borrow_mut()
+                .push(changes.iter().map(|change| change.key.to_owned()).collect());
+        }),
+        "page".into(),
+        [],
+    );
+    let style = "styles/style-lab.reshiki-style";
+    browser::apply(&[(style, Some(b"lab")), ("appearance.json", Some(b"moved"))]).unwrap();
+    assert_eq!(*batches.borrow(), [[style, "appearance.json"]]);
+    // As the page does when its storage refuses the transaction.
+    browser::settle(style, Some(b"lab"), None);
+    browser::settle("appearance.json", Some(b"moved"), Some(b"legacy".to_vec()));
+    assert!(browser::read(style).is_err());
+    assert_eq!(browser::read("appearance.json").unwrap(), b"legacy");
+}

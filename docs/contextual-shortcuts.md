@@ -165,8 +165,8 @@ Lowercase and uppercase are different: **m** inserts Me at an atom; **M**
 means **Shift+m** and inserts MgBr. In Select/Lasso, mouse and keyboard drawing
 work together by default. Actual mouse motion or a click chooses an atom,
 bond, or empty-position hotspot; keyboard navigation and editing keep their
-new target while the pointer stays still. **F8** toggles this behavior for the
-current tab. Other drawing tools suspend it and retain their usual shortcuts.
+new target while the pointer stays still. **F8** toggles this behavior for every
+tab in the window. Other drawing tools suspend it and retain their usual shortcuts.
 
 An atom's visible label is part of its target, including the hydrogen count,
 isotope and charge. Hovering the `₂` in NH₂ targets that nitrogen. **g**, **?**
@@ -198,9 +198,9 @@ does not steal its new target.
 | Enter at an atom              | Edit its label, including after a ring selected several atoms                |
 | [ / ]                         | Mark an atom / connect the active atom to the marked atom with a single bond |
 | }                             | Coordinate the marked donor atom to the active metal (dative bond)           |
-| F8 / Keyboard drawing control | Turn keyboard drawing off for this tab; classic arrow nudging returns        |
+| F8 / Keyboard drawing control | Turn keyboard drawing off in every tab; classic arrow nudging returns        |
 | F8 when off                   | Turn it back on and return to Select                                         |
-| Escape                        | Ordinary cancel/return to Select; preserve this tab's on/off choice          |
+| Escape                        | Cancel an active edit, or clear the selection and return to Select/Move      |
 
 The existing atom and bond tables below apply to the hotspot. On empty canvas,
 an atom letter creates the first atom. **0**, **1** and **comma** each start a
@@ -213,8 +213,9 @@ before changing its order or fusing a ring. Navigation does not edit the drawing
 With hotspot drawing on, contextual chemistry takes priority: **v** draws a
 three-member ring, and **l** enters Cl at an atom or empty hotspot (or positions
 the double line at a bond). Choose **Select** or **Lasso** with the tool buttons;
-**Escape** cancels the current operation or returns to Select. Escape preserves
-the tab's keyboard drawing preference.
+**Escape** first cancels an active operation, such as editing a label or
+placing a bond. Otherwise it clears the selection and returns to **Select/Move**
+in one step. It leaves keyboard drawing on or off as you chose.
 
 **Enter** uses the hotspot while keyboard drawing is on: an atom opens its
 label draft, while a bond or empty position opens Properties. It does not
@@ -263,9 +264,13 @@ or `15-crown-5`.
 
 ### Switch keyboard drawing on or off
 
-F8/Off is a per-tab opt-out that survives tool and tab changes; new tabs start
-on. Other drawing tools suspend the hotspot and clear a pending mark. Returning
-to Select/Lasso resumes it automatically unless opted out. Without a selected
+F8 applies to the whole window: open, new and reopened tabs all follow it, and
+it survives tool changes. Each drawing keeps its own target and mark. To choose
+how ReShiki starts, use **Settings → Drawing → Keyboard drawing at startup**,
+which is on by default. Changing it does not switch the tabs that are open.
+
+Other drawing tools suspend the hotspot and clear a pending mark. Returning
+to Select/Lasso resumes it automatically unless it is off. Without a selected
 atom or bond, the resumed target stays hidden until pointer motion, a canvas
 click, or an arrow or drawing key, including after applying a text label.
 Text fields, label drafts, and dialogs retain their typing and caret keys.
@@ -273,14 +278,15 @@ Cmd/Ctrl and Alt keep their modified commands, and **Shift+3–8** still chooses
 ring tools. Escape preserves the on/off preference.
 
 With keyboard drawing off, classic contextual keys use hover or selection,
-and arrows nudge the selection by 1 / 10 drawing units. Clear the selection
-and point to empty canvas to use **v / l** as Select/Lasso tool aliases;
-their chemical actions still apply at classic atom or bond targets.
+and arrows nudge the selection by 1 / 10 drawing units. After finishing a bond,
+press **Escape** to deselect its endpoint. Point to empty canvas to use
+**v / l** as Select/Lasso tool aliases. Over an atom or bond, the same keys
+still perform their chemical actions.
 
 ChemDraw remains the reference for contextual chemistry, rather than an exact
 compatibility promise. The [ChemDraw 21 manual](https://chem.beloit.edu/classes/programs/ChemDraw_21_manual.pdf)
 describes contextual arrow navigation with selection tools and assigns **F8**
-to **View → Reduce** (zoom out). ReShiki's per-tab F8 toggle, default hotspot
+to **View → Reduce** (zoom out). ReShiki's window-wide F8 toggle, default hotspot
 lifecycle, empty-canvas seeding, branch focus, and **[ / ]** connection commands
 follow the ReShiki contract above.
 
@@ -395,20 +401,20 @@ choose their drawing tools with keyboard drawing on. To use the complete
 classic empty-canvas table, turn keyboard drawing off, clear the selection,
 and move to empty canvas.
 
-| Key            | Tool or action                                                 |
-| -------------- | -------------------------------------------------------------- |
-| Space or v / l | Select / lasso                                                 |
-| 1 or x or b    | Single bond                                                    |
-| 2 / 3 / 4      | Double / triple / quadruple bond                               |
-| X              | Straight chain                                                 |
-| Shift+3–8      | Select a saturated 3–8-membered ring tool                      |
-| r              | Ring tool, retaining its last size                             |
-| R              | Toggle saturated/aromatic ring drawing, retaining member count |
-| j / J          | Benzene / cyclopentadiene                                      |
-| a or e / t / T | Reaction arrow / text / brackets                               |
-| E / G          | Circled plus / p orbital                                       |
-| Element key    | Select its atom tool when there is no contextual edit          |
-| Escape         | Cancel the current operation / return to selection             |
+| Key            | Tool or action                                                      |
+| -------------- | ------------------------------------------------------------------- |
+| Space or v / l | Select / lasso                                                      |
+| 1 or x or b    | Single bond                                                         |
+| 2 / 3 / 4      | Double / triple / quadruple bond                                    |
+| X              | Straight chain                                                      |
+| Shift+3–8      | Select a saturated 3–8-membered ring tool                           |
+| r              | Ring tool, retaining its last size                                  |
+| R              | Toggle saturated/aromatic ring drawing, retaining member count      |
+| j / J          | Benzene / cyclopentadiene                                           |
+| a or e / t / T | Reaction arrow / text / brackets                                    |
+| E / G          | Circled plus / p orbital                                            |
+| Element key    | Select its atom tool when there is no contextual edit               |
+| Escape         | Cancel the current operation, or deselect and return to Select/Move |
 
 With keyboard drawing off, or with the hotspot on empty canvas, **R** can also convert a selected complete 3–8 member ring. This changes its bonds; it is different from changing an aromatic ring's circle representation. Benzene starts with alternating bonds.
 
