@@ -3,7 +3,7 @@
 This inventory retains earlier workflow checks. For current packages and setup, see [installation](https://reshiki.com/guide/install/) and [release signing](releasing.md).
 
 Workflow checks began on 2026-09-20 for version 0.2.0. This inventory
-includes [changes through ReShiki 0.18.0](changes-0.18.md). Dated validation records describe
+includes [changes through ReShiki 0.19.0](changes-0.19.md). Dated validation records describe
 their original milestones. A supported subset is not a claim of
 complete coverage for every chemical structure or document.
 
@@ -16,11 +16,16 @@ Evidence comes from ReShiki source, regression tests, saved interchange fixtures
 and desktop editing checks. Detailed feature documents record the tests and
 applicable boundaries.
 
-Which ReShiki versions open a saved drawing is listed in the [file compatibility table](changes-0.18.md#file-compatibility).
+Which ReShiki versions open a saved drawing is listed in the [file compatibility table](changes-0.19.md#file-compatibility).
 
-## Calculations and figures in 0.18.0
+## Full and Lite in 0.19.0
 
-- Desktop builds on macOS, Windows and Linux include [local xTB calculations](https://reshiki.com/guide/calculations/) for geometries, frequencies and conformers. Optional [ML potentials](changes-0.18.md#machine-learning-potentials) use downloaded or local weights.
+- [ReShiki Lite](settings.md#reshiki-lite) is a separate download for 2D drawing. It opens saved 3D models and results. Use **Open in Full ReShiki** to continue work in 3D Studio or run a calculation.
+- Both editions support [custom drawing styles](drawing-styles.md#save-your-own-styles), editable compound numbers and the same drawing format.
+
+## Calculations and figures
+
+- Full ReShiki on macOS, Windows and Linux includes [local xTB calculations](https://reshiki.com/guide/calculations/) for geometries, frequencies and conformers. Optional [ML potentials](changes-0.18.md#machine-learning-potentials) use downloaded or local weights.
 - [Calculation files](https://reshiki.com/guide/calculation-files/) include Gaussian and ORCA results, Molden, cube surfaces and multi-frame coordinates. Place molecular orbital diagrams, orbital panels, ESP surfaces and IR or UV-Vis spectra in figures.
 - [Reaction calculations](https://reshiki.com/guide/calculation-transition-states/) use atom maps to search for transition states and follow reaction paths. The app distinguishes verified barriers from endpoint energies. Export animations separately from [static 3D models](figure-export.md#export-a-3d-model).
 
