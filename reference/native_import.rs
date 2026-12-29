@@ -107,7 +107,7 @@ fn compare_response(
     import_format: Option<&str>,
 ) -> anyhow::Result<()> {
     let mut a = serde_json::to_value(actual)?;
-    let mut b = reference_response::expected(expected)?;
+    let mut b = reference_response::for_request(expected, "import", import_format)?;
     // The Python reference has no display formula or mass percentages.
     for side in [&mut a, &mut b] {
         if let Some(analysis) = side
@@ -333,6 +333,20 @@ async fn reference_cases(format: &str, script: &str) -> anyhow::Result<()> {
         }
         if case.name == "preparation/single-scale/30" {
             explicit_default = Some((case.text.clone(), case.expected.clone()));
+        }
+        if case.expected.is_none()
+            && case.restriction.is_none()
+            && case.generic_extension.is_none()
+            && let Some(expected) =
+                axial_extension::import_expectation(format, case.failure.as_deref(), &case.text)?
+        {
+            let Outcome::Complete(response) = actual.with_context(|| case.name.clone())? else {
+                anyhow::bail!("{} unexpectedly deferred", case.name);
+            };
+            compare_response(*response, expected, Some(format))
+                .with_context(|| case.name.clone())?;
+            accepted += 1;
+            continue;
         }
         let projected = if format == "cdxml" {
             case.expected.as_ref().and_then(|legacy| {

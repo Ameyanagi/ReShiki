@@ -374,7 +374,12 @@ impl App {
                 return self.assistant_local_connected(serial, result);
             }
             Action::Poll => return self.assistant_poll(),
-            Action::Reject => self.assistant_reject(),
+            Action::Reject => {
+                self.assistant_reject();
+                // Assistive technology presses Discard without a click, which
+                // would leave the prompt focused and keep Undo from the drawing.
+                return Task::batch([super::focus_drawing(), chat_scroll(scroll)]);
+            }
             Action::Apply => return self.assistant_apply(),
             Action::PreviewTarget(target) => {
                 self.assistant.preview_target = (target != "Overview").then_some(target);

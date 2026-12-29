@@ -14,6 +14,7 @@ if TYPE_CHECKING or __package__:
     from .degenerate_cx_coordinates import CoordinateInput
     from .perception_reference import snapshot
     from .smiles_prepare_reference import all_cases as bare_cases
+    from .support.coordination import TAG, unsupported_input
     from .support.cx_stereo_groups import renumber
     from .valence_reference import ORDERS
 else:
@@ -22,6 +23,7 @@ else:
     from degenerate_cx_coordinates import CoordinateInput
     from perception_reference import snapshot
     from smiles_prepare_reference import all_cases as bare_cases
+    from support.coordination import TAG, unsupported_input
     from support.cx_stereo_groups import renumber
     from valence_reference import ORDERS
 
@@ -109,7 +111,8 @@ def main():
     print(json.dumps(dict(rdkit_version=rdBase.rdkitVersion)))
     for name, text in cases():
         try:
-            mol = Chem.MolFromSmiles((renumber(text) or (text,))[0])
+            source = (renumber(text) or (text,))[0]
+            mol = Chem.MolFromSmiles(source)
             if (
                 mol is None
                 or any(a.HasQuery() for a in mol.GetAtoms())
@@ -117,6 +120,16 @@ def main():
                 or any(b.GetBondType() not in ORDERS.values() for b in mol.GetBonds())
             ):
                 raise ValueError("Invalid or query SMILES")
+            # The strict reader checks these tags before hydrogen removal and
+            # sanitization. Full coordination occupancy is a later drawing check.
+            if TAG.search(source):
+                params = Chem.SmilesParserParams()
+                params.sanitize = False
+                params.removeHs = False
+                raw = Chem.MolFromSmiles(source, params)
+                assert raw is not None, "Accepted SMILES lost its raw coordination graph"
+                if any(unsupported_input(atom) for atom in raw.GetAtoms()):
+                    raise ValueError("Unsupported coordination ligand count or bracket hydrogen")
             mol = without_degenerate_coordinates(text, mol)
             conformers = []
             for conf in mol.GetConformers():

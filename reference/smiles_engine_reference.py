@@ -9,6 +9,8 @@ from rdkit import Chem, RDLogger, rdBase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import support.frozen_radicals  # noqa: F401  (before check_supported is imported)
+from support.coordination import COORDINATION_STEREO_VERSION
+from support.coordination_import import expected_import
 
 from engine.worker import from_document, handle
 
@@ -38,6 +40,7 @@ def main():
             failure = None
         except (ValueError, RuntimeError, KeyError, OverflowError) as error:
             expected, failure = None, str(error)
+        expected = expected_import(text, "smiles", expected, failure)
         print(
             json.dumps(
                 dict(
@@ -45,7 +48,7 @@ def main():
                     text=text,
                     expected=expected,
                     failure=failure,
-                    sssr=sssr(expected),
+                    sssr=sssr(expected, text),
                     unspecified_ez=unspecified_ez(text) if expected else None,
                     coordinate_wedges=coordinate_wedges(text) if expected else None,
                 )
@@ -126,13 +129,19 @@ def wedge_flags(text):
     return any(flag in cx for flag in ("wU:", "wD:", "w:")) and any(c in smiles for c in "/\\")
 
 
-def sssr(expected):
+def sssr(expected, text):
     """RDKit 2026.09's SSSR basis for the drawing, in document atom order
     (rdkit#9105); engine_migration compares it with ReShiki's basis."""
     if not expected or not expected.get("document"):
         return None
     try:
-        mol = from_document(expected["document"])
+        doc = expected["document"]
+        # The frozen reader only understands tetrahedral stereo. For generated
+        # coordination drawings the original SMILES has the same atom order.
+        if doc["version"] == COORDINATION_STEREO_VERSION:
+            mol = Chem.MolFromSmiles(text)
+        else:
+            mol = from_document(doc)
     except (ValueError, RuntimeError):  # The worker cannot read every drawing it returns.
         return None
     # Layout rings include dative bonds, as RingInfo does.

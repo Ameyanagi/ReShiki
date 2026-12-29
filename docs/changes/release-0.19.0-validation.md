@@ -8,11 +8,13 @@ The changelog assembler validated 132 change records. The [release notes](../cha
 
 Cargo reports 0.19.0 for Full, Lite, the Python bindings, the ML potentials, xTB jobs, the xTB worker and the browser xTB package. The stable tag check accepts `v0.19.0`. The Python extra requests `reshiki-xtb==0.19.0` and the engine package points to the matching source release.
 
-The local release tests covered package metadata and file lists, Python dependencies and wheel notices, source archives and the distinction between stable and nightly builds. All 129 tests passed. The Python reference suite passed 203 tests. A separate minimal environment without Pillow passed 59 tests for chemistry and picture transport.
+The local release tests covered package metadata and file lists, Python dependencies and wheel notices, source archives and the distinction between stable and nightly builds. All 129 tests passed. The Python reference suite passed 208 tests, including checks for ligand order, axial geometry and the file version of coordination drawings. A separate minimal environment without Pillow passed 59 tests for chemistry and picture transport.
 
 All ten CLI reference tests passed. They checked the app and document versions, command descriptions, usage examples and API reference. The documentation build checked 130 pages and verified 23,827 links and assets, including the 427 examples linked from the release notes.
 
 ## Desktop packages
+
+The [0.19.0 package rehearsal](https://github.com/Ameyanagi/ReShiki/actions/runs/52446987062) built all twelve desktop packages and rebuilt the source archive offline at `a960e8955`. The checksums matched for ten Full downloads, six Lite downloads and the source archive. This run checked the new version numbers before the final reaction import and Assistant focus fixes. It did not sign or publish any packages.
 
 The [unsigned package rehearsal](https://github.com/Ameyanagi/ReShiki/actions/runs/52431201294) on the [Lite downloads branch](https://github.com/Ameyanagi/ReShiki/pull/1862) used commit `e7d5a1128`, before the version bump. All six Full builds, all six Lite builds and the offline source rebuild passed. Each runner extracted its archive and ran the chemistry checks twice without Python, uv or access to the checkout. The Lite checks confirmed that the xTB engine was absent.
 

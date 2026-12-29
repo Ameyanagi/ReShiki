@@ -12,11 +12,11 @@ from rdkit.Chem import rdCIPLabeler
 from engine.worker import to_document
 
 if TYPE_CHECKING or __package__:
-    from .molfile_restrictions_reference import NON_POLYMERS, input_generic
+    from .molfile_restrictions_reference import NON_POLYMERS, input_generic, molecule
     from .perception_reference import snapshot
     from .valence_reference import ORDERS
 else:
-    from molfile_restrictions_reference import NON_POLYMERS, input_generic
+    from molfile_restrictions_reference import NON_POLYMERS, input_generic, molecule
     from perception_reference import snapshot
     from valence_reference import ORDERS
 
@@ -116,7 +116,20 @@ def generic_drawing_addition(text, document):
     All old atoms, bonds, labels and objects are retained in the metadata guard.
     This never inspects the current drawing and refuses a preexisting generic.
     """
-    source = input_generic(text)
+    links = []
+    if "M  LIN" in text or "LINKNODE" in text:
+        # RDKit expands V2000 M LIN to the V3000 pair representation. Keep
+        # the original CTAB bookmarks so a nonsequential atom ID still maps
+        # to the right document atom.
+        mol = Chem.MolFromMolBlock(text, removeHs=False, strictParsing=True)
+        if mol is not None and mol.HasProp("_molLinkNodes"):
+            links = mol.GetProp("_molLinkNodes").split("|")
+    if links:
+        source = {}
+        restriction, _ = molecule(text.splitlines(), 0, False, source)
+        assert restriction is None
+    else:
+        source = input_generic(text)
     if source is None:
         return None
     if document.get("generic"):
@@ -127,6 +140,17 @@ def generic_drawing_addition(text, document):
     if set(atoms) != set(stable.values()):
         raise ValueError("Original drawing atom IDs differ from source CTAB")
     generic, graphics = {}, []
+    for record in links:
+        low, high, count_pairs, first, left, second, right = map(int, record.split())
+        assert count_pairs == 2 and first == second and left != right
+        idx = stable[first]
+        atom = atoms[idx]
+        assert not atom.get("display")
+        assert {stable[left], stable[right]} == {
+            neighbor.GetIdx() + 1 for neighbor in mol.GetAtomWithIdx(idx - 1).GetNeighbors()
+        }
+        generic.setdefault("links", []).append(dict(atom=idx, min=low, max=high))
+        atom["display"] = atom_display(f"[{atom['element']}]{low}-{high}")
     alternatives = []
     table = Chem.GetPeriodicTable()
     for site in source["alternatives"]:

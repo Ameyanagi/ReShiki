@@ -374,6 +374,17 @@ async fn import_responses(format: &str, script: &str) -> TestResult {
     for line in lines {
         let case: Case = serde_json::from_str(&line?)?;
         let actual = local.execute(Request::import(format, &case.text)).await;
+        if case.expected.is_none()
+            && case.restriction.is_none()
+            && case.generic_extension.is_none()
+            && let Some(expected) =
+                axial_extension::import_expectation(format, case.failure.as_deref(), &case.text)?
+        {
+            assert_import_response_matches(actual.map_err(anyhow::Error::msg)?, expected, format)
+                .with_context(|| case.name.clone())?;
+            accepted += 1;
+            continue;
+        }
         if let Some(restriction) = &case.restriction {
             if let Some(error) = molfile_restrictions::rejection_difference(
                 restriction,
@@ -803,7 +814,7 @@ fn assert_response_matches_contract(
 ) -> TestResult {
     let source = source.map(serde_json::to_value).transpose()?;
     let mut actual = serde_json::to_value(actual)?;
-    let mut expected = reference_response::expected(expected)?;
+    let mut expected = reference_response::for_request(expected, operation, format)?;
     // The Python reference has no display formula or mass percentages.
     for side in [&mut actual, &mut expected] {
         if let Some(analysis) = side

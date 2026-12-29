@@ -11,6 +11,7 @@ from rdkit.Chem import rdChemReactions
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import support.frozen_radicals  # noqa: F401  (before check_supported is imported)
+from support.coordination_import import expected_import
 
 from engine import reactions
 from engine.worker import analyze, check_supported, from_document, handle, to_document
@@ -222,6 +223,7 @@ if __name__ == "__main__":
             failure = None
         except (ValueError, RuntimeError, KeyError, AttributeError, OverflowError) as error:
             expected, failure = None, str(error)
+        expected = expected_import(text, "rsmi", expected, failure)
         print(
             json.dumps(
                 dict(

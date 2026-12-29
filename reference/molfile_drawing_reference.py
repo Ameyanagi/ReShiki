@@ -4,6 +4,7 @@ import json
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 from rdkit import Chem, RDLogger, rdBase
 from rdkit.Chem import rdCIPLabeler
@@ -11,7 +12,7 @@ from rdkit.Chem import rdCIPLabeler
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import support.frozen_radicals  # noqa: F401  (before check_supported is imported)
 
-from engine.worker import to_document  # Retained original drawing converter.
+from engine import worker
 
 if TYPE_CHECKING or __package__:
     from .molfile_generic_reference import (
@@ -22,6 +23,7 @@ if TYPE_CHECKING or __package__:
     from .molfile_import_reference import cases, read
     from .molfile_restrictions_reference import generic_restriction
     from .perception_reference import snapshot
+    from .support.coordination import COORDINATION_STEREO_VERSION, configuration
     from .support.cx_stereo_groups import query_renumbering, unwrapped_collision
 else:
     from molfile_generic_reference import (
@@ -32,10 +34,45 @@ else:
     from molfile_import_reference import cases, read
     from molfile_restrictions_reference import generic_restriction
     from perception_reference import snapshot
+    from support.coordination import COORDINATION_STEREO_VERSION, configuration
     from support.cx_stereo_groups import query_renumbering, unwrapped_collision
 
 # ReShiki keeps RDKit's legacy ring symmetrization; child processes inherit it.
 Chem.SetUseLegacyRingFinding(True)
+
+
+def drawing_document(original):
+    """Let the frozen converter draw RDKit's fully assigned 3D centers."""
+    if not original.GetConformer().Is3D():
+        return worker.to_document(original)
+    sites = {
+        atom.GetIdx(): assignment
+        for atom in original.GetAtoms()
+        if (assignment := configuration(atom))
+    }
+    if not sites:
+        return worker.to_document(original)
+    check = worker.check_supported
+
+    def supported(mol):
+        # Lift only this tag refusal on a copy. Keep the actual 3D molecule
+        # intact for Kekulization, wedging, CIP and the ordered ligand IDs.
+        copy = Chem.RWMol(mol)
+        for idx in sites:
+            copy.GetAtomWithIdx(idx).SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+        check(copy)
+
+    with patch.object(worker, "check_supported", supported):
+        document = worker.to_document(original)
+    document["version"] = COORDINATION_STEREO_VERSION
+    for idx, (symbol, permutation) in sites.items():
+        stereo = document["atoms"][idx]["stereo"]
+        assert stereo["winding"] == "ccw"  # Frozen non-CW fallback.
+        assert stereo["neighbors"] == [
+            atom.GetIdx() + 1 for atom in original.GetAtomWithIdx(idx).GetNeighbors()
+        ]
+        stereo["winding"] = f"{symbol}{permutation}"
+    return document
 
 
 def emit(name, text):
@@ -64,7 +101,7 @@ def emit(name, text):
                 for b in work.GetBonds()
             ],
         )
-        document = to_document(original)
+        document = drawing_document(original)
     except (ValueError, RuntimeError, KeyError, OverflowError) as error:
         expected, failure = None, str(error)
     restriction = generic_restriction(text, original=expected is not None)
