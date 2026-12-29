@@ -52,6 +52,10 @@ fn xtb_credit() -> Element<'static, Message> {
     .into()
 }
 
+/// The "ReShiki Lite downloads" heading in the newest stable release's notes.
+const LITE_DOWNLOADS: &str =
+    "https://github.com/Ameyanagi/ReShiki/releases/latest#reshiki-lite-downloads";
+
 #[derive(Debug, Clone)]
 pub enum Action {
     Show(bool),
@@ -219,6 +223,14 @@ impl State {
             "{} {version} ({tag}, {platform} {architecture})",
             crate::branding::NAME
         )
+    }
+    /// About's release link. Lite goes straight to the page with its archives.
+    fn release_link() -> (&'static str, Action) {
+        if crate::branding::LITE {
+            ("Download Lite ↗", Action::OpenAboutLink(LITE_DOWNLOADS))
+        } else {
+            ("Release notes ↗", Action::Download)
+        }
     }
     pub fn subscription(&self) -> Subscription<Message> {
         if crate::branding::LITE {
@@ -656,7 +668,7 @@ impl App {
         } else {
             let summary: Element<'_, Message> = if crate::branding::LITE {
                 text(state.error().unwrap_or(
-                    "ReShiki Lite updates manually. Releases lists downloads for full ReShiki.",
+                    "To update manually, download the Lite archive for your computer and replace the app or folder.",
                 ))
                 .size(14)
                 .into()
@@ -695,11 +707,7 @@ impl App {
                 }
                 None => star.into(),
             };
-            let notes_label = if crate::branding::LITE {
-                "Releases ↗"
-            } else {
-                "Release notes ↗"
-            };
+            let (notes_label, notes_action) = State::release_link();
             let settings_label = if crate::branding::LITE {
                 "Settings…"
             } else {
@@ -710,7 +718,7 @@ impl App {
                 summary,
                 super::workspace::horizontal_line(),
                 row![
-                    link("updates-notes", notes_label, Action::Download),
+                    link("updates-notes", notes_label, notes_action),
                     star,
                     website,
                     license

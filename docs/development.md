@@ -46,7 +46,10 @@ uv run --no-project python scripts/build_lite.py
 ```
 
 The script writes a portable archive and its SHA-256 checksum to `dist/`.
-Use `--output DIR` to choose a different folder. Extract the archive and open
+Use `--output DIR` to choose a different folder. The stable release workflow
+runs this script separately from Full on each of the six desktop targets.
+It passes `--target` with the runner's Rust target triple and tests the extracted
+archive on that system. Extract the archive and open
 **ReShiki Lite.app** on macOS or run `reshiki-lite` (`reshiki-lite.exe` on
 Windows). The Mac app has a local ad hoc signature.
 

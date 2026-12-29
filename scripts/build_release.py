@@ -21,7 +21,7 @@ import zipfile
 from concurrent.futures import Future
 from pathlib import Path
 
-from build_inchi_helper import RELEASE_TARGETS
+from build_inchi_helper import INCHI_VERSION, RELEASE_TARGETS
 from check_agent_dependencies import AXTB_LICENSE, AXTB_SOURCE, axtb_fork, axtb_locked_source
 from check_agent_dependencies import verify as verify_agent_dependencies
 from check_runtime_dependencies import (
@@ -83,6 +83,15 @@ def release_platform(target):
         return RELEASE_TARGETS[target]
     except KeyError as error:
         raise ValueError(f"Unsupported release target: {target}") from error
+
+
+def native_release_platform(target):
+    system, arch = release_platform(target)
+    if {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}.get(platform.system()) != system:
+        raise ValueError(
+            "Build and verify a release on a runner with the matching operating system"
+        )
+    return system, arch
 
 
 def host_target():
@@ -837,7 +846,46 @@ def archive(folder, output):
     return output
 
 
-def verify_archive(archive_path, signed=False):
+def verify_lite_metadata(metadata, folder, archive_path, *, signed):
+    system, arch = native_release_platform(metadata["rust_target"])
+    package_version = version()
+    name = f"reshiki-lite-{package_version}-{system}-{arch}"
+    extension = ".tar.gz" if system == "linux" else ".zip"
+    if (
+        metadata.get("edition") != "lite"
+        or metadata["version"] != package_version
+        or metadata["platform"] != system
+        or metadata["architecture"] != arch
+        or metadata["signed"] is not signed
+        or metadata["notarized"] is not (signed and system == "macos")
+        or metadata["xtb"]["included"] is not False
+        or metadata["inchi"]["version"] != INCHI_VERSION
+        or folder.name != name
+        or archive_path.name != name + extension
+    ):
+        raise ValueError("Expected the matching ReShiki Lite archive and build metadata")
+
+
+def verify_lite_binary(binary, metadata):
+    identity = run([binary, "--version"], capture_output=True, text=True, timeout=15).stdout
+    if identity.splitlines()[:1] != [f"reshiki-lite {metadata['version']}"]:
+        raise ValueError("Expected the Lite edition and the current package version")
+    verify_inchi_worker(binary, metadata["inchi"]["version"])
+    verify_xtb_worker(binary, metadata)
+    name = run(
+        [binary, "--cli", "name", "--smiles", "CCC#N"], capture_output=True, text=True, timeout=120
+    ).stdout
+    if name.strip() != "propanenitrile":
+        raise ValueError("Packaged Lite naming worker did not return propanenitrile")
+    for flag, status in (("--geometry-worker", 1), ("--mcp", 2)):
+        result = subprocess.run(
+            [binary, flag], input="", capture_output=True, text=True, timeout=15
+        )
+        if result.returncode != status or result.stdout or "full ReShiki" not in result.stderr:
+            raise ValueError(f"Expected ReShiki Lite to reject {flag}")
+
+
+def verify_archive(archive_path, signed=False, *, lite=False):
     with tempfile.TemporaryDirectory(prefix="ReShiki package check ") as temporary:
         extracted = Path(temporary)
         if platform.system() == "Darwin":
@@ -853,24 +901,33 @@ def verify_archive(archive_path, signed=False):
             raise ValueError("Expected one application directory")
         folder = folders[0]
         metadata = json.loads((folder / "build.json").read_text(encoding="utf-8"))
+        if lite:
+            verify_lite_metadata(metadata, folder, archive_path, signed=signed)
+        elif metadata.get("edition", "full") != "full":
+            raise ValueError("Expected a Full release archive")
+        executable = "reshiki-lite" if lite else "reshiki"
         if platform.system() == "Darwin":
-            app = folder / "ReShiki.app"
-            binary = app / "Contents/MacOS/reshiki"
+            app = folder / ("ReShiki Lite.app" if lite else "ReShiki.app")
+            binary = app / "Contents/MacOS" / executable
             run(["codesign", "--verify", "--deep", "--strict", app])
             if signed:
                 from sign_macos import verify_app
 
                 verify_app(app)
         else:
-            binary = folder / ("reshiki.exe" if metadata["platform"] == "windows" else "reshiki")
+            binary = folder / (executable + (".exe" if metadata["platform"] == "windows" else ""))
         verify_binary(binary, metadata["platform"], metadata["architecture"])
-        verify_inchi_worker(binary, metadata["inchi"]["version"])
-        verify_xtb_worker(binary, metadata)
-        verify_xtb_cli(binary, metadata)
         verify_single_executable(binary, folder)
+        if lite:
+            verify_lite_binary(binary, metadata)
+        else:
+            verify_inchi_worker(binary, metadata["inchi"]["version"])
+            verify_xtb_worker(binary, metadata)
+            verify_xtb_cli(binary, metadata)
         verify_runtime(binary, folder)
-        verify_agent_api(binary, folder, quarantine=signed and platform.system() == "Darwin")
-        verify_geometry_worker(binary, metadata["geometry"]["version"], signed=signed)
+        if not lite:
+            verify_agent_api(binary, folder, quarantine=signed and platform.system() == "Darwin")
+            verify_geometry_worker(binary, metadata["geometry"]["version"], signed=signed)
         if platform.system() == "Darwin":
             verify_macos_workers(binary)
             run(["codesign", "--verify", "--deep", "--strict", app])
@@ -899,12 +956,8 @@ def main():
     if args.sign and platform.system() != "Darwin":
         raise ValueError("Developer ID signing requires macOS")
     target = args.target or host_target()
-    system, arch = release_platform(target)
+    system, arch = native_release_platform(target)
     features = ("xtb",) if system in XTB_SYSTEMS else ()
-    if {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}.get(platform.system()) != system:
-        raise ValueError(
-            "Build and verify a release on a runner with the matching operating system"
-        )
     package_version = version()
     name = f"reshiki-{package_version}-{system}-{arch}"
     # Keep dependency notices outside Cargo's target tree: rust-cache treats
@@ -949,7 +1002,7 @@ def main():
         symbols = build / "reshiki.debug"
         run(["objcopy", "--only-keep-debug", build / binary_name, symbols])
         run(["objcopy", "--strip-all", f"--add-gnu-debuglink={symbols}", folder / binary_name])
-    from build_inchi_helper import INCHI_VERSION, dependency
+    from build_inchi_helper import dependency
     from geometry_source import verify as geometry_metadata
 
     metadata = dict(

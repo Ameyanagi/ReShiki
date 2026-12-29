@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 import build_release as release
-from build_inchi_helper import INCHI_VERSION
+from build_inchi_helper import INCHI_VERSION, dependency
 
 COMMAND = ("-p", "reshiki-lite", "--bin", "reshiki-lite", "--locked", "--no-default-features")
 COMMAND += ("--features", "desktop-lite", "--message-format=json-render-diagnostics")
@@ -82,6 +83,7 @@ def lite_archive(folder: Path, output_dir: Path, archive_format: str) -> Path:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=release.ROOT / "dist")
+    parser.add_argument("--target", choices=sorted(release.RELEASE_TARGETS))
     parser.add_argument(
         "--format",
         action="append",
@@ -92,27 +94,32 @@ def main():
         "--check", action="store_true", help="Lint the isolated package without building an archive"
     )
     args = parser.parse_args()
+    target_args = ("--target", args.target) if args.target else ()
     if args.check:
         # Lint the compressed model paths in the same Cargo invocation. Clippy
         # otherwise checks only the Lite target, leaving its dependencies out.
         _, packages = cargo(
-            "clippy", *COMMAND, "-p", "reshiki-model", "--lib", "--", "-D", "warnings"
+            "clippy", *COMMAND, *target_args, "-p", "reshiki-model", "--lib", "--", "-D", "warnings"
         )
         print(f"ReShiki Lite passed with {len(packages)} packages and no Full-only components.")
         return
-    target = release.host_target()
-    system, arch = release.release_platform(target)
+    tag = os.environ.get("RELEASE_TAG")
+    if tag:
+        release.check_tag(tag)
+    target = args.target or release.host_target()
+    system, arch = release.native_release_platform(target)
     formats = dict.fromkeys(args.format or ["portable"])
     if "dmg" in formats and system != "macos":
         parser.error("--format dmg requires macOS")
     executable, packages = cargo(
-        "build", *COMMAND, "--profile", "lite", *release.packaging_jobs(target)
+        "build", *COMMAND, "--profile", "lite", *target_args, *release.packaging_jobs(target)
     )
     if executable is None:
         raise ValueError("Cargo did not link the ReShiki Lite executable")
     source = Path(executable)
     release.verify_binary(source, system, arch)
-    name = f"reshiki-lite-{release.version()}-{system}-{arch}"
+    package_version = release.version()
+    name = f"reshiki-lite-{package_version}-{system}-{arch}"
     with tempfile.TemporaryDirectory(prefix="ReShiki Lite ") as staging:
         folder = Path(staging) / name
         folder.mkdir()
@@ -126,17 +133,46 @@ def main():
             binary = folder / ("reshiki-lite.exe" if system == "windows" else "reshiki-lite")
         shutil.copy2(source, binary)
         release.notices(resources / "Licenses", packages=packages)
+        metadata = dict(
+            edition="lite",
+            version=package_version,
+            release_tag=tag,
+            platform=system,
+            architecture=arch,
+            rust_target=target,
+            inchi=dict(
+                version=INCHI_VERSION, dependency=dependency(release.ROOT), runtime="self-process"
+            ),
+            xtb=dict(included=False),
+            signed=False,
+            notarized=False,
+            commit=os.environ.get("GITHUB_SHA", "local"),
+        )
+        (folder / "build.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+        if system == "macos":
+            instructions = "Copy ReShiki Lite.app to Applications and open it."
+        elif system == "windows":
+            instructions = "Keep the extracted folder together and open reshiki-lite.exe."
+            if arch == "arm64":
+                instructions += "\nWindows 11 on ARM is required. The application is native ARM64."
+        else:
+            instructions = "Keep the extracted folder together and run ./reshiki-lite."
+        (folder / "README.txt").write_text(
+            f"ReShiki Lite — 2D molecular drawing\n\n{instructions}\n"
+            "Documentation: https://reshiki.com/\n"
+            "This build has no publisher signature.\n",
+            encoding="utf-8",
+        )
         if system == "macos":
             release.run(["codesign", "--force", "--sign", "-", app])
             release.run(["codesign", "--verify", "--strict", app])
-        version = release.run([binary, "--version"], capture_output=True, text=True).stdout
-        if version.splitlines()[:1] != [f"reshiki-lite {release.version()}"]:
-            raise ValueError("Expected the Lite edition and the current package version")
-        release.verify_xtb_worker(binary, {"xtb": {"included": False}})
-        release.verify_inchi_worker(binary, INCHI_VERSION)
+        if "portable" not in formats:
+            release.verify_lite_binary(binary, metadata)
         print(f"ReShiki Lite executable {binary.stat().st_size:,} bytes")
         for archive_format in formats:
             output = lite_archive(folder, args.output, archive_format)
+            if archive_format == "portable":
+                release.verify_archive(output, lite=True)
             release.checksum(output)
             print(f"{output} ({output.stat().st_size:,} bytes)")
 

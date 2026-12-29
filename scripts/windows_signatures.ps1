@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$Path,
     [Parameter(Mandatory = $true)][ValidateSet('test-signing', 'release-signing')][string]$Policy,
     [Parameter(Mandatory = $true)][ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$CertificateSha256,
-    [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$ProductVersion
+    [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$ProductVersion,
+    [switch]$Lite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -97,7 +98,8 @@ function Open-TestRootStore {
 }
 
 function Invoke-SignatureVerification(
-    [string]$LiteralPath, [string]$SigningPolicy, [string]$ExpectedSha256, [string]$ExpectedVersion
+    [string]$LiteralPath, [string]$SigningPolicy, [string]$ExpectedSha256, [string]$ExpectedVersion,
+    [switch]$Lite
 ) {
     if (-not (Test-WindowsHost)) { throw 'Authenticode verification requires Windows.' }
     $SigningPolicy = $SigningPolicy.ToLowerInvariant()
@@ -115,7 +117,8 @@ function Invoke-SignatureVerification(
     $signature = Get-EmbeddedSignature $LiteralPath
     Assert-SignatureIdentity $signature $ExpectedSha256
     $metadata = Get-TargetVersionInfo $LiteralPath
-    if ($metadata.ProductName -cne 'ReShiki' -or
+    $expectedProduct = if ($Lite) { 'ReShiki Lite' } else { 'ReShiki' }
+    if ($metadata.ProductName -cne $expectedProduct -or
         $metadata.ProductVersion -cne $ExpectedVersion -or
         $metadata.FileVersion -cne $ExpectedVersion) {
         throw 'Windows ProductName, ProductVersion, or FileVersion does not match the release identity.'
@@ -167,5 +170,5 @@ function Invoke-SignatureVerification(
 }
 
 Invoke-SignatureVerification -LiteralPath $Path -SigningPolicy $Policy `
-    -ExpectedSha256 $CertificateSha256 -ExpectedVersion $ProductVersion |
+    -ExpectedSha256 $CertificateSha256 -ExpectedVersion $ProductVersion -Lite:$Lite |
     ConvertTo-Json -Depth 4 -Compress

@@ -251,7 +251,7 @@ jobs:
     timeout-minutes: ${{ startsWith(matrix.artifact, 'macos') && 180 || startsWith(matrix.artifact, 'windows') && 150 || 100 }}
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &desktop_targets
         # Nightlies skip Intel macOS, whose build kept reaching the time limit;
         # stable and manual release runs build all six. `exclude` cannot remove
         # an `include` row, so the list is assembled here.
@@ -291,7 +291,8 @@ jobs:
       CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"
     steps:
       - *actions_runtime
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &desktop_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Native tests also read the Markdown API guides and website example/theme data.
         with:
           sparse-checkout-cone-mode: false
@@ -323,19 +324,23 @@ jobs:
             /website/public/colors/
             /website/public/examples/
             /website/src/data/
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - &desktop_python
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "0.13.5"
           python-version: ${{ matrix.python }}
       - *stamp_nightly_version
-      - name: Install Linux libraries
+      - &desktop_linux
+        name: Install Linux libraries
         if: matrix.artifact == 'linux-arm64'
         run: sudo apt-get update && sudo apt-get install -y binutils libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libfontconfig1-dev libudev-dev
-      - run: rustup toolchain install 1.99.1 --profile minimal --target ${{ matrix.target }}
+      - &desktop_rust
+        run: rustup toolchain install 1.99.1 --profile minimal --target ${{ matrix.target }}
       - run: rustup default 1.99.1
       # No build cache: the six nightly release caches (3.7 GB) pushed the
       # repository over GitHub's 10 GB limit and evicted the pull request caches.
-      - name: Select the native Windows compiler
+      - &desktop_msvc
+        name: Select the native Windows compiler
         if: runner.os == 'Windows'
         uses: ./.github/actions/setup-msvc
         with:
@@ -451,9 +456,49 @@ jobs:
           name: unsigned-${{ matrix.artifact }}
           path: dist/releases/*
           if-no-files-found: error
+  build_lite:
+    # A separate Cargo invocation keeps Full's GPU and engine features out of Lite.
+    needs: [validate, images]
+    if: inputs.nightly != true
+    strategy:
+      fail-fast: false
+      matrix: *desktop_targets
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: read
+    container: ${{ matrix.artifact == 'linux-x64' && needs.images.outputs.jammy || '' }}
+    defaults:
+      run:
+        shell: ${{ startsWith(matrix.os, 'windows') && 'pwsh' || 'bash -e {0}' }}
+    env:
+      RUSTFLAGS: ${{ endsWith(matrix.target, '-pc-windows-msvc') && '-C target-feature=+crt-static' || '' }}
+      CARGO_PROFILE_LITE_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}
+    steps:
+      - *actions_runtime
+      - *desktop_checkout
+      - *desktop_python
+      - *desktop_linux
+      - *desktop_rust
+      - run: rustup default 1.99.1
+      - *desktop_msvc
+      - name: Build and verify the standalone Lite archive
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: uv run --no-project --isolated --python 3.12.15 python scripts/build_lite.py --target ${{ matrix.target }} --output dist/releases
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: unsigned-${{ matrix.artifact }}-lite
+          path: dist/releases/*
+          if-no-files-found: error
   sign:
-    needs: [validate, build]
-    if: ${{ github.event_name == 'push' || inputs.sign_macos || (inputs.nightly && github.ref == 'refs/heads/main') }}
+    needs: [validate, build, build_lite]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success'
+          && (inputs.nightly || needs.build_lite.result == 'success')
+          && (github.event_name == 'push' || inputs.sign_macos || (inputs.nightly && github.ref == 'refs/heads/main')) }}
     environment: macos-signing
     timeout-minutes: 75
     strategy:
@@ -464,7 +509,9 @@ jobs:
           ${{ fromJSON(format('[{0}{1}]', '
           {"os": "macos-15", "artifact": "macos-arm64"}
           ', inputs.nightly != true && ',
-          {"os": "macos-15-intel", "artifact": "macos-x64"}
+          {"os": "macos-15-intel", "artifact": "macos-x64"},
+          {"os": "macos-15", "artifact": "macos-arm64-lite", "lite": true},
+          {"os": "macos-15-intel", "artifact": "macos-x64-lite", "lite": true}
           ' || '')) }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -491,15 +538,18 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
-        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_release.py
+        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_release.py ${{ matrix.lite && '--lite' || '' }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: signed-${{ matrix.artifact }}
           path: dist/releases/*
           if-no-files-found: error
   sign_windows:
-    needs: [validate, build]
-    if: needs.validate.outputs.windows_signing_enabled == 'true'
+    needs: [validate, build, build_lite]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success'
+          && (inputs.nightly || needs.build_lite.result == 'success')
+          && needs.validate.outputs.windows_signing_enabled == 'true' }}
     environment: windows-signing
     # Two sequential signing requests may each require manual approval.
     timeout-minutes: 150
@@ -509,11 +559,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-2022
-            architecture: x64
-          - os: windows-11-arm
-            architecture: arm64
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]', '
+          {"os": "windows-2022", "architecture": "x64", "artifact": "windows-x64"},
+          {"os": "windows-11-arm", "architecture": "arm64", "artifact": "windows-arm64"}
+          ', inputs.nightly != true && ',
+          {"os": "windows-2022", "architecture": "x64", "artifact": "windows-x64-lite", "lite": true},
+          {"os": "windows-11-arm", "architecture": "arm64", "artifact": "windows-arm64-lite", "lite": true}
+          ' || '')) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -553,17 +606,17 @@ jobs:
           "CERTIFICATE_SHA256=$certificate" >> $env:GITHUB_ENV
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: unsigned-windows-${{ matrix.architecture }}
+          name: unsigned-${{ matrix.artifact }}
           path: unsigned
       - name: Verify and stage the qualified application
         id: prepare
-        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py prepare --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
-      # upload-artifact wraps only reshiki.exe in the ZIP expected by windows-app.
+        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py prepare ${{ matrix.lite && '--lite' || '' }} --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
+      # Each request contains one executable with an edition-specific product name.
       - name: Upload the application signing input
         id: app-input
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: signing-input-windows-app-${{ matrix.architecture }}-attempt-${{ github.run_attempt }}
+          name: signing-input-${{ matrix.artifact }}-app-attempt-${{ github.run_attempt }}
           path: signing-input/app/
           if-no-files-found: error
           compression-level: 0
@@ -575,7 +628,7 @@ jobs:
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ReShiki' }}
           signing-policy-slug: ${{ needs.validate.outputs.windows_signing_policy }}
-          artifact-configuration-slug: windows-app
+          artifact-configuration-slug: ${{ matrix.lite && 'windows-lite-app' || 'windows-app' }}
           github-artifact-id: ${{ steps.app-input.outputs.artifact-id }}
           parameters: |
             version: ${{ toJSON(steps.prepare.outputs.version) }}
@@ -583,6 +636,7 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed-app
       - name: Install pinned Windows installer compiler
+        if: matrix.lite != true
         run: |
           $compilerInstaller = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
           Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $compilerInstaller
@@ -591,9 +645,10 @@ jobs:
           $installerProcess = Start-Process $compilerInstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=`"$compilerDir`"") -Wait -PassThru
           if ($installerProcess.ExitCode -ne 0) { throw 'Inno Setup installation failed' }
           "RESHIKI_ISCC=$compilerDir\ISCC.exe" >> $env:GITHUB_ENV
-      - name: Verify the signed application and package it into the installer
-        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py package --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
+      - name: Verify the signed application and package the portable archive
+        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py package ${{ matrix.lite && '--lite' || '' }} --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
       - name: Upload the installer signing input
+        if: matrix.lite != true
         id: installer-input
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -603,6 +658,7 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Sign the installer with SignPath
+        if: matrix.lite != true
         uses: SignPath/github-action-submit-signing-request@f6d04783b4569d051e0c80105fe66e82819d0092 # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -618,19 +674,21 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed-installer
       - name: Verify both signatures, smoke test the installer, and checksum final packages
+        if: matrix.lite != true
         run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py verify --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           # Test certificates are never eligible for a release download.
-          name: ${{ needs.validate.outputs.windows_signing_policy == 'test-signing' && 'test-signed' || 'signed' }}-windows-${{ matrix.architecture }}
+          name: ${{ needs.validate.outputs.windows_signing_policy == 'test-signing' && 'test-signed' || 'signed' }}-${{ matrix.artifact }}
           path: dist/releases/*
           if-no-files-found: error
   publish:
-    needs: [validate, build, source, sign, sign_windows, reference]
+    needs: [validate, build, build_lite, source, sign, sign_windows, reference]
     if: >-
       ${{ always() && github.event_name == 'push'
           && needs.validate.result == 'success'
           && needs.build.result == 'success'
+          && needs.build_lite.result == 'success'
           && needs.source.result == 'success'
           && needs.sign.result == 'success'
           && needs.reference.result == 'success'
@@ -661,21 +719,14 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: needs.validate.outputs.windows_signing_enabled != 'true'
         with:
-          name: unsigned-windows-x64
+          pattern: unsigned-windows-*
           path: release
+          merge-multiple: true
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: unsigned-linux-x64
+          pattern: unsigned-linux-*
           path: release
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: needs.validate.outputs.windows_signing_enabled != 'true'
-        with:
-          name: unsigned-windows-arm64
-          path: release
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: unsigned-linux-arm64
-          path: release
+          merge-multiple: true
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: source-archive

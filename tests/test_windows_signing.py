@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import sign_windows_release as signing
+from build_inchi_helper import INCHI_VERSION
 
 
 def pe_fixture(architecture="x64"):
@@ -50,21 +52,25 @@ class WindowsSigningTests(unittest.TestCase):
             "version": "1.2.3",
             "platform": "windows",
             "architecture": "x64",
+            "rust_target": "x86_64-pc-windows-msvc",
+            "inchi": {"version": INCHI_VERSION},
             "commit": "qualified-commit",
             "signed": False,
             "notarized": False,
         }
         self.addCleanup(patch.stopall)
         patch.object(signing, "version", return_value="1.2.3").start()
+        patch("build_release.version", return_value="1.2.3").start()
+        patch("build_release.platform.system", return_value="Windows").start()
         patch.dict(os.environ, {"GITHUB_SHA": "qualified-commit"}).start()
 
-    def qualified(self, *, extra=None, metadata=None):
+    def qualified(self, *, extra=None, metadata=None, binary="reshiki.exe"):
         unsigned = self.root / "unsigned"
         unsigned.mkdir(exist_ok=True)
         source = unsigned / f"{self.stem}.zip"
         with zipfile.ZipFile(source, "w") as archive:
             archive.writestr(f"{self.stem}/build.json", json.dumps(metadata or self.metadata))
-            archive.writestr(f"{self.stem}/reshiki.exe", pe_fixture())
+            archive.writestr(f"{self.stem}/{binary}", pe_fixture(self.metadata["architecture"]))
             archive.writestr(f"{self.stem}/README.txt", "This build has no publisher signature.\n")
             if extra:
                 archive.writestr(extra, "unexpected file")
@@ -76,8 +82,6 @@ class WindowsSigningTests(unittest.TestCase):
             with self.subTest(failure=failure):
                 for path in (self.root / "windows-signing", self.root / "signing-input"):
                     if path.exists():
-                        import shutil
-
                         shutil.rmtree(path)
                 metadata = dict(self.metadata)
                 if failure in {"commit", "architecture"}:
@@ -98,6 +102,19 @@ class WindowsSigningTests(unittest.TestCase):
                 self.assertFalse((self.root / "signing-input/app/reshiki.exe").exists())
                 self.assertFalse((self.root / "escape").exists())
 
+    def test_lite_staging_requires_its_own_edition_without_xtb(self):
+        self.stem = "reshiki-lite-1.2.3-windows-x64"
+        for fields in (
+            {"xtb": {"included": False}},
+            {"edition": "lite", "xtb": {"included": True}},
+        ):
+            with self.subTest(fields=fields):
+                self.qualified(metadata={**self.metadata, **fields}, binary="reshiki-lite.exe")
+                with self.assertRaisesRegex(ValueError, "Lite"):
+                    signing.prepare(self.root, "x64", "test-signing", self.pin, lite=True)
+                self.assertFalse((self.root / "signing-input").exists())
+                shutil.rmtree(self.root / "windows-signing")
+
     def test_signing_only_changes_authenticode_fields_and_appends_the_certificate(self):
         unsigned = self.root / "unsigned.exe"
         signed = self.root / "signed.exe"
@@ -116,6 +133,59 @@ class WindowsSigningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             signing.verify_signature_only_change(unsigned, signed)
 
+    def test_lite_signs_only_the_portable_app_and_preserves_evidence(self):
+        self.stem = "reshiki-lite-1.2.3-windows-arm64"
+        self.metadata.update(
+            architecture="arm64",
+            rust_target="aarch64-pc-windows-msvc",
+            edition="lite",
+            xtb={"included": False},
+        )
+        source = self.qualified(binary="reshiki-lite.exe")
+        settings = (self.root, "arm64", "release-signing", self.pin)
+        with self.assertRaisesRegex(ValueError, "portable archive"):
+            signing.prepare(*settings)
+        signing.prepare(*settings, lite=True)
+        staged = self.root / "signing-input/app/reshiki-lite.exe"
+        self.assertEqual(staged.read_bytes(), pe_fixture("arm64"))
+        with self.assertRaisesRegex(ValueError, "staging identity"):
+            signing.package(*settings)
+        app = self.root / "signed-app/reshiki-lite.exe"
+        app.parent.mkdir()
+        app.write_bytes(append_signature(pe_fixture("arm64")))
+        evidence = {
+            "certificate_sha256": self.pin,
+            "file_sha256": signing.digest(app),
+            "timestamp_subject": "Timestamp fixture",
+            "policy": "release-signing",
+        }
+        with (
+            patch.object(signing, "run") as run,
+            patch("build_release.platform.system", return_value="Windows"),
+            patch.object(signing, "verify_archive") as verify_archive,
+            patch.object(signing, "build_installer") as installer,
+        ):
+            run.return_value.stdout = json.dumps(evidence)
+            portable = signing.package(*settings, lite=True)
+        self.assertIn("-Lite", run.call_args.args[0])
+        installer.assert_not_called()
+        self.assertEqual(portable, self.root / "dist/releases" / source.name)
+        verify_archive.assert_called_once_with(portable, signed=True, lite=True)
+        with zipfile.ZipFile(portable) as archive:
+            self.assertEqual(archive.read(f"{self.stem}/reshiki-lite.exe"), app.read_bytes())
+            self.assertIn(b"signed with SignPath", archive.read(f"{self.stem}/README.txt"))
+            metadata = json.loads(archive.read(f"{self.stem}/build.json"))
+        self.assertTrue(metadata["signed"])
+        self.assertFalse(metadata["notarized"])
+        self.assertEqual(metadata["edition"], "lite")
+        self.assertEqual(metadata["unsigned_sha256"], signing.digest(source))
+        self.assertTrue(metadata["signing"]["publicly_trusted"])
+        self.assertEqual(metadata["signing"]["application"], evidence)
+        self.assertEqual(
+            Path(str(portable) + ".sha256").read_text(),
+            f"{signing.digest(portable)}  {portable.name}\n",
+        )
+
     def test_signed_app_is_installed_and_final_bytes_are_checked_before_checksums(self):
         source = self.qualified()
         state = signing.prepare(self.root, "x64", "test-signing", self.pin)
@@ -125,7 +195,8 @@ class WindowsSigningTests(unittest.TestCase):
         app.write_bytes(append_signature(pe_fixture()))
         events = []
 
-        def verify_signature(path, policy, certificate, version):
+        def verify_signature(path, policy, certificate, version, *, lite=False):
+            self.assertFalse(lite)
             events.append("verify-signature")
             return {
                 "certificate_sha256": certificate,

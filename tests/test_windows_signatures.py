@@ -62,7 +62,7 @@ if (-not ('ReShiki.SignatureCertificate' -as [type])) { throw 'Native helper did
         )
         run_powershell(command)
 
-    def scenario(self, case, policy="test-signing", hosted=True):
+    def scenario(self, case, policy="test-signing", hosted=True, *, lite=False):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary) / "fixture [literal].exe"
             target.write_bytes(b"inert artifact fixture")
@@ -82,7 +82,8 @@ function Test-SelfSignedCertificate {{
 }}
 function Get-TargetVersionInfo {{
     [pscustomobject]@{{
-        ProductName = $(if ($case -eq 'wrong-product') {{ 'Other product' }} else {{ 'ReShiki' }})
+        ProductName = $(if ($case -eq 'wrong-product') {{ 'Other product' }}
+            elseif ($case -eq 'lite') {{ 'ReShiki Lite' }} else {{ 'ReShiki' }})
         ProductVersion = $(if ($case -eq 'wrong-version') {{ '1.2.3' }} else {{ {ps_string(VERSION)} }})
         FileVersion = $(if ($case -eq 'wrong-file-version') {{ '1.2.3' }} else {{ {ps_string(VERSION)} }})
     }}
@@ -128,7 +129,7 @@ $result = $null
 $errorMessage = $null
 try {{
     $result = Invoke-SignatureVerification -LiteralPath {ps_string(target)} -SigningPolicy {ps_string(policy)} `
-        -ExpectedSha256 $pin -ExpectedVersion {ps_string(VERSION)}
+        -ExpectedSha256 $pin -ExpectedVersion {ps_string(VERSION)} {"-Lite" if lite else ""}
 }}
 catch {{ $errorMessage = $_.Exception.Message }}
 @{{ result = $result; error = $errorMessage; events = @($global:events); trusted = $global:trusted }} |
@@ -158,6 +159,16 @@ catch {{ $errorMessage = $_.Exception.Message }}
         self.assertIsNone(release["error"])
         self.assertEqual(release["events"], [])
         self.assertEqual(release["result"]["policy"], "release-signing")
+
+    def test_product_name_must_match_the_selected_edition(self):
+        result = self.scenario("lite", policy="release-signing", lite=True)
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["result"]["certificate_sha256"], PIN)
+        for case, lite in (("lite", False), ("valid", True)):
+            with self.subTest(case=case, lite=lite):
+                result = self.scenario(case, lite=lite)
+                self.assertIn("release identity", result["error"])
+                self.assertEqual(result["events"], [])
 
     def test_identity_metadata_timestamp_and_host_guards_precede_trust(self):
         for case in (
