@@ -34,7 +34,10 @@ from build_release import (
     notices,
     numeric_version,
     release_platform,
+    verify_archive,
     verify_binary,
+    verify_lite_binary,
+    verify_lite_metadata,
     version,
 )
 from check_agent_dependencies import AXTB_LICENSE, AXTB_SOURCE, axtb_locked_source
@@ -84,6 +87,113 @@ class ReleaseTests(unittest.TestCase):
                         self.assertNotIn("--jobs", command)
                     else:
                         self.assertEqual(command[command.index("--jobs") + 1], "2")
+
+    def test_lite_windows_arm_build_verifies_the_extracted_application(self):
+        target = "aarch64-pc-windows-msvc"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "reshiki-lite.exe"
+            source.write_bytes(b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0\x64\xaa")
+            name = f"reshiki-lite-{version()}-windows-arm64"
+            archive_path = root / f"{name}.zip"
+            tag = "v" + version()
+            with (
+                patch("sys.argv", ["lite", "--target", target, "--output", str(root)]),
+                patch.dict(os.environ, {"RELEASE_TAG": tag, "GITHUB_SHA": "qualified-commit"}),
+                patch("build_release.platform.system", return_value="Windows"),
+                patch("build_lite.cargo", return_value=(str(source), {"lite"})) as cargo,
+                patch("build_release.notices"),
+                patch("build_release.verify_geometry_dependencies") as dependencies,
+                patch("build_release.verify_lite_binary") as check,
+                patch("build_release.verify_runtime") as runtime,
+                patch("build_release.verify_agent_api") as agent,
+                patch("build_release.verify_geometry_worker") as geometry,
+            ):
+                lite_main()
+                args = cargo.call_args.args
+                self.assertEqual(args[args.index("--target") + 1], target)
+                dependencies.assert_called_once_with(source)
+                with zipfile.ZipFile(archive_path) as stream:
+                    metadata = json.loads(stream.read(f"{name}/build.json"))
+                    self.assertEqual(metadata["edition"], "lite")
+                    self.assertEqual(metadata["commit"], "qualified-commit")
+                    self.assertEqual(metadata["release_tag"], tag)
+                    self.assertEqual(metadata["xtb"], {"included": False})
+                    self.assertEqual(metadata["inchi"]["runtime"], "self-process")
+                    self.assertEqual(stream.read(f"{name}/reshiki-lite.exe"), source.read_bytes())
+                    readme = stream.read(f"{name}/README.txt").decode()
+                    self.assertIn("Windows 11 on ARM", readme)
+                    self.assertIn("This build has no publisher signature.", readme)
+                extracted, folder = runtime.call_args.args
+                self.assertEqual((folder.name, extracted.name), (name, "reshiki-lite.exe"))
+                self.assertNotEqual(extracted, source)
+                check.assert_called_once_with(extracted, metadata)
+                agent.assert_not_called()
+                geometry.assert_not_called()
+                digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+                self.assertEqual(
+                    Path(str(archive_path) + ".sha256").read_text(),
+                    f"{digest}  {archive_path.name}\n",
+                )
+                with self.assertRaisesRegex(ValueError, "Full release"):
+                    verify_archive(archive_path)
+                for changes in (
+                    {"edition": "full"},
+                    {"xtb": {"included": True}},
+                    {"signed": True},
+                    {"architecture": "x64"},
+                ):
+                    with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "Lite"):
+                        verify_lite_metadata(metadata | changes, folder, archive_path, signed=False)
+                with self.assertRaisesRegex(ValueError, "operating system"):
+                    verify_lite_metadata(
+                        metadata | {"rust_target": "aarch64-apple-darwin"},
+                        folder,
+                        archive_path,
+                        signed=False,
+                    )
+                with zipfile.ZipFile(archive_path, "a") as stream:
+                    stream.write(source, f"{name}/reshiki.exe")
+                with self.assertRaisesRegex(ValueError, "only the application executable"):
+                    verify_archive(archive_path, lite=True)
+
+    def test_lite_checks_identity_naming_and_absent_full_capabilities(self):
+        binary = Path("reshiki-lite").resolve()
+        metadata = dict(version="1.2.3", inchi={"version": "1.07.5"}, xtb={"included": False})
+        for failure in (None, "--version", "--cli", "--geometry-worker", "--mcp"):
+
+            def launch(command, **kwargs):
+                self.assertEqual(str(command[0]), str(binary))
+                flag = command[1]
+                if flag == failure:
+                    return subprocess.CompletedProcess(command, 0, "reshiki 1.2.3", "")
+                if flag == "--version":
+                    return subprocess.CompletedProcess(command, 0, "reshiki-lite 1.2.3\n", "")
+                if flag == "--cli":
+                    self.assertEqual(command[2:], ["name", "--smiles", "CCC#N"])
+                    self.assertNotIn("RESHIKI_NAMING_HELPER", kwargs["env"])
+                    self.assertNotIn("RESHIKI_INCHI_HELPER", kwargs["env"])
+                    self.assertTrue(
+                        Path(kwargs["env"]["RESHIKI_DATA_DIR"]).is_relative_to(kwargs["cwd"])
+                    )
+                    return subprocess.CompletedProcess(command, 0, "propanenitrile\n", "")
+                status = {"--geometry-worker": 1, "--mcp": 2}[flag]
+                return subprocess.CompletedProcess(command, status, "", "needs full ReShiki")
+
+            with (
+                self.subTest(failure=failure),
+                patch.dict(os.environ, RESHIKI_NAMING_HELPER="Full", RESHIKI_INCHI_HELPER="Full"),
+                patch("build_release.subprocess.run", side_effect=launch),
+                patch("build_release.verify_inchi_worker") as inchi,
+                patch("build_release.verify_xtb_worker") as xtb,
+            ):
+                if failure:
+                    with self.assertRaises(ValueError):
+                        verify_lite_binary(binary, metadata)
+                else:
+                    verify_lite_binary(binary, metadata)
+                    inchi.assert_called_once_with(binary, "1.07.5")
+                    xtb.assert_called_once_with(binary, metadata)
 
     def test_lite_xz_keeps_the_portable_directory_and_executable(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -319,12 +429,17 @@ class ReleaseTests(unittest.TestCase):
     def test_signed_checksum_preserves_provenance_and_follows_archive_verification(self):
         import sign_release
 
-        for failure in (None, "checksum", "verification"):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+        for is_lite, failure in product((False, True), (None, "checksum", "verification")):
+            with (
+                self.subTest(lite=is_lite, failure=failure),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
                 root = Path(temporary)
                 unsigned = root / "unsigned"
                 unsigned.mkdir()
-                source = unsigned / "reshiki-1.2.3-macos-arm64.zip"
+                program = "reshiki-lite" if is_lite else "reshiki"
+                app = "ReShiki Lite.app" if is_lite else "ReShiki.app"
+                source = unsigned / f"{program}-1.2.3-macos-arm64.zip"
                 source.write_bytes(b"qualified unsigned archive")
                 unsigned_digest = hashlib.sha256(source.read_bytes()).hexdigest()
                 Path(str(source) + ".sha256").write_text(
@@ -336,16 +451,35 @@ class ReleaseTests(unittest.TestCase):
                 signed_bytes = b"signed archive with notarization fixture"
                 signed_digest = hashlib.sha256(signed_bytes).hexdigest()
                 expected_checksum = f"{signed_digest}  {output.name}\n".encode("ascii")
-                metadata = dict(version="1.2.3", commit="qualified-commit", signed=False)
+                metadata = dict(
+                    version="1.2.3",
+                    commit="qualified-commit",
+                    signed=False,
+                    notarized=False,
+                    platform="macos",
+                    architecture="arm64",
+                    rust_target="aarch64-apple-darwin",
+                    inchi={"version": "1.07.5"},
+                    xtb={"included": not is_lite},
+                )
+                if is_lite:
+                    metadata["edition"] = "lite"
                 events = []
 
                 def extract(command):
                     self.assertEqual(command[:4], ["ditto", "-x", "-k", source])
                     events.append("extract")
                     folder = command[4] / source.stem
-                    (folder / "ReShiki.app").mkdir(parents=True)
+                    executable = folder / app / "Contents/MacOS" / program
+                    executable.parent.mkdir(parents=True)
+                    executable.write_bytes(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01")
                     (folder / "build.json").write_text(json.dumps(metadata))
                     (folder / "README.txt").write_text("This build has no publisher signature.")
+
+                def sign(bundle):
+                    events.append("sign")
+                    self.assertEqual(bundle.name, app)
+                    self.assertEqual(bundle.parent.name, source.stem)
 
                 def archive(folder, destination):
                     events.append("archive")
@@ -364,10 +498,11 @@ class ReleaseTests(unittest.TestCase):
                     output.write_bytes(signed_bytes)
                     return output
 
-                def verify(archive_path, *, signed):
+                def verify(archive_path, *, signed, lite):
                     events.append("verify")
                     self.assertEqual(archive_path, output)
                     self.assertTrue(signed)
+                    self.assertEqual(lite, is_lite)
                     self.assertFalse(Path(str(output) + ".sha256").exists())
                     if failure == "verification":
                         raise ValueError("fixture archive verification failed")
@@ -382,13 +517,11 @@ class ReleaseTests(unittest.TestCase):
                 with (
                     patch.object(sign_release, "ROOT", root),
                     patch.object(sign_release, "version", return_value="1.2.3"),
+                    patch("build_release.version", return_value="1.2.3"),
+                    patch("build_release.platform.system", return_value="Darwin"),
                     patch.dict(os.environ, {"GITHUB_SHA": "qualified-commit"}),
                     patch.object(sign_release, "run", side_effect=extract),
-                    patch.object(
-                        sign_release,
-                        "sign_and_notarize",
-                        side_effect=lambda _: events.append("sign"),
-                    ),
+                    patch.object(sign_release, "sign_and_notarize", side_effect=sign),
                     patch.object(sign_release, "archive", side_effect=archive),
                     patch.object(sign_release, "verify_archive", side_effect=verify),
                     patch.object(sign_release, "mac_disk_image", side_effect=disk_image),
@@ -400,10 +533,10 @@ class ReleaseTests(unittest.TestCase):
                             else "fixture archive verification failed"
                         )
                         with self.assertRaisesRegex(ValueError, message):
-                            sign_release.main()
+                            sign_release.main(lite=is_lite)
                         self.assertFalse(Path(str(output) + ".sha256").exists())
                     else:
-                        sign_release.main()
+                        sign_release.main(lite=is_lite)
                         self.assertEqual(
                             Path(str(output) + ".sha256").read_bytes(), expected_checksum
                         )
@@ -412,7 +545,7 @@ class ReleaseTests(unittest.TestCase):
                     []
                     if failure == "checksum"
                     else ["extract", "sign", "archive", "verify"]
-                    + ([] if failure == "verification" else ["disk image"]),
+                    + ([] if failure == "verification" or is_lite else ["disk image"]),
                 )
 
     def test_release_includes_adapted_source_licenses(self):
@@ -847,6 +980,28 @@ class ReleaseTests(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, "must match"),
                     ):
                         check_tag(invalid)
+
+    def test_stable_tag_preflight_checks_lite_before_building(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch("build_release.ROOT", Path(temporary)),
+        ):
+            manifest = Path(temporary) / "Cargo.toml"
+            manifest.write_text(
+                '[package]\nversion = "1.2.3"\n[workspace.package]\nversion = "1.2.2"\n'
+            )
+            with patch("sys.argv", ["release", "--tag", "v1.2.3", "--check-tag-only"]):
+                with self.assertRaisesRegex(ValueError, "Lite's workspace version"):
+                    main()
+                manifest.write_text(manifest.read_text().replace("1.2.2", "1.2.3"))
+                main()
+            manifest.write_text(
+                '[package]\nversion = "1.2.3-nightly.1"\n[workspace.package]\nversion = "1.2.3"\n'
+            )
+            with patch(
+                "sys.argv", ["release", "--tag", "nightly-1.2.3-nightly.1", "--check-tag-only"]
+            ):
+                main()
 
     def test_archive_name_preserves_all_version_components(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -16,7 +16,16 @@ import sys
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from build_release import ROOT, archive, checksum, run, verify_archive, verify_binary, version
+from build_release import (
+    ROOT,
+    archive,
+    checksum,
+    run,
+    verify_archive,
+    verify_binary,
+    verify_lite_metadata,
+    version,
+)
 from installers import verify_windows_installer, verify_windows_upgrade_with_running_agent
 from installers import windows_installer as build_installer
 
@@ -117,7 +126,7 @@ def extract_qualified(source, destination, expected_folder):
     return folder
 
 
-def verify_signature(path, policy, certificate_sha256, package_version):
+def verify_signature(path, policy, certificate_sha256, package_version, *, lite=False):
     result = run(
         [
             "pwsh",
@@ -133,6 +142,7 @@ def verify_signature(path, policy, certificate_sha256, package_version):
             certificate_sha256,
             "-ProductVersion",
             package_version,
+            *(["-Lite"] if lite else []),
         ],
         capture_output=True,
         text=True,
@@ -143,10 +153,11 @@ def verify_signature(path, policy, certificate_sha256, package_version):
     return evidence
 
 
-def load_state(root, architecture, policy, certificate_sha256):
+def load_state(root, architecture, policy, certificate_sha256, *, lite=False):
     state = json.loads((root / "windows-signing/state.json").read_text(encoding="utf-8"))
     expected = {
         "version": version(),
+        "edition": "lite" if lite else "full",
         "architecture": architecture,
         "policy": policy,
         "certificate_sha256": certificate_sha256.lower(),
@@ -157,9 +168,10 @@ def load_state(root, architecture, policy, certificate_sha256):
     return state
 
 
-def prepare(root, architecture, policy, certificate_sha256):
+def prepare(root, architecture, policy, certificate_sha256, *, lite=False):
     validate_settings(architecture, policy, certificate_sha256)
-    stem = f"reshiki-{version()}-windows-{architecture}"
+    application = "reshiki-lite" if lite else "reshiki"
+    stem = f"{application}-{version()}-windows-{architecture}"
     inputs = list((root / "unsigned").glob("*.zip"))
     if len(inputs) != 1 or inputs[0].name != stem + ".zip":
         raise ValueError("Expected exactly the qualified Windows portable archive")
@@ -184,16 +196,21 @@ def prepare(root, architecture, policy, certificate_sha256):
     }
     if any(metadata.get(key) != value for key, value in expected.items()):
         raise ValueError("Qualified Windows archive source, version, or architecture mismatch")
-    binary = folder / "reshiki.exe"
+    if lite:
+        verify_lite_metadata(metadata, folder, source, signed=False)
+    elif metadata.get("edition", "full") != "full":
+        raise ValueError("Expected a Full release archive")
+    binary = folder / f"{application}.exe"
     verify_binary(binary, "windows", architecture)
     _, _, certificate_offset, certificate_size = pe_fields(binary.read_bytes())
     if certificate_offset or certificate_size:
         raise ValueError("The qualified input already has a certificate table")
     app_input = root / "signing-input/app"
     app_input.mkdir(parents=True)
-    shutil.copy2(binary, app_input / "reshiki.exe")
+    shutil.copy2(binary, app_input / binary.name)
     state = {
         "version": version(),
+        "edition": "lite" if lite else "full",
         "architecture": architecture,
         "policy": policy,
         "certificate_sha256": certificate_sha256.lower(),
@@ -208,17 +225,18 @@ def prepare(root, architecture, policy, certificate_sha256):
     return state
 
 
-def package(root, architecture, policy, certificate_sha256):
+def package(root, architecture, policy, certificate_sha256, *, lite=False):
     validate_settings(architecture, policy, certificate_sha256)
-    state = load_state(root, architecture, policy, certificate_sha256)
-    stem = f"reshiki-{version()}-windows-{architecture}"
+    state = load_state(root, architecture, policy, certificate_sha256, lite=lite)
+    application = "reshiki-lite" if lite else "reshiki"
+    stem = f"{application}-{version()}-windows-{architecture}"
     folder = root / "windows-signing" / stem
-    binary = folder / "reshiki.exe"
+    binary = folder / f"{application}.exe"
     if digest(binary) != state["unsigned_app_sha256"]:
         raise ValueError("Qualified application changed before signing")
-    signed = root / "signed-app/reshiki.exe"
+    signed = root / "signed-app" / binary.name
     verify_signature_only_change(binary, signed)
-    evidence = verify_signature(signed, policy, certificate_sha256, version())
+    evidence = verify_signature(signed, policy, certificate_sha256, version(), lite=lite)
     shutil.copy2(signed, binary)
     metadata_path = folder / "build.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -248,8 +266,10 @@ def package(root, architecture, policy, certificate_sha256):
         encoding="utf-8",
     )
     portable = archive(folder, root / "dist/releases" / stem)
-    verify_archive(portable, signed=True)
+    verify_archive(portable, signed=True, lite=lite)
     checksum(portable)
+    if lite:
+        return portable
     installer = build_installer(folder, root / "signing-input/installer")
     state["unsigned_installer_sha256"] = digest(installer)
     (root / "windows-signing/state.json").write_text(
@@ -284,10 +304,19 @@ def main():
     parser.add_argument("--architecture", required=True, choices=sorted(ARCHITECTURES))
     parser.add_argument("--policy", required=True, choices=sorted(POLICIES))
     parser.add_argument("--certificate-sha256", required=True)
+    parser.add_argument("--lite", action="store_true", help="Sign the Lite portable ZIP only")
     args = parser.parse_args()
+    if args.lite and args.stage == "verify":
+        parser.error("Lite has no installer to verify")
     if sys.platform != "win32":
         raise ValueError("Windows release signing stages require a Windows runner")
-    globals()[args.stage](ROOT, args.architecture, args.policy, args.certificate_sha256)
+    settings = (ROOT, args.architecture, args.policy, args.certificate_sha256)
+    if args.stage == "verify":
+        verify(*settings)
+    elif args.stage == "prepare":
+        prepare(*settings, lite=args.lite)
+    else:
+        package(*settings, lite=args.lite)
 
 
 if __name__ == "__main__":

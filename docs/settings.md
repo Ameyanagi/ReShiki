@@ -149,8 +149,13 @@ Its `calculate` command and other work that needs xTB or MLIP require full
 ReShiki. So do `--cli skill` and `--mcp`, which stop with an error because Lite
 has no MCP server or agent connections.
 
-Lite does not check for updates or install them. To update it, replace the app
-with a newer build. **Releases** in About opens the downloads for full ReShiki.
+Lite does not check for updates, download them or install them. To update,
+choose **Download Lite** in About and find **ReShiki Lite downloads** in the
+[latest stable release](https://github.com/Ameyanagi/ReShiki/releases/latest#reshiki-lite-downloads).
+Download the archive for your computer, a ZIP on macOS and Windows or a `.tar.gz`
+on Linux. Each system has arm64 and x64 archives. Quit Lite, extract the archive
+and replace the app on macOS or the whole folder on Windows and Linux. Older
+releases may only offer full ReShiki.
 
 ## Limits
 

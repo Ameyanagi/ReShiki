@@ -68,11 +68,73 @@ class NightlyMatrixWorkflowTests(unittest.TestCase):
                     [row["artifact"] for row in rows if row.get("native_only")],
                     [] if nightly else ["macos-x64"],
                 )
-                # Sign every macOS package that was built, and nothing else.
-                self.assertEqual(
-                    [(row["os"], row["artifact"]) for row in matrix("sign", nightly)],
-                    [row[:2] for row in expected if row[1].startswith("macos")],
-                )
+
+    def test_stable_builds_both_editions_and_nightlies_only_build_full(self):
+        self.assertIn("matrix: &desktop_targets", job(RELEASE, "build"))
+        lite = job(RELEASE, "build_lite")
+        self.assertIn("matrix: *desktop_targets", lite)
+        self.assertIn("build_lite.py --target ${{ matrix.target }}", lite)
+        self.assertIn("name: unsigned-${{ matrix.artifact }}-lite", lite)
+        for nightly in (None, False, True):
+            inputs = SimpleNamespace(nightly=nightly)
+            self.assertEqual(
+                evaluate(condition(RELEASE, "build_lite"), inputs=inputs, true=True), not nightly
+            )
+            for system, signer in (("macos", "sign"), ("windows", "sign_windows")):
+                with self.subTest(nightly=nightly, system=system):
+                    expected = [
+                        (row["os"], row["artifact"] + suffix, bool(suffix))
+                        for suffix in ([""] if nightly else ["", "-lite"])
+                        for row in matrix("build", nightly)
+                        if row["artifact"].startswith(system)
+                    ]
+                    signed = matrix(signer, nightly)
+                    self.assertEqual(
+                        [(row["os"], row["artifact"], row.get("lite", False)) for row in signed],
+                        expected,
+                    )
+                    if system == "windows":
+                        for row in signed:
+                            self.assertEqual(row["architecture"], row["artifact"].split("-")[1])
+
+    def test_skipping_lite_allows_nightly_signing_only(self):
+        needs = SimpleNamespace(
+            validate=SimpleNamespace(outputs=SimpleNamespace(windows_signing_enabled="true")),
+            build=SimpleNamespace(result="success"),
+            build_lite=SimpleNamespace(result="skipped"),
+        )
+        for signer in ("sign", "sign_windows"):
+            for nightly in (None, False, True):
+                for result in ("success", "failure", "skipped"):
+                    with self.subTest(signer=signer, nightly=nightly, lite=result):
+                        needs.build_lite.result = result
+                        self.assertEqual(
+                            evaluate(
+                                condition(RELEASE, signer),
+                                inputs=SimpleNamespace(nightly=nightly, sign_macos=True),
+                                github=SimpleNamespace(event_name="workflow_dispatch"),
+                                needs=needs,
+                                cancelled=lambda: False,
+                            ),
+                            bool(nightly) or result == "success",
+                        )
+
+    def test_lite_signs_only_the_application(self):
+        windows = job(RELEASE, "sign_windows")
+        self.assertIn("matrix.lite && 'windows-lite-app' || 'windows-app'", windows)
+        for stage in ("prepare", "package"):
+            self.assertIn(
+                f"sign_windows_release.py {stage} " + "${{ matrix.lite && '--lite' || '' }}",
+                windows,
+            )
+        for step in (
+            "Install pinned Windows installer compiler",
+            "Upload the installer signing input",
+            "Sign the installer with SignPath",
+            "Verify both signatures, smoke test the installer, and checksum final packages",
+        ):
+            self.assertIn(f"- name: {step}\n        if: matrix.lite != true", windows)
+        self.assertIn("sign_release.py ${{ matrix.lite && '--lite' || '' }}", job(RELEASE, "sign"))
 
 
 class NightlyApplicationWorkflowTests(unittest.TestCase):
@@ -286,6 +348,7 @@ class WindowsSigningWorkflowTests(unittest.TestCase):
                     result="success", outputs=SimpleNamespace(windows_signing_enabled=enabled)
                 ),
                 build=SimpleNamespace(result="success"),
+                build_lite=SimpleNamespace(result="success"),
                 source=SimpleNamespace(result="success"),
                 sign=SimpleNamespace(result="success"),
                 sign_windows=SimpleNamespace(result=signing_result),
@@ -296,7 +359,7 @@ class WindowsSigningWorkflowTests(unittest.TestCase):
                     evaluate(gate, github=SimpleNamespace(event_name="push"), needs=needs), expected
                 )
             if expected:
-                for required in ("validate", "build", "source", "sign", "reference"):
+                for required in ("validate", "build", "build_lite", "source", "sign", "reference"):
                     getattr(needs, required).result = "failure"
                     self.assertFalse(
                         evaluate(gate, github=SimpleNamespace(event_name="push"), needs=needs)

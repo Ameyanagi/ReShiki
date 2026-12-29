@@ -3,10 +3,11 @@
 ReShiki has SignPath Open Source Code Signing access. Production Windows signing
 is not active yet: the Foundation release certificate is pending, the release
 certificate pin must be configured, and the production signing path must pass a
-manual run. The two artifact configurations and GitHub environment are
+manual run. The two Full artifact configurations and GitHub environment are
 configured, including the CI token and test certificate pin. Nightly-version test
 signing passed on x64 and ARM64, and internal test signing is enabled for daily
-nightlies. Existing Windows downloads remain unsigned. This record describes
+nightlies. Register and validate `windows-lite-app` before signing stable
+Lite builds. Existing Windows downloads remain unsigned. This record describes
 the configuration inspected on **2026-10-09** and the remaining setup.
 
 ### Certificate status rechecked on 2026-10-15
@@ -69,9 +70,12 @@ exact slugs and copy the corresponding checked-in XML:
 | Slug                | XML                                                         | Required request parameters | Signed file inside the uploaded ZIP                    |
 | ------------------- | ----------------------------------------------------------- | --------------------------- | ------------------------------------------------------ |
 | `windows-app`       | [windows-app.xml](../.signpath/windows-app.xml)             | `version`                   | `reshiki.exe`                                          |
+| `windows-lite-app`  | [windows-lite-app.xml](../.signpath/windows-lite-app.xml)   | `version`                   | `reshiki-lite.exe`                                     |
 | `windows-installer` | [windows-installer.xml](../.signpath/windows-installer.xml) | `version`, `architecture`   | `reshiki-${version}-windows-${architecture}-setup.exe` |
 
-Both enforce `ProductName=ReShiki` and exact `ProductVersion` and `FileVersion`
+The Full application and installer require `ProductName=ReShiki`. The Lite
+application requires `ProductName=ReShiki Lite`. All three enforce exact
+`ProductVersion` and `FileVersion`
 strings matching the supplied package version. For a nightly, supply the entire
 `VERSION-nightly.DATE.RUN_ID.ATTEMPT` string. Numeric VERSIONINFO values remain the
 three-component base version plus a zero fourth component; they do not contain
@@ -89,15 +93,15 @@ SignPath identity checks intact and avoids truncating nightly version strings.
 The pinned compiler's behavior is defined in its
 [version-resource updater](https://github.com/jrsoftware/issrc/blob/is-6_7_3/Projects/Src/Compiler.ExeUpdateFunc.pas).
 
-Both configurations were registered and reported `VALID` during setup. Their
+Both Full configurations were registered and reported `VALID` during setup. Their
 signing directives specify SHA-256 and preserve the Open Source account's
 required signature watermark; custom signature descriptions or description URLs
 are rejected by this account.
 
 The root is `<zip-file>` because `actions/upload-artifact@v7` creates a ZIP around
 the single staged executable. Upload that executable directly at the archive
-root. Do not upload the already-packaged portable ZIP for the `windows-app`
-request; that would add another archive level. Keep the normal ZIP behavior and
+root. Do not upload the already-packaged portable ZIP for either application
+request, since that would add another archive level. Keep the normal ZIP behavior and
 the signing action's normal decompression behavior. Each configuration signs one
 explicit PE file and does not sign other files added to an upload. Required
 parameters, nested paths and match counts follow SignPath's [artifact syntax
@@ -106,10 +110,10 @@ restrictions follow its [artifact reference](https://docs.signpath.io/artifact-c
 
 The project's initial `default` configuration signs an unrestricted PE file.
 Retire or replace it with the same restrictions after registering and validating
-the new configurations. Release requests must explicitly select `windows-app` or
-`windows-installer`; do not leave an unrestricted configuration available for
+the new configurations. Release requests must explicitly select `windows-app`,
+`windows-lite-app` or `windows-installer`. Do not leave an unrestricted configuration available for
 production signing. Compare the portal XML with the repository when changing
-either configuration. Use a new slug for an incompatible artifact layout, as
+any configuration. Use a new slug for an incompatible artifact layout, as
 recommended by SignPath's [project configuration
 guide](https://docs.signpath.io/projects).
 
@@ -181,9 +185,7 @@ gh workflow run release.yml --ref main -f sign_windows=true -f windows_signing_p
 This manual run does not publish a release. Repeat with `-f nightly=true` to
 exercise the full nightly version string. The workflow also permits internal
 test-policy dispatches on a feature branch; the signing environment must allow
-that branch before such a run can access its credentials. Both x64 and ARM64 must
-complete the
-following sequence:
+that branch before such a run can access its credentials. Run these Full checks on both x64 and ARM64.
 
 1. Check the qualified unsigned archive's checksum, source commit, version,
    architecture and expected contents, then stage its `reshiki.exe`.
@@ -197,6 +199,12 @@ following sequence:
 5. Retest the final portable package and installed application, including
    upgrades and uninstallation, and generate package checksum sidecars from the
    final bytes.
+
+The default, non-nightly run adds one Lite request per architecture, for six
+requests in total. Confirm that each `windows-lite-app` request signs only
+`reshiki-lite.exe`. Verify the returned application's identity, timestamp
+and certificate pin, then check the final Lite ZIP and its checksum. Lite
+has no setup executable. Nightlies still use only the four Full requests.
 
 Review both architectures' SignPath request records and workflow logs. Test
 signatures lack public trust. After matching the DER SHA-256 pin, the verification
@@ -276,7 +284,8 @@ its public certificate and set `SIGNPATH_RELEASE_CERTIFICATE_SHA256`. Dispatch t
 same manual workflow using `-f windows_signing_policy=release-signing`. For each
 architecture, the approver must review and approve the application request before
 the installer request can be built and submitted, then review and approve that
-installer request. Check the commit, version, artifact configuration and verified
+installer request. For stable builds, approve the separate Lite application request
+for each architecture too. Check the commit, version, artifact configuration and verified
 origin for every request. Keep the workflow running while completing its approvals.
 
 Before activation, both architectures must pass public-trust verification with a

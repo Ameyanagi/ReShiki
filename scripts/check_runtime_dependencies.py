@@ -114,13 +114,14 @@ def verify_macos_workers(binary):
     print("Packaged clipboard and print worker entry points passed.")
 
 
-def _sanitized_environment(root, user_data=None):
+def sanitized_environment(root, user_data=None):
     """The environment of a packaged run: no PATH, Python, uv, checkout or
     external helper, and home, cache and data folders inside `root`."""
     empty_path = root / "Empty PATH"
     empty_path.mkdir()
     environment = dict(os.environ)
     for key in (
+        "RESHIKI_NAMING_HELPER",
         "RESHIKI_INCHI_HELPER",
         "MORUNO_INCHI_HELPER",
         "VIRTUAL_ENV",
@@ -162,7 +163,7 @@ def verify_runtime(binary, package, *, user_data=None):
     verify_payload(package)
     with tempfile.TemporaryDirectory(prefix="ReShiki native runtime ") as temporary:
         root = Path(temporary)
-        environment = _sanitized_environment(root, user_data)
+        environment = sanitized_environment(root, user_data)
         # Both launches must run from the shipped binaries. UV_OFFLINE is an extra
         # guard against uv downloads, not a claim that this is a network sandbox.
         for launch in range(2):
@@ -511,7 +512,7 @@ def _verify_quarantined(binary):
             subprocess.run(
                 ["xattr", "-w", "com.apple.quarantine", stamp, str(target)], check=True, timeout=60
             )
-        environment = _sanitized_environment(root)
+        environment = sanitized_environment(root)
         client = None
         try:
             try:
@@ -548,7 +549,7 @@ def verify_agent_api(binary, package, *, quarantine=False):
         raise ValueError("Agent API check executable must belong to the package")
     with tempfile.TemporaryDirectory(prefix="ReShiki agent check ") as temporary:
         root = Path(temporary).resolve()
-        environment = _sanitized_environment(root)
+        environment = sanitized_environment(root)
         for folder in ("In", "Out"):
             (root / folder).mkdir()
         link = None

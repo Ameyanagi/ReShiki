@@ -432,6 +432,21 @@ fn nightly_downloads_cannot_enter_the_stable_installer() {
     assert!(app.updates.error().unwrap().contains("channel"));
 }
 
+#[test]
+fn about_release_link_opens_the_downloads_for_this_edition() {
+    let (_, action) = State::release_link();
+    if crate::branding::LITE {
+        assert!(matches!(
+            action,
+            Action::OpenAboutLink(
+                "https://github.com/Ameyanagi/ReShiki/releases/latest#reshiki-lite-downloads"
+            )
+        ));
+    } else {
+        assert!(matches!(action, Action::Download));
+    }
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop-lite"))]
 #[test]
 fn desktop_lite_disables_full_updater_and_keeps_about_and_settings_reachable() {
