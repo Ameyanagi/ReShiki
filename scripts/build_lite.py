@@ -118,6 +118,10 @@ def main():
         raise ValueError("Cargo did not link the ReShiki Lite executable")
     source = Path(executable)
     release.verify_binary(source, system, arch)
+    if args.target:
+        # Release runners provide dumpbin, otool or readelf. A local developer
+        # build without --target can still run outside a Visual Studio shell.
+        release.verify_geometry_dependencies(source)
     package_version = release.version()
     name = f"reshiki-lite-{package_version}-{system}-{arch}"
     with tempfile.TemporaryDirectory(prefix="ReShiki Lite ") as staging:

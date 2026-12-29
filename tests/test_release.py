@@ -103,6 +103,7 @@ class ReleaseTests(unittest.TestCase):
                 patch("build_release.platform.system", return_value="Windows"),
                 patch("build_lite.cargo", return_value=(str(source), {"lite"})) as cargo,
                 patch("build_release.notices"),
+                patch("build_release.verify_geometry_dependencies") as dependencies,
                 patch("build_release.verify_lite_binary") as check,
                 patch("build_release.verify_runtime") as runtime,
                 patch("build_release.verify_agent_api") as agent,
@@ -111,6 +112,7 @@ class ReleaseTests(unittest.TestCase):
                 lite_main()
                 args = cargo.call_args.args
                 self.assertEqual(args[args.index("--target") + 1], target)
+                dependencies.assert_called_once_with(source)
                 with zipfile.ZipFile(archive_path) as stream:
                     metadata = json.loads(stream.read(f"{name}/build.json"))
                     self.assertEqual(metadata["edition"], "lite")
@@ -156,7 +158,7 @@ class ReleaseTests(unittest.TestCase):
                     verify_archive(archive_path, lite=True)
 
     def test_lite_checks_identity_naming_and_absent_full_capabilities(self):
-        binary = Path("reshiki-lite")
+        binary = Path("reshiki-lite").resolve()
         metadata = dict(version="1.2.3", inchi={"version": "1.07.5"}, xtb={"included": False})
         for failure in (None, "--version", "--cli", "--geometry-worker", "--mcp"):
 
@@ -169,12 +171,18 @@ class ReleaseTests(unittest.TestCase):
                     return subprocess.CompletedProcess(command, 0, "reshiki-lite 1.2.3\n", "")
                 if flag == "--cli":
                     self.assertEqual(command[2:], ["name", "--smiles", "CCC#N"])
+                    self.assertNotIn("RESHIKI_NAMING_HELPER", kwargs["env"])
+                    self.assertNotIn("RESHIKI_INCHI_HELPER", kwargs["env"])
+                    self.assertTrue(
+                        Path(kwargs["env"]["RESHIKI_DATA_DIR"]).is_relative_to(kwargs["cwd"])
+                    )
                     return subprocess.CompletedProcess(command, 0, "propanenitrile\n", "")
                 status = {"--geometry-worker": 1, "--mcp": 2}[flag]
                 return subprocess.CompletedProcess(command, status, "", "needs full ReShiki")
 
             with (
                 self.subTest(failure=failure),
+                patch.dict(os.environ, RESHIKI_NAMING_HELPER="Full", RESHIKI_INCHI_HELPER="Full"),
                 patch("build_release.subprocess.run", side_effect=launch),
                 patch("build_release.verify_inchi_worker") as inchi,
                 patch("build_release.verify_xtb_worker") as xtb,
@@ -972,6 +980,28 @@ class ReleaseTests(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, "must match"),
                     ):
                         check_tag(invalid)
+
+    def test_stable_tag_preflight_checks_lite_before_building(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch("build_release.ROOT", Path(temporary)),
+        ):
+            manifest = Path(temporary) / "Cargo.toml"
+            manifest.write_text(
+                '[package]\nversion = "1.2.3"\n[workspace.package]\nversion = "1.2.2"\n'
+            )
+            with patch("sys.argv", ["release", "--tag", "v1.2.3", "--check-tag-only"]):
+                with self.assertRaisesRegex(ValueError, "Lite's workspace version"):
+                    main()
+                manifest.write_text(manifest.read_text().replace("1.2.2", "1.2.3"))
+                main()
+            manifest.write_text(
+                '[package]\nversion = "1.2.3-nightly.1"\n[workspace.package]\nversion = "1.2.3"\n'
+            )
+            with patch(
+                "sys.argv", ["release", "--tag", "nightly-1.2.3-nightly.1", "--check-tag-only"]
+            ):
+                main()
 
     def test_archive_name_preserves_all_version_components(self):
         with tempfile.TemporaryDirectory() as temporary:

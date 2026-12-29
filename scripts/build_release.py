@@ -25,6 +25,7 @@ from build_inchi_helper import INCHI_VERSION, RELEASE_TARGETS
 from check_agent_dependencies import AXTB_LICENSE, AXTB_SOURCE, axtb_fork, axtb_locked_source
 from check_agent_dependencies import verify as verify_agent_dependencies
 from check_runtime_dependencies import (
+    sanitized_environment,
     verify_agent_api,
     verify_macos_workers,
     verify_payload,
@@ -872,9 +873,15 @@ def verify_lite_binary(binary, metadata):
         raise ValueError("Expected the Lite edition and the current package version")
     verify_inchi_worker(binary, metadata["inchi"]["version"])
     verify_xtb_worker(binary, metadata)
-    name = run(
-        [binary, "--cli", "name", "--smiles", "CCC#N"], capture_output=True, text=True, timeout=120
-    ).stdout
+    with tempfile.TemporaryDirectory(prefix="ReShiki Lite naming ") as temporary:
+        name = run(
+            [Path(binary).resolve(), "--cli", "name", "--smiles", "CCC#N"],
+            cwd=temporary,
+            env=sanitized_environment(Path(temporary)),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        ).stdout
     if name.strip() != "propanenitrile":
         raise ValueError("Packaged Lite naming worker did not return propanenitrile")
     for flag, status in (("--geometry-worker", 1), ("--mcp", 2)):
@@ -952,6 +959,12 @@ def main():
     if tag:
         check_tag(tag)
     if args.check_tag_only:
+        # Stable builds ship Lite at the inherited workspace version. Nightly
+        # preparation stamps the application separately and omits Lite.
+        if tag and tag.startswith("v"):
+            manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+            if manifest["workspace"]["package"]["version"] != manifest["package"]["version"]:
+                raise ValueError("ReShiki Lite's workspace version must match the release version")
         return
     if args.sign and platform.system() != "Darwin":
         raise ValueError("Developer ID signing requires macOS")
