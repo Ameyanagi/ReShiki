@@ -342,7 +342,9 @@ class Drawing:
     def from_smiles(cls: type[_D], smiles: str) -> _D:
         """Parse molecular or reaction SMILES explicitly."""
         data = _data(smiles)
-        format = "rsmi" if b">" in data else "smiles"
+        # Dative bonds (->) and CXSMILES labels can contain > inside a molecule.
+        core = data.partition(b"|")[0]
+        format = "rsmi" if b">" in core.replace(b"->", b"") else "smiles"
         return _from_constructor(cls, _native.parse(data, format))
 
     @classmethod
