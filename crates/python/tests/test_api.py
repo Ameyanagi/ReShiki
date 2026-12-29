@@ -302,6 +302,18 @@ def test_structure_warning_can_be_promoted_to_error() -> None:
     assert str(raised.value) == ANY_BOND_WARNING
 
 
+@pytest.mark.parametrize("smiles", ["N->[Cu]<-N", "N->[Cu]1<-NCCN->1", "N->[Cu] |$a>>b;c$|"])
+def test_dative_smiles_are_molecules(smiles: str) -> None:
+    expected = reshiki.parse(smiles, format="smiles")
+    assert reshiki.Molecule.from_smiles(smiles).rsk() == expected.rsk()
+
+
+@pytest.mark.parametrize("smiles", ["N->[Cu]<-N>>N", "C>N->[Cu]<-N>O", "N>>N->[Cu]"])
+def test_reaction_smiles_with_dative_bonds(smiles: str) -> None:
+    expected = reshiki.parse(smiles, format="rsmi")
+    assert reshiki.Reaction.from_smiles(smiles).rsk() == expected.rsk()
+
+
 def test_reaction_smiles_and_rxn(fixtures: Path) -> None:
     assert isinstance(reshiki.parse("CCO>>CC=O"), reshiki.Reaction)
     reaction = reshiki.Reaction.from_smiles("CCO>>CC=O")
