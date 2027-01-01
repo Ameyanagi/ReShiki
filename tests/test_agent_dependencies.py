@@ -153,7 +153,7 @@ class AgentDependencyTests(unittest.TestCase):
             notices = root / "licenses/axtb"
             notices.mkdir(parents=True)
             (notices / "SOURCE").write_text(
-                "Fork:       https://github.com/Ameyanagi/axtb, branch reshiki\n"
+                "Fork:       https://github.com/Ameyanagi/axtb, branch reshiki-accelerate\n"
                 f"Revision:   {source_revision}\n",
                 encoding="utf-8",
             )

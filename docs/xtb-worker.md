@@ -340,6 +340,25 @@ calculation, and that convert the canonical orbitals to Molden's spherical
 order with `reshiki_qcdata::mo_to_molden` and compare them with axtb's
 spherical Molden output.
 
+## CPU calculations on macOS
+
+For Orb models, `--device cpu` uses Apple Accelerate for dense matrix
+multiplication on both Intel and Apple Silicon Macs. GPU jobs also use
+Accelerate for layers that run on the CPU. The worker reports
+`CPU (Apple Accelerate)` for CPU inference. Accelerate chooses its own
+BLAS threading independently of the worker's Rayon thread count.
+
+The xTB worker uses the pinned axtb fork's Accelerate feature. On macOS
+15 or later, the self-consistent field (SCF) eigensolver uses Apple's
+system LAPACK for matrices with at least 200 basis functions. This is a
+basis-size threshold, so two molecules with the same atom count can use
+different solvers. Smaller systems, macOS 14 and failed LAPACK calls
+use faer. GFN-FF has no SCF step.
+
+Accelerate runs each xTB eigensolve with single-threaded BLAS and restores
+the previous setting afterward. Other calculation stages still use the
+requested worker threads. No separate BLAS installation is required.
+
 ## Lifecycle, deadlines and cancellation
 
 - The client starts the worker through the native process supervisor
@@ -349,7 +368,7 @@ spherical Molden output.
   session, 64 GiB address space on Linux, and 64 MiB file size. The client
   takes the `open` request's heap budget from its session limits. The client
   removes `AXTB_LAPACK` and `AXTB_LAPACK_BLAS` from the worker's environment
-  so it uses axtb's built-in eigensolver. On Unix, an engine-enabled worker
+  so a parent process cannot choose a different LAPACK library. On Unix, an engine-enabled worker
   started with either variable set re-executes itself with both removed and
   keeps its arguments and standard streams. If re-execution fails, `open`
   returns `unavailable` and names both variables in the error message.

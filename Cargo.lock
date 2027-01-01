@@ -388,7 +388,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 [[package]]
 name = "axtb"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "axtb-base",
  "axtb-d4",
@@ -401,7 +401,7 @@ dependencies = [
 [[package]]
 name = "axtb-base"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "faer",
  "rayon",
@@ -411,7 +411,7 @@ dependencies = [
 [[package]]
 name = "axtb-d4"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "axtb-base",
  "rayon",
@@ -420,7 +420,7 @@ dependencies = [
 [[package]]
 name = "axtb-driver"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "axtb",
  "axtb-gfnff",
@@ -433,7 +433,7 @@ dependencies = [
 [[package]]
 name = "axtb-gfnff"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "axtb-base",
  "axtb-d4",
@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "axtb-gxtb"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "axtb",
  "axtb-base",
@@ -457,7 +457,7 @@ dependencies = [
 [[package]]
 name = "axtb-solvation"
 version = "0.3.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "axtb-base",
 ]
@@ -1559,7 +1559,7 @@ dependencies = [
 [[package]]
 name = "faer-traits"
 version = "0.22.1"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -1933,7 +1933,7 @@ dependencies = [
 [[package]]
 name = "gemm-common"
 version = "0.18.2"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -4449,7 +4449,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 [[package]]
 name = "private-gemm-x86"
 version = "0.1.22"
-source = "git+https://github.com/Ameyanagi/axtb?rev=8ef92d940ce76a90f304d299b3601e32c8046527#8ef92d940ce76a90f304d299b3601e32c8046527"
+source = "git+https://github.com/Ameyanagi/axtb?rev=7eea17bd814a53ad0f41a1f8a2d3bbca755df07a#7eea17bd814a53ad0f41a1f8a2d3bbca755df07a"
 dependencies = [
  "crossbeam",
  "defer",

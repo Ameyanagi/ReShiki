@@ -79,7 +79,7 @@ version = "0.19.0"
 
 [workspace.dependencies]
 # Pin axtb only here. The dependency audit checks the recorded copies.
-axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
+axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "7eea17bd814a53ad0f41a1f8a2d3bbca755df07a" }
 nazuchem-ir = { git = "https://github.com/Ameyanagi/nazuchem", rev = "0e656c72e7bdb56e87e7dfae319bbfad83950062" }
 nazuchem-kernel = { git = "https://github.com/Ameyanagi/nazuchem", rev = "0e656c72e7bdb56e87e7dfae319bbfad83950062" }
 nazuchem-n2s = { git = "https://github.com/Ameyanagi/nazuchem", rev = "0e656c72e7bdb56e87e7dfae319bbfad83950062" }
@@ -486,9 +486,9 @@ miniz_oxide = { workspace = true }
 [patch.crates-io]
 # Repeat the fork's registry patches here so the worker uses the same
 # cache detection, bounded packing buffers and Intel eigensolver fix.
-gemm-common = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
-faer-traits = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
-private-gemm-x86 = { git = "https://github.com/Ameyanagi/axtb", rev = "8ef92d940ce76a90f304d299b3601e32c8046527" }
+gemm-common = { git = "https://github.com/Ameyanagi/axtb", rev = "7eea17bd814a53ad0f41a1f8a2d3bbca755df07a" }
+faer-traits = { git = "https://github.com/Ameyanagi/axtb", rev = "7eea17bd814a53ad0f41a1f8a2d3bbca755df07a" }
+private-gemm-x86 = { git = "https://github.com/Ameyanagi/axtb", rev = "7eea17bd814a53ad0f41a1f8a2d3bbca755df07a" }
 # Preserve libjpeg's small-component and edge chroma sampling semantics.
 zune-jpeg = { path = "vendor/zune-jpeg" }
 # Preserve requested variable-font weights through SVG and selectable PDF text.

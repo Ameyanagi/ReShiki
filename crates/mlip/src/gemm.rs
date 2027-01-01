@@ -17,7 +17,7 @@ pub enum ComputeDevice {
     Auto,
     /// Always prefer GPU (Metal on macOS, wgpu DX12/Vulkan on Windows/Linux).
     Gpu,
-    /// Always run on CPU (Accelerate AMX on macOS, multi-threaded faer elsewhere).
+    /// Always run on CPU (Apple Accelerate on macOS, multi-threaded faer elsewhere).
     Cpu,
 }
 
@@ -134,7 +134,7 @@ impl Backend {
             #[cfg(feature = "wgpu")]
             Self::WgpuFp32 => "GPU (wgpu FP32)",
             #[cfg(all(target_os = "macos", feature = "accelerate"))]
-            Self::Accelerate => "CPU (Accelerate AMX)",
+            Self::Accelerate => "CPU (Apple Accelerate)",
             Self::Faer => "CPU (faer)",
         }
     }
@@ -217,7 +217,7 @@ pub fn detect_hardware() -> HardwareInfo {
     #[cfg(not(all(target_os = "macos", feature = "accelerate", feature = "metal")))]
     let auto_threads = crate::gpu_probe::default_auto_threads();
     #[cfg(all(target_os = "macos", feature = "accelerate"))]
-    let cpu_label = "Apple Accelerate AMX".to_owned();
+    let cpu_label = "Apple Accelerate".to_owned();
     #[cfg(not(all(target_os = "macos", feature = "accelerate")))]
     let cpu_label = format!("faer CPU ({auto_threads} threads)");
 

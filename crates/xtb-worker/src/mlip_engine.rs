@@ -773,6 +773,18 @@ mod tests {
     use super::*;
     use crate::protocol::{Conventions, MlipOpen};
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_worker_uses_accelerate_for_cpu_and_gpu_fallbacks() {
+        use reshiki_mlip::Backend;
+
+        assert_eq!(map_device(MlipDevice::Cpu), ComputeDevice::Cpu);
+        assert_eq!(Backend::default_cpu(), Backend::Accelerate);
+        for gpu in [Backend::MetalFp32, Backend::MetalFp16, Backend::WgpuFp32] {
+            assert_eq!(gpu.cpu_fallback(), Backend::Accelerate);
+        }
+    }
+
     #[test]
     fn omat_preserves_au13_parity_for_isolated_and_periodic_energies() {
         let entry = reshiki_mlip::find_catalog("orb-v3-conservative-20-omat").unwrap();
@@ -820,6 +832,8 @@ mod tests {
         let (mut session, opened) = MlipSession::open(open.clone(), 1 << 34, None).unwrap();
         assert_eq!(opened.uhf, 1);
         let isolated = session.compute(Compute::default()).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(session.used_backends, [reshiki_mlip::Backend::Accelerate]);
         assert_eq!((isolated.settings.charge, isolated.settings.uhf), (0, 1));
         assert!(isolated.energy.is_finite());
         assert!(isolated.backend_label().contains("spin-independent"));

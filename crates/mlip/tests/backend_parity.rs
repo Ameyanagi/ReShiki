@@ -441,7 +441,7 @@ fn benchmark_cross_platform_backends() {
         #[cfg(feature = "wgpu")]
         ("wgpu FP32", Backend::WgpuFp32),
         #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        ("Accelerate AMX", Backend::Accelerate),
+        ("Apple Accelerate", Backend::Accelerate),
         ("faer CPU (4T)", Backend::Faer),
     ];
 

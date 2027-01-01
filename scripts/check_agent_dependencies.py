@@ -303,7 +303,10 @@ def pin_problems(root, locked_packages, xtb_metadata, revision):
             problems.append(f"Cargo.lock {name} source must be the fork at AXTB_REV ({revision})")
     notices = root / "licenses/axtb"
     source = (notices / "SOURCE").read_text(encoding="utf-8")
-    for field, value in (("Revision", revision), ("Fork", f"{AXTB_SOURCE}, branch reshiki")):
+    for field, value in (
+        ("Revision", revision),
+        ("Fork", f"{AXTB_SOURCE}, branch reshiki-accelerate"),
+    ):
         if re.findall(rf"^{field}:[ \t]*(.+?)[ \t]*$", source, re.M) != [value]:
             problems.append(f"licenses/axtb/SOURCE must have one {field} line: {value}")
 
