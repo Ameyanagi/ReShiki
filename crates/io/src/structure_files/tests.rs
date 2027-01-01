@@ -31,6 +31,46 @@ fn sdf_wraps_the_drawing_mol_record_once() {
 }
 
 #[test]
+fn sdf_preserves_explicit_unknown_stereo_with_a_current_model() -> anyhow::Result<()> {
+    fn round_trip(text: &str) -> anyhow::Result<molfile::Imported> {
+        let (mut doc, molecule, _) = molfile::read(text)?.display_document()?;
+        // A projected double bond can retain its chemical tag without wavy paint.
+        for bond in doc.bonds.iter_mut().filter(|b| b.order == 2) {
+            assert_eq!(bond.stereo.as_deref(), Some("any"));
+            bond.display = "plain".into();
+        }
+        let atoms = molecule
+            .ids
+            .iter()
+            .zip(&molecule.positions)
+            .map(|(&id, p)| Placed {
+                id,
+                xyz: [p.x as f32, p.y as f32, p.z as f32],
+            })
+            .collect();
+        doc.models
+            .push(Model3d::new(&doc, atoms, vec![], ForceField::default()));
+        models3d::require_version(&mut doc);
+        assert!(!doc.models[0].is_stale(&doc));
+        Ok(molfile::read(&export(&doc, "sdf"))?)
+    }
+    let alkene = round_trip(include_str!(
+        "../../../../tests/fixtures/mol-import-3d/alkene-unknown-3d-v2000.mol"
+    ))?;
+    let state = &alkene.molecule.state;
+    let double = state.graph.bonds.iter().position(|b| b.order == 2).unwrap();
+    assert_eq!(state.metadata.bonds[double].stereo, 1);
+
+    let wavy = round_trip(include_str!(
+        "../../../../tests/fixtures/mol-import-3d/chiral-wavy-h-3d-v2000.mol"
+    ))?;
+    let metadata = &wavy.molecule.state.metadata;
+    assert!(metadata.bonds.iter().any(|b| b.unknown_stereo));
+    assert!(metadata.atoms.iter().all(|a| a.chiral_tag == 0));
+    Ok(())
+}
+
+#[test]
 fn tripos_types_cover_amides_and_aromatic_rings() {
     let text = export(&formamide(), "mol2");
     assert!(text.contains("6 5 1 0 0\nSMALL\nUSER_CHARGES"));

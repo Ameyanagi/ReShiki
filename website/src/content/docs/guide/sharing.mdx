@@ -71,7 +71,7 @@ The file contains readable JSON text. Existing `.reshiki` and `.moruno` drawings
 
 **MOL2**, **SDF** and **PDB** save a structure copy. Your drawing stays open under its original name, with any unsaved edits. A single up-to-date 3D model covering the drawing supplies its coordinates when the format supports the model. Otherwise the copy uses drawing coordinates. **SDF** writes one record for the drawing without SD data fields. Choose a fresh filename to keep an existing collection intact.
 
-**MOL2** uses formal charges and adds estimated hydrogen positions to flat drawings. **PDB** and **MOL2** omit isotope labels and drawn stereobonds. Readers can infer stereochemistry from coordinates. Use **SDF** to keep isotope labels and drawn stereochemistry.
+**MOL2** uses formal charges and adds estimated hydrogen positions to flat drawings. **PDB** and **MOL2** omit isotope labels and drawn stereobonds. Readers can infer stereochemistry from coordinates. Use **SDF** to keep isotope labels and drawn stereochemistry. If you explicitly mark stereochemistry as unknown, SDF uses the drawing coordinates and omits hydrogens present only in the 3D model. This keeps readers from inferring a definite configuration from the model.
 
 To edit a search pattern, choose **Import → SMARTS** and insert `[#6;R](=[#8])`. Select the carbon and press **Enter** to change `R` to `!R` inside the brackets. Right-click and choose **Copy as… → SMARTS** for the selection, or clear the selection first for the whole drawing. Save the editable query as `.rsk`.
 

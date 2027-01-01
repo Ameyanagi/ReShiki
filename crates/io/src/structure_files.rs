@@ -39,9 +39,9 @@ type Bond = (usize, usize, u8);
 
 /// Write one `mol2`, `pdb` or `sdf` record. A complete, current 3D model
 /// supplies its own coordinates and hydrogens, independent of view settings.
-/// Otherwise export all drawing atoms together, in MOL's Y-up coordinates.
-/// Planar MOL2 expands undrawn hydrogens. Use SDF to retain drawn stereo,
-/// isotope labels, and chemical annotations that need the MOL writer.
+/// Without one, export all drawing atoms together in MOL's Y-up coordinates.
+/// Planar MOL2 expands undrawn hydrogens. SDF also uses the drawing when
+/// explicitly unknown stereo or other annotations require the MOL writer.
 pub fn write(doc: &Document, format: &str) -> Result<Vec<u8>, String> {
     if !matches!(format, "mol2" | "pdb" | "sdf") {
         return Err(format!("Unknown structure file format: {format}"));
@@ -56,6 +56,7 @@ pub fn write(doc: &Document, format: &str) -> Result<Vec<u8>, String> {
     };
     // The drawing MOL writer also handles generic groups, attachments,
     // enhanced stereo and bond types beyond the 3D SDF writer's scope.
+    // Coordinates alone can turn explicitly unknown stereo into a definite assignment.
     if format == "sdf"
         && (model.is_none()
             || !doc.generic.is_empty()
@@ -65,7 +66,11 @@ pub fn write(doc: &Document, format: &str) -> Result<Vec<u8>, String> {
                     || a.radical_electrons != 0
                     || a.map_num != 0
             })
-            || doc.bonds.iter().any(|b| !(1..=4).contains(&b.order)))
+            || doc.bonds.iter().any(|b| {
+                !(1..=4).contains(&b.order)
+                    || b.stereo.as_deref() == Some("any")
+                    || (!b.projection && b.display == "wavy")
+            }))
     {
         let mut text = molfile::write_document(doc).map_err(|error| error.to_string())?;
         text.push_str("$$$$\n");
