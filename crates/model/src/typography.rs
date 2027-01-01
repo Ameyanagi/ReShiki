@@ -588,7 +588,7 @@ pub fn layout(text: &str, format: &TextFormat) -> Layout {
 /// Native chemistry-table text first uses normal word boundaries, then wraps
 /// an indivisible word between whole grapheme clusters when the cell is narrow.
 /// This is a derived paint layout; no line breaks or spans are stored back.
-pub(crate) fn cell_layout(text: &str, format: &TextFormat) -> Layout {
+pub fn cell_layout(text: &str, format: &TextFormat) -> Layout {
     layout_with_metrics_mode(text, format, style::cluster_metrics, true)
 }
 

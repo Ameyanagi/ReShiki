@@ -244,6 +244,35 @@ fn collapsed_sections_do_not_build_hidden_content() {
 }
 
 #[test]
+fn compact_arrange_skips_grouping_and_full_controls_follow_selection_and_history() {
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::default();
+    app.tab.busy = false;
+    let a = app.tab.doc.add_atom("C", Default::default());
+    let b = app
+        .tab
+        .doc
+        .add_atom("O", reshiki::document::Point::new(40., 0.));
+    let c = app
+        .tab
+        .doc
+        .add_atom("N", reshiki::document::Point::new(100., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.tab.selected = vec![a, b];
+    drop(app.arrange_group(0., true));
+    assert!(app.tab.inspector_ui.alignment.borrow().is_none());
+    drop(app.arrange_group(0., false));
+    assert_eq!(app.alignment_count(), 1);
+    app.tab.selected = vec![a, c];
+    assert_eq!(app.alignment_count(), 2);
+    let _ = app.update(Message::Group);
+    assert_eq!(app.alignment_count(), 1);
+    let _ = app.update(Message::Undo);
+    app.tab.selected = vec![a, c];
+    assert_eq!(app.alignment_count(), 2);
+}
+
+#[test]
 fn selection_summary_and_alignment_keep_group_and_point_semantics() {
     let (mut app, _) = App::new();
     app.tab.doc = Document::default();
@@ -553,7 +582,7 @@ fn cached_property_errors_stop_polling_until_the_request_key_changes() {
         |app: &App| iced::advanced::subscription::into_recipes(app.properties_subscription()).len();
     let key = app.property_request_key();
     assert_eq!(key.atoms, [first, second]);
-    app.tab.inspector_ui.properties = Some((key, Err("Cannot analyze this drawing".into())));
+    app.tab.inspector_ui.properties = Some((key, Err("Cannot analyze this drawing".into()), None));
     for selected in [vec![], vec![second, first], vec![first, second]] {
         app.tab.selected = selected;
         assert_eq!(app.property_request_key().atoms, [first, second]);
@@ -565,7 +594,8 @@ fn cached_property_errors_stop_polling_until_the_request_key_changes() {
     app.tab.selected = vec![first, second];
     app.tab.revision += 1;
     assert_eq!(subscriptions(&app), 1, "A revised drawing must calculate");
-    app.tab.inspector_ui.properties = Some((app.property_request_key(), Err("New error".into())));
+    app.tab.inspector_ui.properties =
+        Some((app.property_request_key(), Err("New error".into()), None));
     assert_eq!(subscriptions(&app), 0);
     app.tab.file_epoch += 1;
     assert_eq!(subscriptions(&app), 1, "A new file must calculate");
@@ -575,6 +605,95 @@ fn cached_property_errors_stop_polling_until_the_request_key_changes() {
         1,
         "Artwork has no fragment, but the revised whole drawing still calculates"
     );
+}
+
+#[test]
+fn cached_drawn_properties_stop_polling_until_the_request_key_changes() {
+    let (mut app, _) = App::new();
+    let first = app.tab.doc.add_atom("C", Default::default());
+    let second = app
+        .tab
+        .doc
+        .add_atom("F", reshiki::document::Point::new(42., 0.));
+    app.inspector_open = true;
+    app.inspector_tab = InspectorTab::Properties;
+    let subscriptions =
+        |app: &App| iced::advanced::subscription::into_recipes(app.properties_subscription()).len();
+    let key = app.property_request_key();
+    let drawn = DrawnProperties {
+        formula: "CF".into(),
+        display_formula: "CF".into(),
+        mass: 31.009,
+        exact_mass: 30.9984,
+        reason: "Explicit valence exceeded".into(),
+    };
+    let _ = app.inspector_action(Action::RefreshProperties);
+    let _ = app.inspector_action(Action::DrawnPropertiesCalculated(key, Box::new(drawn)));
+    for selected in [vec![], vec![second, first], vec![first, second]] {
+        app.tab.selected = selected;
+        assert!(app.property_analysis().is_none());
+        assert!(app.drawn_properties(&app.property_request_key()).is_some());
+        assert_eq!(
+            subscriptions(&app),
+            0,
+            "A cached drawn receipt must not retry"
+        );
+    }
+    app.tab.selected = vec![first];
+    assert_eq!(subscriptions(&app), 1, "A new fragment must calculate");
+    app.tab.selected = vec![first, second];
+    app.tab.revision += 1;
+    assert_eq!(subscriptions(&app), 1, "A revised drawing must calculate");
+    app.tab.file_epoch += 1;
+    assert_eq!(subscriptions(&app), 1, "A new file must calculate");
+}
+
+#[test]
+fn background_drawn_properties_use_their_tabs_snapshot_and_selection() {
+    use crate::app::tabs::tests::Front;
+    for stale in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let atom = app.tab.doc.add_atom("C", crate::app::Point::default());
+        app.tab.selected = vec![atom];
+        let id = app.tab.id;
+        let _ = app.update(Message::InspectorAction(Action::RefreshProperties));
+        let key = app.tab.inspector_ui.pending.clone().unwrap();
+        if stale {
+            let before = app.tab.doc.clone();
+            app.tab.doc.add_atom("F", crate::app::Point::new(42., 0.));
+            app.changed(before);
+        }
+        let before = app.tab.doc.clone();
+        let front = Front::new(&mut app);
+        let drawn = DrawnProperties {
+            formula: "CF5".into(),
+            display_formula: "CF₅".into(),
+            mass: 107.003,
+            exact_mass: 106.99202,
+            reason: "Explicit valence exceeded".into(),
+        };
+        let _ = app.update(Message::Tab(
+            id,
+            Box::new(Message::InspectorAction(Action::DrawnPropertiesCalculated(
+                key.clone(),
+                Box::new(drawn),
+            ))),
+        ));
+        front.assert_unchanged(&app);
+        let tab = &app.tabs.background[0];
+        assert_eq!(tab.doc, before);
+        assert!(tab.inspector_ui.pending.is_none());
+        if stale {
+            assert!(tab.inspector_ui.properties.is_none());
+        } else {
+            let saved = tab.inspector_ui.properties.as_ref().unwrap();
+            assert_eq!(saved.0, key);
+            assert_eq!(saved.1.as_ref().unwrap_err(), "Explicit valence exceeded");
+            assert_eq!(saved.2.as_ref().unwrap().formula, "CF5");
+            assert!(!tab.history.can_undo());
+        }
+    }
 }
 
 #[test]
@@ -991,6 +1110,132 @@ fn attachment_composition_is_counted_once_per_drawing_and_selection() {
     let _ = app.show_molecular_properties();
     assert_eq!(counted(&app), (4, Some(10)), "an edit is counted");
     assert_eq!(counted(&app), (4, Some(10)));
+}
+
+#[test]
+fn attachment_composition_of_the_drawing_leaves_out_illustrations() {
+    use reshiki::{attachments::Kind, document::Point, purpose::Purpose};
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let ring = reshiki::editing::ring(doc, Point::default(), 6, false, 42.);
+    let point = reshiki::attachments::add(doc, &ring, Kind::MultiCenter).unwrap();
+    let picture = reshiki::editing::ring(doc, Point::new(300., 0.), 5, false, 42.);
+    let picture_point = reshiki::attachments::add(doc, &picture, Kind::MultiCenter).unwrap();
+    let formula = |app: &App, selected: &[u64]| {
+        let atoms = app.property_request_key().atoms;
+        let (properties, _) = app.molecular_composition(&atoms, selected).unwrap();
+        properties.display_formula
+    };
+    assert_eq!(formula(&app, &[]), "C₁₁H₂₂");
+
+    let mut illustrated = picture.clone();
+    illustrated.push(picture_point);
+    reshiki::purpose::set(&mut app.tab.doc, &illustrated, Purpose::Illustration);
+    app.tab.revision += 1;
+    let before = app.tab.doc.clone();
+    assert_eq!(formula(&app, &[]), "C₆H₁₂");
+    // The status and the panel agree.
+    let _ = app.show_molecular_properties();
+    assert!(app.status.contains("C₆H₁₂"), "{}", app.status);
+    assert!(app.requested_molecular_properties(), "the card is shown");
+    drop(app.view());
+    let shown = app.tab.inspector_ui.composition.borrow().shown.clone();
+    let (panel, _, atoms) = shown.unwrap();
+    assert_eq!((panel.as_str(), atoms), ("C₆H₁₂", 6));
+    assert_eq!(app.tab.doc, before);
+    assert!(app.tab.doc.atom(point).is_some());
+
+    // Nor does a picture with bonds from crystal distances block the card.
+    let distances = |app: &mut App, derived| {
+        for bond in &mut app.tab.doc.bonds {
+            bond.distance_derived = derived && picture.contains(&bond.a);
+        }
+        app.tab.revision += 1;
+    };
+    distances(&mut app, true);
+    let _ = app.show_molecular_properties();
+    assert!(app.status.contains("C₆H₁₂"), "{}", app.status);
+    app.tab.inspector_ui.composition.take();
+    drop(app.view());
+    let shown = app.tab.inspector_ui.composition.borrow().shown.clone();
+    assert_eq!(shown.expect("the card's formula").0, "C₆H₁₂");
+    distances(&mut app, false);
+
+    // Choosing the picture itself still counts it, as without attachments.
+    app.set_selection(illustrated.clone());
+    assert_eq!(formula(&app, &illustrated), "C₅H₁₀");
+    assert!(app.special_molecular_scope());
+
+    // With only the picture's attachment left, the drawing is an ordinary one.
+    app.set_selection(vec![]);
+    app.tab.doc.atoms.retain(|atom| atom.id != point);
+    app.tab.revision += 1;
+    app.tab.busy = false;
+    app.tab.analysis = None;
+    let _ = app.show_molecular_properties();
+    assert!(app.status.contains("C₆H₁₂"), "{}", app.status);
+    assert!(!app.special_molecular_scope());
+    assert_eq!(
+        app.next_property_request(),
+        Some(app.whole_property_key()),
+        "the panel calculates the full properties"
+    );
+    app.set_selection(illustrated);
+    assert!(app.special_molecular_scope());
+
+    // Without any chemistry the summary does not count the picture instead.
+    app.set_selection(vec![]);
+    reshiki::purpose::set(&mut app.tab.doc, &ring, Purpose::Illustration);
+    distances(&mut app, true);
+    assert_eq!(app.property_summary(), "Whole drawing");
+}
+
+#[test]
+fn selection_outside_an_attachment_uses_ordinary_properties() {
+    use reshiki::{attachments::Kind, document::Point, purpose::Purpose};
+
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let atom = doc.add_atom("N", Point::default());
+    let ring = reshiki::editing::ring(doc, Point::new(300., 0.), 5, false, 42.);
+    let point = reshiki::attachments::add(doc, &ring, Kind::MultiCenter).unwrap();
+
+    for purpose in [Purpose::Illustration, Purpose::Chemistry] {
+        reshiki::purpose::set(&mut app.tab.doc, &ring, purpose);
+        app.tab.revision += 1;
+        app.tab.busy = false;
+        app.tab.analysis = None;
+        app.inspector_open = true;
+        app.inspector_tab = InspectorTab::Properties;
+        app.appearance.drawing_focus = false;
+
+        // Selecting an unrelated atom stays outside attachment scope and
+        // skips whole-drawing background work when a chemical attachment exists.
+        app.set_selection(vec![atom]);
+        assert!(!app.attachments_in_scope(&app.tab.selected));
+        assert!(!app.special_molecular_scope());
+        assert_eq!(
+            app.next_property_request(),
+            Some(if purpose.is_chemical() {
+                app.property_request_key()
+            } else {
+                app.whole_property_key()
+            })
+        );
+
+        // Selecting the centroid or all of its target members stays in attachment scope.
+        for selection in [vec![point], ring.clone()] {
+            app.set_selection(selection);
+            assert!(app.attachments_in_scope(&app.tab.selected));
+            assert!(app.special_molecular_scope());
+            assert!(app.next_property_request().is_none());
+        }
+
+        // Whole drawing only enters attachment scope when the attachment is chemical.
+        app.set_selection(vec![]);
+        assert_eq!(app.attachments_in_scope(&[]), purpose.is_chemical());
+        assert_eq!(app.special_molecular_scope(), purpose.is_chemical());
+    }
 }
 
 #[test]

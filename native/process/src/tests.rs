@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn limits() -> Limits {
+pub(super) fn limits() -> Limits {
     Limits {
         address_bytes: 16 * 1024 * 1024 * 1024,
         memory_bytes: 768 * 1024 * 1024,
@@ -12,7 +12,7 @@ fn limits() -> Limits {
         file_bytes: 8 * 1024 * 1024,
     }
 }
-fn fixture(mode: &str) -> Command {
+pub(super) fn fixture(mode: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", "tests::child_fixture", "--nocapture"])
@@ -20,7 +20,7 @@ fn fixture(mode: &str) -> Command {
     command
 }
 #[cfg(windows)]
-fn wait_bounded(child: &mut Child) -> std::process::ExitStatus {
+pub(super) fn wait_bounded(child: &mut Child) -> std::process::ExitStatus {
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait().unwrap() {

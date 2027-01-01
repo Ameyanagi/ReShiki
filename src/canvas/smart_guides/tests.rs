@@ -265,6 +265,7 @@ fn attached_gap_document() -> Document {
         ArrowStyle::preset(Preset::Forward),
     ));
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 2,
         position: World::new(40., -20.),
@@ -364,4 +365,33 @@ fn attached_gap_measure_follows_the_reconciled_arrow_preview_not_the_raw_cursor(
         dimension.from.distance(base.from) > 5.,
         "the guide moves with the reconciled preview"
     );
+}
+
+#[test]
+fn cp_centre_line_guide_layout_matches_whole_ring() {
+    let mut doc = Document::default();
+    let (fe, ring) = crate::canvas::add_cp_ring(&mut doc, World::default());
+    let methyl = doc.add_atom("C", World::new(-75., 0.));
+    doc.add_bond(ring[2], methyl, 1, "plain");
+    let line = [ring[0], fe];
+    let expanded = reshiki::scene::ring_line_atoms(&doc, &line).unwrap();
+
+    let from_line = Layout::new(&doc, &line).unwrap();
+    let from_full = Layout::new(&doc, &expanded).unwrap();
+    assert_eq!(from_line.moving, from_full.moving);
+    assert!(from_line.whole && from_full.whole);
+    let (pair_lo, pair_hi) = reshiki::scene::selection_bounds(&doc, &line).unwrap();
+    assert!(from_line.moving.hi.x - from_line.moving.lo.x > pair_hi.x - pair_lo.x + 20.);
+
+    // Ordinary partial two-atom selections stay unexpanded.
+    let mut chain = Document::default();
+    let a = chain.add_atom("C", World::new(0., 0.));
+    let b = chain.add_atom("C", World::new(42., 0.));
+    let c = chain.add_atom("C", World::new(84., 0.));
+    chain.add_bond(a, b, 1, "plain");
+    chain.add_bond(b, c, 1, "plain");
+    let partial = Layout::new(&chain, &[a, b]).unwrap();
+    let (lo, hi) = reshiki::scene::selection_bounds(&chain, &[a, b]).unwrap();
+    assert_eq!(partial.moving, Bounds { lo, hi });
+    assert!(!partial.whole);
 }

@@ -165,20 +165,24 @@ pub fn stroke(doc: &mut Document, from: Point, to: Point, radius: f32) {
         .collect();
     let drawn = doc.abbreviation_render_copy();
     // Atom labels and attached marks belong to the atom, even away from its center.
-    for atom in drawn.atoms.iter().filter(|a| drawn.atom_drawn(a.id)) {
+    let view = crate::scene::label_view(&drawn);
+    let labels = crate::scene::LabelInk::new(&view);
+    for atom in view.atoms.iter().filter(|a| view.atom_drawn(a.id)) {
         let Some((from, to)) = clips.segment(atom.id, from, to) else {
             continue;
         };
         let label = if clips.frame(atom.id).is_some() {
-            crate::scene::atom_label_ink_boxes(atom, &drawn)
+            labels
+                .ink_boxes(atom)
                 .into_iter()
                 .any(|(lo, hi)| clips.box_hit(atom.id, lo, hi, from, to, radius))
         } else {
-            crate::scene::atom_label_bounds(atom, &drawn)
+            labels
+                .bounds(atom)
                 .is_some_and(|(lo, hi)| box_hit(lo, hi, from, to, radius))
         };
         if label
-            || crate::scientific::document_mark_parts(atom, &drawn)
+            || crate::scientific::document_mark_parts(atom, &view)
                 .iter()
                 .any(|part| {
                     if clips.frame(atom.id).is_some() {
@@ -331,22 +335,25 @@ pub fn stroke(doc: &mut Document, from: Point, to: Point, radius: f32) {
             })
             .map(|g| g.id),
     );
+    let grouped = crate::scene::contact_starts(&drawn);
     let bonds: Vec<_> = doc
         .bonds
         .iter()
         .zip(&drawn.bonds)
-        .filter(|(_, b)| drawn.bond_drawn(b.a, b.b))
-        .filter(|(_, b)| {
+        .enumerate()
+        .filter(|(_, (_, b))| drawn.bond_drawn(b.a, b.b))
+        .filter(|(i, (_, b))| {
             let Some((from, to)) = clips.segment(b.a, from, to) else {
                 return false;
             };
             drawn.atom(b.a).zip(drawn.atom(b.b)).is_some_and(|(a, z)| {
+                let start = grouped.get(i).copied().unwrap_or(a.position);
                 clips.frame(b.a).map_or_else(
-                    || crossed(from, to, a.position, z.position, radius),
+                    || crossed(from, to, start, z.position, radius),
                     |frame| {
                         clip::line_hit(
                             frame,
-                            a.position,
+                            start,
                             z.position,
                             doc.drawing_style.world(doc.drawing_style.line_width_pt) * 0.5,
                             from,
@@ -357,18 +364,14 @@ pub fn stroke(doc: &mut Document, from: Point, to: Point, radius: f32) {
                 )
             })
         })
-        .map(|(b, _)| (b.a, b.b))
+        .map(|(_, (b, _))| (b.a, b.b))
         .collect();
     drop(drawn);
     if !ids.is_empty() {
         doc.delete(&crate::shape_text::with_texts(doc, &ids));
     }
     if !bonds.is_empty() {
-        let affected: Vec<_> = bonds.iter().flat_map(|(a, b)| [*a, *b]).collect();
-        doc.invalidate_chemistry(&affected);
-        doc.bonds.retain(|b| !bonds.contains(&(b.a, b.b)));
-        crate::ring_fills::prune(doc);
-        crate::generic::prune(doc);
+        doc.delete_bonds(&bonds);
     }
 }
 

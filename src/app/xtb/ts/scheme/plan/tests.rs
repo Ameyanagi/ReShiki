@@ -1,8 +1,8 @@
 use super::*;
 use reshiki::arrows::{ArrowStyle, Preset};
-use reshiki::document::Arrow;
+use reshiki::document::{Arrow, Point};
 use reshiki::reaction_profile::plan::Level;
-use reshiki::reactions;
+use reshiki::reactions::{self, Participant, Reaction};
 
 #[path = "naming_tests.rs"]
 mod naming_tests;
@@ -831,5 +831,115 @@ fn a_resting_state_alone_never_produces_a_reagent_exclusion_note() {
             .notes
             .iter()
             .any(|message| message == note)
+    );
+}
+
+/// CH3Cl + HBr → CH3Br + HCl, drawn as two molecules on each side.
+fn authored_metathesis() -> (Document, Plan, [Vec<u64>; 4]) {
+    let mut doc = Document::default();
+    let chloride = molecule_at(&mut doc, &["C", "Cl"], &[(0, 1, 1)], 0.);
+    let bromide = molecule_at(&mut doc, &["Br"], &[], 120.);
+    let product = molecule_at(&mut doc, &["C", "Br"], &[(0, 1, 1)], 400.);
+    let hydrogen_chloride = molecule_at(&mut doc, &["Cl"], &[], 520.);
+    doc.atom_mut(chloride[0]).unwrap().map_num = 1;
+    doc.atom_mut(product[0]).unwrap().map_num = 1;
+    let arrow = step(
+        &mut doc,
+        &[one(&chloride), one(&bromide)],
+        &[one(&product), one(&hydrogen_chloride)],
+        240.,
+    );
+    let plan = Plan::single(&doc, arrow).unwrap();
+    (doc, plan, [chloride, bromide, product, hydrogen_chloride])
+}
+
+#[test]
+fn an_authored_two_to_two_step_reviews_its_drawn_molecules_with_their_maps() {
+    let (doc, plan, drawn) = authored_metathesis();
+    assert!(!has_added_copies(&plan.steps[0]));
+    let review = review_document(&plan, 0, &doc).unwrap();
+    let [reaction] = review.reactions.as_slice() else {
+        panic!("one detached reaction");
+    };
+    let atoms = |side: &[Participant]| side.iter().map(|p| p.atoms.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        atoms(&reaction.reactants),
+        [drawn[0].clone(), drawn[1].clone()]
+    );
+    assert_eq!(
+        atoms(&reaction.products),
+        [drawn[2].clone(), drawn[3].clone()]
+    );
+    assert_eq!(review.atom(drawn[0][0]).unwrap().map_num, 1);
+    assert_eq!(review.atom(drawn[2][0]).unwrap().map_num, 1);
+}
+
+#[test]
+fn an_inferred_two_to_two_step_reviews_a_separated_unmapped_balancing_copy() {
+    // CH3OH + HCl → CH3Cl is balanced by water on the product side.
+    let mut doc = Document::default();
+    let methanol = molecule_at(&mut doc, &["C", "O"], &[(0, 1, 1)], 0.);
+    let hydrogen_chloride = molecule_at(&mut doc, &["Cl"], &[], 120.);
+    let chloromethane = molecule_at(&mut doc, &["C", "Cl"], &[(0, 1, 1)], 400.);
+    doc.atom_mut(methanol[0]).unwrap().map_num = 1;
+    doc.atom_mut(chloromethane[0]).unwrap().map_num = 1;
+    let arrow = step(
+        &mut doc,
+        &[one(&methanol), one(&hydrogen_chloride)],
+        &[one(&chloromethane)],
+        240.,
+    );
+    // `Plan::single` keeps a saved search's own endpoints; a one-step scheme
+    // balances like the shared runner does.
+    let unbalanced = Plan::single(&doc, arrow).unwrap();
+    assert!(!has_added_copies(&unbalanced.steps[0]));
+    let plan = Plan::balanced_single(&doc, arrow).unwrap();
+    assert_eq!(plan.notes, ["Balanced by adding H₂O to step 1."]);
+    assert!(has_added_copies(&plan.steps[0]));
+    let review = review_document(&plan, 0, &doc).unwrap();
+    let reaction = &review.reactions[0];
+    assert_eq!((reaction.reactants.len(), reaction.products.len()), (2, 2));
+    assert_eq!(reaction.products[0].atoms, chloromethane);
+    assert_eq!(review.atom(chloromethane[0]).unwrap().map_num, 1);
+    let added = &reaction.products[1].atoms;
+    assert!(added.iter().all(|id| doc.atom(*id).is_none()));
+    assert!(
+        added
+            .iter()
+            .all(|id| review.atom(*id).unwrap().map_num == 0)
+    );
+    // The added copy must not sit on a drawn molecule.
+    for id in added {
+        let at = review.atom(*id).unwrap().position;
+        assert!(
+            doc.atoms
+                .iter()
+                .all(|atom| { (atom.position.x - at.x).hypot(atom.position.y - at.y) > 1. })
+        );
+    }
+}
+
+#[test]
+fn steps_beyond_two_molecules_per_side_are_still_refused() {
+    let mut doc = Document::default();
+    let formaldehyde = molecule_at(&mut doc, &["C", "O"], &[(0, 1, 2)], 0.);
+    let trioxane = molecule_at(
+        &mut doc,
+        &["C", "O", "C", "O", "C", "O"],
+        &[
+            (0, 1, 1),
+            (1, 2, 1),
+            (2, 3, 1),
+            (3, 4, 1),
+            (4, 5, 1),
+            (5, 0, 1),
+        ],
+        300.,
+    );
+    let arrow = step(&mut doc, &[(formaldehyde, 3)], &[one(&trioxane)], 150.);
+    let plan = Plan::single(&doc, arrow).unwrap();
+    assert_eq!(
+        review_document(&plan, 0, &doc).unwrap_err(),
+        reactions::review::SHAPE_NOTE
     );
 }

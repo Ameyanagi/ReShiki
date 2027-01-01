@@ -3,9 +3,35 @@ use super::{Error, Format, Job, JobKind, QcFile, Step, frame, lowest_multiplicit
 use crate::chemistry::molfile::{self, ReadError};
 use reshiki_qcdata::{MAX_FRAME_ATOMS, MAX_FRAMES};
 
+/// A record title without a trailing conformer number, as exports number
+/// them: "water conformer 2" and "water conformer 3" name one molecule.
+fn molecule_name(label: &str) -> &str {
+    let name = label
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .trim_end();
+    if name.len() == label.len() {
+        return label;
+    }
+    let lower = name.to_ascii_lowercase();
+    // Only a "conformer N" suffix is dropped: "compound 101" and "compound
+    // 102" are two molecules of a library.
+    if lower.ends_with("conformer") {
+        name[..name.len() - "conformer".len()].trim_end()
+    } else {
+        label
+    }
+}
+
+pub(super) enum Records {
+    All,
+    Conformers,
+}
+
 /// Read each MOL block as one geometry, preserving the native atom order.
-pub(super) fn read(text: &str) -> Result<QcFile, Error> {
-    let mut steps = Vec::new();
+pub(super) fn read(text: &str, mode: Records) -> Result<QcFile, Error> {
+    let conformers = matches!(mode, Records::Conformers);
+    let mut first_name = None;
+    let mut steps: Vec<Step> = Vec::new();
     let mut warnings = Vec::new();
     let mut program = None;
     let mut program_version = None;
@@ -38,6 +64,15 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
         if let Some(empty) = empty_record {
             return Err(Error::Invalid(format!("Record {empty} has no molfile")));
         }
+        let label = record.lines().next().unwrap_or_default().trim();
+        if conformers {
+            let name = molecule_name(label);
+            if *first_name.get_or_insert(name) != name {
+                return Err(Error::Unsupported(
+                    "Different molecule names in SD file".into(),
+                ));
+            }
+        }
         let molfile_end = record
             .split_inclusive('\n')
             .scan(0, |size, line| {
@@ -56,7 +91,15 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
             }
             _ => Error::Invalid(format!("Record {k}: {e}")),
         })?;
+        if !imported.annotations.generic.links.is_empty() {
+            return Err(Error::Unsupported(format!(
+                "Record {k} contains a link node. Expand it before using it as a calculation geometry."
+            )));
+        }
         let is_3d = imported.annotations.is_3d;
+        if conformers && !is_3d {
+            return Err(Error::Unsupported("2D record in SD file".into()));
+        }
         let molecule = imported.molecule;
         let graph = &molecule.state.graph;
         if graph.atoms.len() > MAX_FRAME_ATOMS {
@@ -109,7 +152,6 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
             lowest
         };
         let positions: Vec<_> = molecule.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
-        let label = record.lines().next().unwrap_or_default().trim();
         // A planar molecule in a file marked 3D is fine; only a 2D record is flagged.
         if !is_3d {
             warnings.push(format!("Record {k} is 2D (all z = 0)"));
@@ -138,8 +180,19 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
         let multiplicity = item("MULTIPLICITY")
             .and_then(|value| value.parse().ok())
             .unwrap_or(multiplicity);
+        let frame = frame(&atoms, positions, charge, multiplicity)?;
+        if conformers
+            && steps
+                .first()
+                .is_some_and(|s| !super::same_atomic_state(&s.frame, &frame))
+        {
+            return Err(Error::Unsupported(
+                "Different atoms, charge or spin in SD file".into(),
+            ));
+        }
         steps.push(Step {
-            frame: frame(&atoms, positions, charge, multiplicity)?,
+            cell: None,
+            frame,
             energy_hartree,
             label: (!label.is_empty()).then(|| label.into()),
         });
@@ -160,6 +213,7 @@ pub(super) fn read(text: &str) -> Result<QcFile, Error> {
             basis: None,
             keywords: Vec::new(),
             completion: None,
+            separate_reference: false,
             steps,
             result: None,
         }],

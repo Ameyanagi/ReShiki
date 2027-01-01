@@ -172,8 +172,8 @@ pub fn observations(source: &str) -> Result<(Vec<Observation>, Audit), String> {
             continue;
         };
         let imported = match molfile::read(&mol_lines.join("\n")) {
-            Ok(x) => x,
-            Err(_) => {
+            Ok(x) if x.annotations.generic.links.is_empty() => x,
+            _ => {
                 audit.rejected_chemistry += 1;
                 continue;
             }

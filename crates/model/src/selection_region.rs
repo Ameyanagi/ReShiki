@@ -10,15 +10,22 @@ use crate::{
 const BOUNDARY_TOLERANCE: f32 = 0.001;
 
 pub fn contains(polygon: &[Point], p: Point) -> bool {
-    if polygon.len() < 3 {
+    let [_, _, .., last] = polygon else {
         return false;
-    }
+    };
     let mut inside = false;
-    for (a, b) in polygon
-        .iter()
-        .zip(polygon.iter().cycle().skip(1))
-        .take(polygon.len())
-    {
+    let mut previous = last;
+    for b in polygon {
+        let a = previous;
+        previous = b;
+        // Only edges that reach the ray (including its narrow tolerance
+        // strip) can affect the result. A lasso may have hundreds of edges.
+        if (a.y < p.y - BOUNDARY_TOLERANCE && b.y < p.y - BOUNDARY_TOLERANCE)
+            || (a.y > p.y + BOUNDARY_TOLERANCE && b.y > p.y + BOUNDARY_TOLERANCE)
+            || (a.x < p.x - BOUNDARY_TOLERANCE && b.x < p.x - BOUNDARY_TOLERANCE)
+        {
+            continue;
+        }
         if segment_distance(p, *a, *b) < BOUNDARY_TOLERANCE {
             return true;
         }
@@ -131,13 +138,38 @@ pub fn objects(doc: &Document, polygon: &[Point]) -> Vec<u64> {
                 .all(|(a, b)| encloses(polygon, &[*a, *b], false))
         })
     };
+    // Skip the polygon edge walk for distant atoms. Keep the same boundary
+    // tolerance as contains, including points just outside the bounding box.
+    let mut lo = Point::new(f32::INFINITY, f32::INFINITY);
+    let mut hi = Point::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for p in polygon {
+        lo.x = lo.x.min(p.x);
+        lo.y = lo.y.min(p.y);
+        hi.x = hi.x.max(p.x);
+        hi.y = hi.y.max(p.y);
+    }
+    // A box drag produces these four corners, in either drag direction.
+    let rectangle =
+        matches!(polygon, [a, b, c, d] if a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x);
+    let (min, max) = (lo, hi);
+    let lo = lo.offset(-BOUNDARY_TOLERANCE, -BOUNDARY_TOLERANCE);
+    let hi = hi.offset(BOUNDARY_TOLERANCE, BOUNDARY_TOLERANCE);
+    let labels = crate::abbreviations::Membership::new(doc);
+    let mut hidden = crate::models3d::hidden_atom_ids(doc);
+    let all_drawn = hidden.is_empty() && doc.abbreviations.is_empty();
     let mut result: Vec<_> = doc
         .atoms
         .iter()
         .filter(|a| {
-            doc.atom_drawn(a.id)
-                && cells.contains(a.id, a.position)
-                && contains(polygon, a.position)
+            let p = a.position;
+            p.x >= lo.x
+                && p.x <= hi.x
+                && p.y >= lo.y
+                && p.y <= hi.y
+                && (all_drawn || (!hidden.contains(&a.id) && labels.atom_visible(a.id)))
+                && cells.contains(a.id, p)
+                && ((rectangle && p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y)
+                    || contains(polygon, p))
         })
         .map(|a| a.id)
         .collect();
@@ -148,18 +180,22 @@ pub fn objects(doc: &Document, polygon: &[Point]) -> Vec<u64> {
         .iter()
         .filter(|model| model.display == crate::models3d::Display::ThreeD)
     {
+        let Some(corners) = crate::models3d::frame_corners(doc, model) else {
+            continue;
+        };
+        // A cell can clip a frame, but cannot extend it.
+        let [start, _, end, _] = corners;
+        if start.x > hi.x || start.y > hi.y || end.x < lo.x || end.y < lo.y {
+            continue;
+        }
         let ids = model.linked_ids(doc);
-        if crate::models3d::frame_corners(doc, model).is_some_and(|corners| {
-            let corners = ids
-                .first()
-                .map_or_else(|| corners.to_vec(), |id| cells.polygon(*id, &corners));
-            !corners.is_empty() && encloses(polygon, &corners, true)
-        }) {
-            for id in ids {
-                if !result.contains(&id) {
-                    result.push(id);
-                }
-            }
+        let corners = ids
+            .first()
+            .map_or_else(|| corners.to_vec(), |id| cells.polygon(*id, &corners));
+        if !corners.is_empty() && encloses(polygon, &corners, true) {
+            // All of these IDs were omitted from the 2D pass. Remove each
+            // once in case more than one model represents the same atoms.
+            result.extend(ids.into_iter().filter(|id| hidden.remove(id)));
         }
     }
     for a in &doc.annotations {
@@ -290,17 +326,13 @@ pub fn combine(existing: &[u64], hits: &[u64], add: bool, subtract: bool) -> Vec
     ids
 }
 
+/// Invert each region hit once, retaining the order of untouched objects.
 pub fn toggle(existing: &[u64], hits: &[u64]) -> Vec<u64> {
-    let mut ids: Vec<u64> = existing
-        .iter()
-        .filter(|id| !hits.contains(id))
-        .copied()
-        .collect();
-    for id in hits {
-        if !existing.contains(id) && !ids.contains(id) {
-            ids.push(*id);
-        }
-    }
+    use std::collections::HashSet;
+    let mut new_hits: HashSet<_> = hits.iter().copied().collect();
+    let mut ids = Vec::with_capacity(existing.len() + new_hits.len());
+    ids.extend(existing.iter().copied().filter(|id| !new_hits.remove(id)));
+    ids.extend(hits.iter().copied().filter(|id| new_hits.remove(id)));
     ids
 }
 
@@ -310,6 +342,67 @@ mod table_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn box_and_lasso_keep_tolerance_and_exclude_collapsed_atoms() {
+        let mut doc = Document::default();
+        let edge = doc.add_atom("O", Point::new(-0.0005, 10.));
+        doc.add_atom("O", Point::new(-0.002, 20.));
+        doc.add_atom("O", Point::new(-0.0009, -0.0009));
+        let anchor = doc.add_atom("C", Point::new(40., 20.));
+        let interior = doc.add_atom("C", Point::new(65., 20.));
+        doc.add_bond(anchor, interior, 1, "plain");
+        doc.contract(&[anchor, interior], "Et", "").unwrap();
+        let mut region = [
+            Point::default(),
+            Point::new(100., 0.),
+            Point::new(100., 100.),
+            Point::new(0., 100.),
+        ];
+        assert_eq!(objects(&doc, &region), [edge, anchor]);
+        region.rotate_left(2);
+        assert_eq!(objects(&doc, &region), [edge, anchor]);
+        region[0].x = 85.;
+        assert_eq!(objects(&doc, &region), [edge, anchor]);
+    }
+
+    #[test]
+    fn enclosed_model_links_follow_drawing_order_after_visible_atoms() {
+        use crate::models3d::{Display, ForceField, Model3d, Placed};
+        let mut doc = Document::default();
+        let a = doc.add_atom("C", Point::new(0., 0.));
+        let b = doc.add_atom("C", Point::new(42., 0.));
+        doc.add_bond(a, b, 1, "plain");
+        let visible = doc.add_atom("N", Point::new(12., 4.));
+        let mut model = Model3d::unfitted(
+            vec![
+                Placed {
+                    id: b,
+                    xyz: [1.4, 0., 0.],
+                },
+                Placed {
+                    id: a,
+                    xyz: [0., 0., 0.],
+                },
+            ],
+            vec![],
+            ForceField::Mmff94s,
+        );
+        model.display = Display::ThreeD;
+        doc.models.push(model);
+        let rect = |r: f32| {
+            [
+                Point::new(-r, -r),
+                Point::new(r, -r),
+                Point::new(r, r),
+                Point::new(-r, r),
+            ]
+        };
+        assert_eq!(objects(&doc, &rect(15.)), [visible]);
+        assert_eq!(objects(&doc, &rect(500.)), [visible, a, b]);
+        doc.models[0].display = Display::Both;
+        assert_eq!(objects(&doc, &rect(500.)), [a, b, visible]);
+    }
 
     #[test]
     fn enclosure_uses_the_same_boundary_tolerance_as_point_containment() {

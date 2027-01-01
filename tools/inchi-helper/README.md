@@ -1,12 +1,13 @@
 # Rust InChI worker
 
-The helper uses `cosmolkit-inchi = 0.5.0` (InChI 1.07.5) from
-[Ameyanagi/COSMolKit](https://github.com/Ameyanagi/COSMolKit), pinned to commit
-`501f7b234031ba4d87461e14d0947c77a7d1a631`. That commit is upstream COSMolKit v0.5.0
-(`3cb27d5`) plus one Cargo submodule setting. The release includes the
-heavy-element hydrogen table, perchlorate match ordering, RDKit's explicit
-unknown-stereo handling and string terminators for long inputs. See its
-[fork notes](https://github.com/Ameyanagi/COSMolKit/blob/501f7b234031ba4d87461e14d0947c77a7d1a631/FORK.md).
+The helper uses `cosmolkit-inchi = 0.6.6` (InChI 1.07.5) from
+[Ameyanagi/COSMolKit](https://github.com/Ameyanagi/COSMolKit), pinned to
+`c753835e5bef582bb737c7a19819633df32dff76`. This tracks upstream
+[v0.6.6](https://github.com/cosmol-studio/COSMolKit/tree/v0.6.6) with [packaging changes](https://github.com/Ameyanagi/COSMolKit/blob/c753835e5bef582bb737c7a19819633df32dff76/FORK.md)
+that make drawing and the JavaScript clock optional. Native helpers still use
+the process CPU clock. The InChI crate retains
+the heavy-element hydrogen table, perchlorate match ordering, RDKit's explicit
+unknown-stereo handling and string terminators for long inputs.
 The application supplies ReShiki's existing Rust property-cache, Kekulé,
 sanitation, hydrogen-removal and stereochemistry routines through its toolkit
 traits. No InChI C source, FFI binding, native archive, RDKit installation or
@@ -50,6 +51,16 @@ and `result`, with either a typed generation/import result or an explicit
 error. Generation retains status, identifier, message, log, auxiliary data and
 adapter diagnostics. Import retains status, message, log, diagnostics, the
 reconstructed state and unspecified-bond identities.
+
+Ordinary molecules use standard InChI. For one AND or OR group covering
+all specified tetrahedral centres in a connected molecule, the worker uses
+`-SRac` or `-SRel` and returns nonstandard `InChI=1/` with `/s3` or `/s2`.
+The existing molecular state carries the group. If normalization loses its
+stereo type or a centre, the worker withholds the identifier and AuxInfo.
+On import, the worker restores the group on the representative configuration
+returned by the scalar reader. InChI carries no group number, so it becomes 1.
+The client checks group type and coverage in both directions, including when
+an older developer override reports the same kernel and protocol versions.
 
 The dependency exposes molecules, not the old C arrays or warning bitmasks.
 Protocol 2 is deliberately rejected; those unavailable records are never

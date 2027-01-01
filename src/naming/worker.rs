@@ -208,6 +208,7 @@ pub fn respond(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 &crate::naming::kernel_budget(),
             )
             .and_then(|name| {
+                super::check_cumulene_stereo(&smiles)?;
                 check_name(&name.text, "the name exceeds the supported length")?;
                 Ok(name)
             })

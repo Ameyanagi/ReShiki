@@ -17,20 +17,27 @@ import tomllib
 import unittest
 import zipfile
 from contextlib import redirect_stdout
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from build_lite import lite_archive, lite_build
+from build_lite import main as lite_main
 from build_release import (
     archive,
+    bundle_metadata,
     check_tag,
     mac_bundle,
     main,
     notices,
     numeric_version,
     release_platform,
+    verify_archive,
     verify_binary,
+    verify_lite_binary,
+    verify_lite_metadata,
     version,
 )
 from check_agent_dependencies import AXTB_LICENSE, AXTB_SOURCE, axtb_locked_source
@@ -41,6 +48,284 @@ AXTB_DRIVER = dict(name="axtb-driver", version="0.2.0", source=axtb_locked_sourc
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_packaging_uses_target_settings_and_respects_cargo_build_jobs(self):
+        targets = {
+            "aarch64-apple-darwin": "Darwin",
+            "x86_64-apple-darwin": "Darwin",
+            "aarch64-unknown-linux-gnu": "Linux",
+            "x86_64-unknown-linux-gnu": "Linux",
+            "aarch64-pc-windows-msvc": "Windows",
+            "x86_64-pc-windows-msvc": "Windows",
+        }
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch("build_release.ROOT", Path(temporary)),
+            patch("build_release.version", return_value="1.2.3"),
+            patch("sys.argv", ["package"]),
+        ):
+            environments = ({}, {"CARGO_BUILD_JOBS": "1"})
+            for (target, system), package, env in product(
+                targets.items(), (main, lite_main), environments
+            ):
+                intel_mac = target == "x86_64-apple-darwin"
+                with (
+                    self.subTest(script=package.__module__, target=target, env=env),
+                    patch.dict(os.environ, env, clear=True),
+                    patch("build_release.platform.system", return_value=system),
+                    patch("build_release.host_target", return_value=target),
+                    patch("build_release.run", side_effect=FileNotFoundError("cargo")) as run,
+                ):
+                    with self.assertRaises(FileNotFoundError):
+                        package()
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[:2], ["cargo", "build"])
+                    if package is main and intel_mac:
+                        self.assertIn("profile.dist.lto=false", command)
+                    else:
+                        self.assertNotIn("--config", command)
+                    if env or intel_mac:
+                        self.assertNotIn("--jobs", command)
+                    else:
+                        self.assertEqual(command[command.index("--jobs") + 1], "2")
+
+    def test_lite_windows_arm_build_verifies_the_extracted_application(self):
+        target = "aarch64-pc-windows-msvc"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "reshiki-lite.exe"
+            source.write_bytes(b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0\x64\xaa")
+            name = f"reshiki-lite-{version()}-windows-arm64"
+            archive_path = root / f"{name}.zip"
+            tag = "v" + version()
+            with (
+                patch("sys.argv", ["lite", "--target", target, "--output", str(root)]),
+                patch.dict(os.environ, {"RELEASE_TAG": tag, "GITHUB_SHA": "qualified-commit"}),
+                patch("build_release.platform.system", return_value="Windows"),
+                patch("build_lite.cargo", return_value=(str(source), {"lite"})) as cargo,
+                patch("build_release.notices"),
+                patch("build_release.verify_geometry_dependencies") as dependencies,
+                patch("build_release.verify_lite_binary") as check,
+                patch("build_release.verify_runtime") as runtime,
+                patch("build_release.verify_agent_api") as agent,
+                patch("build_release.verify_geometry_worker") as geometry,
+            ):
+                lite_main()
+                args = cargo.call_args.args
+                self.assertEqual(args[args.index("--target") + 1], target)
+                dependencies.assert_called_once_with(source)
+                with zipfile.ZipFile(archive_path) as stream:
+                    metadata = json.loads(stream.read(f"{name}/build.json"))
+                    self.assertEqual(metadata["edition"], "lite")
+                    self.assertEqual(metadata["commit"], "qualified-commit")
+                    self.assertEqual(metadata["release_tag"], tag)
+                    self.assertEqual(metadata["xtb"], {"included": False})
+                    self.assertEqual(metadata["inchi"]["runtime"], "self-process")
+                    self.assertEqual(stream.read(f"{name}/reshiki-lite.exe"), source.read_bytes())
+                    readme = stream.read(f"{name}/README.txt").decode()
+                    self.assertIn("Windows 11 on ARM", readme)
+                    self.assertIn("This build has no publisher signature.", readme)
+                extracted, folder = runtime.call_args.args
+                self.assertEqual((folder.name, extracted.name), (name, "reshiki-lite.exe"))
+                self.assertNotEqual(extracted, source)
+                check.assert_called_once_with(extracted, metadata)
+                agent.assert_not_called()
+                geometry.assert_not_called()
+                digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+                self.assertEqual(
+                    Path(str(archive_path) + ".sha256").read_text(),
+                    f"{digest}  {archive_path.name}\n",
+                )
+                with self.assertRaisesRegex(ValueError, "Full release"):
+                    verify_archive(archive_path)
+                for changes in (
+                    {"edition": "full"},
+                    {"xtb": {"included": True}},
+                    {"signed": True},
+                    {"architecture": "x64"},
+                ):
+                    with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "Lite"):
+                        verify_lite_metadata(metadata | changes, folder, archive_path, signed=False)
+                with self.assertRaisesRegex(ValueError, "operating system"):
+                    verify_lite_metadata(
+                        metadata | {"rust_target": "aarch64-apple-darwin"},
+                        folder,
+                        archive_path,
+                        signed=False,
+                    )
+                with zipfile.ZipFile(archive_path, "a") as stream:
+                    stream.write(source, f"{name}/reshiki.exe")
+                with self.assertRaisesRegex(ValueError, "only the application executable"):
+                    verify_archive(archive_path, lite=True)
+
+    def test_lite_checks_identity_naming_and_absent_full_capabilities(self):
+        binary = Path("reshiki-lite").resolve()
+        metadata = dict(version="1.2.3", inchi={"version": "1.07.5"}, xtb={"included": False})
+        for failure in (None, "--version", "--cli", "--geometry-worker", "--mcp"):
+
+            def launch(command, **kwargs):
+                self.assertEqual(str(command[0]), str(binary))
+                flag = command[1]
+                if flag == failure:
+                    return subprocess.CompletedProcess(command, 0, "reshiki 1.2.3", "")
+                if flag == "--version":
+                    return subprocess.CompletedProcess(command, 0, "reshiki-lite 1.2.3\n", "")
+                if flag == "--cli":
+                    self.assertEqual(command[2:], ["name", "--smiles", "CCC#N"])
+                    self.assertNotIn("RESHIKI_NAMING_HELPER", kwargs["env"])
+                    self.assertNotIn("RESHIKI_INCHI_HELPER", kwargs["env"])
+                    self.assertTrue(
+                        Path(kwargs["env"]["RESHIKI_DATA_DIR"]).is_relative_to(kwargs["cwd"])
+                    )
+                    return subprocess.CompletedProcess(command, 0, "propanenitrile\n", "")
+                status = {"--geometry-worker": 1, "--mcp": 2}[flag]
+                return subprocess.CompletedProcess(command, status, "", "needs full ReShiki")
+
+            with (
+                self.subTest(failure=failure),
+                patch.dict(os.environ, RESHIKI_NAMING_HELPER="Full", RESHIKI_INCHI_HELPER="Full"),
+                patch("build_release.subprocess.run", side_effect=launch),
+                patch("build_release.verify_inchi_worker") as inchi,
+                patch("build_release.verify_xtb_worker") as xtb,
+            ):
+                if failure:
+                    with self.assertRaises(ValueError):
+                        verify_lite_binary(binary, metadata)
+                else:
+                    verify_lite_binary(binary, metadata)
+                    inchi.assert_called_once_with(binary, "1.07.5")
+                    xtb.assert_called_once_with(binary, metadata)
+
+    def test_lite_xz_keeps_the_portable_directory_and_executable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "reshiki-lite-1.2.3-linux-x64"
+            folder.mkdir()
+            binary = folder / "reshiki-lite"
+            binary.write_bytes(b"lite")
+            binary.chmod(0o755)
+            output = lite_archive(folder, root / "dist", "tar.xz")
+            self.assertEqual(output.name, f"{folder.name}.tar.xz")
+            with tarfile.open(output, "r:xz") as stream:
+                member = stream.getmember(f"{folder.name}/reshiki-lite")
+                if os.name != "nt":
+                    self.assertTrue(member.mode & 0o111)
+                self.assertEqual(member.size, 4)
+
+    @unittest.skipIf(os.name == "nt", "macOS staging uses a symlink")
+    def test_lite_disk_image_offers_applications_and_verifies_the_result(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            folder = root / "reshiki-lite-1.2.3-macos-arm64"
+            (folder / "ReShiki Lite.app").mkdir(parents=True)
+
+            def check_staging(staging, destination, *, volume_name):
+                self.assertEqual(os.readlink(staging / "Applications"), "/Applications")
+                self.assertEqual(volume_name, "ReShiki Lite")
+
+            with patch("installers.create_disk_image") as create, patch("build_release.run") as run:
+                create.side_effect = check_staging
+                output = lite_archive(folder, root / "dist", "dmg")
+            self.assertEqual(output.name, f"{folder.name}.dmg")
+            self.assertFalse((folder / "Applications").is_symlink())
+            create.assert_called_once_with(folder, output, volume_name="ReShiki Lite")
+            run.assert_called_once_with(["hdiutil", "verify", "-quiet", output])
+
+    def test_lite_package_requires_its_own_binary_and_excludes_full_components(self):
+        workspace = "path+file:///work/ReShiki"
+        registry = "registry+https://github.com/rust-lang/crates.io-index"
+
+        def artifact(package_id, target, features=(), executable=None):
+            return json.dumps(
+                dict(
+                    reason="compiler-artifact",
+                    package_id=package_id,
+                    target=dict(name=target),
+                    features=features,
+                    executable=executable,
+                )
+            )
+
+        lite_id = f"{workspace}/crates/lite#reshiki-lite@1.2.3"
+        worker_id = f"{workspace}/crates/xtb-worker#reshiki-xtb-worker@1.2.3"
+        mlip_id = f"{workspace}/crates/mlip#reshiki-mlip@1.2.3"
+        library = artifact(lite_id, "reshiki", ["desktop-lite"])
+        stubs = [artifact(worker_id, "reshiki_xtb_worker"), artifact(mlip_id, "reshiki_mlip")]
+        binary = artifact(lite_id, "reshiki-lite", ["desktop-lite"], "target/lite/reshiki-lite")
+        finished = json.dumps(dict(reason="build-finished", success=True))
+        self.assertEqual(
+            lite_build("\n".join([*stubs, library, binary, finished])),
+            ("target/lite/reshiki-lite", {lite_id, worker_id, mlip_id}),
+        )
+        checked = artifact(lite_id, "reshiki-lite", ["desktop-lite"])
+        self.assertEqual(lite_build(checked), (None, {lite_id}))
+        for messages in (library, artifact(lite_id, "reshiki-lite", [], "target/lite/x")):
+            with self.assertRaisesRegex(ValueError, "Lite executable"):
+                lite_build(messages)
+        for package, feature in (
+            ("nazuchem-n2s", "compressed-tables"),
+            ("nazuchem-s2n", "compressed-tables"),
+            ("reshiki-model", "compressed-assets"),
+        ):
+            package_id = f"{registry}#{package}@0.3.0"
+            with self.subTest(package=package):
+                with self.assertRaisesRegex(ValueError, f"{package}/{feature}"):
+                    lite_build(binary + "\n" + artifact(package_id, "library"))
+                self.assertIn(
+                    package_id,
+                    lite_build(binary + "\n" + artifact(package_id, "library", [feature]))[1],
+                )
+        axtb = "git+https://github.com/Ameyanagi/axtb?rev=1"
+        for package_id, features in [
+            # The root package's Lite test configuration must never ship.
+            (f"{workspace}#reshiki@1.2.3", ["desktop-lite"]),
+            ("path+file:///work/reshiki#1.2.3", ["desktop-lite"]),
+            (f"{workspace}/crates/mcp#reshiki-mcp@0.1.0", []),
+            (f"{workspace}/vendor/iced_wgpu#0.14.0", []),
+            (f"{registry}#wgpu@27.0.1", []),
+            (f"{registry}#wgpu-hal@27.0.4", []),
+            (f"{axtb}#0.2.0", []),
+            (f"{axtb}#axtb-driver@0.2.0", []),
+            (worker_id, ["engine"]),
+            (worker_id, ["mlip"]),
+            (mlip_id, ["engine"]),
+        ]:
+            with (
+                self.subTest(package=package_id, features=features),
+                self.assertRaisesRegex(ValueError, "cannot include"),
+            ):
+                lite_build(binary + "\n" + artifact(package_id, "library", features))
+
+    def test_lite_notices_cover_exactly_the_compiled_packages(self):
+        skia, wgpu = dict(id="skia", name="tiny-skia"), dict(id="wgpu", name="wgpu")
+        metadata = {"packages": [skia, wgpu], "workspace_members": ["lite"]}
+        root = Path(__file__).resolve().parents[1]
+        with (
+            patch("build_release.cargo_metadata", return_value=metadata),
+            patch("build_release.verify_agent_dependencies") as dependencies,
+            patch("geometry_source.verify") as geometry,
+            patch("build_release.write_notices") as write,
+        ):
+            notices(Path("Licenses"), packages={"skia"})
+            write.assert_called_once_with(root, Path("Licenses"), {**metadata, "packages": [skia]})
+            dependencies.assert_called_once_with(root, metadata)
+            geometry.assert_called_once_with(root, cargo_metadata=metadata)
+            with self.assertRaisesRegex(ValueError, "every compiled package"):
+                notices(Path("Licenses"), packages={"skia", "missing"})
+            write.assert_called_once()
+
+    def test_lite_bundle_is_an_alternate_editor_for_full_reshiki_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "ReShiki Lite.app"
+            bundle_metadata(folder, lite=True)
+            info = plistlib.loads((folder / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "dev.reshiki.editor.lite")
+        self.assertEqual(info["CFBundleExecutable"], "reshiki-lite")
+        self.assertEqual(info["CFBundleDocumentTypes"][0]["LSHandlerRank"], "Alternate")
+        self.assertEqual(
+            info["UTImportedTypeDeclarations"][0]["UTTypeIdentifier"], "dev.reshiki.drawing"
+        )
+        self.assertNotIn("UTExportedTypeDeclarations", info)
+
     def test_nightly_native_versions_preserve_full_identity_outside_numeric_fields(self):
         nightly = "0.9.1-nightly.20260929.36501221724.1"
         self.assertEqual(numeric_version(nightly), "0.9.1")
@@ -144,12 +429,17 @@ class ReleaseTests(unittest.TestCase):
     def test_signed_checksum_preserves_provenance_and_follows_archive_verification(self):
         import sign_release
 
-        for failure in (None, "checksum", "verification"):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+        for is_lite, failure in product((False, True), (None, "checksum", "verification")):
+            with (
+                self.subTest(lite=is_lite, failure=failure),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
                 root = Path(temporary)
                 unsigned = root / "unsigned"
                 unsigned.mkdir()
-                source = unsigned / "reshiki-1.2.3-macos-arm64.zip"
+                program = "reshiki-lite" if is_lite else "reshiki"
+                app = "ReShiki Lite.app" if is_lite else "ReShiki.app"
+                source = unsigned / f"{program}-1.2.3-macos-arm64.zip"
                 source.write_bytes(b"qualified unsigned archive")
                 unsigned_digest = hashlib.sha256(source.read_bytes()).hexdigest()
                 Path(str(source) + ".sha256").write_text(
@@ -161,16 +451,35 @@ class ReleaseTests(unittest.TestCase):
                 signed_bytes = b"signed archive with notarization fixture"
                 signed_digest = hashlib.sha256(signed_bytes).hexdigest()
                 expected_checksum = f"{signed_digest}  {output.name}\n".encode("ascii")
-                metadata = dict(version="1.2.3", commit="qualified-commit", signed=False)
+                metadata = dict(
+                    version="1.2.3",
+                    commit="qualified-commit",
+                    signed=False,
+                    notarized=False,
+                    platform="macos",
+                    architecture="arm64",
+                    rust_target="aarch64-apple-darwin",
+                    inchi={"version": "1.07.5"},
+                    xtb={"included": not is_lite},
+                )
+                if is_lite:
+                    metadata["edition"] = "lite"
                 events = []
 
                 def extract(command):
                     self.assertEqual(command[:4], ["ditto", "-x", "-k", source])
                     events.append("extract")
                     folder = command[4] / source.stem
-                    (folder / "ReShiki.app").mkdir(parents=True)
+                    executable = folder / app / "Contents/MacOS" / program
+                    executable.parent.mkdir(parents=True)
+                    executable.write_bytes(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01")
                     (folder / "build.json").write_text(json.dumps(metadata))
                     (folder / "README.txt").write_text("This build has no publisher signature.")
+
+                def sign(bundle):
+                    events.append("sign")
+                    self.assertEqual(bundle.name, app)
+                    self.assertEqual(bundle.parent.name, source.stem)
 
                 def archive(folder, destination):
                     events.append("archive")
@@ -189,10 +498,11 @@ class ReleaseTests(unittest.TestCase):
                     output.write_bytes(signed_bytes)
                     return output
 
-                def verify(archive_path, *, signed):
+                def verify(archive_path, *, signed, lite):
                     events.append("verify")
                     self.assertEqual(archive_path, output)
                     self.assertTrue(signed)
+                    self.assertEqual(lite, is_lite)
                     self.assertFalse(Path(str(output) + ".sha256").exists())
                     if failure == "verification":
                         raise ValueError("fixture archive verification failed")
@@ -207,13 +517,11 @@ class ReleaseTests(unittest.TestCase):
                 with (
                     patch.object(sign_release, "ROOT", root),
                     patch.object(sign_release, "version", return_value="1.2.3"),
+                    patch("build_release.version", return_value="1.2.3"),
+                    patch("build_release.platform.system", return_value="Darwin"),
                     patch.dict(os.environ, {"GITHUB_SHA": "qualified-commit"}),
                     patch.object(sign_release, "run", side_effect=extract),
-                    patch.object(
-                        sign_release,
-                        "sign_and_notarize",
-                        side_effect=lambda _: events.append("sign"),
-                    ),
+                    patch.object(sign_release, "sign_and_notarize", side_effect=sign),
                     patch.object(sign_release, "archive", side_effect=archive),
                     patch.object(sign_release, "verify_archive", side_effect=verify),
                     patch.object(sign_release, "mac_disk_image", side_effect=disk_image),
@@ -225,10 +533,10 @@ class ReleaseTests(unittest.TestCase):
                             else "fixture archive verification failed"
                         )
                         with self.assertRaisesRegex(ValueError, message):
-                            sign_release.main()
+                            sign_release.main(lite=is_lite)
                         self.assertFalse(Path(str(output) + ".sha256").exists())
                     else:
-                        sign_release.main()
+                        sign_release.main(lite=is_lite)
                         self.assertEqual(
                             Path(str(output) + ".sha256").read_bytes(), expected_checksum
                         )
@@ -237,7 +545,7 @@ class ReleaseTests(unittest.TestCase):
                     []
                     if failure == "checksum"
                     else ["extract", "sign", "archive", "verify"]
-                    + ([] if failure == "verification" else ["disk image"]),
+                    + ([] if failure == "verification" or is_lite else ["disk image"]),
                 )
 
     def test_release_includes_adapted_source_licenses(self):
@@ -351,7 +659,7 @@ class ReleaseTests(unittest.TestCase):
             patch("build_release.verify_archive"),
             patch("build_release.run") as run,
             patch("sys.argv", ["build_release.py", "--target", target]),
-            patch.dict(os.environ, RELEASE_TAG="v1.2.3"),
+            patch.dict(os.environ, RELEASE_TAG="v1.2.3", clear=True),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             main()
@@ -426,6 +734,8 @@ class ReleaseTests(unittest.TestCase):
                     "reshiki",
                     "--target",
                     target,
+                    "--jobs",
+                    "2",
                     "--features",
                     "xtb",
                 ],
@@ -491,13 +801,39 @@ class ReleaseTests(unittest.TestCase):
         # The app recovers from panics with catch_unwind, so panics must unwind.
         self.assertNotIn("panic", profile)
 
+    def test_lite_profile_favors_size_except_for_drawing_and_name_lookup(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        lite = manifest["profile"]["lite"]
+        self.assertEqual(lite["inherits"], "release")
+        self.assertEqual(lite["lto"], "thin")
+        self.assertEqual(lite["codegen-units"], 4)
+        self.assertEqual(lite["opt-level"], "s")
+        self.assertEqual(lite["debug"], 0)
+        self.assertNotIn("strip", lite)
+        self.assertNotIn("panic", lite)
+        self.assertEqual(
+            {name: settings["opt-level"] for name, settings in lite["package"].items()},
+            {
+                "iced_tiny_skia": 3,
+                "tiny-skia": 3,
+                "tiny-skia-path": 3,
+                "miniz_oxide": 3,
+                "nazuchem-n2s": 2,
+            },
+        )
+
     def test_published_builds_use_target_codegen_and_release_symbol_settings(self):
         root = Path(__file__).resolve().parents[1]
         manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-        self.assertEqual(
-            manifest["profile"]["dist"], {"inherits": "release", "lto": "fat", "codegen-units": 1}
-        )
-        # Tests and local runs keep the faster release profile.
+        dist = manifest["profile"]["dist"]
+        self.assertEqual(dist["inherits"], "release")
+        self.assertEqual(dist["lto"], "thin")
+        self.assertEqual(dist["codegen-units"], 16)
+        self.assertEqual(dist["opt-level"], 3)
+        for package, settings in dist.get("package", {}).items():
+            self.assertEqual(settings.get("opt-level", 3), 3, package)
+        # Keep cross-crate LTO specific to packaging.
         self.assertNotIn("lto", manifest["profile"]["release"])
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertNotIn("/release/reshiki", workflow)
@@ -514,12 +850,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(workflow.count(setting), 1, setting)
         checks = (root / ".github/workflows/checks.yml").read_text(encoding="utf-8")
         windows = checks.split("  xtb-windows-packages:", 1)[1].split("    steps:", 1)[0]
-        for setting in (
-            'CARGO_PROFILE_DIST_LTO: "false"',
-            'CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"',
-        ):
-            self.assertEqual(workflow.count(setting), 1, setting)
-            self.assertIn(setting, windows)
+        self.assertIn(
+            "CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}",
+            workflow,
+        )
+        self.assertIn('CARGO_PROFILE_DIST_LTO: "thin"', windows)
+        for build in (workflow, windows):
+            self.assertNotIn("CARGO_PROFILE_DIST_OPT_LEVEL", build)
+            self.assertEqual(build.count('CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"'), 1)
         for path in (
             "target/${{ matrix.target }}/dist/reshiki.dSYM",
             "target/${{ matrix.target }}/dist/reshiki.pdb",
@@ -534,17 +872,27 @@ class ReleaseTests(unittest.TestCase):
 
     def test_each_npm_package_ships_only_its_own_webassembly(self):
         root = Path(__file__).resolve().parents[1]
-        exports = {
-            name: json.loads((root / "packages" / name / "package.json").read_text("utf-8"))[
-                "exports"
-            ]
-            for name in ("editor", "headless")
+        packages = {
+            name: json.loads((root / "packages" / name / "package.json").read_text("utf-8"))
+            for name in ("editor", "headless", "xtb")
         }
+        for name in ("editor", "headless"):
+            self.assertEqual(packages[name]["license"], "MIT OR Apache-2.0")
+            for key in ("dependencies", "optionalDependencies", "peerDependencies"):
+                self.assertNotIn("@ameyanagi/reshiki-xtb", packages[name].get(key, {}))
+        self.assertEqual(packages["xtb"]["name"], "@ameyanagi/reshiki-xtb")
+        self.assertEqual(packages["xtb"]["license"], "(MIT OR Apache-2.0) AND LGPL-3.0-or-later")
+        exports = {name: pkg["exports"] for name, pkg in packages.items()}
+        self.assertEqual(
+            exports["xtb"]["."], {"types": "./dist/index.d.ts", "default": "./dist/index.js"}
+        )
         self.assertEqual(
             exports["headless"],
             {
                 ".": {"types": "./src/index.d.ts", "default": "./src/index.js"},
+                "./view": {"types": "./src/view.d.ts", "default": "./src/view.js"},
                 "./viewer": {"types": "./src/viewer.d.ts", "default": "./src/viewer.js"},
+                "./xtb": {"types": "./src/xtb.d.ts", "node": "./src/xtb.js"},
                 "./reshiki_web_bg.wasm": "./dist/wasm/reshiki_web_bg.wasm",
             },
         )
@@ -557,7 +905,14 @@ class ReleaseTests(unittest.TestCase):
             script,
         )
         workflow = (root / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn("for package in headless editor; do", workflow)
+        self.assertIn("reshiki_xtb_web:xtb/dist", script)
+        self.assertIn("packages/xtb/dist", workflow)
+        self.assertIn("packages=(headless editor)", workflow)
+        self.assertRegex(
+            workflow,
+            r"if \[\[ \$WEB_PREVIEW == true \]\]; then\s+node scripts/prepare_browser_xtb.mjs"
+            r"[^;]+packages=\(xtb headless editor\)\s+fi",
+        )
 
     def test_native_headers_reject_mislabeled_or_damaged_archives(self):
         elf = bytearray(64)
@@ -625,6 +980,28 @@ class ReleaseTests(unittest.TestCase):
                         self.assertRaisesRegex(ValueError, "must match"),
                     ):
                         check_tag(invalid)
+
+    def test_stable_tag_preflight_checks_lite_before_building(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch("build_release.ROOT", Path(temporary)),
+        ):
+            manifest = Path(temporary) / "Cargo.toml"
+            manifest.write_text(
+                '[package]\nversion = "1.2.3"\n[workspace.package]\nversion = "1.2.2"\n'
+            )
+            with patch("sys.argv", ["release", "--tag", "v1.2.3", "--check-tag-only"]):
+                with self.assertRaisesRegex(ValueError, "Lite's workspace version"):
+                    main()
+                manifest.write_text(manifest.read_text().replace("1.2.2", "1.2.3"))
+                main()
+            manifest.write_text(
+                '[package]\nversion = "1.2.3-nightly.1"\n[workspace.package]\nversion = "1.2.3"\n'
+            )
+            with patch(
+                "sys.argv", ["release", "--tag", "nightly-1.2.3-nightly.1", "--check-tag-only"]
+            ):
+                main()
 
     def test_archive_name_preserves_all_version_components(self):
         with tempfile.TemporaryDirectory() as temporary:

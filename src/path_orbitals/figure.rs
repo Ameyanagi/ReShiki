@@ -54,6 +54,7 @@ pub fn annotation(
         (measured.width, measured.height)
     };
     Annotation {
+        background: None,
         id,
         position: centre.offset(-width / 2., -height / 2.),
         text,

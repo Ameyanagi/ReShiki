@@ -31,6 +31,7 @@ fn source_inset_stays_finite_inside_extremely_narrow_cell_axes() {
             },
         };
         let a = Annotation {
+            background: None,
             id: 1,
             position,
             text: "X".into(),
@@ -95,6 +96,7 @@ fn drawing() -> Document {
     {
         let frame = g.table.as_ref().unwrap().cells[i].frame(&g).unwrap();
         doc.annotations.push(Annotation {
+            background: None,
             id: i as u64 + 2,
             position: frame.point(Point::new(0.05, 0.08)),
             text: text.into(),

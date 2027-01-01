@@ -1,5 +1,10 @@
-//! Mass-number entry and nuclide hints for atom editing.
+//! Mass-number entry, nuclide hints and isotope envelope previews.
+mod adduct;
+mod envelope;
+
 use crate::{ELEMENTS, ISOTOPES};
+pub use adduct::Ion;
+pub use envelope::{Peak, envelope};
 
 /// Largest mass number accepted by manual isotope entry.
 pub const MAX_MASS_NUMBER: u32 = 300;

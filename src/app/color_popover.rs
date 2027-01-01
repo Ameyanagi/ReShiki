@@ -14,6 +14,14 @@ use reshiki::palette::{Color as Paint, Hue, Hues, Palette, Row, Tones};
 use reshiki::theme_files::ThemeFile;
 use reshiki::typography::{StyleChange, TextAlign};
 
+mod entry;
+mod studio;
+pub(super) use entry::{Entry, Part};
+#[cfg(test)]
+pub(super) use studio::Library;
+pub use studio::StudioAction;
+pub(super) use studio::{Studio, Target, command_link, edit_in_theme, fillable};
+
 const INPUT: &str = "color-input";
 const WIDTH: f32 = 336.;
 const SWATCH: f32 = 26.;
@@ -41,6 +49,7 @@ pub enum Action {
     ResetHue,
     RestoreHues,
     Cancel,
+    /// Save the edited hues as a theme.
     Done,
     /// Open or close the symbol picker.
     Symbols,
@@ -79,6 +88,7 @@ pub(super) fn keeps_open(message: &Message) -> bool {
         || matches!(
             message,
             Message::StyleMenu(_)
+                | Message::ColorStudio(_)
                 | Message::ColorScope(_)
                 | Message::TextColor(_)
                 | Message::ApplyTextColor
@@ -96,6 +106,7 @@ pub(super) fn keeps_open(message: &Message) -> bool {
                 | Message::InspectorAction(
                     super::inspector::Action::RefreshProperties
                         | super::inspector::Action::PropertiesCalculated(..)
+                        | super::inspector::Action::DrawnPropertiesCalculated(..)
                 )
         )
         || super::atom_text::background(message)
@@ -154,14 +165,12 @@ impl App {
                 }
             }
             Action::AddCustom => {
-                return Task::batch([
-                    iced::widget::operation::focus(INPUT),
-                    iced::widget::operation::select_all(INPUT),
-                ]);
+                return studio::focus_input();
             }
             Action::EditHues => {
                 let current = self.current_selection_color();
                 let hues = Hues::of(&self.tab.doc);
+                let _ = self.leave_studio();
                 if let Some(Menu::Color { edit, .. }) = &mut self.style_menu {
                     *edit = Some(HueEdit {
                         theme: self.tab.doc.custom_theme.clone(),
@@ -176,8 +185,11 @@ impl App {
                     });
                 }
             }
-            Action::Cancel => self.end_hue_edit(false),
-            Action::Done => self.end_hue_edit(true),
+            Action::Cancel if self.color_studio.nested() => return self.leave_studio(),
+            Action::Cancel => {
+                self.cancel_hue_edit();
+            }
+            Action::Done => self.save_hue_edit(),
             action => {
                 let Some(Menu::Color {
                     edit: Some(edit), ..
@@ -224,17 +236,19 @@ impl App {
         Task::none()
     }
 
-    /// Escape leaves the hue editor first, then closes the menu.
+    /// Escape leaves a name field, the picker or the hue editor first, then closes the menu.
     pub(super) fn style_menu_escape(&self) -> Action {
         match self.style_menu {
             Some(Menu::Color { edit: Some(_), .. }) => Action::Cancel,
+            Some(Menu::Color { .. }) if self.color_studio.nested() => Action::Cancel,
             _ => Action::Close,
         }
     }
 
-    /// Closing keeps edited hues, as Done does.
+    /// Closing drops edited hues and a color that was not applied.
     pub(super) fn close_style_menu(&mut self) {
-        self.end_hue_edit(true);
+        self.cancel_hue_edit();
+        self.close_studio();
         self.style_menu = None;
     }
 
@@ -261,29 +275,31 @@ impl App {
         self.sync_color_input();
     }
 
-    /// Done keeps the session as one Undo step; Cancel restores its theme.
-    fn end_hue_edit(&mut self, keep: bool) {
+    /// Leave the hue editor with the theme it started from.
+    fn cancel_hue_edit(&mut self) -> Option<HueEdit> {
         let Some(Menu::Color { edit, .. }) = &mut self.style_menu else {
-            return;
+            return None;
         };
-        let Some(edit) = edit.take() else {
-            return;
-        };
-        if keep {
-            let mut before = self.tab.doc.clone();
-            before.custom_theme = edit.theme;
-            before.version = edit.version;
-            if before != self.tab.doc {
-                self.changed(before);
-                if let Some(theme) = &self.tab.doc.custom_theme {
-                    self.status = format!("Hues saved in “{}”", theme.name);
-                }
-            }
-        } else {
-            self.tab.doc.custom_theme = edit.theme;
-            self.tab.doc.version = edit.version;
-        }
+        let edit = edit.take()?;
+        self.tab.doc.custom_theme = edit.theme.clone();
+        self.tab.doc.version = edit.version;
         self.sync_color_input();
+        Some(edit)
+    }
+
+    /// Save the hues as a theme, one Undo step from the original drawing. The
+    /// editor stays open with its preview when the theme could not be saved.
+    fn save_hue_edit(&mut self) {
+        let Some(edited) = self.cancel_hue_edit() else {
+            return;
+        };
+        if edited.hues == edited.original || self.save_edited_hues(edited.hues) {
+            return;
+        }
+        if let Some(Menu::Color { edit, .. }) = &mut self.style_menu {
+            *edit = Some(edited);
+        }
+        self.preview_hues();
     }
 
     /// Ring interiors are the target and every selected ring is unfilled.
@@ -370,11 +386,15 @@ impl App {
         );
         let open = matches!(self.style_menu, Some(Menu::Align));
         let anchor = hover_hint(
-            button(
+            reshiki::accessibility::button(
+                "style-alignment-menu",
+                "Text alignment",
                 row![canvas(Glyph(glyph, known)).width(24).height(24), caret(9.)]
                     .spacing(1)
                     .align_y(Alignment::Center),
             )
+            .value(name)
+            .expanded(open)
             .height(36)
             .padding([6, 3])
             .style(control(open))
@@ -384,7 +404,9 @@ impl App {
         );
         let popup = open.then(|| {
             let items = options.into_iter().map(|(label, icon, message, selected)| {
-                button(
+                reshiki::accessibility::button(
+                    format!("style-alignment-{}", label.to_lowercase().replace(' ', "-")),
+                    label,
                     row![
                         canvas(Glyph(icon, true)).width(24).height(24),
                         text(label).size(12)
@@ -394,6 +416,7 @@ impl App {
                 )
                 .width(Length::Fill)
                 .padding([3, 8])
+                .checked(selected)
                 .style(control(selected))
                 .on_press(message)
                 .into()
@@ -443,7 +466,7 @@ impl App {
                 current.map_or_else(
                     || String::from(if self.highlights_empty() {
                         "No highlight"
-                    } else if self.rings_unfilled() {
+                    } else if self.rings_unfilled() || self.shapes_unfilled() {
                         "No fill"
                     } else {
                         "Mixed"
@@ -456,19 +479,30 @@ impl App {
         );
         let (popup, escape, keys): (_, _, fn(&iced::keyboard::Key) -> Option<Message>) =
             match &self.style_menu {
+                // The armed eyedropper needs the drawing below the popover.
+                _ if self.picking_studio_color() => (None, Action::Close, |_| None),
+                // A panel's own color well shows its picker.
+                _ if self.color_studio.entry().is_some() => (None, Action::Close, |_| None),
                 Some(Menu::Color {
                     edit: Some(edit), ..
                 }) => (Some(self.hue_editor(edit)), Action::Cancel, edit_keys),
                 Some(Menu::Color { invalid, .. }) => {
-                    (Some(self.color_picker(*invalid)), Action::Close, |_| None)
+                    let popup = self
+                        .picker_card()
+                        .unwrap_or_else(|| self.color_picker(*invalid));
+                    (Some(popup), self.style_menu_escape(), |_| None)
                 }
                 _ => (None, Action::Close, |_| None),
             };
-        Element::new(
-            popover(anchor, popup, Message::StyleMenu(Action::Close))
-                .on_escape(Message::StyleMenu(escape))
-                .keys(keys),
-        )
+        let menu = popover(anchor, popup, Message::StyleMenu(Action::Close))
+            .on_escape(Message::StyleMenu(escape))
+            .keys(keys);
+        // An arrow key the picker leaves unused must not move the selection.
+        Element::new(if self.color_studio.picking() {
+            menu.capture_plain_keys()
+        } else {
+            menu
+        })
     }
 
     fn color_picker(&self, invalid: bool) -> Element<'_, Message> {
@@ -492,61 +526,20 @@ impl App {
         .spacing(8)
         .align_y(Alignment::Center);
         let no_fill = (
-            self.rings_unfilled() || self.highlights_empty(),
+            self.rings_unfilled() || self.highlights_empty() || self.shapes_unfilled(),
             match self.tab.color_scope {
                 ColorScope::Rings => Some(Message::ClearRingFill),
                 ColorScope::Highlights => Some(Message::ClearHighlights),
+                ColorScope::Fill => Some(Message::ColorStudio(StudioAction::ClearFill)),
                 _ => None,
             },
         );
-        let mut custom = row![hover_hint(
-            button(
-                text("+")
-                    .size(16)
-                    .center()
-                    .width(Length::Fill)
-                    .color(paper_text(canvas_theme))
-            )
-            .width(SWATCH)
-            .height(SWATCH)
-            .padding(0)
-            .style(move |_, _| button::Style {
-                border: empty_border(),
-                ..Default::default()
-            })
-            .on_press(Message::StyleMenu(Action::AddCustom)),
-            "Type a custom color below",
-            // Above, so it never covers the box being typed in.
-            tooltip::Position::Top,
-        )]
-        .spacing(SWATCH / 4.);
-        for i in 0..reshiki::palette::RECENT_LIMIT {
-            custom = custom.push(match self.tab.doc.recent_colors.get(i) {
-                Some(&rgb) => {
-                    let (active, message) = chosen(Paint::Custom(rgb));
-                    swatch(
-                        Some(rgb),
-                        canvas_theme,
-                        SWATCH,
-                        active,
-                        format!("Custom {} · stays exact", reshiki::palette::hex(rgb)),
-                        message,
-                    )
-                }
-                None => container(Space::new().width(SWATCH).height(SWATCH))
-                    .style(|_| container::Style {
-                        border: empty_border(),
-                        ..Default::default()
-                    })
-                    .into(),
-            });
-        }
         let swatches = palette_swatches(
             &palette,
             hues,
             [chosen(Paint::Ink), no_fill],
             chosen,
-            Some(custom.into()),
+            Some(self.color_library(current)),
         );
         let input = color_box(
             (INPUT, "Custom color: hexadecimal, RGB or OKLCH"),
@@ -556,7 +549,7 @@ impl App {
             Message::ApplyTextColor,
             ("style-color-apply", "Apply custom color", "Apply"),
         );
-        let mut body = column![head, swatches, input].spacing(10);
+        let mut body = column![head, swatches, self.color_commands(current), input].spacing(10);
         if self.tab.color_scope == ColorScope::Highlights {
             body = body.push(
                 row![
@@ -662,7 +655,7 @@ impl App {
             .spacing(6)
             .align_y(Alignment::Center),
         );
-        card(body)
+        card(container(iced::widget::scrollable(body)).max_height(self.popover_room(60.)))
     }
 
     fn hue_editor(&self, edit: &HueEdit) -> Element<'_, Message> {
@@ -722,7 +715,12 @@ impl App {
         let chips = (-6..=6).map(|k| {
             let hue = at(k);
             let band = |row: Row, portion: u16| {
-                let rgb = tones.rgb(row, hue);
+                // A slot's own color shows until its hue moves.
+                let rgb = if hue == degrees {
+                    palette.swatch(slot, row)
+                } else {
+                    tones.rgb(row, hue)
+                };
                 container(
                     Space::new()
                         .width(Length::Fill)
@@ -779,12 +777,12 @@ impl App {
         ]
         .padding([0, 26]);
         let preview = |canvas: CanvasTheme| {
-            let tones = Tones::of(&self.tab.doc, canvas);
+            let palette = Palette::in_mode(&self.tab.doc, canvas);
             column![
                 iced::widget::canvas(HuePreview {
                     background: canvas.background(),
-                    strong: tones.rgb(Row::Strong, degrees),
-                    tint: tones.rgb(Row::Tint, degrees),
+                    strong: palette.swatch(slot, Row::Strong),
+                    tint: palette.swatch(slot, Row::Tint),
                 })
                 .width(Length::Fill)
                 .height(44),
@@ -793,28 +791,39 @@ impl App {
             .spacing(3)
             .width(Length::Fill)
         };
-        let changed = !edit.hues.is_default();
-        let note = if !changed {
-            format!("Default hues for {theme}.")
-        } else if edit.theme.is_none() {
-            format!("Saved as “{theme} · custom hues”. The built-in theme stays unchanged.")
+        let saved = edit.theme.as_ref().is_some_and(|theme| {
+            let library = self.theme_library.themes();
+            library.iter().any(|t| t.id == theme.id)
+        });
+        let (save, note) = if saved {
+            (
+                "Update theme",
+                "Updates this drawing and new ones. Other drawings keep their copy.",
+            )
         } else {
-            format!("Saved with “{theme}” in this drawing.")
+            (
+                "Create theme",
+                "Used here and for new drawings. The original theme stays unchanged.",
+            )
         };
         let foot = row![
-            button(text("Restore default hues").size(12))
+            button(text("Default hues").size(12))
                 .padding([6, 10])
                 .style(crate::appearance::secondary)
-                .on_press_maybe(changed.then_some(Message::StyleMenu(Action::RestoreHues))),
+                .on_press_maybe(
+                    (!edit.hues.is_default()).then_some(Message::StyleMenu(Action::RestoreHues))
+                ),
             Space::new().width(Length::Fill),
             button(text("Cancel").size(12))
                 .padding([6, 10])
                 .style(crate::appearance::secondary)
                 .on_press(Message::StyleMenu(Action::Cancel)),
-            button(text("Done").size(12))
+            reshiki::accessibility::button("color-hues-save", save, text(save).size(12))
                 .padding([6, 12])
                 .style(crate::appearance::primary)
-                .on_press(Message::StyleMenu(Action::Done)),
+                .on_press_maybe(
+                    (edit.hues != edit.original).then_some(Message::StyleMenu(Action::Done))
+                ),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -844,7 +853,8 @@ impl App {
 
 /// The theme palette on its paper, with `first` before each row's hues (Ink,
 /// then no fill) and an optional custom row below. Each entry is (current,
-/// message); a missing message disables the swatch.
+/// message); a missing message disables the swatch. With a custom row, a
+/// secondary click on a hue shows its commands.
 pub(super) fn palette_swatches<'a>(
     palette: &Palette,
     hues: Hues,
@@ -853,22 +863,23 @@ pub(super) fn palette_swatches<'a>(
     custom: Option<Element<'a, Message>>,
 ) -> container::Container<'a, Message> {
     let canvas_theme = palette.canvas;
-    let mut rows = column![
+    let presets = if custom.is_some() {
+        Presets::Toolbar
+    } else {
+        Presets::Plain
+    };
+    let rows = column![
         paper_label("STRONG", canvas_theme),
-        palette_row(palette, Row::Strong, hues, SWATCH, ink, |hue| {
+        hue_row(palette, Row::Strong, hues, SWATCH, ink, presets, |hue| {
             chosen(Paint::Palette(hue, Row::Strong))
         }),
         paper_label("TINT", canvas_theme),
-        palette_row(palette, Row::Tint, hues, SWATCH, no_fill, |hue| {
+        hue_row(palette, Row::Tint, hues, SWATCH, no_fill, presets, |hue| {
             chosen(Paint::Palette(hue, Row::Tint))
         }),
     ]
+    .push(custom)
     .spacing(5);
-    if let Some(custom) = custom {
-        rows = rows
-            .push(paper_label("CUSTOM · EXACT ON BOTH CANVASES", canvas_theme))
-            .push(custom);
-    }
     paper(rows, canvas_theme)
 }
 
@@ -929,10 +940,42 @@ pub(super) fn palette_row<'a>(
     first: (bool, Option<Message>),
     hue: impl Fn(Hue) -> (bool, Option<Message>),
 ) -> Element<'a, Message> {
+    hue_row(palette, row, hues, size, first, Presets::Plain, hue)
+}
+
+/// Where a row of theme colors sits. Only one toolbar or direct popover is open
+/// at a time, so their swatches can have fixed accessible ids; panels repeat
+/// rows, so theirs have none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presets {
+    Plain,
+    /// The picker opened on a clicked object.
+    Direct,
+    /// Hues also show their commands on a secondary click.
+    Toolbar,
+}
+
+/// A linked color in accessible ids, as "strong-teal".
+fn swatch_key(hue: Hue, row: Row) -> String {
+    format!("{}-{}", row.name(), hue.name()).to_lowercase()
+}
+
+/// [`palette_row`] for any place.
+fn hue_row<'a>(
+    palette: &Palette,
+    row: Row,
+    hues: Hues,
+    size: f32,
+    first: (bool, Option<Message>),
+    presets: Presets,
+    hue: impl Fn(Hue) -> (bool, Option<Message>),
+) -> Element<'a, Message> {
     let canvas_theme = palette.canvas;
+    let id = |key: &str| (presets != Presets::Plain).then(|| format!("color-preset-{key}"));
     let (active, message) = first;
     let first = match row {
         Row::Strong => swatch(
+            id("ink"),
             Some(palette.rgb(Paint::Ink)),
             canvas_theme,
             size,
@@ -941,24 +984,50 @@ pub(super) fn palette_row<'a>(
             message,
         ),
         Row::Tint => {
-            let label = if matches!(message, Some(Message::ClearHighlights)) {
+            let paper = matches!(
+                message,
+                Some(Message::ColorStudio(StudioAction::Preset(Paint::Paper)))
+            );
+            let label = if paper {
+                "Paper · the canvas color"
+            } else if matches!(
+                message,
+                Some(
+                    Message::ClearHighlights
+                        | Message::ColorStudio(StudioAction::Clear(ColorScope::Highlights))
+                )
+            ) {
                 "Clear highlights"
             } else {
                 "No fill"
             };
-            swatch(None, canvas_theme, size, active, label.into(), message)
+            swatch(
+                id(if paper { "paper" } else { "clear" }),
+                paper.then(|| palette.rgb(Paint::Paper)),
+                canvas_theme,
+                size,
+                active,
+                label.into(),
+                message,
+            )
         }
     };
     let swatches = Hue::ALL.into_iter().map(|h| {
         let (active, message) = hue(h);
-        swatch(
+        let swatch = swatch(
+            id(&swatch_key(h, row)),
             Some(palette.swatch(h, row)),
             canvas_theme,
             size,
             active,
             format!("{} · {} · {}°", h.name(), row.name(), hues.get(h)),
             message,
-        )
+        );
+        if presets == Presets::Toolbar {
+            studio::inspectable(swatch, studio::Item::Paint(Paint::Palette(h, row)))
+        } else {
+            swatch
+        }
     });
     iced::widget::row(std::iter::once(first).chain(swatches))
         .spacing(size / 4.)
@@ -985,7 +1054,7 @@ pub(super) fn paper<'a>(
         })
 }
 
-fn paper_text(canvas_theme: CanvasTheme) -> Color {
+pub(super) fn paper_text(canvas_theme: CanvasTheme) -> Color {
     if canvas_theme.is_dark() {
         Color::from_rgba8(227, 235, 232, 0.75)
     } else {
@@ -1008,7 +1077,9 @@ fn swatch_body<'a>(rgb: Option<Rgb>, size: f32, enabled: bool) -> Element<'a, Me
     }
 }
 
+/// One color button; an `id` makes it reachable by keyboard and assistive tools.
 fn swatch<'a>(
+    id: Option<String>,
     rgb: Option<Rgb>,
     canvas_theme: CanvasTheme,
     size: f32,
@@ -1017,29 +1088,36 @@ fn swatch<'a>(
     message: Option<Message>,
 ) -> Element<'a, Message> {
     let fill = crate::appearance::from_rgb(rgb.unwrap_or(canvas_theme.background()));
-    hover_hint(
-        button(swatch_body(rgb, size, message.is_some()))
+    let body = swatch_body(rgb, size, message.is_some());
+    let style = move |theme: &Theme, status: button::Status| button::Style {
+        background: Some(
+            if status == button::Status::Disabled {
+                Color { a: 0.3, ..fill }
+            } else {
+                fill
+            }
+            .into(),
+        ),
+        border: outline(theme, current, 6.),
+        ..Default::default()
+    };
+    let control: Element<'a, Message> = match id {
+        Some(id) => reshiki::accessibility::button(id, name.clone(), body)
+            .checked(current)
             .padding(0)
-            .style(move |theme: &Theme, status| button::Style {
-                background: Some(
-                    if status == button::Status::Disabled {
-                        Color { a: 0.3, ..fill }
-                    } else {
-                        fill
-                    }
-                    .into(),
-                ),
-                border: outline(theme, current, 6.),
-                ..Default::default()
-            })
-            .on_press_maybe(message),
-        name,
-        tooltip::Position::Bottom,
-    )
-    .into()
+            .style(style)
+            .on_press_maybe(message)
+            .into(),
+        None => button(body)
+            .padding(0)
+            .style(style)
+            .on_press_maybe(message)
+            .into(),
+    };
+    hover_hint(control, name, tooltip::Position::Bottom).into()
 }
 
-fn outline(theme: &Theme, current: bool, radius: f32) -> Border {
+pub(super) fn outline(theme: &Theme, current: bool, radius: f32) -> Border {
     Border {
         color: if current {
             theme.palette().primary
@@ -1069,15 +1147,19 @@ fn flat(rgb: Rgb) -> container::Style {
 fn link(label: &str, message: Message) -> button::Button<'_, Message> {
     button(text(label).size(12))
         .padding([4, 4])
-        .style(|theme: &Theme, status| button::Style {
-            text_color: if status == button::Status::Hovered {
-                theme.palette().text
-            } else {
-                theme.palette().primary
-            },
-            ..Default::default()
-        })
+        .style(link_style)
         .on_press(message)
+}
+
+fn link_style(theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        text_color: if status == button::Status::Hovered {
+            theme.palette().text
+        } else {
+            theme.palette().primary
+        },
+        ..Default::default()
+    }
 }
 
 pub(super) fn surface(theme: &Theme) -> container::Style {

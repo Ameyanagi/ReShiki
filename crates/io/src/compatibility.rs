@@ -107,9 +107,10 @@ fn resolve_data_location(
 pub fn data_directory_location() -> Result<DataLocation, String> {
     resolve_data_location(
         environment("DATA_DIR"),
-        match home_data_directory() {
-            Some(home) => Some(current_or_earlier(home, project_data_directory())),
-            None => project_data_directory().or_else(crate::storage::browser_data_directory),
+        match home_data_directory(HOME_FOLDER) {
+            Some(home) if cfg!(feature = "desktop-lite") => Some(home),
+            Some(home) => Some(current_or_earlier(home, project_data_directory(PROJECT))),
+            None => project_data_directory(PROJECT).or_else(crate::storage::browser_data_directory),
         },
     )
 }
@@ -120,10 +121,21 @@ pub fn updates_directory() -> Result<PathBuf, String> {
     Ok(data_directory_location()?.path.join("updates"))
 }
 
-/// `~/.reshiki`, the data folder on macOS and Linux; none elsewhere.
-fn home_data_directory() -> Option<PathBuf> {
+const HOME_FOLDER: &str = if cfg!(feature = "desktop-lite") {
+    ".reshiki-lite"
+} else {
+    ".reshiki"
+};
+const PROJECT: &str = if cfg!(feature = "desktop-lite") {
+    "ReShiki Lite"
+} else {
+    "ReShiki"
+};
+
+/// Separate home folders let both desktop editions keep their own recovery drafts.
+fn home_data_directory(folder: &str) -> Option<PathBuf> {
     if cfg!(any(target_os = "macos", target_os = "linux")) {
-        directories_next::BaseDirs::new().map(|base| base.home_dir().join(".reshiki"))
+        directories_next::BaseDirs::new().map(|base| base.home_dir().join(folder))
     } else {
         None
     }
@@ -131,8 +143,8 @@ fn home_data_directory() -> Option<PathBuf> {
 
 /// The platform's per-user data folder: the data folder on Windows, and the
 /// one macOS and Linux used before `~/.reshiki`.
-fn project_data_directory() -> Option<PathBuf> {
-    directories_next::ProjectDirs::from("dev", "reshiki", "ReShiki")
+fn project_data_directory(project: &str) -> Option<PathBuf> {
+    directories_next::ProjectDirs::from("dev", "reshiki", project)
         .map(|project| project.data_local_dir().to_path_buf())
 }
 
@@ -163,10 +175,13 @@ fn present(path: &Path) -> bool {
 /// message when it did not, and the data then stays where it was and is used
 /// there, as [`data_directory_location`] finds it.
 pub fn move_data_directory() -> Result<Option<(PathBuf, PathBuf)>, String> {
+    if cfg!(feature = "desktop-lite") {
+        return Ok(None);
+    }
     move_data(
         environment("DATA_DIR"),
-        project_data_directory(),
-        home_data_directory(),
+        project_data_directory(PROJECT),
+        home_data_directory(HOME_FOLDER),
         used_by_another_reshiki,
         |from, to| std::fs::rename(from, to),
     )
@@ -257,7 +272,7 @@ fn move_data(
 /// never creates `~/.reshiki` before the data has moved there.
 pub fn cache_directory() -> Result<PathBuf, String> {
     let windows = cfg!(windows).then(|| {
-        directories_next::ProjectDirs::from("dev", "reshiki", "ReShiki")
+        directories_next::ProjectDirs::from("dev", "reshiki", PROJECT)
             .map(|project| project.cache_dir().to_path_buf())
     });
     Ok(cache_in(data_directory_location()?, windows.flatten()))
@@ -270,15 +285,19 @@ fn cache_in(data: DataLocation, platform: Option<PathBuf>) -> PathBuf {
     }
 }
 
-/// Every default data folder of this and earlier installations, which may not
-/// exist: `~/.reshiki` and the folder it moved from on macOS and Linux (the
-/// data folder itself on Windows), and Moruno's.
+/// Agent grants must protect both editions and earlier installations, even
+/// before their data folders exist.
 pub fn known_data_directories() -> Vec<PathBuf> {
-    home_data_directory()
-        .into_iter()
-        .chain(project_data_directory())
-        .chain(moruno_data_directory())
-        .collect()
+    [
+        home_data_directory(".reshiki"),
+        home_data_directory(".reshiki-lite"),
+        project_data_directory("ReShiki"),
+        project_data_directory("ReShiki Lite"),
+        moruno_data_directory(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Every folder that may be the user's home: the platform's (on Windows the
@@ -332,13 +351,14 @@ fn finish_data_directory(
 }
 
 pub fn data_directory() -> Result<PathBuf, String> {
-    finish_data_directory(
-        data_directory_location()?,
-        |root| match moruno_data_directory() {
-            Some(previous) => migrate_data(&previous, root),
-            None => Ok(()),
-        },
-    )
+    let location = data_directory_location()?;
+    if cfg!(feature = "desktop-lite") {
+        return Ok(location.path);
+    }
+    finish_data_directory(location, |root| match moruno_data_directory() {
+        Some(previous) => migrate_data(&previous, root),
+        None => Ok(()),
+    })
 }
 
 fn copy_if_missing(source: &std::path::Path, target: &std::path::Path) -> Result<(), String> {

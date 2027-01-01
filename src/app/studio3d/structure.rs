@@ -1,30 +1,98 @@
 //! Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 mod adsorption;
 mod bonding;
+mod cluster;
+mod copied_group;
 mod fragments;
 mod geometry;
 mod images;
 mod materials;
+pub(super) mod nanoparticle;
 mod presets;
 mod selection;
+mod selection_transform;
 
-pub(super) use fragments::FragmentPlan;
-use reshiki::document::{Bond, Document, Point as World};
+pub(super) use cluster::SurfaceCluster;
+pub(super) use copied_group::{CopiedGroup, CopiedGroupPlan};
+pub(super) use fragments::{ElementPreview, FragmentAttachOption, FragmentPlan};
+use reshiki::document::{Atom, Bond, Document, Point as World};
 use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed};
 use reshiki::qcdata::Frame;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Built structures must fit in a calculation frame.
 pub(super) const MAX_STUDIO_ATOMS: usize = reshiki::qcdata::MAX_FRAME_ATOMS;
 
-/// Elements shown in the Periodic Table picker popover.
-pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [
-    &["H", "Li", "Be", "B", "C", "N", "O", "F"],
-    &["Na", "Mg", "Al", "Si", "P", "S", "Cl", "K"],
-    &["Ca", "Ti", "Cr", "Mn", "Fe", "Co", "Ni", "Cu"],
-    &["Zn", "Br", "Ru", "Rh", "Pd", "Ag", "I", "Cs"],
-    &["Ir", "Pt", "Au", "Pb"],
-];
+// The depths of a lifted drawing seed optimization. Even where they follow
+// a drawing mark, they cannot assign a copied stereocentre's configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum GroupSource {
+    Drawing,
+    MarkedDrawing,
+    Copied {
+        from_drawing: bool,
+        // Undo tracks the edit that supplied this site, even when a second
+        // substitution reused the very same drawing ID. File links are local
+        // to one session and never restored by a .rsk3d document.
+        #[serde(skip)]
+        edit: u64,
+    },
+}
+
+fn drawing_source(doc: &Document) -> impl Fn(u64) -> GroupSource + use<> {
+    let mut marked = doc
+        .atoms
+        .iter()
+        .filter(|a| a.stereo.is_some() || a.stereo_group.is_some())
+        .map(|a| a.id)
+        .collect::<HashSet<_>>();
+    // A wedge defines the atom at its narrow end. The other side of a
+    // cut can still be copied if it contains no marked centers.
+    for b in doc.bonds.iter().filter(|b| b.specifies_stereo()) {
+        marked.insert(b.a);
+        if b.order != 1 || b.display == "wavy" || b.stereo.is_some() || b.stereo_authoritative {
+            marked.insert(b.b);
+        }
+    }
+    move |id| {
+        if marked.contains(&id) {
+            GroupSource::MarkedDrawing
+        } else {
+            GroupSource::Drawing
+        }
+    }
+}
+
+/// QM/MM or ONIOM layer tag for multi-scale Gaussian (`ONIOM`) and ORCA (`QMMM`) jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum OniomLayer {
+    #[default]
+    None,
+    High,
+    Medium,
+    Low,
+}
+
+impl OniomLayer {
+    pub(super) const ALL: [Self; 4] = [Self::None, Self::High, Self::Medium, Self::Low];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::None => "Off",
+            Self::High => "High (QM)",
+            Self::Medium => "Med",
+            Self::Low => "Low (MM)",
+        }
+    }
+
+    pub(super) fn gaussian_tag(self) -> &'static str {
+        match self {
+            Self::High => "H",
+            Self::Medium => "M",
+            Self::Low | Self::None => "L",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Atom3 {
@@ -36,6 +104,16 @@ pub(super) struct Atom3 {
     /// An Undo snapshot can restore a drawn H after its old drawing ID was retired.
     #[serde(skip)]
     pub was_drawn_hydrogen: bool,
+    /// Drawing ID of the P for which a flat lift inferred this H. Keep it
+    /// through Undo, but never infer this provenance from a saved H site.
+    #[serde(skip)]
+    lifted_p_parent: Option<u64>,
+    /// The loaded conformer's Step 0, independent of its current handedness.
+    /// Undo restores this with the original atom, even after ID reassignment.
+    #[serde(skip)]
+    pub(super) drawing_input: Option<(bool, [f32; 3])>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_source: Option<GroupSource>,
     pub label: String,
     /// Placed from a surface template. A bridging oxygen can otherwise
     /// look identical to a lattice anion in a small periodic cell.
@@ -49,6 +127,9 @@ pub(super) struct Atom3 {
     /// Optional explicit mass number (e.g. `2` for Deuterium, `13` for 13C).
     #[serde(default)]
     pub isotope: Option<u16>,
+    /// Multi-scale ONIOM / QM-MM layer assignment (`High`, `Medium`, `Low`).
+    #[serde(default)]
+    pub layer: OniomLayer,
 }
 
 fn display_symbol(symbol: &str, isotope: Option<u16>) -> String {
@@ -61,6 +142,56 @@ fn display_symbol(symbol: &str, isotope: Option<u16>) -> String {
 }
 
 impl Atom3 {
+    pub(super) fn copy_edit(&self) -> Option<u64> {
+        match self.group_source {
+            Some(GroupSource::Copied { edit, .. }) => Some(edit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn drawing_seed(&self) -> bool {
+        matches!(
+            self.group_source,
+            Some(
+                GroupSource::Drawing
+                    | GroupSource::MarkedDrawing
+                    | GroupSource::Copied {
+                        from_drawing: true,
+                        ..
+                    }
+            )
+        )
+    }
+
+    pub(super) fn resolvable_drawing_seed(&self) -> bool {
+        matches!(
+            self.group_source,
+            Some(
+                GroupSource::Drawing
+                    | GroupSource::Copied {
+                        from_drawing: true,
+                        ..
+                    }
+            )
+        )
+    }
+
+    pub(super) fn clear_resolved_drawing_seed(&mut self) {
+        match &mut self.group_source {
+            Some(GroupSource::Drawing) => self.group_source = None,
+            Some(GroupSource::Copied { from_drawing, .. }) => *from_drawing = false,
+            _ => {}
+        }
+    }
+
+    /// Plain XYZ uses a mass prefix, unlike the superscripts in display labels.
+    pub(super) fn xyz_species(&self) -> std::borrow::Cow<'_, str> {
+        match self.isotope {
+            Some(mass) => format!("{mass}{}", self.element).into(),
+            None => self.element.as_str().into(),
+        }
+    }
+
     pub(super) fn display_symbol(&self) -> String {
         display_symbol(&self.element, self.isotope)
     }
@@ -73,6 +204,7 @@ impl Atom3 {
         if self.element != symbol {
             self.element = symbol.to_owned();
             self.isotope = None;
+            self.lifted_p_parent = None;
         }
     }
 }
@@ -117,6 +249,13 @@ pub(super) struct InternalConstraint {
     pub atoms: Vec<usize>,
     /// `None` = freeze coordinate; `Some((n_steps, step_size))` = 1D relaxed scan.
     pub scan: Option<(u16, f64)>,
+}
+
+impl InternalConstraint {
+    // Reversing the whole pick preserves the coordinate, including a signed dihedral.
+    pub(super) fn matches_coordinate(&self, atoms: &[usize]) -> bool {
+        self.atoms == atoms || self.atoms.iter().rev().eq(atoms)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -276,7 +415,7 @@ impl Lattice {
     }
 
     /// Unit normal to the a–b plane pointing toward positive c.
-    fn surface_normal(&self) -> Result<[f64; 3], String> {
+    pub(super) fn surface_normal(&self) -> Result<[f64; 3], String> {
         let [_, _, n] = self.reciprocal().ok_or("Degenerate slab surface vectors")?;
         Ok(scale3(n, 1. / len3(n)))
     }
@@ -292,6 +431,23 @@ impl Lattice {
                 scale3(self.vectors[1], f64::from(repeat[1].max(1))),
                 scale3(self.vectors[2], f64::from(repeat[2].max(1))),
             ],
+        }
+    }
+
+    /// Compare corresponding sites in this cell, excluding uniform strain.
+    /// Prepare the image search once for the whole structure or frame.
+    pub(super) fn site_displacements_from(
+        self,
+        initial: Self,
+    ) -> impl Fn([f64; 3], [f64; 3]) -> Option<[f64; 3]> {
+        let minimum_image = reshiki::materials3d::minimum_image_search(Some(self.vectors));
+        move |now, old| {
+            let reference = if self == initial {
+                old
+            } else {
+                self.cartesian(initial.fractional(old)?)
+            };
+            Some(minimum_image(sub3(now, reference)))
         }
     }
 
@@ -318,8 +474,12 @@ pub enum ElementGeometry {
     TrigonalPyramidal,
     Tetrahedral,
     SquarePlanar,
+    SeeSaw,
     TrigonalBipyramidal,
+    SquarePyramidal,
     Octahedral,
+    PentagonalBipyramidal,
+    SquareAntiprismatic,
 }
 
 impl ElementGeometry {
@@ -346,22 +506,46 @@ impl ElementGeometry {
                 Self::Bare,
             ],
             "O" => &[Self::Bent, Self::Terminal, Self::Bare],
-            "S" | "Se" => &[Self::Bent, Self::Tetrahedral, Self::Octahedral, Self::Bare],
-            "P" | "As" => &[
+            "S" | "Se" | "Te" => &[
+                Self::Bent,
+                Self::Tetrahedral,
+                Self::SeeSaw,
+                Self::Octahedral,
+                Self::Bare,
+            ],
+            "P" | "As" | "Sb" => &[
                 Self::TrigonalPyramidal,
                 Self::Tetrahedral,
                 Self::TrigonalBipyramidal,
+                Self::Octahedral,
                 Self::Bare,
             ],
             "B" | "Al" => &[Self::TrigonalPlanar, Self::Tetrahedral, Self::Bare],
-            "Si" | "Ge" => &[Self::Tetrahedral, Self::Bare],
-            "Be" | "Mg" => &[Self::Linear, Self::Tetrahedral, Self::Bare],
+            "Si" | "Ge" => &[Self::Tetrahedral, Self::Octahedral, Self::Bare],
+            "Be" | "Mg" => &[
+                Self::Linear,
+                Self::Tetrahedral,
+                Self::Octahedral,
+                Self::Bare,
+            ],
             "H" | "F" | "Cl" | "Br" | "I" => &[Self::Terminal, Self::Bare],
+            "Xe" | "Kr" => &[
+                Self::Bare,
+                Self::Linear,
+                Self::SquarePlanar,
+                Self::Octahedral,
+            ],
             _ => &[
                 Self::Bare,
-                Self::Octahedral,
-                Self::SquarePlanar,
+                Self::Linear,
+                Self::TrigonalPlanar,
                 Self::Tetrahedral,
+                Self::SquarePlanar,
+                Self::TrigonalBipyramidal,
+                Self::SquarePyramidal,
+                Self::Octahedral,
+                Self::PentagonalBipyramidal,
+                Self::SquareAntiprismatic,
             ],
         }
     }
@@ -376,8 +560,12 @@ impl ElementGeometry {
             Self::TrigonalPyramidal => "Pyr",
             Self::Tetrahedral => "Tet",
             Self::SquarePlanar => "SqPl",
+            Self::SeeSaw => "Seesaw",
             Self::TrigonalBipyramidal => "TBP",
+            Self::SquarePyramidal => "SqPyr",
             Self::Octahedral => "Oct",
+            Self::PentagonalBipyramidal => "PBP",
+            Self::SquareAntiprismatic => "SqAP",
         }
     }
 
@@ -385,14 +573,18 @@ impl ElementGeometry {
         match self {
             Self::Bare => "Bare atom (no auto-H)",
             Self::Terminal => "Terminal (1 bond / =O)",
-            Self::Linear => "Linear (sp, 180°)",
+            Self::Linear => "Linear (CN 2, 180°)",
             Self::Bent => "Bent (sp³, 104.5°)",
-            Self::TrigonalPlanar => "Trigonal planar (sp², 120°)",
+            Self::TrigonalPlanar => "Trigonal planar (CN 3, 120°)",
             Self::TrigonalPyramidal => "Trigonal pyramidal (sp³, 107°)",
-            Self::Tetrahedral => "Tetrahedral (sp³, 109.5°)",
-            Self::SquarePlanar => "Square planar (90°)",
-            Self::TrigonalBipyramidal => "Trigonal bipyramidal",
-            Self::Octahedral => "Octahedral (90°)",
+            Self::Tetrahedral => "Tetrahedral (CN 4, 109.5°)",
+            Self::SquarePlanar => "Square planar (CN 4, 90°)",
+            Self::SeeSaw => "Seesaw (CN 4, disphenoidal)",
+            Self::TrigonalBipyramidal => "Trigonal bipyramidal (CN 5)",
+            Self::SquarePyramidal => "Square pyramidal (CN 5)",
+            Self::Octahedral => "Octahedral (CN 6, 90°)",
+            Self::PentagonalBipyramidal => "Pentagonal bipyramidal (CN 7)",
+            Self::SquareAntiprismatic => "Square antiprismatic (CN 8)",
         }
     }
 
@@ -402,9 +594,11 @@ impl ElementGeometry {
             Self::Terminal => 1,
             Self::Linear | Self::Bent => 2,
             Self::TrigonalPlanar | Self::TrigonalPyramidal => 3,
-            Self::Tetrahedral | Self::SquarePlanar => 4,
-            Self::TrigonalBipyramidal => 5,
+            Self::Tetrahedral | Self::SquarePlanar | Self::SeeSaw => 4,
+            Self::TrigonalBipyramidal | Self::SquarePyramidal => 5,
             Self::Octahedral => 6,
+            Self::PentagonalBipyramidal => 7,
+            Self::SquareAntiprismatic => 8,
         }
     }
 
@@ -530,6 +724,17 @@ impl ElementGeometry {
                 out.push([0.0, -1.0, 0.0]);
                 out
             }
+            Self::SeeSaw => {
+                // Two axial ligands along ±X (180°), two equatorial at 120° in the YZ plane.
+                let mut out = Vec::with_capacity(4);
+                if !attached {
+                    out.push([-1.0, 0.0, 0.0]);
+                }
+                out.push([1.0, 0.0, 0.0]);
+                out.push([0.0, 0.5, 3.0_f64.sqrt() * 0.5]);
+                out.push([0.0, 0.5, -3.0_f64.sqrt() * 0.5]);
+                out
+            }
             Self::TrigonalBipyramidal => {
                 let mut out = Vec::with_capacity(5);
                 if !attached {
@@ -539,6 +744,21 @@ impl ElementGeometry {
                 out.push([0.0, 1.0, 0.0]);
                 out.push([0.0, -0.5, 3.0_f64.sqrt() * 0.5]);
                 out.push([0.0, -0.5, -3.0_f64.sqrt() * 0.5]);
+                out
+            }
+            Self::SquarePyramidal => {
+                // Apical site along -X; four basal ligands at 100° from apical around the X axis.
+                let angle = (100.0_f64).to_radians();
+                let x = -angle.cos();
+                let r = angle.sin();
+                let mut out = Vec::with_capacity(5);
+                if !attached {
+                    out.push([-1.0, 0.0, 0.0]);
+                }
+                out.push(norm([x, r, 0.0]));
+                out.push(norm([x, -r, 0.0]));
+                out.push(norm([x, 0.0, r]));
+                out.push(norm([x, 0.0, -r]));
                 out
             }
             Self::Octahedral => {
@@ -552,6 +772,51 @@ impl ElementGeometry {
                 out.push([0.0, 0.0, 1.0]);
                 out.push([0.0, 0.0, -1.0]);
                 out
+            }
+            Self::PentagonalBipyramidal => {
+                // Two axial ligands along ±X plus five equatorial ligands at 72° in the YZ plane.
+                let mut out = Vec::with_capacity(7);
+                if !attached {
+                    out.push([-1.0, 0.0, 0.0]);
+                }
+                out.push([1.0, 0.0, 0.0]);
+                for k in 0..5 {
+                    let phi = f64::from(k) * std::f64::consts::TAU / 5.0;
+                    out.push(norm([0.0, phi.cos(), phi.sin()]));
+                }
+                out
+            }
+            Self::SquareAntiprismatic => {
+                // Ideal D4d square antiprism (equal edge lengths: polar angle cos θ = 1/√(1 + 2√2) ≈ 0.5112).
+                let c = (1.0_f64 / (1.0 + 2.0 * 2.0_f64.sqrt())).sqrt();
+                let s = (1.0 - c * c).sqrt();
+                let mut raw = Vec::with_capacity(8);
+                for k in 0..4 {
+                    let phi = f64::from(k) * std::f64::consts::FRAC_PI_2;
+                    raw.push(norm([c, s * phi.cos(), s * phi.sin()]));
+                }
+                for k in 0..4 {
+                    let phi =
+                        f64::from(k) * std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_4;
+                    raw.push(norm([-c, s * phi.cos(), s * phi.sin()]));
+                }
+                // Rotate so vertex 0 aligns with [-1, 0, 0] when attached (preserving exact D4d symmetry).
+                if let Some(&v0) = raw.first() {
+                    let ex = scale3(v0, -1.0);
+                    let ref_v = if ex[2].abs() < 0.9 {
+                        [0.0, 0.0, 1.0]
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    };
+                    let ey = norm(cross3(ref_v, ex));
+                    let ez = cross3(ex, ey);
+                    raw.into_iter()
+                        .skip(usize::from(attached))
+                        .map(|v| norm([dot3(v, ex), dot3(v, ey), dot3(v, ez)]))
+                        .collect()
+                } else {
+                    raw
+                }
             }
         }
     }
@@ -575,6 +840,7 @@ pub(super) struct RenderSceneOptions<'a> {
     pub copy_opacity: f32,
     pub show_cell: bool,
     pub show_hydrogens: bool,
+    pub show_bond_orders: bool,
     pub style: models3d::Style,
     pub look: models3d::Look,
     pub labels: models3d::Labels,
@@ -602,7 +868,7 @@ impl FragmentCategory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FragmentKind {
     // Functional groups
     Methyl,
@@ -637,14 +903,18 @@ pub enum FragmentKind {
 }
 
 impl FragmentKind {
-    fn requires_metal(self) -> bool {
-        matches!(self, Self::Cp | Self::Bipy)
+    pub(super) fn requires_metal_at(self, site: Option<usize>) -> bool {
+        match self {
+            Self::Cp => site.is_none(),
+            Self::Bipy => site.is_none() || matches!(site, Some(0 | 6)),
+            _ => false,
+        }
     }
 
-    pub(super) fn placement_hint(self) -> &'static str {
-        if self.requires_metal() {
+    pub(super) fn placement_hint_at(self, site: Option<usize>) -> &'static str {
+        if self.requires_metal_at(site) {
             "Click a metal to attach the ligand or empty space to place it separately."
-        } else if self.replaces_methyl() {
+        } else if self.replaces_methyl_at(site) {
             "Click H or a terminal CH₃ to replace it, or an open site to attach."
         } else {
             "Click a terminal H to replace it, an open site to attach, or empty space to place."
@@ -1048,6 +1318,26 @@ impl std::fmt::Display for Preset {
 }
 
 impl Structure {
+    pub(super) fn same_atom_order(&self, other: &Self) -> bool {
+        self.atoms.len() == other.atoms.len()
+            && self
+                .atoms
+                .iter()
+                .zip(&other.atoms)
+                .all(|(a, b)| a.element == b.element)
+    }
+
+    /// An in-place substitution can change the element without changing the
+    /// indexed sites. Replacing the whole document resets pins separately.
+    pub(super) fn same_site_positions(&self, other: &Self) -> bool {
+        self.atoms.len() == other.atoms.len()
+            && self
+                .atoms
+                .iter()
+                .zip(&other.atoms)
+                .all(|(a, b)| a.xyz == b.xyz && a.source == b.source)
+    }
+
     /// Blank standalone 3D workspace ready for building from scratch or loading a preset.
     pub(super) fn empty() -> Self {
         Self {
@@ -1135,21 +1425,28 @@ impl Structure {
         self.slab_gap_origin().is_some()
     }
 
-    /// Fractional c coordinate of the middle of the widest vacuum gap,
-    /// including a gap crossing the cell boundary. Measure its width
-    /// perpendicular to a–b even when c is tilted.
+    /// Fractional c coordinate of a cut above the slab and its adsorbates.
+    /// Measure gaps perpendicular to a–b even when c is tilted.
     fn slab_gap_origin(&self) -> Option<f64> {
         let [_, _, normal] = self.cell?.reciprocal()?;
         let height = std::f64::consts::TAU / len3(normal);
         if !self.slab && height < 10.0 {
             return None;
         }
-        let fractional = move |atom: &Atom3| dot3(atom.xyz, normal) / std::f64::consts::TAU;
-        let mut layers: Vec<_> = self
-            .atoms
-            .iter()
-            .map(|a| fractional(a).rem_euclid(1.0))
-            .collect();
+        let mut layers = Vec::with_capacity(self.atoms.len() + 1);
+        let mut adsorbates = Vec::new();
+        for atom in &self.atoms {
+            let z = (dot3(atom.xyz, normal) / std::f64::consts::TAU).rem_euclid(1.);
+            if atom.adsorbate {
+                adsorbates.push(z);
+            } else {
+                layers.push(z);
+            }
+        }
+        if layers.is_empty() {
+            // Without a substrate there is no preferred side of the gap.
+            layers = std::mem::take(&mut adsorbates);
+        }
         layers.sort_unstable_by(f64::total_cmp);
         layers.push(layers.first()? + 1.0);
         let &[lo, hi] = layers
@@ -1158,11 +1455,30 @@ impl Structure {
         // A deliberately built slab can have less vacuum than an imported
         // one, but removing the gap must restore bulk cell behavior.
         let minimum = if self.slab { 3.0 } else { 5.5 };
-        ((hi - lo) * height >= minimum).then_some(((lo + hi) * 0.5).rem_euclid(1.0))
+        // Studio places marked adsorbates on the upper face. In the widest
+        // substrate gap (lo, hi), keep them above lo even when the separation
+        // from the surface exceeds the empty space before the next slab.
+        let mut top = lo;
+        for z in adsorbates {
+            let z = if z < lo { z + 1. } else { z };
+            if z < hi {
+                top = top.max(z);
+            }
+        }
+        ((hi - lo) * height >= minimum).then_some(((top + hi) * 0.5).rem_euclid(1.0))
     }
 
+    /// Read a calculation frame without changing its index order.
     pub(super) fn from_document_model(doc: &Document, model_index: usize) -> Option<Self> {
-        let model = doc.models.get(model_index)?;
+        Self::read_model(doc, doc.models.get(model_index)?, &[])
+    }
+
+    pub(super) fn from_linked_model(doc: &Document, model: &Model3d) -> Option<Self> {
+        Self::read_model(doc, model, &model.studio_atom_order)
+    }
+
+    fn read_model(doc: &Document, model: &Model3d, frame_to_studio: &[usize]) -> Option<Self> {
+        let seed_source = std::cell::LazyCell::new(|| drawing_source(doc));
         let positions = model.frame_positions();
         let sources = model.frame_sources();
         if positions.is_empty() {
@@ -1170,56 +1486,47 @@ impl Structure {
         }
 
         let total_slots = model.atoms.len() + model.hydrogens.len();
-        let mut slot_symbols: Vec<String> = Vec::with_capacity(total_slots);
-        let mut slot_charges: Vec<i8> = Vec::with_capacity(total_slots);
-        let mut slot_labels: Vec<String> = Vec::with_capacity(total_slots);
-        let geom_sources = model.geometry_sources();
-
-        for (i, placed) in model.atoms.iter().enumerate() {
-            let source_id = geom_sources.get(i).copied().flatten();
-            let doc_atom = source_id.and_then(|id| doc.atom(id));
-            let symbol = model
-                .generated
-                .as_ref()
-                .and_then(|g| g.elements.get(i))
-                .cloned()
-                .or_else(|| doc_atom.map(|a| a.element.clone()))
-                .unwrap_or_else(|| "C".into());
-            let charge = doc_atom.map(|a| a.charge.clamp(-8, 8) as i8).unwrap_or(0);
-            let label = model
-                .sites
-                .iter()
-                .find(|s| s.id == placed.id)
-                .map(|s| s.label.clone())
-                .unwrap_or_default();
-            slot_symbols.push(symbol);
-            slot_charges.push(charge);
-            slot_labels.push(label);
-        }
-        for _ in &model.hydrogens {
-            slot_symbols.push("H".into());
-            slot_charges.push(0);
-            slot_labels.push(String::new());
-        }
-
+        let by_id: HashMap<_, _> = doc.atoms.iter().map(|a| (a.id, a)).collect();
+        let labels: HashMap<_, _> = model
+            .sites
+            .iter()
+            .map(|s| (s.id, s.label.as_str()))
+            .collect();
         let mut atoms = Vec::with_capacity(positions.len());
-        let mut slot_to_frame: Vec<Option<usize>> = vec![None; total_slots];
-        for (frame_idx, pos) in positions.iter().enumerate() {
+        let mut slot_to_site: Vec<Option<usize>> = vec![None; total_slots];
+        // Read the same slots as the calculation, but rebuild all references
+        // (including folded hydrogen parents) in the editor's atom order.
+        let mut studio_to_frame = vec![0; frame_to_studio.len()];
+        for (frame, &site) in frame_to_studio.iter().enumerate() {
+            *studio_to_frame.get_mut(site)? = frame;
+        }
+        for site in 0..positions.len() {
+            let frame_idx = studio_to_frame.get(site).copied().unwrap_or(site);
+            let pos = positions.get(frame_idx)?;
             let slot_idx = model
                 .frame_atom_order
                 .get(frame_idx)
                 .copied()
                 .unwrap_or(frame_idx);
-            if let Some(entry) = slot_to_frame.get_mut(slot_idx) {
-                *entry = Some(frame_idx);
+            if let Some(entry) = slot_to_site.get_mut(slot_idx) {
+                *entry = Some(site);
             }
-            let element = slot_symbols
-                .get(slot_idx)
-                .cloned()
-                .unwrap_or_else(|| "C".into());
-            let charge = slot_charges.get(slot_idx).copied().unwrap_or(0);
-            let label = slot_labels.get(slot_idx).cloned().unwrap_or_default();
             let source = sources.get(frame_idx).copied().flatten();
+            let doc_atom = source.and_then(|id| by_id.get(&id).copied());
+            let placed = model.atoms.get(slot_idx);
+            let element = model
+                .generated
+                .as_ref()
+                .and_then(|g| g.elements.get(slot_idx))
+                .or_else(|| doc_atom.map(|a| &a.element))
+                .cloned()
+                .unwrap_or_else(|| if placed.is_some() { "C" } else { "H" }.into());
+            let charge = doc_atom.map(|a| a.charge.clamp(-8, 8) as i8).unwrap_or(0);
+            let label = placed
+                .and_then(|p| labels.get(&p.id))
+                .copied()
+                .unwrap_or_default()
+                .to_owned();
             atoms.push(Atom3 {
                 element,
                 adsorbate: false,
@@ -1227,31 +1534,51 @@ impl Structure {
                 charge,
                 source,
                 was_drawn_hydrogen: false,
+                lifted_p_parent: None,
+                drawing_input: model
+                    .drawing_seeds
+                    .get(slot_idx)
+                    .copied()
+                    .zip(model.drawing_seed_positions.get(slot_idx).copied()),
+                group_source: if model.drawing_seeds.get(slot_idx) == Some(&true) {
+                    source.map(&*seed_source)
+                } else {
+                    None
+                },
                 label,
                 frozen: false,
                 magmom: 0.0,
-                isotope: source.and_then(|id| doc.atom(id)).and_then(drawing_isotope),
+                isotope: doc_atom.and_then(drawing_isotope),
+                layer: OniomLayer::None,
             });
         }
 
-        let source_to_frame: BTreeMap<u64, usize> = atoms
+        let source_to_site: BTreeMap<u64, usize> = atoms
             .iter()
             .enumerate()
             .filter_map(|(idx, atom)| atom.source.map(|id| (id, idx)))
             .collect();
-        let mut bonds = bonds_from_drawing(doc, &source_to_frame);
+        let mut bonds = bonds_from_drawing(doc, &source_to_site);
+        let parent_slots = std::cell::LazyCell::new(|| {
+            model
+                .atoms
+                .iter()
+                .enumerate()
+                .map(|(slot, p)| (p.id, slot))
+                .collect::<HashMap<_, _>>()
+        });
         for (h_offset, h) in model.hydrogens.iter().enumerate() {
             let h_slot = model.atoms.len() + h_offset;
-            let parent_slot = model.atoms.iter().position(|p| p.id == h.parent);
-            if let (Some(p_slot), Some(h_frame)) =
-                (parent_slot, slot_to_frame.get(h_slot).copied().flatten())
-                && let Some(p_frame) = slot_to_frame.get(p_slot).copied().flatten()
-                && p_frame != h_frame
+            let parent_slot = parent_slots.get(&h.parent).copied();
+            if let (Some(p_slot), Some(h_site)) =
+                (parent_slot, slot_to_site.get(h_slot).copied().flatten())
+                && let Some(p_site) = slot_to_site.get(p_slot).copied().flatten()
+                && p_site != h_site
             {
-                let (lo, hi) = if p_frame < h_frame {
-                    (p_frame, h_frame)
+                let (lo, hi) = if p_site < h_site {
+                    (p_site, h_site)
                 } else {
-                    (h_frame, p_frame)
+                    (h_site, p_site)
                 };
                 bonds.push(Bond3 {
                     a: lo,
@@ -1267,8 +1594,8 @@ impl Structure {
                 .iter()
                 .filter_map(|edge| {
                     Some(ImageBond {
-                        a: *source_to_frame.get(&edge.a)?,
-                        b: *source_to_frame.get(&edge.b)?,
+                        a: *source_to_site.get(&edge.a)?,
+                        b: *source_to_site.get(&edge.b)?,
                         image: edge.image,
                         order: edge.order,
                     })
@@ -1292,6 +1619,16 @@ impl Structure {
             slab: cell.is_some() && model.notes.iter().any(|n| n == Self::SLAB_NOTE),
             constraints: Vec::new(),
         };
+        // Decide while the applied frame still has its original neighbors.
+        // Subsequent substitutions can remove one or change every index.
+        if !model.drawing_seed_positions.is_empty() && s.cell.is_none() {
+            let origins: Vec<_> = s
+                .atoms
+                .iter()
+                .map(|atom| atom.drawing_input.map(|(_, p)| p.map(f64::from)))
+                .collect();
+            s.resolve_drawing_seeds(&origins);
+        }
         if s.name.is_empty() {
             s.name = if s.cell.is_some() {
                 format!("{} crystal", s.formula_unicode())
@@ -1303,14 +1640,15 @@ impl Structure {
         Some(s)
     }
 
-    pub(super) fn from_document_2d(doc: &Document, atom_ids: &[u64]) -> Option<Self> {
+    pub(super) fn from_document_2d(doc: &Document, atom_ids: &[u64]) -> Result<Self, String> {
+        let atom_ids: HashSet<_> = atom_ids.iter().copied().collect();
         let selected: Vec<&reshiki::document::Atom> = doc
             .atoms
             .iter()
             .filter(|a| a.attachment.is_none() && atom_ids.contains(&a.id))
             .collect();
         if selected.is_empty() {
-            return None;
+            return Err("Select an atom or bond in the drawing.".into());
         }
         let n = selected.len() as f64;
         let cx = selected
@@ -1324,14 +1662,15 @@ impl Structure {
             .sum::<f64>()
             / n;
         let scale = 1.50 / f64::from(doc.drawing_style.bond_length_world.max(10.0));
-        // Keep aromatic sites in the drawing plane. The alternating offset
-        // seeds nonplanar relaxation elsewhere.
+        // Start aromatic sites in the drawing plane. Elsewhere alternate the
+        // seed depth, then honor defined stereo before adding hydrogens.
         let aromatic: HashSet<_> = doc
             .bonds
             .iter()
             .filter(|b| b.order == 4)
             .flat_map(|b| [b.a, b.b])
             .collect();
+        let seed_source = drawing_source(doc);
         let mut id_to_idx = BTreeMap::new();
         let mut atoms = Vec::with_capacity(selected.len());
         for (idx, atom) in selected.iter().enumerate() {
@@ -1354,10 +1693,14 @@ impl Structure {
                 charge: atom.charge.clamp(-8, 8) as i8,
                 source: Some(atom.id),
                 was_drawn_hydrogen: false,
+                lifted_p_parent: None,
+                drawing_input: None,
+                group_source: Some(seed_source(atom.id)),
                 label: String::new(),
                 frozen: false,
                 magmom: 0.0,
                 isotope: drawing_isotope(atom),
+                layer: OniomLayer::None,
             });
         }
         let bonds = bonds_from_drawing(doc, &id_to_idx);
@@ -1387,13 +1730,68 @@ impl Structure {
                 .collect(),
             ..Document::default()
         };
-        let graph = reshiki::chemistry::document::drawing_graph(&physical).ok()?;
-        let graph = reshiki::chemistry::normalize::functional_groups(&graph).ok()?;
-        for (parent, fact) in graph.atom_facts().ok()?.into_iter().enumerate() {
-            s.append_hydrogens(parent, usize::from(fact.hydrogens));
+        let graph = reshiki::chemistry::document::drawing_graph(&physical)
+            .map_err(|err| err.to_string())?;
+        let graph = reshiki::chemistry::normalize::functional_groups(&graph)?;
+        // The user sees drawing IDs in the 2D toolbar, even for a molecule
+        // that starts partway through the sheet.
+        let facts = graph
+            .atom_facts_with_labels(|i| {
+                physical.atoms.get(i).map_or_else(
+                    || "Atom".into(),
+                    |atom| format!("{} #{}", atom.element, atom.id),
+                )
+            })
+            .map_err(|reason| {
+                format!("{reason}\nCheck the bonds, hydrogens and charges in this molecule.")
+            })?;
+        if s.atoms
+            .iter()
+            .any(|atom| atom.group_source == Some(GroupSource::MarkedDrawing))
+            && let Ok(drawing) = reshiki::chemistry::document::prepare(&physical)
+        {
+            s.seed_drawing_stereo(&drawing);
+        }
+        // Each new hydrogen only changes its parent's neighborhood. Keep
+        // drawing bond order so the directions match repeated +H placement.
+        let mut neighbors: Vec<Vec<_>> = (0..s.atoms.len()).map(|_| Vec::new()).collect();
+        for bond in &s.bonds {
+            for (from, to, second) in [(bond.a, bond.b, false), (bond.b, bond.a, true)] {
+                let (Some(a), Some(b), Some(adjacent)) =
+                    (s.atoms.get(from), s.atoms.get(to), neighbors.get_mut(from))
+                else {
+                    return Err("A bond is missing an endpoint.".into());
+                };
+                let delta = sub3(b.xyz, a.xyz);
+                adjacent.push(images::BondedNeighbor::direct(
+                    to, delta, bond.order, second,
+                ));
+            }
+        }
+        for (parent, fact) in facts.into_iter().enumerate() {
+            let first_h = s.atoms.len();
+            s.append_hydrogens(
+                parent,
+                usize::from(fact.hydrogens),
+                neighbors.get_mut(parent),
+            );
+            // AtomFacts combines typed and inferred H. Only an inferred P–H
+            // can become redundant when a metal contact changes to dative.
+            // label_h is a display cache and includes inferred hydrogens.
+            if fact.hydrogens == 1
+                && let Some(p) = physical.atoms.get(parent)
+                && p.element == "P"
+                && p.charge == 0
+                && !p.no_implicit
+                && p.explicit_h == 0
+                && s.bond_order_sum(parent) == 5
+                && let Some(h) = s.atoms.get_mut(first_h)
+            {
+                h.lifted_p_parent = Some(p.id);
+            }
         }
         s.name = s.formula_unicode();
-        Some(s)
+        Ok(s)
     }
 
     pub(super) fn center_of_mass(&self) -> [f64; 3] {
@@ -1597,6 +1995,15 @@ impl Structure {
     }
 
     /// Whether this structure contains at least one metal atom (organometallic / slab / crystal).
+    // The conformer table, overlay and multi-XYZ use the same RMSD basis.
+    pub(super) fn conformer_heavy_fit(&self) -> bool {
+        self.atoms
+            .iter()
+            .filter(|a| a.element != "H")
+            .nth(1)
+            .is_some()
+    }
+
     pub(super) fn has_metals(&self) -> bool {
         self.atoms.iter().any(|a| is_metal_element(&a.element))
     }
@@ -1614,7 +2021,16 @@ impl Structure {
         if let Some(parent) = bond_to
             && parent < idx
         {
-            self.set_bond_order(parent, idx, 1);
+            if self.cell.is_some() {
+                self.set_bond_order(parent, idx, 1);
+            } else {
+                // A new nonperiodic site cannot already have a bond.
+                self.bonds.push(Bond3 {
+                    a: parent,
+                    b: idx,
+                    order: 1,
+                });
+            }
         }
         idx
     }
@@ -1764,6 +2180,8 @@ impl Structure {
                 self.atoms.push(Atom3 {
                     xyz: add3(atom.xyz, shift),
                     source: None,
+                    lifted_p_parent: None,
+                    drawing_input: None,
                     ..atom
                 });
                 old_to_new.insert(old_idx, new_idx);
@@ -1966,10 +2384,11 @@ impl Structure {
                 ((xyz[0] - center[0]) as f32) * scale_2d,
                 -((xyz[1] - center[1]) as f32) * scale_2d,
             );
-            let id = doc.add_atom(&atom.element, p2d);
-            if let Some(a) = doc.atoms.last_mut() {
-                a.charge = i32::from(atom.charge);
-            }
+            // This scene starts empty and uses one drawing ID per Studio site.
+            let id = i as u64 + 1;
+            let mut site = Atom::new(id, &atom.element, p2d);
+            site.charge = i32::from(atom.charge);
+            doc.atoms.push(site);
             placed.push(Placed {
                 id,
                 xyz: xyz.map(|v| v as f32),
@@ -2006,6 +2425,7 @@ impl Structure {
         } else {
             models3d::Hydrogens::None
         };
+        model.show_bond_orders = opts.show_bond_orders;
         model.perspective = opts.perspective.clamp(0.0, 0.45);
         model.copy_opacity = opts.copy_opacity.clamp(0.0, 1.0);
         model.size = 240.0;
@@ -2142,7 +2562,7 @@ fn convex_hull_faces(pts: &[[f64; 3]], center: [f64; 3]) -> Vec<[[f64; 3]; 3]> {
     faces
 }
 
-fn rotate_around_axis(v: [f64; 3], axis_u: [f64; 3], angle_rad: f64) -> [f64; 3] {
+pub(super) fn rotate_around_axis(v: [f64; 3], axis_u: [f64; 3], angle_rad: f64) -> [f64; 3] {
     let c = angle_rad.cos();
     let s = angle_rad.sin();
     let term1 = scale3(v, c);
@@ -2353,6 +2773,26 @@ pub(super) fn len3(a: [f64; 3]) -> f64 {
     dot3(a, a).sqrt()
 }
 
+impl Structure {
+    pub(super) fn has_oniom_layers(&self) -> bool {
+        self.atoms.iter().any(|a| a.layer != OniomLayer::None)
+    }
+
+    pub(super) fn layer_counts(&self) -> (usize, usize, usize) {
+        let mut h = 0;
+        let mut m = 0;
+        let mut l = 0;
+        for a in &self.atoms {
+            match a.layer {
+                OniomLayer::High => h += 1,
+                OniomLayer::Medium => m += 1,
+                OniomLayer::Low | OniomLayer::None => l += 1,
+            }
+        }
+        (h, m, l)
+    }
+}
+
 fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
     Atom3 {
         element: element.into(),
@@ -2361,10 +2801,14 @@ fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
         charge: 0,
         source: None,
         was_drawn_hydrogen: false,
+        lifted_p_parent: None,
+        drawing_input: None,
+        group_source: None,
         label: String::new(),
         frozen: false,
         magmom: 0.0,
         isotope: None,
+        layer: OniomLayer::None,
     }
 }
 
@@ -2382,7 +2826,7 @@ pub(super) fn is_metal_element(sym: &str) -> bool {
     )
 }
 
-fn bfs_component(
+pub(super) fn bfs_component(
     adj: &[Vec<usize>],
     start: usize,
     cut_edge: Option<(usize, usize)>,

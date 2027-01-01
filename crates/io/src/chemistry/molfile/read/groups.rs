@@ -37,6 +37,7 @@ struct Group {
     query: Option<String>,
     operator: Option<String>,
     data: Vec<String>,
+    coordinate: Option<usize>,
 }
 
 // Native FileParserUtils checks the character set, then uses from_chars.
@@ -99,6 +100,7 @@ impl Group {
             query: None,
             operator: None,
             data: Vec::new(),
+            coordinate: None,
         })
     }
     fn atom(&mut self, index: usize) {
@@ -133,6 +135,28 @@ impl Group {
 }
 
 impl Groups {
+    // Reserve Marvin's numbered bonds before a drawing can turn their
+    // placeholder order into a single bond. Apply them in field order below.
+    pub(super) fn reserve_coordinates(&mut self, bonds: &mut [FileBond]) -> Result<()> {
+        for group in self
+            .entries
+            .values_mut()
+            .filter(|g| g.kind == "DAT" && g.field.as_deref() == Some("MRV_COORDINATE_BOND_TYPE"))
+        {
+            if let Some(data) = group.data.first() {
+                group.coordinate = numeric_field(data, false)?
+                    .checked_sub(1)
+                    .and_then(|n| usize::try_from(n).ok());
+                if let Some(bond) = group.coordinate.and_then(|i| bonds.get_mut(i))
+                    && bond.unspecified
+                {
+                    bond.query = 0;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn superatoms(&self, ids: &[u64]) -> Result<Vec<Superatom>> {
         self.order
             .iter()
@@ -279,29 +303,23 @@ impl Groups {
             }
             match group.field.as_deref() {
                 Some("MRV_COORDINATE_BOND_TYPE") => {
-                    if let Some(data) = group.data.first() {
-                        let index = numeric_field(data, false)?
-                            .checked_sub(1)
-                            .and_then(|n| usize::try_from(n).ok());
-                        if let Some(index) = index
-                            && let Some(props) = p.bonds.get_mut(index)
-                            && props.unspecified
-                        {
-                            let bond = p.graph.bonds.get_mut(index).ok_or(ReadError::Limit)?;
-                            bond.order = 5;
-                            // replaceBond increases the order by one, reducing
-                            // explicit H on both ends, and resets bond stereo.
-                            for atom in [bond.a, bond.b] {
-                                let atom = p.graph.atoms.get_mut(atom).ok_or(ReadError::Limit)?;
-                                atom.explicit_hydrogens = atom.explicit_hydrogens.saturating_sub(1);
-                            }
-                            *p.directions.get_mut(index).ok_or(ReadError::Limit)? = Direction::None;
-                            let metadata =
-                                p.metadata.bonds.get_mut(index).ok_or(ReadError::Limit)?;
-                            metadata.stereo = 0;
-                            metadata.stereo_atoms.clear();
-                            *props = FileBond::default();
+                    if let Some(index) = group.coordinate
+                        && let Some(props) = p.bonds.get_mut(index)
+                        && props.unspecified
+                    {
+                        let bond = p.graph.bonds.get_mut(index).ok_or(ReadError::Limit)?;
+                        bond.order = 5;
+                        // replaceBond increases the order by one, reducing
+                        // explicit H on both ends, and resets bond stereo.
+                        for atom in [bond.a, bond.b] {
+                            let atom = p.graph.atoms.get_mut(atom).ok_or(ReadError::Limit)?;
+                            atom.explicit_hydrogens = atom.explicit_hydrogens.saturating_sub(1);
                         }
+                        *p.directions.get_mut(index).ok_or(ReadError::Limit)? = Direction::None;
+                        let metadata = p.metadata.bonds.get_mut(index).ok_or(ReadError::Limit)?;
+                        metadata.stereo = 0;
+                        metadata.stereo_atoms.clear();
+                        *props = FileBond::default();
                     }
                 }
                 Some("MRV_IMPLICIT_H") => {

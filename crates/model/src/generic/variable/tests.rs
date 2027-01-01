@@ -203,6 +203,7 @@ fn variable_pose_is_local_rigid_and_preserves_unrelated_native_associations() {
     let fixed = source.add_atom("O", Point::new(-250., 80.));
     let annotation = source.next_id();
     source.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: annotation,
         position: Point::new(-300., 180.),
@@ -579,7 +580,9 @@ fn variable_pose_cached_boxes_contain_saved_and_refreshed_charged_label_ink() {
                 for ink in crate::scene::atom_label_ink_boxes(atom, state) {
                     contained(cached.unwrap(), ink);
                 }
-                if let Some(highlight) = crate::highlights::atom_bounds(state, atom) {
+                if let Some(highlight) =
+                    crate::highlights::atom_bounds(&crate::scene::LabelInk::new(state), atom)
+                {
                     contained(bounds, highlight);
                 }
             }

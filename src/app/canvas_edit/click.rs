@@ -72,6 +72,7 @@ impl App {
                     let mut format = self.tab.caption_format.clone();
                     reshiki::typography::normalize_subscript_digits(&mut text, &mut format);
                     self.tab.doc.annotations.push(Annotation {
+                        background: None,
                         angle: 0.,
                         id,
                         position: p,
@@ -130,6 +131,11 @@ impl App {
             .and_then(|index| self.tab.doc.bonds.get(index))
             .cloned();
         if let Some(b) = bond.filter(|_| atom.is_none()) {
+            if let Some(preset) = self.tool.bond_preset()
+                && self.style_ring_line(b.a, b.b, preset)
+            {
+                return;
+            }
             let shift_double = self.tool.bond_preset().is_some_and(|preset| {
                 use reshiki::bonds::BondPreset as P;
                 matches!(
@@ -183,7 +189,11 @@ impl App {
             };
             if let Some(preset) = self.tool.bond_preset().filter(|p| {
                 use reshiki::bonds::BondPreset as P;
-                p.preserves_chemistry(&b) || matches!(p, P::Wedge | P::HashedWedge | P::HollowWedge)
+                p.preserves_chemistry(&b)
+                    || matches!(
+                        p,
+                        P::Wedge | P::HashedWedge | P::HollowWedge | P::SolidDative
+                    )
             }) {
                 if b.is_dative() {
                     if let Some(bond) = self
@@ -266,8 +276,12 @@ impl App {
             match editing::add_bonded_atom(&self.tab.doc, a, end, None, "C") {
                 Ok((doc, b)) => {
                     self.tab.doc = doc;
-                    self.tab.doc.add_bond(a, b, order, display);
-                    self.apply_current_bond_preset(a, b);
+                    if self.tool == Tool::StyledBond(reshiki::bonds::BondPreset::SolidDative) {
+                        reshiki::bonds::BondPreset::SolidDative.place(&mut self.tab.doc, a, b);
+                    } else {
+                        self.tab.doc.add_bond(a, b, order, display);
+                        self.apply_current_bond_preset(a, b);
+                    }
                     self.tab.selected = vec![b];
                 }
                 Err(error) => {

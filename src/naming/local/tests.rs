@@ -127,12 +127,7 @@ fn parse(value: serde_json::Value) -> Result<Record, Error> {
 #[test]
 fn strict_adapter_rejects_semantic_loss_and_inconsistent_provenance() {
     assert_eq!(parse(reply("C(C)O")).unwrap().canonical_smiles, "CCO");
-    for smiles in [
-        "C[C@H](O)C(=O)O |r|",
-        "C[C@H](O)C(=O)O |o1:1|",
-        "[CH3]",
-        "*C",
-    ] {
+    for smiles in ["[CH3]", "*C", "C[C@H](O)[C@H](F)Cl |&1:1,o2:3|"] {
         assert!(
             matches!(parse(reply(smiles)), Err(Error::Rejected(_))),
             "Simplified unsupported {smiles}"
@@ -178,12 +173,21 @@ fn strict_adapter_rejects_semantic_loss_and_inconsistent_provenance() {
             assert!(matches!(error, Error::Worker(_)), "{key}: {error}");
         }
     }
+    let complete = serde_json::to_vec(&reply("CCO")).unwrap();
+    let mut oversized = complete.clone();
+    oversized.resize(OUTPUT_LIMIT + 1, b' ');
+    for invalid in [
+        &complete[..complete.len() - 1],
+        &complete.repeat(2),
+        &oversized,
+    ] {
+        assert!(matches!(
+            parse_reply(invalid, "example"),
+            Err(Error::Worker(_))
+        ));
+    }
     assert!(matches!(
         parse_reply(b"invalid", "example"),
-        Err(Error::Worker(_))
-    ));
-    assert!(matches!(
-        parse_reply(&vec![b' '; OUTPUT_LIMIT + 1], "example"),
         Err(Error::Worker(_))
     ));
 }
@@ -216,7 +220,10 @@ fn generation_verification_accepts_only_one_relative_cx_group() {
         let record = verification_result("example", &serde_json::to_vec(&value).unwrap()).unwrap();
         assert_eq!(record.smiles, smiles);
         assert_eq!(record.locants.unwrap().smiles, smiles);
-        assert!(matches!(parse(reply(smiles)), Err(Error::Rejected(_))));
+        let imported = parse(reply(smiles)).unwrap();
+        assert_eq!(imported.smiles, smiles);
+        assert!(imported.canonical_smiles.contains("|o1:"));
+        assert!(imported.synonyms.is_empty());
     }
     for group in [
         json!([{"kind":"and","id":1,"stereo":[0]}]),
@@ -248,29 +255,66 @@ fn generation_verification_accepts_only_one_relative_cx_group() {
     }
 }
 
-#[tokio::test]
-async fn actual_parser_rejects_relative_cages_and_imports_achiral_cages() {
-    for name in [
-        "bicyclo[2.2.1]heptan-2-exo-ol",
-        "rel-bicyclo[2.2.1]heptan-2-exo-ol",
-        "rac-bicyclo[2.2.1]heptan-2-exo-ol",
+#[test]
+fn named_group_identity_preserves_kind_members_and_relative_winding() {
+    let identity = |smiles: &str| parse(reply(smiles)).unwrap().canonical_smiles;
+    let pair = identity("C[C@H](O)[C@@H](F)Cl |&1:1,3|");
+    let mirror = identity("C[C@@H](O)[C@H](F)Cl |&7:1,3|");
+    assert_eq!(pair, mirror);
+    super::super::verify_identity(&pair, "C[C@@H](O)[C@H](F)Cl |&7:1,3|").unwrap();
+    for different in [
+        "C[C@H](O)[C@@H](F)Cl",
+        "C[C@H](O)[C@@H](F)Cl |o1:1,3|",
+        "C[C@H](O)[C@H](F)Cl |&1:1,3|",
+        "C[C@H](O)[C@@H](F)Cl |&1:1|",
     ] {
-        let error = resolve_name(name, Cancel::default()).await.unwrap_err();
-        assert!(matches!(error, Error::Rejected(_)), "{name}: {error}");
-        let message = error.to_string();
         assert!(
-            message.contains("cannot yet store relative configuration"),
-            "{message}"
-        );
-        assert!(
-            message.contains("endo/exo/syn/anti on a chiral ring system"),
-            "{message}"
-        );
-        assert!(
-            message.contains("No simplified structure or single enantiomer was drawn"),
-            "{message}"
+            super::super::verify_identity(&pair, different).is_err(),
+            "{different}"
         );
     }
+}
+
+#[tokio::test]
+async fn actual_parser_keeps_relative_and_racemic_groups_in_editable_drawings() {
+    use crate::engine::{LocalEngine, Request};
+    for (name, kind, members) in [
+        ("bicyclo[2.2.1]heptan-2-exo-ol", "o", 3),
+        ("rel-bicyclo[2.2.1]heptan-2-exo-ol", "o", 3),
+        ("rac-bicyclo[2.2.1]heptan-2-exo-ol", "&", 3),
+        ("rac-(2R)-2-hydroxypropanoic acid", "&", 1),
+        ("(rac)-lactic acid", "&", 1),
+        ("rel-(1R,2R)-cyclohexane-1,2-diol", "o", 2),
+        ("rel-(2R,3R)-3-chlorobutan-2-ol", "o", 2),
+    ] {
+        let record = resolve_name(name, Cancel::default())
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let group = format!("|{kind}1:");
+        assert!(record.smiles.contains(&group), "{name}: {}", record.smiles);
+        assert!(record.canonical_smiles.contains(&group));
+        assert!(record.synonyms.is_empty());
+        let response = LocalEngine::in_process()
+            .request(Request::import_prepared(record.prepared.unwrap()))
+            .await
+            .unwrap();
+        let doc = response.document.unwrap();
+        assert_eq!(
+            doc.atoms
+                .iter()
+                .filter(|a| a.stereo_group.is_some())
+                .count(),
+            members,
+            "{name}"
+        );
+        let actual = super::super::structure_smiles(&doc).unwrap();
+        super::super::verify_identity(&record.canonical_smiles, &actual)
+            .unwrap_or_else(|error| panic!("{name}: {error} ({actual})"));
+    }
+}
+
+#[tokio::test]
+async fn actual_parser_imports_achiral_cages_without_stereo_groups() {
     for name in [
         "8-methyl-8-azabicyclo[3.2.1]octan-3-endo-ol",
         "8-methyl-8-azabicyclo[3.2.1]octan-3-exo-ol",
@@ -369,8 +413,6 @@ async fn actual_parser_rejects_ambiguous_stereo_polymers_and_unknown_names() {
         // including that the first example's axis is achiral. Keep both strict.
         "(S)-(+)-6-methylhepta-4,5-dien-2-ol",
         "(S)-(+)-hepta-4,5-dien-2-ol",
-        "(rac)-lactic acid",
-        "rel-(1R,2R)-cyclohexane-1,2-diol",
         "poly(ethylene)",
         "acetic",
         "phenyl",
@@ -602,6 +644,28 @@ async fn exited_main_child_cannot_leave_a_descendant_holding_response_pipes() {
     assert!(
         started.elapsed() < Duration::from_secs(3),
         "An exited main child left its descendants/pipes alive"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_complete_response_cannot_hide_a_failed_worker_exit() {
+    let _parser_slot = SLOTS.acquire().await.unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let helper = directory.path().join("helper");
+    let mut response = reply("CCO");
+    response["name"] = json!("ethanol");
+    let output = serde_json::to_string(&response).unwrap();
+    std::fs::write(
+        &helper,
+        format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{output}'\necho failed >&2\nexit 17\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let error = run_with_executable("ethanol", &Cancel::default(), &helper).unwrap_err();
+    assert!(
+        matches!(error, Error::Worker(ref message) if message.contains("exited with") && message.contains("failed"))
     );
 }
 

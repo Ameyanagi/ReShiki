@@ -11,11 +11,11 @@ use iced::keyboard::{
 };
 use iced::{Event, Rectangle, Size, mouse};
 use iced_runtime::{UserInterface, user_interface::Cache};
-use reshiki::accessibility::{
-    Activate, Collect, FocusControl, Role, SetValue, Snapshot, tree::NativeTree,
-};
+use reshiki::accessibility::{Collect, FocusControl, Role, Snapshot, tree::NativeTree};
 use reshiki::document::Point;
 use reshiki::graphics::GraphicKind;
+
+mod slab_tabs;
 
 struct Ui {
     renderer: iced::Renderer,
@@ -25,11 +25,15 @@ struct Ui {
 
 impl Ui {
     async fn new(size: Size) -> Self {
+        Self::with_backend(size, None).await
+    }
+
+    async fn with_backend(size: Size, backend: Option<&str>) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
                 iced::Pixels(16.),
-                None,
+                backend,
             )
             .await
             .expect("headless renderer"),
@@ -49,7 +53,11 @@ impl Ui {
         ui.operate(&self.renderer, &mut operation::black_box(&mut collect));
         let snapshot = collect.snapshot().clone();
         self.cache = ui.into_cache();
-        assert!(snapshot.duplicate_ids.is_empty());
+        assert!(
+            snapshot.duplicate_ids.is_empty(),
+            "duplicate accessibility IDs: {:?}",
+            snapshot.duplicate_ids
+        );
         NativeTree::default()
             .update(&snapshot, "ReShiki", Rectangle::with_size(self.size), 2.)
             .expect("selected graphics publish a valid native tree");
@@ -75,6 +83,7 @@ impl Ui {
         self.assert_focused(app, id);
     }
 
+    #[track_caller]
     fn assert_focused(&mut self, app: &App, id: &str) {
         let snapshot = self.snapshot(app);
         let focused: Vec<_> = snapshot.nodes.iter().filter(|node| node.focused).collect();
@@ -90,7 +99,7 @@ impl Ui {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let mut activate = Activate::<Message>::new(id);
+        let mut activate = super::activation(id.to_owned());
         ui.operate(&self.renderer, &mut operation::black_box(&mut activate));
         self.cache = ui.into_cache();
         activate.finish()
@@ -106,6 +115,10 @@ impl Ui {
             .and_then(|node| node.visible_bounds)
             .expect("the focused button must be visible")
             .center();
+        self.click_at(app, point)
+    }
+
+    fn click_at(&mut self, app: &App, point: iced::Point) -> Vec<Message> {
         let mut ui = UserInterface::build(
             app.view(),
             self.size,
@@ -135,7 +148,7 @@ impl Ui {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let mut edit = SetValue::<Message>::new(id, value.into());
+        let mut edit = app.accessibility_set_value(id.to_owned(), value.into());
         ui.operate(&self.renderer, &mut operation::black_box(&mut edit));
         self.cache = ui.into_cache();
         edit.finish()
@@ -368,10 +381,11 @@ fn key(named: Named, modifiers: Modifiers, repeat: bool) -> Event {
     let code = match named {
         Named::Tab => Code::Tab,
         Named::Enter => Code::Enter,
+        Named::Delete => Code::Delete,
         Named::Escape => Code::Escape,
         Named::F1 => Code::F1,
         Named::F6 => Code::F6,
-        _ => unreachable!("test only dispatches Tab, Enter, Escape, F1 and F6"),
+        _ => unreachable!("unsupported test key"),
     };
     Event::Keyboard(keyboard::Event::KeyPressed {
         key: Key::Named(named),
@@ -1388,4 +1402,2052 @@ async fn mechanism_attachment_92_native_detach_buttons_preserve_curve_and_one_un
         ui.undo(&mut app);
         assert_eq!(app.tab.doc, before);
     }
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[tokio::test]
+async fn flat_studio_action_stays_visible_while_properties_scroll() {
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.resize_inspector(260.);
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("C", Point::new(36., -21.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+
+    let edit = "structure-open-studio-3d";
+    let tree = ui.snapshot(&app);
+    let button = tree.nodes.iter().find(|n| n.id == edit).unwrap();
+    let target = button
+        .visible_bounds
+        .expect("visible without focusing or scrolling");
+    assert!(target.height >= button.bounds.height - 0.01);
+    assert!(target.width >= button.bounds.width - 0.01);
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "selection-delete" && n.visible_bounds.is_none())
+    );
+    ui.focus(&app, "selection-delete");
+    let scrolled = ui.snapshot(&app);
+    let pinned = scrolled.nodes.iter().find(|n| n.id == edit).unwrap();
+    assert_eq!(pinned.visible_bounds, Some(target));
+    assert!(
+        ui.click_at(&app, target.center())
+            .iter()
+            .any(|message| matches!(
+                message,
+                Message::Studio3d(crate::app::studio3d::Action::OpenLinkedFromSelection)
+            ))
+    );
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[tokio::test]
+async fn returning_from_studio_keeps_the_same_visible_edit_action() {
+    use crate::app::studio3d::Action;
+    use reshiki::models3d::Display;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.resize_inspector(260.);
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(36., -21.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+    let tree = ui.snapshot(&app);
+    let edit = tree
+        .nodes
+        .iter()
+        .find(|n| n.id == "structure-open-studio-3d")
+        .unwrap();
+    let target = edit.visible_bounds.unwrap();
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    for display in [Display::Both, Display::ThreeD] {
+        app.tab.doc.models[0].display = display;
+        app.set_selection(vec![a, b]);
+        let tree = ui.snapshot(&app);
+        let button = tree.nodes.iter().find(|n| n.id == edit.id).unwrap();
+        assert_eq!(button.visible_bounds, Some(target), "{display:?}");
+        assert_eq!(button.name, edit.name);
+        let message = ui
+            .click_at(&app, target.center())
+            .into_iter()
+            .find(|m| matches!(m, Message::Studio3d(Action::OpenLinkedFromSelection)))
+            .unwrap();
+        let _ = app.update(message);
+        assert_eq!(app.tab.id, studio);
+        assert_eq!(app.strip().count(), 2);
+        app.select_tab(app.tab_index(drawing).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn linked_display_buttons_stay_clickable_while_properties_scroll() {
+    use reshiki::models3d::Display;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.appearance.drawing_focus = true;
+    app.resize_inspector(260.);
+    app.tab.busy = false;
+    let (doc, atoms, _) = crate::canvas::tilt::shown(Display::ThreeD);
+    app.tab.doc = doc;
+    app.set_selection(atoms.to_vec());
+
+    let buttons = |tree: &Snapshot| {
+        [
+            "structure-show-2D",
+            "structure-show-3D",
+            "structure-show-Both",
+        ]
+        .map(|id| {
+            let node = tree.nodes.iter().find(|node| node.id == id).unwrap();
+            let visible = node
+                .visible_bounds
+                .unwrap_or_else(|| panic!("{id} is offscreen"));
+            assert!(visible.height >= node.bounds.height - 0.01, "{id}");
+            assert!(visible.width >= node.bounds.width - 0.01, "{id}");
+            node.bounds.center()
+        })
+    };
+    let tree = ui.snapshot(&app);
+    let targets = buttons(&tree);
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "selection-delete" && n.visible_bounds.is_none())
+    );
+    for (target, display) in
+        targets
+            .into_iter()
+            .zip([Display::TwoD, Display::ThreeD, Display::Both])
+    {
+        ui.focus(&app, "selection-delete");
+        assert_eq!(buttons(&ui.snapshot(&app)), targets);
+        let message = ui
+            .click_at(&app, target)
+            .into_iter()
+            .find(|m| matches!(m, Message::Models3d(_)))
+            .unwrap();
+        let task = app.update(message);
+        ui.run_task(&mut app, task).await;
+        assert_eq!(app.tab.doc.models[0].display, display);
+    }
+    assert_eq!(buttons(&ui.snapshot(&app)), targets);
+}
+
+#[tokio::test]
+async fn linked_display_buttons_respect_stale_layouts_and_busy_drawings() {
+    use reshiki::models3d::{Display, Layout};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.tab.busy = false;
+    let (mut doc, atoms, _) = crate::canvas::tilt::shown(Display::ThreeD);
+    doc.models[0].layout = Layout::View;
+    doc.atom_mut(atoms[0]).unwrap().element = "N".into();
+    app.tab.doc = doc;
+    app.set_selection(atoms.to_vec());
+    assert!(app.model_stale(0));
+
+    let enabled = |tree: &Snapshot| {
+        [
+            "structure-show-2D",
+            "structure-show-3D",
+            "structure-show-Both",
+        ]
+        .map(|id| {
+            tree.nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap()
+                .enabled
+        })
+    };
+    assert_eq!(enabled(&ui.snapshot(&app)), [false, true, true]);
+    assert!(matches!(
+        ui.activate(&app, "structure-show-2D"),
+        operation::Outcome::None
+    ));
+    app.tab.doc.models[0].layout = Layout::Original;
+    assert_eq!(enabled(&ui.snapshot(&app)), [true; 3]);
+    app.tab.busy = true;
+    assert_eq!(enabled(&ui.snapshot(&app)), [false; 3]);
+}
+
+#[tokio::test]
+async fn structure_display_switch_keeps_focus_through_history() {
+    use reshiki::models3d::Display;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.tab.busy = false;
+    app.resize_inspector(260.);
+    let (doc, atoms, _) = crate::canvas::tilt::shown(Display::Both);
+    app.tab.doc = doc;
+    app.set_selection(atoms.to_vec());
+    for (label, display) in [
+        ("3D", Display::ThreeD),
+        ("2D", Display::TwoD),
+        ("3D", Display::ThreeD),
+        ("Both", Display::Both),
+    ] {
+        let id = format!("structure-show-{label}");
+        ui.focus(&app, &id);
+        let previous = app.tab.doc.models[0].display;
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        assert_eq!(app.tab.doc.models[0].display, display);
+        ui.assert_focused(&app, &id);
+        ui.undo(&mut app);
+        assert_eq!(app.tab.doc.models[0].display, previous);
+        ui.assert_focused(&app, &id);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.tab.doc.models[0].display, display);
+        ui.assert_focused(&app, &id);
+        let edit = "structure-open-studio-3d";
+        ui.focus(&app, edit);
+        ui.undo(&mut app);
+        ui.assert_focused(&app, edit);
+        let _ = app.update(Message::Redo);
+        ui.assert_focused(&app, edit);
+    }
+}
+
+#[tokio::test]
+async fn structure_display_switch_follows_the_control_between_pages() {
+    use reshiki::models3d::Display;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.tab.busy = false;
+    let (doc, [a, _], _) = crate::canvas::tilt::shown(Display::Both);
+    app.tab.doc = doc;
+    assert!(app.select_model_view(a));
+    for (id, display) in [
+        ("structure-show-3D", Display::ThreeD),
+        ("structure-show-2D", Display::TwoD),
+        ("structure-show-Both", Display::Both),
+    ] {
+        if display == Display::TwoD {
+            app.tab.inspector_ui.model_controls = true;
+        }
+        if display == Display::Both {
+            app.tab.inspector_ui.model_controls = false;
+            app.tab.doc = reshiki::crystal::read(
+                "cif",
+                include_str!("../../../tests/fixtures/crystal/nacl.cif"),
+            )
+            .unwrap()
+            .0;
+            app.tab.doc.models[0].display = Display::TwoD;
+            app.set_selection(vec![app.tab.doc.atoms[0].id]);
+        }
+        ui.focus(&app, id);
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        assert_eq!(app.tab.doc.models[0].display, display, "{id}");
+        ui.assert_focused(&app, id);
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in real Structure inspector and linked Studio keyboard regression"]
+async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_keyboard() {
+    use crate::app::studio3d::Action;
+    use reshiki::models3d::{Display, Style};
+
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.resize_inspector(260.);
+    let drawing = app.tab.id;
+    let doc = &mut app.tab.doc;
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("C", Point::new(36., -21.));
+    let c = doc.add_atom("O", Point::new(72., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 1, "plain");
+    app.set_selection(vec![a, b, c]);
+
+    let edit = "structure-open-studio-3d";
+    app.tab.busy = true;
+    let tree = ui.snapshot(&app);
+    assert!(tree.nodes.iter().any(|n| n.id == edit && !n.enabled));
+    assert!(matches!(ui.activate(&app, edit), operation::Outcome::None));
+    app.tab.busy = false;
+    for hidden in [false, true] {
+        let tree = ui.snapshot(&app);
+        let button = tree.nodes.iter().find(|n| n.id == edit).unwrap();
+        assert_eq!(button.name, "Edit in 3D");
+        assert_eq!(button.role, Role::Button);
+        assert!(button.enabled);
+        ui.focus(&app, "inspector-tab-Export");
+        ui.tab(&app, false);
+        ui.assert_focused(&app, edit);
+        let open = ui.activate_focused(&app);
+        assert!(matches!(
+            open,
+            Message::Studio3d(Action::OpenLinkedFromSelection)
+        ));
+        let _ = app.update(open);
+        assert!(app.active_is_studio3d(), "{}", app.status);
+        if hidden {
+            ui.focus(&app, "studio3d-style-Stick");
+            let _ = app.update(ui.activate_focused(&app));
+        }
+        ui.focus(&app, "studio3d-update-2d-model");
+        let _ = app.update(ui.activate_focused(&app));
+        assert_eq!(app.tab.id, drawing, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        assert_eq!(app.tab.doc.atoms.len(), 3);
+        let model = &app.tab.doc.models[0];
+        assert_eq!(model.linked_ids(&app.tab.doc), [a, b, c]);
+        if hidden {
+            assert_eq!(model.style, Style::Stick);
+            assert_eq!(model.display, Display::TwoD);
+        } else {
+            assert_eq!(model.display, Display::Both);
+            let tree = ui.snapshot(&app);
+            assert!(tree.nodes.iter().any(|n| n.id == edit && n.enabled));
+            ui.focus(&app, "structure-show-2D");
+            let _ = app.update(ui.activate_focused(&app));
+            assert_eq!(app.tab.doc.models[0].display, Display::TwoD);
+        }
+    }
+
+    let arrow = app.tab.doc.next_id();
+    app.tab.doc.arrows.push(reshiki::document::Arrow::new(
+        arrow,
+        Point::new(100., 100.),
+        Point::new(160., 100.),
+        Default::default(),
+        Default::default(),
+    ));
+    app.set_selection(vec![a, b, c, arrow]);
+    let mixed = ui.snapshot(&app);
+    assert!(mixed.nodes.iter().any(|n| n.id == "structure-show-2D"));
+    assert!(!mixed.nodes.iter().any(|n| n.id == edit));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn studio_neb_endpoint_controls_stay_with_their_tab() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    const CLEAR: &str = "studio3d-neb-clear";
+    const IMAGES: &str = "studio3d-neb-images";
+
+    let size = Size::new(1280., 1080.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |ui: &mut Ui, app: &mut App, images: &str| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Ethanol),
+            Action::SelectPage(InspectorPage::Compute),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        let operation::Outcome::Some(neb) = ui.activate(app, "studio3d-option-SetComputeTask(Neb)")
+        else {
+            panic!("missing NEB task");
+        };
+        let _ = app.update(neb);
+        for action in [
+            Action::SetNebReactant,
+            Action::SelectAtomFromList(2),
+            Action::NudgeSelected([0., 0.4, 0.]),
+            Action::SetNebProduct,
+            Action::SetNebImages(images.into()),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    };
+    let source = open(&mut ui, &mut app, "5");
+    let target = open(&mut ui, &mut app, "9");
+    app.select_tab(app.tab_index(source).unwrap());
+    let pair = |app: &App| app.tab.studio3d.as_ref().unwrap().has_neb_endpoints();
+    let images = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == IMAGES)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    let operation::Outcome::Some(stale) = ui.activate(&app, CLEAR) else {
+        panic!("missing Clear endpoints");
+    };
+    for id in [CLEAR, IMAGES] {
+        ui.focus(&app, id);
+        let event = if id == CLEAR {
+            key(Named::Enter, Modifiers::empty(), false)
+        } else {
+            assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+            character("7", Code::Digit7, Modifiers::empty())
+        };
+        // Both events see the old widgets. The tab switch dispatches first.
+        let mut tree = UserInterface::build(
+            app.view(),
+            size,
+            std::mem::take(&mut ui.cache),
+            &mut ui.renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = tree.update(
+            &[key(Named::Tab, Modifiers::CTRL, false), event],
+            mouse::Cursor::Unavailable,
+            &mut ui.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        ui.cache = tree.into_cache();
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Tabs(_), Message::Studio3d(_)]
+        ));
+        for msg in messages {
+            let task = app.update(msg);
+            ui.run_task(&mut app, task).await;
+        }
+        assert_eq!(app.tab.id, target);
+        assert!(
+            pair(&app),
+            "the old Clear key erased the other tab’s endpoints"
+        );
+        assert_eq!(images(&mut ui, &app), "9");
+        assert!(
+            !ui.snapshot(&app)
+                .nodes
+                .iter()
+                .any(|n| n.id == id && n.focused)
+        );
+        app.select_tab(app.tab_index(source).unwrap());
+        assert!(pair(&app));
+        assert_eq!(images(&mut ui, &app), "5");
+    }
+
+    // An activation from a previous visit is stale even back on the original tab.
+    let _ = app.update(stale);
+    assert!(pair(&app));
+    ui.focus(&app, IMAGES);
+    assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+    for msg in ui
+        .event(&app, character("7", Code::Digit7, Modifiers::empty()))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    assert_eq!(images(&mut ui, &app), "7");
+    ui.focus(&app, CLEAR);
+    let _ = app.update(ui.activate_focused(&app));
+    assert!(!pair(&app));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in retained NEB controls, IDPP and local band calculation"]
+async fn studio_neb_result_buttons_navigate_apply_and_revert_the_visible_image() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+
+    let size = Size::new(1024., 640.);
+    let mut ui =
+        Ui::with_backend(size, std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref()).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let native = |ui: &mut Ui, app: &App, id: &str| {
+        let operation::Outcome::Some(message) = ui.activate(app, id) else {
+            panic!("missing native action for {id}")
+        };
+        message
+    };
+    let document = |app: &App| {
+        app.tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .to_recovery_json()
+            .unwrap()
+    };
+    let _ = app.update(native(&mut ui, &app, "studio3d-option-SetComputeTask(Neb)"));
+    let _ = app.update(native(&mut ui, &app, "studio3d-neb-reactant"));
+    for action in [
+        Action::SelectAtomFromList(2),
+        Action::NudgeSelected([0., 0.4, 0.]),
+        Action::SetNebImages("5".into()),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let _ = app.update(native(&mut ui, &app, "studio3d-neb-product"));
+    let original = document(&app);
+    let task = app.update(native(&mut ui, &app, "studio3d-neb-preview"));
+    ui.run_task(&mut app, task).await;
+    fn result(ui: &mut Ui, app: &App, key: &str) -> reshiki::accessibility::Node {
+        let prefix = format!("studio3d-result-{key}-");
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing result control {key}"))
+    }
+    async fn walk_images(ui: &mut Ui, app: &mut App, next_id: &str) {
+        let _ = app.studio3d_action(Action::ScrubTrajectory(0));
+        ui.focus(app, next_id);
+        let first = result(ui, app, "next");
+        assert_eq!(first.value.as_deref(), Some("Image 1 of 5"));
+        // Keep the pointer still. Refocusing Next at each step would mask a layout shift.
+        let point = first.visible_bounds.unwrap().center();
+        for image in 2..=5 {
+            for message in ui.click_at(app, point) {
+                let task = app.update(message);
+                ui.run_task(app, task).await;
+            }
+            let next = result(ui, app, "next");
+            assert_eq!(next.value, Some(format!("Image {image} of 5")));
+            assert_eq!(next.enabled, image < 5);
+            let center = next.visible_bounds.unwrap().center();
+            assert!(
+                center.distance(point) < 0.5,
+                "Image {image}: Next moved from {point:?} to {center:?}"
+            );
+        }
+    }
+    let previous = result(&mut ui, &app, "previous");
+    let next = result(&mut ui, &app, "next");
+    let apply = result(&mut ui, &app, "apply");
+    let jump = result(&mut ui, &app, "jump");
+    let assert_revealed = |control: &reshiki::accessibility::Node| {
+        assert!(
+            control.visible_bounds.is_some_and(|rect| {
+                rect.height >= control.bounds.height - 0.01
+                    && rect.width >= control.bounds.width - 0.01
+            }),
+            "{} should be visible when the path is ready",
+            control.name
+        );
+    };
+    for control in [&previous, &next, &apply, &jump] {
+        assert_revealed(control);
+    }
+    assert_eq!(previous.name, "Previous image");
+    assert_eq!(next.name, "Next image");
+    assert_eq!(apply.name, "Apply image");
+    assert_eq!(jump.name, "Midpoint");
+    assert_eq!(next.value.as_deref(), Some("Image 3 of 5"));
+    assert!(!result(&mut ui, &app, "forces").enabled);
+    ui.focus(&app, &previous.id);
+    ui.tab(&app, false);
+    ui.assert_focused(&app, &next.id);
+    for image in [4, 5] {
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        assert_eq!(
+            result(&mut ui, &app, "apply").value,
+            Some(format!("Image {image} of 5"))
+        );
+    }
+    ui.assert_focused(&app, &previous.id);
+    assert!(matches!(
+        ui.activate(&app, &next.id),
+        operation::Outcome::None
+    ));
+    let _ = app.update(native(&mut ui, &app, &previous.id));
+    assert_eq!(
+        result(&mut ui, &app, "previous").value.as_deref(),
+        Some("Image 4 of 5")
+    );
+    let _ = app.update(native(&mut ui, &app, &jump.id));
+    assert_eq!(result(&mut ui, &app, "apply").value, next.value);
+    assert_eq!(document(&app), original);
+
+    // Enter from a previous visit cannot apply a frame after a tab switch.
+    let source = app.tab.id;
+    ui.focus(&app, &apply.id);
+    let stale = ui.activate_focused(&app);
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.select_tab(app.tab_index(source).unwrap());
+    let _ = app.update(stale);
+    assert_eq!(document(&app), original);
+
+    ui.focus(&app, &apply.id);
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    assert_ne!(document(&app), original);
+    assert!(matches!(
+        ui.activate(&app, &apply.id),
+        operation::Outcome::None
+    ));
+    let revert = result(&mut ui, &app, "revert");
+    assert_eq!(revert.name, "Revert applied image");
+    ui.assert_focused(&app, &revert.id);
+    let task = app.update(native(&mut ui, &app, &revert.id));
+    ui.run_task(&mut app, task).await;
+    ui.assert_focused(&app, &apply.id);
+    assert_eq!(document(&app), original);
+    assert!(matches!(
+        ui.activate(&app, &previous.id),
+        operation::Outcome::None
+    ));
+    assert!(matches!(
+        ui.activate(&app, &revert.id),
+        operation::Outcome::None
+    ));
+
+    walk_images(&mut ui, &mut app, &next.id).await;
+    assert_eq!(document(&app), original);
+
+    // A calculated band marks the selected image even if there is no peak.
+    let task = app.studio3d_action(Action::RunLocalPreview);
+    ui.run_task(&mut app, task).await;
+    let ts = result(&mut ui, &app, "jump");
+    assert_revealed(&ts);
+    assert!(ts.name == "Jump to TS candidate" || ts.name == "Jump to marked image");
+    let current = result(&mut ui, &app, "apply").value;
+    assert_eq!(current, Some(format!("{} of 5", ts.value.unwrap())));
+    walk_images(&mut ui, &mut app, &next.id).await;
+    let _ = app.studio3d_action(Action::ScrubTrajectory(0));
+    let _ = app.update(native(&mut ui, &app, &ts.id));
+    assert_eq!(result(&mut ui, &app, "apply").value, current);
+    assert_eq!(document(&app), original);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in Studio worker command focus and keyboard regression"]
+async fn studio_worker_setup_reveals_command_and_keeps_edit_keys_in_the_field() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+        Action::ToggleMlipModels,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let setup = "studio3d-worker-setup-uma-s-1p1";
+    let field = "studio3d-worker-command";
+    let before = app.tab.studio3d.as_ref().unwrap().accessibility_context();
+    // A developer machine may already have the preset executable on PATH.
+    if !ui.snapshot(&app).nodes.iter().any(|n| n.id == setup) {
+        ui.focus(&app, "studio3d-model-uma-s-1p1");
+        let _ = app.update(ui.activate_focused(&app));
+        let _ = app.studio3d_action(Action::SetWorkerCmd("missing-worker-for-test".into()));
+        let _ = app.studio3d_action(Action::ToggleMlipModels);
+    }
+
+    for (keyboard, batch) in [(false, false), (true, false), (false, true), (true, true)] {
+        if keyboard || batch {
+            let _ = app.studio3d_action(Action::SetWorkerCmd("missing-worker-for-test".into()));
+            let _ = app.studio3d_action(Action::ToggleMlipModels);
+        }
+        let message = if batch {
+            // No app updates between activation, Enter, Select All and Delete.
+            // Both the ordered shortcut queue and the ignored-key subscription
+            // must leave the molecule alone until the editor appears.
+            ui.focus(&app, setup);
+            let point = ui
+                .snapshot(&app)
+                .nodes
+                .into_iter()
+                .find(|n| n.id == setup)
+                .unwrap()
+                .visible_bounds
+                .unwrap()
+                .center();
+            let mut tree = UserInterface::build(
+                app.view(),
+                size,
+                std::mem::take(&mut ui.cache),
+                &mut ui.renderer,
+            );
+            let enter = key(Named::Enter, Modifiers::empty(), false);
+            let mut events = if keyboard {
+                vec![
+                    enter.clone(),
+                    release(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
+                ]
+            } else {
+                tree.operate(&ui.renderer, &mut operation::focusable::unfocus());
+                vec![
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ]
+            };
+            events.extend([
+                enter,
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
+                character("a", Code::KeyA, Modifiers::COMMAND),
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+                key(Named::Delete, Modifiers::empty(), false),
+            ]);
+            let mut messages = Vec::new();
+            let (_, statuses) = tree.update(
+                &events,
+                mouse::Cursor::Available(point),
+                &mut ui.renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+            ui.cache = tree.into_cache();
+            for (event, status) in events.iter().zip(statuses) {
+                if matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. })) {
+                    assert_eq!(status, iced::event::Status::Captured, "{event:?}");
+                }
+            }
+            assert!(
+                matches!(messages.as_slice(), [Message::Studio3d(Action::MlipInput(_, _, input))]
+                if matches!(input.as_ref(), Action::SetupMlipWorker(_)))
+            );
+            messages.pop().unwrap()
+        } else if keyboard {
+            ui.focus(&app, setup);
+            ui.activate_focused(&app)
+        } else {
+            ui.click(&app, setup).pop().unwrap()
+        };
+        let task = app.update(message);
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, field);
+        if batch {
+            let snapshot = ui.snapshot(&app);
+            let command = snapshot.nodes.iter().find(|n| n.id == field).unwrap();
+            assert_eq!(command.value.as_deref(), Some("missing-worker-for-test"));
+        }
+        let (status, messages) = ui.event(&app, key(Named::Enter, Modifiers::empty(), false));
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Studio3d(Action::MlipInput(_, _, input))] if matches!(input.as_ref(), Action::TestMlipWorker)
+        ));
+        let _ = ui.event(
+            &app,
+            release(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
+        );
+        for message in messages {
+            let task = app.update(message);
+            ui.run_task(&mut app, task).await;
+        }
+        ui.assert_focused(&app, field);
+        let (status, messages) = ui.command(&app, "a", Code::KeyA);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(messages.is_empty());
+        let (status, messages) = ui.event(&app, key(Named::Delete, Modifiers::empty(), false));
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Studio3d(Action::MlipInput(_, _, input))] if matches!(input.as_ref(), Action::SetWorkerCmd(cmd) if cmd.is_empty())
+        ));
+        for message in messages {
+            let _ = app.update(message);
+        }
+        ui.assert_focused(&app, field);
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().accessibility_context(),
+            before
+        );
+    }
+}
+
+#[tokio::test]
+async fn studio_filtered_atom_pages_keep_their_indices_and_tab() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(1280., 960.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::NaCl),
+            Action::SetRepeat(0, 4),
+            Action::SetRepeat(1, 4),
+            Action::SetRepeat(2, 2),
+            Action::BakeSupercell,
+            Action::SelectPage(InspectorPage::Build),
+            Action::SetAtomFilter("cL".into()),
+            Action::SelectAllAtoms,
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    };
+    let first = open(&mut app);
+    let second = open(&mut app);
+    let picks = |app: &App| app.tab.studio3d.as_ref().unwrap().accessibility_context().1;
+    ui.focus(&app, "studio3d-atoms-next");
+    let _ = app.update(ui.activate_focused(&app));
+    let snapshot = ui.snapshot(&app);
+    let rows: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.id.starts_with("studio3d-atom-"))
+        .collect();
+    assert_eq!(rows.len(), 28);
+    assert!(rows.iter().all(|n| n.checked == Some(true)));
+    let id = &rows[0].id;
+    let index = id
+        .strip_prefix("studio3d-atom-")
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    ui.focus(&app, id);
+    let queued = ui.activate_focused(&app);
+    app.select_tab(app.tab_index(first).unwrap());
+    let _ = app.update(queued.clone());
+    assert_eq!(picks(&app).len(), 256);
+    app.select_tab(app.tab_index(second).unwrap());
+    let _ = app.update(queued);
+    assert_eq!(picks(&app).len(), 256);
+    ui.focus(&app, id);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_eq!(picks(&app), [index]);
+}
+
+#[tokio::test]
+async fn studio_lattice_ownership_tiny_skia() {
+    studio_lattice_ownership("tiny-skia").await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a wgpu adapter"]
+async fn studio_lattice_ownership_wgpu() {
+    studio_lattice_ownership("wgpu").await;
+}
+
+async fn studio_lattice_ownership(backend: &str) {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(1280., 1100.);
+    let mut ui = Ui::with_backend(size, Some(backend)).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Silicon),
+            Action::SelectPage(InspectorPage::Cell),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    };
+    let first = open(&mut app);
+    let second = open(&mut app);
+    let bake = "studio3d-action-Bake supercell";
+    let context = |app: &App| app.tab.studio3d.as_ref().unwrap().accessibility_context();
+    for id in [
+        bake,
+        "studio3d-field-a (Å)",
+        "studio3d-action-Apply cell",
+        "studio3d-cell-reduce",
+    ] {
+        app.select_tab(app.tab_index(first).unwrap());
+        ui.focus(&app, id);
+        let queued = (id == bake).then(|| ui.activate_focused(&app));
+        app.select_tab(app.tab_index(second).unwrap());
+        let leaked = ui
+            .snapshot(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == id && node.focused);
+        if let Some(message) = queued {
+            let before = context(&app);
+            let _ = app.update(message);
+            assert_eq!(context(&app), before, "supercell applied to the wrong tab");
+        }
+        assert!(!leaked, "focus leaked across tabs for {id}");
+    }
+    let before = context(&app);
+    ui.focus(&app, bake);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_ne!(context(&app), before);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn studio_ssh_controls_discard_focus_and_delayed_activation_on_tab_switch() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Benzene),
+            Action::SelectPage(InspectorPage::Input),
+            Action::SetHpcHost("cluster.invalid".into()),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    };
+    let first = open(&mut app);
+    let second = open(&mut app);
+    for id in [
+        "studio3d-action-Submit via SSH",
+        "studio3d-action-Poll queue",
+    ] {
+        app.select_tab(app.tab_index(first).unwrap());
+        ui.focus(&app, id);
+        let stale = ui.activate_focused(&app);
+        app.select_tab(app.tab_index(second).unwrap());
+        assert!(
+            !ui.snapshot(&app)
+                .nodes
+                .iter()
+                .any(|node| node.id == id && node.focused),
+            "focus leaked across tabs for {id}"
+        );
+        let (_, messages) = ui.event(&app, key(Named::Enter, Modifiers::empty(), false));
+        assert!(
+            matches!(messages.as_slice(), [Message::ContextKey(key)] if key == "Enter"),
+            "Enter must reach the workspace after switching tabs away from {id}"
+        );
+        // Never run the SSH future. Count only tasks queued by each action.
+        assert_eq!(app.update(stale).units(), 0, "late activation of {id}");
+        ui.focus(&app, id);
+        assert_eq!(app.update(ui.activate_focused(&app)).units(), 1);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in retained Studio worker focus and tab ownership regression"]
+async fn studio_worker_tab_return_and_same_batch_input_stay_with_their_owner() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset, WORKER_COMMAND_ID};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let setup = "studio3d-worker-setup-custom-jsonl-stdio";
+    let previous = key(Named::Tab, Modifiers::CTRL | Modifiers::SHIFT, false);
+    let next = key(Named::Tab, Modifiers::CTRL, false);
+    let open_picker = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Benzene),
+            Action::SelectPage(InspectorPage::Compute),
+            Action::ToggleMlipModels,
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+    };
+    open_picker(&mut app);
+    let first = app.tab.id;
+    let before = app.tab.studio3d.as_ref().unwrap().accessibility_context();
+    ui.focus(&app, setup);
+    for msg in ui
+        .event(&app, key(Named::Escape, Modifiers::empty(), false))
+        .1
+    {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    ui.assert_focused(&app, "studio3d-model-picker");
+    let _ = app.update(ui.activate_focused(&app));
+    ui.focus(&app, setup);
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    let operation::Outcome::Some(edit) = ui.set_value(&app, WORKER_COMMAND_ID, "first") else {
+        panic!("expected a live worker edit");
+    };
+    assert!(
+        matches!(&edit, Message::Studio3d(Action::MlipInput(_, _, inner)) if matches!(&**inner, Action::SetWorkerCmd(value) if value == "first"))
+    );
+    let _ = app.update(edit);
+    assert_eq!(
+        ui.snapshot(&app)
+            .nodes
+            .iter()
+            .find(|n| n.id == WORKER_COMMAND_ID)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("first")
+    );
+    ui.assert_focused(&app, WORKER_COMMAND_ID);
+
+    open_picker(&mut app);
+    ui.focus(&app, "studio3d-model-local-preview-lj");
+    let _ = app.update(ui.activate_focused(&app));
+    assert!(
+        !ui.snapshot(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == WORKER_COMMAND_ID)
+    );
+    for msg in ui.event(&app, previous.clone()).1 {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    assert_eq!(app.tab.id, first);
+    ui.assert_focused(&app, WORKER_COMMAND_ID);
+    for msg in ui
+        .event(&app, key(Named::Enter, Modifiers::empty(), false))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+    for msg in ui
+        .event(&app, key(Named::Delete, Modifiers::empty(), false))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    let command = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == WORKER_COMMAND_ID)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    assert_eq!(command(&mut ui, &app), "");
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().accessibility_context(),
+        before
+    );
+    let _ = app.studio3d_action(Action::SetWorkerCmd("first".into()));
+    for msg in ui.event(&app, next.clone()).1 {
+        let _ = app.update(msg);
+    }
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    ui.focus(&app, setup);
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    let _ = app.studio3d_action(Action::SetWorkerCmd("second".into()));
+    ui.focus(&app, WORKER_COMMAND_ID);
+
+    // Iced processes both events on the old tree before draining messages.
+    let mut tree = UserInterface::build(
+        app.view(),
+        size,
+        std::mem::take(&mut ui.cache),
+        &mut ui.renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = tree.update(
+        &[
+            previous.clone(),
+            character("x", Code::KeyX, Modifiers::empty()),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut ui.renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    ui.cache = tree.into_cache();
+    assert!(
+        matches!(&*messages, [Message::Tabs(_), Message::Studio3d(Action::MlipInput(_, _, input))]
+        if matches!(input.as_ref(), Action::SetWorkerCmd(value) if value == "secondx"))
+    );
+    for msg in messages {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    assert_eq!(app.tab.id, first);
+    ui.assert_focused(&app, WORKER_COMMAND_ID);
+    assert_eq!(command(&mut ui, &app), "first");
+    for msg in ui.click(&app, "studio3d-worker-check") {
+        let _ = app.update(msg);
+    }
+    for event in [next, previous] {
+        for msg in ui.event(&app, event).1 {
+            let task = app.update(msg);
+            ui.run_task(&mut app, task).await;
+        }
+        if app.tab.id != first {
+            assert_eq!(command(&mut ui, &app), "second");
+            ui.assert_focused(&app, WORKER_COMMAND_ID);
+        }
+    }
+    assert_eq!(app.tab.id, first);
+    assert!(matches!(
+        &*ui.command(&app, "a", Code::KeyA).1,
+        [Message::SelectAll]
+    ));
+}
+
+#[tokio::test]
+async fn studio_particle_native_set_value_edits_only_the_current_visit() {
+    use crate::app::studio3d::{Action, InspectorPage};
+
+    let size = Size::new(1280., 900.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::SelectPage(InspectorPage::Cell),
+            Action::ToggleSection("Nanoparticles"),
+        ] {
+            let _ = app.update(Message::Studio3d(action));
+        }
+        app.tab.id
+    };
+    let value = |ui: &mut Ui, app: &App, id: &str| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    let source = open(&mut app);
+    for (field, edit) in [
+        ("element", "Au"),
+        ("spacing", "2.91"), // Different from the Au example filled by the preceding edit.
+        ("radius", "7"),
+        ("shells", "2"),
+    ] {
+        if field == "shells" {
+            ui.focus(&app, "studio3d-particle-Icosahedron");
+            let _ = app.update(ui.activate_focused(&app));
+        }
+        let id = format!("studio3d-particle-{field}");
+        let snapshot = ui.snapshot(&app);
+        let tree = app
+            .accessibility
+            .tree
+            .update(&snapshot, "ReShiki", Rectangle::with_size(size), 1.)
+            .unwrap();
+        let (target, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some(id.as_str()))
+            .unwrap();
+        assert!(node.supports_action(accesskit::Action::SetValue));
+        assert_ne!(node.value(), Some(edit));
+        let request = accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: *target,
+            data: Some(accesskit::ActionData::Value(edit.into())),
+        };
+        let task = app.update(Message::Accessibility(super::Action::Native(
+            app.accessibility.generation,
+            app.accessibility.context_version,
+            request,
+        )));
+        ui.run_task(&mut app, task).await;
+        assert_eq!(value(&mut ui, &app, &id), edit, "{id}");
+    }
+
+    // Delay an already resolved edit past a tab switch, even past a return
+    // to the same tab. The inner action must retain the original visit.
+    let element = "studio3d-particle-element";
+    let operation::Outcome::Some(stale) = ui.set_value(&app, element, "Ag") else {
+        panic!("expected a live particle edit");
+    };
+    assert_ne!(open(&mut app), source);
+    let _ = app.update(stale.clone());
+    assert_eq!(value(&mut ui, &app, element), "Pt");
+    app.select_tab(app.tab_index(source).unwrap());
+    let _ = app.update(stale);
+    assert_eq!(value(&mut ui, &app, element), "Au");
+}
+
+#[tokio::test]
+async fn studio_particle_tab_ownership_tiny_skia() {
+    studio_particle_tab_ownership("tiny-skia").await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a wgpu adapter"]
+async fn studio_particle_tab_ownership_wgpu() {
+    studio_particle_tab_ownership("wgpu").await;
+}
+
+async fn studio_particle_tab_ownership(backend: &str) {
+    use crate::app::studio3d::{Action, InspectorPage};
+
+    let size = Size::new(1280., 900.);
+    let mut ui = Ui::with_backend(size, Some(backend)).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Cell));
+        app.tab.id
+    };
+    let source = open(&mut app);
+    let _ = app.studio3d_action(Action::ToggleSection("Nanoparticles"));
+    let target = open(&mut app);
+    let count = app.strip().count();
+    app.select_tab(app.tab_index(source).unwrap());
+    let next = key(Named::Tab, Modifiers::CTRL, false);
+    let previous = key(Named::Tab, Modifiers::CTRL | Modifiers::SHIFT, false);
+    let choose = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    choose(&mut ui, &mut app, "studio3d-particle-preset-Au");
+    let ico = "studio3d-particle-Icosahedron";
+    let mut collapsed = true;
+    for (suffix, expected) in [
+        ("create", None),
+        ("element", Some("Pt")),
+        ("spacing", Some("2.775")),
+        ("radius", Some("6")),
+        ("shells", Some("1")),
+        ("create", None),
+    ] {
+        let id = format!("studio3d-particle-{suffix}");
+        ui.focus(&app, &id);
+        let event = if expected.is_some() {
+            assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+            character("9", Code::Digit9, Modifiers::empty())
+        } else {
+            key(Named::Enter, Modifiers::empty(), false)
+        };
+
+        // Both events reach the source tree before the application sees Tab.
+        let mut tree = UserInterface::build(
+            app.view(),
+            size,
+            std::mem::take(&mut ui.cache),
+            &mut ui.renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = tree.update(
+            &[next.clone(), event],
+            mouse::Cursor::Unavailable,
+            &mut ui.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        ui.cache = tree.into_cache();
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Tabs(_), Message::Studio3d(Action::CellInput(..))]
+        ));
+        for msg in messages {
+            let task = app.update(msg);
+            ui.run_task(&mut app, task).await;
+        }
+        assert_eq!(app.tab.id, target);
+        assert_eq!(app.strip().count(), count);
+        if suffix == "element" {
+            // Even a collapsed destination must not accept a queued edit.
+            let _ = app.studio3d_action(Action::ToggleSection("Nanoparticles"));
+            collapsed = false;
+        }
+        let node = ui.snapshot(&app).nodes.into_iter().find(|n| n.id == id);
+        if collapsed {
+            assert!(node.is_none());
+        } else {
+            let node = node.unwrap();
+            assert!(!node.focused, "{id}");
+            assert_eq!(node.value.as_deref(), expected, "{id}");
+        }
+        if suffix == "radius" {
+            choose(&mut ui, &mut app, ico);
+        }
+        for msg in ui.event(&app, previous.clone()).1 {
+            let task = app.update(msg);
+            ui.run_task(&mut app, task).await;
+        }
+        assert_eq!(app.tab.id, source);
+        if suffix == "radius" {
+            choose(&mut ui, &mut app, ico);
+        }
+    }
+
+    // Separate updates: a selected Au value must not become a selected Pt value.
+    let element = "studio3d-particle-element";
+    ui.focus(&app, element);
+    assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+    for msg in ui.event(&app, next).1 {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    assert_eq!(app.tab.id, target);
+    for msg in ui
+        .event(&app, character("c", Code::KeyC, Modifiers::empty()))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    let value = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == element)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    assert_eq!(value(&mut ui, &app), "Pt");
+    ui.focus(&app, element);
+    assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+    for msg in ui
+        .event(&app, character("C", Code::KeyC, Modifiers::empty()))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    assert_eq!(value(&mut ui, &app), "C");
+    choose(&mut ui, &mut app, "studio3d-particle-create");
+    assert_eq!(app.strip().count(), count + 1);
+}
+
+#[tokio::test]
+async fn studio_periodic_table_focus_tiny_skia() {
+    studio_periodic_table_focus("tiny-skia").await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a wgpu adapter"]
+async fn studio_periodic_table_focus_wgpu() {
+    studio_periodic_table_focus("wgpu").await;
+}
+
+async fn studio_periodic_table_focus(backend: &str) {
+    use crate::app::studio3d::{Action, InspectorPage};
+
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui::with_backend(size, Some(backend)).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Build));
+
+    // The rail picker moves focus to the first placement on an empty canvas.
+    ui.focus(&app, "studio3d-periodic-table");
+    for target in ["studio3d-element-C", "studio3d-place-origin"] {
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, target);
+    }
+
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    assert!(app.tab.studio3d.as_ref().unwrap().has_atoms());
+
+    for opener in ["studio3d-periodic-table", "studio3d-build-table"] {
+        let _ = app.studio3d_action(Action::SetActiveElement("C".into()));
+        ui.focus(&app, opener);
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, "studio3d-element-C");
+        ui.tab(&app, false);
+        ui.assert_focused(&app, "studio3d-element-N");
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, opener);
+
+        // Enter on the restored opener reopens directly at the new selection.
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, "studio3d-element-N");
+        let (_, messages) = ui.event(&app, key(Named::Escape, Modifiers::empty(), false));
+        assert!(matches!(messages.as_slice(), [Message::Escape]));
+        for message in messages {
+            let task = app.update(message);
+            ui.run_task(&mut app, task).await;
+        }
+        ui.assert_focused(&app, opener);
+
+        // Choosing a non-rail element inserts a new row above the rail opener.
+        for (id, target) in [
+            (opener, "studio3d-element-N"),
+            ("studio3d-element-W", opener),
+            (opener, "studio3d-element-W"),
+            ("studio3d-close-table", opener),
+        ] {
+            let messages = ui.click(&app, id);
+            assert_eq!(messages.len(), 1);
+            for message in messages {
+                let task = app.update(message);
+                ui.run_task(&mut app, task).await;
+            }
+            ui.assert_focused(&app, target);
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in Studio ligand picking through native controls"]
+async fn studio_buried_ligand_picker_keeps_focus_and_exits_without_clearing_the_center() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(990., 708.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ferrocene),
+        Action::SelectPage(InspectorPage::Analyze),
+        Action::SelectAtomFromList(0),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        let tree = ui.snapshot(app);
+        assert!(tree.duplicate_ids.is_empty());
+        tree.nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let pick = "studio3d-buried-ligand";
+    let map = "studio3d-buried-map";
+    let initial = node(&mut ui, &app, map).name;
+    assert!(!node(&mut ui, &app, "studio3d-buried-selection").enabled);
+    activate(&mut ui, &mut app, pick);
+    assert_eq!(node(&mut ui, &app, pick).checked, Some(true));
+    let _ = app.studio3d_action(Action::SetMeasurementAtom("2".into()));
+    activate(&mut ui, &mut app, "studio3d-measure-pick");
+    assert!(
+        node(&mut ui, &app, "studio3d-buried-count")
+            .name
+            .contains("Fe1 fixed · 10 picked")
+    );
+    let picked = node(&mut ui, &app, map).name;
+    assert!(picked.contains("Included only"));
+
+    activate(&mut ui, &mut app, "studio3d-steric-solid");
+    let solid = node(&mut ui, &app, "studio3d-solid-map").name;
+    assert!(solid.contains("Fe1") && solid.contains("Included only"));
+    let count = "studio3d-solid-count";
+    assert_eq!(node(&mut ui, &app, count).name, "10 atoms · 5 H included");
+    for id in ["studio3d-solid-front", "studio3d-solid-back"] {
+        activate(&mut ui, &mut app, id);
+        assert_eq!(
+            node(&mut ui, &app, "studio3d-solid-shadow").checked,
+            Some(true)
+        );
+        assert_eq!(node(&mut ui, &app, "studio3d-solid-map").name, solid);
+    }
+    activate(&mut ui, &mut app, "studio3d-buried-h");
+    assert_eq!(node(&mut ui, &app, count).name, "5 atoms · 0 H included");
+    let picks = "studio3d-buried-count";
+    assert_eq!(
+        node(&mut ui, &app, picks).name,
+        "Fe1 fixed · 5 picked · 5 H off"
+    );
+    let heavy_scope = node(&mut ui, &app, "studio3d-buried-scope").name;
+    assert!(heavy_scope.contains("Included only"));
+    assert!(
+        !heavy_scope.contains('H') && heavy_scope.ends_with("+1"),
+        "{heavy_scope}"
+    );
+    activate(&mut ui, &mut app, "studio3d-steric-volume");
+    assert_eq!(
+        node(&mut ui, &app, "studio3d-buried-h").checked,
+        Some(false)
+    );
+    assert_eq!(
+        node(&mut ui, &app, picks).name,
+        "Fe1 fixed · 5 picked · 5 H off"
+    );
+    activate(&mut ui, &mut app, "studio3d-buried-h");
+    assert_eq!(node(&mut ui, &app, picks).name, "Fe1 fixed · 10 picked");
+    assert_eq!(node(&mut ui, &app, map).name, picked);
+    activate(&mut ui, &mut app, "studio3d-buried-exclude");
+    assert!(node(&mut ui, &app, map).name.contains("Excluded"));
+    let _ = app.update(Message::Escape);
+    assert_eq!(node(&mut ui, &app, pick).checked, Some(false));
+    assert!(node(&mut ui, &app, map).name.contains("Excluded"));
+    activate(&mut ui, &mut app, "studio3d-buried-reset");
+    assert_eq!(node(&mut ui, &app, map).name, initial);
+    assert!(node(&mut ui, &app, "studio3d-buried-pin").enabled);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in keyboard and accessibility regression for Tolman modes"]
+async fn studio_tolman_modes_announce_the_measured_pose_and_return_by_keyboard() {
+    use crate::app::studio3d::{Action, InspectorPage, prepare_import};
+    let size = Size::new(1080., 780.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let xyz = b"7\nCH3PF2\nP 0 0 0\nC 0.82 -1.65 0\nF 0.69 0.695 -1.21\nF 0.69 0.695 1.21\nH 1.442 -1.747 0.890\nH 1.442 -1.747 -0.890\nH 0.061 -2.433 0";
+    let _ = app.studio3d_action(Action::ImportedFile(
+        app.tab.id,
+        prepare_import("ligand.xyz".into(), xyz.to_vec()).map(Some),
+    ));
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let current = "studio3d-tolman-current";
+    let minimum = "studio3d-tolman-minimum";
+    let result = "studio3d-tolman-result";
+    let before = node(&mut ui, &app, result).name;
+    assert_eq!(before.matches("Current geometry").count(), 1);
+    assert!(before.contains("3 explicit H included"));
+    assert_eq!(node(&mut ui, &app, current).checked, Some(true));
+    activate(&mut ui, &mut app, minimum);
+    assert_eq!(node(&mut ui, &app, minimum).checked, Some(true));
+    assert_eq!(node(&mut ui, &app, current).checked, Some(false));
+    let after = node(&mut ui, &app, result).name;
+    assert_eq!(after.matches("Minimum cone").count(), 1);
+    assert!(after.contains("3 explicit H included"));
+    assert!(
+        node(&mut ui, &app, "studio3d-minimum-target")
+            .name
+            .contains("working structure")
+    );
+    activate(&mut ui, &mut app, "studio3d-minimum-return");
+    assert_eq!(node(&mut ui, &app, result).name, before);
+    assert_eq!(node(&mut ui, &app, minimum).checked, Some(false));
+}
+
+#[tokio::test]
+#[ignore = "Opt-in Studio Analyze controls and native accessibility regression"]
+async fn studio_buried_volume_controls_follow_keyboard_changes() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = Size::new(1080., 854.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Analyze),
+        Action::SelectAtomFromList(0),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let node = |ui: &mut Ui, app: &App, id: &str| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+    };
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    let map = "studio3d-buried-map";
+    let pin = "studio3d-buried-pin";
+    let align = "studio3d-buried-align";
+    let volume = "studio3d-buried-volume";
+    let h = "studio3d-buried-h";
+    let more = "studio3d-buried-increase";
+    let less = "studio3d-buried-decrease";
+    let initial = node(&mut ui, &app, map);
+    assert_eq!(initial.role, reshiki::accessibility::Role::Image);
+    assert!(initial.name.contains("Northwest") && initial.name.contains("southeast"));
+    assert!(initial.visible_bounds.is_some());
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(false));
+    activate(&mut ui, &mut app, align);
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(true));
+    activate(&mut ui, &mut app, volume);
+    assert_eq!(node(&mut ui, &app, volume).checked, Some(false));
+    activate(&mut ui, &mut app, pin);
+    let _ = app.studio3d_action(Action::SelectAtomFromList(2));
+    assert_eq!(node(&mut ui, &app, map).name, initial.name);
+    activate(&mut ui, &mut app, pin);
+    let oxygen = node(&mut ui, &app, map).name;
+    assert!(oxygen.contains("O3"));
+    activate(&mut ui, &mut app, h);
+    assert_eq!(node(&mut ui, &app, h).checked, Some(false));
+    assert_ne!(node(&mut ui, &app, map).name, oxygen);
+    activate(&mut ui, &mut app, more);
+    assert!(node(&mut ui, &app, map).name.contains("3.6 Å"));
+    activate(&mut ui, &mut app, less);
+    assert!(node(&mut ui, &app, map).name.contains("3.5 Å"));
+    for (limit, id) in [(6., more), (2., less)] {
+        let _ = app.studio3d_action(Action::SetBuriedRadius(limit));
+        assert!(!node(&mut ui, &app, id).enabled);
+        assert!(matches!(ui.activate(&app, id), operation::Outcome::None));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in Studio keyboard and linked drawing regression"]
+async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
+    use crate::app::studio3d::Action;
+    use reshiki::models3d::Style;
+
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let studio = app.tab_index(app.tab.id).unwrap();
+    let send = "studio3d-send-to-2d";
+    let update = "studio3d-update-2d-model";
+    let empty = ui.snapshot(&app);
+    let button = empty.nodes.iter().find(|n| n.id == send).unwrap();
+    assert_eq!(button.name, "Send to 2D · Untitled");
+    assert!(!button.enabled);
+    assert!(matches!(ui.activate(&app, send), operation::Outcome::None));
+
+    // Put one water molecule into the empty Studio tab.
+    let _ = app.studio3d_action(Action::SetSolventCount("1".into()));
+    let _ = app.studio3d_action(Action::PackSolvent);
+    let _ = app.studio3d_action(Action::SetPeriodic(false));
+    let tree = ui.snapshot(&app);
+    for (id, checked) in [
+        ("studio3d-style-BallAndStick", Some(true)),
+        ("studio3d-style-Stick", Some(false)),
+        ("studio3d-style-SpaceFilling", Some(false)),
+        ("studio3d-style-Wireframe", Some(false)),
+        ("studio3d-look", Some(false)),
+        ("studio3d-labels", None),
+        ("studio3d-hydrogens", Some(true)),
+        ("studio3d-view-A", None),
+        ("studio3d-view-B", None),
+        ("studio3d-view-C", None),
+        ("studio3d-view-Iso", None),
+        ("studio3d-projection", Some(false)),
+        ("studio3d-fit", None),
+        (send, None),
+    ] {
+        let node = tree.nodes.iter().find(|n| n.id == id).expect(id);
+        assert!(
+            node.enabled && !node.name.is_empty() && node.visible_bounds.is_some(),
+            "{node:?}"
+        );
+        assert_eq!(node.checked, checked, "{id}");
+        assert!(
+            matches!(
+                ui.activate(&app, id),
+                operation::Outcome::Some(Message::Studio3d(_))
+            ),
+            "{id}"
+        );
+    }
+    ui.focus(&app, "studio3d-style-BallAndStick");
+    ui.tab(&app, false);
+    ui.assert_focused(&app, "studio3d-style-Stick");
+    let _ = app.update(ui.activate_focused(&app));
+    ui.focus(&app, "studio3d-labels");
+    let _ = app.update(ui.activate_focused(&app));
+    ui.assert_focused(&app, "studio3d-labels");
+    let changed = ui.snapshot(&app);
+    assert!(
+        changed
+            .nodes
+            .iter()
+            .any(|n| n.id == "studio3d-labels" && n.value.as_deref() == Some("Heteroatoms"))
+    );
+
+    ui.focus(&app, send);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_eq!(app.tab.id, drawing, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let model = &app.tab.doc.models[0];
+    assert_eq!(model.style, Style::Stick);
+    let frame = model.frame_positions();
+    let links = model.frame_sources();
+    let update_label = format!("Update 2D model · {}", app.tab.name());
+
+    app.select_tab(studio);
+    let linked = ui.snapshot(&app);
+    assert!(!linked.nodes.iter().any(|n| n.id == send));
+    assert!(
+        linked
+            .nodes
+            .iter()
+            .any(|n| n.id == update && n.name == update_label && n.enabled)
+    );
+    let operation::Outcome::Some(style) = ui.activate(&app, "studio3d-style-Wireframe") else {
+        panic!("native Studio style activation");
+    };
+    let _ = app.update(style);
+    ui.focus(&app, update);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_eq!(app.tab.id, drawing, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let model = &app.tab.doc.models[0];
+    assert_eq!(model.style, Style::Wireframe);
+    assert_eq!(model.frame_positions(), frame);
+    assert_eq!(model.frame_sources(), links);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in periodic Studio HUD accessibility regression"]
+async fn studio_controls_expose_periodic_axes_and_coordination_polyhedra() {
+    use crate::app::studio3d::{Action, ViewDirection};
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let xyz = "7\nLattice=\"12 0 0 0 12 0 0 0 12\" pbc=\"T T T\"\nFe 6 6 6\nCl 4 6 6\nCl 8 6 6\nCl 6 4 6\nCl 6 8 6\nCl 6 6 4\nCl 6 6 8\n";
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tree = ui.snapshot(&app);
+    let poly = "studio3d-polyhedra";
+    let node = tree.nodes.iter().find(|n| n.id == poly).unwrap();
+    assert_eq!(node.role, Role::ToggleButton);
+    assert_eq!(node.checked, Some(true));
+    ui.focus(&app, poly);
+    let _ = app.update(ui.activate_focused(&app));
+    assert!(
+        ui.snapshot(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == poly && n.checked == Some(false))
+    );
+    assert!(matches!(
+        ui.activate(&app, "studio3d-view-AStar"),
+        operation::Outcome::Some(Message::Studio3d(Action::LookAlong(ViewDirection::AStar)))
+    ));
+}
+
+#[tokio::test]
+async fn studio_particle_picker_focus_and_tab_guard() {
+    use crate::app::studio3d::{Action, InspectorPage};
+    let size = Size::new(1024., 640.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Cell));
+        let _ = app.studio3d_action(Action::ToggleSection("Nanoparticles"));
+        app.tab.id
+    };
+    let source = open(&mut app);
+    let other = open(&mut app);
+    app.select_tab(app.tab_index(source).unwrap());
+    let opener = "studio3d-particle-table";
+    let element = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == "studio3d-particle-element")
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    for (id, focus) in [
+        (opener, "studio3d-element-Pt"),
+        ("studio3d-element-W", opener),
+        (opener, "studio3d-element-W"),
+    ] {
+        let events = ui.click(&app, id);
+        assert_eq!(events.len(), 1);
+        for e in events {
+            let task = app.update(e);
+            ui.run_task(&mut app, task).await;
+        }
+        ui.assert_focused(&app, focus);
+    }
+    assert_eq!(element(&mut ui, &app), "W");
+    for msg in ui
+        .event(&app, key(Named::Escape, Modifiers::empty(), false))
+        .1
+    {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    ui.assert_focused(&app, opener);
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    ui.assert_focused(&app, "studio3d-element-W");
+    ui.focus(&app, "studio3d-element-Nd");
+    let queued = ui.activate_focused(&app);
+    assert!(matches!(queued, Message::Studio3d(Action::CellInput(..))));
+    app.select_tab(app.tab_index(other).unwrap());
+    let _ = app.update(queued);
+    assert_eq!(element(&mut ui, &app), "Pt");
+    app.select_tab(app.tab_index(source).unwrap());
+    assert_eq!(element(&mut ui, &app), "W");
+}
+
+#[tokio::test]
+async fn studio_inspector_pickers_close_on_hide_and_compact_resize() {
+    use crate::app::studio3d::{Action, InspectorPage};
+    let wide = Size::new(1280., 820.);
+    let mut ui = Ui::with_backend(wide, Some("tiny-skia")).await;
+    for (page, opener, current) in [
+        (
+            InspectorPage::Build,
+            "studio3d-build-table",
+            "studio3d-element-C",
+        ),
+        (
+            InspectorPage::Cell,
+            "studio3d-particle-table",
+            "studio3d-element-Pt",
+        ),
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        ui.size = wide;
+        let _ = app.update(Message::WindowSize(wide));
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::SelectPage(page));
+        if page == InspectorPage::Cell {
+            let _ = app.studio3d_action(Action::ToggleSection("Nanoparticles"));
+        }
+        for resize in [false, true] {
+            ui.focus(&app, opener);
+            let task = app.update(ui.activate_focused(&app));
+            ui.run_task(&mut app, task).await;
+            ui.assert_focused(&app, current);
+
+            let lu = "studio3d-element-Lu";
+            ui.focus(&app, lu);
+            let queued = ui.activate_focused(&app);
+            let operation::Outcome::Some(native) = ui.activate(&app, lu) else {
+                panic!("missing Lu action");
+            };
+            let version = app.accessibility.context_version;
+            let task = if resize {
+                ui.size = Size::new(1024., 640.);
+                app.update(Message::WindowSize(ui.size))
+            } else {
+                app.update(Message::ToggleInspector)
+            };
+            ui.run_task(&mut app, task).await;
+            assert_ne!(app.accessibility.context_version, version);
+            ui.assert_focused(&app, "header-inspector");
+            assert!(!ui.snapshot(&app).nodes.iter().any(|n| n.id == opener
+                || n.id == "studio3d-close-table"
+                || n.id.starts_with("studio3d-element-")));
+            assert!(matches!(ui.activate(&app, lu), operation::Outcome::None));
+            let _ = app.update(queued.clone());
+
+            let _ = app.update(Message::ToggleInspector);
+            let _ = app.update(native.clone());
+            assert!(matches!(ui.activate(&app, lu), operation::Outcome::None));
+            ui.focus(&app, opener);
+            let task = app.update(ui.activate_focused(&app));
+            ui.run_task(&mut app, task).await;
+            ui.assert_focused(&app, current);
+            // The same node IDs now belong to a different picker opening.
+            for stale in [queued, native] {
+                let task = app.update(stale);
+                ui.run_task(&mut app, task).await;
+                ui.assert_focused(&app, current);
+            }
+            let task = app.update(Message::Escape);
+            ui.run_task(&mut app, task).await;
+            ui.assert_focused(&app, opener);
+        }
+        // The independent rail stays usable when the inspector is hidden.
+        let rail = "studio3d-periodic-table";
+        ui.focus(&app, rail);
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        let task = app.update(Message::ToggleInspector);
+        ui.run_task(&mut app, task).await;
+        assert!(matches!(
+            ui.activate(&app, "studio3d-element-Lu"),
+            operation::Outcome::Some(_)
+        ));
+        let task = app.update(Message::Escape);
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, rail);
+    }
+}
+
+mod cluster_tabs;
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+#[tokio::test]
+#[ignore = "Set RESHIKI_XTB_EXECUTABLE to a native worker with xTB"]
+async fn orbitals_keep_the_image_buttons_in_place_while_browsing_a_band() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+
+    let size = Size::new(1360., 1024.);
+    let mut ui =
+        Ui::with_backend(size, std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref()).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        let operation::Outcome::Some(message) = ui.activate(app, id) else {
+            panic!("missing native action for {id}")
+        };
+        app.update(message)
+    };
+    let _ = activate(&mut ui, &mut app, "studio3d-option-SetComputeTask(Neb)");
+    for action in [
+        Action::SetNebReactant,
+        Action::SelectAtomFromList(2),
+        Action::NudgeSelected([0., 0.4, 0.]),
+        Action::SetNebImages("5".into()),
+        Action::SetNebProduct,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let task = activate(&mut ui, &mut app, "studio3d-neb-preview");
+    ui.run_task(&mut app, task).await;
+    let _ = app.studio3d_action(Action::ToggleSection("Potential & Task"));
+    let task = activate(&mut ui, &mut app, "studio3d-orbital-run");
+    ui.run_task(&mut app, task).await;
+
+    let _ = app.studio3d_action(Action::ScrubTrajectory(0));
+    let mut bounds = None;
+    for (step, image) in [1, 2, 3, 4, 3].into_iter().enumerate() {
+        let tree = ui.snapshot(&app);
+        let find = |prefix: &str| {
+            tree.nodes
+                .iter()
+                .find(|n| n.id.starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix}"))
+        };
+        let next = find("studio3d-result-next-");
+        assert_eq!(next.value, Some(format!("Image {image} of 5")));
+        assert!(next.visible_bounds.is_some());
+        assert_eq!(*bounds.get_or_insert(next.bounds), next.bounds);
+        let homo = find("studio3d-orbital-HOMO");
+        assert_eq!(homo.enabled, image == 3);
+        assert_eq!(homo.name.contains("eV"), image == 3);
+        if step == 4 {
+            assert_eq!(find("studio3d-orbital-surface").name, "Hide surface");
+            break;
+        }
+        let target = if image < 4 {
+            next
+        } else {
+            let back = find("studio3d-result-orbital-return-");
+            assert_eq!(back.name, "Go to image 3");
+            back
+        };
+        let task = activate(&mut ui, &mut app, &target.id);
+        ui.run_task(&mut app, task).await;
+    }
+}
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+#[tokio::test]
+async fn tab_switch_and_enter_cannot_start_orbitals_in_another_molecule() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    const RUN: &str = "studio3d-orbital-run";
+    let size = Size::new(1280., 920.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let [first, second] = [Preset::Benzene, Preset::Ethanol].map(|preset| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(preset),
+            Action::SelectPage(InspectorPage::Compute),
+            Action::ToggleSection("Potential & Task"),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    });
+    app.select_tab(app.tab_index(first).unwrap());
+    ui.focus(&app, RUN);
+    let operation::Outcome::Some(stale) = ui.activate(&app, RUN) else {
+        panic!("missing orbital calculation")
+    };
+    let mut tree = UserInterface::build(
+        app.view(),
+        size,
+        std::mem::take(&mut ui.cache),
+        &mut ui.renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = tree.update(
+        &[
+            key(Named::Tab, Modifiers::CTRL, false),
+            key(Named::Enter, Modifiers::empty(), false),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut ui.renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    ui.cache = tree.into_cache();
+    assert!(matches!(
+        messages.as_slice(),
+        [Message::Tabs(_), Message::Studio3d(_)]
+    ));
+    for msg in messages {
+        let _ = app.update(msg);
+    }
+    assert_eq!(app.tab.id, second);
+    let idle = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .iter()
+            .any(|n| n.id == RUN && n.enabled && !n.focused)
+    };
+    assert!(idle(&mut ui, &app), "activation followed the tab switch");
+    app.select_tab(app.tab_index(first).unwrap());
+    let _ = app.update(stale);
+    assert!(idle(&mut ui, &app), "activation from an earlier visit");
 }

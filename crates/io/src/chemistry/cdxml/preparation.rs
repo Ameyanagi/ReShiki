@@ -491,6 +491,7 @@ fn prepare(text: &str, check_chemistry: bool) -> Result<PreparedCdxml> {
     for (index, bond) in combined.graph.bonds.iter().enumerate() {
         pairs.insert((bond.a.min(bond.b), bond.a.max(bond.b)), index);
     }
+    let mut authoritative = vec![false; combined.graph.bonds.len()];
     for bond in &bonds {
         let index = |id: u64| {
             id.checked_sub(1)
@@ -509,13 +510,19 @@ fn prepare(text: &str, check_chemistry: bool) -> Result<PreparedCdxml> {
                 PreparationCause::Invariant("Missing chemical bond during restoration"),
             )
         })?;
-        let chemical = combined.graph.bonds.get_mut(*index).ok_or_else(|| {
-            error(
-                Restoration,
-                PreparationCause::Invariant("Missing restored chemical bond"),
-            )
-        })?;
+        let (chemical, preserve) = combined
+            .graph
+            .bonds
+            .get_mut(*index)
+            .zip(authoritative.get_mut(*index))
+            .ok_or_else(|| {
+                error(
+                    Restoration,
+                    PreparationCause::Invariant("Missing restored chemical bond"),
+                )
+            })?;
         chemical.order = bond.order;
+        *preserve = bond.stereo_authoritative;
         if bond.order == 4 {
             chemical.aromatic = true;
             for index in [chemical.a, chemical.b] {
@@ -534,7 +541,7 @@ fn prepare(text: &str, check_chemistry: bool) -> Result<PreparedCdxml> {
         }
     }
     let state = if check_chemistry {
-        chemical_state(&combined)?
+        chemical_state(&combined, &authoritative)?
     } else {
         let graph = &combined.graph;
         at(
@@ -606,7 +613,7 @@ fn prepare(text: &str, check_chemistry: bool) -> Result<PreparedCdxml> {
     })
 }
 
-fn chemical_state(combined: &Combined) -> Result<perception::State> {
+fn chemical_state(combined: &Combined, authoritative: &[bool]) -> Result<perception::State> {
     use PreparationStage::*;
     let sanitized = at(
         Sanitization,
@@ -626,12 +633,13 @@ fn chemical_state(combined: &Combined) -> Result<perception::State> {
     )?;
     let geometry = at(
         Detection,
-        stereo::detect_bond_stereo(
+        stereo::detect_bond_stereo_preserving(
             &drawn.graph,
             &drawn.metadata,
             &sanitized.directions,
             positions,
             &sanitized.rings,
+            authoritative,
         )
         .map_err(PreparationCause::Chemistry),
     )?;
@@ -640,7 +648,7 @@ fn chemical_state(combined: &Combined) -> Result<perception::State> {
     let properties = perception::Properties::unspecified(&drawn.graph);
     at(
         Legacy,
-        perception::perceive(
+        perception::perceive_preserving_bonds(
             &perception::State {
                 graph: drawn.graph,
                 metadata: geometry.metadata,
@@ -665,6 +673,7 @@ fn chemical_state(combined: &Combined) -> Result<perception::State> {
                 force: true,
                 flag_possible: false,
             },
+            authoritative,
         )
         .map_err(PreparationCause::Chemistry),
     )

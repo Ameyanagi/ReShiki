@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use super::Settings;
 use super::process::bounded;
+use super::{Settings, VideoSettings};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_SETTINGS: Settings = Settings {
@@ -128,11 +128,11 @@ fn vaapi_device(executable: &Path, directory: &Path) -> Option<PathBuf> {
 }
 
 impl Ffmpeg {
-    pub fn command(&self, path: &Path, settings: Settings) -> Command {
+    pub fn command(&self, path: &Path, settings: VideoSettings) -> Command {
         let mut command = self.base_command();
         command
             .args(["-f", "rawvideo", "-pixel_format", "nv12", "-video_size"])
-            .arg(format!("{0}x{0}", settings.size))
+            .arg(format!("{}x{}", settings.width, settings.height))
             .arg("-framerate")
             .arg(settings.fps.to_string())
             .args(["-i", "pipe:0", "-an"]);
@@ -163,12 +163,12 @@ impl Ffmpeg {
             .args(["-frames:v", "1", "-an"]);
         // Test the offered minimum size with the actual upload/pixel path,
         // encoder, profile, bitrate and colour metadata used by exports.
-        self.codec_options(&mut command, PROBE_SETTINGS);
+        self.codec_options(&mut command, PROBE_SETTINGS.into());
         command.args(["-f", "null", "-"]);
         bounded(&mut command, PROBE_TIMEOUT).is_ok_and(|exit| exit.status.success())
     }
 
-    fn codec_options(&self, command: &mut Command, settings: Settings) {
+    fn codec_options(&self, command: &mut Command, settings: VideoSettings) {
         if matches!(&self.codec, Codec::Vaapi(_)) {
             // VAAPI accepts the shared NV12 frames as 4:2:0 hardware surfaces.
             command.args(["-vf", "format=nv12,hwupload"]);
@@ -184,11 +184,7 @@ impl Ffmpeg {
         }
         command
             .arg("-b:v")
-            .arg(
-                (u64::from(settings.size).pow(2) * 8)
-                    .max(1_000_000)
-                    .to_string(),
-            )
+            .arg(settings.bitrate().to_string())
             .args([
                 "-color_range",
                 "tv",

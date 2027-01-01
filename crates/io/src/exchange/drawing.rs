@@ -7,7 +7,7 @@ use crate::{
     style::HydrogenIsotopes,
     typography::{TextFormat, TextStyle},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod bracket_superscript_tests;
 mod clipboard;
@@ -29,6 +29,9 @@ mod labels;
 mod ligands;
 #[cfg(test)]
 mod mo_diagram_tests;
+#[cfg(test)]
+mod model_tests;
+mod models;
 mod objects;
 #[cfg(test)]
 mod panel_tests;
@@ -50,6 +53,7 @@ mod tree;
 #[cfg(test)]
 mod turned_text_tests;
 pub use clipboard::write as write_clipboard;
+pub(crate) use models::model_export_notice;
 use tree::{Key, Tree};
 
 #[derive(Debug, thiserror::Error)]
@@ -269,12 +273,19 @@ pub fn has_unwritten_reactions(document: &Document) -> bool {
     if lowered.reactions.len() < document.reactions.len() {
         return true;
     }
-    // A ChemDraw step has no place for a coefficient.
+    // A step needs all its participants as editable fragments, and
+    // ChemDraw has no place for a coefficient.
     if document.reactions.iter().any(|reaction| {
         [&reaction.reactants, &reaction.products, &reaction.agents]
             .into_iter()
             .flatten()
-            .any(|participant| participant.coefficient > 1)
+            .any(|participant| {
+                participant.coefficient > 1
+                    || participant
+                        .atoms
+                        .iter()
+                        .any(|&id| crate::models3d::hides(document, id))
+            })
     }) {
         return true;
     }
@@ -293,6 +304,10 @@ pub(crate) fn write_preserving(document: &Document, options: Options<'_>) -> Res
 }
 
 pub(crate) fn check_editable_appearance(document: &Document) -> Result<()> {
+    check_visible_appearance(models::drawing(document)?.as_ref())
+}
+
+fn check_visible_appearance(document: &Document) -> Result<()> {
     if !crate::fischer::marked_centers(document).is_empty() {
         return Err(invalid(FISCHER_EXPORT_ADVICE));
     }
@@ -310,14 +325,34 @@ fn write_impl(
     preserve_drawing: bool,
     variable_labels: bool,
 ) -> Result<String> {
-    check_editable_appearance(document)?;
+    let visible = models::drawing(document)?;
+    write_visible(
+        document,
+        &visible,
+        options,
+        preserve_drawing,
+        variable_labels,
+    )
+}
+
+fn write_visible(
+    source: &Document,
+    document: &Document,
+    options: Options<'_>,
+    preserve_drawing: bool,
+    variable_labels: bool,
+) -> Result<String> {
+    check_visible_appearance(document)?;
     let original = document;
     let depth_painted = crate::depth_appearance::materialize(document);
     let document = depth_painted.as_ref();
     let resolved = crate::canvas_theme::resolved_exchange_document(document);
     let document = resolved.as_ref();
     // A catalytic cycle travels as the arrows and text it draws.
-    let (cycles, written_cycles) = crate::cycles::materialized(document);
+    let (cycles, mut written_cycles) = crate::cycles::materialized(document);
+    // Preserve the drawn arrows and labels, but never bind a cycle part to
+    // another object that has reused a hidden source atom's ID.
+    written_cycles.retain(|m| !models::has_hidden_cycle_part(source, &m.graphic));
     let document = cycles.as_ref();
     // Lab equipment travels as a group of plain curves per piece.
     let pieces = crate::equipment::placed::materialized(document);
@@ -346,10 +381,11 @@ fn write_impl(
         options
     };
     document.validate().map_err(invalid)?;
+    let hidden = ligands::hidden_charges(document);
     if document
         .atoms
         .iter()
-        .any(|a| a.charge != 0 && a.display.hide_charge && !ligands::hidden_charge(a, document))
+        .any(|a| a.charge != 0 && a.display.hide_charge && !hidden.contains(&a.id))
     {
         return Err(invalid(
             "CDXML cannot yet preserve hidden charge labels. Show charges before editable export, or use ReShiki (.rsk), SVG, PNG or PDF. The chemical charges are retained.",
@@ -464,6 +500,7 @@ fn write_impl(
         }
         Err(error) => return Err(error.into()),
     };
+    let frame_bond = crate::coordination_geometry::frame_bonds(document);
     if document.bonds.iter().enumerate().any(|(i, bond)| {
         // A chemically aromatic bold edge cannot specify a tetrahedral center.
         // Other projected styles still require a verified interchange mapping.
@@ -475,10 +512,9 @@ fn write_impl(
         // Bold double bonds have an ordinary two-rail CDXML representation;
         // unlike a bold single bond, it cannot imply tetrahedral stereo.
         let bold_double = bond.order == 2 && bond.display == "bold";
-        // Dative B/E records donor→metal. Covalent frame wedges narrow at a
-        // metal and carry projection appearance without atom stereochemistry.
-        let coordination_projection =
-            bond.order == 5 || crate::coordination_geometry::frame_bond(document, bond);
+        // Dative B/E records donor→metal. Covalent frame wedges narrow at
+        // the coordination center and show depth without specifying a tetrahedron.
+        let coordination_projection = bond.order == 5 || frame_bond(bond);
         bond.projection
             && bond.display != "plain"
             && !haworth.contains(&i)
@@ -493,21 +529,25 @@ fn write_impl(
     let mut w = Writer::new(
         document,
         original,
+        source,
         options,
         crate::palette::Palette::of(original),
     )?;
     w.variable_labels = variable_labels;
     w.split_fragments =
         !written_cycles.is_empty() || document.graphics.iter().any(|g| g.table.is_some());
-    w.atoms(&graph, &stereocentres)?;
+    let contacts = crate::scene::grouped_contacts(document);
+    w.atoms(&graph, &stereocentres, frame_bond, &contacts)?;
     w.bonds()?;
     w.circles(&rings)?;
     w.labels()?;
-    w.annotations()?;
+    let cell_sizes = w.annotations()?;
     w.marks()?;
-    w.hidden_charges()?;
+    w.hidden_charges(&hidden)?;
     w.arrows()?;
-    let reactions = w.preview_steps();
+    // Resolve complete roles before testing for an exported fragment per
+    // participant. Pruning hidden atoms first could invent a smaller reaction.
+    let reactions = w.preview_steps(source);
     // Each participant needs a fragment of its own for a step to name it.
     let fragments = if reactions.is_empty() {
         groups::Fragments::default()
@@ -520,6 +560,7 @@ fn write_impl(
         .flat_map(|r| r.plusses.iter().copied())
         .collect();
     let middle = w.graphics(&plusses)?;
+    w.textbox_backgrounds(middle, &cell_sizes)?;
     w.generic_units()?;
     let arrow_nodes: std::collections::HashSet<_> = document
         .arrows
@@ -540,7 +581,50 @@ fn write_impl(
             w.tree.set(key, "Z", middle.to_string())?;
         }
     }
-    w.crossings(middle)?;
+    // The canvas draws each annotation's background box and then its glyphs
+    // in document order, over the whole middle layer but below the
+    // foreground graphics, which `graphics()` lifts by the caption band. In
+    // that band, lift the captions `caption_band` enumerates — the boxed
+    // ones and the plain captions the scene paints over an earlier box —
+    // each above its own background box (written at the matching offset in
+    // textbox_backgrounds) and below whatever comes next. Plain captions
+    // before every boxed one keep `middle`, already below the band.
+    let band = objects::caption_band(document);
+    if !band.is_empty() {
+        // One indexed scan of the exported nodes replaces rescanning every
+        // object per caption: a large drawing with one early background
+        // would otherwise compare its whole node list once per band entry.
+        // Documents without a painted background keep the zero-cost path,
+        // and the sweep charges the work budget like the other passes'.
+        let ids: HashSet<u64> = band
+            .iter()
+            .filter_map(|(index, _, _)| document.annotations.get(*index))
+            .map(|a| a.id)
+            .collect();
+        let mut nodes_by_annotation: HashMap<u64, Vec<Key>> = HashMap::new();
+        let scanned = w.objects.len();
+        w.spend(scanned)?;
+        for &(id, node) in &w.objects {
+            // A background shares its caption's owner but keeps its own Z.
+            if ids.contains(&id) && w.tree.node(node)?.tag == "t" {
+                nodes_by_annotation.entry(id).or_default().push(node);
+            }
+        }
+        for (index, _, text_offset) in &band {
+            let Some(annotation) = document.annotations.get(*index) else {
+                continue;
+            };
+            let Some(nodes) = nodes_by_annotation.get(&annotation.id) else {
+                continue;
+            };
+            let z = (middle + 1 + text_offset).to_string();
+            for &node in nodes {
+                w.tree.set(node, "Z", z.clone())?;
+            }
+        }
+    }
+    let model_cells = w.model_views(source, middle)?;
+    w.crossings(middle, &contacts)?;
     w.groups()?;
     w.abbreviations()?;
     w.orbitals_behind_labels()?;
@@ -564,9 +648,12 @@ fn write_impl(
         };
         w.tree.set(node, crate::exchange::MAP_ORIGIN, origin)?;
     }
-    if !document.ring_fills.is_empty() {
+    if !document.ring_fills.is_empty() || !objects::caption_band(document).is_empty() {
         // Editable readers need a distinct stacking ordinal for every object.
         // Equal Z values on atoms/bonds can make an opaque fill cover them.
+        // Each textbox background sits directly beneath its own caption,
+        // so every Z must stay distinct and deterministic to keep the
+        // box-then-text order.
         let mut layers = Vec::new();
         for key in w.tree.descendants(w.page)? {
             if let Some(z) = w.tree.get(key, "Z")? {
@@ -581,10 +668,35 @@ fn write_impl(
         for (rank, (_, key)) in layers.into_iter().enumerate() {
             w.tree.set(key, "Z", (rank + 1).to_string())?;
         }
+        // Renumbering split the contacts of each painted centroid line.
+        // Restore the line's own layer so it still groups on reopening.
+        for bonds in contacts {
+            let Some((&first, rest)) = bonds.split_first() else {
+                continue;
+            };
+            let node = *w.bond_nodes.get(first).ok_or(Error::Limit)?;
+            if let Some(z) = w.z(node)? {
+                for &index in rest {
+                    let node = *w.bond_nodes.get(index).ok_or(Error::Limit)?;
+                    w.tree.set(node, "Z", z.to_string())?;
+                }
+            }
+        }
     }
     let payload = w.cycles(&written_cycles)?;
-    w.tables()?;
+    w.tables(model_cells)?;
     w.reaction_schemes(reactions, &fragments)?;
+    if source
+        .models
+        .iter()
+        .any(|m| m.display != crate::models3d::Display::TwoD)
+    {
+        for key in w.tree.descendants(w.page)? {
+            if w.z(key)?.is_some_and(|z| z > i16::MAX as usize) {
+                return Err(Error::Limit);
+            }
+        }
+    }
     let (_, hi) = w.painted_bounds;
     let right = (hi.x * w.scale + w.shift.x + 30.).ceil().max(612.);
     let bottom = (hi.y * w.scale + w.shift.y + 30.).ceil().max(792.);
@@ -611,6 +723,8 @@ fn write_impl(
 mod looks_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod textbox_background_tests;
 
 impl<'a> Writer<'a> {
     fn spend(&mut self, n: usize) -> Result<()> {
@@ -625,6 +739,7 @@ impl<'a> Writer<'a> {
     fn new(
         doc: &'a Document,
         original: &'a Document,
+        source: &Document,
         options: Options<'a>,
         palette: crate::palette::Palette,
     ) -> Result<Self> {
@@ -690,7 +805,7 @@ impl<'a> Writer<'a> {
                     .reduce(f64::min)
                     .unwrap_or(0.),
         };
-        let (lo, hi) = crate::scene::bounds(&crate::scene::primitives(original));
+        let (lo, hi) = crate::scene::bounds(&crate::scene::primitives(source));
         let painted_bounds = (P::from(lo), P::from(hi));
         for (coordinate, translation) in [
             (painted_bounds.0.x, &mut shift.x),

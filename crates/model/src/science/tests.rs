@@ -907,6 +907,32 @@ fn identical_geometries_keep_their_own_results() {
 }
 
 #[test]
+fn individual_storage_sizes_match_the_file_with_interleaved_molecules_and_methods() {
+    let (mut doc, [a, b]) = water_pair();
+    for (atom, import) in [(a, true), (b, true), (a, false), (a, true), (b, false)] {
+        let start = launch(&doc, atom, 0, 1).unwrap();
+        let data = result(&start.frame, Task::Hessian, true);
+        add_result(&mut doc, &start, if import { imported(data) } else { data });
+    }
+    let pins = doc.orbital_pins();
+    for keep_full in [false, true] {
+        for row in &mut doc.science.results {
+            row.keep_full = keep_full;
+        }
+        let saved = doc.science.saved_with_pins(&pins);
+        for (index, row) in saved.results.iter().enumerate() {
+            let (bytes, extra) = doc.science.saved_result_size(index, &pins).unwrap();
+            assert_eq!(bytes, serde_json::to_vec_pretty(row).unwrap().len());
+            assert_eq!(extra > 0, matches!(row.result.settings, Settings::Xtb(_)));
+        }
+        assert_eq!(
+            doc.science.saved_result_size(saved.results.len(), &pins),
+            None
+        );
+    }
+}
+
+#[test]
 fn attachment_ids_reuse_the_smallest_free_id() {
     let (mut doc, [a, b]) = water_pair();
     let start = launch(&doc, a, 0, 1).unwrap();
@@ -1025,6 +1051,81 @@ fn internal_round_trip_keeps_full_data() {
 
     let native = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
     assert_eq!(native.science.results[0].result.as_ref(), &full.light(&[]));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn imported_save_measurements_respect_budget_order_pins_and_keep_full() {
+    use crate::models3d::surface::{Figure, OrbitalRef};
+    use reshiki_qcdata::compact::worker;
+
+    let (mut doc, ids) = chain(128);
+    let start = launch(&doc, ids[0], 0, 1).unwrap();
+    let mut large = imported(result(&start.frame, Task::Hessian, true));
+    // Repetitive blocks use the codec's stored fallback and exceed 2 MB.
+    large.hessian_hartree_per_bohr2.fill(0.25);
+    large
+        .orbitals
+        .as_mut()
+        .unwrap()
+        .alpha
+        .coefficients
+        .fill(0.25);
+    large.omitted_bytes = Some(31);
+    let key = result_key(&large);
+    add_result(&mut doc, &start, large);
+    doc.models[0].surface = Some(Figure {
+        orbital: OrbitalRef {
+            result: key,
+            spin: Spin::Alpha,
+            index: 4,
+            localized: false,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    });
+    let mut small = imported(result(&start.frame, Task::Energy, false));
+    small.gradient_hartree_per_bohr = vec![0.125; start.frame.numbers.len() * 3];
+    add_result(&mut doc, &start, small);
+    let original = doc.science.results[0].result.clone();
+
+    for (large_full, small_full, expected_measurements) in
+        [(false, false, 4), (true, false, 4), (true, true, 0)]
+    {
+        doc.science.results[0].keep_full = large_full;
+        doc.science.results[1].keep_full = small_full;
+        let mut measured = 0;
+        let saved = doc
+            .current_with_measurements(async |result| {
+                measured += 1;
+                match worker::prepare(result)? {
+                    worker::Save::Ready(bytes) => Ok(bytes.len()),
+                    worker::Save::Pending(data) => Ok(worker::finish(&data)?.len()),
+                }
+            })
+            .await
+            .unwrap()
+            .into_file(None);
+        let bytes = match worker::prepare(&saved).unwrap() {
+            worker::Save::Ready(bytes) => bytes,
+            worker::Save::Pending(data) => worker::finish(&data).unwrap(),
+        };
+        drop(saved);
+        assert_eq!(measured, expected_measurements);
+        assert!(bytes == doc.file_json().unwrap());
+        let rows = Document::from_native_file(&bytes).unwrap().science.results;
+        if !large_full {
+            assert_eq!(rows[0].result.orbitals.as_ref().unwrap().alpha.rows, [4]);
+            assert!(rows[0].result.omitted_bytes.unwrap() > 31);
+        }
+        assert_eq!(
+            rows[1].result.gradient_hartree_per_bohr.is_empty(),
+            large_full && !small_full
+        );
+    }
+    assert!(Arc::ptr_eq(&original, &doc.science.results[0].result));
+    assert_eq!(original.omitted_bytes, Some(31));
 }
 
 #[test]
@@ -1759,6 +1860,7 @@ fn remapping_ids_refreshes_only_matching_surface_snapshot_signatures() {
     let view = view_signature(&original, &original.models[0]);
     original.models[0].surface.as_mut().unwrap().snapshot = Some(Snapshot {
         esp_limit: None,
+        phase_colors: None,
         view: view.clone(),
         reach: 3.,
         shapes: "saved vector surface".into(),
@@ -2189,6 +2291,53 @@ fn butene(cis: bool) -> (Document, [u64; 4], Launch) {
 }
 
 #[test]
+fn drawn_amine_checks_both_pyramids_without_assigning_unspecified_stereo() {
+    let mut doc = Document::default();
+    let n = doc.add_atom("N", Point::default());
+    let me = doc.add_atom("C", Point::new(-38., 23.));
+    let et = doc.add_atom("C", Point::new(38., 23.));
+    let end = doc.add_atom("C", Point::new(76., 2.));
+    let h = doc.add_atom("H", Point::new(6., 42.));
+    doc.add_bond(n, me, 1, "plain");
+    doc.add_bond(n, et, 1, "plain");
+    doc.add_bond(et, end, 1, "plain");
+    doc.add_bond(n, h, 1, "wedge");
+    // Frame rows deliberately differ from both atom and bond order.
+    let atoms = [et, h, n, end, me].map(Some);
+    let mut frame = Frame {
+        numbers: vec![6, 1, 7, 6, 6],
+        positions_angstrom: vec![
+            [1., -0.5, 0.],
+            [0., -1., 1.],
+            [0.; 3],
+            [2., 0., 0.],
+            [-1., -0.5, 0.],
+        ],
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: atoms.to_vec(),
+    };
+    for check in [stereo_changes, stereo_changes_strict] {
+        for (display, z) in [("wedge", 1.), ("hash", -1.)] {
+            doc.bonds[3].display = display.into();
+            frame.positions_angstrom[1][2] = z;
+            assert!(check(&doc, &atoms, &frame).unwrap().is_empty());
+            for (other, inverted) in [(-z, true), (0., false)] {
+                frame.positions_angstrom[1][2] = other;
+                assert_eq!(
+                    check(&doc, &atoms, &frame).unwrap(),
+                    [StereoChange::Centre { atom: n, inverted }]
+                );
+            }
+        }
+        doc.bonds[3].display = "wavy".into();
+        assert!(check(&doc, &atoms, &frame).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn stereo_check_reports_inverted_centre_and_flipped_double_bond() {
     let (mut doc, carbon, start) = wedged_halocarbon();
     assert!(
@@ -2397,6 +2546,38 @@ fn tetrahedral_stereo_ibuprofen_uses_frame_cip_and_retains_flat_targets() {
         tetrahedral_stereo(&defined, &ids, Some((&map, &frame))).unwrap(),
         expected
     );
+}
+
+#[test]
+fn conformer_stereo_matches_single_frame_checks_in_any_order() {
+    for defined in [false, true] {
+        let (doc, ids, frame) = ibuprofen_stereo(defined);
+        let map: Vec<_> = ids.iter().copied().map(Some).collect();
+        let before = doc.clone();
+        let check = conformer_stereo(&doc, &map);
+        let mut mirror = frame.clone();
+        let mut flat = frame.clone();
+        for xyz in &mut mirror.positions_angstrom {
+            xyz[0] = -xyz[0];
+        }
+        for xyz in &mut flat.positions_angstrom {
+            xyz[2] = 0.;
+        }
+        let mut incomplete = frame.clone();
+        incomplete.positions_angstrom.pop();
+        for geometry in [&frame, &mirror, &flat, &incomplete, &frame] {
+            assert_eq!(
+                check(geometry),
+                (
+                    stereo_changes(&doc, &map, geometry)
+                        .ok()
+                        .map(|changes| changes.is_empty()),
+                    tetrahedral_stereo(&doc, &ids, Some((&map, geometry))).ok(),
+                )
+            );
+        }
+        assert_eq!(doc, before);
+    }
 }
 
 #[test]

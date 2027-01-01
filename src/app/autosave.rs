@@ -1,9 +1,11 @@
 //! Ordered recovery operations. Only one worker may touch a tab's draft file.
-use super::{App, Message, document_tab::DocumentTab, document_tab::TabId};
+use super::{
+    App, Message, document_tab::DocumentTab, document_tab::TabId, studio3d::StudioDocument,
+};
 use iced::Task;
 use reshiki::{
     document::Document,
-    recovery::{Candidate, Recovery, Replacement, Source},
+    recovery::{Recovery, Replacement, Source},
 };
 use std::path::PathBuf;
 
@@ -82,11 +84,61 @@ pub(super) enum Work {
         document: Box<Document>,
         source: Option<PathBuf>,
         retire_candidate: Option<Source>,
-        studio3d_json: Option<String>,
+        studio: Option<Box<StudioDocument>>,
     },
     Clear,
 }
 
+// The editor captures a consistent snapshot. Encoding belongs to the draft
+// task, and an encoding error must never replace the draft with a blank tab.
+fn encode_studio(studio: Option<Box<StudioDocument>>) -> Result<Option<String>, String> {
+    studio
+        .map(|doc| serde_json::to_string(&doc))
+        .transpose()
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn execute(
+    path: PathBuf,
+    work: Work,
+) -> impl Future<Output = Result<Replacement, String>> {
+    // Capture the owner while scheduling, before the task can be delayed
+    // past destroy and a subsequent mount. A clear needs no worker slot.
+    let writes = crate::web::recovery_writes();
+    async move {
+        let recovery = Recovery { session: path };
+        let Work::Save {
+            document,
+            source,
+            retire_candidate,
+            studio,
+        } = work
+        else {
+            if writes.cancel.stopped() {
+                return Err("The editor stopped".into());
+            }
+            return recovery.clear().map(|()| Replacement::default());
+        };
+        let _turn = writes.turn.lock().await;
+        if writes.cancel.stopped() {
+            return Err("The editor stopped".into());
+        }
+        let bytes = reshiki::browser_render::native::draft(
+            *document,
+            source,
+            encode_studio(studio)?,
+            &writes.cancel,
+        )
+        .await?;
+        if writes.cancel.stopped() {
+            return Err("The editor stopped".into());
+        }
+        recovery.write_browser_draft(&bytes, retire_candidate.as_ref())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn execute(path: PathBuf, work: Work) -> Result<Replacement, String> {
     reshiki::task::spawn_blocking(move || {
         let recovery = Recovery { session: path };
@@ -95,7 +147,7 @@ pub(super) async fn execute(path: PathBuf, work: Work) -> Result<Replacement, St
                 document,
                 source,
                 retire_candidate,
-                studio3d_json,
+                studio,
             } => {
                 // Keep the original recovery candidate until its replacement
                 // is durably written. A failed save must never lose it.
@@ -103,7 +155,7 @@ pub(super) async fn execute(path: PathBuf, work: Work) -> Result<Replacement, St
                     &document,
                     source,
                     retire_candidate.as_ref(),
-                    studio3d_json.as_deref(),
+                    encode_studio(studio)?.as_deref(),
                 )
             }
             Work::Clear => recovery.clear().map(|()| Replacement::default()),
@@ -161,11 +213,16 @@ impl App {
 
     /// The autosave timer runs while some tab's draft is behind its drawing.
     pub(super) fn needs_draft(&self, tab: &DocumentTab) -> bool {
-        let dirty = self.edited(tab);
-        tab.recovery.is_some()
-            && !tab.autosave.pending()
-            && ((dirty && tab.autosaved_revision != Some(tab.revision))
-                || (!dirty && tab.autosaved_revision.is_some()))
+        if tab.recovery.is_none() || tab.autosave.pending() {
+            return false;
+        }
+        // Only the subscription asks about the foreground tab, after update.
+        // Share the tab strip's comparison of the drawing and its saved copy.
+        if self.shown_edited(tab) {
+            tab.autosaved_revision != Some(tab.revision)
+        } else {
+            tab.autosaved_revision.is_some()
+        }
     }
 
     pub(super) fn recover_candidate(&mut self, source: Source) {
@@ -254,7 +311,7 @@ impl App {
     /// Removes a closed tab's draft; a write still running for it finishes
     /// first, and its result, which finds no tab, starts the removal.
     pub(super) fn retire(&mut self, mut tab: DocumentTab) -> Task<Message> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         self.agent_forget_tab(tab.id);
         tab.detach_office();
         self.retire_assistant(tab.id);
@@ -334,8 +391,11 @@ impl App {
             if !self.dirty() || self.tab.autosaved_revision == Some(self.tab.revision) {
                 return None;
             }
-            let (source, studio3d_json) = if let Some(studio) = &self.tab.studio3d {
-                (studio.saved_path().cloned(), studio.to_recovery_json())
+            let (source, studio) = if let Some(studio) = &self.tab.studio3d {
+                (
+                    studio.saved_path().cloned(),
+                    Some(studio.recovery_snapshot()),
+                )
             } else {
                 (self.tab.path.clone(), None)
             };
@@ -348,7 +408,7 @@ impl App {
                 ),
                 source,
                 retire_candidate: self.tab.autosave.retire_candidate.clone(),
-                studio3d_json,
+                studio,
             }
         } else {
             return None;
@@ -434,32 +494,24 @@ impl App {
 
     /// Opens a recovery draft in a new tab, or in the tab in front if it is an
     /// unchanged empty Untitled drawing.
-    pub(super) fn restore_candidate(&mut self, candidate: Candidate) {
-        let original = candidate.source();
-        if let Some(json) = candidate.snapshot.studio3d_json.as_deref()
-            && self.restore_studio3d_candidate(
-                json,
-                candidate.snapshot.source.as_deref(),
-                original.clone(),
-            )
-        {
-            return;
-        }
+    pub(super) fn restore_drawing_candidate(
+        &mut self,
+        document: Document,
+        source: Option<&std::path::Path>,
+        original: Source,
+    ) {
         self.target_tab();
         let before = self.tab.doc.clone();
-        self.tab.doc = candidate.snapshot.document;
+        self.tab.doc = document;
         self.tab
             .doc
             .require_version(reshiki::document::EDITOR_BASELINE);
         self.sync_drawing_defaults();
         self.tab.styles.editor = None;
-        self.theme_library.editor = None;
+        self.theme_library.leave_editor();
         self.tab.path = None;
-        self.tab.untitled_name = candidate
-            .snapshot
-            .source
-            .as_ref()
-            .and_then(|path| path.file_stem())
+        self.tab.untitled_name = source
+            .and_then(std::path::Path::file_stem)
             .map(|name| format!("{} (recovered)", name.to_string_lossy()));
         self.tab.mark_saved(Document::default());
         self.begin_file_epoch();
@@ -467,6 +519,9 @@ impl App {
         self.tab.revision = self.tab.revision.wrapping_add(1);
         self.fit();
         self.tab.selected.clear();
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.recover_candidate(original);
     }
 }

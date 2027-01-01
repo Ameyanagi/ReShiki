@@ -745,6 +745,27 @@ fn solvent_picker_respects_manual_solvent_keywords() {
 }
 
 #[test]
+fn studio_coordinates_keep_their_source_in_the_drawing_and_export_title() {
+    use crate::app::studio3d::{Action as StudioAction, Preset};
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(StudioAction::OpenNewTab);
+    let _ = app.studio3d_action(StudioAction::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(StudioAction::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let bytes = app.tab.doc.file_json().unwrap();
+    let doc = reshiki::document::Document::from_json(&bytes).unwrap();
+    assert_eq!(
+        app.xtb_model_source(&doc.models[0]).label,
+        "3D Studio geometry"
+    );
+    send(&mut app, Action::Open);
+    let input = preview(&app).unwrap();
+    assert!(input.contains(", 3D Studio geometry (ReShiki)"), "{input}");
+    assert!(!input.contains("MMFF"));
+}
+
+#[test]
 fn opens_without_a_model_and_writes_once_the_model_is_generated() {
     let (mut app, atoms) = ethanol();
     send(&mut app, Action::Open);

@@ -2,6 +2,7 @@
 use super::*;
 use crate::app::models3d::thumbnail::raster_animation_frame;
 use iced::widget::{checkbox, column};
+pub(super) use reshiki::path_orbitals::export::orbital_reach;
 use reshiki::{
     canvas_theme::CanvasTheme,
     document::Point,
@@ -148,6 +149,7 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Format::Mp4 => "MP4",
         Format::Gif => "GIF",
+        Format::Apng | Format::PngFrames => preferred.title(),
     };
     let mut formats = vec![(
         preferred.extension(),
@@ -206,6 +208,7 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
             "GIF uses a transparent background and up to 256 colors per frame."
         }
         Format::Gif => "GIF uses up to 256 colors per frame.",
+        Format::Apng | Format::PngFrames => "",
     };
     rows.push(text(note).size(12).style(muted_text)).into()
 }
@@ -426,47 +429,6 @@ pub(super) fn prepare_artwork(
         prepared.geometry.insert(index, geometry);
     }
     Ok(prepared)
-}
-
-/// Match the 3D view's heavy-atom center, including the all-hydrogen fallback.
-pub(super) fn orbital_reach(
-    geometry: &reshiki::graphics::EnergyProfileGeometry,
-    meshes: &[reshiki::models3d::surface::mesh::Mesh; 2],
-) -> Result<f32, String> {
-    let numbers = &geometry.frame.numbers;
-    let positions = &geometry.frame.positions_angstrom;
-    if numbers.len() != positions.len() || positions.is_empty() {
-        return Err("Invalid orbital-path geometry.".into());
-    }
-    let heavy = numbers.iter().any(|&number| number != 1);
-    let count = numbers
-        .iter()
-        .filter(|&&number| !heavy || number != 1)
-        .count() as f32;
-    let center = numbers
-        .iter()
-        .zip(positions)
-        .filter(|(number, _)| !heavy || **number != 1)
-        .fold([0.; 3], |[cx, cy, cz], (_, point)| {
-            let [x, y, z] = point.map(|v| v as f32 / count);
-            [cx + x, cy + y, cz + z]
-        });
-    meshes
-        .iter()
-        .flat_map(|mesh| &mesh.positions)
-        .try_fold(0_f32, |reach, point| {
-            let distance = point
-                .iter()
-                .zip(center)
-                .map(|(&a, b)| (a - b).powi(2))
-                .sum::<f32>()
-                .sqrt();
-            if distance.is_finite() {
-                Ok(reach.max(distance))
-            } else {
-                Err("The orbital surface has invalid coordinates.".into())
-            }
-        })
 }
 
 #[allow(clippy::too_many_arguments)]

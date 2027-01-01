@@ -1,7 +1,7 @@
 //! Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 use super::{
-    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, is_metal_element, len3,
-    pair_bond_cutoff, sub3,
+    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, cross3, dot3, is_metal_element,
+    len3, pair_bond_cutoff, sub3,
 };
 use std::borrow::Cow;
 
@@ -50,6 +50,18 @@ pub(super) struct BondedNeighbor {
     pub image: [i8; 3],
     pub order: u8,
     pub valence_units: u32,
+}
+
+impl BondedNeighbor {
+    pub(super) fn direct(index: usize, delta: [f64; 3], order: u8, second: bool) -> Self {
+        Self {
+            index,
+            delta,
+            image: [0; 3],
+            order,
+            valence_units: reshiki::bonds::valence_units(order, second),
+        }
+    }
 }
 
 impl Structure {
@@ -109,11 +121,8 @@ impl Structure {
                     delta = add3(delta, cell.cartesian(offset.map(f64::from)));
                 }
                 neighbors.push(BondedNeighbor {
-                    index: to,
-                    delta,
                     image: offset,
-                    order,
-                    valence_units: reshiki::bonds::valence_units(order, second),
+                    ..BondedNeighbor::direct(to, delta, order, second)
                 });
             }
         };
@@ -231,12 +240,98 @@ impl Structure {
         (direct, crossings)
     }
 
+    pub(super) fn resolve_drawing_seeds(&mut self, origins: &[Option<[f64; 3]>]) {
+        if self.cell.is_some() {
+            return;
+        }
+        let graph = self.adjacency();
+        for (i, neighbors) in graph.into_iter().enumerate() {
+            let Some(site) = self.atoms.get(i) else {
+                continue;
+            };
+            if !site.resolvable_drawing_seed() || !matches!(neighbors.len(), 3 | 4) {
+                continue;
+            }
+            let Some(origin) = origins.get(i).copied().flatten() else {
+                continue;
+            };
+            let mut local = Vec::with_capacity(neighbors.len());
+            let mut vectors = Vec::with_capacity(neighbors.len());
+            for j in neighbors {
+                let Some(neighbor) = self.atoms.get(j) else {
+                    continue;
+                };
+                let v = sub3(neighbor.xyz, site.xyz);
+                vectors.push(v);
+                if let Some(p) = origins.get(j).copied().flatten() {
+                    local.push((sub3(p, origin), v));
+                }
+            }
+            // Synthetic hydrogen positions cannot resolve a methylene.
+            let [(a, x), (b, y), (c, z), ..] = local.as_slice() else {
+                continue;
+            };
+            // A regular tetrahedron gives 0.77. For a drawing's ±0.04 Å
+            // depths and bonds ≥ 0.6 Å the determinant is at most 0.4.
+            let volume = |u, v, w| dot3(cross3(u, v), w) / (len3(u) * len3(v) * len3(w));
+            let spatial = match *vectors.as_slice() {
+                [a, b, c] => volume(a, b, c).abs() > 0.4,
+                [a, b, c, d] => {
+                    let faces = [
+                        volume(a, b, c),
+                        volume(a, d, b),
+                        volume(a, c, d),
+                        volume(b, d, c),
+                    ];
+                    faces.iter().all(|&v| v > 0.4) || faces.iter().all(|&v| v < -0.4)
+                }
+                _ => false,
+            };
+            // Distances and orientation survive proper rigid motions. Allow
+            // for f32 rounding when the calculation translates the model.
+            let tolerance = 1e-4 + 4. * f64::from(f32::EPSILON) * len3(origin).max(len3(site.xyz));
+            if spatial
+                && (dot3(cross3(*a, *b), *c) * dot3(cross3(*x, *y), *z) < 0.
+                    || local.iter().enumerate().any(|(j, &(u, v))| {
+                        (len3(u) - len3(v)).abs() > tolerance
+                            || local.iter().take(j).any(|&(p, q)| {
+                                (len3(sub3(u, p)) - len3(sub3(v, q))).abs() > tolerance
+                            })
+                    }))
+                && let Some(site) = self.atoms.get_mut(i)
+            {
+                site.clear_resolved_drawing_seed();
+            }
+        }
+    }
+
     pub(in super::super) fn apply_frame(
         &mut self,
         coords: &[[f64; 3]],
         frame_cell: Option<Lattice>,
     ) {
         let cell = frame_cell.or(self.cell);
+        let seed_origins = (cell.is_none()
+            && self.atoms.iter().any(|atom| atom.resolvable_drawing_seed()))
+        .then(|| {
+            self.atoms
+                .iter()
+                .map(|atom| {
+                    if let Some((_, p)) = atom.drawing_input {
+                        Some(p.map(f64::from))
+                    } else if atom.drawing_seed()
+                        || atom.source.is_some()
+                        || atom.was_drawn_hydrogen
+                        || atom.element != "H"
+                        || atom.isotope.is_some()
+                    {
+                        Some(atom.xyz)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
         if let Some(lat) = cell
             && self.crossings.is_some()
         {
@@ -249,6 +344,9 @@ impl Structure {
             atom.xyz = xyz;
         }
         self.cell = cell;
+        if let Some(origins) = seed_origins {
+            self.resolve_drawing_seeds(&origins);
+        }
     }
 
     /// Wrap into the current or a reduced basis. When just one endpoint
@@ -268,6 +366,30 @@ impl Structure {
         }
         if old == cell && shifts.iter().all(|&shift| shift == [0.; 3]) {
             return Ok(());
+        }
+        // Copy and rotation unwrap each bonded fragment relative to its first
+        // site. All those anchors must shift together, even for a mixture of
+        // molecules and isolated atoms. Ignore bonds to the substrate.
+        let mut marked = self
+            .atoms
+            .iter()
+            .zip(&shifts)
+            .filter_map(|(atom, shift)| atom.adsorbate.then_some(shift));
+        if let Some(first) = marked.next()
+            && marked.any(|shift| shift != first)
+        {
+            let adsorbate = |i: usize| self.atoms.get(i).is_some_and(|atom| atom.adsorbate);
+            for component in self.rotation_components(adsorbate) {
+                if let Some(&(root, _)) = component.sites.first()
+                    && adsorbate(root)
+                    && shifts.get(root) != Some(first)
+                {
+                    return Err(
+                        "Wrap skipped to keep unbonded adsorbate fragments together. Move the group inside the cell first."
+                            .into(),
+                    );
+                }
+            }
         }
         if self.crossings.is_some() {
             let (direct, crossings) = self.shifted_bonds(|bond, image| {
@@ -351,6 +473,51 @@ impl Structure {
             self.bonds = direct;
             self.crossings = Some(images);
         }
+    }
+
+    /// Follow the same inferred boundary bonds as the viewport, without
+    /// committing them to the document just to inspect a ligand.
+    pub(in super::super) fn with_displayed_bonds(&self) -> Cow<'_, Self> {
+        if self.cell.is_some() && self.crossings.is_none() {
+            let mut structure = self.clone();
+            structure.store_periodic_bonds();
+            Cow::Owned(structure)
+        } else {
+            Cow::Borrowed(self)
+        }
+    }
+
+    /// Unwrap the finite component around a displayed site for steric
+    /// analysis. Keep the site's current image and the document atom IDs.
+    /// Call on the displayed bond graph. In molecule mode disconnected
+    /// fragments already have their intended relative coordinates.
+    pub(in super::super) fn complex_positions(
+        &self,
+        anchor: usize,
+    ) -> Result<Vec<Option<[f64; 3]>>, &'static str> {
+        let Some(cell) = self.cell else {
+            return Ok(self.atoms.iter().map(|atom| Some(atom.xyz)).collect());
+        };
+        for component in self.stored_components() {
+            let Some(&(_, reference)) = component.sites.iter().find(|&&(i, _)| i == anchor) else {
+                continue;
+            };
+            if component.extended {
+                return Err(
+                    "Isolate a finite complex before measuring angles in a periodic network.",
+                );
+            }
+            let mut positions = vec![None; self.atoms.len()];
+            for (i, shift) in component.sites {
+                if let (Some(site), Some(atom)) = (positions.get_mut(i), self.atoms.get(i)) {
+                    let offset =
+                        cell.cartesian(sub3(shift.map(f64::from), reference.map(f64::from)));
+                    *site = Some(add3(atom.xyz, offset));
+                }
+            }
+            return Ok(positions);
+        }
+        Err("Choose an atom in a finite molecule.")
     }
 
     fn stored_components(&self) -> impl Iterator<Item = reshiki::materials3d::PeriodicComponent> {
@@ -446,7 +613,7 @@ impl Structure {
     }
 
     /// Reduce the lattice once for all the pairs in this frame.
-    fn nearest_image_search(cell: Lattice) -> impl Fn([f64; 3], [f64; 3]) -> [i8; 3] {
+    pub(super) fn nearest_image_search(cell: Lattice) -> impl Fn([f64; 3], [f64; 3]) -> [i8; 3] {
         let minimum = reshiki::materials3d::minimum_image_search(Some(cell.vectors));
         move |a, b| {
             let direct = sub3(b, a);

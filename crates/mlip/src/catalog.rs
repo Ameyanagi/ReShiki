@@ -78,7 +78,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         periodic_capable: true,
         conservative: true,
         compact_fp16: false,
-        domain_note: "Periodic crystals, slabs & surfaces (OMat24) · Neutral closed-shell",
+        domain_note: "Neutral crystals, slabs and clusters · Spin-independent",
         license: "Apache-2.0",
     },
 ];
@@ -103,6 +103,12 @@ impl CatalogEntry {
 
 pub fn find_catalog(id: &str) -> Option<&'static CatalogEntry> {
     CATALOG.iter().find(|entry| entry.id == id)
+}
+
+/// An imported checkpoint can share the catalog filename without sharing its weights.
+pub fn is_omat_checkpoint(sha256: &str) -> bool {
+    find_catalog("orb-v3-conservative-20-omat")
+        .is_some_and(|entry| entry.sha256.eq_ignore_ascii_case(sha256))
 }
 
 /// Platform app-data directory for downloaded MLIP weights (never inside the app bundle).

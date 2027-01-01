@@ -1,14 +1,21 @@
 ---
-title: Install ReShiki
-description: Download ReShiki and open your first drawing.
+title: Install ReShiki · Stable and Nightly downloads
+description: Download Full ReShiki or ReShiki Lite and open your first drawing.
 ---
 
 import DesktopDownloads from "../../../components/DesktopDownloads.astro";
 import Screenshot from "../../../components/Screenshot.astro";
 
-Use the **desktop app** for xTB and OrbMol calculations, printing, the assistant and Office integration. The installer includes xTB. Download [OrbMol model weights](/guide/calculation-mlip/#choose-a-model) separately in the app. You don’t need Python, RDKit or uv. [Try drawing in the browser](#try-it-in-your-browser) if you’d like to start without an installation.
+Choose **Full ReShiki** for calculations, 3D editing, GitHub and the assistant, or **ReShiki Lite** for a smaller 2D desktop app. Neither requires Python, RDKit or uv. [Try drawing in the browser](#try-it-in-your-browser) to start without installing.
+
+| Edition          | What you get                                                                                                                                                                            | Get it                                                    |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **Full ReShiki** | 2D drawing, xTB (included), [OrbMol weights](/guide/calculation-mlip/#choose-a-model) in the app, 3D Studio, printing, Office, GitHub and the assistant. Installers and in-app updates. | [Full](#1-download-and-open) · [Nightly](#nightly-builds) |
+| **ReShiki Lite** | Standalone 2D desktop app with offline chemical names, printing and exports. Opens saved 3D models and results from `.rsk` files. Portable archives and manual updates.                 | [Lite](#reshiki-lite)                                     |
 
 ## 1. Download and open
+
+These are the stable **Full ReShiki** downloads, best for everyday work. For a smaller 2D desktop app, see [ReShiki Lite](#reshiki-lite). To try upcoming features, [download Nightly](#nightly-builds).
 
 Apple Silicon and Intel Macs require macOS 14 or later. Windows requires Windows 10/11 on x64 or Windows 11 on ARM64. Linux builds target Ubuntu 22.04+ on x64 and 24.04+ on ARM.
 
@@ -17,6 +24,51 @@ Apple Silicon and Intel Macs require macOS 14 or later. Windows requires Windows
 **Which processor do I have?** On macOS, open **Apple menu → About This Mac**. An Apple M-series chip means Apple Silicon. On Windows, see **Settings → System → About → System type**. On Linux, run `uname -m`. Choose x64 for `x86_64` or ARM64 for `aarch64`.
 
 [All downloads and SHA-256 checksums](https://github.com/Ameyanagi/ReShiki/releases/latest) · [Windows setup help](#windows-setup) · [File compatibility](#file-compatibility)
+
+### ReShiki Lite
+
+Download **ReShiki Lite** on its own for 2D drawing. You don’t need to install Full ReShiki. Lite ships as a stable portable archive for macOS (Apple Silicon and Intel), Windows (x64 and ARM64) and Linux (x64 and ARM64), with no installer or Nightly build.
+
+[Download ReShiki Lite from the latest stable release →](https://github.com/Ameyanagi/ReShiki/releases/latest#reshiki-lite-downloads)
+
+- **macOS** — Extract the ZIP and move **ReShiki Lite.app** to **Applications**, or open it from the extracted folder. macOS archives are signed and notarized.
+- **Windows** — Extract the ZIP into a folder, keep its contents together and run `reshiki-lite.exe`.
+- **Linux** — Extract the `.tar.gz` archive, keep its contents together, open a terminal in the extracted folder and run `./reshiki-lite`.
+- **Manual updates** — Lite does not check for, download or install updates. Click **ReShiki Lite** at the top left, choose **Download Lite ↗** in **About ReShiki Lite** and download the archive for your computer. Quit Lite, extract the new archive and replace **ReShiki Lite.app** on macOS or the whole folder on Windows and Linux.
+
+Lite keeps its own settings and recovery drafts. To run calculations or edit a 3D model later, save your `.rsk` file and search for **Open in Full ReShiki**. See [ReShiki Lite](/developer/settings/#reshiki-lite).
+
+### Nightly builds
+
+Try new features and fixes before the next stable release. Nightly builds ship **Full ReShiki** only and come from the latest development code, so expect some bugs.
+
+<DesktopDownloads channel="nightly" />
+
+- **Keep Stable:** Installers replace your current ReShiki. To keep both, download the ZIP or tar.gz archive, extract it into a separate folder and keep its contents together.
+- **Work on copies:** Drawings that use new features may not open in Stable. Keep a copy of any drawing you need there.
+- **Intel Macs:** Nightly isn't available. Use the [stable download](#1-download-and-open).
+- **Signing:** Mac builds are signed and notarized. Windows and Linux builds are unsigned, so check the SHA-256 checksum before you open them. See the [code signing policy](/developer/code-signing-policy/).
+
+[See what's changed since Stable](/developer/changes-unreleased/) · [Report a problem](https://github.com/Ameyanagi/ReShiki/issues/new?template=bug_report.yml)
+
+For a newer build, refresh this page and download again. If you already have ReShiki, you can [switch to the Nightly channel](#updates) in Settings.
+
+### Homebrew on macOS
+
+Install stable **Full ReShiki** and the `reshiki` command together on Apple Silicon or Intel.
+Homebrew chooses the disk image for your Mac.
+
+```sh
+brew install --cask ameyanagi/tap/reshiki
+```
+
+If Homebrew asks for trust, run `brew tap ameyanagi/tap`, review the
+[ReShiki cask](https://github.com/Ameyanagi/homebrew-tap/blob/main/Casks/reshiki.rb),
+then run `brew trust --cask ameyanagi/tap/reshiki` and repeat the install command.
+
+Open ReShiki from Applications. In Terminal, `reshiki --cli info` reports the
+installed version. To remove the app and command while keeping your settings
+and recovery drafts, quit ReShiki and run `brew uninstall --cask ameyanagi/tap/reshiki`.
 
 ## 2. Start drawing
 
@@ -27,20 +79,19 @@ Apple Silicon and Intel Macs require macOS 14 or later. Windows requires Windows
   alt="ReShiki opens on a blank canvas with drawing tools and the Properties panel."
 />
 
-New drawings start with a blank canvas. Drag the inspector's left edge to resize it. In a narrow window the inspector opens over the drawing. Drawing, imports, molecular properties, and chemistry checks work offline from the first launch. The optional assistant needs a Codex connection and internet access. Follow [Set up Codex](/guide/assistant-setup/) to install it, sign in, and learn how the assistant uses it.
+New drawings start with a blank canvas. Drag the inspector's left edge to resize it. In a narrow window the inspector opens over the drawing. Drawing, imports, molecular properties, and chemistry checks work offline from the first launch. To use the optional assistant, [connect Codex or a local server](/guide/assistant-setup/).
 
 ## Try it in your browser
 
 [Open the browser preview](/demo/) to try ReShiki without installing it.
-Drawing runs in the browser, and your files stay on your computer. The editor's
-JavaScript and WebAssembly have an estimated first download of 9 MB compressed
-(gzip -9). The naming worker loads on demand; Japanese, Korean or Chinese text
-may also download a font from jsDelivr; see the
+Drawing runs in the browser, and your files stay on your computer. The start
+screen shows the estimated download size. Japanese, Korean or Chinese text may
+also download a font from jsDelivr; see the
 [privacy policy](/developer/privacy-policy/#website-and-external-links).
 
 Here’s what to expect in the browser.
 
-- Local naming, NMR prediction and force-field 3D models work. The page pauses while it builds a model.
+- Local naming, NMR prediction and force-field 3D models work.
 - For xTB or machine learning calculations, ORCA `.gbw` files, the assistant, printing, and Office or LibreOffice integration, use the [desktop app](#1-download-and-open).
 - Copy puts a picture and SMILES on the clipboard, and Paste takes ReShiki
   drawings, chemical text and pictures, but not PDF, CDX or ChemDraw's own
@@ -48,7 +99,7 @@ Here’s what to expect in the browser.
   templates and recovery drafts stay in the browser's storage for this site.
 - Shortcuts are the desktop app's, with ⌘ on a Mac, except New, Close tab and
   switching tabs, which the browser keeps: use Alt+N, Alt+W and Alt+] / Alt+[
-  (⌃N, ⌃W and ⌃] / ⌃[ on a Mac). Long cleanups or imports pause the page.
+  (⌃N, ⌃W and ⌃] / ⌃[ on a Mac).
 
 ## Installation help
 
@@ -63,35 +114,25 @@ Open your existing `.reshiki` and `.moruno` drawings normally. Templates, assist
 
 ### File compatibility
 
-ReShiki 0.18.0 opens older drawings. If you share a drawing with someone on an older release,
-check the [file compatibility table](/developer/changes-0.18/#file-compatibility)
+ReShiki 0.19.0 opens older drawings. Full ReShiki and ReShiki Lite open and save the same `.rsk` files. If you share a drawing with someone on an older release,
+check the [file compatibility table](/developer/changes-0.19/#file-compatibility)
 and keep a copy saved by that release.
-
-## Nightly builds
-
-Nightly builds are optional prereleases for testing upcoming changes from `main`. For everyday work, use the [latest stable release](https://github.com/Ameyanagi/ReShiki/releases/latest).
-
-To try a nightly, open [GitHub Releases](https://github.com/Ameyanagi/ReShiki/releases), choose a release named **Nightly** with the **Pre-release** label, and use its operating-system and architecture download table. New nightlies include macOS DMG/ZIP downloads for Apple Silicon, Windows setup/ZIP downloads and Linux tar.gz archives, signed as the [code signing policy](/developer/code-signing-policy/) describes.
-
-Installers replace the existing ReShiki installation. To retain Stable, choose a portable archive and extract it into a separate folder, keeping its contents together. Use copies of drawings when testing. Older nightlies may offer only unsigned portable archives; the release notes identify the available packages.
-
-Nightly builds are not made for Intel Macs. On an Intel Mac, use the stable release.
-
-The all-releases page includes stable releases and nightlies; a newer nightly can appear above stable. The **Latest** label and the stable download links identify the stable release.
 
 ## Updates
 
-Click **ReShiki** at the top left to see your version and channel. Select **Check now** to look for a new release.
+ReShiki Lite updates manually and does not check for updates. Follow the [ReShiki Lite update steps](#reshiki-lite).
+
+In **Full ReShiki**, click **ReShiki** at the top left to see your version and channel. Select **Check now** to look for a new release.
 
 <Screenshot
   src="/manual/updates.webp"
   alt="About ReShiki shows Version 0.18.0 · Stable, Check now and Update settings…"
 />
 
-Choose **Update settings…** or open **Settings → Updates**. Set **Channel** to **Stable** (the default) or **Nightly**. ReShiki checks once a day unless you turn off **Check for updates automatically**. Changing channels starts a fresh check without turning automatic checks back on.
+In **Full ReShiki**, choose **Update settings…** or open **Settings → Updates**. Set **Channel** to **Stable** (the default) or **Nightly**. Full ReShiki checks once a day unless you turn off **Check for updates automatically**. Changing channels starts a fresh check without turning automatic checks back on.
 
 - **Stable** — Save your drawings, then choose **Update and restart**. ReShiki checks the download and reopens your saved tabs after installation. Automatic checks never install an update without your click.
-- **Nightly** — Choose **Download nightly ↗**, then install the download manually. On an Intel Mac, choose **Stable**. [See nightly options](#nightly-builds).
+- **Nightly** — Choose **Download nightly ↗**, then install the download manually. On an Intel Mac, choose **Stable**. [Before you install Nightly](#nightly-builds).
 - **Switch channels** — You can return to Stable even when its version number is lower. Within a channel, ReShiki offers only newer versions.
 
 If a download or verification fails, the running app stays in place. **Release notes** opens the release page with checksums and alternative downloads.
@@ -132,6 +173,8 @@ ReShiki keeps its settings, templates, recovery drafts, GitHub working copies
 and update downloads in one folder: `~/.reshiki/` on macOS and Linux, and
 `%LOCALAPPDATA%\reshiki\ReShiki\data\` on Windows. Click **ReShiki** at the top
 left to see it in **About ReShiki**; **Open** shows it in your file manager.
+ReShiki Lite uses a separate folder (`~/.reshiki-lite/` on macOS and Linux, or
+its own folder on Windows), shown in **About ReShiki Lite**.
 
 What GitHub sent, so a repository opens again without downloading it, is
 kept in `cache/github/` in that folder on macOS and Linux, and in

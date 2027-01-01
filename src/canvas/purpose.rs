@@ -186,6 +186,20 @@ fn conditions(doc: &Document, reaction: &Reaction, arrow: &Arrow) -> Vec<u64> {
         .collect()
 }
 
+fn preview_label_position((lo, hi): (Point, Point), text: &str, obstacles: &[Rectangle]) -> Point {
+    let mut at = Point::new((lo.x + hi.x) / 2., hi.y + 4.);
+    if !obstacles.is_empty() {
+        let width = crate::app::text_width(text, 11.);
+        for obstacle in obstacles {
+            let label = Rectangle::new(Point::new(at.x - width / 2., at.y), Size::new(width, 14.));
+            if label.intersects(obstacle) {
+                at.y = obstacle.y + obstacle.height + 2.;
+            }
+        }
+    }
+    at
+}
+
 /// Outline what takes part in a reaction, with each part's role.
 pub(super) fn draw_preview(
     doc: &Document,
@@ -203,32 +217,23 @@ pub(super) fn draw_preview(
         };
         for participant in reaction.participants(role) {
             if let Some(area) = bounds(doc, &index, &participant.atoms, None, &[]) {
-                let (lo, hi) = outline(frame, camera, paper, area, overlay::ACCENT, 1.6);
-                caption(
-                    frame,
-                    name,
-                    Point::new((lo.x + hi.x) / 2., hi.y + 4.),
-                    overlay::ACCENT_STRONG,
-                    true,
-                );
+                let rect = outline(frame, camera, paper, area, overlay::ACCENT, 1.6);
+                let at = preview_label_position(rect, name, frame.overlay_obstacles());
+                caption(frame, name, at, overlay::ACCENT_STRONG, true);
             }
         }
     }
     let arrow = doc.arrows.iter().find(|a| a.id == reaction.arrow);
     let conditions = arrow.map_or_else(Vec::new, |arrow| conditions(doc, reaction, arrow));
     if let Some(area) = bounds(doc, &index, &[], arrow, &conditions) {
-        let (lo, hi) = outline(frame, camera, paper, area, overlay::ACCENT, 1.6);
-        caption(
-            frame,
-            if conditions.is_empty() {
-                "arrow"
-            } else {
-                "conditions"
-            },
-            Point::new((lo.x + hi.x) / 2., hi.y + 4.),
-            overlay::ACCENT_STRONG,
-            true,
-        );
+        let rect = outline(frame, camera, paper, area, overlay::ACCENT, 1.6);
+        let name = if conditions.is_empty() {
+            "arrow"
+        } else {
+            "conditions"
+        };
+        let at = preview_label_position(rect, name, frame.overlay_obstacles());
+        caption(frame, name, at, overlay::ACCENT_STRONG, true);
     }
 }
 
@@ -236,6 +241,25 @@ pub(super) fn draw_preview(
 mod tests {
     use super::*;
     use reshiki::document::Annotation;
+
+    #[test]
+    fn reaction_tags_clear_selection_handles_without_shifting_other_labels() {
+        // A shallow arrow between two ethene reactants and a taller product.
+        let bottom = Rectangle::new(Point::new(166., 446.), Size::new(761., 8.));
+        let tag = |x: f32, y: f32, text: &str| {
+            preview_label_position(
+                (Point::new(x - 60., 350.), Point::new(x + 60., y)),
+                text,
+                &[bottom],
+            )
+        };
+        for text in ["arrow", "conditions", "reactant"] {
+            assert!(tag(615., 442., text).y > bottom.y + bottom.height);
+        }
+        assert_eq!(tag(875., 471., "product"), Point::new(875., 475.));
+        assert_eq!(tag(60., 442., "reagent"), Point::new(60., 446.));
+        assert_eq!(tag(220., 415., "reactant"), Point::new(220., 419.));
+    }
 
     #[test]
     fn only_texts_along_the_arrow_are_conditions() {
@@ -258,6 +282,7 @@ mod tests {
             (5, 0.5 * bond, 4. * bond, "cat."),
         ] {
             doc.annotations.push(Annotation {
+                background: None,
                 angle: 0.,
                 id,
                 position: World::new(x, y),

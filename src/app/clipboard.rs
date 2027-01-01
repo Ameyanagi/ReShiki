@@ -519,6 +519,17 @@ impl App {
         self.tab.xtb.orbitals.save_snapshot(snapshot)
     }
 
+    /// What Cut removes: the selection with its arrow labels and shape texts.
+    /// A Cp line stands for its ring, substituents and metal, as in Copy.
+    fn cut_ids(&self) -> Vec<u64> {
+        let line = reshiki::scene::ring_line_atoms(&self.tab.doc, &self.tab.selected);
+        let ids = line.as_deref().unwrap_or(&self.tab.selected);
+        reshiki::shape_text::with_texts(
+            &self.tab.doc,
+            &reshiki::arrow_labels::with_labels(&self.tab.doc, ids),
+        )
+    }
+
     fn copy_objects(
         &mut self,
         action: CopyAction,
@@ -541,10 +552,7 @@ impl App {
         }
         let snapshot = self.native_copy_snapshot();
         let cut_ids = if action == CopyAction::Cut {
-            reshiki::shape_text::with_texts(
-                &self.tab.doc,
-                &reshiki::arrow_labels::with_labels(&self.tab.doc, &self.tab.selected),
-            )
+            self.cut_ids()
         } else {
             vec![]
         };
@@ -601,14 +609,32 @@ impl App {
         self.error = false;
         self.status = "Reading clipboard…".into();
         let (epoch, revision) = (self.tab.file_epoch, self.tab.revision);
+        let options = reshiki::chemistry::document::DrawingOptions {
+            dative_arrows: self.appearance.dative_arrows,
+            ..Default::default()
+        };
         Task::perform(
-            reshiki::clipboard::paste_with_warnings(self.engine.clone(), image_only),
+            reshiki::clipboard::paste_with_options(self.engine.clone(), image_only, options),
             move |result| Message::ClipboardRead {
                 epoch,
                 revision,
                 result: Box::new(result),
             },
         )
+    }
+
+    fn finish_cut(&mut self, ids: &[u64]) -> &'static str {
+        let before = self.tab.doc.clone();
+        let results = before.science.results.len();
+        self.tab.doc.delete(ids);
+        self.tab.selected.retain(|id| !ids.contains(id));
+        self.changed(before);
+        // Reconciliation removes results after their last linked atom is gone.
+        if self.tab.doc.science.results.len() < results {
+            "Selection cut · Calculation results removed from drawing · Undo to restore"
+        } else {
+            "Selection cut"
+        }
     }
 
     pub(super) fn clipboard_written(
@@ -638,20 +664,15 @@ impl App {
         };
         let cut = !cut_ids.is_empty();
         let stale_cut = cut && (epoch != self.tab.file_epoch || revision != self.tab.revision);
-        if cut && !stale_cut {
-            let before = self.tab.doc.clone();
-            self.tab.doc.delete(&cut_ids);
-            self.tab.selected.retain(|id| !cut_ids.contains(id));
-            self.changed(before);
+        let action = if stale_cut {
+            "Drawing changed · Cut canceled · Previous selection copied".to_owned()
+        } else if cut {
+            let status = self.finish_cut(&cut_ids);
             self.sync_typography();
             self.sync_graphics();
             self.sync_arrows();
             self.sync_bonds();
-        }
-        let action = if stale_cut {
-            "Drawing changed · Cut canceled · Previous selection copied".to_owned()
-        } else if cut {
-            "Selection cut".to_owned()
+            status.to_owned()
         } else if publication {
             format!("Publication copy · {scope} · Pictures only")
         } else if outcome.image_only {
@@ -833,6 +854,12 @@ impl App {
             }
             return self.copy_native(cut, false, None);
         }
+        self.copy_native_text(cut)
+    }
+
+    /// Copy or Cut as plain text that only ReShiki reads, where no native
+    /// clipboard is available.
+    fn copy_native_text(&mut self, cut: bool) -> Task<Message> {
         if self.tab.selected.is_empty() {
             self.status = "Select objects to copy".into();
             return Task::none();
@@ -842,18 +869,9 @@ impl App {
             return Task::none();
         };
         let text = format!("{}{json}", editing::CLIPBOARD_PREFIX);
-        if cut {
-            let before = self.tab.doc.clone();
-            let ids = reshiki::shape_text::with_texts(
-                &self.tab.doc,
-                &reshiki::arrow_labels::with_labels(&self.tab.doc, &self.tab.selected),
-            );
-            self.tab.doc.delete(&ids);
-            self.tab.selected.clear();
-            self.changed(before);
-        }
         self.status = if cut {
-            "Selection cut"
+            let ids = self.cut_ids();
+            self.finish_cut(&ids)
         } else {
             "Selection copied"
         }

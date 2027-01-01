@@ -1,4 +1,4 @@
-use reshiki_io::{engine::LocalEngine, export, formats};
+use reshiki_io::{engine::LocalEngine, export, formats, payload};
 use reshiki_model::{document::Document, scene, style::DrawingStyle};
 
 use crate::{bitmap_budget::BitmapBudget, styles};
@@ -9,6 +9,7 @@ pub struct Options<'a> {
     height: Option<u32>,
     dpi: Option<f64>,
     outline_svg: bool,
+    editable: bool,
 }
 
 impl<'a> Options<'a> {
@@ -18,6 +19,7 @@ impl<'a> Options<'a> {
         height: Option<u32>,
         dpi: Option<f64>,
         svg_text: &str,
+        editable: bool,
     ) -> Result<Self, String> {
         let outline_svg = match svg_text {
             "outline" => true,
@@ -39,6 +41,7 @@ impl<'a> Options<'a> {
             height,
             dpi,
             outline_svg,
+            editable,
         })
     }
 
@@ -91,6 +94,12 @@ async fn document_inner(
         return formats::write_with_engine(doc, format, &engine).await;
     }
     let (doc, _) = export::figure_document(&engine, doc).await?;
+    let doc = doc.current();
+    let drawing = if options.editable {
+        payload::for_picture(&doc)?
+    } else {
+        None
+    };
     // SVG and PDF stroke plain bonds, so editors restyle their widths.
     let primitives = if format == "png" {
         scene::primitives(&doc)
@@ -98,43 +107,49 @@ async fn document_inner(
         scene::vector_primitives(&doc)
     };
     let svg = scene::svg_of(&doc, primitives, Some(doc.canvas_theme.background()));
-    // Keep physical style dimensions intact unless a box was requested.
-    if format == "svg" && options.width.is_none() && options.height.is_none() {
-        return if options.outline_svg {
-            export::outlined_svg(svg)
+    let bytes = if format == "png" {
+        let dpi = options.dpi.unwrap_or(f64::from(doc.drawing_style.png_dpi));
+        png(svg, dpi, options, bitmap_budget)?
+    } else {
+        // Fit before outlining SVG text or writing the PDF's XMP metadata.
+        let mut svg = svg;
+        if options.width.is_some() || options.height.is_some() {
+            let size = export::parse_svg(svg.clone())?.size();
+            let width = f64::from(size.width());
+            let height = f64::from(size.height());
+            if let Some(scale) = options.fit(width, height) {
+                svg = format!(
+                    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {width} {height}\">{svg}</svg>",
+                    width * scale,
+                    height * scale
+                );
+            }
+        }
+        if format == "pdf" {
+            return export::single_pdf(&export::parse_svg(svg)?, drawing.as_deref());
+        }
+        if options.outline_svg {
+            export::outlined_svg(svg)?
         } else {
-            Ok(svg.into_bytes())
-        };
+            svg.into_bytes()
+        }
+    };
+    match drawing {
+        Some(data) => payload::embed(format, bytes, &data),
+        None => Ok(bytes),
     }
-    let tree = export::parse_svg(svg.clone())?;
+}
+
+fn png(
+    svg: String,
+    dpi: f64,
+    options: &Options<'_>,
+    bitmap_budget: Option<&BitmapBudget>,
+) -> Result<Vec<u8>, String> {
+    let tree = export::parse_svg(svg)?;
     let width = f64::from(tree.size().width());
     let height = f64::from(tree.size().height());
     let fit = options.fit(width, height);
-    if matches!(format, "svg" | "pdf") {
-        let svg = if let Some(scale) = fit {
-            format!(
-                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {width} {height}\">{svg}</svg>",
-                width * scale,
-                height * scale
-            )
-        } else {
-            svg
-        };
-        if format == "svg" {
-            return if options.outline_svg {
-                export::outlined_svg(svg)
-            } else {
-                Ok(svg.into_bytes())
-            };
-        }
-        return svg2pdf::to_pdf(
-            &export::parse_svg(svg)?,
-            svg2pdf::ConversionOptions::default(),
-            svg2pdf::PageOptions { dpi: 96. },
-        )
-        .map_err(|error| error.to_string());
-    }
-    let dpi = options.dpi.unwrap_or(f64::from(doc.drawing_style.png_dpi));
     let scale = fit.unwrap_or(dpi / 96.);
     let w = ((width * scale).ceil().max(1.) as u32).min(options.width.unwrap_or(u32::MAX));
     let h = ((height * scale).ceil().max(1.) as u32).min(options.height.unwrap_or(u32::MAX));

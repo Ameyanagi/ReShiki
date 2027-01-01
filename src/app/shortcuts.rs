@@ -9,6 +9,7 @@ use reshiki::{
     document::{Document, Point},
     editing::{self, Arrange, Transform},
     hotkeys,
+    scene::ring_contacts,
 };
 
 #[cfg(test)]
@@ -162,6 +163,7 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
         | Message::Xtb(super::xtb::Action::Ts(super::xtb::ts::Action::Calculate(_))) => {
             (command, "R")
         }
+        Message::Cleanup(super::cleanup::Action::Begin) => (shift, "K"),
         Message::Cleanup(super::cleanup::Action::Scheme) => (shift, "X"),
         Message::SelectAll => (command, "A"),
         Message::InvertSelection => (shift, "A"),
@@ -176,10 +178,10 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
             shift | Modifiers::ALT,
             match arrange {
                 Arrange::AlignLeft => "L",
-                Arrange::AlignVertical => "C",
+                Arrange::AlignHorizontal => "C",
                 Arrange::AlignRight => "R",
                 Arrange::AlignTop => "T",
-                Arrange::AlignHorizontal => "M",
+                Arrange::AlignVertical => "M",
                 Arrange::AlignBottom => "B",
                 Arrange::DistributeHorizontal => "H",
                 Arrange::DistributeVertical => "V",
@@ -256,10 +258,10 @@ pub(super) fn key_message(key: &Key, modified: &Key, mods: Modifiers) -> Option<
         if mods.alt() && mods.shift() {
             return Some(Message::Arrange(match c.as_str() {
                 "l" => Arrange::AlignLeft,
-                "c" => Arrange::AlignVertical,
+                "c" => Arrange::AlignHorizontal,
                 "r" => Arrange::AlignRight,
                 "t" => Arrange::AlignTop,
-                "m" => Arrange::AlignHorizontal,
+                "m" => Arrange::AlignVertical,
                 "b" => Arrange::AlignBottom,
                 "h" => Arrange::DistributeHorizontal,
                 "v" => Arrange::DistributeVertical,
@@ -302,7 +304,7 @@ pub(super) fn key_message(key: &Key, modified: &Key, mods: Modifiers) -> Option<
             "x" => Message::Copy(true),
             "v" => Message::Paste,
             "d" => Message::Shortcut(Action::CopyText("cdxml")),
-            "r" if super::xtb::available() => {
+            "r" if super::xtb::can_calculate() => {
                 Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::Rerun))
             }
             "j" => Message::Shortcut(Action::Join),
@@ -454,8 +456,12 @@ impl App {
                     return Task::none();
                 }
                 self.sync_keyboard_drawing();
-                let hotspot = (self.tool.selects() && self.tab.keyboard_drawing.active())
-                    .then(|| self.tab.keyboard_drawing.target());
+                // The automatic starting point is hidden until the user targets
+                // it. Neither resetting an atom to carbon nor deleting may use it.
+                let hotspot = (self.tool.selects()
+                    && self.tab.keyboard_drawing.active()
+                    && self.tab.keyboard_drawing.shown())
+                .then(|| self.tab.keyboard_drawing.target());
                 let from_hotspot = matches!(hotspot, Some(Target::Atom(_) | Target::Bond(..)));
                 let (target, bond) = match hotspot {
                     Some(Target::Atom(id)) => (Some(id), None),
@@ -517,9 +523,7 @@ impl App {
                             self.tab.hover = Some((position, self.tab.file_epoch));
                         }
                     }
-                } else if self.tab.selected.is_empty()
-                    && (!from_hotspot || self.tab.keyboard_drawing.shown())
-                {
+                } else if self.tab.selected.is_empty() {
                     if let Some(id) = target {
                         let before = self.tab.doc.clone();
                         self.tab.doc.delete(&[id]);
@@ -600,7 +604,10 @@ impl App {
                         selected,
                         "All selected contacts already exist".into(),
                     )),
-                    Ok(outcome) => {
+                    Ok(mut outcome) => {
+                        if self.appearance.dative_arrows {
+                            joining::show_new_contacts_as_arrows(doc, &mut outcome.document);
+                        }
                         let mut status =
                             format!("Coordinated {}", contacts_text(doc, &outcome.added));
                         if !outcome.skipped.is_empty() {
@@ -663,11 +670,14 @@ impl App {
                     )
                     .map(|(doc, selected)| (doc, selected, JOINED.into()))
             }
+            Some(JoinPlan::MergePair { source, target }) => self
+                .merge_selected_pair(source, target)
+                .map(|(doc, selected)| (doc, selected, JOINED.into())),
             Some(JoinPlan::Merge) => self
                 .merge_selected_atoms()
                 .map(|(doc, selected)| (doc, selected, JOINED.into())),
             None => {
-                const SELECTION_NOTICE: &str = "Select two atoms or two bonds from separate fragments, or at least three atoms to merge";
+                const SELECTION_NOTICE: &str = "Select two atoms, two bonds from separate fragments, or at least three atoms to merge";
                 Err(SELECTION_NOTICE.into())
             }
         }
@@ -688,6 +698,10 @@ impl App {
                     self.tab.selected = previous_selection;
                     return false;
                 }
+                // A key left by the hotkey's new selection is cleared here.
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 // Keep the transaction's data-loss notice above a shortcut's
                 // ordinary success caption, such as “Double bond”.
                 if self.status != super::CELL_REMOVED_NOTICE {
@@ -834,11 +848,22 @@ impl App {
         if key == "a" && !explicit && !pointed && self.aromatic_display_selection() {
             return self.update(Message::AromaticDisplay);
         }
+        // A key on a Cp ring's line picks the line. Its two end atoms, already
+        // selected as atoms, stay an ordinary selection.
+        let ring_line = bond
+            .filter(|&(a, b)| {
+                let atoms = matches!(*self.tab.selected.as_slice(),
+                    [x, y] if (x, y) == (a, b) || (x, y) == (b, a));
+                (pointed || !atoms || self.selected_bond().is_some())
+                    && ring_contacts(&self.tab.doc, a, b).is_some()
+            })
+            .map(|bond| (bond, self.tab.file_epoch));
         if key == "g" {
             if let Some(id) = atom {
                 self.edit(crate::canvas::Edit::Select(vec![id]));
             } else if let Some((a, b)) = bond {
                 self.edit(crate::canvas::Edit::Select(vec![a, b]));
+                self.tab.selected_bond = ring_line;
             }
             return Task::none();
         }
@@ -871,6 +896,7 @@ impl App {
                 }
             } else if let Some((a, b)) = bond {
                 self.edit(crate::canvas::Edit::Select(vec![a, b]));
+                self.tab.selected_bond = ring_line;
             }
             return self.update(Message::Inspector(InspectorTab::Properties));
         }
@@ -887,7 +913,14 @@ impl App {
                     self.error = true;
                     return Task::none();
                 }
+                if self.style_ring_line(a, b, preset) {
+                    self.tab.selected_bond = ring_line;
+                    return Task::none();
+                }
                 self.tab.selected = vec![a, b];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 // Repeated 2 cycles placement while keeping chemical order intact.
                 if key == "2"
                     && let Some(current) = self.tab.doc.bonds.iter().find(|e| {
@@ -905,19 +938,22 @@ impl App {
                 self.commit_hotkey(result, &format!("{preset} bond"));
                 return Task::none();
             }
-            let position = match key {
-                "l" => Some(DoublePosition::Left),
-                "c" => Some(DoublePosition::Center),
-                "r" => Some(DoublePosition::Right),
+            let message = match key {
+                "l" => Some(Message::BondPosition(DoublePosition::Left)),
+                "c" => Some(Message::BondPosition(DoublePosition::Center)),
+                "r" => Some(Message::BondPosition(DoublePosition::Right)),
+                "f" => Some(Message::BondDepth(true)),
                 _ => None,
             };
-            if let Some(position) = position {
+            if let Some(message) = message {
                 self.tab.selected = vec![a, b];
-                return self.update(Message::BondPosition(position));
-            }
-            if key == "f" {
-                self.tab.selected = vec![a, b];
-                return self.update(Message::BondDepth(true));
+                if ring_line.is_some() {
+                    self.tab.selected_bond = ring_line;
+                }
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
+                return self.update(message);
             }
         }
         let start = atom

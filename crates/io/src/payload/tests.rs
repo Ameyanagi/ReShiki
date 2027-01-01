@@ -13,6 +13,7 @@ fn drawing() -> Document {
     let b = doc.add_atom("O", Point::new(40., 0.));
     doc.add_bond(a, b, 1, "plain");
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: doc.next_id(),
         position: Point::new(0., 60.),
@@ -352,6 +353,24 @@ fn embed_rejects_other_formats_and_invalid_png_headers() {
     assert!(embed("png", png[..png.len() - 1].to_vec(), &[]).is_err());
     assert!(embed("svg", png, &[]).is_err());
     assert!(embed("svg", b"<html/>".to_vec(), &[]).is_err());
+}
+
+#[test]
+fn emf_private_comment_restores_only_an_intact_bounded_drawing() {
+    let original = include_bytes!("../../../../tests/fixtures/emf-import/controlled-spectrum.emf");
+    assert!(is_picture(original));
+    assert!(read(original).is_none());
+    let doc = drawing();
+    let mut data = encode(&doc).unwrap();
+    let embedded = embed("emf", original.to_vec(), &data).unwrap();
+    assert_eq!(read(&embedded).unwrap().unwrap(), doc);
+    data[9] ^= 1;
+    let corrupt = embed("emf", original.to_vec(), &data).unwrap();
+    assert!(read(&corrupt).unwrap().unwrap_err().contains("checksum"));
+    data.resize(EMBED_LIMIT + 1, 0);
+    assert!(embed("emf", original.to_vec(), &data).is_err());
+    let oversized = reshiki_metafile::embed_drawing(original.to_vec(), &data).unwrap();
+    assert!(read(&oversized).unwrap().unwrap_err().contains("2 MB"));
 }
 
 #[test]

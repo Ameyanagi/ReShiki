@@ -477,8 +477,16 @@ pub(super) fn render(data: &[u8], dpi: f32) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+mod office_lines;
+
+pub(super) fn office_metafile(data: &[u8]) -> Result<Vec<u8>> {
+    let snapshot = parse(data)?;
+    let bytes = record_metafile(&snapshot)?;
+    Ok(office_lines::underlay(&snapshot, &bytes).unwrap_or(bytes))
+}
+
 pub(super) fn metafile(data: &[u8]) -> Result<Vec<u8>> {
-    record_metafile(data)
+    record_metafile(&parse(data)?)
 }
 
 /// GDI+ plays both ordinary EMF and EMF+ into a bounded transparent preview.
@@ -552,8 +560,7 @@ pub(super) fn import_metafile(bytes: &[u8]) -> Result<Vec<u8>> {
 // 0.02 mm, independently of the desktop DPI.
 const METAFILE_DPI: f32 = 2540.;
 
-fn record_metafile(data: &[u8]) -> Result<Vec<u8>> {
-    let snapshot = parse(data)?;
+fn record_metafile(snapshot: &Snapshot) -> Result<Vec<u8>> {
     let _runtime = GdiPlus::new()?;
     let mut metafile = Metafile::default();
     // Record both GDI+ vectors and their GDI fallback for Office's default
@@ -611,7 +618,7 @@ fn record_metafile(data: &[u8]) -> Result<Vec<u8>> {
                 METAFILE_DPI / 72.,
                 gp::MatrixOrderPrepend,
             ))?;
-            draw(&graphics, &snapshot, 0)?;
+            draw(&graphics, snapshot, 0)?;
         }
         let mut handle = HENHMETAFILE::default();
         check(gp::GdipGetHemfFromMetafile(metafile.0, &mut handle))?;
@@ -626,12 +633,17 @@ fn record_metafile(data: &[u8]) -> Result<Vec<u8>> {
         if copied != size {
             return Err(anyhow::anyhow!("Incomplete Office metafile"));
         }
-        set_metafile_resolution(&mut bytes, snapshot.width_pt, snapshot.height_pt)?;
+        set_metafile_resolution(&mut bytes, Some((snapshot.width_pt, snapshot.height_pt)))?;
         Ok(bytes)
     }
 }
 
-fn set_metafile_resolution(bytes: &mut [u8], width_pt: f32, height_pt: f32) -> Result<()> {
+// Classic EMF from the bitmap recorder already has an exact physical frame.
+// EMF+ needs its logical resolution and frame to match the recording units too.
+pub(super) fn set_metafile_resolution(
+    bytes: &mut [u8],
+    emf_plus_frame_pt: Option<(f32, f32)>,
+) -> Result<()> {
     fn read(bytes: &[u8], offset: usize) -> Result<u32> {
         Ok(u32::from_le_bytes(
             bytes
@@ -648,23 +660,30 @@ fn set_metafile_resolution(bytes: &mut [u8], width_pt: f32, height_pt: f32) -> R
         Ok(())
     }
     let header_size = read(bytes, 4)? as usize;
-    if read(bytes, 0)? != 1 || header_size < 88 || read(bytes, 40)? != 0x464d4520 {
+    if read(bytes, 0)? != 1
+        || !(88..=bytes.len()).contains(&header_size)
+        || read(bytes, 40)? != 0x464d4520
+    {
         return Err(anyhow::anyhow!("Unexpected EMF header"));
     }
-    // The first EMF+ record is its header, inside an EMR_COMMENT immediately
-    // after EMR_HEADER (MS-EMFPLUS 2.3.3.3). Both resolutions must agree:
-    // Word/PowerPoint use the logical DPI to size an inserted EMF+ picture.
-    if read(bytes, header_size)? != 70
-        || read(bytes, header_size + 4)? < 44
-        || read(bytes, header_size + 12)? != 0x2b464d45
-        || read(bytes, header_size + 16)? & 0xffff != 0x4001
-    {
-        return Err(anyhow::anyhow!("Missing EMF+ resolution header"));
+    if let Some((width_pt, height_pt)) = emf_plus_frame_pt {
+        // The first EMF+ record is its header, inside an EMR_COMMENT immediately
+        // after EMR_HEADER (MS-EMFPLUS 2.3.3.3). Both resolutions must agree:
+        // Word/PowerPoint use the logical DPI to size an inserted EMF+ picture.
+        if read(bytes, header_size)? != 70
+            || read(bytes, header_size + 4)? < 44
+            || read(bytes, header_size + 12)? != 0x2b464d45
+            || read(bytes, header_size + 16)? & 0xffff != 0x4001
+        {
+            return Err(anyhow::anyhow!("Missing EMF+ resolution header"));
+        }
+        write(bytes, 24, 0)?;
+        write(bytes, 28, 0)?;
+        write(bytes, 32, (width_pt * 2540. / 72.).round() as u32)?;
+        write(bytes, 36, (height_pt * 2540. / 72.).round() as u32)?;
+        write(bytes, header_size + 36, METAFILE_DPI as u32)?;
+        write(bytes, header_size + 40, METAFILE_DPI as u32)?;
     }
-    write(bytes, 24, 0)?;
-    write(bytes, 28, 0)?;
-    write(bytes, 32, (width_pt * 2540. / 72.).round() as u32)?;
-    write(bytes, 36, (height_pt * 2540. / 72.).round() as u32)?;
     // A virtual 10-inch device at 2540 DPI: exact integer physical metrics.
     for offset in [72, 76] {
         write(bytes, offset, 25400)?;
@@ -677,8 +696,6 @@ fn set_metafile_resolution(bytes: &mut [u8], width_pt: f32, height_pt: f32) -> R
             write(bytes, offset, 254000)?;
         }
     }
-    write(bytes, header_size + 36, METAFILE_DPI as u32)?;
-    write(bytes, header_size + 40, METAFILE_DPI as u32)?;
     Ok(())
 }
 

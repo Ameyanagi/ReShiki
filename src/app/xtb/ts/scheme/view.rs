@@ -44,6 +44,21 @@ fn any_quantity(options: &[StepOptions]) -> bool {
     options.iter().any(|options| options.any())
 }
 
+fn step_shape(step: &super::plan::Step) -> (u64, u64) {
+    let count = |terms: &[super::plan::Term]| {
+        terms
+            .iter()
+            .map(|term| u64::from(term.coefficient))
+            .sum::<u64>()
+    };
+    (count(&step.reactants), count(&step.products))
+}
+
+fn drawn_two_reactants(step: &super::plan::Step) -> bool {
+    let reactants = step.drawn_side(false);
+    reactants.len() == 2 && reactants.iter().all(|term| term.coefficient == 1)
+}
+
 fn tick(
     index: usize,
     id: &str,
@@ -268,6 +283,20 @@ impl App {
             .spacing(7);
             for note in &reaction.notes {
                 step = step.push(line(note, Tone::Warning));
+            }
+            if options.transition_state() && step_shape(reaction) == (2, 2) {
+                let (note, tone) = if drawn_two_reactants(reaction) {
+                    (
+                        "Starts from an encounter complex of the two reactants; barrier is referenced to separated reactants.",
+                        Tone::Muted,
+                    )
+                } else {
+                    (
+                        "An encounter complex requires both reactants to be drawn separately in this step.",
+                        Tone::Warning,
+                    )
+                };
+                step = step.push(line(note, tone));
             }
             content = content.push(
                 container(step)
@@ -677,6 +706,18 @@ impl App {
                         ]
                         .spacing(8),
                     );
+                }
+                if state
+                    .plan
+                    .steps
+                    .get(index)
+                    .is_some_and(|reaction| step_shape(reaction) == (2, 2))
+                    && (value.barrier.is_some() || value.free_barrier.is_some())
+                {
+                    step = step.push(line(
+                        "Encounter-complex search · barrier from separated reactants",
+                        Tone::Muted,
+                    ));
                 }
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 if let Some(result) = &value.ts

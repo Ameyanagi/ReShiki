@@ -214,7 +214,18 @@ impl<'a> CellClips<'a> {
             || size.unwrap_or_else(|| annotation.size()),
             |layout| (layout.width, layout.height),
         );
-        let origin = annotation.position;
+        // A background the caption paints grows the clickable box by its
+        // padding, mirroring the box the scene draws around the text; a
+        // transparent one never captures a click meant for the artwork.
+        let pad = annotation
+            .background
+            .as_ref()
+            .filter(|background| !background.is_plain())
+            .map_or(0., |background| {
+                reshiki::style::DEFAULT.world(background.padding_pt)
+            });
+        let origin = annotation.position.offset(-pad, -pad);
+        let (width, height) = (width + 2. * pad, height + 2. * pad);
         let p = p.turned(origin.offset(width / 2., height / 2.), -annotation.angle);
         (origin.x..origin.x + width).contains(&p.x) && (origin.y..origin.y + height).contains(&p.y)
     }

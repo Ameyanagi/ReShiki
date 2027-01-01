@@ -2,6 +2,66 @@ use super::*;
 use crate::chemistry::cdxml;
 use crate::typography::ScriptRun;
 
+#[test]
+fn ethene_carbon_labels_follow_the_painted_metal_contact() {
+    use crate::scene::{self, Primitive};
+
+    let mut doc = Document::default();
+    let pt = doc.add_atom("Pt", Point::new(0., 85.));
+    let a = doc.add_atom("C", Point::new(-21., 0.));
+    let b = doc.add_atom("C", Point::new(21., 0.));
+    doc.add_bond(a, b, 2, "plain");
+    doc.add_bond(a, pt, 5, "plain");
+    doc.add_bond(b, pt, 5, "plain");
+    doc.atom_labels.hydrogens = true;
+    for id in [a, b] {
+        doc.atom_mut(id).unwrap().label_h = 2;
+    }
+    // Differently styled bonds stay separate and count at both ends.
+    for (style, mode, shown) in [
+        ("plain", Carbons::Terminal, true),
+        ("plain", Carbons::Internal, false),
+        ("solid", Carbons::Terminal, false),
+        ("solid", Carbons::Internal, true),
+    ] {
+        doc.bonds.last_mut().unwrap().display = style.into();
+        doc.atom_labels.carbons = mode;
+        for id in [a, b] {
+            let atom = doc.atom(id).unwrap();
+            assert_eq!(scene::atom_label_ink_bounds(atom, &doc).is_some(), shown);
+        }
+        let painted = scene::primitives(&doc);
+        for glyph in ["C", "H", "2"] {
+            let count = painted
+                .iter()
+                .filter(|p| matches!(p, Primitive::Text { text, .. } if text == glyph))
+                .count();
+            assert_eq!(count, if shown { 2 } else { 0 }, "{mode} {style} {glyph}");
+        }
+        let xml = super::super::write(&doc, Options::default()).unwrap();
+        let decoded = crate::exchange::from_cdx(&crate::exchange::to_cdx(&xml).unwrap()).unwrap();
+        for source in [&xml, &decoded] {
+            let tree = roxmltree::Document::parse(source).unwrap();
+            let labels: Vec<String> = tree
+                .descendants()
+                .filter(|n| n.has_tag_name("n") && n.attribute("Element") == Some("6"))
+                .map(|n| {
+                    n.descendants()
+                        .filter(|run| run.has_tag_name("s"))
+                        .filter_map(|run| run.text())
+                        .collect()
+                })
+                .collect();
+            assert_eq!(
+                labels,
+                [if shown { "CH2" } else { "" }; 2],
+                "{mode} {style}"
+            );
+            assert_eq!(source.matches("Order=\"dative\"").count(), 2);
+        }
+    }
+}
+
 fn dummy(label: &str) -> Document {
     let mut document = Document::default();
     let id = document.add_atom("*", Point::default());

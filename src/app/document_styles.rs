@@ -136,9 +136,11 @@ impl Input {
         *self = Self::new(field, value, unit);
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     Journal(Preset),
+    /// A style from the user's library, by name.
+    Saved(String),
     Custom,
     Details,
 }
@@ -147,6 +149,7 @@ impl std::fmt::Display for Choice {
         match self {
             Self::Journal(Preset::Jacs) => f.write_str("JACS"),
             Self::Journal(preset) => preset.fmt(f),
+            Self::Saved(name) => f.write_str(&crate::appearance::saved_style_label(name)),
             Self::Custom => f.write_str("Custom"),
             Self::Details => f.write_str("Manage styles…"),
         }
@@ -206,6 +209,13 @@ pub enum Action {
     Apply,
     Preset(Preset),
     Custom,
+    /// Start the draft from a saved style.
+    SavedStyle(String),
+    /// Save the draft under its name in the library, or replace that style.
+    SaveStyle,
+    /// Give the chosen saved style the draft's name.
+    RenameStyle,
+    DeleteStyle,
     Source(Preset),
     Name(String),
     Font(String),
@@ -237,6 +247,8 @@ pub struct Editor {
     original: DrawingStyle,
     base: DrawingStyle,
     epoch: u64,
+    /// The saved style the draft started from, for Rename and Delete.
+    saved: Option<String>,
     name: String,
     font: String,
     charge_before_radical: bool,
@@ -268,6 +280,7 @@ impl Editor {
             original: style.clone(),
             base: style.clone(),
             epoch,
+            saved: None,
             name: String::new(),
             font: String::new(),
             charge_before_radical: false,
@@ -313,6 +326,14 @@ impl Editor {
         .map(|(field, n)| (field, Input::new(field, n, self.display_unit)))
         .collect();
     }
+    /// An imported name can have surrounding spaces, which stay until edited.
+    fn draft_name(&self) -> &str {
+        if self.name == self.base.name {
+            &self.name
+        } else {
+            self.name.trim()
+        }
+    }
     fn candidate(&self) -> Result<DrawingStyle, String> {
         let mut style = self.base.clone();
         style.two_wedge_stereocentres = self.two_wedge_stereocentres;
@@ -320,9 +341,7 @@ impl Editor {
         style.wavy_unknown_alkenes = self.wavy_unknown_alkenes;
         // Imported styles can contain surrounding whitespace. Preserve an
         // untouched string exactly, just as we preserve untouched dimensions.
-        if self.name != self.base.name {
-            style.name = self.name.trim().into();
-        }
+        style.name = self.draft_name().into();
         if self.font != self.base.font_family {
             style.font_family = self.font.trim().into();
         }
@@ -387,6 +406,12 @@ impl Editor {
     fn mark_custom(&mut self) {
         self.apply_semantics_requested = true;
     }
+
+    /// Whether anything was chosen or typed, valid or not, since it opened.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn edited(&self) -> bool {
+        self.apply_semantics_requested
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -397,6 +422,33 @@ fn open_link(url: &str) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 fn open_link(url: &str) -> Result<(), String> {
     crate::web::open_url(url)
+}
+
+pub(super) async fn pick_import() -> Result<Option<DrawingStyle>, String> {
+    let filter = (
+        "Drawing styles and ChemDraw stationery",
+        &[
+            "reshiki-style",
+            "moruno-style",
+            "json",
+            "cds",
+            "cdx",
+            "cdxml",
+        ][..],
+    );
+    let Some(file) = super::files::pick("Load drawing style", Some(filter), false, |_| {
+        reshiki::exchange::LIMIT as u64
+    })
+    .await?
+    .pop() else {
+        return Ok(None);
+    };
+    reshiki::task::spawn_blocking(move || {
+        reshiki::document_styles::load_bytes(&file.path, file.contents)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map(Some)
 }
 
 impl App {
@@ -427,31 +479,117 @@ impl App {
                 task
             }
             Choice::Journal(preset) => {
-                self.cancel_join();
-                if !self.finish_inline(true) {
-                    return Task::none();
-                }
-                match reshiki::document_styles::apply(&self.tab.doc, preset.style(), true, true) {
-                    Ok(doc) => {
-                        let before = self.tab.doc.clone();
-                        self.tab.doc = doc;
-                        self.changed(before);
-                        self.tab.styles.editor = None;
-                        if self.inspector_tab == InspectorTab::DrawingStyle {
-                            self.inspector_tab = InspectorTab::Properties;
-                        }
-                        if !self.error {
-                            self.status = format!("{preset} applied");
-                        }
-                    }
-                    Err(error) => {
-                        self.status = error;
-                        self.error = true;
-                    }
+                self.apply_quick_style(preset.style(), &preset.to_string());
+                Task::none()
+            }
+            Choice::Saved(name) => {
+                if let Some(style) = self.style_library.get(&name).cloned() {
+                    self.apply_quick_style(style, &name);
                 }
                 Task::none()
             }
         }
+    }
+
+    fn apply_quick_style(&mut self, style: DrawingStyle, name: &str) {
+        self.cancel_join();
+        if !self.finish_inline(true) {
+            return;
+        }
+        match reshiki::document_styles::apply(&self.tab.doc, style, true, true) {
+            Ok(doc) => {
+                let before = self.tab.doc.clone();
+                self.tab.doc = doc;
+                self.error = false;
+                self.changed(before);
+                self.tab.styles.editor = None;
+                if self.inspector_tab == InspectorTab::DrawingStyle {
+                    self.inspector_tab = InspectorTab::Properties;
+                }
+                if !self.error {
+                    self.status = format!("{name} applied");
+                    self.remember_drawing_style();
+                }
+            }
+            Err(error) => {
+                self.status = error;
+                self.error = true;
+            }
+        }
+    }
+
+    /// The built-in and saved styles, for the status bar and the sidebar.
+    pub(super) fn style_choices(&self) -> Vec<Choice> {
+        Preset::ALL
+            .into_iter()
+            .map(Choice::Journal)
+            .chain(
+                self.style_library
+                    .styles()
+                    .map(|style| Choice::Saved(style.name.clone())),
+            )
+            .collect()
+    }
+
+    /// The built-in or saved style equal to `style`, or Custom.
+    pub(super) fn style_choice(&self, style: &DrawingStyle) -> Choice {
+        if let Some(preset) = Preset::ALL.into_iter().find(|p| p.style() == *style) {
+            return Choice::Journal(preset);
+        }
+        self.style_library
+            .styles()
+            .find(|saved| *saved == style)
+            .map_or(Choice::Custom, |saved| Choice::Saved(saved.name.clone()))
+    }
+
+    /// Save, rename or delete a library style. The drawing does not change.
+    fn style_library_action(&mut self, action: Action) {
+        let Some(editor) = &self.tab.styles.editor else {
+            return;
+        };
+        let saved = editor.saved.clone();
+        let name = editor.draft_name().to_owned();
+        self.error = false;
+        let result = match (action, saved) {
+            (Action::SaveStyle, _) => editor.candidate().and_then(|style| {
+                let name = style.name.clone();
+                self.save_style(style)?;
+                Ok((format!("{name} saved to your styles"), Some(name)))
+            }),
+            (Action::RenameStyle, Some(old)) => self
+                .rename_style(&old, &name)
+                .map(|()| (format!("{old} renamed to {name}"), Some(name))),
+            (Action::DeleteStyle, Some(old)) if old == name => self.delete_style(&old).map(|()| {
+                (
+                    format!("{old} deleted · Drawings that use it keep it"),
+                    None,
+                )
+            }),
+            _ => return,
+        };
+        match result {
+            Ok((status, saved)) => {
+                if let Some(editor) = &mut self.tab.styles.editor {
+                    editor.saved = saved;
+                }
+                // A failed save of the preferences has its own message.
+                if !self.error {
+                    self.status = status;
+                }
+            }
+            Err(error) => {
+                self.status = error;
+                self.error = true;
+            }
+        }
+    }
+
+    fn remember_drawing_style(&mut self) {
+        self.appearance.last_drawing_style = Some(self.tab.doc.drawing_style.clone());
+        self.save_preference(
+            super::settings_page::Section::Appearance,
+            "last drawing style",
+        );
     }
 
     pub(super) fn sync_drawing_defaults(&mut self) {
@@ -489,11 +627,15 @@ impl App {
                 }
                 self.status_style_open = false;
                 self.tab.styles.serial = self.tab.styles.serial.wrapping_add(1);
-                self.tab.styles.editor = Some(Editor::new(
+                let mut editor = Editor::new(
                     &self.tab.doc.drawing_style,
                     self.tab.file_epoch,
                     self.appearance.drawing_style_unit,
-                ));
+                );
+                if let Choice::Saved(name) = self.style_choice(&self.tab.doc.drawing_style) {
+                    editor.saved = Some(name);
+                }
+                self.tab.styles.editor = Some(editor);
                 self.inspector_tab = InspectorTab::DrawingStyle;
                 self.inspector_open = true;
                 self.palette = None;
@@ -535,11 +677,13 @@ impl App {
                     Ok(Some(doc)) => {
                         let before = self.tab.doc.clone();
                         self.tab.doc = doc;
+                        self.error = false;
                         self.changed(before);
                         if !self.error {
                             self.tab.styles.editor = None;
                             self.inspector_tab = InspectorTab::Properties;
                             self.status = "Drawing style applied".into();
+                            self.remember_drawing_style();
                         }
                     }
                     Err(error) => {
@@ -572,37 +716,9 @@ impl App {
             Action::Load => {
                 let serial = self.tab.styles.serial;
                 let epoch = self.tab.file_epoch;
-                return Task::perform(
-                    async {
-                        let filter = (
-                            "Drawing styles and ChemDraw stationery",
-                            &[
-                                "reshiki-style",
-                                "moruno-style",
-                                "json",
-                                "cds",
-                                "cdx",
-                                "cdxml",
-                            ][..],
-                        );
-                        let Some(file) =
-                            super::files::pick("Load drawing style", Some(filter), false, |_| {
-                                reshiki::exchange::LIMIT as u64
-                            })
-                            .await?
-                            .pop()
-                        else {
-                            return Ok(None);
-                        };
-                        reshiki::task::spawn_blocking(move || {
-                            reshiki::document_styles::load_bytes(&file.path, file.contents)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map(Some)
-                    },
-                    move |result| Message::DrawingStyle(Action::Loaded(serial, epoch, result)),
-                );
+                return Task::perform(pick_import(), move |result| {
+                    Message::DrawingStyle(Action::Loaded(serial, epoch, result))
+                });
             }
             Action::Loaded(serial, epoch, result) => {
                 if serial != self.tab.styles.serial
@@ -615,6 +731,7 @@ impl App {
                     Ok(Some(style)) => {
                         if let Some(editor) = &mut self.tab.styles.editor {
                             editor.apply_semantics_requested = true;
+                            editor.saved = None;
                             editor.set(&style);
                         }
                     }
@@ -672,11 +789,24 @@ impl App {
                     self.error = true;
                 }
             },
+            Action::SavedStyle(name) => {
+                if let Some(editor) = &mut self.tab.styles.editor
+                    && let Some(style) = self.style_library.get(&name)
+                {
+                    editor.apply_semantics_requested = true;
+                    editor.set(style);
+                    editor.saved = Some(name);
+                }
+            }
+            action @ (Action::SaveStyle | Action::RenameStyle | Action::DeleteStyle) => {
+                self.style_library_action(action);
+            }
             action => {
                 if let Some(editor) = &mut self.tab.styles.editor {
                     match action {
                         Action::Preset(preset) => {
                             editor.apply_semantics_requested = true;
+                            editor.saved = None;
                             editor.set(&preset.style());
                         }
                         Action::Custom => {
@@ -759,6 +889,82 @@ impl App {
         Task::none()
     }
 
+    /// Save, Rename and Delete for the style library, under the name field.
+    /// The same widgets are always present, so that the inputs below keep
+    /// their focus.
+    fn saved_style_controls<'a>(
+        &'a self,
+        editor: &'a Editor,
+        candidate: Option<&DrawingStyle>,
+    ) -> Element<'a, Message> {
+        let library = &self.style_library;
+        let name = editor.draft_name();
+        let reserved = library.reserved(name);
+        let replaces = library.get(name).is_some();
+        let unchanged = candidate.is_some() && library.get(name) == candidate;
+        let chosen = editor
+            .saved
+            .as_deref()
+            .filter(|saved| library.get(saved).is_some());
+        let own = chosen == Some(name);
+        let rename = chosen.is_some() && !name.is_empty() && !reserved && !replaces;
+        let hint = match chosen {
+            _ if reserved => format!("{name} is built in. Type another name to save this style."),
+            Some(saved) if rename => format!("Rename {saved}, or save a new style named {name}."),
+            _ if unchanged && own => format!("{name} is saved in your styles."),
+            _ if unchanged => {
+                format!("{name} already has these settings. Choose it in the list to manage it.")
+            }
+            Some(saved) if replaces && !own => {
+                format!("Replaces the saved style {name}. {saved} stays as it is.")
+            }
+            _ if replaces => format!("Replaces the saved style {name}."),
+            _ => "Saving to your styles does not change the drawing.".into(),
+        };
+        let control = |id: &'static str, label: &'static str, spoken, enabled: bool, message| {
+            super::workspace::accessible_command(id, spoken, label)
+                .on_press_maybe(enabled.then_some(Message::DrawingStyle(message)))
+        };
+        let (save, spoken) = if replaces {
+            (
+                "Replace saved style",
+                format!("Replace the saved style {name}"),
+            )
+        } else {
+            ("Save as new style", format!("Save as new style {name}"))
+        };
+        column![
+            row![
+                control(
+                    "style-save",
+                    save,
+                    spoken,
+                    candidate.is_some() && !reserved && !unchanged,
+                    Action::SaveStyle,
+                ),
+                control(
+                    "style-rename",
+                    "Rename",
+                    format!("Rename {} to {name}", chosen.unwrap_or("saved style")),
+                    rename,
+                    Action::RenameStyle
+                ),
+                // Only while the name field shows the style it would delete.
+                control(
+                    "style-delete",
+                    "Delete",
+                    format!("Delete the saved style {name}"),
+                    own,
+                    Action::DeleteStyle
+                ),
+            ]
+            .spacing(6),
+            text(hint).size(11).style(super::workspace::muted_text),
+        ]
+        .spacing(5)
+        .into()
+    }
+
     pub(super) fn drawing_style_panel(&self) -> Element<'_, Message> {
         let action = Message::DrawingStyle;
         let Some(editor) = &self.tab.styles.editor else {
@@ -767,28 +973,31 @@ impl App {
                 .into();
         };
         let candidate = editor.candidate();
-        let preset = candidate
-            .as_ref()
-            .ok()
-            .and_then(|style| Preset::ALL.into_iter().find(|p| p.style() == *style));
+        // The list shows the saved style that Rename and Delete act on, not
+        // another one that the draft happens to equal.
+        let current = match candidate.as_ref().map(|style| self.style_choice(style)) {
+            Ok(Choice::Saved(name)) if editor.saved.as_ref() != Some(&name) => Choice::Custom,
+            Ok(choice) => choice,
+            Err(_) => Choice::Custom,
+        };
+        let preset = match current {
+            Choice::Journal(preset) => Some(preset),
+            _ => None,
+        };
         let mut header = column![
             command("‹ Properties").on_press(action(Action::Cancel)),
             text("Drawing style").size(19),
             text("Physical sizes for this document")
                 .size(12)
                 .style(super::workspace::muted_text),
-            crate::appearance::pick_list(
-                Preset::ALL
-                    .into_iter()
-                    .map(Choice::Journal)
-                    .collect::<Vec<_>>(),
-                Some(preset.map(Choice::Journal).unwrap_or(Choice::Custom)),
-                move |choice| action(match choice {
+            crate::appearance::pick_list(self.style_choices(), Some(current), move |choice| {
+                action(match choice {
                     Choice::Journal(p) => Action::Preset(p),
+                    Choice::Saved(name) => Action::SavedStyle(name),
                     Choice::Custom => Action::Custom,
                     Choice::Details => Action::Open,
-                }),
-            )
+                })
+            })
             .width(Length::Fill)
             .text_size(13),
         ]
@@ -802,11 +1011,16 @@ impl App {
                 )
                 .push(command("Publisher instructions ↗").on_press(action(Action::Source(preset))));
         } else {
-            header = header.push(
-                text("Customize the current settings, then save a reusable style file.")
-                    .size(12)
-                    .style(super::workspace::muted_text),
-            );
+            let hint = match &editor.saved {
+                Some(name) => format!(
+                    "Based on your saved style {name}. Edits change it only when you replace it."
+                ),
+                None => {
+                    "Customize the current settings, then name them and save them to your styles."
+                        .into()
+                }
+            };
+            header = header.push(text(hint).size(12).style(super::workspace::muted_text));
         }
         if let Ok(style) = &candidate {
             let mut preview =
@@ -858,11 +1072,18 @@ impl App {
         // focus in the middle of an incomplete number or unit suffix.
         let mut body = column![header].spacing(10);
         body = body.push(
-            crate::appearance::text_input("Style name", &editor.name)
-                .on_input(move |s| action(Action::Name(s)))
-                .size(13)
-                .padding(7),
+            reshiki::accessibility::text_input(
+                "style-name",
+                "Style name",
+                "Style name",
+                &editor.name,
+            )
+            .style(crate::appearance::input_style)
+            .on_input(move |s| action(Action::Name(s)))
+            .size(13)
+            .padding(7),
         );
+        body = body.push(self.saved_style_controls(editor, candidate.as_ref().ok()));
         body = body.push(text("Label font").size(12));
         body = body.push(
             combo_box(

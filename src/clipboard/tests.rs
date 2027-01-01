@@ -168,6 +168,35 @@ async fn copied_pictures_restore_the_visible_snapshot_on_desktop_and_browser() {
 }
 
 #[tokio::test]
+async fn python_png_pastes_as_the_original_editable_molecule() {
+    // Molecule.from_smiles("CCO").with_style(font_size=15, bond_length=24).png(width=192)
+    let png = include_bytes!("../../tests/fixtures/editable-drawing/python-ethanol.png");
+    let pasted = paste_packet_with_warnings(
+        LocalEngine::in_process(),
+        Packet {
+            generation: Some("python".into()),
+            representations: vec![Representation::new("public.png", png)],
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pasted.source, PasteSource::Native);
+    let doc = pasted.document;
+    assert!(doc.graphics.is_empty());
+    assert_eq!(
+        doc.atoms
+            .iter()
+            .map(|a| a.element.as_str())
+            .collect::<Vec<_>>(),
+        ["C", "C", "O"]
+    );
+    assert_eq!(doc.bonds.len(), 2);
+    assert_eq!(doc.drawing_style.font_size_pt, 15.);
+    assert_eq!(doc.drawing_style.bond_length_pt, 24.);
+}
+
+#[tokio::test]
 async fn png_paste_restores_the_drawing_unless_paste_picture_was_requested() {
     let mut source = Document::default();
     source.add_atom("O", Default::default());
@@ -1674,7 +1703,15 @@ fn adaptive_raster_wrappers_keep_publication_size_from_actual_resolution() {
     }
 }
 
-fn paste_test_picture(kind: &str, format: image::ImageFormat) -> Representation {
+pub(super) fn one_megapixel_photo() -> Document {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_luma8(1_000, 1_000)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    crate::pictures::clipboard_document(bytes.get_ref()).unwrap()
+}
+
+pub(super) fn paste_test_picture(kind: &str, format: image::ImageFormat) -> Representation {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(2, 2)
         .write_to(&mut bytes, format)
@@ -2089,6 +2126,41 @@ async fn text_only_clipboard_reports_no_picture_for_picture_paste() {
 }
 
 #[tokio::test]
+async fn pasted_smiles_draw_dative_bonds_in_the_requested_style() {
+    let smiles = "[Fe+3]123(<-O=C(C)C=C(C)[O-]->1)(<-O=C(C)C=C(C)[O-]->2)<-O=C(C)C=C(C)[O-]->3";
+    for (dative_arrows, display) in [(false, "solid"), (true, "plain")] {
+        let options = DrawingOptions {
+            dative_arrows,
+            ..Default::default()
+        };
+        let item = Representation::new("public.utf8-plain-text", smiles.as_bytes());
+        // The pasteboard reader is the step before this one on macOS.
+        #[cfg(target_os = "macos")]
+        let outcome = macos::paste(LocalEngine::in_process(), false, options, |_| {
+            std::future::ready(
+                serde_json::from_value(serde_json::json!({
+                    "item_count": 1, "generation": "42", "representations": [item],
+                }))
+                .map_err(|error| error.to_string()),
+            )
+        })
+        .await;
+        #[cfg(not(target_os = "macos"))]
+        let outcome = import_candidate(LocalEngine::in_process(), item, false, false, options)
+            .await
+            .result;
+        let doc = outcome.unwrap().unwrap().document;
+        let drawn: Vec<_> = doc
+            .bonds
+            .iter()
+            .filter(|bond| bond.is_dative())
+            .map(|bond| bond.display.as_str())
+            .collect();
+        assert_eq!(drawn, [display; 6]);
+    }
+}
+
+#[tokio::test]
 async fn lazy_paste_reads_only_until_success_and_explicit_picture_paste_ignores_text() {
     let png = paste_test_picture("public.png", image::ImageFormat::Png);
     for (text, picture_only, expected_reads, atoms) in [
@@ -2108,7 +2180,7 @@ async fn lazy_paste_reads_only_until_success_and_explicit_picture_paste_ignores_
         let mut reads = Vec::new();
         let result = read_candidates(
             picture_only,
-            |formats, _, _, _| {
+            |formats: Vec<String>, _, _, _| {
                 let item = formats
                     .iter()
                     .find_map(|kind| offered.iter().find(|item| &item.kind == kind))
@@ -2122,7 +2194,13 @@ async fn lazy_paste_reads_only_until_success_and_explicit_picture_paste_ignores_
                 }))
             },
             |item, drawing_failed| {
-                import_candidate(Default::default(), item, picture_only, drawing_failed)
+                import_candidate(
+                    Default::default(),
+                    item,
+                    picture_only,
+                    drawing_failed,
+                    Default::default(),
+                )
             },
         )
         .await
@@ -2158,7 +2236,7 @@ async fn failed_office_drawing_retries_standalone_native_without_repeating_offic
     let mut skips = Vec::new();
     let result = read_candidates(
         false,
-        |formats, _, skip_embedded, _| {
+        |formats: Vec<String>, _, skip_embedded: bool, _| {
             assert!(formats.contains(&NATIVE.to_owned()));
             skips.push(skip_embedded);
             std::future::ready(Ok(Packet {
@@ -2170,7 +2248,15 @@ async fn failed_office_drawing_retries_standalone_native_without_repeating_offic
                 }],
             }))
         },
-        |item, drawing_failed| import_candidate(Default::default(), item, false, drawing_failed),
+        |item, drawing_failed| {
+            import_candidate(
+                Default::default(),
+                item,
+                false,
+                drawing_failed,
+                Default::default(),
+            )
+        },
     )
     .await
     .unwrap()
@@ -2192,7 +2278,7 @@ async fn failed_transport_alias_is_consumed_once_before_the_next_alias() {
     let mut reads = Vec::new();
     let result = read_candidates(
         false,
-        |formats, skip_sources, _, _| {
+        |formats: Vec<String>, skip_sources: Vec<String>, _, _| {
             assert!(formats.contains(&primary.kind));
             let item = [&primary, &alternate]
                 .into_iter()
@@ -2206,7 +2292,15 @@ async fn failed_transport_alias_is_consumed_once_before_the_next_alias() {
                 representations: item.into_iter().collect(),
             }))
         },
-        |item, drawing_failed| import_candidate(Default::default(), item, false, drawing_failed),
+        |item, drawing_failed| {
+            import_candidate(
+                Default::default(),
+                item,
+                false,
+                drawing_failed,
+                Default::default(),
+            )
+        },
     )
     .await
     .unwrap()
@@ -2275,7 +2369,15 @@ async fn later_clipboard_owner_failure_keeps_the_newer_drawing_diagnostic() {
                 Err("The clipboard owner is unavailable".into())
             })
         },
-        |item, drawing_failed| import_candidate(Default::default(), item, false, drawing_failed),
+        |item, drawing_failed| {
+            import_candidate(
+                Default::default(),
+                item,
+                false,
+                drawing_failed,
+                Default::default(),
+            )
+        },
     )
     .await
     .unwrap_err();
@@ -2331,7 +2433,7 @@ async fn changed_generation_aborts_before_importing_the_replacement_candidate() 
         let mut imports = 0;
         let result = read_candidates(
             false,
-            |_, sources, embedded, generation| {
+            |_, sources: Vec<String>, embedded: bool, generation: Option<String>| {
                 calls += 1;
                 if calls == 1 {
                     assert!(generation.is_none());

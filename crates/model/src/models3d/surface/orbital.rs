@@ -97,9 +97,21 @@ impl OrbitalField {
             .fold(0., |sum, value| sum + value) as f32
     }
 
+    #[cfg(test)]
+    fn sample(&self, grid: Grid) -> impl Iterator<Item = f32> {
+        self.sample_until(grid, &|| false)
+            .expect("test sampling cannot be canceled")
+    }
+
     // Axes and slabs are indexed by the grid's own dimensions.
     #[allow(clippy::indexing_slicing)]
-    fn sample(&self, grid: Grid) -> impl Iterator<Item = f32> {
+    fn sample_until(
+        &self,
+        grid: Grid,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Option<impl Iterator<Item = f32> + use<>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         let [xs, ys, zs] = [0, 1, 2].map(|axis| {
             (0..grid.size[axis])
                 .map(|i| f64::from(grid.coordinate(axis, i)) / ANGSTROM_PER_BOHR)
@@ -107,9 +119,14 @@ impl OrbitalField {
         });
         let plane = xs.len() * ys.len();
         let mut values = vec![0.; plane * zs.len()];
+        // A single interrupted slab invalidates the entire grid.
+        let interrupted = AtomicBool::new(false);
         let fill = |slab: &[f64], values: &mut [f64]| {
             for (shell, angular) in &self.shells {
-                shell.add_to_slab(angular, &xs, &ys, slab, values);
+                if !shell.add_to_slab(angular, &xs, &ys, slab, values, cancelled) {
+                    interrupted.store(true, Ordering::Relaxed);
+                    return;
+                }
             }
         };
         let workers = if cfg!(target_arch = "wasm32") {
@@ -137,7 +154,7 @@ impl OrbitalField {
         } else {
             fill(&zs, &mut values);
         }
-        values.into_iter().map(|v| v as f32)
+        (!interrupted.into_inner()).then(|| values.into_iter().map(|v| v as f32))
     }
 }
 
@@ -223,13 +240,14 @@ impl FieldShell {
         ys: &[f64],
         zs: &[f64],
         values: &mut [f64],
-    ) {
+        cancelled: &dyn Fn() -> bool,
+    ) -> bool {
         let [cx, cy, cz] = self.centre;
         let radius = self.radius2.sqrt();
         let start = xs.partition_point(|&x| x < cx - radius);
         let end = xs.partition_point(|&x| x <= cx + radius);
         if start == end || zs.iter().all(|&z| (z - cz).abs() > radius) {
-            return;
+            return !cancelled();
         }
         let dx: Vec<_> = xs[start..end].iter().map(|&x| x - cx).collect();
         let factors: Vec<_> = self
@@ -246,6 +264,9 @@ impl FieldShell {
             .collect();
         let mut radial = vec![0.; dx.len()];
         for (&z, plane) in zs.iter().zip(values.chunks_exact_mut(xs.len() * ys.len())) {
+            if cancelled() {
+                return false;
+            }
             let z = z - cz;
             if z * z > self.radius2 {
                 continue;
@@ -271,6 +292,7 @@ impl FieldShell {
                 }
             }
         }
+        true
     }
 }
 
@@ -407,7 +429,7 @@ pub fn volume(
     max: usize,
 ) -> Option<(Lattice, Vec<f32>)> {
     let (grid, lattice) = volume_grid(orbital_grid(field, points, cutoff)?, step, max)?;
-    Some((lattice, field.sample(grid).collect()))
+    Some((lattice, field.sample_until(grid, &|| false)?.collect()))
 }
 
 fn volume_grid(around: Grid, step: f32, max: usize) -> Option<(Grid, Lattice)> {
@@ -442,30 +464,52 @@ pub fn orbital_meshes(
     points: &[[f32; 3]],
     iso: f32,
 ) -> Option<[mesh::Mesh; 2]> {
-    let (fine, step) = fine_surface(field, points, iso)?;
-    let coarse = mesh::simplify(&fine, turning_detail(points.len()));
-    Some([fine, coarse].map(|m| mesh::refine(&m, |p| field.value(p), iso, step)))
+    orbital_meshes_cancellable(field, points, iso, &|| false)
+}
+
+/// As [`orbital_meshes`], returning `None` on cancellation. Sampling threads
+/// can call `cancelled` concurrently. No incomplete mesh is returned.
+pub fn orbital_meshes_cancellable(
+    field: &OrbitalField,
+    points: &[[f32; 3]],
+    iso: f32,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<[mesh::Mesh; 2]> {
+    // Keep the callback type erased at this boundary. A generic callback moves
+    // refinement into the caller crate, where the hot field evaluation can lose inlining.
+    let (fine, step) = fine_surface(field, points, iso, cancelled)?;
+    let coarse = mesh::simplify_cancellable(&fine, turning_detail(points.len()), cancelled)?;
+    let refine = |mesh| mesh::refine_cancellable(mesh, |p| field.value(p), iso, step, cancelled);
+    Some([refine(&fine)?, refine(&coarse)?])
 }
 
 /// Full-detail surface for a rendered frame. The interactive drag mesh is unnecessary here.
 pub fn export_mesh(field: &OrbitalField, points: &[[f32; 3]], iso: f32) -> Option<mesh::Mesh> {
-    let (fine, step) = fine_surface(field, points, iso)?;
+    let (fine, step) = fine_surface(field, points, iso, &|| false)?;
     Some(mesh::refine(&fine, |p| field.value(p), iso, step))
 }
 
-fn fine_surface(field: &OrbitalField, points: &[[f32; 3]], iso: f32) -> Option<(mesh::Mesh, f32)> {
-    if !iso.is_finite() || iso <= 0. {
+fn fine_surface(
+    field: &OrbitalField,
+    points: &[[f32; 3]],
+    iso: f32,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<(mesh::Mesh, f32)> {
+    if cancelled() || !iso.is_finite() || iso <= 0. {
         return None;
     }
     let value = |p| field.value(p);
-    let (raw, step) =
-        mesh::isosurface_sampled(&value, orbital_grid(field, points, iso)?, iso, |grid| {
-            field.sample(grid)
-        });
+    let (raw, step) = mesh::isosurface_sampled_cancellable(
+        &value,
+        orbital_grid(field, points, iso)?,
+        iso,
+        |grid| field.sample_until(grid, cancelled),
+        cancelled,
+    )?;
     if raw.truncated {
         return None;
     }
-    let fine = mesh::simplify(&raw, DETAIL[0]);
+    let fine = mesh::simplify_cancellable(&raw, DETAIL[0], cancelled)?;
     Some((fine, step))
 }
 

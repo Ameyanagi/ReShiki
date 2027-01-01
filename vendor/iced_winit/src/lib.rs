@@ -32,6 +32,11 @@ pub mod conversion;
 #[cfg(target_arch = "wasm32")]
 pub mod web_ime;
 
+// ReShiki patch: a caller-owned canvas can live in a shadow tree. The caller
+// also needs to know when the web event loop has exited before restarting it.
+#[cfg(target_arch = "wasm32")]
+pub mod web_mount;
+
 mod error;
 mod proxy;
 mod window;
@@ -155,7 +160,7 @@ where
         system_theme: Option<oneshot::Sender<theme::Mode>>,
 
         #[cfg(target_arch = "wasm32")]
-        canvas: Option<web_sys::HtmlCanvasElement>,
+        mount: Option<web_mount::Mount>,
     }
 
     let runner = Runner {
@@ -168,7 +173,7 @@ where
         system_theme: Some(system_theme_sender),
 
         #[cfg(target_arch = "wasm32")]
-        canvas: None,
+        mount: web_mount::take(),
     };
 
     boot_span.finish();
@@ -178,6 +183,13 @@ where
     where
         F: Future<Output = ()>,
     {
+        #[cfg(target_arch = "wasm32")]
+        fn exiting(&mut self, _: &winit::event_loop::ActiveEventLoop) {
+            if let Some(mount) = self.mount.take() {
+                (mount.exited)(self.error.take());
+            }
+        }
+
         fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
             if let Some(sender) = self.system_theme.take() {
                 let _ = sender.send(
@@ -360,8 +372,9 @@ where
                                 #[cfg(target_arch = "wasm32")]
                                 let window_attributes = {
                                     use winit::platform::web::WindowAttributesExtWebSys;
-                                    window_attributes
-                                        .with_canvas(self.canvas.take())
+                                    let canvas = self.mount.as_ref()
+                                        .map(|mount| mount.canvas.clone());
+                                    window_attributes.with_canvas(canvas)
                                 };
 
                                 log::info!(
@@ -402,37 +415,39 @@ where
                                         "display: block; width: 100%; height: 100%",
                                     );
 
-                                    let window = web_sys::window().unwrap();
-                                    let document = window.document().unwrap();
-                                    let body = document.body().unwrap();
+                                    if self.mount.is_none() {
+                                        let window = web_sys::window().unwrap();
+                                        let document = window.document().unwrap();
+                                        let body = document.body().unwrap();
 
-                                    let target = target.and_then(|target| {
-                                        body.query_selector(&format!(
-                                            "#{target}"
-                                        ))
-                                        .ok()
-                                        .unwrap_or(None)
-                                    });
+                                        let target = target.and_then(|target| {
+                                            body.query_selector(&format!(
+                                                "#{target}"
+                                            ))
+                                            .ok()
+                                            .unwrap_or(None)
+                                        });
 
-                                    match target {
-                                        Some(node) => {
-                                            let _ = node
-                                                .replace_with_with_node_1(
-                                                    &canvas,
-                                                )
-                                                .expect(&format!(
-                                                    "Could not replace #{}",
-                                                    node.id()
-                                                ));
-                                        }
-                                        None => {
-                                            let _ = body
-                                                .append_child(&canvas)
-                                                .expect(
-                                                "Append canvas to HTML body",
-                                            );
-                                        }
-                                    };
+                                        match target {
+                                            Some(node) => {
+                                                let _ = node
+                                                    .replace_with_with_node_1(
+                                                        &canvas,
+                                                    )
+                                                    .expect(&format!(
+                                                        "Could not replace #{}",
+                                                        node.id()
+                                                    ));
+                                            }
+                                            None => {
+                                                let _ = body
+                                                    .append_child(&canvas)
+                                                    .expect(
+                                                    "Append canvas to HTML body",
+                                                );
+                                            }
+                                        };
+                                    }
                                 }
 
                                 let window = Arc::new(window);

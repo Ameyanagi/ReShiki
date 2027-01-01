@@ -205,6 +205,7 @@ fn prepared_union_publication_inherits_claims_without_identity_and_rejects_tampe
     );
     let mut oversized = source.clone();
     oversized.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: oversized.next_id(),
         position: Point::default(),

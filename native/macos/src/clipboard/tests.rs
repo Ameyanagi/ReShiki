@@ -34,7 +34,6 @@ fn expected_read(mut representation: Representation) -> Representation {
 #[test]
 fn native_model_clipboard_is_readable_as_a_file_url() -> Result<(), String> {
     use objc2::ClassType;
-    use objc2_foundation::NSURL;
 
     let _lock = PASTEBOARD_TEST
         .lock()
@@ -52,7 +51,16 @@ fn native_model_clipboard_is_readable_as_a_file_url() -> Result<(), String> {
             &board,
             &[representation("public.file-url", &url.to_string())],
         )?;
-        assert!(!READABLE.contains(&"public.file-url"));
+        let file = read_requested(&board, 0, false, &["public.file-url".into()], &[], None)?;
+        assert_eq!(file.item_count, 1);
+        assert_eq!(
+            file.representations,
+            [expected_read(representation(
+                "public.file-url",
+                &url.to_string()
+            ))]
+        );
+        assert!(read(&board, true)?.is_empty());
         // SAFETY: The class array contains NSURL, which supports pasteboard
         // reading. Passing no options uses the system's default file handling.
         let values = unsafe { board.readObjectsForClasses_options(&classes, None) }
@@ -63,6 +71,42 @@ fn native_model_clipboard_is_readable_as_a_file_url() -> Result<(), String> {
             Some(url)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn finder_file_reference_returns_the_path_url_for_format_detection() -> Result<(), String> {
+    let _lock = PASTEBOARD_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    let _release = PrivatePasteboard(&board);
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    // File IDs resolve to /private/var even when TMPDIR starts with /var.
+    let path = directory
+        .path()
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .join("図 #1.png");
+    std::fs::write(&path, b"picture").map_err(|error| error.to_string())?;
+    let url = NSURL::from_file_path(&path).ok_or("Invalid file path")?;
+    let reference = url.fileReferenceURL().ok_or("No file reference")?;
+    assert!(reference.isFileReferenceURL());
+    let raw = reference.absoluteString().ok_or("No reference URL")?;
+    write(
+        &board,
+        &[representation("public.file-url", &raw.to_string())],
+    )?;
+    let expected = url.absoluteString().ok_or("No path URL")?;
+    assert_eq!(
+        read(&board, false)?,
+        [expected_read(representation(
+            "public.file-url",
+            &expected.to_string()
+        ))]
+    );
+    std::fs::remove_file(path).map_err(|error| error.to_string())?;
+    assert!(matches!(read(&board, false)?.as_slice(), [item] if item.read_error.is_some()));
     Ok(())
 }
 
@@ -430,16 +474,92 @@ fn retry_skips_the_failed_pasteboard_alias_without_reading_it_again() -> Result<
 }
 
 #[test]
+fn item_selection_defaults_to_zero_and_is_read_only() -> Result<(), String> {
+    let request: Request =
+        serde_json::from_slice(br#"{"operation":"read"}"#).map_err(|error| error.to_string())?;
+    assert_eq!(request.item, 0);
+    assert!(serde_json::from_slice::<Request>(br#"{"operation":"read","item":-1}"#).is_err());
+    // Request validation runs before opening the general pasteboard.
+    assert_eq!(
+        execute(br#"{"operation":"write","item":1}"#),
+        Err("Clipboard write requests cannot include read options".into())
+    );
+    Ok(())
+}
+
+#[test]
+fn private_pasteboard_reads_only_the_selected_item_and_counts_the_snapshot() -> Result<(), String> {
+    let _lock = PASTEBOARD_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    let _release = PrivatePasteboard(&board);
+    board.clearContents();
+    let empty = read_requested(&board, 0, false, &[], &[], None)?;
+    assert_eq!(empty.item_count, 0);
+    assert!(empty.representations.is_empty());
+
+    let unsupported = NSPasteboardItem::new();
+    let selected = NSPasteboardItem::new();
+    let other = NSPasteboardItem::new();
+    let text = "public.utf8-plain-text";
+    let png = "public.png";
+    for (item, kind, value) in [
+        (&unsupported, "dev.reshiki.unsupported", "first"),
+        (&selected, text, "second"),
+        (&selected, png, "image"),
+        (&other, text, "third"),
+    ] {
+        assert!(item.setData_forType(
+            &NSData::with_bytes(value.as_bytes()),
+            &NSString::from_str(kind)
+        ));
+    }
+    let objects: [&ProtocolObject<dyn NSPasteboardWriting>; 3] = [
+        ProtocolObject::from_ref(&*unsupported),
+        ProtocolObject::from_ref(&*selected),
+        ProtocolObject::from_ref(&*other),
+    ];
+    assert!(board.writeObjects(&NSArray::from_slice(&objects)));
+    let first = read_requested(&board, 0, false, &[], &[], None)?;
+    assert!(first.representations.is_empty());
+    assert_eq!(first.item_count, 3);
+    let token = first
+        .generation
+        .as_deref()
+        .ok_or("Missing pasteboard generation")?;
+    for (index, picture, skipped, expected) in [
+        (1, false, vec![], representation(text, "second")),
+        (1, true, vec![], representation(png, "image")),
+        (1, false, vec![text.into()], representation(png, "image")),
+        (2, false, vec![], representation(text, "third")),
+    ] {
+        let response = read_requested(&board, index, picture, &[], &skipped, Some(token))?;
+        assert_eq!(response.item_count, 3);
+        assert_eq!(response.generation.as_deref(), Some(token));
+        assert_eq!(response.representations, [expected_read(expected)]);
+    }
+    let absent = read_requested(&board, 3, false, &[], &[], Some(token))?;
+    assert_eq!(absent.item_count, 3);
+    assert!(absent.representations.is_empty());
+    write(&board, &[representation(text, "replacement")])?;
+    let retry = read_requested(&board, 2, false, &[], &[], Some(token));
+    assert!(matches!(retry, Err(error) if error == priority::CLIPBOARD_CHANGED));
+    Ok(())
+}
+
+#[test]
 fn generation_change_stops_retry_before_applying_old_exclusions() -> Result<(), String> {
-    let first = read_generation(None, || "7".into(), || Ok(Vec::new()))?;
+    let first = read_generation(None, || "7".into(), || Ok((3, Vec::new())))?;
     assert_eq!(first.generation.as_deref(), Some("7"));
+    assert_eq!(first.item_count, 3);
     let read = std::cell::Cell::new(false);
     let retry = read_generation(
         first.generation.as_deref(),
         || "8".into(),
         || {
             read.set(true);
-            Ok(Vec::new())
+            Ok((2, Vec::new()))
         },
     );
     assert!(matches!(retry, Err(error) if error == priority::CLIPBOARD_CHANGED));
@@ -463,7 +583,7 @@ fn generation_change_during_acquisition_overrides_candidate_errors() {
                 if fails {
                     Err("selected representation failed".into())
                 } else {
-                    Ok(vec![representation("public.png", "picture")])
+                    Ok((2, vec![representation("public.png", "picture")]))
                 }
             },
         );
@@ -480,7 +600,7 @@ fn private_pasteboard_replacement_invalidates_retry_generation() -> Result<(), S
     let _release = PrivatePasteboard(&board);
     let cdx = "com.revvity.chemdraw.cdx-clipboard";
     write(&board, &[representation(cdx, "damaged")])?;
-    let first = read_requested(&board, false, &[], &[], None)?;
+    let first = read_requested(&board, 0, false, &[], &[], None)?;
     write(
         &board,
         &[
@@ -490,6 +610,7 @@ fn private_pasteboard_replacement_invalidates_retry_generation() -> Result<(), S
     )?;
     let retry = read_requested(
         &board,
+        0,
         false,
         &[],
         &[cdx.into()],

@@ -35,7 +35,7 @@ pub const NO_ATOMS: &str = "Select at least one atom";
 pub const ANALYZE: ToolSpec = ToolSpec {
     name: "analyze",
     title: Some("Analyze chemistry"),
-    description: "Compute the molecular properties of a session document: SMILES, formula, mass, exact mass, logP, TPSA, hydrogen-bond donors and acceptors, rings, unpaired electrons, InChI and InChIKey.",
+    description: "Get SMILES, InChI, InChIKey, formula, masses, logP, TPSA, H-bond donors and acceptors, rings and unpaired electrons.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: true,

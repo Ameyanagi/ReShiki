@@ -3,7 +3,7 @@ use crate::chemistry::{ELEMENTS, kekulize::Direction, rings, stereo};
 use std::collections::HashSet;
 use stereo::{SpatialAnnotations, SpatialOptions, wedging::Conformer};
 
-pub(super) fn finish(part: &mut Fragment) -> Result<()> {
+pub(super) fn finish(part: &mut Fragment, authoritative: &[bool]) -> Result<()> {
     part.non_explicit_3d_chirality = vec![None; part.graph.atoms.len()];
     part.atom_cip_ranks = vec![None; part.graph.atoms.len()];
     if part.graph.atoms.is_empty() {
@@ -79,12 +79,13 @@ pub(super) fn finish(part: &mut Fragment) -> Result<()> {
     }
     let rings = rings::perceive(&part.graph, rings::Options::default())
         .map_err(|e| Error::Stereo(e.to_string()))?;
-    let geometry = stereo::detect_bond_stereo(
+    let geometry = stereo::detect_bond_stereo_preserving(
         &part.graph,
         &part.metadata,
         &part.directions,
         Some(&part.positions),
         &rings.atoms,
+        authoritative,
     )
     .map_err(Error::Stereo)?;
     part.metadata = geometry.metadata;

@@ -27,12 +27,12 @@ fn coordinate_only_models_keep_static_scene_and_rebuild_selection_geometry() {
         doc.models[0].display = display;
         let selected = doc.models[0].linked_atoms.clone();
         let mut cache = SceneCache::default();
-        let initial = cache.render(&doc, &selected);
+        let initial = cache.render(&doc, &selected, &[]);
         let opacity = cache.opacity(&doc);
         assert!(cache.model_scene.is_some());
         for frame in 1..=3 {
             doc.models[0].atoms[0].xyz[2] += frame as f32 * 0.05;
-            let (markers, scene) = cache.render(&doc, &selected);
+            let (markers, scene) = cache.render(&doc, &selected, &[]);
             assert_eq!(cache.model_scene_updates, frame);
             assert_eq!(
                 format!("{scene:?}"),
@@ -46,7 +46,7 @@ fn coordinate_only_models_keep_static_scene_and_rebuild_selection_geometry() {
             assert!(Rc::ptr_eq(&opacity, &cache.opacity(&doc)));
         }
         doc.annotations[0].text.push('!');
-        let (_, scene) = cache.render(&doc, &selected);
+        let (_, scene) = cache.render(&doc, &selected, &[]);
         assert_eq!(cache.model_scene_updates, 3);
         assert_eq!(
             format!("{scene:?}"),
@@ -55,7 +55,7 @@ fn coordinate_only_models_keep_static_scene_and_rebuild_selection_geometry() {
         assert!(!Rc::ptr_eq(&opacity, &cache.opacity(&doc)));
         let updates = cache.model_scene_updates;
         cache.meshes = cache.meshes.wrapping_sub(1);
-        cache.render(&doc, &selected);
+        cache.render(&doc, &selected, &[]);
         assert_eq!(
             cache.model_scene_updates, updates,
             "new orbital meshes rebuild the complete scene"
@@ -84,14 +84,14 @@ fn manual_model_coordinate_scene_workloads() {
             .collect();
         for retained in [false, true] {
             let mut cache = SceneCache::default();
-            cache.render(&base, &[]);
+            cache.render(&base, &[], &[]);
             let mut samples = Vec::with_capacity(iterations);
             for (index, frame) in frames.iter().enumerate() {
                 if !retained {
                     cache = SceneCache::default();
                 }
                 let started = Instant::now();
-                black_box(cache.render(frame, &[]));
+                black_box(cache.render(frame, &[], &[]));
                 let elapsed = started.elapsed().as_secs_f64() * 1000.;
                 if index >= 3 {
                     samples.push(elapsed);

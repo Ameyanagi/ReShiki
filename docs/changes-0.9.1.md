@@ -16,7 +16,7 @@ Watch the 0.9 release highlights: canvas themes, the theme manager, publisher dr
   <figcaption id="release-video-caption">Release highlights · 0.9.1 · 2:10 · English captions · <a href="https://reshiki.com/media/reshiki-0.9.1.mp4" download>Download video</a></figcaption>
 </figure>
 
-[Watch the full ReShiki tour · 2:46](https://reshiki.com/#promo-video)
+[Watch the ReShiki tour (MP4)](https://reshiki.com/media/reshiki-promo.mp4)
 
 ## Windows dropdowns
 

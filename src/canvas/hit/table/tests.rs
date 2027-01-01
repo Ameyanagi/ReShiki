@@ -36,6 +36,7 @@ fn table(members: Vec<u64>) -> Graphic {
 
 fn caption(id: u64, position: World, text: &str) -> Annotation {
     Annotation {
+        background: None,
         id,
         position,
         text: text.into(),

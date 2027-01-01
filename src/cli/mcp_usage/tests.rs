@@ -14,9 +14,9 @@ Options:
   --log-level <level>     error, warn (default), info or debug
   --allow-read <folder>   Let file_open read files in <folder>; repeatable
   --allow-write <folder>  Let file_save write files in <folder>; repeatable
-  --attach                Connect to the open ReShiki window instead, which
-                          asks you before it shares a drawing (macOS and
-                          Linux; start ReShiki with RESHIKI_ATTACH=1)
+  --attach                Connect to an open window on macOS, Windows or Linux.
+                          Turn on Allow agent connections in Settings > Agents.
+                          The window asks before it shares a drawing.
   --instance <id>         With --attach, the window to use when several are open
   -h, --help              Show this help
 

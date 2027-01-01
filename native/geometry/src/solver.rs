@@ -5,9 +5,10 @@ use super::{
 };
 use cosmolkit::{
     AddHsParams, AtomId, AtomSpec, BondOrder, BondSpec, BondStereo, ChiralTag, Element,
-    EmbedFailureCause, EmbedMultipleConfsResult, EmbedParams, ForceFieldMinimizeParams,
-    MmffForceFieldParams, MmffPropertiesParams, MmffVariant, MolecularForceField, Molecule,
-    MoleculeBuilder, PropertyValue, StructureTagParams, UffForceFieldParams,
+    EmbedFailureCause, EmbedMultipleConfsResult, EmbedParams, EmbedTermination,
+    ForceFieldMinimizeParams, MmffForceFieldParams, MmffPropertiesParams, MmffVariant,
+    MolecularForceField, Molecule, MoleculeBuilder, PropertyValue, StructureTagParams,
+    UffForceFieldParams,
 };
 
 mod relaxed;
@@ -117,12 +118,17 @@ fn molecule(request: &Request) -> Result<Molecule> {
     )?;
     let built = builder.build().map_err(|error| error.to_string())?;
     let mol = if request.relaxed {
-        relaxed::prepare(&built)?
+        relaxed::prepare(&built, &request.atoms)?
     } else {
         built.sanitize().map_err(|error| error.to_string())?
     };
     require(
-        request.relaxed || mol.atoms().iter().all(|atom| atom.radical_electrons() == 0),
+        request.relaxed
+            || mol
+                .topology()
+                .atoms
+                .iter()
+                .all(|atom| atom.radical_electrons() == 0),
         "sanitization produced an unsupported radical",
     )?;
     Ok(mol)
@@ -148,7 +154,7 @@ fn validate_original_order(mol: &Molecule, original_count: usize) -> Result<()> 
         mol.num_atoms() >= original_count,
         "calculation lost original atoms",
     )?;
-    for (index, atom) in mol.atoms().iter().take(original_count).enumerate() {
+    for (index, atom) in mol.topology().atoms.iter().take(original_count).enumerate() {
         require(
             matches!(atom.prop(ORIGINAL_INDEX), Some(PropertyValue::UInt(value)) if *value as usize == index),
             "hydrogen expansion changed original atom ordering",
@@ -161,7 +167,7 @@ fn hydrogen_parents(mol: &Molecule, original_count: usize) -> Result<Vec<usize>>
     let mut result = Vec::with_capacity(mol.num_atoms() - original_count);
     for index in original_count..mol.num_atoms() {
         require(
-            mol.atoms()[index].atomic_number() == 1,
+            mol.topology().atoms[index].atomic_number() == 1,
             "hydrogen expansion appended a non-hydrogen atom",
         )?;
         let mut parents = mol.bonds().iter().filter_map(|bond| {
@@ -191,13 +197,13 @@ fn check_field_parameters(mol: &Molecule, field: ForceField) -> Result<()> {
             "UFF parameters are unavailable for this molecule",
         )
     } else {
-        // COSMolKit 0.5 keeps MMFF's kekulized, MMFF-aromatic graph private:
+        // COSMolKit keeps MMFF's kekulized, MMFF-aromatic graph private:
         // each field build prepares it on a detached copy. ETKDG and cage
         // admission therefore see the sanitized graph, as with UFF and as in
         // RDKit's usual embed-then-MMFF workflow.
         let properties = mol
             .mmff_properties_with_params(&MmffPropertiesParams {
-                mmff_variant: variant(field).as_rdkit_str().into(),
+                mmff_variant: variant(field),
             })
             .map_err(|error| {
                 format!("MMFF parameters are unavailable for this molecule: {error}")
@@ -230,16 +236,12 @@ fn force_field(mol: &Molecule, field: ForceField) -> Result<MolecularForceField>
     } else {
         mol.mmff_force_field_with_params(&MmffForceFieldParams::new(
             None,
-            variant(field).as_rdkit_str().into(),
+            variant(field),
             f64::INFINITY,
             true,
         ))
         .map_err(|error| format!("MMFF force field is unavailable for this molecule: {error}"))
     }
-}
-
-fn request_force_field(mol: &Molecule, request: &Request) -> Result<MolecularForceField> {
-    force_field(mol, request.field)
 }
 
 fn energy(field: &MolecularForceField) -> Result<f64> {
@@ -256,7 +258,7 @@ struct StereoExpectation {
 impl StereoExpectation {
     fn new(mol: &Molecule) -> Result<Self> {
         let mut atoms = Vec::new();
-        for atom in mol.atoms() {
+        for atom in &mol.topology().atoms {
             if atom.chiral_tag() == ChiralTag::Unspecified {
                 continue;
             }
@@ -298,7 +300,7 @@ impl StereoExpectation {
         validate_coordinates(mol, coordinates)?;
         if !self.atoms.is_empty() {
             let derived = mol
-                .with_only_3d_conformer(rows(coordinates))
+                .with_only_3d_conformer(coordinates.to_vec())
                 .map_err(|error| error.to_string())?
                 .with_chiral_tags_from_structure_with_params(&StructureTagParams {
                     conformer_id: 0,
@@ -306,8 +308,30 @@ impl StereoExpectation {
                 })
                 .map_err(|error| error.to_string())?;
             for &(index, expected) in &self.atoms {
+                let mut tag = derived.topology().atoms[index].chiral_tag();
+                let atom = &mol.topology().atoms[index];
+                let neighbors = mol.topology().adjacency.neighbors_of(index);
+                // COSMolKit embeds tagged pyramidal amines, but its 3D tag
+                // reader skips N with only three neighbours.
+                if tag == ChiralTag::Unspecified
+                    && atom.atomic_number() == 7
+                    && atom.formal_charge() == 0
+                    && atom.hybridization() == cosmolkit::Hybridization::Sp3
+                    && let [a, b, c] = neighbors
+                    && neighbors
+                        .iter()
+                        .all(|n| mol.bonds()[n.bond.index()].order() == BondOrder::Single)
+                {
+                    tag = match reshiki_qcdata::pyramidal_ccw(
+                        [index, a.atom_index, b.atom_index, c.atom_index].map(|i| coordinates[i]),
+                    ) {
+                        Some(true) => ChiralTag::TetrahedralCcw,
+                        Some(false) => ChiralTag::TetrahedralCw,
+                        None => ChiralTag::Unspecified,
+                    };
+                }
                 require(
-                    derived.atoms()[index].chiral_tag() == expected,
+                    tag == expected,
                     format!("atom {index}: specified tetrahedral stereo inverted or degenerated"),
                 )?;
             }
@@ -333,10 +357,6 @@ impl StereoExpectation {
         }
         Ok(())
     }
-}
-
-fn rows(coordinates: &[[f64; 3]]) -> Vec<Vec<f64>> {
-    coordinates.iter().map(|point| point.to_vec()).collect()
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -407,7 +427,7 @@ fn refuse_shapes_uff_gets_wrong(request: &Request) -> Result<()> {
 // checked.
 fn reject_collapsed_ligands(mol: &Molecule, coordinates: &[[f64; 3]]) -> Result<()> {
     let adjacency = &mol.topology().adjacency;
-    for atom in mol.atoms() {
+    for atom in &mol.topology().atoms {
         let centre = atom.id().index();
         let ligands = adjacency.neighbors_of(centre);
         for (index, a) in ligands.iter().enumerate() {
@@ -510,7 +530,7 @@ fn existing_coordinates(
         "starting geometry is flat, dimensionless, or has insufficient 3D extent",
     )?;
     let positioned = original
-        .with_only_3d_conformer(rows(&request.coordinates))
+        .with_only_3d_conformer(request.coordinates.clone())
         .map_err(|error| error.to_string())?;
     let expanded = with_hydrogens(&positioned, request.atoms.len(), true)?;
     require(
@@ -572,12 +592,6 @@ fn embedding_failures(parameters: &EmbedParams) -> String {
         .join(" ")
 }
 
-fn valid_conformer_ids(ids: &[i32]) -> impl Iterator<Item = i32> + '_ {
-    // COSMolKit uses negative IDs as failure/timeout sentinels. They are not
-    // conformers and must never be cast to an unsigned molecule index.
-    ids.iter().copied().filter(|&id| id >= 0)
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum EmbeddingRetry {
     WithoutBasicKnowledge,
@@ -585,14 +599,12 @@ enum EmbeddingRetry {
     SingleConformer,
 }
 
-fn embedding_retry(
-    parameters: &EmbedParams,
-    ids: &[i32],
-    conformers: u32,
-) -> Option<EmbeddingRetry> {
-    if valid_conformer_ids(ids).next().is_some() {
+fn embedding_retry(embedded: &EmbedMultipleConfsResult) -> Option<EmbeddingRetry> {
+    // Pruning can time out after retaining some conformers.
+    if !embedded.conf_ids.is_empty() || embedded.termination == EmbedTermination::Interrupted {
         return None;
     }
+    let parameters = &embedded.params;
     let count = |cause: EmbedFailureCause| {
         u64::from(
             parameters
@@ -616,7 +628,8 @@ fn embedding_retry(
         // Euclidean random distance matrix, so the eigenvector start fails at
         // once. RDKit recommends random starting coordinates for them.
         Some(EmbeddingRetry::RandomCoordinates)
-    } else if conformers > 1 && count(EmbedFailureCause::ExceededTimeout) > 0 {
+    } else if embedded.requested_num_confs > 1 && embedded.termination == EmbedTermination::TimedOut
+    {
         Some(EmbeddingRetry::SingleConformer)
     } else {
         None
@@ -653,7 +666,8 @@ fn embed(
             .with_3d_conformers_result_with_params(1, &trial)
             .map_err(|error| error.to_string())?;
         calls += 1;
-        let planarity_rejected = trial.conf_ids.is_empty()
+        let planarity_rejected = trial.termination == EmbedTermination::Completed
+            && trial.conf_ids.is_empty()
             && trial.params.failures[EmbedFailureCause::EtkMinimization as usize] == 1;
         if planarity_rejected {
             parameters.use_basic_knowledge = false;
@@ -680,12 +694,13 @@ fn embed(
                         error.to_string().chars().take(512).collect::<String>()
                     ));
                     let molecule = mol
-                        .with_only_3d_conformer(rows(&points))
+                        .with_only_3d_conformer(points)
                         .map_err(|error| error.to_string())?;
                     return Ok((
                         EmbedMultipleConfsResult {
                             molecule,
                             conf_ids: vec![0],
+                            termination: EmbedTermination::Completed,
                             requested_num_confs: conformers,
                             params: parameters,
                         },
@@ -700,7 +715,7 @@ fn embed(
         if calls >= 3 {
             return Ok((embedded, method));
         }
-        match embedding_retry(&embedded.params, &embedded.conf_ids, conformers) {
+        match embedding_retry(&embedded) {
             Some(EmbeddingRetry::WithoutBasicKnowledge) => {
                 diagnostics.push(format!(
                     "initialization=ETDG-fallback; requested={}; actual_count={conformers}; seed={}; prior_embedding_failure_counters={}; basic_knowledge=false; experimental_torsions=true; embedding_call_limit=3",
@@ -761,9 +776,9 @@ fn embedded_candidate(
         cage.validate(mol, coordinates)?;
     }
     let positioned = mol
-        .with_only_3d_conformer(rows(coordinates))
+        .with_only_3d_conformer(coordinates.to_vec())
         .map_err(|error| error.to_string())?;
-    let field = request_force_field(&positioned, request)?;
+    let field = force_field(&positioned, request.field)?;
     let energy = energy(&field)?;
     Ok(Candidate {
         coordinates: coordinates.to_vec(),
@@ -784,9 +799,9 @@ fn minimized(
 ) -> Result<Candidate> {
     expected.validate(mol, coordinates)?;
     let positioned = mol
-        .with_only_3d_conformer(rows(coordinates))
+        .with_only_3d_conformer(coordinates.to_vec())
         .map_err(|error| error.to_string())?;
-    let mut field = request_force_field(&positioned, request)?;
+    let mut field = force_field(&positioned, request.field)?;
     let fixed: Vec<_> = request
         .fixed_atoms
         .iter()
@@ -903,46 +918,32 @@ pub(super) fn solve_with_threads(
     if request.operation == Operation::Generate && !request.rough {
         refuse_shapes_uff_gets_wrong(request)?;
     }
-    let check = |mol: &Molecule, field: ForceField| {
-        if request.relaxed {
-            relaxed::check_field(mol, field)
-        } else {
-            check_field_parameters(mol, field)
-        }
-    };
     let mut uff_type_fallback = false;
-    let check_uff = |mol: &mut Molecule, uff_type_fallback: &mut bool| -> Result<()> {
-        match check(mol, ForceField::UFF) {
-            Ok(()) => Ok(()),
-            Err(error) if !request.relaxed => {
-                let (typed, changed) = relaxed::apply_uff_type_fallback(mol)?;
-                if changed {
-                    check_field_parameters(&typed, ForceField::UFF)?;
-                    *mol = typed;
-                    *uff_type_fallback = true;
-                    Ok(())
-                } else {
-                    Err(error)
+    let mut check = |field| {
+        if request.relaxed {
+            return relaxed::check_field(&mol, field);
+        }
+        match check_field_parameters(&mol, field) {
+            Err(error) if field == ForceField::UFF => {
+                // Strict sanitization can assign a geometry UFF has no type for.
+                // Keep the validated connectivity and retry only the UFF typing.
+                uff_type_fallback = relaxed::apply_uff_types(&mut mol, &request.atoms)?;
+                if !uff_type_fallback {
+                    return Err(error);
                 }
+                check_field_parameters(&mol, field)
             }
-            Err(error) => Err(error),
+            result => result,
         }
     };
-    // MMFF cannot type metals or some small molecules (O2, O3, CO, SF6).
-    // Generation then uses UFF and says so. Relax and Evaluate continue a
-    // geometry in the caller's field, so they keep refusing.
-    let initial_check = if request.field == ForceField::UFF {
-        check_uff(&mut mol, &mut uff_type_fallback)
-    } else {
-        check(&mol, request.field)
-    };
-    let fallback = match initial_check {
+    // Generation may switch from MMFF to UFF. Relaxation and evaluation
+    // stay in the requested field so their energies remain comparable.
+    let fallback = match check(request.field) {
         Ok(()) => None,
         Err(error)
             if request.operation == Operation::Generate && request.field != ForceField::UFF =>
         {
-            check_uff(&mut mol, &mut uff_type_fallback)
-                .map_err(|uff| format!("{error}; UFF fallback: {uff}"))?;
+            check(ForceField::UFF).map_err(|uff| format!("{error}; UFF fallback: {uff}"))?;
             Some(Request {
                 field: ForceField::UFF,
                 ..request.clone()
@@ -974,7 +975,7 @@ pub(super) fn solve_with_threads(
         approximations: field_note
             .into_iter()
             .chain(if request.relaxed || uff_type_fallback {
-                relaxed::approximations(&mol)?
+                relaxed::approximations(&mol, &request.atoms)?
             } else {
                 Vec::new()
             })
@@ -1089,8 +1090,8 @@ pub(super) fn solve_with_threads(
             }
         })?;
         let failures = embedding_failures(&embedded.params);
-        let embedded_count = valid_conformer_ids(&embedded.conf_ids).count();
-        let failed_embedding_ids = embedded.conf_ids.len() - embedded_count;
+        let embedded_count = embedded.generated_count();
+        let termination = embedded.termination;
         let generation_error = |error: String| {
             if request.relaxed {
                 format!("{error}; {}", response.diagnostics.join("; "))
@@ -1101,7 +1102,7 @@ pub(super) fn solve_with_threads(
         require(
             embedded_count > 0,
             format!(
-                "{method} could not generate a conformer; embedding failure counters={failures}"
+                "{method} could not generate a conformer; embedding_termination={termination:?}; embedding failure counters={failures}"
             ),
         )
         .map_err(generation_error)?;
@@ -1110,7 +1111,7 @@ pub(super) fn solve_with_threads(
         let mut rejected = 0;
         let mut last_failure = String::new();
         let mut rough_start_note = None;
-        let mut ids: Vec<_> = valid_conformer_ids(&embedded.conf_ids).collect();
+        let mut ids = embedded.conf_ids;
         if request.ensemble.is_some() {
             ids.sort_unstable();
         }
@@ -1126,6 +1127,8 @@ pub(super) fn solve_with_threads(
                     .ok_or("embedding lost a conformer")
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        // Embedding supplies coordinates. Keep the atom types validated above,
+        // including any UFF overrides that its own sanitization can discard.
         let evaluate_candidate = |coordinates: &[[f64; 3]]| {
             if request.ensemble == Some(Ensemble::Embedded) {
                 embedded_candidate(&mol, coordinates, &expected, cage.as_ref(), request)
@@ -1196,7 +1199,7 @@ pub(super) fn solve_with_threads(
         .map_err(generation_error)?;
         response.approximations.extend(rough_start_note);
         let mut sampling = format!(
-            "{method}; requested={}; actual_count={}; embedded={embedded_count}; failed_embedding_ids={failed_embedding_ids}; valid={valid}; rejected={rejected}; seed={}; selection=lowest energy among valid generated conformers; iteration_limit={}; converged={}; embedding_failure_counters={failures}",
+            "{method}; requested={}; actual_count={}; embedded={embedded_count}; embedding_termination={termination:?}; valid={valid}; rejected={rejected}; seed={}; selection=lowest energy among valid generated conformers; iteration_limit={}; converged={}; embedding_failure_counters={failures}",
             request.conformers,
             embedded.requested_num_confs,
             request.seed,
@@ -1244,9 +1247,9 @@ pub(super) fn solve_with_threads(
             cage.validate(&mol, &request.coordinates)?;
         }
         let positioned = mol
-            .with_only_3d_conformer(rows(&request.coordinates))
+            .with_only_3d_conformer(request.coordinates.clone())
             .map_err(|error| error.to_string())?;
-        let field = request_force_field(&positioned, request)?;
+        let field = force_field(&positioned, request.field)?;
         response.energy = energy(&field)?;
         response.initial_energy = response.energy;
         response.coordinates = field.positions();

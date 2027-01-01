@@ -19,8 +19,8 @@ mod superatom_tests;
 mod superatoms;
 #[cfg(test)]
 mod tests;
-pub(crate) use read::read_reaction;
 pub use read::{FileAnnotations, Imported, ReadError, Superatom, read};
+pub(crate) use read::{read_for_drawing, read_reaction};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -335,6 +335,16 @@ fn write_part(
     let source = &molecule.state;
     source.graph.validate().map_err(invalid)?;
     source.metadata.validate(&source.graph).map_err(invalid)?;
+    if source
+        .metadata
+        .atoms
+        .iter()
+        .any(|a| matches!(a.chiral_tag, 6..=8))
+    {
+        return Err(invalid(
+            "MOL and RXN export cannot retain coordination configurations. Use stereochemical SMILES or native ReShiki.",
+        ));
+    }
     let (n, e) = (source.graph.atoms.len(), source.graph.bonds.len());
     let mut indices = HashMap::new();
     if molecule.rdkit_version != RDKIT_VERSION

@@ -128,6 +128,11 @@ impl Stored {
 }
 
 impl Stored {
+    /// Only full, recomputable results can be reduced by Make lighter.
+    pub fn can_make_lighter(&self) -> bool {
+        self.keep_full && matches!(self.result.settings, Settings::Xtb(_))
+    }
+
     fn pretty_json_bytes(&self) -> usize {
         serde_json::to_vec_pretty(self).map_or(0, |json| json.len())
     }
@@ -383,7 +388,7 @@ impl Science {
     }
 
     /// Refuse a document whose calculation data a file could not hold.
-    pub(crate) fn check_budget(&self) -> Result<(), String> {
+    pub fn check_budget(&self) -> Result<(), String> {
         let records = self.frames.len() + self.attachments.len() + self.results.len();
         if self.heap_bytes() > MAX_SCIENCE_BYTES || records > MAX_SCIENCE_RECORDS {
             return Err(ScienceError::TooLarge.to_string());
@@ -402,27 +407,79 @@ impl Science {
     /// The saved form, retaining the orbital rows needed by placed figures.
     /// Pins are grouped by [`result_key`].
     pub fn saved_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Self {
+        self.saved_with_sizes(pins, None)
+    }
+
+    /// Measure each import against the exact snapshot being saved. A forced
+    /// full result spends budget only if a later import can use that budget.
+    pub(crate) async fn saved_with_measurements(
+        &self,
+        pins: &HashMap<String, Vec<(Spin, u32)>>,
+        mut measure: impl AsyncFnMut(&CalcResult) -> Result<usize, String>,
+    ) -> Result<Self, String> {
+        let mut needed = HashSet::new();
+        let mut sizes = HashMap::new();
+        for (index, stored) in self.results.iter().enumerate().rev() {
+            if !matches!(stored.result.settings, Settings::Imported { .. }) {
+                continue;
+            }
+            let molecule = self.molecule_key(stored.attachment);
+            if stored.keep_full && !needed.contains(&molecule) {
+                continue;
+            }
+            needed.insert(molecule);
+            let full = measure(&stored.result).await?;
+            let unpinned = measure(&stored.result.light(&[])).await?;
+            sizes.insert(index, (full, unpinned));
+        }
+        Ok(self.saved_with_sizes(pins, Some(&sizes)))
+    }
+
+    fn saved_with_sizes(
+        &self,
+        pins: &HashMap<String, Vec<(Spin, u32)>>,
+        sizes: Option<&HashMap<usize, (usize, usize)>>,
+    ) -> Self {
         Self {
             orbital_revision: self.orbital_revision,
             frames: self.frames.clone(),
             attachments: self.attachments.clone(),
-            results: self.saved_results(pins).map(|(stored, _)| stored).collect(),
+            results: self
+                .saved_results(self.results.iter().enumerate(), pins, sizes)
+                .map(|(stored, _)| stored)
+                .collect(),
         }
     }
 
     /// Each saved result and the imported-data budget available before it.
     fn saved_results<'a>(
         &'a self,
+        rows: impl Iterator<Item = (usize, &'a Stored)> + 'a,
         pins: &'a HashMap<String, Vec<(Spin, u32)>>,
+        sizes: Option<&'a HashMap<usize, (usize, usize)>>,
     ) -> impl Iterator<Item = (Stored, usize)> + 'a {
         let mut budgets = HashMap::<Vec<u64>, usize>::new();
-        self.results.iter().map(move |stored| {
+        rows.map(move |(index, stored)| {
             let budget = budgets
                 .entry(self.molecule_key(stored.attachment))
                 .or_insert(MAX_IMPORTED_HEAVY_BYTES);
             let available = *budget;
+            let measured = match sizes {
+                Some(sizes) => sizes.get(&index).copied(),
+                None if matches!(stored.result.settings, Settings::Imported { .. }) => {
+                    Some(stored.result.import_sizes())
+                }
+                None => None,
+            };
             let result = if stored.keep_full {
                 Cow::Borrowed(stored.result.as_ref())
+            } else if let Some((full, unpinned)) = measured {
+                stored.result.imported_for_file(
+                    available,
+                    Self::pinned_rows(pins, stored),
+                    full,
+                    unpinned,
+                )
             } else {
                 stored
                     .result
@@ -430,8 +487,8 @@ impl Science {
             };
             let saved = match result {
                 Cow::Borrowed(_) => {
-                    if matches!(stored.result.settings, Settings::Imported { .. }) {
-                        *budget = budget.saturating_sub(stored.result.heavy_bytes());
+                    if let Some((full, unpinned)) = measured {
+                        *budget = budget.saturating_sub(full.saturating_sub(unpinned));
                     }
                     stored.clone()
                 }
@@ -533,7 +590,7 @@ impl Science {
 
     /// Saved result sizes including the orbital rows needed by placed figures.
     pub fn saved_sizes_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Vec<usize> {
-        self.saved_results(pins)
+        self.saved_results(self.results.iter().enumerate(), pins, None)
             .map(|(stored, _)| stored.pretty_json_bytes())
             .collect()
     }
@@ -547,10 +604,25 @@ impl Science {
         pins: &HashMap<String, Vec<(Spin, u32)>>,
     ) -> Option<(usize, usize)> {
         let stored = self.results.get(index)?;
-        let (_, (saved, available)) = self
-            .saved_results(pins)
+        // Only earlier imports on the same molecule can spend this row's
+        // budget. An xTB result never needs to serialize a prior calculation.
+        let earlier = if matches!(stored.result.settings, Settings::Imported { .. }) {
+            self.results.get(..index)?
+        } else {
+            &[]
+        };
+        let molecule = (!earlier.is_empty()).then(|| self.molecule_key(stored.attachment));
+        let rows = earlier
+            .iter()
             .enumerate()
-            .find(|(row, _)| *row == index)?;
+            .filter(|(_, row)| {
+                matches!(row.result.settings, Settings::Imported { .. })
+                    && molecule
+                        .as_ref()
+                        .is_some_and(|key| *key == self.molecule_key(row.attachment))
+            })
+            .chain(std::iter::once((index, stored)));
+        let (saved, available) = self.saved_results(rows, pins, None).last()?;
         let bytes = saved.pretty_json_bytes();
         let alternative = if saved.keep_full {
             let Cow::Owned(light) = stored
@@ -599,7 +671,7 @@ impl Science {
     pub fn make_lighter_with_pins(&mut self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> usize {
         let mut changed = 0;
         for stored in &mut self.results {
-            if stored.keep_full && matches!(stored.result.settings, Settings::Xtb(_)) {
+            if stored.can_make_lighter() {
                 let pinned = pins
                     .get(&result_key(&stored.result))
                     .map_or(&[][..], Vec::as_slice);
@@ -1926,8 +1998,56 @@ pub fn move_model(
         return Err(ScienceError::ModelMismatch);
     }
     let model = doc.models.get_mut(index).ok_or(ScienceError::NoModel)?;
+    // Keep the first input across optimization steps. Studio compares only
+    // the geometry around each unassigned center.
+    if !model.drawing_seeds.is_empty() && model.drawing_seed_positions.is_empty() {
+        model.drawing_seed_positions = model.atoms.iter().map(|site| site.xyz).collect();
+    }
     model.set_frame_positions(&frame.positions_angstrom);
+    if model
+        .drawing_seed_positions
+        .iter()
+        .zip(&model.atoms)
+        .all(|(&input, site)| input == site.xyz)
+    {
+        model.drawing_seed_positions.clear();
+    }
     Ok(())
+}
+
+/// Three single-bonded neighbours in graph order for an explicitly oriented
+/// neutral amine. An N–H bond must be drawn to participate in this comparison.
+pub fn drawn_amine_neighbors(
+    state: &crate::chemistry::stereo::perception::State,
+    i: usize,
+) -> Option<[usize; 3]> {
+    use crate::chemistry::electronic::Hybridization;
+    let atom = state.graph.atoms.get(i)?;
+    if atom.atomic_number != 7
+        || atom.charge != 0
+        || atom.explicit_hydrogens != 0
+        || *state.hybridizations.get(i)? != Hybridization::Sp3
+        || !matches!(state.metadata.atoms.get(i)?.chiral_tag, 1 | 2)
+    {
+        return None;
+    }
+    let mut neighbors = state
+        .graph
+        .bonds
+        .iter()
+        .filter_map(|bond| match (bond.a, bond.b) {
+            (a, b) | (b, a) if a == i => Some((bond.order, b)),
+            _ => None,
+        });
+    match (
+        neighbors.next()?,
+        neighbors.next()?,
+        neighbors.next()?,
+        neighbors.next(),
+    ) {
+        ((1, a), (1, b), (1, c), None) => Some([a, b, c]),
+        _ => None,
+    }
 }
 
 /// Stereocentres and E/Z double bonds the drawing defines that `frame` does
@@ -1969,17 +2089,23 @@ pub(crate) fn compare_stereo(
     frame: &Frame,
     strict: bool,
 ) -> Result<StereoComparison, ScienceError> {
-    use crate::chemistry::{
-        kekulize::Direction,
-        stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
-    };
-
     if atoms.len() != frame.numbers.len() || atoms.len() != frame.positions_angstrom.len() {
         return Err(ScienceError::ModelMismatch);
     }
     let ids: Vec<_> = atoms.iter().flatten().copied().collect();
     let mut part = crate::editing::analysis_document(doc, &ids);
     part.models.clear();
+    if !comparison_sites(&mut part, strict)? {
+        return Ok(StereoComparison::default());
+    }
+    let molecule = crate::chemistry::document::prepare(&part)
+        .map_err(|e| ScienceError::Chemistry(e.to_string()))?;
+    compare_geometry(&molecule, atoms, frame)
+}
+
+/// Whether this selection has sites we can compare. A strict check can
+/// isolate the ligand by removing fixed haptic anchors first.
+fn comparison_sites(part: &mut Document, strict: bool) -> Result<bool, ScienceError> {
     // Selection includes fixed haptic anchors even though they have no
     // frame position. Their members retain their full covalent graph when
     // we omit the anchors. The sites bonded to the anchors lose a neighbor.
@@ -2015,14 +2141,25 @@ pub(crate) fn compare_stereo(
             }
         }
         if !strict {
-            return Ok(StereoComparison::default());
+            return Ok(false);
         }
         part.atoms.retain(|a| !fixed.contains(&a.id));
         part.bonds
             .retain(|b| !fixed.contains(&b.a) && !fixed.contains(&b.b));
     }
-    let molecule = crate::chemistry::document::prepare(&part)
-        .map_err(|e| ScienceError::Chemistry(e.to_string()))?;
+    Ok(true)
+}
+
+fn compare_geometry(
+    molecule: &crate::chemistry::document::Molecule,
+    atoms: &[Option<u64>],
+    frame: &Frame,
+) -> Result<StereoComparison, ScienceError> {
+    use crate::chemistry::{
+        kekulize::Direction,
+        stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
+    };
+
     let state = &molecule.state;
     let positions: HashMap<_, _> = atoms
         .iter()
@@ -2101,7 +2238,20 @@ pub(crate) fn compare_stereo(
         if wiggly.contains(&i) || !matches!(drawn.chiral_tag, 1 | 2) {
             continue;
         }
-        let spatial = spatial.chiral_tag;
+        // General 3D perception skips invertible amines. When the drawing
+        // specifies a pyramid, compare its actual geometry in bond order.
+        let mut spatial = spatial.chiral_tag;
+        if spatial == 0
+            && let Some([a, b, c]) = drawn_amine_neighbors(state, i)
+        {
+            spatial = match reshiki_qcdata::pyramidal_ccw(
+                [position(i)?, position(a)?, position(b)?, position(c)?].map(|p| [p.x, p.y, p.z]),
+            ) {
+                Some(true) => 2,
+                Some(false) => 1,
+                None => 0,
+            };
+        }
         if matches!(spatial, 0..=2) && spatial != drawn.chiral_tag {
             let change = StereoChange::Centre {
                 atom: id(i)?,
@@ -2154,23 +2304,72 @@ pub fn tetrahedral_stereo(
     ids: &[u64],
     frame: Option<(&[Option<u64>], &Frame)>,
 ) -> Result<TetrahedralStereo, ScienceError> {
-    use crate::chemistry::{
-        document,
-        kekulize::Direction,
-        stereo::{
-            self, Point3, SpatialAnnotations, SpatialOptions, perception, wedging::Conformer,
-        },
-    };
-
     if frame.is_some_and(|(atoms, frame)| {
         atoms.len() != frame.numbers.len() || atoms.len() != frame.positions_angstrom.len()
     }) {
         return Err(ScienceError::ModelMismatch);
     }
-    let chemistry = |error: document::Error| ScienceError::Chemistry(error.to_string());
     let mut part = crate::editing::analysis_document(doc, ids);
     part.models.clear();
-    let mut molecule = document::prepare(&part).map_err(chemistry)?;
+    let molecule = crate::chemistry::document::prepare(&part)
+        .map_err(|e| ScienceError::Chemistry(e.to_string()))?;
+    let (result, undefined) = tetrahedral_sites(&part, &molecule)?;
+    let Some((atoms, frame)) = frame.filter(|_| !undefined.is_empty()) else {
+        return Ok(result);
+    };
+    label_sites(&part, molecule, result, &undefined, atoms, frame)
+}
+
+/// Prepare a drawing once for a series of conformers with the same atom map.
+/// Check agreement with drawn stereo and resolve unspecified centres independently.
+/// An unavailable check does not suppress the other result.
+pub fn conformer_stereo<'a>(
+    doc: &Document,
+    atoms: &'a [Option<u64>],
+) -> impl Fn(&Frame) -> (Option<bool>, Option<TetrahedralStereo>) + use<'a> {
+    let ids: Vec<_> = atoms.iter().flatten().copied().collect();
+    let mut part = crate::editing::analysis_document(doc, &ids);
+    part.models.clear();
+    let compare = comparison_sites(&mut part, false).ok();
+    let molecule = crate::chemistry::document::prepare(&part).ok();
+    let sites = molecule
+        .as_ref()
+        .and_then(|m| tetrahedral_sites(&part, m).ok());
+    move |frame| {
+        if atoms.len() != frame.numbers.len() || atoms.len() != frame.positions_angstrom.len() {
+            return (None, None);
+        }
+        let agrees = compare.and_then(|check| {
+            if !check {
+                return Some(true);
+            }
+            let comparison = compare_geometry(molecule.as_ref()?, atoms, frame).ok()?;
+            Some(comparison.changes.is_empty())
+        });
+        let tetrahedral = sites.as_ref().and_then(|(stereo, undefined)| {
+            if undefined.is_empty() {
+                return Some(stereo.clone());
+            }
+            // Each frame starts with the drawing's original directions and tags.
+            label_sites(
+                &part,
+                molecule.as_ref()?.clone(),
+                stereo.clone(),
+                undefined,
+                atoms,
+                frame,
+            )
+            .ok()
+        });
+        (agrees, tetrahedral)
+    }
+}
+
+fn tetrahedral_sites(
+    part: &Document,
+    molecule: &crate::chemistry::document::Molecule,
+) -> Result<(TetrahedralStereo, Vec<usize>), ScienceError> {
+    use crate::chemistry::{kekulize::Direction, stereo::perception};
     let mut input = molecule.state.clone();
     // As in the drawing stereo lint, maps and cached labels must not make
     // chemically equivalent ligands distinct during potential-centre detection.
@@ -2235,9 +2434,23 @@ pub fn tetrahedral_stereo(
             result.has_defined = true;
         }
     }
-    let Some((atoms, frame)) = frame.filter(|_| !undefined.is_empty()) else {
-        return Ok(result);
+    Ok((result, undefined))
+}
+
+fn label_sites(
+    part: &Document,
+    mut molecule: crate::chemistry::document::Molecule,
+    mut result: TetrahedralStereo,
+    undefined: &[usize],
+    atoms: &[Option<u64>],
+    frame: &Frame,
+) -> Result<TetrahedralStereo, ScienceError> {
+    use crate::chemistry::{
+        document,
+        kekulize::Direction,
+        stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
     };
+
     let positions: HashMap<_, _> = atoms
         .iter()
         .zip(&frame.positions_angstrom)
@@ -2292,11 +2505,11 @@ pub fn tetrahedral_stereo(
     .map_err(|error| ScienceError::Chemistry(error.to_string()))?
     .metadata;
     molecule.set_conformer(conformer);
-    let labels = document::for_drawing(&molecule, &part)
-        .map_err(chemistry)?
+    let labels = document::for_drawing(&molecule, part)
+        .map_err(|e| ScienceError::Chemistry(e.to_string()))?
         .labels()
         .ok();
-    for (centre, index) in result.undefined.iter_mut().zip(undefined) {
+    for (centre, &index) in result.undefined.iter_mut().zip(undefined) {
         let tag = molecule
             .state
             .metadata

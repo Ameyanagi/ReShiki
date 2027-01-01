@@ -1042,14 +1042,16 @@ fn orbital_animation_source_snapshots_frames_coefficients_and_the_dock_view() {
     for id in [HOMO + 1, HOMO] {
         let _ = app.update(select_for_export(surfaces::Orbital::Canonical(id), true));
     }
-    let camera = reshiki::models3d::turn([1., 0., 0., 0.], 27., -13., false);
-    let model = app.xtb_irc_model_mut().unwrap();
-    model.rotation = camera;
-    model.style = Style::Stick;
+    app.xtb_set_path_style(Style::Stick);
+    app.xtb_irc_viewer_action(irc::viewer::Action::Turn(27., -13.));
+    app.xtb_irc_viewer_action(irc::viewer::Action::Zoom(1.5));
+    let camera = app.xtb_irc_view().unwrap().rotation;
+    assert_ne!(app.xtb_irc_model().unwrap().rotation, camera);
     app.tab.doc.canvas_theme = reshiki::canvas_theme::CanvasTheme::Dark;
     let before = app.tab.doc.clone();
     let revision = app.tab.revision;
     let source = app.orbital_export_source().unwrap();
+    assert_eq!(source.zoom, 1.5);
     assert_eq!(source.doc.canvas_theme, app.tab.doc.canvas_theme);
     assert_eq!(app.tab.doc, before);
     assert_eq!(app.tab.revision, revision);
@@ -1103,6 +1105,7 @@ fn orbital_animation_without_a_dock_preview_uses_the_paths_initial_view() {
     let (mut app, _, _) = surface_app();
     let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
     app.xtb_irc_leave();
+    app.tab.xtb.palette.irc_viewer = Default::default();
     assert!(app.xtb_irc_model().is_none());
     let source = app.orbital_export_source().unwrap();
     let Motion::Orbitals(panels) = source.motion else {
@@ -1122,6 +1125,26 @@ fn orbital_animation_without_a_dock_preview_uses_the_paths_initial_view() {
         reshiki::models3d::initial_rotation(&points)
     );
     assert_eq!(path.animation.style, reshiki::models3d::Style::default());
+}
+
+#[test]
+fn orbital_animation_keeps_the_camera_after_leaving_the_path_tab() {
+    use crate::app::gif_export::Motion;
+
+    let (mut app, _, _) = surface_app();
+    let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
+    app.xtb_irc_viewer_action(irc::viewer::Action::Turn(35., 20.));
+    app.xtb_irc_viewer_action(irc::viewer::Action::Zoom(0.75));
+    let view = app.xtb_irc_view().unwrap();
+    app.xtb_irc_leave();
+    assert!(app.xtb_irc_model().is_none());
+    let source = app.orbital_export_source().unwrap();
+    let Motion::Orbitals(panels) = source.motion else {
+        panic!("Expected an orbital animation")
+    };
+    assert_eq!(panels[0].path.animation.rotation, view.rotation);
+    assert_eq!(panels[0].path.animation.style, view.style);
+    assert_eq!(source.zoom, view.zoom);
 }
 
 #[test]
@@ -1146,7 +1169,7 @@ fn stored_xyz_animation_reach_uses_ball_and_stick_units_in_every_style() {
     let (mut app, _, _) = surface_app();
     let _ = app.update(select_for_export(surfaces::Orbital::Canonical(HOMO), true));
     for style in Style::ALL {
-        app.xtb_irc_model_mut().unwrap().style = style;
+        app.xtb_set_path_style(style);
         let source = app.orbital_export_source().unwrap();
         let Motion::Orbitals(panels) = source.motion else {
             panic!("Expected an orbital animation")

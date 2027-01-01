@@ -1,6 +1,7 @@
 //! Interface preferences and defaults for new drawings. Existing drawings keep their page colors.
 use iced::advanced::{Clipboard, Layout, Shell, layout, overlay, renderer, widget};
 use iced::{Color, Theme};
+pub use reshiki::calculation_model::stages::Model3dMethod;
 pub use reshiki::graphics::EnergyUnit;
 use serde::{Deserialize, Serialize};
 
@@ -131,58 +132,6 @@ impl MlipDevicePref {
             Self::Gpu => "GPU",
             Self::Cpu => "CPU",
         }
-    }
-}
-
-/// Default calculation method used when generating a 3D model ("Show as 3D" / "Show as 2D and 3D").
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Model3dMethod {
-    /// MMFF94s for ordinary organic molecules; automatically falls back to UFF and MLIP/xTB refinement when needed.
-    #[default]
-    Auto,
-    /// Fast UFF force-field geometry without forced xTB/MLIP refinement (except misshaped heavy elements).
-    Uff,
-    /// Refine the 3D start with GFN-FF.
-    GfnFf,
-    /// Refine the 3D start with GFN2-xTB (uses g-xTB for lanthanides/actinides > Rn).
-    Gfn2Xtb,
-    /// Refine the 3D start with g-xTB.
-    GXtb,
-    /// Refine the 3D start with the default ★ ML potential (falls back to GFN2-xTB / g-xTB when unavailable or incompatible).
-    Mlip,
-}
-
-impl Model3dMethod {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub const ALL: [Self; 6] = [
-        Self::Auto,
-        Self::Uff,
-        Self::GfnFf,
-        Self::Gfn2Xtb,
-        Self::GXtb,
-        Self::Mlip,
-    ];
-    #[cfg(target_arch = "wasm32")]
-    pub const ALL: [Self; 2] = [Self::Auto, Self::Uff];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "Auto",
-            Self::Uff => "UFF",
-            Self::GfnFf => "GFN-FF",
-            Self::Gfn2Xtb => "GFN2-xTB",
-            Self::GXtb => "g-xTB",
-            Self::Mlip => "MLIP",
-        }
-    }
-
-    #[cfg_attr(
-        not(all(not(target_arch = "wasm32"), feature = "xtb")),
-        allow(dead_code)
-    )]
-    pub const fn always_refines(self) -> bool {
-        matches!(self, Self::GfnFf | Self::Gfn2Xtb | Self::GXtb | Self::Mlip)
     }
 }
 
@@ -361,6 +310,64 @@ impl MlipPrefs {
     }
 }
 
+/// Whether a built-in drawing style is listed or stored under `name`.
+pub fn builtin_style_name(name: &str) -> bool {
+    name == "JACS"
+        || reshiki::document_styles::Preset::ALL
+            .into_iter()
+            .any(|preset| preset.to_string() == name || preset.style().name == name)
+}
+
+/// A saved style in a list, told apart from a built-in one of the same name.
+pub fn saved_style_label(name: &str) -> String {
+    if builtin_style_name(name) {
+        format!("{name} (saved)")
+    } else {
+        name.into()
+    }
+}
+
+/// Default journal preset or saved style for new blank documents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalPresetDefault {
+    Builtin(reshiki::document_styles::Preset),
+    Custom(String),
+}
+
+impl std::fmt::Display for JournalPresetDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(preset) => preset.fmt(f),
+            Self::Custom(name) => f.write_str(&saved_style_label(name)),
+        }
+    }
+}
+
+/// Default color theme for new blank documents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorThemeDefault {
+    Builtin(reshiki::canvas_theme::ColorTheme),
+    Library { id: String, name: String },
+}
+
+impl std::fmt::Display for ColorThemeDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(theme) => theme.fmt(f),
+            Self::Library { name, .. } => f.write_str(name),
+        }
+    }
+}
+
+/// A reusable, exact sRGB color. Renaming it never recolors existing artwork.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedColor {
+    pub name: String,
+    pub rgb: [u8; 3],
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -372,8 +379,14 @@ pub struct Settings {
     /// Arrange group in the Select context row. A new key: the retired
     /// `object_toolbar` preference (off by default) must not hide it.
     pub arrange_controls: bool,
+    /// Start with keyboard drawing on. The toolbar control and F8 then change
+    /// it for the window without changing this preference.
+    pub keyboard_drawing: bool,
     /// Snap dragged objects to other objects' edges, centers and gaps.
     pub smart_guides: bool,
+    /// Draw new coordination contacts and SMILES-imported dative bonds as arrows
+    /// instead of solid lines (off = solid line by default).
+    pub dative_arrows: bool,
     /// Include advisory IUPAC stereochemical drawing conventions in Check drawing.
     pub iupac_style_notes: bool,
     /// Display molecular weight with two decimal places instead of three.
@@ -406,6 +419,9 @@ pub struct Settings {
     pub custom_background: [u8; 3],
     /// Saved colors for Custom, newest first.
     pub background_colors: Vec<[u8; 3]>,
+    /// Named drawing swatches, independent of document history and export paper.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub saved_colors: Vec<SavedColor>,
     /// PNG resolution of copied pictures (300 dpi by default).
     pub copy_dpi: Dpi,
     /// PNG resolution of exported files (1200 dpi by default).
@@ -416,6 +432,21 @@ pub struct Settings {
     pub recent_symbols: Vec<String>,
     /// The user's templates for Export input for Gaussian, ORCA and GAMESS.
     pub input_templates: Vec<reshiki::qc_input::Template>,
+    /// Explicit drawing choices survive switching between fixed and remembered defaults.
+    pub last_drawing_style: Option<reshiki::style::DrawingStyle>,
+    pub last_color_theme: Option<ColorThemeDefault>,
+    /// A fixed preset overrides the last applied style for new blank drawings.
+    pub default_journal_preset: Option<JournalPresetDefault>,
+    /// The file name of a default saved style, which tells it from a style of
+    /// the same name in another file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_style_file: Option<String>,
+    /// Imported styles of earlier versions that have no file of their own yet;
+    /// see `app::style_library`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub custom_journal_styles: Vec<reshiki::style::DrawingStyle>,
+    /// A fixed theme overrides the last applied colors for new blank drawings.
+    pub default_color_theme: Option<ColorThemeDefault>,
     /// Machine learning interatomic potential models, default ★, device & xTB electronic fallback.
     pub mlip: MlipPrefs,
 }
@@ -426,7 +457,9 @@ impl Default for Settings {
             canvas_theme: Default::default(),
             drawing_focus: false,
             arrange_controls: true,
+            keyboard_drawing: true,
             smart_guides: true,
+            dative_arrows: false,
             iupac_style_notes: false,
             two_decimal_weight: false,
             name_typography: true,
@@ -445,11 +478,18 @@ impl Default for Settings {
             export_background: Background::Canvas,
             custom_background: [244, 239, 230],
             background_colors: Vec::new(),
+            saved_colors: Vec::new(),
             copy_dpi: Dpi(300),
             export_dpi: Dpi(1200),
             chemdraw_format: ChemDrawFormat::Cdxml,
             recent_symbols: Vec::new(),
             input_templates: Vec::new(),
+            last_drawing_style: None,
+            last_color_theme: None,
+            default_journal_preset: None,
+            default_style_file: None,
+            custom_journal_styles: Vec::new(),
+            default_color_theme: None,
             mlip: MlipPrefs::default(),
         }
     }
@@ -483,21 +523,50 @@ impl Settings {
     /// `None` for a file this build cannot read, such as a newer build's.
     fn parse(bytes: &[u8]) -> Option<Self> {
         let mut settings: Self = serde_json::from_slice(bytes).ok()?;
+        settings.last_drawing_style = settings
+            .last_drawing_style
+            .filter(|style| style.validate().is_ok());
+        settings.default_journal_preset =
+            settings
+                .default_journal_preset
+                .filter(|choice| match choice {
+                    // Its file may only be unavailable for now.
+                    JournalPresetDefault::Custom(_) => true,
+                    JournalPresetDefault::Builtin(preset) => {
+                        reshiki::document_styles::Preset::ALL.contains(preset)
+                    }
+                });
         let legacy: serde_json::Value = serde_json::from_slice(bytes).ok()?;
         if legacy.get("mode").is_none()
             && let Some(dark) = legacy.get("dark").and_then(|v| v.as_bool())
         {
             settings.mode = if dark { Mode::Dark } else { Mode::Light };
         }
+        // A preference saved by an xTB build may be unavailable here.
+        if !Model3dMethod::ALL.contains(&settings.model_3d_method) {
+            settings.model_3d_method = Model3dMethod::Auto;
+        }
         Some(settings)
     }
     pub fn save(&self) -> Result<(), String> {
-        if cfg!(test) {
-            return Ok(());
-        }
-        self.save_to(&Self::path()?)
+        self.save_with(vec![])
     }
+    /// Saves `files`, then the preferences; see [`reshiki::storage::write_all`].
+    pub fn save_with(&self, files: Vec<(std::path::PathBuf, Vec<u8>)>) -> Result<(), String> {
+        if cfg!(test) {
+            return reshiki::storage::write_all(&files);
+        }
+        self.save_files(&Self::path()?, files)
+    }
+    #[cfg(test)]
     fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
+        self.save_files(path, vec![])
+    }
+    fn save_files(
+        &self,
+        path: &std::path::Path,
+        mut files: Vec<(std::path::PathBuf, Vec<u8>)>,
+    ) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             reshiki::storage::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -514,7 +583,9 @@ impl Settings {
                 )
             })?;
         }
-        reshiki::storage::write_atomic(path, &serde_json::to_vec(self).map_err(|e| e.to_string())?)
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        files.push((path.to_owned(), bytes));
+        reshiki::storage::write_all(&files)
     }
 }
 

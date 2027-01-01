@@ -194,6 +194,42 @@ impl Operation for Nodes {
 }
 
 #[tokio::test]
+async fn a_fitting_nmr_plot_is_laid_out_once_but_a_short_palette_still_scrolls() {
+    use iced::advanced::renderer::Headless;
+    use iced::widget::{Space, responsive, scrollable};
+    let renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+            .await
+            .unwrap();
+    let passes = std::cell::Cell::new(0);
+    let plot = responsive(|_| {
+        passes.set(passes.get() + 1);
+        Space::new().height(144).width(Length::Fill).into()
+    })
+    .height(144);
+    let mut palette = view(
+        Space::new().height(20),
+        scrollable(plot).height(Length::Shrink),
+        Space::new().height(20),
+        None,
+    );
+    let mut tree = Tree::new(&palette);
+    for (available, expected_passes) in [(400., 1), (128., 2)] {
+        passes.set(0);
+        let node = palette.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(320., available)),
+        );
+        assert_eq!(passes.get(), expected_passes);
+        assert_eq!(
+            node.children()[1].size().height,
+            144.0_f32.min(available - 40. - 2. * GAP)
+        );
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in real renderer row measurement traversal check"]
 async fn row_measurement_skips_later_rows_in_a_column() {
     use iced::advanced::renderer::Headless;

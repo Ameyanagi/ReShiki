@@ -44,11 +44,18 @@ fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
-/// Winding is relative to the explicit neighbor order, not a toolkit index.
+/// Winding is relative to the explicit neighbor order. Values are tetrahedral
+/// cw/ccw or a numbered SP, TB or OH coordination permutation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AtomStereo {
     pub winding: String,
     pub neighbors: Vec<u64>,
+}
+
+impl AtomStereo {
+    pub fn coordination(&self) -> Option<(crate::chemistry::smiles::Configuration, u32)> {
+        crate::chemistry::smiles::Configuration::parse(&self.winding, self.neighbors.len())
+    }
 }
 
 /// Provenance of a map number. Older drawings recorded the number alone,
@@ -147,6 +154,44 @@ pub struct Atom {
     #[serde(default, skip_serializing_if = "crate::purpose::Purpose::is_chemistry")]
     pub purpose: crate::purpose::Purpose,
 }
+
+impl Atom {
+    /// A drawing atom with default styling and an ID allocated by the caller.
+    pub fn new(id: u64, element: &str, position: Point) -> Self {
+        Self {
+            smarts: None,
+            display: Default::default(),
+            cip_label: None,
+            steroid_label: None,
+            undefined_stereo: false,
+            undefined_pseudoasymmetric: false,
+            purpose: Default::default(),
+            stereo_group: None,
+            id,
+            element: element.into(),
+            position,
+            depth: 0.,
+            centroid: vec![],
+            attachment: None,
+            charge: 0,
+            radical_electrons: 0,
+            singlet: false,
+            marks: vec![],
+            mark_serial: 0,
+            isotope: 0,
+            explicit_h: 0,
+            no_implicit: element == "*",
+            aromatic: false,
+            stereo: None,
+            map_num: 0,
+            map_origin: Default::default(),
+            label_h: 0,
+            resting_state: false,
+            text_style: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bond {
     /// SMARTS bond predicate. An empty token means single or aromatic.
@@ -220,6 +265,56 @@ pub struct Annotation {
     /// Clockwise turn in degrees about the box's centre.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub angle: f32,
+    /// A box behind the text carrying a rectangle's full style — stroke,
+    /// fill, effects and corner. Absent in every drawing saved before this
+    /// field, and `None` draws no box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<TextboxBackground>,
+}
+/// The background box of a text annotation: the text's layout box grown by
+/// `padding_pt` on every side, drawn exactly like a [`crate::graphics`]
+/// shape carrying the same [`GraphicStyle`](crate::graphics::GraphicStyle),
+/// so stroke, fill, effects, opacity and corner all resolve the way they do
+/// for a drawn rectangle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextboxBackground {
+    /// The box's full style — stroke, fill, width, pattern, effects and
+    /// corner — exactly as a drawn rectangle's. It nests under its own key
+    /// so a missing key reads as a borderless style rather than a shape's
+    /// visible line, and `width_pt: 0` survives the round trip. A textbox
+    /// starts borderless: a plain background paints only its fill.
+    #[serde(default = "borderless_style")]
+    pub style: crate::graphics::GraphicStyle,
+    /// The space added around the text's minimal bounding box on every side,
+    /// in points, the unit every other stored length uses; drawing converts
+    /// it to world units exactly as `Annotation::size()` converts font sizes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub padding_pt: f32,
+}
+/// A textbox's border starts at zero width: the box paints only its fill
+/// until the user gives the border a color and width. It stands in for a
+/// missing `style` key, where a flattened style would fall back to a drawn
+/// shape's visible 0.6 pt line.
+fn borderless_style() -> crate::graphics::GraphicStyle {
+    crate::graphics::GraphicStyle {
+        width_pt: 0.,
+        ..Default::default()
+    }
+}
+impl Default for TextboxBackground {
+    fn default() -> Self {
+        Self {
+            style: borderless_style(),
+            padding_pt: 0.,
+        }
+    }
+}
+impl TextboxBackground {
+    /// A transparent box with plain effects and no line paints nothing.
+    /// Non-default choices like padding are still stored for later use.
+    pub fn is_plain(&self) -> bool {
+        self.style.fill.is_none() && self.style.effects.is_plain() && self.style.width_pt == 0.
+    }
 }
 /// The clockwise turn in degrees, from 0 to 360, of text whose rightward
 /// and downward directions now point along `x` and `y`. Text is never
@@ -258,6 +353,36 @@ impl Annotation {
         let layout = crate::typography::layout(&self.text, &self.format);
         (layout.width, layout.height)
     }
+
+    /// A style-only edit can change a linked caption's measured size.
+    /// Text replacement and explicit resizing position the box separately.
+    pub(crate) fn restyled_from(&self, old: &Self) -> bool {
+        (old.format.style != self.format.style || old.format.spans != self.format.spans)
+            && old.text == self.text
+            && old.format.width_pt == self.format.width_pt
+    }
+
+    /// Extra space on each side of the upright bounds of a linked caption.
+    /// Turning a square margin projects both of its axes onto each side.
+    pub(crate) fn caption_padding(&self) -> f32 {
+        let Some(background) = &self.background else {
+            return 0.;
+        };
+        let style = &background.style;
+        // An opacity preset alone has no fill or line to fade.
+        if background.padding_pt <= 0.
+            || (style.fill.is_none() && style.width_pt == 0. && style.effects.shadow_pt.is_none())
+        {
+            return 0.;
+        }
+        let pad = crate::style::DEFAULT.world(background.padding_pt);
+        if self.angle == 0. {
+            return pad;
+        }
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        pad * (sin.abs() + cos.abs())
+    }
+
     /// The box's centre, which it turns about.
     pub fn centre(&self) -> Point {
         let (w, h) = self.size();
@@ -433,8 +558,18 @@ pub const ENCOUNTER_COMPLEXES: u32 = 58;
 pub const SEPARATED_REACTANTS: u32 = 59;
 /// Double and triple bonds across crystal unit-cell boundaries.
 pub const CROSSING_BOND_ORDERS: u32 = 60;
+/// Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots.
+pub const ORBITAL_PHASE_COLORS: u32 = 61;
+/// Directed coordination drawn with a solid line instead of an arrow.
+pub const SOLID_DATIVE: u32 = 62;
+/// Crystal coordination polyhedra and their centre selections.
+pub const CRYSTAL_POLYHEDRA: u32 = 63;
+/// Exact Strong and Tint slot colors embedded in a drawing's theme.
+pub const CUSTOM_SWATCHES: u32 = 64;
+/// Ordered ligands for square-planar, trigonal-bipyramidal and octahedral configurations.
+pub const COORDINATION_STEREO: u32 = 65;
 /// Atom and bond query constraints must survive opening and resaving.
-pub const SMARTS_QUERIES: u32 = 61;
+pub const SMARTS_QUERIES: u32 = 66;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -516,7 +651,12 @@ pub const SMARTS_QUERIES: u32 = 61;
 /// | 58 | The route and level of a 2→2 search's encounter complex. |
 /// | 59 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
 /// | 60 | Double and triple bonds across crystal unit-cell boundaries. |
-/// | 61 | SMARTS atom and bond predicates. |
+/// | 61 | Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots. |
+/// | 62 | Solid-line dative contacts. |
+/// | 63 | Coordination polyhedra in crystal models. |
+/// | 64 | Custom Strong and Tint swatches in an embedded color theme. |
+/// | 65 | Explicit coordination stereochemistry. |
+/// | 66 | SMARTS atom and bond predicates. |
 pub const VERSION: u32 = SMARTS_QUERIES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
@@ -720,6 +860,13 @@ impl Default for Document {
         }
     }
 }
+
+pub(crate) enum ChemistryEdit {
+    Change,
+    DeleteAtoms,
+    Move,
+}
+
 impl Document {
     /// Raise the in-memory document version to at least this feature's floor.
     pub fn require_version(&mut self, floor: u32) {
@@ -790,31 +937,51 @@ impl Document {
     }
     /// [`Self::file_json`] with the view the drawing was saved in.
     pub fn file_json_with_view(&self, view: Option<View>) -> Result<Vec<u8>, String> {
+        serde_json::to_vec_pretty(&self.file_with_view(view)).map_err(|e| e.to_string())
+    }
+    /// Apply the save policy and capture snapshots from this process before
+    /// the browser hands large binary fields to a worker for compression.
+    pub fn file_with_view(&self, view: Option<View>) -> impl Serialize {
+        self.current().into_file(view)
+    }
+    /// Let a browser worker measure imported data before applying the same
+    /// file policy to this drawing's original, full-precision results.
+    pub async fn current_with_measurements(
+        &self,
+        measure: impl AsyncFnMut(&reshiki_qcdata::CalcResult) -> Result<usize, String>,
+    ) -> Result<Self, String> {
+        let science = self
+            .science
+            .saved_with_measurements(&self.orbital_pins(), measure)
+            .await?;
+        Ok(self.current_with_science(science))
+    }
+    /// Add the optional editor view to a prepared native file snapshot.
+    pub fn into_file(self, view: Option<View>) -> impl Serialize {
         #[derive(Serialize)]
-        struct File<'a> {
+        struct File {
             #[serde(flatten)]
-            doc: &'a Document,
+            doc: Document,
             #[serde(skip_serializing_if = "Option::is_none")]
             view: Option<View>,
         }
-        serde_json::to_vec_pretty(&File {
-            doc: &self.current(),
-            view,
-        })
-        .map_err(|e| e.to_string())
+        File { doc: self, view }
     }
     /// A copy marked with its required native version, for files, clipboard
     /// data and recovery drafts, so reading them back never migrates again.
     /// Calculation results take their saved form here, so every stored
     /// copy saves only what the file policy keeps.
     pub fn current(&self) -> Self {
+        self.current_with_science(self.science.saved_with_pins(&self.orbital_pins()))
+    }
+    fn current_with_science(&self, science: crate::science::Science) -> Self {
         let mut saved = Self {
             version: self.file_version(),
-            science: self.science.saved_with_pins(&self.orbital_pins()),
+            science,
             ..self.clone()
         };
+        self.refresh_surface_snapshots(&mut saved);
         for model in &mut saved.models {
-            crate::models3d::refresh_surface_snapshot(self, model);
             if let Some(volume) = &mut model.volume
                 && volume.computed_only()
                 && saved.science.esp_result(volume).is_ok()
@@ -822,13 +989,7 @@ impl Document {
                 volume.fields.clear();
             }
         }
-        for mo in saved
-            .graphics
-            .iter_mut()
-            .filter_map(|g| g.mo.as_deref_mut())
-        {
-            mo.refresh_snapshots(self);
-        }
+        saved.version = saved.version.max(saved.file_version());
         saved
     }
 
@@ -865,16 +1026,30 @@ impl Document {
         })
     }
 
-    /// Copy the cube surface snapshots into a document going to an isolated renderer.
+    fn refresh_surface_snapshots(&self, snapshot: &mut Self) {
+        for model in &mut snapshot.models {
+            crate::models3d::refresh_surface_snapshot(self, model);
+        }
+        for mo in snapshot
+            .graphics
+            .iter_mut()
+            .filter_map(|g| g.mo.as_deref_mut())
+        {
+            mo.refresh_snapshots(self);
+        }
+    }
+
+    /// Carry live meshes as pictures into a worker with its own mesh cache.
     #[doc(hidden)]
-    pub fn with_cube_surface_snapshots(&self) -> Option<Self> {
-        self.models.iter().any(|m| m.volume.is_some()).then(|| {
-            let mut snapshot = self.clone();
-            for model in snapshot.models.iter_mut().filter(|m| m.volume.is_some()) {
-                crate::models3d::refresh_surface_snapshot(self, model);
-            }
-            snapshot
-        })
+    pub fn with_surface_snapshots(&self) -> Option<Self> {
+        if !self.models.iter().any(|m| m.volume.is_some())
+            && self.orbital_figures().next().is_none()
+        {
+            return None;
+        }
+        let mut snapshot = self.clone();
+        self.refresh_surface_snapshots(&mut snapshot);
+        Some(snapshot)
     }
 
     fn orbital_figures(
@@ -916,10 +1091,22 @@ impl Document {
     pub fn orbital_pins_by_result(
         &self,
     ) -> impl Iterator<Item = (usize, &crate::models3d::surface::OrbitalRef)> {
+        self.orbital_pins_in(None)
+    }
+
+    /// Resolve rows against the original results, including for a selected
+    /// diagram whose source molecule is outside the exported selection.
+    pub fn orbital_pins_in<'a>(
+        &'a self,
+        selected: Option<&'a HashSet<u64>>,
+    ) -> impl Iterator<Item = (usize, &'a crate::models3d::surface::OrbitalRef)> {
         use crate::models3d::surface::draw::ready_result;
 
         self.models
             .iter()
+            .filter(move |model| {
+                selected.is_none_or(|ids| model.linked_atoms.iter().all(|id| ids.contains(id)))
+            })
             .flat_map(move |model| {
                 model.figures().filter_map(move |figure| {
                     let orbital = &figure.orbital;
@@ -930,6 +1117,7 @@ impl Document {
             .chain(
                 self.graphics
                     .iter()
+                    .filter(move |g| selected.is_none_or(|ids| ids.contains(&g.id)))
                     .filter_map(|g| g.mo.as_deref())
                     .flat_map(move |mo| {
                         mo.pictures.iter().filter_map(move |picture| {
@@ -968,6 +1156,23 @@ impl Document {
         };
         let drawing_floor = if self.has_smarts() {
             SMARTS_QUERIES
+        } else if self.atoms.iter().any(|a| {
+            a.stereo
+                .as_ref()
+                .and_then(AtomStereo::coordination)
+                .is_some()
+        }) {
+            COORDINATION_STEREO
+        } else if self.custom_theme.as_ref().is_some_and(|t| t.has_swatches()) {
+            CUSTOM_SWATCHES
+        } else if crate::models3d::needs_polyhedra(&self.models) {
+            CRYSTAL_POLYHEDRA
+        } else if self
+            .bonds
+            .iter()
+            .any(|b| b.is_dative() && b.display == "solid")
+        {
+            SOLID_DATIVE
         } else if crate::models3d::crystal::needs_crossing_orders(&self.models) {
             CROSSING_BOND_ORDERS
         } else if self
@@ -1168,6 +1373,51 @@ impl Document {
         } else {
             0
         };
+        let orbital_phase_floor = if self.custom_theme.as_ref().is_some_and(|theme| {
+            theme.light.orbital_phases.is_some() || theme.dark.orbital_phases.is_some()
+        }) || self.orbital_figures().any(|(_, figure)| {
+            figure.look.phase_colors.is_some()
+                || figure
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+        }) || self
+            .models
+            .iter()
+            .filter_map(|model| model.volume.as_ref())
+            .any(|volume| {
+                volume
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+                    || volume.panels.iter().any(|panel| {
+                        panel
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+                    })
+            })
+            || self
+                .graphics
+                .iter()
+                .filter_map(|g| g.path_animation.as_deref())
+                .any(|animation| {
+                    animation
+                        .surface
+                        .iter()
+                        .chain(animation.panels.iter().filter_map(|p| p.surface.as_ref()))
+                        .any(|figure| {
+                            figure.look.phase_colors.is_some()
+                                || figure
+                                    .snapshot
+                                    .as_ref()
+                                    .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+                        })
+                }) {
+            ORBITAL_PHASE_COLORS
+        } else {
+            0
+        };
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)
@@ -1175,6 +1425,7 @@ impl Document {
             .max(mo_floor)
             .max(localized_floor)
             .max(encounter_floor)
+            .max(orbital_phase_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.
@@ -1187,37 +1438,7 @@ impl Document {
     }
     pub fn add_atom(&mut self, element: &str, position: Point) -> u64 {
         let id = self.next_id();
-        self.atoms.push(Atom {
-            display: Default::default(),
-            cip_label: None,
-            steroid_label: None,
-            smarts: None,
-            undefined_stereo: false,
-            undefined_pseudoasymmetric: false,
-            purpose: Default::default(),
-            stereo_group: None,
-            id,
-            element: element.into(),
-            position,
-            depth: 0.,
-            centroid: vec![],
-            attachment: None,
-            charge: 0,
-            radical_electrons: 0,
-            singlet: false,
-            marks: vec![],
-            mark_serial: 0,
-            isotope: 0,
-            explicit_h: 0,
-            no_implicit: element == "*",
-            aromatic: false,
-            stereo: None,
-            map_num: 0,
-            map_origin: Default::default(),
-            label_h: 0,
-            resting_state: false,
-            text_style: None,
-        });
+        self.atoms.push(Atom::new(id, element, position));
         id
     }
     pub fn atom(&self, id: u64) -> Option<&Atom> {
@@ -1297,40 +1518,76 @@ impl Document {
         }
     }
     pub fn invalidate_chemistry(&mut self, affected: &[u64]) {
-        if !self.atoms.iter().any(|a| affected.contains(&a.id)) {
+        // Check one atom or the ends of one bond without building a set of IDs.
+        if affected.len() <= 2 {
+            self.invalidate_chemistry_matching(|id| affected.contains(id), ChemistryEdit::Change);
+        } else {
+            let affected: HashSet<_> = affected.iter().copied().collect();
+            self.invalidate_chemistry_matching(|id| affected.contains(id), ChemistryEdit::Change);
+        }
+    }
+
+    pub(crate) fn invalidate_chemistry_matching(
+        &mut self,
+        affected: impl Fn(&u64) -> bool,
+        edit: ChemistryEdit,
+    ) {
+        if !self.atoms.iter().any(|a| affected(&a.id)) {
             return;
         }
         crate::atom_labels::clear_computed(self);
+        // Hydrogen labels stay until the edit's commit relabels its molecules.
+        let mut unpaint = Vec::new();
+        for atom in &mut self.atoms {
+            let Some(stereo) = &atom.stereo else { continue };
+            if stereo.coordination().is_some() {
+                // The permutation names the donor IDs. Editing a donor's
+                // substituents leaves its coordination site unchanged.
+                let lost = match edit {
+                    ChemistryEdit::Change => affected(&atom.id),
+                    ChemistryEdit::DeleteAtoms => stereo.neighbors.iter().any(&affected),
+                    ChemistryEdit::Move => false, // Checked after mapping the positions.
+                };
+                if !lost {
+                    continue;
+                }
+                unpaint.push(atom.id);
+            } else if !affected(&atom.id) && !stereo.neighbors.iter().any(&affected) {
+                continue;
+            }
+            atom.stereo = None;
+        }
+        for center in unpaint {
+            crate::chemistry::document::clear_coordination_projection(self, center);
+        }
+        // A copied fragment can leave thousands of atoms outside the selection.
+        // Only captured bond stereo needs the neighborhood of that cut.
+        if !self
+            .bonds
+            .iter()
+            .any(|b| b.stereo_authoritative || b.stereo.is_some() || !b.stereo_atoms.is_empty())
+        {
+            return;
+        }
         // Even an unspecified captured alkene can become a new chemical case
         // when a substituent is edited. Coordinate-only edits do not enter here.
         let neighbors: HashSet<_> = self
             .bonds
             .iter()
             .filter_map(|bond| {
-                if affected.contains(&bond.a) {
+                if affected(&bond.a) {
                     Some(bond.b)
-                } else if affected.contains(&bond.b) {
+                } else if affected(&bond.b) {
                     Some(bond.a)
                 } else {
                     None
                 }
             })
             .collect();
-        // Hydrogen labels stay until the edit's commit relabels its molecules.
-        for atom in &mut self.atoms {
-            if affected.contains(&atom.id)
-                || atom
-                    .stereo
-                    .as_ref()
-                    .is_some_and(|s| s.neighbors.iter().any(|n| affected.contains(n)))
-            {
-                atom.stereo = None;
-            }
-        }
         for bond in &mut self.bonds {
-            if affected.contains(&bond.a)
-                || affected.contains(&bond.b)
-                || bond.stereo_atoms.iter().any(|a| affected.contains(a))
+            if affected(&bond.a)
+                || affected(&bond.b)
+                || bond.stereo_atoms.iter().any(&affected)
                 || bond.stereo_authoritative
                     && (neighbors.contains(&bond.a) || neighbors.contains(&bond.b))
             {
@@ -1341,24 +1598,47 @@ impl Document {
         }
     }
     pub fn delete(&mut self, ids: &[u64]) {
+        let rings = crate::scene::painted_rings(self);
         let ids = crate::graphics::table::with_contents(self, ids);
+        let ids = self
+            .expand_abbreviation_selection(&ids)
+            .into_iter()
+            .collect();
         self.delete_objects(&ids);
+        crate::scene::keep_released_rings(self, &rings);
         crate::arrow_anchors::reconcile(self);
     }
-    /// Prune an extracted drawing without repairing the surviving geometry.
-    pub(crate) fn delete_preserving_layout(&mut self, ids: &[u64]) {
-        self.delete_objects(ids);
-        let retained = self.atoms.iter().map(|atom| (atom.id, atom.id)).collect();
-        for arrow in &mut self.arrows {
-            crate::arrow_anchors::remap(arrow, &retained);
-        }
+    /// Remove the bonds between these pairs and refresh what depended on them.
+    pub fn delete_bonds(&mut self, pairs: &[(u64, u64)]) {
+        let rings = crate::scene::painted_rings(self);
+        let affected: Vec<_> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+        self.invalidate_chemistry(&affected);
+        self.bonds
+            .retain(|bond| !pairs.iter().any(|&(a, b)| bond.connects(a, b)));
+        crate::scene::keep_released_rings(self, &rings);
+        crate::ring_fills::prune(self);
+        crate::generic::prune(self);
     }
-    fn delete_objects(&mut self, ids: &[u64]) {
+    /// Prune an extracted drawing without repairing the surviving geometry.
+    /// Return the removed IDs so selection can check the original model links.
+    pub(crate) fn delete_preserving_layout(&mut self, ids: &[u64]) -> HashSet<u64> {
+        // Extraction already supplies object IDs from this drawing. No need
+        // to sort them into drawing order and build the same set again.
+        let removed = self.abbreviation_selection_set(ids);
+        self.delete_objects(&removed);
+        if !self.arrows.is_empty() {
+            let retained = self.atoms.iter().map(|atom| (atom.id, atom.id)).collect();
+            for arrow in &mut self.arrows {
+                crate::arrow_anchors::remap(arrow, &retained);
+            }
+        }
+        removed
+    }
+    fn delete_objects(&mut self, ids: &HashSet<u64>) {
         crate::models3d::crystal::mark_distance_bonds(self);
-        let ids = self.expand_abbreviation_selection(ids);
-        let ids = ids.as_slice();
-        self.expand_abbreviations(ids);
-        self.invalidate_chemistry(ids);
+        self.abbreviations
+            .retain(|group| !group.members.iter().any(|id| ids.contains(id)));
+        self.invalidate_chemistry_matching(|id| ids.contains(id), ChemistryEdit::DeleteAtoms);
         self.atoms.retain(|a| !ids.contains(&a.id));
         self.bonds
             .retain(|b| !ids.contains(&b.a) && !ids.contains(&b.b));
@@ -1410,12 +1690,33 @@ impl Document {
         crate::generic::prune(self);
         crate::graphics::table::prune(self);
     }
+    /// A rigid move preserves the assignment even for a layout that could
+    /// not show it. A partial move must still depict the same permutation.
+    pub(crate) fn check_moved_coordination(&mut self, unit: impl Fn(u64) -> Option<usize>) {
+        let mut lost = Vec::new();
+        for atom in &self.atoms {
+            let Some(stereo) = &atom.stereo else { continue };
+            if stereo.coordination().is_some()
+                && stereo.neighbors.iter().any(|&id| unit(id) != unit(atom.id))
+                && !crate::chemistry::document::coordination_matches(self, atom.id)
+            {
+                lost.push(atom.id);
+            }
+        }
+        for center in lost {
+            crate::chemistry::document::clear_coordination_projection(self, center);
+            if let Some(atom) = self.atom_mut(center) {
+                atom.stereo = None;
+            }
+        }
+    }
+
     pub fn translate(&mut self, ids: &[u64], dx: f32, dy: f32) {
         let ids = crate::graphics::table::with_contents(self, ids);
         // Dragging the text in a shape drags the shape.
         let ids = crate::shape_text::with_holders(self, &ids);
-        let ids = self.expand_abbreviation_selection(&ids);
-        let ids = ids.as_slice();
+        // Reuse the expanded selection for the objects, anchors and labels.
+        let ids = self.abbreviation_selection_set(&ids);
         for graphic in &mut self.graphics {
             if ids.contains(&graphic.id) {
                 graphic.origin = graphic.origin.offset(dx, dy);
@@ -1437,8 +1738,10 @@ impl Document {
             }
         }
         crate::projection::sync_centroids(self);
-        crate::arrow_anchors::transformed(self, ids, |v| v);
-        crate::arrow_labels::translated(self, ids);
+        let moved = |id| ids.contains(&id).then_some(0);
+        self.check_moved_coordination(moved);
+        crate::arrow_anchors::transformed_units(self, moved, |v| v);
+        crate::arrow_labels::translated_units(self, moved);
     }
     /// [`Self::translate`] for disjoint units that each move by their own
     /// offset, in one pass over the drawing instead of one pass per unit.
@@ -1498,6 +1801,7 @@ impl Document {
             }
         }
         crate::projection::sync_centroids(self);
+        self.check_moved_coordination(|id| unit.get(&id).copied());
         crate::arrow_anchors::transformed_units(self, |id| unit.get(&id).copied(), |v| v);
         crate::arrow_labels::translated_units(self, |id| unit.get(&id).copied());
     }
@@ -1779,7 +2083,10 @@ impl Document {
             }
             if let Some(s) = &a.stereo {
                 let actual = neighbors.get(&a.id).unwrap_or(&empty_neighbors);
-                if !["cw", "ccw"].contains(&s.winding.as_str())
+                if (!["cw", "ccw"].contains(&s.winding.as_str())
+                    && (s.coordination().is_none()
+                        || a.stereo_group.is_some()
+                        || a.explicit_h != 0))
                     || actual != &s.neighbors.iter().copied().collect()
                     || actual.len() != s.neighbors.len()
                 {
@@ -1839,7 +2146,7 @@ impl Document {
         }
         crate::molecule_names::validate(self)?;
         crate::linked_properties::validate(self)?;
-        crate::compound_numbers::validate(self)?;
+        crate::compound_numbers::validate_with_atoms(self, atom_ids)?;
         crate::arrow_labels::validate(self)?;
         crate::shape_text::validate(self)?;
         for graphic in &self.graphics {
@@ -1861,8 +2168,14 @@ impl Document {
     }
 }
 
+/// Identity of one stored drawing snapshot. Independent of history depth,
+/// which can change when old frames are trimmed or a redo branch is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotId(u64);
+
 /// A stored snapshot never changes, so estimate its owned bytes once.
 struct HistoryFrame {
+    id: SnapshotId,
     document: Document,
     bytes: usize,
     operation: Option<&'static str>,
@@ -1949,7 +2262,10 @@ impl HistoryFrames {
         let bytes = frame_bytes(&document);
         shared.hold(&document);
         self.bytes += bytes;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         self.frames.push_back(HistoryFrame {
+            id: SnapshotId(NEXT.fetch_add(1, Ordering::Relaxed)),
             document,
             bytes,
             operation,
@@ -2157,6 +2473,7 @@ pub(crate) fn frame_bytes(doc: &Document) -> usize {
             bytes(&m.atoms[..])
                 + bytes(&m.hydrogens[..])
                 + bytes(&m.frame_atom_order[..])
+                + bytes(&m.studio_atom_order[..])
                 + bytes(&m.sites[..])
                 + bytes(&m.linked_atoms[..])
                 + m.fingerprint.as_ref().map_or(0, String::len)
@@ -2182,7 +2499,7 @@ pub(crate) fn frame_bytes(doc: &Document) -> usize {
         + doc
             .compound_numbers
             .iter()
-            .map(|n| bytes(&n.atoms[..]) + n.text.len())
+            .map(|n| bytes(&n.atoms[..]) + n.text.len() + n.reference_bytes())
             .sum::<usize>()
         + bytes(&doc.graphics[..])
         + bytes(&doc.groups[..])
@@ -2231,6 +2548,11 @@ impl History {
     /// Undo plus redo frames.
     pub fn frames(&self) -> usize {
         self.undo.len() + self.redo.len()
+    }
+    /// Identify the exact snapshot the next undo or redo would restore.
+    pub fn snapshot_id(&self, redo: bool) -> Option<SnapshotId> {
+        let stack = if redo { &self.redo } else { &self.undo };
+        stack.frames.back().map(|frame| frame.id)
     }
     /// The drawing the next undo (or, with `redo`, the next redo) restores.
     pub fn peek(&self, redo: bool) -> Option<&Document> {
@@ -2398,5 +2720,7 @@ impl History {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod textbox_background_tests;
 #[cfg(test)]
 mod turned_text_tests;

@@ -1,6 +1,6 @@
 //! InChI generation and import through an isolated, versioned Rust helper.
-//! Both the chemistry adapter and InChI kernel are Rust. One process handles
-//! one immutable request; dropping the future kills the child.
+//! Desktop processes and browser workers share immutable request frames.
+//! Dropping the future cancels the active operation.
 mod transport;
 use super::{
     kernel::{Imported, Molecule as Input},
@@ -125,6 +125,9 @@ pub enum Error {
     },
     #[error("InChI operation exceeded its time limit")]
     Timeout,
+    #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+    #[error("InChI browser worker: {0}")]
+    Worker(String),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -134,7 +137,9 @@ async fn read_limited(
     name: &'static str,
 ) -> Result<Vec<u8>, Error> {
     let mut result = Vec::new();
-    let mut buffer = [0_u8; 8192];
+    // Both pipe reads run together. Inline buffers would add 16 KiB to
+    // every enclosing import future on the worker's limited stack.
+    let mut buffer = vec![0_u8; 8192];
     loop {
         let count = stream.read(&mut buffer).await?;
         if count == 0 {
@@ -174,7 +179,10 @@ pub async fn generate_with_limits(
 ) -> Result<Output, Error> {
     validate_limits(limits)?;
     let request = transport::encode(input, limits.heap_bytes)?;
-    transport::decode(&exchange(helper, &request, limits.timeout, limits.heap_bytes).await?)
+    transport::decode(
+        &exchange(helper, &request, limits.timeout, limits.heap_bytes).await?,
+        input,
+    )
 }
 
 /// Generate an identifier in a library embedding without launching a helper.
@@ -182,7 +190,7 @@ pub async fn generate_with_limits(
 /// The caller owns cancellation and process resource limits in this mode.
 pub fn generate_in_process(input: &Input) -> Result<Output, Error> {
     let request = transport::encode(input, DEFAULT_HEAP_BYTES)?;
-    transport::decode(&exchange_in_process(&request)?)
+    transport::decode(&exchange_in_process(&request)?, input)
 }
 
 /// Import an InChI in a library embedding, preserving explicit hydrogens.
@@ -195,7 +203,7 @@ pub fn read_in_process(inchi: &str) -> Result<Imported, Error> {
             remove_hydrogens: false,
         },
     )?;
-    transport::decode_import(&exchange_in_process(&request)?)
+    transport::decode_import(&exchange_in_process(&request)?, inchi)
 }
 
 fn exchange_in_process(request: &[u8]) -> Result<Vec<u8>, Error> {
@@ -257,7 +265,10 @@ pub async fn read_with_options(
 ) -> Result<Imported, Error> {
     validate_limits(limits)?;
     let request = transport::encode_import(inchi, limits.heap_bytes, options)?;
-    transport::decode_import(&exchange(helper, &request, limits.timeout, limits.heap_bytes).await?)
+    transport::decode_import(
+        &exchange(helper, &request, limits.timeout, limits.heap_bytes).await?,
+        inchi,
+    )
 }
 
 fn validate_limits(limits: Limits) -> Result<(), Error> {
@@ -288,8 +299,8 @@ fn helper_command(helper: &Path) -> Command {
     command
 }
 
-/// The browser has no helper processes, so the request runs in-process
-/// through the same framing. The timeout and heap budget do not apply there.
+/// The editor registers a worker factory. Standalone Wasm embeddings and
+/// jobs already inside a worker have no factory and use the local kernel.
 #[cfg(target_arch = "wasm32")]
 async fn exchange(
     _helper: &Path,
@@ -297,7 +308,21 @@ async fn exchange(
     _timeout: Duration,
     _heap_bytes: usize,
 ) -> Result<Vec<u8>, Error> {
-    super::worker::respond(request).map_err(Error::Rejected)
+    #[cfg(feature = "browser")]
+    if reshiki_browser_worker::available() {
+        use reshiki_browser_worker::Failure;
+        // Once dispatched, even a failed job stays off the page. The bridge
+        // keeps the engine future Send and cancels the job on drop.
+        return reshiki_browser_worker::exchange_send("inchi", request, _timeout)
+            .await
+            .map_err(|failure| {
+                Error::Worker(match failure {
+                    Failure::Cancelled => "InChI operation cancelled".into(),
+                    Failure::Failed(message) | Failure::Unavailable(message) => message,
+                })
+            });
+    }
+    exchange_in_process(request)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

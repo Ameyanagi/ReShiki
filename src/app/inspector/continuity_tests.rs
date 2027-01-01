@@ -622,3 +622,185 @@ async fn selected_receipt_cannot_fill_whole_or_another_revision_selection_or_fil
         assert!(app.property_analysis().is_none());
     }
 }
+
+#[tokio::test]
+async fn selection_transitions_between_drawn_only_and_valid_molecules_keep_clean_scope() {
+    use iced::futures::StreamExt;
+    use reshiki::{document::Point, engine::LocalEngine};
+
+    async fn run_refresh(app: &mut App, whole: bool) {
+        let action = if whole {
+            Action::RefreshPropertiesFor(app.whole_property_key())
+        } else {
+            Action::RefreshProperties
+        };
+        let task = app.update(Message::InspectorAction(action));
+        let mut outputs = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = outputs.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+    }
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.engine = LocalEngine::in_process();
+    let central = app.tab.doc.add_atom("C", Point::default());
+    let mut invalid = vec![central];
+    for i in 0..5 {
+        let angle = std::f32::consts::TAU * i as f32 / 5.;
+        let id = app
+            .tab
+            .doc
+            .add_atom("F", Point::new(angle.cos() * 42., angle.sin() * 42.));
+        app.tab.doc.add_bond(central, id, 1, "plain");
+        invalid.push(id);
+    }
+    let extra_f = *invalid.last().unwrap();
+    let c1 = app.tab.doc.add_atom("C", Point::new(220., 0.));
+    let c2 = app.tab.doc.add_atom("C", Point::new(262., 0.));
+    app.tab.doc.add_bond(c1, c2, 1, "plain");
+    let valid = vec![c1, c2];
+
+    // Whole drawing fails valence validation and settles as drawn-only (3 C + 5 F, no invented H).
+    let whole_key = app.whole_property_key();
+    run_refresh(&mut app, true).await;
+    assert!(app.whole_property_analysis().is_none());
+    let whole_drawn = app.drawn_properties(&whole_key).unwrap();
+    assert_eq!(whole_drawn.formula, "C3F5");
+    assert_eq!(whole_drawn.display_formula, "C₃F₅");
+    assert!(app.property_summary().contains("Whole drawing · C₃F₅ · "));
+    assert!(app.property_summary().contains("Drawn atoms only"));
+    assert!(app.next_property_request().is_none());
+
+    // Selecting the valid ethane clears stale selection state and computes complete analysis.
+    app.tab.selected = valid;
+    let valid_key = app.property_request_key();
+    assert!(app.property_analysis().is_none());
+    assert!(app.drawn_properties(&valid_key).is_none());
+    assert_eq!(app.next_property_request(), Some(valid_key.clone()));
+    run_refresh(&mut app, false).await;
+    assert_eq!(app.property_analysis().unwrap().formula, "C2H6");
+    assert!(app.drawn_properties(&valid_key).is_none());
+    let summary = app.property_summary();
+    let mut lines = summary.lines();
+    let whole_line = lines.next().unwrap();
+    let selection_line = lines.next().unwrap();
+    assert!(
+        whole_line.contains("Whole drawing · C₃F₅ · ") && whole_line.contains("Drawn atoms only")
+    );
+    assert!(
+        selection_line.contains("Selection · C₂H₆ · 30.070\u{a0}g/\u{2060}mol")
+            && !selection_line.contains("Drawn atoms only"),
+        "{summary}"
+    );
+
+    // Selecting the pentavalent CF5 transitions cleanly to drawn-only selection scope.
+    app.tab.selected = invalid;
+    let invalid_key = app.property_request_key();
+    assert!(app.property_analysis().is_none());
+    assert!(app.drawn_properties(&invalid_key).is_none());
+    run_refresh(&mut app, false).await;
+    assert!(app.property_analysis().is_none());
+    assert_eq!(app.drawn_properties(&invalid_key).unwrap().formula, "CF5");
+    let selection_line = app
+        .property_summary()
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(
+        selection_line.contains("Selection · CF₅ · ")
+            && selection_line.contains("Drawn atoms only"),
+        "{selection_line}"
+    );
+
+    // Clearing selection restores the cached whole-drawing drawn receipt without re-requesting.
+    app.tab.selected.clear();
+    assert!(app.drawn_properties(&whole_key).is_some());
+    assert!(app.next_property_request().is_none());
+
+    // Removing the fifth fluorine fixes valence; old drawn receipt clears and full analysis returns.
+    let before = app.tab.doc.clone();
+    app.tab.doc.atoms.retain(|atom| atom.id != extra_f);
+    app.tab
+        .doc
+        .bonds
+        .retain(|bond| bond.a != extra_f && bond.b != extra_f);
+    app.changed(before);
+    let fixed_key = app.whole_property_key();
+    assert!(app.drawn_properties(&fixed_key).is_none());
+    assert!(!app.property_summary().contains("Drawn atoms only"));
+    run_refresh(&mut app, true).await;
+    assert_eq!(app.whole_property_analysis().unwrap().formula, "C3H6F4");
+    assert!(app.drawn_properties(&fixed_key).is_none());
+    assert!(!app.property_summary().contains("Drawn atoms only"));
+}
+
+#[test]
+fn stale_drawn_receipt_cannot_fill_wrong_selection_revision_or_epoch() {
+    let drawn = DrawnProperties {
+        formula: "CF5".into(),
+        display_formula: "CF₅".into(),
+        mass: 107.003,
+        exact_mass: 106.99202,
+        reason: "Explicit valence for atom # 0 C greater than permitted".into(),
+    };
+    for whole in [true, false] {
+        for stale in ["selection", "revision", "epoch"] {
+            let (mut app, _) = App::new();
+            let o = app.tab.doc.add_atom("O", Default::default());
+            let n = app
+                .tab
+                .doc
+                .add_atom("N", reshiki::document::Point::new(80., 0.));
+            if !whole {
+                app.tab.selected = vec![o];
+            }
+            let key = if whole {
+                app.whole_property_key()
+            } else {
+                app.property_request_key()
+            };
+            let _ = app.inspector_action(if whole {
+                Action::RefreshPropertiesFor(key.clone())
+            } else {
+                Action::RefreshProperties
+            });
+            match stale {
+                "revision" => app.tab.revision += 1,
+                "epoch" => app.tab.file_epoch += 1,
+                _ => app.tab.selected = vec![n],
+            }
+            let _ = app.inspector_action(Action::DrawnPropertiesCalculated(
+                key,
+                Box::new(drawn.clone()),
+            ));
+            assert!(app.tab.inspector_ui.pending.is_none());
+            assert_eq!(
+                app.drawn_properties(&app.whole_property_key()).is_some(),
+                whole && stale == "selection"
+            );
+            assert!(
+                app.drawn_properties(&app.property_request_key()).is_none(),
+                "Stale drawn receipt must not fill the active selection ({whole}, {stale})"
+            );
+        }
+    }
+
+    // Non-chemistry view revisions carry a cached drawn receipt forward just like full analysis.
+    let (mut app, _) = App::new();
+    app.tab.doc.add_atom("C", Default::default());
+    let key = app.whole_property_key();
+    let _ = app.inspector_action(Action::RefreshPropertiesFor(key.clone()));
+    let _ = app.inspector_action(Action::DrawnPropertiesCalculated(key, Box::new(drawn)));
+    app.tab.revision += 1;
+    app.tab.inspector_ui.advance_revision(
+        app.tab.file_epoch,
+        app.tab.revision - 1,
+        app.tab.revision,
+    );
+    assert!(app.drawn_properties(&app.whole_property_key()).is_some());
+    assert!(app.next_property_request().is_none());
+}

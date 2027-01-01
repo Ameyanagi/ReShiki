@@ -188,9 +188,7 @@ def v2000(lines, start, reaction, capture=None):
                     symbols = [row[16 + 4 * idx : 20 + 4 * idx].strip() for idx in range(count)]
                     alternatives.append(dict(atom=atom, symbols=symbols, excluded=row[14] == "T"))
         elif kind == "M  LIN":
-            return unsupported(
-                "v2000_link_nodes", "V2000 link nodes; use V3000 LINKNODE, CDXML or native ReShiki"
-            ), cursor
+            generic = True
         elif kind == "M  STY":
             for item in range(integer(row[6:9])):
                 offset = 9 + item * 8

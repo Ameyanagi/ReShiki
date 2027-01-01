@@ -7,6 +7,7 @@ fn drawing() -> Document {
     let b = doc.add_atom("O", Point::new(42., 0.));
     doc.add_bond(a, b, 1, "plain");
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 100,
         position: Point::new(0., 60.),
@@ -14,6 +15,23 @@ fn drawing() -> Document {
         format: Default::default(),
     });
     doc
+}
+
+#[test]
+fn repeated_hover_keeps_selection_geometry_and_tracks_in_place_edits() {
+    let mut doc = drawing();
+    let mut cache = SceneCache::default();
+    let (a, b) = (doc.atoms[0].id, doc.atoms[1].id);
+    let selected = cache.markers(&doc, &[a]);
+    let bond = cache.hover_markers(&doc, vec![a, b]);
+    assert!(Rc::ptr_eq(&bond, &cache.hover_markers(&doc, vec![a, b])));
+    let atom = cache.hover_markers(&doc, vec![b]);
+    assert_ne!(bond, atom);
+    assert!(Rc::ptr_eq(&selected, &cache.markers(&doc, &[a])));
+    doc.atoms[1].position.x += 40.;
+    let moved = cache.hover_markers(&doc, vec![b]);
+    assert_ne!(moved, atom);
+    assert_eq!(*moved, super::super::markers::Markers::hover(&doc, &[b]));
 }
 
 #[test]
@@ -73,30 +91,21 @@ const PUBLISH_DURING_CAPTION_HIT: &str = "RESHIKI_TEST_PUBLISH_DURING_CAPTION_HI
 #[test]
 fn caption_hit_font_change_refreshes_bond_targets_before_the_next_draw() {
     let publish = std::env::var_os(PUBLISH_DURING_CAPTION_HIT).is_some();
-    for attempt in 0..32 {
-        if check_caption_hit_sample(publish && attempt == 0) {
-            assert!(
-                !publish || attempt > 0,
-                "the forced mesh must interrupt the first sample"
-            );
+    for _ in 0..32 {
+        if check_caption_hit_sample(publish) {
             return;
         }
     }
-    panic!("mesh or font registration interrupted 32 consecutive caption-hit samples");
+    panic!("font registration interrupted 32 consecutive caption-hit samples");
 }
 
-// A concurrent mesh or font can clear the same cache as our font. Return
-// false when it interrupts the sample, including after we load the fixture.
+// Retry only for unrelated font changes. A mesh arriving mid-sample
+// must preserve the three targets built before the font change.
 fn check_caption_hit_sample(publish_mesh: bool) -> bool {
-    let generations = || {
-        (
-            reshiki::models3d::surface::draw::generation(),
-            reshiki::style::font_generation(),
-        )
-    };
     let mut doc = Document::default();
     let source = doc.add_atom("C", Point::default());
     let mut caption = Annotation {
+        background: None,
         id: 10,
         text: "O".into(),
         position: Point::new(200., 20.),
@@ -105,7 +114,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
     };
     caption.format.style.family = "ReShiki Font Export Fixture".into();
     doc.annotations.push(caption);
-    let (meshes, fonts) = generations();
+    let fonts = reshiki::style::font_generation();
     let pointer = reshiki::atom_text::text_first_glyph_center(&doc.annotations[0]).unwrap();
     let mut cache = SceneCache::default();
     let resolve = |cache: &mut SceneCache, point| {
@@ -128,7 +137,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
     resolve(&mut cache, pointer.offset(100., 100.)).unwrap();
     resolve(&mut cache, pointer).unwrap();
     let old_sizes = cache.caption_sizes(&doc).unwrap();
-    if generations() != (meshes, fonts) {
+    if reshiki::style::font_generation() != fonts {
         return false;
     }
     assert_eq!(cache.bond_target.target_builds, 3);
@@ -150,7 +159,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
         reshiki::chains::BondDrawing::default(),
         super::super::Tool::Bond(1),
     );
-    if generations() != (meshes, fonts + 1) {
+    if reshiki::style::font_generation() != fonts + 1 {
         return false;
     }
     assert_eq!(cache.bond_target.target_builds, 1);
@@ -227,7 +236,7 @@ fn bond_targets_invalidate_on_edits_undo_and_reused_document_ids() {
 }
 
 fn check(cache: &mut SceneCache, doc: &Document, ids: &[u64]) {
-    let (markers, primitives) = cache.render(doc, ids);
+    let (markers, primitives) = cache.render(doc, ids, &[]);
     assert_eq!(
         format!("{primitives:?}"),
         format!("{:?}", scene::primitives(doc)),
@@ -271,10 +280,10 @@ fn document_edits_loads_and_history_cannot_reuse_stale_geometry() {
     let mut doc = drawing();
     let ids = doc.all_ids();
     check(&mut cache, &doc, &ids);
-    let first = cache.render(&doc, &ids).1;
-    let markers = cache.render(&doc, &ids).0;
-    assert!(Rc::ptr_eq(&markers, &cache.render(&doc, &ids).0));
-    assert!(Rc::ptr_eq(&first, &cache.render(&doc, &ids).1));
+    let first = cache.render(&doc, &ids, &[]).1;
+    let markers = cache.render(&doc, &ids, &[]).0;
+    assert!(Rc::ptr_eq(&markers, &cache.render(&doc, &ids, &[]).0));
+    assert!(Rc::ptr_eq(&first, &cache.render(&doc, &ids, &[]).1));
     // The UI may mutate the same document allocation without changing IDs.
     let before = doc.clone();
     doc.atoms[0].position.x -= 25.;
@@ -285,8 +294,8 @@ fn document_edits_loads_and_history_cannot_reuse_stale_geometry() {
     let mut history = History::default();
     assert!(history.commit(before, &doc));
     check(&mut cache, &doc, &ids);
-    assert!(!Rc::ptr_eq(&first, &cache.render(&doc, &ids).1));
-    assert!(!Rc::ptr_eq(&markers, &cache.render(&doc, &ids).0));
+    assert!(!Rc::ptr_eq(&first, &cache.render(&doc, &ids, &[]).1));
+    assert!(!Rc::ptr_eq(&markers, &cache.render(&doc, &ids, &[]).0));
     assert!(history.undo(&mut doc));
     check(&mut cache, &doc, &ids);
     assert!(history.redo(&mut doc));
@@ -296,7 +305,7 @@ fn document_edits_loads_and_history_cannot_reuse_stale_geometry() {
     doc.atoms[0].element = "Cl".into();
     check(&mut cache, &doc, &ids);
     check(&mut cache, &Document::default(), &[]);
-    assert!(cache.render(&Document::default(), &[]).1.is_empty());
+    assert!(cache.render(&Document::default(), &[], &[]).1.is_empty());
 }
 
 #[test]
@@ -304,11 +313,11 @@ fn selection_changes_do_not_invalidate_scene_or_claim_partial_moves_are_rigid() 
     let doc = drawing();
     let ids = doc.all_ids();
     let mut cache = SceneCache::default();
-    let scene = cache.render(&doc, &ids).1;
+    let scene = cache.render(&doc, &ids, &[]).1;
     for selection in [&ids[..], &ids[..1], &ids[1..], &[][..], &ids[..]] {
         check(&mut cache, &doc, selection);
         assert_eq!(cache.whole_document(&doc, selection), selection == ids);
-        assert!(Rc::ptr_eq(&scene, &cache.render(&doc, selection).1));
+        assert!(Rc::ptr_eq(&scene, &cache.render(&doc, selection, &[]).1));
     }
     assert!(!cache.whole_document(&doc, &[ids[0], ids[0], 999]));
     assert!(!cache.whole_document(&Document::default(), &[]));
@@ -327,6 +336,67 @@ fn guide_layouts_outlive_other_selection_reads_but_not_edits() {
     assert!(Rc::ptr_eq(&first, &cache.guides(&doc, dragged).unwrap()));
     doc.atoms[0].position.x -= 25.;
     assert!(!Rc::ptr_eq(&first, &cache.guides(&doc, dragged).unwrap()));
+}
+
+#[test]
+fn single_bonded_atom_move_delta_skips_guide_layout_unless_copying_lone_or_abbreviated() {
+    use crate::canvas::{State, Tool, movement, tests::chain_canvas};
+    use iced::keyboard::Modifiers;
+
+    let mut doc = drawing();
+    let (a, b) = (doc.atoms[0].id, doc.atoms[1].id);
+    let lone = doc.add_atom("F", Point::new(100., 0.));
+    let bounds = Rectangle::with_size(iced::Size::new(400., 300.));
+    let mut canvas = chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+    canvas.tool = Tool::Select;
+
+    // Non-copy plain and Shift drags of a single bonded atom keep constraints and leave guides cold.
+    let mut state = State::default();
+    let requested = Point::new(-39., -80.);
+    let (delta, guides) = canvas.move_delta(&state, &[b], requested, bounds);
+    let expected = movement::delta(&doc, &[b], requested, canvas.bond_drawing);
+    assert!(delta.distance(expected) < 1e-4 && guides.is_empty());
+    assert!(state.scene.borrow().guides.is_none());
+
+    state.modifiers = Modifiers::SHIFT;
+    let shift_req = Point::new(-126., 10.);
+    let (delta, guides) = canvas.move_delta(&state, &[b], shift_req, bounds);
+    let expected = movement::axis_delta(&doc, &[b], shift_req, canvas.bond_drawing);
+    assert!(delta.distance(expected) < 1e-4 && guides.is_empty());
+    assert!(state.scene.borrow().guides.is_none());
+
+    // Ctrl/Cmd copy of the same bonded atom remains eligible for smart guides.
+    state.modifiers = Modifiers::COMMAND;
+    let (_, guides) = canvas.move_delta(&state, &[b], Point::new(56., 2.), bounds);
+    assert!(state.scene.borrow().guides.is_some() && !guides.is_empty());
+
+    // An isolated atom is a whole object, so non-copy move_delta still builds guide layout.
+    let lone_state = State::default();
+    let (_, guides) = canvas.move_delta(&lone_state, &[lone], Point::new(-56., 2.), bounds);
+    assert!(lone_state.scene.borrow().guides.is_some() && !guides.is_empty());
+
+    // A single bonded atom inside an abbreviation expands before whole-object checks.
+    doc.abbreviations
+        .push(reshiki::abbreviations::Abbreviation {
+            exit: None,
+            label_style: None,
+            label_color_override: false,
+            highlight: None,
+            highlight_style: None,
+            label: "NO".into(),
+            reverse_label: "ON".into(),
+            anchor: a,
+            members: vec![a, b],
+            alignment: Default::default(),
+        });
+    let mut abbr_canvas = chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+    abbr_canvas.tool = Tool::Select;
+    let abbr_state = State::default();
+    let _ = abbr_canvas.move_delta(&abbr_state, &[a], Point::new(10., 2.), bounds);
+    assert!(matches!(
+        &abbr_state.scene.borrow().guides,
+        Some((_, Some(layout))) if layout.whole
+    ));
 }
 
 fn nmr_drawing() -> (Document, reshiki::nmr::Report) {
@@ -352,6 +422,98 @@ fn nmr_camera() -> Camera {
         center: Point::new(282.8, 219.),
         zoom: 2.5,
     }
+}
+
+#[test]
+fn nmr_assignments_follow_the_linked_model_display_without_a_new_prediction() {
+    use reshiki::models3d::{self, Display, ForceField, Model3d, Placed};
+    let (mut doc, report) = nmr_drawing();
+    let sites = doc
+        .atoms
+        .iter()
+        .map(|atom| Placed {
+            id: atom.id,
+            xyz: [atom.position.x / 30., -atom.position.y / 30., 0.],
+        })
+        .collect();
+    doc.models
+        .push(Model3d::new(&doc, sites, vec![], ForceField::Mmff94s));
+    let mut cache = SceneCache::default();
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let labels = |cache: &mut SceneCache, doc: &Document| {
+        cache.nmr_assignments(doc, nmr_context(&report), nmr_camera(), bounds)
+    };
+    let visible = labels(&mut cache, &doc);
+    assert!(!visible.is_empty());
+    assert!(models3d::set_display(&mut doc, 0, Display::ThreeD));
+    assert!(labels(&mut cache, &doc).is_empty());
+    assert!(
+        super::super::nmr::placements(&doc, nmr_context(&report), nmr_camera(), bounds).is_empty()
+    );
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    assert_eq!(labels(&mut cache, &doc).len(), visible.len());
+}
+
+#[test]
+fn nmr_cache_respects_the_precision_of_the_active_nucleus() {
+    let (doc, mut report) = nmr_drawing();
+    let mut cache = SceneCache::default();
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let labels = |cache: &mut SceneCache, report: &reshiki::nmr::Report| {
+        cache.nmr_assignments(
+            &doc,
+            nmr::Context {
+                mode: nmr::LabelMode::Shift,
+                ..nmr_context(report)
+            },
+            nmr_camera(),
+            bounds,
+        )
+    };
+    let carbon = labels(&mut cache, &report);
+    report.nucleus = reshiki::nmr::Nucleus::H1;
+    let hydrogen = labels(&mut cache, &report);
+    assert_ne!(carbon[0].text, hydrogen[0].text);
+    assert_eq!(
+        hydrogen.as_ref(),
+        nmr::placements(
+            &doc,
+            nmr::Context {
+                mode: nmr::LabelMode::Shift,
+                ..nmr_context(&report)
+            },
+            nmr_camera(),
+            bounds
+        )
+    );
+}
+
+#[test]
+fn nmr_pan_and_zoom_reuse_world_ink_until_the_drawing_or_fonts_change() {
+    let (mut doc, report) = nmr_drawing();
+    let cache = RefCell::new(SceneCache::default());
+    let bounds = Rectangle::with_size(iced::Size::new(900., 600.));
+    let context = nmr_context(&report);
+    let mut camera = nmr_camera();
+    {
+        let _frame = Frame::begin(&cache, &doc);
+        let mut cache = cache.borrow_mut();
+        let first = cache.nmr_assignments(&doc, context, camera, bounds);
+        camera.center.x += 22.;
+        camera.zoom *= 1.2;
+        let moved = cache.nmr_assignments(&doc, context, camera, bounds);
+        assert_ne!(first[0].anchor, moved[0].anchor);
+        assert_eq!(cache.nmr.ink_builds, 1);
+        // Simulate the next draw after a font change without registering a
+        // global test font in other threads.
+        cache.model_fonts = usize::MAX;
+    }
+    let mut cache = cache.into_inner();
+    let _ = cache.nmr_assignments(&doc, context, camera, bounds);
+    assert_eq!(cache.nmr.ink_builds, 2);
+    doc.atoms[0].position.x += 5.;
+    let _ = cache.nmr_assignments(&doc, context, camera, bounds);
+    assert_eq!(cache.nmr.ink_builds, 3);
 }
 
 #[test]
@@ -393,7 +555,7 @@ fn nmr_placements_use_mode_camera_bits_full_bounds_and_report_values() {
     let camera = nmr_camera();
     let first = cache.nmr_assignments(&doc, nmr_context(&report), camera, bounds);
     // Selection and equivalent reports do not affect assignment geometry.
-    let _ = cache.render(&doc, &[2]);
+    let _ = cache.render(&doc, &[2], &[]);
     let equivalent = report.clone();
     assert!(Rc::ptr_eq(
         &first,
@@ -619,7 +781,7 @@ fn a_draw_compares_the_drawing_once_and_the_next_one_sees_an_edit() {
     let bounds = Rectangle::with_size(iced::Size::new(400., 300.));
     let draw = |doc: &Document| {
         let _frame = Frame::begin(&cache, doc);
-        let scene = cache.borrow_mut().render(doc, &ids).1;
+        let scene = cache.borrow_mut().render(doc, &ids, &[]).1;
         cache.borrow_mut().opacity(doc);
         cache.borrow_mut().selection(doc, &ids, camera, bounds);
         cache.borrow_mut().foreground_orbital(doc);

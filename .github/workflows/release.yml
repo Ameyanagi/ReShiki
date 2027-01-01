@@ -21,8 +21,12 @@ on:
         type: choice
         options: [test-signing, release-signing]
         default: test-signing
+      web_preview:
+        description: Publish the browser demo and all three npm packages under next from main only
+        type: boolean
+        default: false
       npm_only:
-        description: Only publish @ameyanagi/reshiki at main's version to npm (no builds, release or demo)
+        description: Publish the editor and headless packages at main's version (no app builds, release or demo)
         type: boolean
         default: false
       pypi_only:
@@ -79,9 +83,8 @@ jobs:
     with:
       live_reference: true
   validate:
-    # Every build, signing and release job needs validate, so npm_only and
-    # pypi_only skip them all.
-    if: ${{ !inputs.npm_only && !inputs.pypi_only }}
+    # Package-only runs skip the desktop builds, signing and GitHub release.
+    if: ${{ !inputs.npm_only && !inputs.pypi_only && !inputs.web_preview }}
     runs-on: ubuntu-22.04
     outputs:
       nightly_version: ${{ steps.nightly.outputs.version }}
@@ -248,7 +251,7 @@ jobs:
     timeout-minutes: ${{ startsWith(matrix.artifact, 'macos') && 180 || startsWith(matrix.artifact, 'windows') && 150 || 100 }}
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &desktop_targets
         # Nightlies skip Intel macOS, whose build kept reaching the time limit;
         # stable and manual release runs build all six. `exclude` cannot remove
         # an `include` row, so the list is assembled here.
@@ -283,14 +286,13 @@ jobs:
       # stripped build, and build_release.py splits Linux symbols into reshiki.debug.
       CARGO_PROFILE_DIST_STRIP: ${{ startsWith(matrix.artifact, 'macos') && 'symbols' || 'none' }}
       CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: ${{ startsWith(matrix.artifact, 'linux') && 'off' || 'packed' }}
-      # Apple Silicon spent 126 minutes compiling in run 48753535976.
-      # Windows ARM64 packaging took 68 minutes in Checks run 48889318668.
-      # Use parallel codegen on all six targets and match the offline rebuild.
-      CARGO_PROFILE_DIST_LTO: "false"
+      # Keep Intel Mac builds within their existing time budget.
+      CARGO_PROFILE_DIST_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}
       CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"
     steps:
       - *actions_runtime
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &desktop_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Native tests also read the Markdown API guides and website example/theme data.
         with:
           sparse-checkout-cone-mode: false
@@ -322,19 +324,23 @@ jobs:
             /website/public/colors/
             /website/public/examples/
             /website/src/data/
-      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+      - &desktop_python
+        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "0.13.5"
           python-version: ${{ matrix.python }}
       - *stamp_nightly_version
-      - name: Install Linux libraries
+      - &desktop_linux
+        name: Install Linux libraries
         if: matrix.artifact == 'linux-arm64'
         run: sudo apt-get update && sudo apt-get install -y binutils libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libfontconfig1-dev libudev-dev
-      - run: rustup toolchain install 1.99.1 --profile minimal --target ${{ matrix.target }}
+      - &desktop_rust
+        run: rustup toolchain install 1.99.1 --profile minimal --target ${{ matrix.target }}
       - run: rustup default 1.99.1
       # No build cache: the six nightly release caches (3.7 GB) pushed the
       # repository over GitHub's 10 GB limit and evicted the pull request caches.
-      - name: Select the native Windows compiler
+      - &desktop_msvc
+        name: Select the native Windows compiler
         if: runner.os == 'Windows'
         uses: ./.github/actions/setup-msvc
         with:
@@ -360,7 +366,7 @@ jobs:
         run: uv run --locked python -m unittest discover -s reference -p 'test_*.py'
       - name: Test Intel Mac packaging without reference dependencies
         if: matrix.native_only == true
-        run: uv run --no-project --with certifi==2026.10.23 --isolated --python 3.12.15 python -m unittest tests.test_release tests.test_release_downloads tests.test_prepare_nightly tests.test_inchi_distribution tests.test_inchi_helper_builder tests.test_native_packaging tests.test_agent_api_package tests.test_geometry_distribution tests.test_license_notices tests.test_native_clipboard tests.test_native_print
+        run: uv run --no-project --with certifi==2026.11.20 --isolated --python 3.12.15 python -m unittest tests.test_release tests.test_release_downloads tests.test_prepare_nightly tests.test_inchi_distribution tests.test_inchi_helper_builder tests.test_native_packaging tests.test_agent_api_package tests.test_geometry_distribution tests.test_license_notices tests.test_native_clipboard tests.test_native_print
       - name: Verify reference dependencies
         if: matrix.native_only != true
         run: uv run --locked python scripts/check_reference_dependencies.py
@@ -385,7 +391,7 @@ jobs:
           RESHIKI_REQUIRE_INCHI_HELPER: "1"
           RESHIKI_REQUIRE_GEOMETRY_APP: "1"
           RESHIKI_TEST_PACKAGED_APP: ${{ github.workspace }}/target/${{ matrix.target }}/dist/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: uv run --no-project --with certifi==2026.10.23 --isolated --python 3.12.15 python -m unittest tests.test_inchi_helper_protocol tests.test_inchi_distribution.HelperTests.test_packaged_application_worker_executes_when_supplied_for_validation tests.test_geometry_distribution.GeometryWorkerTests.test_packaged_application_worker_executes_when_supplied_for_validation
+        run: uv run --no-project --with certifi==2026.11.20 --isolated --python 3.12.15 python -m unittest tests.test_inchi_helper_protocol tests.test_inchi_distribution.HelperTests.test_packaged_application_worker_executes_when_supplied_for_validation tests.test_geometry_distribution.GeometryWorkerTests.test_packaged_application_worker_executes_when_supplied_for_validation
       # The default shell, as for every other Windows cargo step: under bash,
       # Git's /usr/bin/link shadows the MSVC linker.
       - name: Test the Windows process helpers
@@ -450,9 +456,49 @@ jobs:
           name: unsigned-${{ matrix.artifact }}
           path: dist/releases/*
           if-no-files-found: error
+  build_lite:
+    # A separate Cargo invocation keeps Full's GPU and engine features out of Lite.
+    needs: [validate, images]
+    if: inputs.nightly != true
+    strategy:
+      fail-fast: false
+      matrix: *desktop_targets
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: read
+    container: ${{ matrix.artifact == 'linux-x64' && needs.images.outputs.jammy || '' }}
+    defaults:
+      run:
+        shell: ${{ startsWith(matrix.os, 'windows') && 'pwsh' || 'bash -e {0}' }}
+    env:
+      RUSTFLAGS: ${{ endsWith(matrix.target, '-pc-windows-msvc') && '-C target-feature=+crt-static' || '' }}
+      CARGO_PROFILE_LITE_LTO: ${{ matrix.artifact == 'macos-x64' && 'false' || 'thin' }}
+    steps:
+      - *actions_runtime
+      - *desktop_checkout
+      - *desktop_python
+      - *desktop_linux
+      - *desktop_rust
+      - run: rustup default 1.99.1
+      - *desktop_msvc
+      - name: Build and verify the standalone Lite archive
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: uv run --no-project --isolated --python 3.12.15 python scripts/build_lite.py --target ${{ matrix.target }} --output dist/releases
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: unsigned-${{ matrix.artifact }}-lite
+          path: dist/releases/*
+          if-no-files-found: error
   sign:
-    needs: [validate, build]
-    if: ${{ github.event_name == 'push' || inputs.sign_macos || (inputs.nightly && github.ref == 'refs/heads/main') }}
+    needs: [validate, build, build_lite]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success'
+          && (inputs.nightly || needs.build_lite.result == 'success')
+          && (github.event_name == 'push' || inputs.sign_macos || (inputs.nightly && github.ref == 'refs/heads/main')) }}
     environment: macos-signing
     timeout-minutes: 75
     strategy:
@@ -463,7 +509,9 @@ jobs:
           ${{ fromJSON(format('[{0}{1}]', '
           {"os": "macos-15", "artifact": "macos-arm64"}
           ', inputs.nightly != true && ',
-          {"os": "macos-15-intel", "artifact": "macos-x64"}
+          {"os": "macos-15-intel", "artifact": "macos-x64"},
+          {"os": "macos-15", "artifact": "macos-arm64-lite", "lite": true},
+          {"os": "macos-15-intel", "artifact": "macos-x64-lite", "lite": true}
           ' || '')) }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -490,15 +538,18 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
-        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_release.py
+        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_release.py ${{ matrix.lite && '--lite' || '' }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: signed-${{ matrix.artifact }}
           path: dist/releases/*
           if-no-files-found: error
   sign_windows:
-    needs: [validate, build]
-    if: needs.validate.outputs.windows_signing_enabled == 'true'
+    needs: [validate, build, build_lite]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success'
+          && (inputs.nightly || needs.build_lite.result == 'success')
+          && needs.validate.outputs.windows_signing_enabled == 'true' }}
     environment: windows-signing
     # Two sequential signing requests may each require manual approval.
     timeout-minutes: 150
@@ -508,11 +559,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-2022
-            architecture: x64
-          - os: windows-11-arm
-            architecture: arm64
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]', '
+          {"os": "windows-2022", "architecture": "x64", "artifact": "windows-x64"},
+          {"os": "windows-11-arm", "architecture": "arm64", "artifact": "windows-arm64"}
+          ', inputs.nightly != true && ',
+          {"os": "windows-2022", "architecture": "x64", "artifact": "windows-x64-lite", "lite": true},
+          {"os": "windows-11-arm", "architecture": "arm64", "artifact": "windows-arm64-lite", "lite": true}
+          ' || '')) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -552,17 +606,17 @@ jobs:
           "CERTIFICATE_SHA256=$certificate" >> $env:GITHUB_ENV
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: unsigned-windows-${{ matrix.architecture }}
+          name: unsigned-${{ matrix.artifact }}
           path: unsigned
       - name: Verify and stage the qualified application
         id: prepare
-        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py prepare --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
-      # upload-artifact wraps only reshiki.exe in the ZIP expected by windows-app.
+        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py prepare ${{ matrix.lite && '--lite' || '' }} --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
+      # Each request contains one executable with an edition-specific product name.
       - name: Upload the application signing input
         id: app-input
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: signing-input-windows-app-${{ matrix.architecture }}-attempt-${{ github.run_attempt }}
+          name: signing-input-${{ matrix.artifact }}-app-attempt-${{ github.run_attempt }}
           path: signing-input/app/
           if-no-files-found: error
           compression-level: 0
@@ -574,7 +628,7 @@ jobs:
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'ReShiki' }}
           signing-policy-slug: ${{ needs.validate.outputs.windows_signing_policy }}
-          artifact-configuration-slug: windows-app
+          artifact-configuration-slug: ${{ matrix.lite && 'windows-lite-app' || 'windows-app' }}
           github-artifact-id: ${{ steps.app-input.outputs.artifact-id }}
           parameters: |
             version: ${{ toJSON(steps.prepare.outputs.version) }}
@@ -582,6 +636,7 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed-app
       - name: Install pinned Windows installer compiler
+        if: matrix.lite != true
         run: |
           $compilerInstaller = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
           Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $compilerInstaller
@@ -590,9 +645,10 @@ jobs:
           $installerProcess = Start-Process $compilerInstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=`"$compilerDir`"") -Wait -PassThru
           if ($installerProcess.ExitCode -ne 0) { throw 'Inno Setup installation failed' }
           "RESHIKI_ISCC=$compilerDir\ISCC.exe" >> $env:GITHUB_ENV
-      - name: Verify the signed application and package it into the installer
-        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py package --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
+      - name: Verify the signed application and package the portable archive
+        run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py package ${{ matrix.lite && '--lite' || '' }} --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
       - name: Upload the installer signing input
+        if: matrix.lite != true
         id: installer-input
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -602,6 +658,7 @@ jobs:
           compression-level: 0
           retention-days: 7
       - name: Sign the installer with SignPath
+        if: matrix.lite != true
         uses: SignPath/github-action-submit-signing-request@f6d04783b4569d051e0c80105fe66e82819d0092 # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -617,19 +674,21 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed-installer
       - name: Verify both signatures, smoke test the installer, and checksum final packages
+        if: matrix.lite != true
         run: uv run --no-project --isolated --python 3.12.15 python scripts/sign_windows_release.py verify --architecture ${{ matrix.architecture }} --policy "$env:WINDOWS_SIGNING_POLICY" --certificate-sha256 "$env:CERTIFICATE_SHA256"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           # Test certificates are never eligible for a release download.
-          name: ${{ needs.validate.outputs.windows_signing_policy == 'test-signing' && 'test-signed' || 'signed' }}-windows-${{ matrix.architecture }}
+          name: ${{ needs.validate.outputs.windows_signing_policy == 'test-signing' && 'test-signed' || 'signed' }}-${{ matrix.artifact }}
           path: dist/releases/*
           if-no-files-found: error
   publish:
-    needs: [validate, build, source, sign, sign_windows, reference]
+    needs: [validate, build, build_lite, source, sign, sign_windows, reference]
     if: >-
       ${{ always() && github.event_name == 'push'
           && needs.validate.result == 'success'
           && needs.build.result == 'success'
+          && needs.build_lite.result == 'success'
           && needs.source.result == 'success'
           && needs.sign.result == 'success'
           && needs.reference.result == 'success'
@@ -660,21 +719,14 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: needs.validate.outputs.windows_signing_enabled != 'true'
         with:
-          name: unsigned-windows-x64
+          pattern: unsigned-windows-*
           path: release
+          merge-multiple: true
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: unsigned-linux-x64
+          pattern: unsigned-linux-*
           path: release
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: needs.validate.outputs.windows_signing_enabled != 'true'
-        with:
-          name: unsigned-windows-arm64
-          path: release
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: unsigned-linux-arm64
-          path: release
+          merge-multiple: true
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: source-archive
@@ -697,12 +749,17 @@ jobs:
           args=(--latest)
           if [[ "$RELEASE_TAG" == *-* ]]; then args=(--prerelease --latest=false); fi
           gh release create "$RELEASE_TAG" --verify-tag --generate-notes --notes-file notes.md "${args[@]}" *.zip *.tar.gz *.dmg *-setup.exe *-source.tar.gz.sha256 SHA256SUMS
-  # The browser editor demo on reshiki.com/demo/ follows the latest release.
   # docs.yml copies the web-demo asset into the site on every deploy.
   web_demo:
     needs: publish
-    # always(): publish itself runs after skipped jobs, which would skip this one.
-    if: ${{ always() && github.event_name == 'push' && needs.publish.result == 'success' }}
+    if: >-
+      ${{ !cancelled()
+          && ((github.event_name == 'push' && needs.publish.result == 'success')
+              || (github.event_name == 'workflow_dispatch' && inputs.web_preview
+                  && github.ref == 'refs/heads/main')) }}
+    outputs:
+      attempt: ${{ github.run_attempt }}
+      digest: ${{ steps.deploy.outputs.digest }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     # One release at a time writes the web-demo asset.
@@ -723,18 +780,28 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
+      - &stamp_web_preview
+        name: Stamp the web preview version
+        if: inputs.web_preview
+        run: uv run --no-project --python 3.12.15 python scripts/prepare_nightly.py --web-run "$GITHUB_RUN_ID"
       - run: rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
       - run: rustup default 1.99.1
       # build_wasm.sh pins wasm-bindgen to Cargo.lock and binaryen to a checked release.
       - run: scripts/build_wasm.sh --test
+        env:
+          RESHIKI_BROWSER_XTB: ${{ inputs.web_preview }}
+      - name: Bundle the matching sources for the optional preview worker
+        if: inputs.web_preview
+        run: uv run --no-project --python 3.12.15 python scripts/xtb_source_archive.py build --output dist
       # The npm job publishes this same tested build.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: npm-package-dist
-          # Both paths share packages/, so the artifact holds editor/dist and headless/dist.
+          name: npm-package-dist-${{ github.run_attempt }}
+          # Only web previews build the optional xtb/dist directory.
           path: |
             packages/editor/dist
             packages/headless/dist
+            packages/xtb/dist
           if-no-files-found: error
           retention-days: 7
       # Keep the published demo's files, which a page cached before this
@@ -759,14 +826,18 @@ jobs:
           fi
           scripts/package_web_demo.sh "${args[@]}"
       - name: Replace the web-demo asset and redeploy the site
+        id: deploy
         env:
+          WEB_PREVIEW: ${{ inputs.web_preview }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           version=$(tar -xzOf dist/reshiki-web-demo.tar.gz demo/VERSION)
           notes="The browser editor at https://reshiki.com/demo/, built from v$version."
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            notes="Browser preview $version at https://reshiki.com/demo/, built from $GITHUB_SHA."
+          fi
           if gh release view web-demo > /dev/null; then
             # Leave a demo from a newer release in place (semver order).
             if [[ -f $RUNNER_TEMP/published/reshiki-web-demo.tar.gz ]]; then
@@ -794,13 +865,30 @@ jobs:
             gh release create web-demo --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Browser editor demo" --notes "$notes"
           fi
+          if [[ $WEB_PREVIEW == true ]]; then
+            # Retain a versioned source archive for every opt-in engine we distribute.
+            sources=$(gh release view web-demo --json assets)
+            for file in "dist/reshiki-$version-source.tar.gz"{,.sha256}; do
+              digest=$(sha256sum "$file")
+              existing=$(jq -r --arg name "${file##*/}" '.assets[] | select(.name == $name) | .digest' <<< "$sources")
+              if [[ -z $existing ]]; then
+                gh release upload web-demo "$file"
+              elif [[ $existing != "sha256:${digest%% *}" ]]; then
+                echo "The published source for $version differs from this retry" >&2
+                exit 1
+              fi
+            done
+          fi
           gh release upload web-demo dist/reshiki-web-demo.tar.gz --clobber
           gh workflow run docs.yml --ref main
+          digest=$(sha256sum dist/reshiki-web-demo.tar.gz)
+          echo "digest=sha256:${digest%% *}" >> "$GITHUB_OUTPUT"
   # @ameyanagi/reshiki (packages/editor) and @ameyanagi/reshiki-headless
   # (packages/headless) follow each release on npm with the app's version. A
   # manual run with npm_only publishes main's version, for a first publish
-  # without a new tag. docs/releasing.md describes the npm setup; without a
-  # working credential this job leaves a notice and succeeds.
+  # without a new tag. A web preview follows its demo upload and requires
+  # all three packages, including @ameyanagi/reshiki-xtb (preview only).
+  # See docs/releasing.md for npm setup.
   npm:
     needs: [publish, web_demo]
     # A tag needs the demo job's build, not its demo upload. !cancelled() and
@@ -808,7 +896,9 @@ jobs:
     if: >-
       ${{ !cancelled()
           && ((github.event_name == 'push' && needs.publish.result == 'success')
-              || (github.event_name == 'workflow_dispatch' && inputs.npm_only)) }}
+              || (github.event_name == 'workflow_dispatch' && inputs.npm_only && !inputs.web_preview)
+              || (inputs.web_preview && needs.web_demo.result == 'success'
+                  && needs.web_demo.outputs.digest != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: npm
@@ -827,7 +917,7 @@ jobs:
           HAS_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
         run: |
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $GITHUB_REF != refs/heads/main ]]; then
-            echo "npm_only publishes main's version; run it on main" >&2
+            echo "Run manual npm publishing on main" >&2
             exit 1
           fi
           if [[ $TRUSTED_PUBLISHING == true ]]; then
@@ -866,11 +956,17 @@ jobs:
             echo "::notice::npm rejected NPM_TOKEN (expired or invalid; see docs/releasing.md), so the npm packages were not published."
             echo "valid=false" >> "$GITHUB_OUTPUT"
           fi
-      # A tag publishes the build web_demo tested; npm_only builds it here.
+      - name: Require npm credentials for a web preview
+        if: inputs.web_preview && (steps.auth.outputs.mode == 'none' || steps.token.outputs.valid == 'false')
+        run: |
+          echo "::error::Web previews require npm publishing. Check the npm environment."
+          exit 1
+      # Only npm_only builds here. Tags and previews reuse the tested demo build.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && github.event_name == 'push'
+        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && (github.event_name == 'push' || inputs.web_preview)
         with:
-          name: npm-package-dist
+          # Retrying npm alone reuses the attempt that built the demo.
+          name: npm-package-dist-${{ needs.web_demo.outputs.attempt }}
           path: packages
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && github.event_name != 'push'
@@ -878,8 +974,9 @@ jobs:
           version: "0.13.5"
           python-version: "3.12.15"
           enable-cache: false
+      - *stamp_web_preview
       - name: Build the packages
-        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && github.event_name != 'push'
+        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false' && inputs.npm_only && !inputs.web_preview
         run: |
           rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
           rustup default 1.99.1
@@ -889,26 +986,74 @@ jobs:
         run: |
           (cd packages/headless && bun test)
           (cd packages/editor && bun test)
+          (cd packages/xtb && bun test)
+      # A retry can still have a successful demo job from an older preview.
+      # Check under the npm lock before moving any package's next tag.
+      - name: Read the current demo digest
+        if: inputs.web_preview
+        id: current_demo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          digest=$(gh release view web-demo --json assets -q '.assets[] | select(.name == "reshiki-web-demo.tar.gz") | .digest')
+          if [[ $digest != sha256:* ]]; then
+            echo "::error::Could not read the current web-demo archive digest."
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Publish the app's version of each package unless npm has it
-        if: steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false'
+        if: >-
+          steps.auth.outputs.mode != 'none' && steps.token.outputs.valid != 'false'
+          && (!inputs.web_preview || steps.current_demo.outputs.digest == needs.web_demo.outputs.digest)
         env:
           MODE: ${{ steps.auth.outputs.mode }}
+          WEB_PREVIEW: ${{ inputs.web_preview }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           # validate has checked that a tag matches this version.
           version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          packages=(headless editor)
+          if [[ $WEB_PREVIEW == true ]]; then
+            node scripts/prepare_browser_xtb.mjs "$version"
+            # Do not retire the old headless browser entry before the engine is available.
+            packages=(xtb headless editor)
+          fi
+          # Check the entire set before publishing. A delayed release candidate
+          # must not move next behind a preview (or vice versa).
+          prerelease_tag=next
+          declare -A credentials
+          for package in "${packages[@]}"; do
+            name=$(jq -r .name "packages/$package/package.json")
+            # The preview-only engine has no latest tag.
+            if [[ $package == xtb ]]; then name+=@next; fi
+            credentials[$package]=$MODE
+            if ! tags=$(npm view "$name" dist-tags --json); then
+              # A new package needs a first upload before npm can configure OIDC.
+              jq -e '.error.code == "E404"' <<< "$tags" > /dev/null || exit 1
+              if [[ -n $NPM_TOKEN ]]; then credentials[$package]=token; fi
+              continue
+            fi
+            if [[ $version == *-* ]]; then
+              newer=$(bun -e '
+                const {latest, next} = JSON.parse(process.argv[2])
+                console.log([latest, next].find(v => v && Bun.semver.order(v, process.argv[1]) > 0) ?? "")
+              ' "$version" "$tags")
+              if [[ -n $newer ]]; then
+                echo "::notice::$name already has $newer. Leaving next in place."
+                if [[ $WEB_PREVIEW == true ]]; then exit 0; fi
+                prerelease_tag=release-$version
+              fi
+            fi
+          done
           printf '//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n' > "$RUNNER_TEMP/.npmrc"
-          for package in headless editor; do
+          for package in "${packages[@]}"; do
             cd "$GITHUB_WORKSPACE/packages/$package"
             bun pm pkg set version="$version"
             name=$(bun pm pkg get name | tr -d '"')
-            # Trusted publishing cannot create a package, so NPM_TOKEN, when set,
-            # publishes the first version of a package npm does not have yet.
-            credential=$MODE
-            if [[ $MODE == oidc && -n $NPM_TOKEN && -z $(npm view "$name" name 2> /dev/null || true) ]]; then
-              credential=token
-            fi
+            credential=${credentials[$package]}
             if [[ $credential == token ]]; then
               export NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/.npmrc
             else
@@ -919,11 +1064,10 @@ jobs:
               echo "::notice::$name@$version is already on npm."
               continue
             fi
-            # latest stays on the newest stable release: prereleases go under next,
-            # and an older stable release under release-<major.minor>.
+            # Keep latest on the newest stable release.
             tag=latest
             if [[ $version == *-* ]]; then
-              tag=next
+              tag=$prerelease_tag
             else
               latest=$(npm view "$name" dist-tags.latest 2> /dev/null || true)
               if [[ -n $latest && $(printf '%s\n' "$latest" "$version" | sort -V | tail -n 1) != "$version" ]]; then
@@ -933,8 +1077,8 @@ jobs:
             status=0
             npm publish --provenance --access public --tag "$tag" --ignore-scripts 2>&1 | tee "$RUNNER_TEMP/publish.log" || status=$?
             if (( status != 0 )); then
-              # Refused credentials skip this package; any other failure fails the job.
-              if grep -qE 'E401|E403|E404|ENEEDAUTH|EOTP' "$RUNNER_TEMP/publish.log"; then
+              # An optional upload can skip refused credentials. A preview must publish all three.
+              if [[ $WEB_PREVIEW != true ]] && grep -qE 'E401|E403|E404|ENEEDAUTH|EOTP' "$RUNNER_TEMP/publish.log"; then
                 echo "::notice::npm refused the $credential credential (see docs/releasing.md), so $name@$version was not published."
                 continue
               fi
@@ -945,7 +1089,7 @@ jobs:
   # version; maturin turns a tag such as v0.13.1-rc.1 into 0.13.1rc1. A manual
   # run with pypi_only publishes main's version. See docs/releasing.md.
   python_wheels:
-    if: github.event_name == 'push' || inputs.pypi_only
+    if: github.event_name == 'push' || (inputs.pypi_only && !inputs.web_preview)
     uses: ./.github/workflows/python-wheels.yml
   # The LGPL reshiki-xtb engine wheels publish only from a version tag, after
   # the GitHub release carries their corresponding source, which each wheel's

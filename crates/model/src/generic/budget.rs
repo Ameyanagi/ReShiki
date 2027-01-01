@@ -376,7 +376,8 @@ impl Presentation {
             copy = copy
                 .saturating_add(std::mem::size_of_val(link))
                 .saturating_add(records::<u64>(link.atoms.len()))
-                .saturating_add(link.text.len());
+                .saturating_add(link.text.len())
+                .saturating_add(link.reference_bytes());
         }
         for m in models {
             work.charge(1)?;

@@ -8,11 +8,22 @@ Windows downloads remain unsigned. Production repository variables control stabl
 and nightly Windows signing separately; enabling one makes that publication path require
 verified release-signed Windows packages.
 
-The Release builds workflow produces signed macOS disk images, Windows x64/ARM64 setup programs, and portable packages for all six targets. macOS supports Apple Silicon and Intel; Windows and Linux support x64 and ARM64. Each package has one Rust application executable; InChI and macOS clipboard/printing run in isolated modes of that executable. Drawing and chemistry work offline without Python, RDKit or uv.
+Stable releases offer **Full ReShiki** and **[ReShiki Lite](settings.md#reshiki-lite)** as separate downloads.
+Both editions have portable ZIPs for macOS (Apple Silicon and Intel) and Windows (x64 and ARM64), and tar.gz archives for Linux (x64 and ARM64).
+Full also has signed macOS disk images and Windows setup programs.
+Each package contains one Rust application executable. InChI and macOS clipboard and printing use isolated modes of that executable.
+Drawing and chemistry work offline without Python, RDKit or uv.
 
 Windows setup uses Inno Setup 6.7.3, downloaded with a pinned SHA-256 checksum. It installs per user, adds a Start menu shortcut, and offers a desktop shortcut and `.rsk` file association. Setup and uninstall preserve user data. CI installs twice to check upgrades, runs native chemistry, and checks uninstallation. Upgrades remove the old app-owned worker while preserving user drawings and caches.
 
-The macOS disk image contains the signed app and an Applications shortcut, created as a zlib image (`UDZO`) and then converted to LZMA (`ULMO`), because creating an LZMA image straight from a folder can fail. On hosted runners the conversion has failed with "Resource temporarily unavailable", which `hdiutil` reports when it cannot lock an image file; what held the lock is not known. As a workaround each conversion attempt reads a fresh copy of the zlib image, and each `hdiutil` step is tried up to five times, waiting 5, 10, 20 and 40 seconds in between. The image is given an explicit size (the files' total length plus 10% and 32 MB), because `hdiutil`'s own estimate can be too small for the copy. Both the app and disk image are notarized and stapled. CI mounts the image, copies the app out, and verifies chemistry, its signature and Gatekeeper status. Stable releases have ten application downloads. Nightlies have eight because they skip the Intel Mac builds. Both publish the source archive, its `.sha256` file and `SHA256SUMS`. Both publishers validate the exact filenames and their checksum sidecars before creating the shared OS/architecture/installer/portable download table. Application checksums are published in `SHA256SUMS`. macOS archive manifests must declare the matching version, architecture, signature and notarization. Generated GitHub release notes are retained after this table.
+The macOS disk image contains the signed app and an Applications shortcut, created as a zlib image (`UDZO`) and then converted to LZMA (`ULMO`), because creating an LZMA image straight from a folder can fail. On hosted runners the conversion has failed with "Resource temporarily unavailable", which `hdiutil` reports when it cannot lock an image file; what held the lock is not known. As a workaround each conversion attempt reads a fresh copy of the zlib image, and each `hdiutil` step is tried up to five times, waiting 5, 10, 20 and 40 seconds in between. The image is given an explicit size (the files' total length plus 10% and 32 MB), because `hdiutil`'s own estimate can be too small for the copy. Both the app and disk image are notarized and stapled. CI mounts the image, copies the app out, and verifies chemistry, its signature and Gatekeeper status.
+
+Stable releases have 16 application downloads, ten for Full and six for Lite.
+Nightlies have eight Full downloads and omit Intel Macs.
+Both workflows publish the source archive, its `.sha256` file and `SHA256SUMS`.
+The publisher verifies the filenames, checksums and signing status before it generates the download tables.
+The stable release page has a separate **ReShiki Lite downloads** table with one link per target.
+The generated release notes follow the tables.
 
 Keep the homepage, README, and installation guide's primary download links pointed
 at [the latest stable release](https://github.com/Ameyanagi/ReShiki/releases/latest).
@@ -139,13 +150,17 @@ gh workflow run release.yml --ref main -f sign_windows=true -f windows_signing_p
 
 Each archive is extracted into a temporary directory with spaces outside the checkout. Two launches must return the expected ethanol formula and SMILES with an empty executable search path and unavailable Python/uv overrides. Packages must contain no Python worker or interpreter and create no chemistry environment. The relocated app must relaunch itself for InChI work; packages with companion executables are rejected. macOS signatures are checked again afterward. Record graphical acceptance separately.
 
-Each extracted archive, installed Windows copy and macOS disk-image copy also runs the experimental headless agent API from the same sanitized environment, with `scripts/agent_api_client.py` as an independent standard-library MCP client. `reshiki --mcp` must answer `server/discover` within 5 seconds (a warning above 2) with the 2026-07-28 revision and an experimental title, list the final tool catalog, analyze ethanol with its InChI, render a PNG and save only inside its granted `Out` folder. Escaping and `.exe` paths, a cancelled render, a malformed notification and an unsupported revision must get the documented answers, and the 2025-11-25 and 2025-06-18 handshakes must work in their own processes. On Unix the server also starts through a symlink. At the end of input it must exit 0 within 10 seconds (20 on Windows ARM64) with stdout closed. Every stdout line must be JSON-RPC, stderr must say experimental and never report a panic, only `Out` may change, the server must own no listening TCP socket (or the check reports `unavailable` when `lsof`, `ss` or `netstat` is missing), and no process from the package may remain. `reshiki --cli` must convert, analyze and print help, and an unknown command must exit 2 instead of opening the GUI. Signed macOS archives repeat the server start from a quarantined copy of the app, which must answer within 20 seconds. Windows setup is also rerun over a running `reshiki.exe --mcp`: it passes when setup closes the server and upgrades, or fails nonzero with the old installation intact, and the log records which; a setup still running after 5 minutes fails.
+For Lite, a separate build on each of the six runners excludes Full's GPU renderer and calculation engines.
+The workflow extracts each `reshiki-lite-VERSION-PLATFORM-ARCH` archive, checks the edition and architecture, tests chemical naming and InChI, and confirms that geometry, xTB and MCP are unavailable.
+Each macOS Lite app goes through Developer ID signing and notarization before the final ZIP is verified.
+
+Each extracted Full archive, installed Windows copy and macOS disk-image copy also runs the experimental headless agent API from the same sanitized environment, with `scripts/agent_api_client.py` as an independent standard-library MCP client. `reshiki --mcp` must answer `server/discover` within 5 seconds (a warning above 2) with the 2026-07-28 revision and an experimental title, list the final tool catalog, analyze ethanol with its InChI, render a PNG and save only inside its granted `Out` folder. Escaping and `.exe` paths, a cancelled render, a malformed notification and an unsupported revision must get the documented answers, and the 2025-11-25 and 2025-06-18 handshakes must work in their own processes. On Unix the server also starts through a symlink. At the end of input it must exit 0 within 10 seconds (20 on Windows ARM64) with stdout closed. Every stdout line must be JSON-RPC, stderr must say experimental and never report a panic, only `Out` may change, the server must own no listening TCP socket (or the check reports `unavailable` when `lsof`, `ss` or `netstat` is missing), and no process from the package may remain. `reshiki --cli` must convert, analyze and print help, and an unknown command must exit 2 instead of opening the GUI. Signed macOS archives repeat the server start from a quarantined copy of the app, which must answer within 20 seconds. Windows setup is also rerun over a running `reshiki.exe --mcp`: it passes when setup closes the server and upgrades, or fails nonzero with the old installation intact, and the log records which; a setup still running after 5 minutes fails.
 
 Extracted macOS archives and installed disk-image copies also run the actual application with its clipboard and print worker flags. Malformed, empty-write, missing-snapshot and oversized requests must return the expected errors without changing the clipboard or opening a print dialog. Private-pasteboard round trips and Save-to-PDF coordinate tests separately verify native behavior.
 
 Before the native-runtime cutover, the [2026-09-20 release validation](https://github.com/Ameyanagi/ReShiki/actions/runs/35510386732) passed all five package checks, including native ARM Windows/Linux applications, fresh chemistry setup, and offline reuse. Apple Silicon also passed Developer ID signing, notarization, stapling, and Gatekeeper assessment. This manual run did not publish a release.
 
-Each release has a validation record, `docs/changes/release-<version>-validation.md`, with the release preparation, the checks run on it and its publication. The release notes link to it, and their **Build and verification** details go there, not in the notes. The newest record covers [0.18.0](changes/release-0.18.0-validation.md). [Earlier validation records](https://github.com/Ameyanagi/ReShiki/tree/main/docs/changes)
+Each release has a validation record, `docs/changes/release-<version>-validation.md`, with the release preparation, the checks run on it and its publication. The release notes link to it, and their **Build and verification** details go there, not in the notes. The newest record covers [0.19.0](changes/release-0.19.0-validation.md). [Earlier validation records](https://github.com/Ameyanagi/ReShiki/tree/main/docs/changes)
 
 ## Publish a version
 
@@ -160,7 +175,7 @@ git tag -a v0.16.0 -m "ReShiki 0.16.0"
 git push origin v0.16.0
 ```
 
-A `v*` tag triggers builds. A mismatched version or a tagged commit outside `main` fails before packaging. The macOS archive must be signed, notarized, stapled and verified before the release publishes; missing credentials fail the job instead of silently publishing an unsigned macOS download. All six packages and the complete live reference tests on macOS ARM64, Linux x64, and Windows x64 must pass before publication. With `SIGNPATH_ENABLED=true`, the Windows application and final setup program must also pass release-signature verification before publication; missing credentials, approval, or signature verification fail the release. Until activation, Windows packages are unsigned. Linux packages remain unsigned. Tags containing a prerelease suffix create a GitHub prerelease. Manual **Release builds** runs never publish a release; **Nightly builds** runs publish prereleases from `main`.
+A `v*` tag triggers builds. A mismatched version or a tagged commit outside `main` fails before packaging. The macOS archive must be signed, notarized, stapled and verified before the release publishes; missing credentials fail the job instead of silently publishing an unsigned macOS download. Both editions on all six targets and the complete live reference tests on macOS ARM64, Linux x64, and Windows x64 must pass before publication. With `SIGNPATH_ENABLED=true`, both Windows applications and the Full setup program must also pass release-signature verification before publication; missing credentials, approval, or signature verification fail the release. Until activation, Windows packages are unsigned. Linux packages remain unsigned. Tags containing a prerelease suffix create a GitHub prerelease. Manual **Release builds** runs never publish a release; **Nightly builds** runs publish prereleases from `main`.
 
 After a release publishes, the **web_demo** job builds the browser editor with `scripts/build_wasm.sh`, packages it with `scripts/package_web_demo.sh --previous` and the published archive, replaces `reshiki-web-demo.tar.gz` on the `web-demo` prerelease, and runs the **Documentation** workflow. It leaves the asset alone when the published demo's `demo/VERSION` is newer. The Documentation workflow copies the asset into the site at [reshiki.com/demo](https://reshiki.com/demo/). Without that release the site builds without a demo. To publish the demo by hand:
 
@@ -174,14 +189,14 @@ gh workflow run docs.yml --ref main
 
 Skip the download and `--previous` for the first demo, and `gh release create` when the `web-demo` release exists.
 
-The packaged demo names its JavaScript and WebAssembly by content hash (`src/editor.<hash>.js`, `dist/editor/reshiki_bg.<hash>.wasm` and so on), and only `index.html` keeps a fixed name, so a page always loads the JavaScript and WebAssembly from one build. `--previous` also keeps the files the published demo's `index.html` loads, because a page cached for up to 10 minutes before a release still asks for them; files from older releases drop out. GitHub Pages serves every file with `Cache-Control: max-age=600` and cannot set headers, and Cloudflare does not cache `.wasm` at the edge by default. To cache the hashed files for a year, add a Cloudflare Cache Rule on the reshiki.com zone:
+The packaged demo names its JavaScript and WebAssembly by content hash (`src/editor.<hash>.js`, `dist/editor/reshiki_bg.<hash>.wasm` and so on), and only `index.html` keeps a fixed name, so a page always loads the JavaScript and WebAssembly from one build. `--previous` also keeps the files the published demo's `index.html` loads, because a page cached for up to 10 minutes before a release still asks for them; files from older releases drop out. A returning visitor who kept only the 2D editor can open a cached page whose worker has dropped out. Its tools then fail online until the update installs and every demo tab closes. Visitors who kept all tools are not affected. The packager also writes the build ID to `data-demo-build` in `index.html`, so the service worker saves only the page from its own release. GitHub Pages serves every file with `Cache-Control: max-age=600` and cannot set headers, and Cloudflare does not cache `.wasm` at the edge by default. To cache the hashed files for a year, add a Cloudflare Cache Rule on the reshiki.com zone:
 
 - **When:** `starts_with(http.request.uri.path, "/demo/src/") or starts_with(http.request.uri.path, "/demo/dist/")`
 - **Then:** Eligible for cache; Edge TTL: ignore cache-control header, 1 year; Browser TTL: override origin, 1 year.
 
 Leave `/demo/` and `/demo/index.html` out of the rule, so a release reaches visitors within the 10-minute default.
 
-The **npm** job then publishes the two browser packages, the editor `@ameyanagi/reshiki` (`packages/editor`) and the headless library `@ameyanagi/reshiki-headless` (`packages/headless`), from the build the **web_demo** job tested, so the WebAssembly is built only once. It runs both packages' tests, sets each package version to the app's version from `Cargo.toml` (which the tag matches, so `v0.13.1` publishes `0.13.1`; the `version` in each `package.json` is only a placeholder), and publishes each with `npm publish --provenance`. Stable versions get the `latest` dist-tag. Prerelease tags such as `v0.13.1-rc.1` get `next`, and a stable version older than the current `latest` gets `release-<major.minor>`, so `bun add @ameyanagi/reshiki` keeps installing the newest stable release, the same way the GitHub release is marked as a prerelease. Nightly builds never publish to npm. A version already on npm is skipped, so rerunning a release is safe. Without a credential, or when npm refuses it for a package (an expired token, or a trusted publisher that is not set up), the job leaves a notice for that package and succeeds, so npm never fails a release. See [Configure npm publishing](#configure-npm-publishing).
+The **npm** job then publishes the two browser packages, the editor `@ameyanagi/reshiki` (`packages/editor`) and the headless library `@ameyanagi/reshiki-headless` (`packages/headless`), from the build the **web_demo** job tested, so the WebAssembly is built only once. It runs the unit tests for all three packages, including the optional xTB provider. For a tagged release, it takes the editor and headless versions from `Cargo.toml` and publishes them with `npm publish --provenance`. For example, tag `v0.13.1` publishes version `0.13.1`. The version in each `package.json` is a placeholder. Stable versions get the `latest` dist-tag. Prerelease tags such as `v0.13.1-rc.1` get `next`. If either package already has a newer version on `next` or `latest`, both older prereleases get `release-<version>` instead. A stable version older than the current `latest` gets `release-<major.minor>`. Nightly builds never publish to npm. A version already on npm is skipped, so rerunning a release is safe. On a tagged release or an `npm_only` run, the job records a notice and skips a package if the credential is missing or refused. A browser preview fails in that case so you can retry the upload. See [Configure npm publishing](#configure-npm-publishing).
 
 The **pypi** job publishes the Python package `reshiki` (`crates/python`) after the GitHub release. The reusable **Python wheels** workflow (`python-wheels.yml`) builds abi3 wheels for all six targets: manylinux2014 x64 and ARM64, macOS ARM64 and Intel, and Windows x64 and ARM64. It runs the Python tests against the built wheel on Linux x64, Linux ARM64, macOS ARM64 and Windows x64; the tests' RDKit has no Intel macOS or Windows ARM64 wheel. The wheel version is the app's version from `Cargo.toml`, which maturin writes in PEP 440 form, so `v0.13.1` publishes `0.13.1` and `v0.13.1-rc.1` publishes `0.13.1rc1`. pip and uv skip prereleases unless asked for one. There is no sdist: the package compiles assets, presets and vendored crates from the repository root, which a maturin source distribution cannot include. Nightly builds never publish to PyPI, and files already on PyPI are skipped, so rerunning a release is safe. Pull requests that change `crates/python` or that workflow build and test the same wheels without publishing. See [Configure PyPI publishing](#configure-pypi-publishing).
 
@@ -212,11 +227,52 @@ records fixed versions and accepted exceptions.
 
 Both Mac builds use the fixed abbreviation drawing coordinates recorded on Apple Silicon. The release reference suite validates abbreviation layouts on supported targets. The updater selects a separate DMG for each Mac architecture.
 
+## Publish a browser preview
+
+To update [the demo](https://reshiki.com/demo/) and all three npm packages between desktop releases, run **Release builds** on `main` with only `web_preview` selected.
+
+```sh
+gh workflow run release.yml --ref main -f web_preview=true
+```
+
+The workflow stamps a prerelease in the build checkout. For example, `0.18.0` becomes `0.18.1-0.web.<run-id>`. This sorts after the current stable version and before `0.18.1-rc.1`. A preview of `0.18.1-rc.1` becomes `0.18.1-rc.1.web.<run-id>`, so `0.18.1-rc.2` can replace it. The workflow tests the editor, its worker and the headless library together. It reuses those builds for the demo and npm. The workflow leaves npm’s `latest` tag in place and skips desktop builds, signing and Python uploads. Scheduled nightly builds keep their usual behavior.
+
+Only a web preview builds and publishes `@ameyanagi/reshiki-xtb`. Stable
+releases and `npm_only` publish the editor and headless packages without
+the engine. Keep the versioned source archive and checksum on the
+`web-demo` release for every published worker. Open `dist/NOTICE.txt` in
+the xTB tarball or resolve `@ameyanagi/reshiki-xtb/NOTICE.txt` after
+installation. Check that its source link points to an archive containing
+`BUILD-WITH-XTB.md` and `packages/xtb/src/worker.js`.
+
+Wait for **Release builds** and the **Documentation** deployment it starts.
+Compare [the live version](https://reshiki.com/demo/VERSION) with all three
+package versions.
+
+```sh
+npm view @ameyanagi/reshiki-xtb@next version
+npm view @ameyanagi/reshiki-headless@next version
+npm view @ameyanagi/reshiki@next version
+```
+
+If an upload fails, rerun the failed job. The job reuses the original build
+and run ID and skips published versions. It uploads xTB first so consumers can
+install the new engine before the headless package drops its old browser
+entry. If the demo archive has changed or a newer version has reached any
+package, the retry skips the whole set. Retry the most recent preview in that
+case.
+
 ## Configure npm publishing
 
 The **npm** job runs in the `npm` GitHub environment, which GitHub creates on its first run. It publishes with npm trusted publishing (OIDC) when the repository variable `NPM_TRUSTED_PUBLISHING` is `true`, and otherwise with the `NPM_TOKEN` secret. The npm account `ameyanagi` owns the `@ameyanagi` scope.
 
-npm can only add a trusted publisher to a package that already exists, so the first version of each package is published with a token, and every later one through trusted publishing. With trusted publishing on, the job still uses `NPM_TOKEN`, when it is set, for a package npm does not have yet. Both `@ameyanagi/reshiki` and `@ameyanagi/reshiki-headless` are on npm and publish through trusted publishing; the steps below apply to a new package.
+npm can only add a trusted publisher to a package that already exists, so the first version of each package is published with a token, and every later one through trusted publishing. With trusted publishing on, the job still uses `NPM_TOKEN`, when it is set, for a package npm does not have yet. The editor and headless packages already have trusted publishers.
+
+For the first `@ameyanagi/reshiki-xtb` upload, use the first-publish credential
+below with `web_preview`. The `npm_only` run and the manual stable command below
+are for the editor and headless packages only. If the first preview upload
+fails, check the credential and rerun the npm job for that preview. After
+publication configure a trusted publisher for the new package as in step 2.
 
 1. **First publish, with a token.** Create a [granular access token](https://docs.npmjs.com/creating-and-viewing-access-tokens) with **Packages and scopes: Read and write**, for all packages or the `@ameyanagi` scope, and a short expiry. Add it as the repository (or `npm` environment) secret `NPM_TOKEN`. Then publish main's version without a new tag:
 
@@ -236,7 +292,7 @@ npm can only add a trusted publisher to a package that already exists, so the fi
    git checkout package.json
    ```
 
-2. **Add the trusted publisher.** For each package, open **npmjs.com → Packages → @ameyanagi/reshiki** (then **@ameyanagi/reshiki-headless**) **→ Settings → Trusted publishing**, choose **GitHub Actions** and enter:
+2. **Add the trusted publisher.** For each package, open **npmjs.com → Packages**, select the package, open **Settings → Trusted publishing**, choose **GitHub Actions** and enter:
 
    | Field                   | Value         |
    | ----------------------- | ------------- |
@@ -330,7 +386,10 @@ Keep `SIGNPATH_NIGHTLY_TEST_ENABLED=false` until both architectures pass a manua
 nightly-version test-policy run, then enable it separately for internal nightly
 workflow artifacts. It does not activate public Windows signatures.
 
-For each architecture, signing starts from the qualified portable archive,
+Before signing a stable release, register the `windows-lite-app` configuration and test it on both architectures.
+Lite signs `reshiki-lite.exe` and verifies the final portable ZIP. Only Full builds an installer.
+
+For each architecture, Full signing starts from the qualified portable archive,
 verifies its checksum and provenance, and signs `reshiki.exe`. The workflow builds
 the portable ZIP and Inno installer from that same signed application, signs the
 final setup executable, repeats package and installer checks, then generates the
@@ -359,13 +418,29 @@ Build runners are macOS 15 on Apple Silicon and Intel, Windows Server 2022 x64, 
 Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Python 3.12. On Windows, use `python` instead of `python3`. Archives are written to `dist/releases/`.
 
 `scripts/build_release.py` uses Cargo's `dist` profile and writes to
-`target/<target>/dist/`. By default it inherits `release` and uses fat link-time
-optimization (LTO) and one codegen unit. The Release builds workflow and the
-Windows package checks use the same overrides on every target,
-`CARGO_PROFILE_DIST_LTO=false` and `CARGO_PROFILE_DIST_CODEGEN_UNITS=16`.
-These settings allow parallel compilation and keep optimization within each
-crate. They reduce memory pressure on hosted runners. The corresponding source
-archive records the settings for rebuilding each target offline.
+`target/<target>/dist/`. On Linux and Windows (x64 and ARM64) and Apple
+Silicon, Full uses ThinLTO, 16 codegen units and optimization level 3 for
+runtime speed. The Windows package checks use the same profile as releases.
+[Lite](development.md#build-reshiki-lite) uses a separate profile that
+prioritizes a smaller executable. On Apple Silicon, both editions pass
+`-Wl,-O1` to Apple's linker to reduce executable size after Rust optimization.
+
+On those five targets, both desktop packaging scripts default to two
+Cargo jobs to limit memory use. Set `CARGO_BUILD_JOBS` to change the limit.
+For a direct Cargo build on one of these hosts, run
+
+```sh
+cargo build --locked --profile dist --jobs 2 --features xtb --bin reshiki
+```
+
+Intel Mac packaging keeps the existing Full settings of 16 codegen units,
+`lto=false` and optimization level 3 to stay within its build time budget.
+The source archive lists the platform-specific environment variables for
+offline rebuilds, including the macOS deployment target and Windows CRT.
+
+The Nix flake uses `dist` on Linux and Apple Silicon. It caps Cargo at two
+jobs and respects a lower Nix core limit. The flake builds the default
+features, which exclude xTB.
 
 Shipped executables carry no symbols. Published builds keep line tables in a separate symbol file for crash reports: `reshiki.dSYM` on macOS, `reshiki.pdb` on Windows and `reshiki.debug` on Linux, next to the binary in `target/<target>/dist/`. The Release builds workflow uploads them as the `symbols-<platform>` workflow artifact, not as a release download. Cargo strips macOS builds itself. In CI, Windows builds are not stripped, because the MSVC linker then writes no PDB, and `scripts/build_release.py` splits the Linux symbols off with `objcopy`. The Python wheel is stripped too. Never set `panic = "abort"`: the app recovers from panics.
 

@@ -149,13 +149,16 @@ pub fn has_drawn_transition_state(doc: &Document, reaction: &Reaction) -> bool {
     doc.bonds.iter().any(|bond| {
         // Partial and dashed coordination bonds also occur in stable species.
         // Both ends must be enclosed by a transition-state bracket.
-        let partial = bond.order == 7 || (bond.is_dative() && bond.base_display() == "dashed");
-        partial
+        reactions::transition_state::partial(bond)
             && endpoints.contains(&bond.a)
             && endpoints.contains(&bond.b)
             && doc.graphics.iter().any(|graphic| {
                 graphic.kind.brackets()
-                    && graphic.superscript.as_deref() == Some("‡")
+                    && graphic
+                        .superscript
+                        .as_deref()
+                        .and_then(reactions::transition_state_charge)
+                        .is_some()
                     && [bond.a, bond.b].into_iter().all(|id| {
                         doc.atom(id)
                             .is_some_and(|atom| graphic.frame_contains(atom.position))

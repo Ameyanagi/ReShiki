@@ -39,7 +39,7 @@ use windows::{
                 CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentProcessId,
                 GetCurrentThreadId, GetProcessTimes, OpenProcess, OpenProcessToken,
                 PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, ReleaseMutex,
-                WaitForSingleObject,
+                WaitForMultipleObjects, WaitForSingleObject,
             },
         },
         UI::WindowsAndMessaging::{
@@ -48,6 +48,9 @@ use windows::{
     },
     core::{PCWSTR, PWSTR},
 };
+
+pub mod attach;
+pub mod records;
 
 const PIPE_INSTANCES: u32 = 16;
 const PIPE_BUFFER_SIZE: u32 = 4096;
@@ -157,7 +160,11 @@ fn identity(process: HANDLE, pid: u32) -> io::Result<Identity> {
 struct Security(PSECURITY_DESCRIPTOR);
 impl Security {
     fn new(logon: &str) -> io::Result<Self> {
-        let text = wide(&format!("D:P(A;;GA;;;{logon})"));
+        Self::from_sddl(&format!("D:P(A;;GA;;;{logon})"))
+    }
+
+    fn from_sddl(sddl: &str) -> io::Result<Self> {
+        let text = wide(sddl);
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         // SAFETY: The NUL-terminated SDDL is valid for this call. Windows owns
         // the allocated descriptor until LocalFree in Drop.
@@ -409,7 +416,11 @@ impl Peer {
 }
 
 pub fn random_token() -> io::Result<[u8; 16]> {
-    let mut bytes = [0; 16];
+    random()
+}
+
+pub fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
     // SAFETY: The OS RNG writes only this supplied buffer; no provider handle.
     unsafe {
         BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
@@ -429,26 +440,7 @@ impl Listener {
         timeout: Duration,
         stream_deadline: Duration,
     ) -> io::Result<(Stream, Peer)> {
-        let handle = match self.pending.take() {
-            Some(handle) => handle,
-            None => self.endpoint.pipe(false)?,
-        };
-        let deadline = Instant::now() + timeout;
-        let mut pending = Operation::new()?;
-        // SAFETY: Pending OVERLAPPED and its event live until operation finishes
-        // or is cancelled and drained by Operation::finish.
-        let result = unsafe { ConnectNamedPipe(raw(&handle), Some(&mut pending.overlapped)) };
-        if !result
-            .as_ref()
-            .is_err_and(|error| error.code() == ERROR_PIPE_CONNECTED.to_hresult())
-        {
-            pending.finish(&handle, result, deadline)?;
-        }
-        let mut pid = 0;
-        unsafe {
-            GetNamedPipeClientProcessId(raw(&handle), &mut pid).map_err(error)?;
-        }
-        let peer = Peer::verified(pid, &self.endpoint.identity)?;
+        let (handle, peer) = self.accept_pipe(milliseconds(timeout), None)?;
         Ok((
             Stream {
                 handle,
@@ -457,6 +449,33 @@ impl Listener {
             peer,
         ))
     }
+
+    fn accept_pipe(
+        &mut self,
+        timeout: u32,
+        stop: Option<&OwnedHandle>,
+    ) -> io::Result<(OwnedHandle, Peer)> {
+        let mut pending = Operation::new(stop)?;
+        let handle = match self.pending.take() {
+            Some(handle) => handle,
+            None => self.endpoint.pipe(false)?,
+        };
+        // SAFETY: Pending OVERLAPPED and its event live until operation finishes
+        // or is cancelled and drained by Operation::finish.
+        let result = unsafe { ConnectNamedPipe(raw(&handle), Some(&mut pending.overlapped)) };
+        if !result
+            .as_ref()
+            .is_err_and(|error| error.code() == ERROR_PIPE_CONNECTED.to_hresult())
+        {
+            pending.finish(&handle, result, timeout, stop)?;
+        }
+        let mut pid = 0;
+        unsafe {
+            GetNamedPipeClientProcessId(raw(&handle), &mut pid).map_err(error)?;
+        }
+        let peer = Peer::verified(pid, &self.endpoint.identity)?;
+        Ok((handle, peer))
+    }
 }
 
 struct Operation {
@@ -464,7 +483,14 @@ struct Operation {
     _event: OwnedHandle,
 }
 impl Operation {
-    fn new() -> io::Result<Self> {
+    fn new(stop: Option<&OwnedHandle>) -> io::Result<Self> {
+        // SAFETY: The stop event is borrowed through the wait. A signalled
+        // event also prevents starting new I/O on a disconnected stream.
+        if let Some(stop) = stop
+            && unsafe { WaitForSingleObject(raw(stop), 0) } == WAIT_OBJECT_0
+        {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
         // SAFETY: Event is newly created, non-inherited and owned once.
         let event = unsafe { own(CreateEventW(None, true, false, None).map_err(error)?)? };
         Ok(Self {
@@ -479,30 +505,54 @@ impl Operation {
         &mut self,
         handle: &OwnedHandle,
         result: windows::core::Result<()>,
-        deadline: Instant,
+        timeout: u32,
+        stop: Option<&OwnedHandle>,
     ) -> io::Result<usize> {
-        if let Err(error) = result
-            && error.code() != ERROR_IO_PENDING.to_hresult()
-        {
-            return Err(io::Error::other(error.to_string()));
-        }
-        let milliseconds = deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .min(u128::from(u32::MAX - 1)) as u32;
         let mut count = 0;
-        // SAFETY: OVERLAPPED/event/buffer remain alive until completion. Even on
-        // timeout, cancellation is drained before their storage is released.
+        // SAFETY: Both events, OVERLAPPED and buffer live through the wait.
+        // A timeout or stop must drain cancellation before releasing storage.
         unsafe {
-            if WaitForSingleObject(self.overlapped.hEvent, milliseconds) != WAIT_OBJECT_0 {
-                let _ = CancelIoEx(raw(handle), Some(&self.overlapped));
-                let _ = GetOverlappedResult(raw(handle), &self.overlapped, &mut count, true);
-                return Err(io::ErrorKind::TimedOut.into());
+            // Only a pending operation promises a completion signal.
+            if let Err(cause) = result {
+                if cause.code() != ERROR_IO_PENDING.to_hresult() {
+                    return Err(pipe_error(cause));
+                }
+                let event = self.overlapped.hEvent;
+                let (result, completed) = match stop {
+                    Some(stop) => (
+                        WaitForMultipleObjects(&[raw(stop), event], false, timeout),
+                        WAIT_OBJECT_0.0 + 1,
+                    ),
+                    None => (WaitForSingleObject(event, timeout), WAIT_OBJECT_0.0),
+                };
+                if result.0 != completed {
+                    let cause = match result {
+                        WAIT_OBJECT_0 => io::ErrorKind::ConnectionAborted.into(),
+                        WAIT_TIMEOUT => io::ErrorKind::TimedOut.into(),
+                        _ => io::Error::last_os_error(),
+                    };
+                    let _ = CancelIoEx(raw(handle), Some(&self.overlapped));
+                    let _ = GetOverlappedResult(raw(handle), &self.overlapped, &mut count, true);
+                    return Err(cause);
+                }
             }
-            GetOverlappedResult(raw(handle), &self.overlapped, &mut count, false).map_err(error)?;
+            GetOverlappedResult(raw(handle), &self.overlapped, &mut count, false)
+                .map_err(pipe_error)?;
         }
         Ok(count as usize)
     }
+}
+
+fn pipe_error(cause: windows::core::Error) -> io::Error {
+    if cause.code() == ERROR_BROKEN_PIPE.to_hresult() {
+        io::ErrorKind::BrokenPipe.into()
+    } else {
+        error(cause)
+    }
+}
+
+fn milliseconds(duration: Duration) -> u32 {
+    duration.as_millis().min(u128::from(u32::MAX - 1)) as u32
 }
 
 pub struct Stream {
@@ -511,46 +561,71 @@ pub struct Stream {
 }
 impl Read for Stream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        let mut pending = Operation::new()?;
-        // SAFETY: Buffer is mutably borrowed until completion/cancellation drain.
-        let result = unsafe {
-            ReadFile(
-                raw(&self.handle),
-                Some(buffer),
-                None,
-                Some(&mut pending.overlapped),
-            )
-        };
-        if result
-            .as_ref()
-            .is_err_and(|error| error.code() == ERROR_BROKEN_PIPE.to_hresult())
-        {
-            return Ok(0);
-        }
-        pending.finish(&self.handle, result, self.deadline)
+        read_pipe(
+            &self.handle,
+            buffer,
+            milliseconds(self.deadline.saturating_duration_since(Instant::now())),
+            None,
+        )
     }
 }
 impl Write for Stream {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if buffer.is_empty() {
-            return Ok(0);
-        }
-        let mut pending = Operation::new()?;
-        // SAFETY: Buffer stays borrowed until completion/cancellation drain.
-        let result = unsafe {
-            WriteFile(
-                raw(&self.handle),
-                Some(buffer),
-                None,
-                Some(&mut pending.overlapped),
-            )
-        };
-        pending.finish(&self.handle, result, self.deadline)
+        write_pipe(
+            &self.handle,
+            buffer,
+            milliseconds(self.deadline.saturating_duration_since(Instant::now())),
+            None,
+        )
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+fn read_pipe(
+    handle: &OwnedHandle,
+    buffer: &mut [u8],
+    timeout: u32,
+    stop: Option<&OwnedHandle>,
+) -> io::Result<usize> {
+    if buffer.is_empty() {
+        return Ok(0);
+    }
+    let mut pending = Operation::new(stop)?;
+    // SAFETY: Buffer is mutably borrowed until completion/cancellation drain.
+    let result = unsafe {
+        ReadFile(
+            raw(handle),
+            Some(buffer),
+            None,
+            Some(&mut pending.overlapped),
+        )
+    };
+    match pending.finish(handle, result, timeout, stop) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(0),
+        result => result,
+    }
+}
+
+fn write_pipe(
+    handle: &OwnedHandle,
+    buffer: &[u8],
+    timeout: u32,
+    stop: Option<&OwnedHandle>,
+) -> io::Result<usize> {
+    if buffer.is_empty() {
+        return Ok(0);
+    }
+    let mut pending = Operation::new(stop)?;
+    // SAFETY: Buffer stays borrowed until completion/cancellation drain.
+    let result = unsafe {
+        WriteFile(
+            raw(handle),
+            Some(buffer),
+            None,
+            Some(&mut pending.overlapped),
+        )
+    };
+    pending.finish(handle, result, timeout, stop)
 }

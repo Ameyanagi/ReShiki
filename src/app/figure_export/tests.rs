@@ -101,6 +101,7 @@ async fn svg_export_preferences_control_live_text_and_payload_independently() {
     app.tab.path = Some("figure.rsk".into());
     app.tab.doc = Document::default();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Default::default(),
@@ -273,6 +274,7 @@ fn labelled_app() -> App {
     app.engine = reshiki::engine::LocalEngine::in_process();
     app.tab.busy = false;
     app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Default::default(),
@@ -372,6 +374,66 @@ async fn recent_export_survives_restart_but_does_not_target_a_different_drawing(
     assert_eq!(normal.directory.as_deref(), Some(directory.path()));
     app.tab.path = Some(source);
     assert!(app.repeat_export().is_some());
+}
+
+#[tokio::test]
+async fn export_inspector_resolves_reopened_drawings_once_per_path_and_epoch() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = labelled_app();
+    app.tab.path = Some(directory.path().join("drawing.rsk"));
+    let export = prepared(&app, "svg", false).await;
+    let _ = app.update(export.completed(Ok(Some(directory.path().join("drawing.svg")))));
+    app.recent_export.as_mut().unwrap().recipe.origin = None;
+    SOURCE_LOOKUPS.set(0);
+    for _ in 0..5 {
+        assert!(app.repeat_export().is_some());
+    }
+    assert_eq!(SOURCE_LOOKUPS.get(), 1);
+    app.tab.path = Some(directory.path().join("other.rsk"));
+    for _ in 0..5 {
+        assert!(app.repeat_export().is_none());
+    }
+    assert_eq!(SOURCE_LOOKUPS.get(), 2);
+    app.tab.file_epoch += 1;
+    assert!(app.repeat_export().is_none());
+    assert_eq!(SOURCE_LOOKUPS.get(), 3);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stale_export_hint_cannot_authorize_a_write_or_follow_save_as() {
+    use std::os::unix::fs::symlink;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = labelled_app();
+    let link = directory.path().join("current.rsk");
+    let target = directory.path().join("a.rsk");
+    let other = directory.path().join("b.rsk");
+    std::fs::write(&target, b"original").unwrap();
+    std::fs::write(&other, b"different").unwrap();
+    symlink(&target, &link).unwrap();
+    app.tab.path = Some(link.clone());
+    let export = prepared(&app, "svg", false).await;
+    let _ = app.update(export.completed(Ok(Some(directory.path().join("figure.svg")))));
+    app.recent_export.as_mut().unwrap().recipe.origin = None;
+    for save_as in [false, true] {
+        app.tab.file_epoch += 1;
+        assert!(app.repeat_export().is_some());
+        let replacement = directory.path().join("replacement.rsk");
+        symlink(&other, &replacement).unwrap();
+        std::fs::rename(&replacement, &link).unwrap();
+        if save_as {
+            app.rebind_recent_export(&directory.path().join("new.rsk"))
+                .unwrap();
+            assert!(app.recent_export.as_ref().unwrap().recipe.origin.is_none());
+        } else {
+            assert_eq!(app.export_again().units(), 0);
+            assert!(app.figure_exporting.is_none());
+        }
+        assert!(app.repeat_export().is_none());
+        symlink(&target, &replacement).unwrap();
+        std::fs::rename(&replacement, &link).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -761,9 +823,18 @@ async fn the_picture_panel_offers_a_direct_selection_export() {
     use crate::app::{InspectorTab, drawing_polish_qa::Ui};
     use iced::advanced::widget::operation;
     let (mut app, diagram) = selected_mo_app();
-    for size in [iced::Size::new(1280., 820.), iced::Size::new(1024., 700.)] {
+    // At 268 px the longer full-drawing hint used to wrap on macOS,
+    // moving the button by one line as soon as an object was selected.
+    for (size, width) in [
+        (iced::Size::new(1280., 820.), None),
+        (iced::Size::new(1024., 700.), None),
+        (iced::Size::new(1280., 820.), Some(268.)),
+    ] {
         let _ = app.update(Message::WindowSize(size));
         let _ = app.show_inspector_tab(InspectorTab::Export);
+        if let Some(width) = width {
+            app.resize_inspector(width);
+        }
         app.tab.inspector_ui.figure = crate::app::inspector::FigureFormat::Png;
         let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
         app.tab.selected.clear();
@@ -789,7 +860,7 @@ async fn the_picture_panel_offers_a_direct_selection_export() {
             .find(|node| node.id == "export-selection-figure")
             .expect("visible selection export with a selection");
         assert!(on.enabled, "{size:?}");
-        assert_eq!(off.bounds, on.bounds);
+        assert_eq!(off.bounds, on.bounds, "{size:?}, width {width:?}");
         let mut action =
             reshiki::accessibility::Activate::<Message>::new("export-selection-figure");
         ui.operate(&app, &mut operation::black_box(&mut action));

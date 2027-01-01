@@ -194,7 +194,7 @@ impl App {
             ),
             // Builds without the engine show stored results only, and the
             // card cannot repeat every stored calculation.
-            None if !xtb::available() || !shown.repeatable() => (
+            None if !xtb::can_calculate() || !shown.repeatable() => (
                 "The molecule changed after this calculation. Results are kept, greyed.".into(),
                 Space::new().into(),
             ),

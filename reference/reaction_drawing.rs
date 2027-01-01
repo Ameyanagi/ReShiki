@@ -203,6 +203,15 @@ fn reaction_drawings_match_native_scene_assembly() -> anyhow::Result<()> {
     let mut restriction_categories = BTreeMap::<String, usize>::new();
     for line in lines {
         let mut case: Case = serde_json::from_str(&line?)?;
+        if case.expected.is_none()
+            && case.generic_restriction.is_none()
+            && let Some(expected) =
+                axial_extension::coordination_drawing(case.failure.as_deref(), &case.text)?
+        {
+            // Compare the same participant snapshots, labels and finished
+            // drawing as for the original worker's supported configurations.
+            case.expected = Some(serde_json::from_value(expected)?);
+        }
         let parsed = reaction::read_rxn(&case.text).map_err(|e| e.to_string());
         let expected = case.expected.as_mut().and_then(|e| {
             serde_json::from_value::<Document>(e.document.clone())
@@ -221,7 +230,7 @@ fn reaction_drawings_match_native_scene_assembly() -> anyhow::Result<()> {
                 "polymer_crossing_membership"
                     | "empty_polymer_membership"
                     | "generic_rxn_substance_groups"
-                    | "v2000_link_nodes"
+                    | "rxn_attachment_targets"
                     | "polymer_parent_atoms"
                     | "polymer_crossing_correspondence"
                     | "substance_group_charge_range"
@@ -416,6 +425,7 @@ fn reaction_completion_is_atomic_and_rejects_incomplete_labels() -> anyhow::Resu
         molecule: document::prepare(&water)?,
         annotations: molfile::FileAnnotations {
             superatoms: Vec::new(),
+            link_ends: Vec::new(),
             singlets: vec![false],
             chemdraw_directions: Vec::new(),
             attachments: Vec::new(),

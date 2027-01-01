@@ -199,6 +199,8 @@ struct Selected {
     ir_intensities_km_mol: Vec<f64>,
     imaginary: usize,
     thermo: Option<Thermo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cell_angstrom: Option<[[f64; 3]; 3]>,
     xyz: Option<String>,
 }
 
@@ -234,7 +236,17 @@ fn gap(orbitals: &Orbitals) -> Option<f64> {
 
 fn xyz(step: &Step, title: &str) -> Option<String> {
     let frame = &step.frame;
-    let mut text = format!("{}\n{title}\n", frame.numbers.len());
+    let mut text = format!("{}\n", frame.numbers.len());
+    if let Some(cell) = step.cell {
+        let values = cell
+            .iter()
+            .flatten()
+            .map(f64::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        write!(text, "Lattice=\"{values}\" ").ok()?;
+    }
+    writeln!(text, "{title}").ok()?;
     for (&number, [x, y, z]) in frame.numbers.iter().zip(&frame.positions_angstrom) {
         let symbol = crate::chemistry::ELEMENTS.get(usize::from(number))?.symbol;
         writeln!(&mut text, "{symbol} {x:.8} {y:.8} {z:.8}").ok()?;
@@ -295,6 +307,7 @@ impl From<&Job> for Selected {
             }),
             imaginary: vibrations.map_or(0, |vibrations| vibrations.imaginary_count()),
             thermo,
+            cell_angstrom: step.and_then(|step| step.cell),
             xyz: step.and_then(|step| xyz(step, &job.title())),
         }
     }
@@ -405,6 +418,23 @@ mod tests {
         assert_eq!(
             job.xyz.as_deref(),
             Some("1\nGeometry\nH 1.23456789 2.00000000 3.00000000\n")
+        );
+    }
+
+    #[test]
+    fn periodic_jobs_return_the_same_lattice_in_json_and_extended_xyz() {
+        let file = qcread::read(
+            "periodic.gjf",
+            b"# hf\n\nCell\n\n0 1\nHe 1 1 1\nTv 4 0 0\nTv 0 5 0\nTv 0 1 6\n",
+        )
+        .unwrap();
+        let job = Read::from_file(&file, None).unwrap().job.unwrap();
+        let cell = job.cell_angstrom.unwrap();
+        assert_eq!(cell[2], [0., 1., 6.]);
+        let (doc, _) = reshiki_io::crystal::read("xyz", &job.xyz.unwrap()).unwrap();
+        assert_eq!(
+            doc.models[0].cell.as_ref().unwrap().vectors,
+            cell.map(|v| v.map(|x| x as f32))
         );
     }
 

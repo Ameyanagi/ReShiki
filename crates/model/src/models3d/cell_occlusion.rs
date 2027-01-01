@@ -79,6 +79,7 @@ mod tests {
             originals: centers.len(),
             solid: centers.len(),
             copies: Default::default(),
+            shells: None,
             bonds: vec![],
             style: Style::SpaceFilling,
             ellipsoids: vec![None; centers.len()],

@@ -1,7 +1,7 @@
 //! Readers for quantum chemistry files, from geometries to calculated results.
 //!
-//! Geometries come from multi-frame XYZ, SDF and Gaussian, ORCA and GAMESS inputs; results from
-//! Molden, Gaussian fchk, Gaussian logs and ORCA outputs.
+//! Geometries come from multi-frame XYZ, SDF, Turbomole coord and program inputs.
+//! Results come from Molden, Gaussian fchk, Gaussian logs and ORCA outputs.
 //!
 //! A file becomes jobs, and each job a list of steps (geometries) and at most one result
 //! bound by hash to the step it describes, so a value is never paired with the geometry of
@@ -22,9 +22,12 @@ mod input;
 mod molden;
 mod orca;
 mod orca_excited;
+mod periodic;
+mod qchem;
 mod sdf;
 mod xyz;
 
+pub use input::read_orca_with_xyz;
 pub use xyz::read_geometry as read_xyz_geometry;
 
 #[cfg(test)]
@@ -74,6 +77,14 @@ pub enum Format {
     GaussianInput,
     OrcaInput,
     GamessInput,
+    TurbomoleCoord,
+    QchemInput,
+    QchemOutput,
+    VaspOutcar,
+    VaspXml,
+    EspressoInput,
+    EspressoOutput,
+    Cp2kInput,
 }
 
 impl Format {
@@ -89,6 +100,14 @@ impl Format {
             Self::GaussianInput => "Gaussian input",
             Self::OrcaInput => "ORCA input",
             Self::GamessInput => "GAMESS input",
+            Self::TurbomoleCoord => "Turbomole coord",
+            Self::QchemInput => "Q-Chem input",
+            Self::QchemOutput => "Q-Chem output",
+            Self::VaspOutcar => "VASP OUTCAR",
+            Self::VaspXml => "VASP vasprun.xml",
+            Self::EspressoInput => "Quantum ESPRESSO input",
+            Self::EspressoOutput => "Quantum ESPRESSO output",
+            Self::Cp2kInput => "CP2K input",
         }
     }
 
@@ -128,6 +147,13 @@ fn sniff(text: &str) -> Option<Format> {
     {
         return Some(Format::Molden);
     }
+    if input::coord_lines(head)
+        .next()
+        .and_then(|(_, row)| row.split_ascii_whitespace().next())
+        .is_some_and(|key| key.eq_ignore_ascii_case("$coord"))
+    {
+        return Some(Format::TurbomoleCoord);
+    }
     if lines().any(|line| {
         line == "Entering Gaussian System"
             || line.starts_with("Entering Gaussian System,")
@@ -140,6 +166,9 @@ fn sniff(text: &str) -> Option<Format> {
     }
     if lines().any(|line| matches!(line, "O   R   C   A" | "* O   R   C   A *")) {
         return Some(Format::OrcaOutput);
+    }
+    if let Some(format) = periodic::detect(head).or_else(|| qchem::detect(head)) {
+        return Some(format);
     }
     if lines().any(|line| {
         let heading = line.split_once('=').map_or(line, |(name, _)| name.trim());
@@ -272,6 +301,8 @@ impl Completion {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     pub frame: Frame,
+    /// Three translation vectors in angstroms, in the same axes as the atoms.
+    pub cell: Option<[[f64; 3]; 3]>,
     /// The total energy the file reports at exactly this geometry.
     pub energy_hartree: Option<f64>,
     /// The record's title or comment line, when the format has one.
@@ -292,13 +323,25 @@ pub struct Job {
     /// How the job ended; `None` for files that do not record it (geometry files, Molden,
     /// fchk).
     pub completion: Option<Completion>,
-    /// Geometries in file order; the last is the job's final geometry.
+    /// Geometries in file order, followed by a separate result reference if needed.
     pub steps: Vec<Step>,
+    /// A Molden [Atoms] geometry appended to bind orbitals or frequencies,
+    /// distinct from the last geometry of the optimization.
+    pub separate_reference: bool,
     /// The job's result, bound by `result.frame` to one of `steps`.
     pub result: Option<CalcResult>,
 }
 
 impl Job {
+    /// The actual trajectory. An extra reference frame remains available
+    /// through `result_step` without becoming the final optimization step.
+    pub fn geometries(&self) -> &[Step] {
+        match self.steps.split_last() {
+            Some((_, path)) if self.separate_reference => path,
+            _ => &self.steps,
+        }
+    }
+
     /// The step the result describes.
     pub fn result_step(&self) -> Option<&Step> {
         let result = self.result.as_ref()?;
@@ -356,7 +399,7 @@ impl QcFile {
         self.jobs
             .iter()
             .map(|job| {
-                let last = job.steps.last();
+                let last = job.geometries().last();
                 let result = job.result.as_ref();
                 let orbitals = result.and_then(|r| r.orbitals.as_ref()).map_or(0, |o| {
                     o.alpha.energies_hartree.len()
@@ -370,7 +413,7 @@ impl QcFile {
                     kind: job.kind,
                     title: job.title(),
                     completion: job.completion.clone(),
-                    steps: job.steps.len(),
+                    steps: job.geometries().len(),
                     atoms: last.map_or(0, |s| s.frame.numbers.len()),
                     last_frame: last.map(|s| s.frame.hash()),
                     energy_hartree: result
@@ -389,6 +432,45 @@ impl QcFile {
 /// Read a file of any [`Format`], told by [`detect`].
 pub fn read(file_name: &str, bytes: &[u8]) -> Result<QcFile, Error> {
     read_with_order(file_name, bytes, &mut excited::OrbitalOrder::default())
+}
+
+/// Probe a complete XYZ trajectory or an SD series of conformers for the
+/// import sheet. On a mismatch the ordinary drawing importer takes over.
+/// A library of unrelated SD records need not be decoded twice.
+pub fn read_conformer_series(file_name: &str, bytes: &[u8]) -> Option<QcFile> {
+    check_file_size(bytes.len()).ok()?;
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let file = match detect(file_name, text)? {
+        Format::Xyz => xyz::read(text).ok()?,
+        Format::Sdf => sdf::read(text, sdf::Records::Conformers).ok()?,
+        _ => return None,
+    };
+    let [job] = file.jobs.as_slice() else {
+        return None;
+    };
+    let [first, rest @ ..] = job.steps.as_slice() else {
+        return None;
+    };
+    if rest.is_empty()
+        || file.warnings.iter().any(|warning| {
+            warning.starts_with("Read the first") || warning.starts_with("The cell is ignored")
+        })
+        || (file.format == Format::Xyz
+            && rest
+                .iter()
+                .any(|s| !same_atomic_state(&s.frame, &first.frame)))
+    {
+        return None;
+    }
+    finish(file).ok()
+}
+
+fn same_atomic_state(a: &Frame, b: &Frame) -> bool {
+    a.numbers == b.numbers
+        && a.isotopes == b.isotopes
+        && a.charge == b.charge
+        && a.multiplicity == b.multiplicity
 }
 
 /// Read an output and attach a matching, same-stem orbital file when available.
@@ -422,7 +504,7 @@ fn read_with_order(
     let origin = Origin::of(format, file_name, bytes);
     let file = match format {
         Format::Xyz => xyz::read(text)?,
-        Format::Sdf => sdf::read(text)?,
+        Format::Sdf => sdf::read(text, sdf::Records::All)?,
         Format::Molden => molden::read(text, &origin, order)?,
         Format::Fchk => fchk::read(text, &origin, order)?,
         Format::GaussianLog => gaussian::read(text, &origin)?,
@@ -430,6 +512,13 @@ fn read_with_order(
         Format::GaussianInput => input::gaussian(text)?,
         Format::OrcaInput => input::orca(text)?,
         Format::GamessInput => input::gamess(text)?,
+        Format::TurbomoleCoord => input::turbomole_coord(text)?,
+        Format::QchemInput | Format::QchemOutput => qchem::read(format, text)?,
+        Format::VaspOutcar
+        | Format::VaspXml
+        | Format::EspressoInput
+        | Format::EspressoOutput
+        | Format::Cp2kInput => periodic::read(format, text)?,
     };
     finish(file)
 }
@@ -607,7 +696,7 @@ fn finish(mut file: QcFile) -> Result<QcFile, Error> {
         // Keep each job's first and last geometry and the one its result describes.
         for job in &mut file.jobs {
             let bound = job.result.as_ref().map(|r| r.frame);
-            let last = job.steps.len().saturating_sub(1);
+            let last = job.geometries().len().saturating_sub(1);
             let mut i = 0;
             job.steps.retain(|step| {
                 let keep = i == 0 || i == last || Some(step.frame.hash()) == bound;

@@ -5,10 +5,12 @@ use miniz_oxide::{deflate::compress_to_vec, inflate::decompress_to_vec_with_limi
 
 use crate::{MAX_COMPACT_EXPANSION, MAX_COMPACT_VALUES};
 
+pub mod worker;
+
 pub(crate) const Q16_SCALE: f64 = i16::MAX as f64;
 
-fn encode_f32(values: &[f64]) -> Result<String, &'static str> {
-    encode("f32:", values, |value| {
+fn pack_f32(values: &[f64]) -> Result<Vec<u8>, &'static str> {
+    shuffle(values, |value| {
         let value = value as f32;
         if !value.is_finite() {
             return Err("compact f32 values must be finite at single precision");
@@ -17,8 +19,8 @@ fn encode_f32(values: &[f64]) -> Result<String, &'static str> {
     })
 }
 
-fn encode_q16(values: &[f64]) -> Result<String, &'static str> {
-    encode("q16:", values, |value| {
+fn pack_q16(values: &[f64]) -> Result<Vec<u8>, &'static str> {
+    shuffle(values, |value| {
         if !(-1.0..=1.0).contains(&value) {
             return Err("compact q16 values must be finite and in [-1, 1]");
         }
@@ -26,14 +28,10 @@ fn encode_q16(values: &[f64]) -> Result<String, &'static str> {
     })
 }
 
-fn encode<const WIDTH: usize>(
-    tag: &str,
+fn shuffle<const WIDTH: usize>(
     values: &[f64],
     to_bytes: impl Fn(f64) -> Result<[u8; WIDTH], &'static str>,
-) -> Result<String, &'static str> {
-    if values.is_empty() {
-        return Ok(String::new());
-    }
+) -> Result<Vec<u8>, &'static str> {
     let count = values.len();
     if count > MAX_COMPACT_VALUES {
         return Err("too many compact array values");
@@ -44,15 +42,19 @@ fn encode<const WIDTH: usize>(
             shuffled[plane * count + index] = byte;
         }
     }
+    Ok(shuffled)
+}
+
+fn encode(tag: &str, shuffled: &[u8]) -> String {
     let mut encoded = tag.to_owned();
-    STANDARD.encode_string(compress_to_vec(&shuffled, 6), &mut encoded);
+    STANDARD.encode_string(compress_to_vec(shuffled, 6), &mut encoded);
     // Highly repetitive data (a mostly zero Hessian) can compress beyond the
     // decoder's expansion limit; store it uncompressed so it always reloads.
     if shuffled.len() > encoded.len() * MAX_COMPACT_EXPANSION {
         encoded.truncate(tag.len());
-        STANDARD.encode_string(compress_to_vec(&shuffled, 0), &mut encoded);
+        STANDARD.encode_string(compress_to_vec(shuffled, 0), &mut encoded);
     }
-    Ok(encoded)
+    encoded
 }
 
 fn decode<const WIDTH: usize>(
@@ -63,19 +65,23 @@ fn decode<const WIDTH: usize>(
     if encoded.is_empty() {
         return Ok(Vec::new());
     }
-    let payload = encoded
-        .strip_prefix(tag)
-        .ok_or("unexpected compact array tag")?;
-    if encoded.len() > tag.len() + 2 * MAX_COMPACT_VALUES * WIDTH {
-        return Err("compact array encoded size limit exceeded");
-    }
-    let compressed = STANDARD
-        .decode(payload)
-        .map_err(|_| "invalid compact array base64")?;
-    let limit =
-        (MAX_COMPACT_VALUES * WIDTH).min(encoded.len().saturating_mul(MAX_COMPACT_EXPANSION));
-    let shuffled = decompress_to_vec_with_limit(&compressed, limit)
-        .map_err(|_| "invalid compact array deflate data or size limit exceeded")?;
+    let max_bytes = MAX_COMPACT_VALUES * WIDTH;
+    let shuffled = if let Some(bytes) = worker::block(tag, encoded, max_bytes) {
+        bytes
+    } else {
+        let payload = encoded
+            .strip_prefix(tag)
+            .ok_or("unexpected compact array tag")?;
+        if encoded.len() > tag.len() + 2 * max_bytes {
+            return Err("compact array encoded size limit exceeded");
+        }
+        let compressed = STANDARD
+            .decode(payload)
+            .map_err(|_| "invalid compact array base64")?;
+        let limit = max_bytes.min(encoded.len().saturating_mul(MAX_COMPACT_EXPANSION));
+        decompress_to_vec_with_limit(&compressed, limit)
+            .map_err(|_| "invalid compact array deflate data or size limit exceeded")?
+    };
     if !shuffled.len().is_multiple_of(WIDTH) {
         return Err("incorrect compact array byte count");
     }
@@ -91,7 +97,8 @@ pub mod f32 {
 
     /// Serializes values as a tagged compact single-precision string.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&super::encode_f32(values).map_err(S::Error::custom)?)
+        let packed = super::pack_f32(values).map_err(S::Error::custom)?;
+        super::worker::serialize("f32:", &packed, serializer)
     }
 
     /// Deserializes finite single-precision values into the field's declared units.
@@ -132,7 +139,8 @@ pub mod q16 {
 
     /// Serializes unitless fractions as a tagged compact 16-bit string.
     pub fn serialize<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&super::encode_q16(values).map_err(S::Error::custom)?)
+        let packed = super::pack_q16(values).map_err(S::Error::custom)?;
+        super::worker::serialize("q16:", &packed, serializer)
     }
 
     /// Deserializes signed 16-bit values scaled by 1/32767.
@@ -151,10 +159,7 @@ pub mod q16 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        MAX_COMPACT_EXPANSION, MAX_COMPACT_VALUES, Q16_SCALE, STANDARD, compress_to_vec,
-        encode_f32, encode_q16,
-    };
+    use super::{MAX_COMPACT_EXPANSION, MAX_COMPACT_VALUES, Q16_SCALE, STANDARD, compress_to_vec};
     use base64::Engine;
     use serde::{Deserialize, Serialize};
 
@@ -195,12 +200,12 @@ mod tests {
         let b = f64::from(f32::from_bits(0xbf98_7654));
         let expected = [0x78, 0x54, 0x56, 0x76, 0x34, 0x98, 0x3f, 0xbf];
         assert_eq!(
-            encode_f32(&[a, b]).unwrap(),
+            serde_json::to_value(F32(vec![a, b])).unwrap(),
             format!("f32:{}", STANDARD.encode(compress_to_vec(&expected, 6)))
         );
         let expected = [0xff, 0x01, 0x00, 0x7f, 0x80, 0x40];
         assert_eq!(
-            encode_q16(&[1.0, -1.0, 0.5]).unwrap(),
+            serde_json::to_value(Q16(vec![1.0, -1.0, 0.5])).unwrap(),
             format!("q16:{}", STANDARD.encode(compress_to_vec(&expected, 6)))
         );
     }
@@ -222,7 +227,9 @@ mod tests {
 
     #[test]
     fn truncated_base64_is_rejected() {
-        let mut encoded = encode_f32(&[0.0, 1.0, 2.0]).unwrap();
+        let mut encoded: String =
+            serde_json::from_value(serde_json::to_value(F32(vec![0.0, 1.0, 2.0])).unwrap())
+                .unwrap();
         encoded.pop();
         let json = serde_json::to_string(&encoded).unwrap();
         assert!(serde_json::from_str::<F32>(&json).is_err());

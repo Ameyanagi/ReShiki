@@ -1,6 +1,6 @@
 # 3D optimization and keyboard drawing
 
-Open **3D model ▾** above the canvas. **Force-field 3D projection (MMFF94s)…** (**Cmd/Ctrl+Shift+D**) generates a conformer and lets you adjust its projection before applying it. Builds without xTB call this **Optimize 3D projection…**. For [calculations](https://reshiki.com/guide/calculations/), choose **Optimize with GFN2-xTB**, **Opt + freq** or **Calculation settings…**.
+Open **3D model ▾** above the canvas. **Force-field 3D model (MMFF94s)…** (**Cmd/Ctrl+Shift+D**) generates a conformer and lets you adjust its projection before applying it. Builds without xTB call this **3D optimize…**. For [calculations](https://reshiki.com/guide/calculations/), choose **Optimize with GFN2-xTB**, **Opt + freq** or **Calculation settings…**.
 
 Select and Lasso combine mouse and keyboard
 drawing by default: a visible hotspot is the target for contextual letters,
@@ -15,16 +15,35 @@ starting with the last ones.
 
 ## Show a molecule as a 3D model
 
-Select one molecule, right-click it and choose **Show as → 2D drawing**,
-**3D model** or **2D and 3D**, or choose **2D**, **3D** or **Both** in
-**Properties → Structure** (also **Show as 3D model** in the command palette). The **Show as**
-chooser stays in those controls. **3D** draws the molecule as a
-model (ball & stick unless **Properties → 3D model controls…** picks another style) in
-place of its drawing, **Both** puts the model one bond length to its right, and
-**2D** shows the drawing again. The first switch generates the conformer in the
-background with the same worker as 3D optimize (fresh ETKDG conformers, then
-MMFF94s); a result for a drawing that changed meanwhile is discarded. Later
-switches reuse the stored model, and each switch is one Undo step. When a model
+Select one molecule. For a first model, choose **3D** or **Both** in
+**Properties → Structure**. Once the molecule has a model, **2D**, **3D**
+and **Both** stay at the top of **Properties** while you scroll. These
+buttons also work in [2D drawing mode](settings.md), where you can switch
+between saved views. Choose **Show all tools** to build a new model in
+full ReShiki.
+
+You can also right-click the molecule and choose **Show as**, or find
+**Show as 3D model** in the command palette.
+
+- **2D** shows the drawing using the [selected layout](#2d-layout).
+- **3D** shows the model in its place. Change the default ball and stick
+  style in **Properties → 3D model controls…**.
+- **Both** places the model one bond length to the right of the drawing.
+  If something is in the way, ReShiki finds space below the drawing.
+
+Choose **Settings → Calculations → 3D model method** to set how the first
+switch to **3D** or **Both** builds a model. **Auto** starts with ETKDG and
+MMFF94s, then tries UFF if MMFF94s lacks parameters. Choose **UFF** to start
+with UFF directly. Desktop builds with xTB also offer **GFN-FF**,
+**GFN2-xTB**, **g-xTB** and **MLIP** for refinement. MLIP uses the default
+compatible conservative potential. If none is available, ReShiki uses
+GFN2-xTB or g-xTB. The model stores the force field. Its notes record any
+refinement and UFF type approximations. Explicit calculations and the
+force-field preview keep their own settings.
+
+Generation runs in the background. ReShiki discards a result if the drawing
+changes while it runs. Later switches reuse the stored model, even after you
+change the default. Each switch is one Undo step. When a model
 first appears (2D → 3D or 2D → Both), a 0.75 s morph moves the atoms from the
 drawing into 3D while the hydrogens grow out of their atoms. It only redraws
 the canvas and never delays input; ReShiki has no reduced-motion setting yet.
@@ -41,8 +60,8 @@ bonds the wrong shape.", that atom flashes and keeps a ring until the drawing
 changes, and **Properties → Structure** repeats the message with **Open a 3D
 file…** to use geometry from a file instead.
 
-In desktop builds with xTB, a start the force field can't be trusted
-for is refined with xTB as part of building the model: a molecule MMFF can't
+In desktop builds with xTB, **Auto** can refine a starting geometry when
+the force field alone is unreliable. Examples include a molecule MMFF can't
 type (O₂, CO, UF₆), a metal complex built with relaxed checks, a radical, a
 saved UFF model being regenerated, and the shapes UFF gets wrong. For those
 (CeF₃, ThCl₄, XeF₄), ReShiki builds a rough start with the centre's ligands
@@ -230,16 +249,26 @@ controls if the panel is hidden or showing another tab.
    that geometry, or contacts to K⁺ that UFF treats as short bonds. UFF matches
    RDKit 2026.03.6; like RDKit, its square-planar angle term can bend trans
    ligands (cisplatin), and the panel says so. Switching modes discards the
-   conformer and pins and generates again. Haptic and multi-centre bonds,
-   query atoms and hydrogen-bond interactions remain unsupported; a per-metal
-   geometry override is planned.
+   conformer and pins and generates again. In **Relaxed** mode with **UFF**,
+   **Metal geometry (UFF)** lets you choose **Auto**, **Tetrahedral** or
+   **Octahedral** per Fe, Ti, Mo or Re center before applying (for Re,
+   **Tetrahedral** uses Re +7 and **Octahedral** uses Re +5). When the same
+   metal appears more than once, selecting an atom in the preview marks its
+   row with **•**. These choices change only UFF parameters for the current
+   preview without adding ligands, saving a preference, or editing the drawing
+   on Cancel, and each change restarts the preview and clears pins. Haptic and
+   multi-center bonds, query atoms and hydrogen-bond interactions remain
+   unsupported.
 3. Wait for the initial conformer. Three mutually exclusive buttons choose
    **MMFF94**, **MMFF94s**, or **UFF**; the selected button is checked and the
    default is **MMFF94s**. If generation fails,
    choose another field to regenerate, or use **Generate 3D** to retry the current
    field. When MMFF has no parameters for the molecule (O₂, CO, any metal),
-   generation uses UFF instead, selects it and shows the note "UFF used: …";
-   relaxing or evaluating never changes the chosen field. ReShiki refuses to
+   generation tries UFF, selects it on success and shows the note "UFF used: …".
+   If a UFF atom type is missing, ReShiki tries a type compatible with
+   the drawn bonds and lists the approximation. It keeps your drawing and
+   stereo assignments intact. Relaxing or evaluating never changes the
+   chosen field. ReShiki refuses to
    build shapes UFF gets wrong: a lanthanide or actinide drawn with three or
    four bonds (CeF₃, ThCl₄) and any noble-gas compound (XeF₂), with a message
    that names the atom.
@@ -271,9 +300,15 @@ tabs pauses that tab's calculation. Apply rejects invalid coordinates, extreme
 bond stretching, atom overlaps, and inversion or degeneration of specified
 tetrahedral or double-bond stereochemistry.
 
+For a neutral pyramidal amine, draw all three neighbors of nitrogen,
+including any N–H bond, and use a wedge or hashed wedge to specify the
+orientation. ReShiki checks that the generated and optimized coordinates
+preserve that pyramid. This check says nothing about how quickly the
+nitrogen inverts in a real molecule.
+
 ## Force fields and calculation scope
 
-The backend uses the **Rust COSMolKit 0.5.0** implementations of ETKDGv3,
+The backend uses the **Rust COSMolKit 0.6.6** implementations of ETKDGv3,
 MMFF94, MMFF94s, and UFF, with its exact source revision pinned by Cargo.
 The installed application is one executable and requires no Python or RDKit
 runtime. The independent development comparison uses RDKit **2026.03.6**;
@@ -366,6 +401,8 @@ two endpoints provide a visible target; otherwise the nearest visible atom or
 bond to the view centre is used, with the marker and target text hidden. A blank
 drawing initially targets the view centre, also hidden. The first actual pointer
 motion over the canvas, canvas click, or arrow or drawing key reveals the hotspot.
+When you select a caption, the crosshair stays hidden over its text. The
+point stays active, and the crosshair returns as you move away.
 A drawing key uses the initial target immediately, so keyboard-only startup
 keeps the same placement.
 
@@ -419,16 +456,18 @@ mark. Self-connections, duplicate bonds, and rejected valence changes leave the
 drawing unchanged. Committed edits are Undo steps; Undo/Redo also restore the
 hotspot and connection mark associated with the edit.
 
-Press unmodified **F8** or turn off **Keyboard drawing** in the controls for
-this tab. This restores classic pointer/selection contextual shortcuts and arrow
-nudging: arrows move a selection by 1 drawing unit, or 10 with Shift. The opt-out
-survives tool and tab changes; new tabs start with keyboard drawing on. F8 or
+Press unmodified **F8** or turn off **Keyboard drawing** in the controls. This
+applies to every tab in the window and restores classic pointer/selection contextual shortcuts and arrow
+nudging: arrows move a selection by 1 drawing unit, or 10 with Shift. The choice
+survives tool changes, and new and reopened tabs follow it. Each drawing keeps
+its own target and mark. **Settings → Drawing → Keyboard drawing at startup**
+sets how ReShiki starts, on by default. F8 or
 the **Keyboard drawing** command turns it back on and returns to Select.
 With keyboard drawing off, clear the selection and point to empty canvas to
 use **v / l** for Select/Lasso. At a classic atom or bond target, their existing
 chemical actions still apply.
 **Escape** retains ordinary cancel/return-to-Select behavior and preserves the
-tab's on/off choice; it is not a persistent off command.
+on/off choice; it is not a persistent off command.
 
 Other drawing tools suspend the hotspot and clear a pending connection mark.
 Return to Select or Lasso to resume automatically, unless this tab was opted
@@ -465,9 +504,9 @@ visible target; Left, Right, Up, and Down prefer connected targets.
 | [                               | At an open-chain endpoint, press [; repeat at a bond target                                             | Mark the atom without an edit; a bond target only shows the atom-target hint                                                                      |
 | ]                               | After [, navigate to the other nonbonded endpoint with available valence and press ]                    | Add one single bond, keep the current atom active, and clear the mark; rejected connections do not edit the graph                                 |
 | Cmd/Ctrl+Z; Cmd/Ctrl+Shift+Z    | Undo/Redo a connection, growth, or branch; Windows also accepts Ctrl+Y                                  | Restore the graph, hotspot, and mark for each committed edit; navigation and marking alone add no Undo entries                                    |
-| F8 / Keyboard drawing control   | Turn keyboard drawing off, select an atom, and use Arrow / Shift+arrow                                  | Classic 1 / 10 unit nudging returns; tool and tab changes retain this tab's opt-out                                                               |
+| F8 / Keyboard drawing control   | Turn keyboard drawing off, select an atom, and use Arrow / Shift+arrow                                  | Classic 1 / 10 unit nudging returns; tool changes, other tabs and new tabs keep it off                                                            |
 | v / l with keyboard drawing off | Clear the selection and point to empty canvas, then press v or l                                        | Classic Select/Lasso tool aliases work; classic atom/bond contextual chemistry remains available at its targets                                   |
-| F8                              | From an opted-out tab, press F8 again                                                                   | Return to Select and re-enable hotspot drawing for that tab                                                                                       |
+| F8                              | With keyboard drawing off, press F8 again in any tab                                                    | Return to Select and re-enable hotspot drawing in every tab                                                                                       |
 | Another tool / Escape           | With keyboard drawing on, choose a bond or text tool, then press Escape                                 | The other tool suspends the hotspot; Escape returns to Select and resumes it without changing the on/off preference                               |
 | Escape                          | Press Escape in Select once with keyboard drawing on, and once after F8 turned it off                   | Ordinary cancellation preserves each state; Escape does not toggle keyboard drawing                                                               |
 
@@ -481,8 +520,8 @@ steps, not additional platform-validation claims.
 ChemDraw's contextual hotkeys informed this workflow. Its
 [ChemDraw 21 manual](https://chem.beloit.edu/classes/programs/ChemDraw_21_manual.pdf)
 documents arrow hotspot navigation with a selection tool and assigns **F8** to
-**View → Reduce** (zoom out). ReShiki assigns F8 to the per-tab keyboard drawing
-toggle. ChemDraw remains the reference for contextual chemistry; ReShiki's
+**View → Reduce** (zoom out). ReShiki assigns F8 to the window-wide keyboard
+drawing toggle. ChemDraw remains the reference for contextual chemistry; ReShiki's
 default hotspot lifecycle, empty-canvas seeding, branch focus, and **[ / ]**
 connection commands follow the contract above. This is not an exact ChemDraw
 clone. Revvity's [ChemDraw tips and tricks guide](https://revvitysignals.com/sites/default/files/2024-05/rs-e-book-chemdraw-signals-chemdraw-tips-and-tricks-eBook.pdf)

@@ -165,15 +165,23 @@ impl App {
             .into()
     }
     fn tlc_input(&self, k: Target, label: &'static str, field: Field) -> Element<'_, Message> {
-        column![
-            text(label).size(11).width(Length::Fill),
+        use crate::app::color_popover::Entry;
+        let well = match field {
+            Field::PlateColor => Some(self.color_well(Entry::TlcPlate(k))),
+            Field::SpotColor => Some(self.color_well(Entry::TlcSpot(k))),
+            _ => None,
+        };
+        let input =
             reshiki::accessibility::text_input(field.id(), label, "", self.tab.tlc.input(field))
                 .style(crate::appearance::input_style)
                 .on_input(move |v| Message::Tlc(Action::Draft(k, field, v)))
                 .on_submit(Message::Tlc(Action::Apply(k, field)))
                 .size(12)
                 .padding(5)
-                .width(Length::Fill)
+                .width(Length::Fill);
+        column![
+            text(label).size(11).width(Length::Fill),
+            row![input].push(well).spacing(6).align_y(Alignment::Center),
         ]
         .spacing(3)
         .width(Length::Fill)

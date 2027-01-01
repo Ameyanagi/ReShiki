@@ -5,11 +5,13 @@ use iced::Task;
 
 impl App {
     pub(super) fn set_ring_size(&mut self, n: u8) {
+        self.cancel_color_pick();
         self.toolbar.ring = Tool::Ring;
         self.ring_size = n;
         self.tool = Tool::Ring;
     }
     pub(super) fn set_aromatic_ring(&mut self, value: bool) {
+        self.cancel_color_pick();
         self.toolbar.ring = Tool::Ring;
         self.aromatic_ring = value;
         self.tool = Tool::Ring;

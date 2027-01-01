@@ -40,10 +40,20 @@ pub const READABLE: &[&str] = &[
     "public.cdxml",
     "com.mdli.molfile",
     "org.opensmiles.smiles",
+    // Office can offer a single rendered preview for several original drawings.
+    #[cfg(not(target_arch = "wasm32"))]
+    "com.microsoft.Art--GVML-ClipFormat",
+    // LibreOffice keeps each copied shape's original image beside its preview.
+    #[cfg(target_os = "linux")]
+    "application/x-openoffice-drawing",
+    "com.microsoft.image-svg-xml",
+    "image/emf",
     // A PDF or SVG is read only for a ReShiki drawing inside it. Apps such as
     // Office hand back ReShiki's own SVG or PDF but a re-rendered PNG.
     "com.adobe.pdf",
     "public.svg-image",
+    #[cfg(target_os = "macos")]
+    "public.file-url",
     "public.utf8-plain-text",
     "public.png",
     "public.tiff",

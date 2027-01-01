@@ -54,13 +54,14 @@ impl<M, P: Program<M>> Program<M> for Shared<P> {
         self.0.mouse_interaction(state, bounds, cursor)
     }
 }
-type Describe<P> = fn(&P, Rectangle, &mut dyn Operation);
+type Describe<P, S> = fn(&P, &S, Rectangle, &mut dyn Operation);
 
 pub struct LayeredCanvas<P: Program<M>, M> {
     program: Rc<P>,
     inner: canvas::Canvas<Shared<P>, M>,
     shifts: Option<fn(&P::State) -> Shifts>,
-    describe: Option<Describe<P>>,
+    describe: Option<Describe<P, P::State>>,
+    sync_state: Option<fn(&P, &mut P::State)>,
 }
 pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
     let program = Rc::new(program);
@@ -69,6 +70,7 @@ pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
         program,
         shifts: None,
         describe: None,
+        sync_state: None,
     }
 }
 impl<P: Program<M>, M> LayeredCanvas<P, M> {
@@ -77,7 +79,12 @@ impl<P: Program<M>, M> LayeredCanvas<P, M> {
         self.shifts = Some(shifts);
         self
     }
-    pub fn describe(mut self, describe: Describe<P>) -> Self {
+    /// Reconcile a retained canvas with its current program before drawing or input.
+    pub fn sync_state(mut self, sync: fn(&P, &mut P::State)) -> Self {
+        self.sync_state = Some(sync);
+        self
+    }
+    pub fn describe(mut self, describe: Describe<P, P::State>) -> Self {
         self.describe = Some(describe);
         self
     }
@@ -95,7 +102,16 @@ impl<P: Program<M>, M> Widget<M, Theme, Renderer> for LayeredCanvas<P, M> {
         self.inner.tag()
     }
     fn state(&self) -> tree::State {
-        self.inner.state()
+        let mut state = self.inner.state();
+        if let Some(sync) = self.sync_state {
+            sync(&self.program, state.downcast_mut());
+        }
+        state
+    }
+    fn diff(&self, tree: &mut Tree) {
+        if let Some(sync) = self.sync_state {
+            sync(&self.program, tree.state.downcast_mut());
+        }
     }
     fn size(&self) -> Size<Length> {
         self.inner.size()
@@ -117,7 +133,12 @@ impl<P: Program<M>, M> Widget<M, Theme, Renderer> for LayeredCanvas<P, M> {
     ) {
         self.inner.operate(tree, layout, renderer, operation);
         if let Some(describe) = self.describe {
-            describe(&self.program, layout.bounds(), operation);
+            describe(
+                &self.program,
+                tree.state.downcast_ref(),
+                layout.bounds(),
+                operation,
+            );
         }
     }
     fn update(
@@ -307,11 +328,23 @@ impl<'a> Frame<'a> {
         self.current.fill_text(text);
     }
     pub(super) fn uses_tiny_skia(&self) -> bool {
-        #[cfg(all(not(target_arch = "wasm32"), any(windows, test)))]
+        // ReShiki Lite has no other renderer, so `Renderer` is not an enum there.
+        #[cfg(software_renderer)]
+        {
+            true
+        }
+        #[cfg(all(
+            not(software_renderer),
+            not(target_arch = "wasm32"),
+            any(windows, test)
+        ))]
         {
             matches!(self.renderer, Renderer::Secondary(_))
         }
-        #[cfg(not(all(not(target_arch = "wasm32"), any(windows, test))))]
+        #[cfg(not(any(
+            software_renderer,
+            all(not(target_arch = "wasm32"), any(windows, test))
+        )))]
         {
             false
         }

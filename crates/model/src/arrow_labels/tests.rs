@@ -68,6 +68,7 @@ fn type_text(doc: &mut Document, text: &str, at: Point) -> u64 {
     let id = doc.next_id();
     edit(doc, |doc| {
         let mut caption = Annotation {
+            background: None,
             angle: 0.,
             id,
             position: Point::default(),
@@ -136,6 +137,7 @@ fn unattached_text_keeps_its_existing_behaviour() {
     // Text already sitting in a slot is not captured by unrelated edits.
     let mut legacy = scheme();
     legacy.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 9,
         position: Point::new(50., -20.),
@@ -251,6 +253,7 @@ fn wide_text_started_mid_arrow_attaches() {
     let mut doc = scheme();
     let wide = "Pd(PPh3)4, K2CO3, toluene/H2O, 80 °C";
     let width = Annotation {
+        background: None,
         angle: 0.,
         id: 0,
         position: Point::default(),
@@ -543,6 +546,7 @@ fn an_arrow_grown_to_its_text_follows_it_back_down() {
 fn editing_text_already_beside_an_arrow_leaves_it_in_place() {
     let mut doc = scheme();
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 9,
         position: Point::new(40., -45.),
@@ -621,4 +625,55 @@ fn collapsing_a_straightened_arrow_keeps_its_label() {
     assert!(a.end.x > start.x);
     assert_eq!(a.control, Some(a.start.lerp(a.end, 0.5)));
     assert!((length(&doc) - minimum_length(&doc, ARROW).unwrap()).abs() < 1e-3);
+}
+
+#[test]
+fn retype_rotated_text_does_not_reattach_a_detached_label() {
+    let mut doc = scheme();
+    // A rotated label whose centre sits in the free slot above the arrow.
+    let id = doc.next_id();
+    edit(&mut doc, |doc| {
+        let mut label = Annotation {
+            background: None,
+            angle: 30.,
+            id,
+            position: Point::default(),
+            text: "Δ".into(),
+            format: TextFormat::default(),
+        };
+        let (w, h) = label.size();
+        label.position = Point::new(60., -12.).offset(-w / 2., -h / 2.);
+        doc.annotations.push(label);
+    });
+    assert_eq!(
+        side(&doc, id),
+        Some(Side::Above),
+        "precondition: it attaches"
+    );
+
+    // Detach, as the Detach command does: drop the link, keep the text in place.
+    edit(&mut doc, |doc| {
+        doc.arrow_labels.retain(|l| l.annotation != id)
+    });
+    assert_eq!(side(&doc, id), None);
+
+    // Retype to a wider value, repositioning to keep the centre — exactly what
+    // the app's set_label_text does for rotated text. A resize preserves the
+    // centre, so it is not a move and must not re-attach the detached label.
+    edit(&mut doc, |doc| {
+        let label = doc.annotations.iter_mut().find(|a| a.id == id).unwrap();
+        let centre = label.centre();
+        label.text = "ΔΔΔ".into();
+        let (w, h) = label.size();
+        label.position = centre.offset(-w / 2., -h / 2.);
+    });
+    assert_eq!(
+        side(&doc, id),
+        None,
+        "a centre-preserving resize is not a move, so it must not re-attach"
+    );
+
+    // An explicit move still re-attaches: the fix must not break real moves.
+    edit(&mut doc, |doc| doc.translate(&[id], 0., -1.));
+    assert_eq!(side(&doc, id), Some(Side::Above));
 }

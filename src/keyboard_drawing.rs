@@ -227,6 +227,9 @@ pub struct State {
     automatic_blank: bool,
     pointer: Option<Point>,
     pointer_owned: bool,
+    /// The pointer chose this target and no key has used it since. Unlike
+    /// `pointer_owned`, this outlasts the pointer, as a lifted finger.
+    pointed: bool,
     epoch: u64,
     current: Snapshot,
     undo: VecDeque<Snapshot>,
@@ -243,6 +246,7 @@ impl Default for State {
             automatic_blank: false,
             pointer: None,
             pointer_owned: false,
+            pointed: false,
             epoch: 0,
             current: Snapshot {
                 target: Target::Blank(Point::default()),
@@ -301,6 +305,10 @@ impl State {
         self.shown
     }
 
+    pub fn pointed(&self) -> bool {
+        self.pointed
+    }
+
     pub fn active_label(&self, doc: &Document) -> String {
         match self.current.target {
             Target::Blank(_) => "Empty drawing position".into(),
@@ -345,7 +353,10 @@ impl State {
 
     pub fn enter(&mut self, doc: &Document, selected: &[u64], center: Point, epoch: u64) {
         self.enabled = true;
-        self.initialized = false;
+        // Without a selection, go on from this drawing's last target.
+        if !selected.is_empty() {
+            self.initialized = false;
+        }
         self.ensure_target(doc, selected, center, epoch);
     }
 
@@ -409,9 +420,13 @@ impl State {
     }
 
     pub fn leave(&mut self) {
-        self.enabled = false;
+        self.set_enabled(false);
+    }
+
+    /// Turn drawing on or off, keeping this drawing's target and mark.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
         self.pointer_owned = false;
-        self.current.marked = None;
         self.current.chain_start = None;
     }
 
@@ -429,6 +444,7 @@ impl State {
 
     pub fn show_target(&mut self) {
         self.shown = true;
+        self.pointed = false;
     }
 
     /// Only new pointer coordinates transfer ownership from the keyboard.
@@ -450,6 +466,7 @@ impl State {
         }
         self.set_target(target, doc);
         self.pointer_owned = true;
+        self.pointed = true;
         true
     }
 

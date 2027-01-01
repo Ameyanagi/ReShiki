@@ -93,5 +93,5 @@ pub(crate) fn run(skill: Skill, out: &mut dyn Write) -> Result<(), CliError> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "desktop-lite")))]
 mod tests;

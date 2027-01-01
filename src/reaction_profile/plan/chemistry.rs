@@ -267,14 +267,67 @@ fn molecular_identity(state: &chemistry::stereo::perception::State) -> Option<St
     {
         return None;
     }
-    let identity = crate::molecule_names::canonical_identity(state).ok()?;
-    let normalized = chemistry::smiles::prepare(&identity)
-        .ok()
+    let written = crate::molecule_names::canonical_traversal(state).ok()?;
+    let prepared = chemistry::smiles::prepare_with_order(&written.text).ok();
+    let normalized = prepared
+        .as_ref()
         // Canonical identity stores M/P axes in reserved atom maps. Decode
         // them before re-encoding, since ordinary maps are otherwise removed.
-        .and_then(|prepared| crate::molecule_names::apply_axis_markers(&prepared.state).ok())
+        .and_then(|(p, _)| crate::molecule_names::apply_axis_markers(&p.state).ok())
         .and_then(|state| crate::molecule_names::canonical_identity(&state).ok());
-    Some(normalized.unwrap_or(identity))
+    // A SMILES reader may clear an invertible amine's tag. Its raw @/@@
+    // is in drawing bond order, so compare pyramids in ligand rank order
+    // without changing SMILES output or assigning stereo to equivalent arms.
+    let mut key = normalized.unwrap_or(written.text);
+    let mut amines = state
+        .metadata
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, atom)| {
+            Some((
+                i,
+                atom.chiral_tag,
+                crate::science::drawn_amine_neighbors(state, i)?,
+            ))
+        })
+        .peekable();
+    if amines.peek().is_some() {
+        // Use the same normalized graph as the identity. It has folded
+        // ordinary H, cleaned ligand stereo and only retained M/P axis maps.
+        let (prepared, kept) = prepared?;
+        let folded = &prepared.state;
+        let classes = chemistry::ranking::rank_cached(
+            &folded.graph,
+            &folded.rings.atoms,
+            &folded.metadata,
+            chemistry::ranking::Options {
+                break_ties: false,
+                ..Default::default()
+            },
+            &folded.valences,
+        )
+        .ok()?;
+        let ranks: BTreeMap<_, _> = kept
+            .into_iter()
+            .zip(classes)
+            .map(|(i, rank)| Some((*written.atom_order.get(i)?, rank)))
+            .collect::<Option<_>>()?;
+        let mut centers = Vec::new();
+        for (i, tag, [a, b, c]) in amines {
+            // A folded ordinary hydrogen has no rank and sorts first.
+            let (a, b, c) = (ranks.get(&a), ranks.get(&b), ranks.get(&c));
+            if a != b && a != c && b != c {
+                let ccw = (tag == 2) ^ (a > b) ^ (a > c) ^ (b > c);
+                centers.push((*ranks.get(&i)?, ccw));
+            }
+        }
+        centers.sort_unstable();
+        for (rank, ccw) in centers {
+            key.push_str(&format!(" N{rank}{}", if ccw { "@" } else { "@@" }));
+        }
+    }
+    Some(key)
 }
 
 pub(super) fn candidates() -> Result<Vec<Species>, String> {
@@ -329,6 +382,158 @@ mod tests {
         assert_eq!(crate::science::drawn_state(&doc, water), (0, 2));
         let isolated = molecule(&doc, &[water]).unwrap();
         assert_eq!((isolated.charge, isolated.multiplicity), (0, 1));
+    }
+
+    #[test]
+    fn hydrogen_normalization_keeps_the_two_drawn_amine_pyramids_distinct() {
+        let mut doc = Document::default();
+        let n = doc.add_atom("N", Point::default());
+        let me = doc.add_atom("C", Point::new(-38., 23.));
+        let et = doc.add_atom("C", Point::new(38., 23.));
+        let end = doc.add_atom("C", Point::new(76., 2.));
+        let h = doc.add_atom("H", Point::new(6., 42.));
+        doc.add_bond(n, me, 1, "plain");
+        doc.add_bond(n, et, 1, "plain");
+        doc.add_bond(et, end, 1, "plain");
+        doc.add_bond(n, h, 1, "wedge");
+        let ids = [n, me, et, end, h];
+        let first = molecule(&doc, &ids).unwrap().key;
+        doc.bonds[3].display = "hash".into();
+        let other = molecule(&doc, &ids).unwrap().key;
+        assert_ne!(first, other);
+        doc.bonds[3].display = "plain".into();
+        let unspecified = molecule(&doc, &ids).unwrap().key;
+        assert_ne!(first, unspecified);
+        assert_ne!(other, unspecified);
+
+        doc.bonds.swap(0, 1);
+        doc.atoms.reverse();
+        for (i, atom) in doc.atoms.iter_mut().enumerate() {
+            atom.map_num = (i + 7) as u32;
+        }
+        let mut reordered = vec![h, end, et, me, n];
+        for count in 0..=2 {
+            if count > 0 {
+                let ch = doc.add_atom("H", Point::new(-70., 25. * count as f32));
+                doc.add_bond(me, ch, 1, "plain");
+                reordered.push(ch);
+            }
+            for (display, expected) in
+                [("wedge", &first), ("hash", &other), ("plain", &unspecified)]
+            {
+                doc.bonds[3].display = display.into();
+                assert_eq!(
+                    &molecule(&doc, &reordered).unwrap().key,
+                    expected,
+                    "{count} drawn C–H bonds"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wedges_with_equivalent_ligands_do_not_split_calculations() {
+        // Dimethylamine and isobutane each have equivalent methyl groups.
+        for (center, last) in [("N", "H"), ("C", "C")] {
+            let mut doc = Document::default();
+            let n = doc.add_atom(center, Point::default());
+            let a = doc.add_atom("C", Point::new(-38., 23.));
+            let b = doc.add_atom("C", Point::new(38., 23.));
+            let c = doc.add_atom(last, Point::new(6., 42.));
+            for id in [a, b, c] {
+                doc.add_bond(n, id, 1, "plain");
+            }
+            let ids = [n, a, b, c];
+            let plain = molecule(&doc, &ids).unwrap().key;
+            for display in ["wedge", "hash"] {
+                doc.bonds[2].display = display.into();
+                assert_eq!(molecule(&doc, &ids).unwrap().key, plain);
+            }
+            let ch = doc.add_atom("H", Point::new(-70., 45.));
+            doc.add_bond(a, ch, 1, "plain");
+            assert_eq!(molecule(&doc, &[n, a, b, c, ch]).unwrap().key, plain);
+            let ch2 = doc.add_atom("H", Point::new(-46., 64.));
+            doc.add_bond(a, ch2, 1, "wedge");
+            assert_eq!(molecule(&doc, &[n, a, b, c, ch, ch2]).unwrap().key, plain);
+        }
+    }
+
+    #[test]
+    fn ordinary_h_and_atom_maps_do_not_distinguish_matching_amine_arms() {
+        // Diisopropylamine and diprenylamine. An explicit H can make the
+        // two terminal methyls look different until hydrogens are folded.
+        for prenyl in [false, true] {
+            let mut doc = Document::default();
+            let n = doc.add_atom("N", Point::default());
+            let a = doc.add_atom("C", Point::new(-38., 23.));
+            let b = doc.add_atom("C", Point::new(38., 23.));
+            let h = doc.add_atom("H", Point::new(6., 42.));
+            for id in [a, b, h] {
+                doc.add_bond(n, id, 1, "plain");
+            }
+            let mut add_arm = |s: f32, alpha| {
+                let (root, x) = if prenyl {
+                    let c = doc.add_atom("C", Point::new(75. * s, 1.));
+                    let d = doc.add_atom("C", Point::new(113. * s, 23.));
+                    doc.add_bond(alpha, c, 1, "plain");
+                    doc.add_bond(c, d, 2, "plain");
+                    (d, 113.)
+                } else {
+                    (alpha, 38.)
+                };
+                let methyl = doc.add_atom("C", Point::new((x + 37.) * s, 1.));
+                let other = doc.add_atom("C", Point::new(x * s, 65.));
+                doc.add_bond(root, methyl, 1, "plain");
+                doc.add_bond(root, other, 1, "plain");
+                methyl
+            };
+            let methyl = add_arm(-1., a);
+            add_arm(1., b);
+            let key = |doc: &Document| {
+                molecular_identity(&document::prepare(doc).unwrap().state).unwrap()
+            };
+            let reference = key(&doc);
+            if prenyl {
+                for (i, atom) in doc.atoms.iter_mut().enumerate() {
+                    atom.map_num = i as u32 + 1;
+                }
+            } else {
+                doc.bonds[3].display = "wedge".into();
+            }
+            let ch = doc.add_atom("H", Point::new(-92., -38.));
+            doc.add_bond(methyl, ch, 1, "plain");
+            for display in ["wedge", "hash"] {
+                doc.bonds[2].display = display.into();
+                assert_eq!(key(&doc), reference);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wedge_on_methylene_cannot_reverse_the_amine_orientation_key() {
+        let mut doc = Document::default();
+        let n = doc.add_atom("N", Point::default());
+        let a = doc.add_atom("C", Point::new(-38., 23.));
+        let b = doc.add_atom("C", Point::new(38., 23.));
+        let h = doc.add_atom("H", Point::new(6., 42.));
+        let ethyl = doc.add_atom("C", Point::new(-75., 1.));
+        let middle = doc.add_atom("C", Point::new(75., 1.));
+        let end = doc.add_atom("C", Point::new(110., 22.));
+        for (from, to) in [(n, a), (n, b), (a, ethyl), (b, middle), (middle, end)] {
+            doc.add_bond(from, to, 1, "plain");
+        }
+        doc.add_bond(n, h, 1, "wedge");
+        let mut ids = vec![n, a, b, h, ethyl, middle, end];
+        let wedge = molecule(&doc, &ids).unwrap().key;
+        doc.bonds[5].display = "hash".into();
+        let hash = molecule(&doc, &ids).unwrap().key;
+        assert_ne!(wedge, hash);
+        let ch = doc.add_atom("H", Point::new(-46., 64.));
+        ids.push(ch);
+        doc.add_bond(a, ch, 1, "wedge");
+        assert_eq!(molecule(&doc, &ids).unwrap().key, hash);
+        doc.bonds[5].display = "wedge".into();
+        assert_eq!(molecule(&doc, &ids).unwrap().key, wedge);
     }
 
     #[test]

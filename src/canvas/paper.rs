@@ -3,7 +3,7 @@
 mod bond_text;
 mod draft;
 mod fragment;
-pub(super) use fragment::{CellPlan, ContactPlan, EditPlan, FigurePlan, ScenePart};
+pub(super) use fragment::{CellPlan, ContactPlan, EditPlan, FigurePlan, Remainder, ScenePart};
 #[cfg(test)]
 pub(super) use fragment::{EDIT_CACHE, LAYOUT_BUILDS, SPLIT};
 mod geometry;
@@ -19,7 +19,7 @@ mod overlays;
 mod review_tests;
 pub(super) use overlays::OrbitGuideCache;
 #[cfg(test)]
-pub(super) use overlays::outdated_badge_anchor;
+pub(super) use overlays::outdated_badge_area;
 pub(crate) use overlays::{BondChangeKind, BondChangeMark, draw_bond_changes};
 mod placement;
 mod translation;
@@ -220,6 +220,7 @@ impl MoleculeCanvas<'_> {
         cursor: mouse::Cursor,
     ) {
         self.draw_background(frame, state, bounds);
+        let scissors = self.scissors_preview(state);
         let base = self.joining.map(|(j, _)| &j.base).unwrap_or(self.doc);
         let inputs = memo::Inputs::new(self, state, bounds);
         // The test reference draws each complete preview from scratch.
@@ -421,21 +422,24 @@ impl MoleculeCanvas<'_> {
                 reshiki::scene::primitives(preview)
             }
         };
+        let mut preview_ink = None;
         if let Some(fragment) = fragment {
             self.reserve_result_label_ink(frame, &fragment.remainder.scene, self.camera, bounds);
             if !self.reviewing_pair && fragment.figure.is_none() {
                 let live_markers;
                 let markers = if let Some(record) = &memo {
-                    record.markers(selected).as_ref()
+                    record.markers(selected, self.key_object).as_ref()
                 } else {
-                    live_markers = markers::Markers::new(preview, selected);
+                    live_markers = markers::Markers::with_key(preview, selected, self.key_object);
                     &live_markers
                 };
                 frame.split();
                 markers.draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
             // Its markers are empty: the preview's markers lie below both parts.
-            fragment.remainder.geometry.borrow_mut().draw(
+            let mut remainder = fragment.remainder.geometry.borrow_mut();
+            remainder.adopt(&fragment.remainder.scene, &state.geometry.borrow());
+            remainder.draw(
                 frame,
                 (
                     fragment.remainder.markers.clone(),
@@ -446,9 +450,12 @@ impl MoleculeCanvas<'_> {
                 &[],
                 self.reviewing_pair,
             );
+            drop(remainder);
             let draw_band = |frame: &mut layered::Frame<'_>, band: &ScenePart| {
                 self.reserve_result_label_ink(frame, &band.scene, self.camera, bounds);
-                band.geometry.borrow_mut().draw(
+                let mut geometry = band.geometry.borrow_mut();
+                geometry.adopt(&band.scene, &state.geometry.borrow());
+                geometry.draw(
                     frame,
                     (band.markers.clone(), band.scene.clone()),
                     (self.camera, bounds),
@@ -462,29 +469,30 @@ impl MoleculeCanvas<'_> {
             }
             if let Some(camera) = shifted_camera {
                 self.reserve_result_label_ink(frame, &fragment.scene, camera, bounds);
-                state
-                    .scene
-                    .borrow_mut()
+                let mut cache = state.scene.borrow_mut();
+                let moved = cache
                     .moved_geometry
-                    .get_or_insert_with(SceneGeometryCache::with_pan_margin)
-                    .draw(
-                        frame,
-                        (
-                            fragment.figure.as_ref().map_or_else(
-                                || fragment.remainder.markers.clone(),
-                                |plan| plan.markers.clone(),
-                            ),
-                            fragment.scene.clone(),
+                    .get_or_insert_with(SceneGeometryCache::with_pan_margin);
+                // A rigid shift paints the part in its resting coordinates.
+                moved.adopt(&fragment.scene, &state.geometry.borrow());
+                moved.draw(
+                    frame,
+                    (
+                        fragment.figure.as_ref().map_or_else(
+                            || fragment.remainder.markers.clone(),
+                            |plan| plan.markers.clone(),
                         ),
-                        (camera, bounds),
-                        fragment.figure.as_ref().map(|_| self.camera),
-                        if fragment.figure.is_some() {
-                            &nmr_ids
-                        } else {
-                            &[]
-                        },
-                        self.reviewing_pair,
-                    );
+                        fragment.scene.clone(),
+                    ),
+                    (camera, bounds),
+                    Some(self.camera),
+                    if fragment.figure.is_some() {
+                        &nmr_ids
+                    } else {
+                        &[]
+                    },
+                    self.reviewing_pair,
+                );
             } else if let Some(record) = &memo
                 && self.tool == Tool::Equipment
             {
@@ -504,6 +512,14 @@ impl MoleculeCanvas<'_> {
             if let Some(after) = &fragment.after {
                 draw_band(frame, after);
             }
+            if self.nmr.is_some() {
+                let mut ink = super::nmr::Ink::new(preview, &fragment.remainder.scene);
+                for band in [&fragment.peers, &fragment.after].into_iter().flatten() {
+                    ink.add_strokes(&band.scene, World::default());
+                }
+                ink.add_strokes(&fragment.scene, fragment.shift.unwrap_or_default());
+                preview_ink = Some(ink);
+            }
         } else if let Some(camera) = cached_camera {
             let animation = self
                 .graphics
@@ -520,10 +536,16 @@ impl MoleculeCanvas<'_> {
                     .and_then(|view| view.hidden_picture)
                     .or(path.as_ref().map(|(id, ..)| (*id, 0)));
                 match hidden {
-                    Some(hidden) => {
-                        cache.render_without_profile_picture(self.doc, selected, hidden)
+                    Some(hidden) => cache.render_without_profile_picture(
+                        self.doc,
+                        selected,
+                        hidden,
+                        self.key_object,
+                    ),
+                    None => {
+                        let (markers, original) = cache.render(self.doc, selected, self.key_object);
+                        (markers, scissors.unwrap_or(original))
                     }
-                    None => cache.render(self.doc, selected),
                 }
             };
             self.reserve_result_label_ink(frame, &scene, camera, bounds);
@@ -544,7 +566,7 @@ impl MoleculeCanvas<'_> {
                 frame,
                 (markers, below),
                 (camera, bounds),
-                None,
+                translation.map(|_| self.camera),
                 &nmr_ids,
                 self.reviewing_pair,
             );
@@ -578,33 +600,36 @@ impl MoleculeCanvas<'_> {
             // Match the retained scene’s transparent layer above the page.
             frame.split();
             if !self.reviewing_pair {
-                record
-                    .markers(selected)
-                    .draw_selection(frame, self.camera, bounds, &nmr_ids);
-            }
-            let scene = record.whole.get_or_init(|| full_scene().into());
-            self.reserve_result_label_ink(frame, scene, self.camera, bounds);
-            draw_primitives(frame, scene, self.camera, bounds, 0.);
-        } else {
-            frame.split();
-            if !self.reviewing_pair {
-                markers::Markers::new(preview, selected).draw_selection(
+                record.markers(selected, self.key_object).draw_selection(
                     frame,
                     self.camera,
                     bounds,
                     &nmr_ids,
                 );
             }
-            if rotating || self.result_label.is_some() {
-                let scene = full_scene();
-                if rotating {
-                    rotation_ink = reshiki::scene::label_ink_boxes(&scene);
-                }
-                self.reserve_result_label_ink(frame, &scene, self.camera, bounds);
-                draw_primitives(frame, &scene, self.camera, bounds, 0.);
-            } else {
-                draw_primitives(frame, &full_scene(), self.camera, bounds, 0.);
+            let scene = record.whole.get_or_init(|| full_scene().into());
+            preview_ink = self.nmr.map(|_| super::nmr::Ink::new(preview, scene));
+            self.reserve_result_label_ink(frame, scene, self.camera, bounds);
+            draw_primitives(frame, scene, self.camera, bounds, 0.);
+        } else {
+            frame.split();
+            if !self.reviewing_pair {
+                markers::Markers::with_key(preview, selected, self.key_object).draw_selection(
+                    frame,
+                    self.camera,
+                    bounds,
+                    &nmr_ids,
+                );
             }
+            let scene = full_scene();
+            preview_ink = self.nmr.map(|_| super::nmr::Ink::new(preview, &scene));
+            if rotating {
+                rotation_ink = reshiki::scene::label_ink_boxes(&scene);
+            }
+            if self.result_label.is_some() {
+                self.reserve_result_label_ink(frame, &scene, self.camera, bounds);
+            }
+            draw_primitives(frame, &scene, self.camera, bounds, 0.);
         }
         if let Some(drawing) = bond_preview {
             draw_document(frame, drawing, self.camera, bounds);
@@ -619,9 +644,18 @@ impl MoleculeCanvas<'_> {
         {
             frame.split();
         }
-        let nmr_cache = (cached_camera.is_some() && translation.is_none()).then_some(&state.scene);
-        self.draw_nmr_assignments(frame, preview, selected, bounds, nmr_cache);
-        self.draw_outdated_models(frame, preview, bounds);
+        if let Some(context) = self.nmr {
+            let mut cache = state.scene.borrow_mut();
+            if let Some(camera) = cached_camera {
+                // For a whole-sheet drag the same shifted camera paints both layers.
+                let labels = cache.nmr_assignments(self.doc, context, camera, bounds);
+                super::nmr::draw_assignments(frame, selected, &labels);
+            } else if let Some(ink) = preview_ink {
+                let labels = cache.nmr_preview(&ink, context, self.camera, bounds);
+                super::nmr::draw_assignments(frame, selected, &labels);
+            }
+        }
+        self.draw_outdated_models(state, frame, preview, bounds);
         self.draw_path_animation_bars(frame, state, bounds);
         draw_bond_changes(frame, preview, &self.bond_changes, self.camera, bounds);
         self.draw_editor_markers(frame, preview, bounds);

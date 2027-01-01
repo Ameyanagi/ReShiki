@@ -348,7 +348,7 @@ fn worker_and_cli_match_reference_energies_gradients_and_gaps() {
                 .expect("open fixture");
             assert_eq!(opened.method, Method::Gfn2);
             assert_eq!(opened.conventions, conventions);
-            assert_eq!(opened.numerics, "gfn2:1");
+            assert_eq!(opened.numerics, "gfn2:3");
             let result = session
                 .compute(&compute(None, true), &Cancel::default())
                 .expect("compute fixture");
@@ -388,7 +388,7 @@ fn worker_and_cli_match_reference_energies_gradients_and_gaps() {
                 serde_json::from_str(stdout).expect("calc JSON output");
             assert_eq!(result["method"], "gfn2");
             assert_eq!(result["conventions"], label);
-            assert_eq!(result["numerics"], "gfn2:1");
+            assert_eq!(result["numerics"], "gfn2:3");
             assert_eq!(result["engine"]["name"], "axtb");
             assert_eq!(result["engine"]["rev"], reshiki_xtb_worker::AXTB_REV);
             assert_eq!(result["near_degenerate"], false, "{label}/{name}");

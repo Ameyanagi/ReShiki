@@ -6,7 +6,7 @@ For figures you plan to share, choose **Export → Publication copy**. It copies
 
 On desktop, **Cmd/Ctrl+C** copies the drawing for ReShiki, ChemDraw, Office and image apps. It offers editable drawing data and image alternatives. On Linux it also puts the selection's SMILES on the clipboard as plain text, the same text **Copy SMILES** gives, so a plain-text box gets the SMILES while LibreOffice, browsers and ReShiki still paste the drawing or picture. A reaction, or a selection without molecules, gets no text. Windows and macOS Copy has no plain text, because Excel and PowerPoint would paste the text instead of the drawing ([why](clipboard-compatibility.md#why-copy-has-no-text-on-windows-and-macos)). **Cmd/Ctrl+X** cuts only after the clipboard write succeeds. **Cmd/Ctrl+V** inserts supported drawing data as one undoable edit. The private ReShiki representation retains the full supported document model, including groups and custom presentation fields.
 
-Use **Ctrl+Shift+C** / **Cmd+Shift+C**, or **Copy as image** in the command palette, for a picture of the selection. With nothing selected, it copies the whole drawing. On desktop this supplies PDF, PNG and SVG. The [browser](#in-the-browser) offers PNG and, where supported, SVG. The PNG uses the copy resolution, 300 dpi unless you change it in [Settings → Copy & export](figure-export.md#png-resolution). Every SVG that ReShiki puts on the clipboard draws its text as outlines, so an app that pastes the SVG shows the labels as drawn even without ReShiki's fonts. On Windows, large raster previews use a lower resolution to fit clipboard and picture limits, with a notice showing the actual DPI. Resolution metadata preserves the physical size; editable drawing data and vector formats keep their precision. A raster-only drawing representation also carries explicit publication-size bounds for compatible drawing applications. Other apps get a picture without editable atoms or bonds. While **Include editable drawing** is on in **Settings → Copy & export**, the PNG, SVG and PDF also carry the ReShiki drawing, so a picture copied back out of an app that keeps the picture unchanged restores the editable drawing; see [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture). Within the 2 MB compressed limit, desktop Copy Image also supplies a separate ReShiki drawing even with embedding off. Browser Copy Image needs embedding on to restore an editable drawing. View aids such as grid, rulers and crosshair are excluded.
+Use **Ctrl+Shift+C** / **Cmd+Shift+C**, or **Copy as image** in the command palette, for a picture of the selection. With nothing selected, it copies the whole drawing. On desktop this supplies PDF, PNG and SVG, plus EMF on Windows. The [browser](#in-the-browser) offers PNG and, where supported, SVG. The PNG uses the copy resolution, 300 dpi unless you change it in [Settings → Copy & export](figure-export.md#png-resolution). Every SVG that ReShiki puts on the clipboard draws its text as outlines, so an app that pastes the SVG shows the labels as drawn even without ReShiki's fonts. On Windows, large raster previews use a lower resolution to fit clipboard and picture limits, with a notice showing the actual DPI. Resolution metadata preserves the physical size; editable drawing data and vector formats keep their precision. A raster-only drawing representation also carries explicit publication-size bounds for compatible drawing applications. Other apps get a picture without editable atoms or bonds. While **Include editable drawing** is on in **Settings → Copy & export**, the PNG, SVG, PDF and Windows EMF also carry the ReShiki drawing, so a picture copied back out of an app that keeps the picture unchanged restores the editable drawing; see [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture). Within the 2 MB compressed limit, desktop Copy Image also supplies a separate ReShiki drawing even with embedding off. Browser Copy Image needs embedding on to restore an editable drawing. View aids such as grid, rulers and crosshair are excluded.
 
 Opening, importing, copying and pasting an existing drawing preserve its authored
 layout. Paste places the incoming objects with one common translation; it does
@@ -26,10 +26,11 @@ Pictures use the canvas colors with a transparent background by default. Choose 
 1. ReShiki drawing data.
 2. ChemDraw CDX, then CDXML.
 3. MOL, then SMILES offered as chemical formats.
-4. A PDF, then an SVG, that carries a ReShiki drawing. Office hands back ReShiki's own SVG or PDF but a PNG it drew itself, so these come before pictures.
-5. Plain text that imports as chemistry: MOL, SMILES, reaction SMILES, InChI, RXN, CDXML or ReShiki clipboard JSON.
-6. PNG, TIFF, JPEG, then WebP pictures. A PNG that carries a ReShiki drawing pastes as that editable drawing.
-7. Other plain text, PDF or SVG use the usual error messages if nothing can be pasted.
+4. An Office selection containing the original figures, then an Office SVG or EMF with a drawing.
+5. A PDF or SVG that carries a ReShiki drawing. These come before a PNG that another app may have redrawn.
+6. On macOS, a local file copied from Finder.
+7. Plain text that imports as chemistry, including MOL, SMILES, reaction SMILES, InChI, RXN, CDXML or ReShiki clipboard JSON.
+8. PNG, TIFF, JPEG and WebP pictures. A PNG carrying a drawing restores its editable objects.
 
 On Windows, drawings embedded in Office objects are tried first. If a format fails,
 Paste tries the next one. After an editable drawing fails, it skips SMILES,
@@ -113,11 +114,36 @@ Clipboard PNG, PDF and SVG figures have transparent backgrounds unless you choos
 
 Dark editable ChemDraw copies use white bonds and labels without a background rectangle. Pasting between ReShiki drawings adds no page background; Ink and palette colors follow the receiving drawing's canvas and theme, and custom colors stay exact. **Settings → Appearance → Interface** affects only the app controls; it never changes clipboard output.
 
-macOS retains its existing native drawing/CDX and PDF/PNG/SVG clipboard representations. Mac Office does not provide this Windows OLE activation workflow. Keep the `.rsk` original, edit it in ReShiki and replace the Office figure. A plain pasted picture cannot restore native atoms and bonds, but a ReShiki PNG that an app hands back unchanged restores the drawing; see [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture).
+### Edit a figure from Word or PowerPoint on a Mac
+
+1. Leave **Put the editable drawing in pictures** on in **Settings → Copy & export**. Copy the drawing from ReShiki and paste it into the document or slide.
+2. To revise it, select the entire picture in Office and press **Cmd+C**. Switch to ReShiki and press **Cmd+V**. Select an atom to check that the drawing came back.
+3. Edit the drawing, copy it again and replace the picture in Office.
+
+This works when Office retains the drawing inside the picture. We verified one figure in both Word and PowerPoint, immediately and after saving and reopening the file. Keep the original `.rsk` too. Compressing or converting a picture can remove its drawing. **Paste picture** explicitly inserts the preview.
+
+ReShiki can restore several figures from one Office selection. On a Mac, the reader restored all three copies of a figure at their positions on a PowerPoint slide, even after the deck was saved and reopened. When Office supplies no positions, ReShiki lays the figures side by side. One Undo removes the batch. On macOS, Paste also reads multiple clipboard items. The status message reports any items it skipped.
+
+Mac Office uses picture replacement for this workflow. For compound numbers in Windows objects, Word add-in drawings or editable PNG and SVG pictures, [select the saved Office file in ReShiki](typography.md#number-figures-in-office-files). See also [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture).
 
 Editable external exchange uses the supported binary CDX/CDXML subset. It covers tested molecules, formal charges, isotopes, tetrahedral and double-bond stereo, bond/label colors, styled text, supported arrows, graphics, embedded raster pictures and nested groups. Some scientific symbols and orbitals become editable vector paths rather than retaining their original preset type. If the receiving editor asks which document settings to use, preserving the copied settings retains the source appearance.
 
 MOL text copied from a chat or web page imports even when the copy drops leading spaces from its lines. A structurally valid drawing can be pasted even if chemical validation fails; its atoms, bonds and supplied charges are preserved, with a review notice and no molecular properties.
+
+### Copy a figure back from LibreOffice Impress on Linux
+
+Select the pictures on the slide, press **Ctrl+C**, then press **Ctrl+V** in ReShiki.
+When Impress keeps the original figures in its drawing format, ReShiki restores
+each editable drawing once, at its position relative to the others. A plain
+picture in the same selection stays a picture. One Undo removes the batch.
+
+Impress can keep a complete original behind a cropped picture. ReShiki uses
+the selection's preview when a frame is cropped, mirrored or rotated, or
+when the selection includes a shape it can't restore. Choose **Import → Paste
+picture** to request the preview yourself.
+
+Copying a picture back from Keynote, Pages or Google Slides remains unverified.
+Keep the original `.rsk` for editing.
 
 ## Editable ligand copying
 
@@ -125,7 +151,9 @@ Use ordinary **Cmd/Ctrl+C** and **Cmd/Ctrl+V** in both directions. Cp and arene 
 
 The shortcut gallery is supplied as editable CDX on the clipboard even when its high-resolution PNG would be too large. Keep the `.rsk` original for complete projection depth and ReShiki-specific editing metadata.
 
-When a receiving editor returns R/X as query nicknames, ReShiki imports them as uninterpreted atom text with a notice. Import skips molecular properties and discards query semantics. A later `reshiki --cli analyze` can still report a formula such as `CH3*` and a mass for the placeholder structure. Resolve the labels before using those results. Other unsupported query types remain rejected. NO2/N3 group definitions retain their formal charges through the tested return copy. [Before/after captures and return-paste verification](changes/shortcut-help.md#editable-cp-and-arene-round-trips).
+When you open or paste a ChemDraw drawing, ReShiki keeps `R`, numbered labels such as `R1`, `X`, `Q`, `M` and `MH` as editable text on the original bonds. A warning explains that the query meaning is lost and molecular properties are unavailable. Save as `.rsk` to keep the labels. A query nickname with a conflicting element, charge, isotope, hydrogen count or radical still stops the import.
+
+NO2/N3 group definitions retain their formal charges through the tested return copy. [Before/after captures and return-paste verification](changes/shortcut-help.md#editable-cp-and-arene-round-trips).
 
 Styled metal contacts are also retained when chemical normalization would otherwise turn their single bonds into coordinate bonds with incompatible wedge styles. That import keeps the supplied drawing, reports that coordination assignments need review, and withholds molecular properties.
 
@@ -135,7 +163,9 @@ Styled metal contacts are also retained when chemical normalization would otherw
 | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | Cp/arene perspective, aromatic ellipse and attachment targets           | Preserved in the tested desktop round trip.                                                               |
 | Hidden ±1 charge on an aromatic carbon without other marks              | Retained as an invisible attached symbol.                                                                 |
-| Other hidden charge labels                                              | Shown in the external copy; charge values are retained.                                                   |
+| Numbered square-planar, trigonal-bipyramidal and octahedral assignments | The native drawing keeps the assignment. External CDX omits it and reports a warning.                     |
+| Hidden charges on a metal and its dative donors without other marks     | Retained as invisible attached symbols, including in ferrocene and Fe(acac)₃.                             |
+| Other unsupported hidden charge labels                                  | Shown in the external copy with their original charge values.                                             |
 | R/X and other variable text                                             | Kept as an uninterpreted atom label; variable/query semantics are omitted.                                |
 | ChemDraw 26 groups with numbered attachment points, such as SiMe₃       | Pasted or opened as editable structures; each numbered attachment point becomes an ordinary bond.         |
 | Partial inner-ring curves                                               | Omitted; the underlying bond orders remain.                                                               |
@@ -186,7 +216,7 @@ Text fields, such as the font box, Help search, the Import boxes, captions and p
 - External editable exchange retains pictures as separate objects alongside chemistry, with physical bounds, rotation, transparency and groups. Reflections are stored in the picture pixels without resampling. Embedded vector/OLE-only pictures remain unsupported. [Formats and limits](pictures.md).
 - Binary exchange shares the documented CDXML restrictions. Query/reaction predicates, unsupported objects and polymer semantics are not supported; enhanced stereo groups travel as `EnhancedStereoType`/`EnhancedStereoGroupNum`. External text metrics can differ. Binary paragraph line spacing is rounded to whole points; native documents and image exports retain their own precision.
 - If external editable export is unavailable, Copy still provides the native ReShiki drawing, available images and a sized raster CDX picture, with a visible notice. Other drawing editors receive the picture; ReShiki recovers the editable original. Image representations that fail to render are also reported.
-- The binary codec accepts up to 16 MB. Native integration limits all representations to 64 MB combined. Windows raster previews are bounded to 16 million pixels and 8192 pixels per side, so decoded Office previews and Copy Image bitmaps fit the 64 MB limit. An editable Copy leaves out its bitmap when the bitmap would not fit. macOS keeps the copy resolution, with a raster limit of 80 million pixels. Drawings with large embedded pictures or other encoded representations can still exceed the combined clipboard limit; file export remains available. The drawing inside each clipboard PNG, SVG and PDF counts toward this limit, so a drawing larger than 2 MB compressed is left out of the pictures, with a notice; desktop Copy still carries it for ReShiki. With editable pictures enabled, browser Copy can still carry it in public HTML.
+- The binary codec accepts up to 16 MB. Native integration limits all representations to 64 MB combined. Windows raster previews are bounded to 16 million pixels and 8192 pixels per side, so decoded Office previews and Copy Image bitmaps fit the 64 MB limit. An editable Copy leaves out its bitmap when the bitmap would not fit. macOS keeps the copy resolution, with a raster limit of 80 million pixels. Drawings with large embedded pictures or other encoded representations can still exceed the combined clipboard limit; file export remains available. The drawing inside each clipboard PNG, SVG, PDF and Windows EMF counts toward this limit, so a drawing larger than 2 MB compressed is left out of the pictures, with a notice; desktop Copy still carries it for ReShiki. With editable pictures enabled, browser Copy can still carry it in public HTML.
 - Linux supports native drawings, explicit chemical formats, images and text through X11 or the focused Wayland window's standard clipboard connection. Keep ReShiki focused until Copy finishes; loss of focus or an unconfirmed write leaves a Cut's source intact. Wayland clipboard data remains available while ReShiki owns the selection; persistence after exit depends on the desktop clipboard manager. X11 uses a persistent owner process until another copy replaces it. Windows Copy Image supplies CF_DIB alongside PNG, PDF and SVG. ReShiki's own OLE objects are read as native documents; supported ChemDraw CDX can also be read from a foreign object's bounded root `CONTENTS` stream. Foreign objects are not activated, and other embedded formats remain unsupported. See the [Windows guide](windows.md).
 - CDX files open like CDXML, and **Export → Structure** writes them, as does **Save as…** in the desktop app; see [Use ReShiki drawings in an ELN](eln.md). Browsers cannot put CDX on the clipboard.
 

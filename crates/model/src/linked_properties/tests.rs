@@ -331,6 +331,42 @@ fn merging_into_another_atom_keeps_the_caption() {
 }
 
 #[test]
+fn equal_split_follows_the_first_original_atom_even_after_reordering() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("O", Point::new(42., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    toggle(
+        &mut doc,
+        &[a, b],
+        Property::Formula,
+        TextFormat::default(),
+        false,
+    )
+    .unwrap();
+    let other = phenol(&mut doc, 320.);
+    toggle(
+        &mut doc,
+        &other,
+        Property::Formula,
+        TextFormat::default(),
+        false,
+    )
+    .unwrap();
+    let before = doc.clone();
+    let mut history = History::default();
+    edit(&mut doc, &mut history, |doc| {
+        doc.atoms.swap(0, 1);
+        doc.bonds.retain(|bond| bond.a != a);
+    });
+    assert_eq!(doc.property_captions[0].atoms, [a]);
+    assert_eq!(text(&doc), "Formula: CH4");
+    assert_eq!(doc.annotations[1], before.annotations[1]);
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+}
+
+#[test]
 fn a_split_molecule_keeps_its_caption_on_the_largest_piece() {
     let mut doc = Document::default();
     let atoms = phenol(&mut doc, 0.);
@@ -1042,4 +1078,97 @@ fn show_adds_formula_and_masses_once_in_panel_order() {
     let shown = doc.clone();
     show(&mut doc, &atoms, &masses, TextFormat::default(), false).unwrap();
     assert_eq!(doc, shown);
+}
+
+#[test]
+fn preview_follows_partial_moves_and_rewraps_an_explicitly_moved_name() {
+    let (mut before, first) = shown_doc(&[Property::Formula], false);
+    let second = phenol(&mut before, 400.);
+    let third = phenol(&mut before, 1200.);
+    rename(
+        &mut before,
+        &second,
+        "2-(acetyloxy)benzoic acid",
+        TextFormat::default(),
+        false,
+    )
+    .unwrap();
+    toggle(
+        &mut before,
+        &third,
+        Property::Weight,
+        TextFormat::default(),
+        false,
+    )
+    .unwrap();
+    let first_id = before.annotations[0].id;
+    let second_id = before.annotations[1].id;
+    before.translate(&[first_id], 8., 16.);
+    let mut preview = before.clone();
+    preview.translate(&[first[6]], 31., 60.);
+    preview.translate(&[second[6]], 380., 0.);
+    preview.translate(&[second_id], 15., 22.);
+    let mut committed = preview.clone();
+    reconcile(&mut committed, &before);
+    preview_layout(&mut preview, &before);
+    assert_eq!(preview.annotations, committed.annotations);
+    assert_ne!(
+        preview.annotations[0].position,
+        before.annotations[0].position
+    );
+    assert_ne!(
+        preview.annotations[1].format.width_pt,
+        before.annotations[1].format.width_pt
+    );
+    assert_eq!(preview.annotations[2], before.annotations[2]);
+}
+
+#[test]
+fn preview_follows_a_shared_model_frame_for_each_caption() {
+    use crate::models3d::{self, Display, ForceField, Model3d, Placed};
+    let mut before = Document::default();
+    let a = before.add_atom("C", Point::new(0., 0.));
+    let b = before.add_atom("C", Point::new(80., 0.));
+    let mut model = Model3d::new(
+        &before,
+        vec![
+            Placed {
+                id: a,
+                xyz: [0.; 3],
+            },
+            Placed {
+                id: b,
+                xyz: [3., 0., 0.],
+            },
+        ],
+        vec![],
+        ForceField::default(),
+    );
+    model.display = Display::Both;
+    model.offset = Point::new(0., 200.);
+    before.models.push(model);
+    for id in [a, b] {
+        toggle(
+            &mut before,
+            &[id],
+            Property::Formula,
+            TextFormat::default(),
+            false,
+        )
+        .unwrap();
+    }
+    let mut preview = before.clone();
+    models3d::translate(&mut preview, &[a], Point::new(0., 45.));
+    preview_layout(&mut preview, &before);
+    for (i, id) in [a, b].into_iter().enumerate() {
+        let from = anchor(&before, &[id]).unwrap();
+        let to = anchor(&preview, &[id]).unwrap();
+        assert!((to.y - from.y - 45.).abs() < 0.001);
+        assert_eq!(
+            preview.annotations[i].position,
+            before.annotations[i]
+                .position
+                .offset(to.x - from.x, to.y - from.y)
+        );
+    }
 }

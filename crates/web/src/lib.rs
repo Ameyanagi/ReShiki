@@ -221,7 +221,8 @@ pub async fn smiles(data: Vec<u8>, format: String) -> Result<String, Error> {
     text(formats::write(doc, "smiles").await.map_err(failed)?)
 }
 
-/// The standard InChI of `data` read as `format`.
+/// Standard InChI for ordinary structures, or nonstandard InChI for one
+/// representable racemic (AND) or relative (OR) stereo group.
 #[wasm_bindgen]
 pub async fn inchi(data: Vec<u8>, format: String) -> Result<String, Error> {
     let doc = document(data, &format).await?;
@@ -298,6 +299,19 @@ pub fn open_scene(data: Vec<u8>, format: &str, result: Option<u32>) -> Result<Sc
     .map_err(problem)
 }
 
+/// Open matching XYZ and CLI orbital results in geometry order. On paths
+/// the reference frame defines the orbital names and phase.
+#[wasm_bindgen(js_name = openOrbitals)]
+pub fn open_orbitals(
+    xyz: &[u8],
+    calculations: &[u8],
+    reference: Option<u32>,
+) -> Result<Scene, Error> {
+    orbital_scene::Scene::open_orbitals(xyz, calculations, reference.map(|r| r as usize))
+        .map(Scene)
+        .map_err(problem)
+}
+
 #[wasm_bindgen]
 impl Scene {
     /// [`orbital_scene::Info`] as JSON.
@@ -317,6 +331,14 @@ impl Scene {
         let view: orbital_scene::View =
             serde_json::from_str(view).map_err(|e| invalid(e.to_string()))?;
         self.0.render(&view).map_err(problem)
+    }
+
+    /// A full-resolution PNG of the same view. Keep the SVG in this worker.
+    pub fn png(&mut self, view: &str, side: u32) -> Result<Vec<u8>, Error> {
+        if side == 0 || u64::from(side).pow(2) > EXPORT_PNG_PIXELS {
+            return Err(invalid("Scene size must be 1 to 4000 pixels".into()));
+        }
+        preview::scene_png(self.render(view)?, side).map_err(failed)
     }
 
     /// Build a path's next orbital sample, up to `ahead` samples past the

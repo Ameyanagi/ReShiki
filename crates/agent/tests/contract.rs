@@ -11,8 +11,8 @@ use reshiki_agent::{
     ops::{
         budget::{Budgets, RenderBudget},
         calculate::{
-            CalcFuture, CalcRequest, CalcTask, CalcValue, Calculated, Calculations, Engine,
-            EngineIdentity,
+            CalcFuture, CalcRequest, CalcTask, CalcValue, Calculated, Calculations, DrawingTools,
+            Engine, EngineIdentity, orbitals, scheme,
         },
         catalog::{
             ATTACH_RESULTS, ATTACH_SPECS, BASE_SPECS, RESULTS, SPECS, catalog_json, decode_check,
@@ -23,7 +23,9 @@ use reshiki_agent::{
         host::{Call, ToolHost},
         inspect::MAX_TEXT_CHARS,
         naming::{self, Naming, NamingFuture},
+        policy::Access,
         progress::{Monotonic, Progress},
+        store::Req,
         wire::{Principal, RequestId},
     },
     tool_spec::{ToolSpec, valid_name},
@@ -634,6 +636,8 @@ struct FakeCalculations {
 #[derive(Default)]
 struct Stall {
     started: tokio::sync::Notify,
+    finish_scheme: tokio::sync::Notify,
+    timeout: bool,
     dropped: AtomicBool,
     /// Lets the stalled host's work thread end, dropping the call's hold.
     released: AtomicBool,
@@ -648,6 +652,50 @@ impl Drop for DropFlag {
 }
 
 impl Calculations for FakeCalculations {
+    fn drawing_tools(&self) -> Option<DrawingTools> {
+        let stall = self.stall.clone();
+        let scheme: scheme::Hook = Arc::new(move |request, _| {
+            let stall = stall.clone();
+            Box::pin(async move {
+                let _hold = request.hold;
+                assert!(
+                    request.deadline.unwrap() > Instant::now() + Budgets::default().op_deadline
+                );
+                if let Some(stall) = stall {
+                    let _flag = DropFlag(stall.clone());
+                    stall.started.notify_one();
+                    if stall.timeout {
+                        return Err(reshiki_agent::ops::calculate::DEADLINE_EXCEEDED.to_owned());
+                    }
+                    stall.finish_scheme.notified().await;
+                }
+                let mut document = (*request.document).clone();
+                document.add_atom("C", Default::default());
+                Ok(scheme::Output {
+                    document,
+                    complete: request.barriers != Some(true),
+                    summary: json!({
+                        "arrows": request.arrows.iter().map(u64::to_string).collect::<Vec<_>>(),
+                        "accepted": request.accept_proposed,
+                    }),
+                })
+            })
+        });
+        let path_orbitals: orbitals::Hook = Arc::new(|request, _| {
+            Box::pin(async move {
+                Ok(orbitals::Output {
+                    result: request.result.unwrap_or(0),
+                    report: json!({"atoms":request.document.atoms.len(),"ibos":{"tracks":[]}}),
+                    warnings: vec!["test warning".into()],
+                })
+            })
+        });
+        Some(DrawingTools {
+            scheme,
+            path_orbitals,
+        })
+    }
+
     fn engine(&self) -> Engine {
         Engine {
             name: "axtb".into(),
@@ -741,7 +789,7 @@ async fn calculate_is_hidden_without_a_hook_and_reports_progress_with_one() {
 
     let host = host.with_calculations(Arc::new(FakeCalculations { stall: None }));
     assert_eq!(host.catalog().len(), SPECS.len());
-    assert_eq!(host.catalog().last().unwrap().name, "calculate");
+    assert_eq!(host.catalog().last().unwrap().name, "path_orbitals");
     let events = Arc::new(Mutex::new(Vec::new()));
     let result = host
         .call(call(Some(Arc::new({
@@ -757,6 +805,218 @@ async fn calculate_is_hidden_without_a_hook_and_reports_progress_with_one() {
         json!([{"message":"test warning"}])
     );
     assert_eq!(events.lock().unwrap()[0].completed, 1.0);
+}
+
+#[test]
+fn path_orbitals_reads_only_a_document_and_optional_zero_based_result() {
+    let tool = "path_orbitals";
+    assert!(spec(tool).hints.unwrap().read_only);
+    decode_check(tool, json!({"document":"d1","result":null})).unwrap();
+    decode_check(tool, json!({"document":"d1","result":0})).unwrap();
+    for invalid in [
+        json!({"document":"d1","result":-1}),
+        json!({"document":"d1","result":"1"}),
+        json!({"document":"d1","place_arrows":true}),
+        json!({"path":"someone-else.rsk"}),
+    ] {
+        assert!(decode_check(tool, invalid).is_err());
+    }
+}
+
+#[test]
+fn calculate_scheme_decoder_and_schema_bound_the_work() {
+    let schema = (spec("calculate_scheme").input_schema)();
+    let valid = json!({
+        "document":"doc","base_revision":"0","arrows":["9007199254740993"],
+        "barriers":true,"free_energy":null,"accept_proposed":null,
+        "images":24,"threads":64,"idempotency_key":null,
+    });
+    assert!(json_schema::validate(&schema, &valid).is_empty());
+    decode_check("calculate_scheme", valid.clone()).unwrap();
+    for (field, value) in [
+        ("base_revision", Value::Null),
+        ("arrows", json!([1])),
+        ("images", json!(9)),
+        ("images", json!(25)),
+        ("threads", json!(0)),
+        ("threads", json!(65)),
+        ("path", json!("output.rsk")),
+        ("accept_proposed", json!("yes")),
+    ] {
+        let mut args = valid.clone();
+        args[field] = value;
+        assert!(!json_schema::validate(&schema, &args).is_empty(), "{field}");
+        assert!(decode_check("calculate_scheme", args).is_err(), "{field}");
+    }
+    assert!(
+        decode_check(
+            "calculate_scheme",
+            json!({
+                "document":"doc","base_revision":"0","arrows":["1","1"]
+            })
+        )
+        .is_err()
+    );
+}
+
+fn scheme_call(arguments: Value) -> Call {
+    Call {
+        principal: Principal::local(),
+        request: RequestId::Int(42),
+        tool: "calculate_scheme".into(),
+        arguments,
+        progress: None,
+    }
+}
+
+#[tokio::test]
+async fn calculate_scheme_replays_a_partial_profile_and_undoes_once() {
+    use reshiki_model::{
+        arrows::Preset,
+        document::{Arrow, Document, Point},
+    };
+    let host = HeadlessHost::new("contract-test", Budgets::default())
+        .with_calculations(Arc::new(FakeCalculations { stall: None }));
+    let req = Req::detached(Principal::local(), Access::Edit);
+    let mut drawing = Document::default();
+    drawing.arrows.push(Arrow::new(
+        7,
+        Point::new(40., 0.),
+        Point::new(100., 0.),
+        Preset::Forward,
+        Default::default(),
+    ));
+    let handle = host.store().create(&req, drawing.clone()).unwrap().handle;
+    let mut args = json!({"document":handle,"base_revision":"0","arrows":["8"],
+        "barriers":true,"idempotency_key":"profile"});
+    let missing = host.call(scheme_call(args.clone())).await.unwrap();
+    assert_eq!(missing.value["error"]["code"], "unknown_object");
+    args["arrows"] = json!(["7"]);
+    let result = successful_result(&host, "calculate_scheme", args.clone()).await;
+    assert_eq!(result["value"]["recorded"], true);
+    assert_eq!(result["value"]["revision"], "1");
+    assert_eq!(result["value"]["complete"], false);
+    assert_eq!(
+        result["value"]["summary"],
+        json!({"arrows":["7"],"accepted":false})
+    );
+    assert!(!result["warnings"].as_array().unwrap().is_empty());
+    assert_eq!(
+        successful_result(&host, "calculate_scheme", args.clone()).await,
+        result
+    );
+    args["accept_proposed"] = json!(true);
+    let reused = host.call(scheme_call(args)).await.unwrap();
+    assert_eq!(reused.value["error"]["code"], "invalid_arguments");
+    successful_result(
+        &host,
+        "apply",
+        json!({"document":handle,"base_revision":"1","edit":"undo"}),
+    )
+    .await;
+    assert_eq!(*host.store().snapshot(&req, &handle).unwrap().doc, drawing);
+}
+
+#[tokio::test]
+async fn calculate_scheme_output_budget_rejects_before_commit() {
+    let host = HeadlessHost::new(
+        "contract-test",
+        Budgets {
+            max_output_bytes: 1,
+            ..Budgets::default()
+        },
+    )
+    .with_calculations(Arc::new(FakeCalculations { stall: None }));
+    let req = Req::detached(Principal::local(), Access::Edit);
+    let handle = host
+        .store()
+        .create(&req, Default::default())
+        .unwrap()
+        .handle;
+    let result = host
+        .call(scheme_call(json!({"document":handle,"base_revision":"0"})))
+        .await
+        .unwrap();
+    assert_eq!(result.value["error"]["code"], "budget");
+    assert_eq!(host.store().snapshot(&req, &handle).unwrap().revision.0, 0);
+}
+
+#[tokio::test]
+async fn calculate_scheme_reports_a_worker_deadline_without_committing() {
+    let stall = Arc::new(Stall {
+        timeout: true,
+        ..Default::default()
+    });
+    let host = HeadlessHost::new("contract-test", Budgets::default())
+        .with_calculations(Arc::new(FakeCalculations { stall: Some(stall) }));
+    let req = Req::detached(Principal::local(), Access::Edit);
+    let handle = host
+        .store()
+        .create(&req, Default::default())
+        .unwrap()
+        .handle;
+    let result = host
+        .call(scheme_call(json!({"document":handle, "base_revision":"0"})))
+        .await
+        .unwrap();
+    assert_eq!(result.value["error"]["code"], "timeout");
+    assert_eq!(
+        result.value["error"]["message"],
+        reshiki_agent::ops::calculate::DEADLINE_EXCEEDED
+    );
+    assert_eq!(host.store().snapshot(&req, &handle).unwrap().revision.0, 0);
+}
+
+#[tokio::test]
+async fn calculate_scheme_cancellation_and_concurrent_edits_discard_the_result() {
+    for cancel in [true, false] {
+        let stall = Arc::new(Stall::default());
+        let host = Arc::new(
+            HeadlessHost::new("contract-test", Budgets::default()).with_calculations(Arc::new(
+                FakeCalculations {
+                    stall: Some(stall.clone()),
+                },
+            )),
+        );
+        let req = Req::detached(Principal::local(), Access::Edit);
+        let mut drawing = reshiki_model::document::Document::default();
+        drawing.add_atom("O", Default::default());
+        let handle = host.store().create(&req, drawing).unwrap().handle;
+        let call = scheme_call(json!({"document":handle,"base_revision":"0"}));
+        let job = tokio::spawn({
+            let host = host.clone();
+            async move { host.call(call).await }
+        });
+        let bound = Duration::from_secs(10);
+        tokio::time::timeout(bound, stall.started.notified())
+            .await
+            .unwrap();
+        if cancel {
+            host.cancel(&Principal::local(), &RequestId::Int(42));
+        } else {
+            successful_result(
+                &host,
+                "apply",
+                json!({
+                    "document":handle,"edit":"delete","ids":["1"],"base_revision":"0"
+                }),
+            )
+            .await;
+            stall.finish_scheme.notify_one();
+        }
+        let result = tokio::time::timeout(bound, job).await.unwrap().unwrap();
+        let snapshot = host.store().snapshot(&req, &handle).unwrap();
+        if cancel {
+            assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+            assert_eq!(snapshot.revision.0, 0);
+            assert_eq!(snapshot.doc.atoms.len(), 1);
+        } else {
+            assert_eq!(result.unwrap().value["error"]["code"], "stale");
+            assert_eq!(snapshot.revision.0, 1);
+            assert!(snapshot.doc.atoms.is_empty());
+        }
+        assert!(stall.dropped.load(Ordering::SeqCst));
+    }
 }
 
 #[tokio::test]
@@ -1021,6 +1281,14 @@ async fn documented_result_keys_match_successful_operations() {
                 "text": GAUSSIAN_OUTPUT, "file_name": "H2O_gau_vib.out", "path": null, "job": null,
             }),
             "calculate" => calculate_args(),
+            "path_orbitals" => {
+                let created = successful_result(&host, "document_new", json!({})).await;
+                json!({"document": created["value"]["document"], "result": null})
+            }
+            "calculate_scheme" => {
+                let created = successful_result(&host, "document_new", json!({})).await;
+                json!({"document": created["value"]["document"], "base_revision": created["value"]["revision"]})
+            }
             "convert" => json!({
                 "input": {
                     "format": "rsk",
@@ -1296,7 +1564,7 @@ enum Effect {
 }
 
 /// Every operation tool's effect class.
-const EFFECTS: [(&str, Effect); 21] = [
+const EFFECTS: [(&str, Effect); 23] = [
     ("info", Effect::ReadOnly),
     ("convert", Effect::ReadOnly),
     ("name", Effect::ReadOnly),
@@ -1310,6 +1578,8 @@ const EFFECTS: [(&str, Effect); 21] = [
     ("export_input", Effect::ReadOnly),
     ("read_output", Effect::ReadOnly),
     ("calculate", Effect::ReadOnly),
+    ("calculate_scheme", Effect::Destructive),
+    ("path_orbitals", Effect::ReadOnly),
     ("document_new", Effect::Additive),
     ("import", Effect::Additive),
     ("compose", Effect::Additive),

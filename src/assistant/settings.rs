@@ -94,20 +94,53 @@ pub fn default_model(models: &[Model]) -> Option<&Model> {
         .or_else(|| models.iter().find(|m| m.is_default))
         .or_else(|| latest(models))
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub auto_apply: bool,
     pub model: Option<String>,
     pub efforts: BTreeMap<String, String>,
     pub tiers: BTreeMap<String, String>,
+    pub local: bool,
+    pub local_url: String,
+    pub local_model: Option<String>,
 }
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            auto_apply: false,
+            model: None,
+            efforts: BTreeMap::new(),
+            tiers: BTreeMap::new(),
+            local: false,
+            local_url: "http://127.0.0.1:1234/v1".into(),
+            local_model: None,
+        }
+    }
+}
+
 impl Preferences {
+    pub fn chosen_model(&self) -> Option<&str> {
+        if self.local {
+            self.local_model.as_deref()
+        } else {
+            self.model.as_deref()
+        }
+    }
+
     pub fn resolve<'a>(&self, models: &'a [Model]) -> Result<&'a Model, String> {
-        match &self.model {
-            Some(id) => models.iter().find(|m| &m.id == id).ok_or_else(|| {
+        match self.chosen_model() {
+            Some(id) => models.iter().find(|m| m.id == id).ok_or_else(|| {
                 format!("{id} is no longer available. Choose a model or use Default.")
             }),
+            None if self.local => models
+                .iter()
+                .find(|m| m.is_default)
+                .or_else(|| models.first())
+                .ok_or_else(|| {
+                    "The local server has no models. Load a model and reconnect.".into()
+                }),
             None => default_model(models)
                 .ok_or_else(|| "No available models. Reconnect to Codex.".into()),
         }

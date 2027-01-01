@@ -116,3 +116,92 @@ async fn changed_status_stays_accurate_when_properties_arrive_and_preserves_newe
     assert_eq!(app.property_analysis().unwrap().formula, "C4H9NO");
     assert_eq!(app.status, "Newer feedback");
 }
+
+#[tokio::test]
+async fn drawn_properties_fallback_keeps_generic_deferral_and_valence_reason() {
+    use iced::futures::StreamExt;
+    use reshiki::engine::LocalEngine;
+
+    async fn settle_properties(app: &mut App) {
+        let task = app.update(Message::InspectorAction(Action::RefreshProperties));
+        let mut outputs = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = outputs.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+    }
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.engine = LocalEngine::in_process();
+    let generic = ethane(&mut app, 0.);
+    app.tab.doc = reshiki::atom_text::apply(
+        &app.tab.doc,
+        generic[0],
+        "[Cl,Br,I]",
+        reshiki::atom_text::Mode::Auto,
+    )
+    .unwrap();
+    let central = app.tab.doc.add_atom("C", Point::new(200., 0.));
+    let mut invalid = vec![central];
+    for i in 0..5 {
+        let angle = std::f32::consts::TAU * i as f32 / 5.;
+        let id = app
+            .tab
+            .doc
+            .add_atom("F", Point::new(200. + angle.cos() * 42., angle.sin() * 42.));
+        app.tab.doc.add_bond(central, id, 1, "plain");
+        invalid.push(id);
+    }
+    let ordinary = ethane(&mut app, 400.);
+    let source = app.tab.doc.clone();
+
+    // Generic choices in the whole drawing remain deferred and never fall back to drawn-only.
+    let whole_key = app.property_request_key();
+    settle_properties(&mut app).await;
+    assert!(app.property_analysis().is_none());
+    assert!(app.drawn_properties(&whole_key).is_none());
+    let generic_error = app
+        .property_result(&whole_key)
+        .unwrap()
+        .as_ref()
+        .unwrap_err();
+    assert_eq!(
+        deferred_generic_properties(generic_error),
+        Some(GENERIC_PROPERTIES)
+    );
+    assert_eq!(app.property_summary(), "Whole drawing · Unavailable");
+
+    // Selecting the pentavalent CF5 gives drawn-only properties with its valence reason.
+    app.tab.selected = invalid;
+    let invalid_key = app.property_request_key();
+    settle_properties(&mut app).await;
+    assert!(app.property_analysis().is_none());
+    let drawn = app.drawn_properties(&invalid_key).unwrap();
+    assert_eq!(drawn.formula, "CF5");
+    assert_eq!(drawn.display_formula, "CF₅");
+    assert!(
+        drawn.reason.to_ascii_lowercase().contains("valence"),
+        "{}",
+        drawn.reason
+    );
+    assert_eq!(deferred_generic_properties(&drawn.reason), None);
+    assert!(app.property_summary().contains("Selection · CF₅ · "));
+    assert!(app.property_summary().contains("Drawn atoms only"));
+
+    // Selecting the ordinary ethane still produces a complete validated analysis.
+    app.tab.selected = ordinary.to_vec();
+    let ordinary_key = app.property_request_key();
+    settle_properties(&mut app).await;
+    let analysis = app.property_analysis().unwrap();
+    assert_eq!(
+        (analysis.formula.as_str(), analysis.smiles.as_str()),
+        ("C2H6", "CC")
+    );
+    assert!(app.drawn_properties(&ordinary_key).is_none());
+    assert!(app.property_summary().contains("Selection · C₂H₆ · "));
+    assert!(!app.property_summary().contains("Drawn atoms only"));
+    assert_eq!(app.tab.doc, source);
+    assert!(!app.tab.history.can_undo());
+}

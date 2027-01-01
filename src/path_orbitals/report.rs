@@ -28,6 +28,15 @@ impl View {
 /// view asks for them. The Symmetry and WH views label the path as the Symmetry view
 /// does: on the mirrors through its forming bonds at the saddle.
 pub fn plot(path: &IrcPath, forming: &[[usize; 2]], view: View) -> Option<(Plot, Option<String>)> {
+    plot_with_cancel(path, forming, view, || false)
+}
+
+fn plot_with_cancel(
+    path: &IrcPath,
+    forming: &[[usize; 2]],
+    view: View,
+    canceled: impl Fn() -> bool,
+) -> Option<(Plot, Option<String>)> {
     let mut plot = Plot::new(path)?;
     if view == View::Energy {
         return Some((plot, None));
@@ -37,7 +46,7 @@ pub fn plot(path: &IrcPath, forming: &[[usize; 2]], view: View) -> Option<(Plot,
         .map_err(str::to_owned)
         .and_then(|mirrors| {
             diagram
-                .label_path(path, &mirrors, forming, || false)
+                .label_path(path, &mirrors, forming, canceled)
                 .map_err(|e| e.to_string())
         });
     let off = match labels {
@@ -59,8 +68,23 @@ pub fn resolve(
     forming: &[[usize; 2]],
     requested: Option<View>,
 ) -> Option<(Plot, Option<String>, View)> {
+    resolve_with_cancel(path, forming, requested, || false)
+}
+
+/// Also stop an agent's symmetry calculation if its request ends while
+/// labelling cached orbitals. Cancellation must not select a fallback plot.
+pub fn resolve_with_cancel(
+    path: &IrcPath,
+    forming: &[[usize; 2]],
+    requested: Option<View>,
+    canceled: impl Fn() -> bool,
+) -> Option<(Plot, Option<String>, View)> {
     let view = requested.unwrap_or(View::Wh);
-    match plot(path, forming, view)? {
+    let result = plot_with_cancel(path, forming, view, &canceled)?;
+    if canceled() {
+        return None;
+    }
+    match result {
         (plot, None) => Some((plot, None, view)),
         (plot, off) if view == View::Symmetry => Some((plot, off, view)),
         (_, off) => Some((
@@ -71,18 +95,32 @@ pub fn resolve(
     }
 }
 
-/// `path-orbitals --svg`: the Path tab's Export of `shown` from a new document, so in
-/// the default drawing style, with the app's default export settings: outlined text,
-/// the canvas background, the editable drawing inside, 1200 dpi.
+/// The Path tab's SVG export with outlined text.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn svg(plot: &Plot, shown: figure::Shown) -> Result<Vec<u8>, String> {
+    export(plot, shown, "svg-office").await
+}
+
+/// The same diagram as the SVG, rasterized at the default 1200 dpi.
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn png(plot: &Plot, shown: figure::Shown) -> Result<Vec<u8>, String> {
+    export(plot, shown, "png").await
+}
+
+/// Use the default drawing style, canvas background and editable picture payload.
+#[cfg(not(target_arch = "wasm32"))]
+async fn export(
+    plot: &Plot,
+    shown: figure::Shown,
+    format: &'static str,
+) -> Result<Vec<u8>, String> {
     use crate::export::{Background, FILE_PIXELS, publication};
     let doc = figure::standalone(&crate::document::Document::default(), plot, shown);
     let engine = crate::engine::LocalEngine::in_process();
     publication(
         &engine,
         doc,
-        "svg-office",
+        format,
         false,
         true,
         Background::Canvas,
@@ -90,7 +128,7 @@ pub async fn svg(plot: &Plot, shown: figure::Shown) -> Result<Vec<u8>, String> {
         FILE_PIXELS,
     )
     .await
-    .map(|svg| svg.bytes)
+    .map(|figure| figure.bytes)
 }
 
 /// What the view shows: the WH view draws the correlation diagram; `light` promotes
@@ -403,4 +441,43 @@ fn verdict(verdict: &Verdict) -> Value {
         }),
         Verdict::Unknown { reason } => json!({"kind": "unknown", "reason": reason}),
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[tokio::test]
+async fn png_and_svg_embed_the_same_path_figure() {
+    use crate::qcdata::walsh::{OrbitalFrame, Spectrum, WalshDiagram};
+
+    let frames = [-1., 0., 1.]
+        .into_iter()
+        .enumerate()
+        .map(|(path_index, coordinate)| OrbitalFrame {
+            path_index,
+            coordinate,
+            basis: None,
+            channels: vec![Spectrum {
+                energies_hartree: vec![-0.25 + 0.02 * coordinate, 0.1 - 0.03 * coordinate],
+                occupations: vec![2., 0.],
+                shared_beta: vec![],
+                coefficients: vec![],
+            }],
+        })
+        .collect();
+    let plot = Plot {
+        diagram: Arc::new(WalshDiagram::new(frames)),
+        ts: 1,
+        span: (-1., 1.),
+        ends: ["R", "P"],
+        mirrors: vec![],
+        bond: None,
+        path_labels: None,
+    };
+    let view = shown(View::Energy, false);
+    let vector = svg(&plot, view).await.unwrap();
+    let raster = png(&plot, view).await.unwrap();
+    let reader = ::png::Decoder::new(raster.as_slice()).read_info().unwrap();
+    assert_eq!(reader.info().pixel_dims.unwrap().xppu, 47_244); // 1200 dpi
+    let drawing = crate::payload::read(&raster).unwrap().unwrap();
+    assert!(!drawing.graphics.is_empty() && !drawing.annotations.is_empty());
+    assert_eq!(drawing, crate::payload::read(&vector).unwrap().unwrap());
 }

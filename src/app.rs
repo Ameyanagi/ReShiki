@@ -26,13 +26,16 @@ macro_rules! message_from {
 
 mod abbreviations;
 mod accessibility;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub(crate) mod agent;
 pub(crate) mod animation;
 mod arcs;
 mod arrow_labels;
 mod arrows;
-#[cfg_attr(target_arch = "wasm32", path = "app/assistant_browser.rs")]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "desktop-lite"),
+    path = "app/assistant_browser.rs"
+)]
 mod assistant;
 mod atom_edits;
 mod atom_labels;
@@ -44,7 +47,10 @@ mod browser_fonts_tests;
 mod canvas_edit;
 mod cleanup;
 mod clipboard;
+mod color_editor;
+mod color_pick;
 mod color_popover;
+mod color_swatches;
 mod command_palette;
 mod context_menu;
 mod cycles;
@@ -68,9 +74,13 @@ mod files;
 pub(crate) mod icon_browser;
 #[cfg(target_os = "macos")]
 mod macos_files;
+#[cfg(any(target_os = "macos", test))]
+mod macos_menu;
 mod model_export;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_files::install_document_events;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_menu::install as install_menu_bar;
 mod compound_numbers;
 #[cfg(any(windows, target_os = "linux"))]
 mod desktop;
@@ -78,13 +88,15 @@ mod gates;
 mod generic;
 #[cfg(not(target_arch = "wasm32"))]
 mod gif_export;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 mod github;
 mod graphics;
 mod help;
 mod history;
 #[cfg(target_arch = "wasm32")]
 mod host;
+#[cfg(any(target_arch = "wasm32", test))]
+mod host_tabs;
 mod icons;
 mod import;
 mod inline_text;
@@ -92,6 +104,7 @@ mod inspector;
 mod inspector_pages;
 mod ir_figure;
 mod joining;
+mod key_object;
 mod keyboard_drawing;
 mod label_refresh;
 mod linked_properties;
@@ -119,6 +132,7 @@ mod pages;
 mod palettes;
 #[cfg(test)]
 mod performance;
+mod phone;
 mod pictures;
 mod piece_libraries;
 mod popover;
@@ -146,6 +160,7 @@ mod startup;
 mod status_style;
 mod stereo;
 mod studio3d;
+mod style_library;
 mod tabs;
 mod template_library;
 #[cfg(test)]
@@ -158,6 +173,7 @@ mod transaction_tests;
 mod typography;
 mod updates;
 mod view_settings;
+mod viewer;
 #[cfg(all(target_os = "linux", feature = "wayland-qa"))]
 mod wayland_qa;
 mod widgets;
@@ -166,9 +182,11 @@ mod windows_libreoffice_save;
 mod workspace;
 mod xtb;
 #[cfg(target_arch = "wasm32")]
-pub(crate) use files::Picked;
-#[cfg(target_arch = "wasm32")]
 pub(crate) use files::read_length;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use files::{Picked, check_unread_companions};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use host_tabs::Front;
 pub(crate) use shortcuts::keys as shortcut_keys;
 pub(crate) use workspace::text_width;
 #[cfg(test)]
@@ -198,6 +216,7 @@ pub enum InspectorTab {
     Pages,
     Abbreviations,
     Properties,
+    IsotopeEnvelope,
     /// Slow, model-based estimates that come with a report; NMR is its one
     /// section today. Instant calculated values stay in Properties.
     Predict,
@@ -212,8 +231,8 @@ pub enum InspectorTab {
     Export,
     /// A GitHub drawing's saves and commits.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", all(feature = "desktop-lite", not(test))),
+        expect(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Versions,
 }
@@ -226,17 +245,19 @@ pub enum Message {
     LinuxClipboardWindow(iced::window::Id),
     Accessibility(accessibility::Action),
     /// A request from an attached agent, or the user's answer about its access.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     Agent(agent::Action),
     ContextMenu(context_menu::Action),
     StyleMenu(color_popover::Action),
+    ColorStudio(color_popover::StudioAction),
     ObjectToolbar(object_toolbar::Action),
     InspectorAction(inspector::Action),
     NumericTransform(numeric_transforms::Action),
     Nmr(nmr::Action),
+    Phone(phone::Action),
     Updates(updates::Action),
     Star(star_prompt::Action),
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     GitHub(github::Action),
     Reaction(reactions::Action),
     Mapping(reaction_mapping::Action),
@@ -278,6 +299,7 @@ pub enum Message {
     ChainAtoms(String),
     ChainAngle(String),
     ApplyBondPreset(reshiki::bonds::BondPreset),
+    SetBondDative(bool),
     BondPosition(reshiki::bonds::DoublePosition),
     BondColor(String),
     ApplyBondColor,
@@ -319,8 +341,10 @@ pub enum Message {
     OpenScanExample(shortcut_examples::ScanExample),
     Viewport(iced::Size),
     ResizeInspector(f32),
+    CanvasInput((u64, u64), Edit),
     Canvas(Edit),
     Tool(Tool),
+    MsLabelThreshold(u8),
     Element(String),
     CaptionAction(iced::widget::text_editor::Action),
     TextStyle(reshiki::typography::StyleChange),
@@ -332,6 +356,9 @@ pub enum Message {
     /// Show Formula, Mol. Wt. and Exact Mass under a whole molecule.
     ShowMasses(Vec<u64>),
     NumberCompound(Vec<u64>),
+    CompoundLabels(compound_numbers::Action),
+    #[cfg(not(target_arch = "wasm32"))]
+    CompoundBatch(compound_numbers::batch::Action),
     RenumberCompounds,
     /// The decimal places of a mass line under a whole molecule.
     PropertyPlaces(Vec<u64>, reshiki::linked_properties::Property, u8),
@@ -349,6 +376,7 @@ pub enum Message {
     TextSpacing(f32),
     TextWidth(String),
     ApplyTextWidth,
+    TextBackground(typography::background::Action),
     Import,
     Example(&'static str),
     Cleanup(cleanup::Action),
@@ -485,6 +513,8 @@ pub enum Message {
     Opened(Option<(PathBuf, Result<Vec<u8>, String>)>),
     FilePrepared(files::Opened),
     #[cfg(not(target_arch = "wasm32"))]
+    Disk(files::watch::Event),
+    #[cfg(not(target_arch = "wasm32"))]
     Orca(files::orca::Action),
     Cube(cube::Action),
     OfficePrepared(crate::session::Binding, files::Opened),
@@ -495,6 +525,8 @@ pub enum Message {
     Host(crate::web::Request),
     #[cfg(target_os = "macos")]
     MacFiles(macos_files::Action),
+    #[cfg(any(target_os = "macos", test))]
+    MacMenu(Option<macos_menu::Command>),
     Tabs(tabs::Action),
     /// A task result for the drawing in this tab, which may no longer be in front.
     Tab(document_tab::TabId, Box<Message>),
@@ -546,7 +578,7 @@ enum Pending {
 
 pub struct App {
     accessibility: accessibility::State,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     agent: agent::State,
     /// A pointer gesture on the drawing, which agent edits wait for.
     canvas_pointer: canvas::Pointer,
@@ -555,11 +587,13 @@ pub struct App {
     tabs: tabs::State,
     context_menu: Option<context_menu::State>,
     style_menu: Option<color_popover::Menu>,
+    color_studio: color_popover::Studio,
     updates: updates::State,
     star: star_prompt::State,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     github: github::State,
     theme_library: theme_files::State,
+    style_library: style_library::State,
     palette: Option<palettes::Family>,
     toolbar: palettes::Memory,
     assistant: assistant::State,
@@ -620,6 +654,9 @@ pub struct App {
     help_open: bool,
     settings: settings_page::State,
     qc_export: Option<qc_export::Dialog>,
+    compound_labels: compound_numbers::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    compound_batch: compound_numbers::batch::State,
     #[cfg(not(target_arch = "wasm32"))]
     gif_export: Option<gif_export::Dialog>,
     profile_animation: Option<profile_animation::Session>,
@@ -627,6 +664,9 @@ pub struct App {
     #[cfg(test)]
     profile_reduced_motion: Option<bool>,
     cif_imports: std::collections::VecDeque<studio3d::cif::Dialog>,
+    // A detached substituent for this session, shared by the Studio tabs.
+    studio_group: Option<studio3d::GroupClipboard>,
+    studio_cluster: Option<studio3d::ClusterClipboard>,
     frames_import: Option<frames_import::Dialog>,
     cubes: cube::State,
     #[cfg(not(target_arch = "wasm32"))]
@@ -649,6 +689,13 @@ pub struct App {
     text_click: Option<(iced::time::Instant, u64)>,
     path_click: Option<(iced::time::Instant, (document_tab::TabId, u64, usize))>,
     shift_held: bool,
+    /// The drawing can be viewed, loaded and exported but not changed; see
+    /// viewer.rs.
+    read_only: bool,
+    /// The hosting page's interface brightness until the user chooses one,
+    /// never saved with the user's own Appearance setting.
+    host_dark: Option<bool>,
+    phone: phone::State,
 }
 /// How often drafts catch up with their drawings. A browser page can be
 /// reloaded or closed at any moment, and cannot write when it unloads, so it
@@ -675,8 +722,9 @@ fn window_size_event(event: &iced::window::Event) -> Option<Message> {
 }
 
 impl App {
+    /// 2D drawing mode, which ReShiki Lite never leaves on drawing tabs.
     fn drawing_focus(&self) -> bool {
-        self.appearance.drawing_focus && !self.active_is_studio3d()
+        (crate::branding::LITE || self.appearance.drawing_focus) && !self.active_is_studio3d()
     }
 
     fn show_tilt(&self) -> bool {
@@ -706,6 +754,7 @@ impl App {
 
     /// Starts a file epoch, dropping per-file work so late results are ignored and new work can start.
     pub(super) fn begin_file_epoch(&mut self) {
+        self.cancel_canvas_gesture();
         if self.tabs.temporary_depth == 0 {
             self.view_open = false;
             self.status_style_open = false;
@@ -714,9 +763,14 @@ impl App {
         self.cancel_engine_job();
         // A file import has no engine job, and its result for the old epoch is ignored.
         self.tab.busy = false;
-        #[cfg(not(target_arch = "wasm32"))]
+        self.tab.reading_files = 0;
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tab.disk = None;
+        }
         self.tab.xtb.esp = None;
         self.tab.xtb.esp_notes.clear();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -739,7 +793,20 @@ impl App {
     }
 
     pub fn with_startup(startup: crate::session::Arguments) -> (Self, Task<Message>) {
-        let recovery = if cfg!(test) {
+        Self::with_preferences(
+            startup,
+            crate::appearance::Settings::load(),
+            theme_files::State::load(),
+        )
+    }
+
+    fn with_preferences(
+        startup: crate::session::Arguments,
+        appearance: crate::appearance::Settings,
+        theme_library: theme_files::State,
+    ) -> (Self, Task<Message>) {
+        // A read-only editor has no work to keep, nor may it restore any.
+        let recovery = if cfg!(test) || startup.read_only {
             None
         } else {
             Recovery::standard().ok()
@@ -748,12 +815,14 @@ impl App {
         let recovery_root = recovery
             .as_ref()
             .and_then(|r| r.session.parent().map(PathBuf::from));
-        let appearance = crate::appearance::Settings::load();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         agent::install();
-        // Until Settings › Agents has its switch, the listener starts only
-        // when asked for.
-        #[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
+        // RESHIKI_ATTACH=1 opts in at startup; Settings › Agents turns the
+        // listener on and off at runtime. ReShiki Lite has no listener.
+        #[cfg(all(
+            any(windows, target_os = "macos", target_os = "linux"),
+            not(any(test, feature = "desktop-lite"))
+        ))]
         if std::env::var_os(crate::attach::ENABLE_VARIABLE).is_some_and(|value| value == "1")
             && let Err(error) = crate::attach::start("ReShiki")
         {
@@ -761,16 +830,17 @@ impl App {
         }
         let mut app = Self {
             accessibility: accessibility::State::default(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             agent: agent::State::default(),
             canvas_pointer: canvas::Pointer::default(),
             tab: DocumentTab::new(recovery, appearance.canvas_theme),
             tabs: tabs::State::new(recovery_root),
             updates: updates::State::new(),
             star: star_prompt::State::load(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             github: github::State::new(),
-            theme_library: theme_files::State::load(),
+            theme_library,
+            style_library: style_library::State::load(&appearance),
             palette: None,
             toolbar: palettes::Memory::default(),
             assistant: assistant::State::new(),
@@ -778,6 +848,7 @@ impl App {
             generic: Default::default(),
             context_menu: None,
             style_menu: None,
+            color_studio: Default::default(),
             tool: Tool::Select,
             element: "C".into(),
             printing: printing::State::default(),
@@ -823,7 +894,7 @@ impl App {
             recovered: Vec::new(),
             recovery_manager: recovery_manager::State::default(),
             exit: autosave::Exit::default(),
-            inspector_open: true,
+            inspector_open: !startup.read_only,
             inspector_preferred_width: workspace::INSPECTOR_WIDTH,
             inspector_tab: InspectorTab::Properties,
             inspector_pages: Default::default(),
@@ -832,6 +903,9 @@ impl App {
             help_open: false,
             settings: settings_page::State::default(),
             qc_export: None,
+            compound_labels: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            compound_batch: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             gif_export: None,
             profile_animation: None,
@@ -839,6 +913,8 @@ impl App {
             #[cfg(test)]
             profile_reduced_motion: Some(false),
             cif_imports: Default::default(),
+            studio_group: None,
+            studio_cluster: None,
             frames_import: None,
             cubes: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -847,7 +923,12 @@ impl App {
             xtb: xtb::Window::default(),
             help: help::State::default(),
             commands: command_palette::State::default(),
-            window_size: iced::Size::new(1280.0, 820.0),
+            // Replaced by the real size, which can arrive after the first drawing.
+            window_size: if startup.phone {
+                iced::Size::new(390.0, 720.0)
+            } else {
+                iced::Size::new(1280.0, 820.0)
+            },
             viewport: iced::Size::new(850.0, 600.0),
             template_index: 0,
             templates: template_library::State::load(),
@@ -857,6 +938,9 @@ impl App {
             text_click: None,
             path_click: None,
             shift_held: false,
+            read_only: startup.read_only,
+            host_dark: startup.host_dark,
+            phone: phone::State::new(startup.phone),
         };
         if let Some(message) = abbreviations::load_user_catalog() {
             if app.recovered.is_empty() {
@@ -867,6 +951,12 @@ impl App {
             app.abbreviations.catalog_warning = Some(message);
         }
         app.sync_ruler_unit();
+        app.sync_theme_preferences();
+        app.migrate_saved_styles();
+        app.tab
+            .keyboard_drawing
+            .set_enabled(app.appearance.keyboard_drawing);
+        app.initialize_blank_drawing();
         let data_warning = startup.data_warning.clone();
         let task = app.open_startup(startup);
         // After startup's own messages, such as the shortcut examples'.
@@ -879,7 +969,7 @@ impl App {
         #[cfg(any(windows, target_os = "linux"))]
         let task = task.chain(Task::done(Message::Desktop(desktop::Action::Ready)));
         let update_check = app.update_action(updates::Action::Check(false));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let update_check = Task::batch([update_check, app.github_start()]);
         app.sync_keyboard_drawing();
         let libraries = app.load_piece_libraries();
@@ -889,11 +979,15 @@ impl App {
     pub fn title(&self) -> String {
         if self.tab.studio3d.is_some() {
             let dot = if self.tab.shown_dirty() { " •" } else { "" };
-            return format!("{}{dot} — ReShiki 3D", self.document_name());
+            return format!(
+                "{}{dot} — {} 3D",
+                self.document_name(),
+                crate::branding::NAME
+            );
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let repo = self.github_title();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let repo = None;
         window_title(&self.document_name(), repo, self.tab.shown_dirty())
     }
@@ -906,18 +1000,32 @@ impl App {
         Some(stem.to_string_lossy().into_owned())
     }
     pub fn theme(&self) -> Theme {
-        crate::appearance::theme(self.appearance.mode.is_dark(self.tab.doc.canvas_theme))
+        crate::appearance::theme(self.dark_interface())
+    }
+    /// The interface shown: as the hosting page asks, or else as the user set it.
+    fn interface_mode(&self) -> crate::appearance::Mode {
+        use crate::appearance::Mode;
+        match self.host_dark {
+            Some(true) => Mode::Dark,
+            Some(false) => Mode::Light,
+            None => self.appearance.mode,
+        }
+    }
+    fn dark_interface(&self) -> bool {
+        self.interface_mode().is_dark(self.tab.doc.canvas_theme)
     }
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             accessibility::subscription(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             agent::subscription(),
             self.pdf_copy_subscription(),
             #[cfg(any(windows, target_os = "linux"))]
             desktop::subscription(self),
             #[cfg(target_os = "macos")]
             macos_files::subscription(),
+            #[cfg(target_os = "macos")]
+            macos_menu::subscription(),
             #[cfg(target_os = "linux")]
             iced::window::open_events().map(Message::LinuxClipboardWindow),
             self.updates.subscription(),
@@ -925,6 +1033,8 @@ impl App {
             self.properties_subscription(),
             self.engine_subscription(),
             self.file_feedback_subscription(),
+            #[cfg(not(target_arch = "wasm32"))]
+            self.disk_subscription(),
             self.xtb_subscription(),
             #[cfg(not(target_arch = "wasm32"))]
             self.gif_export_subscription(),
@@ -957,7 +1067,7 @@ impl App {
                         return Some(message);
                     }
                     // Back in the window: may read-only repositories be sent to now?
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     if matches!(event, iced::window::Event::Focused) {
                         return Some(Message::GitHub(github::Action::Focused));
                     }
@@ -1042,6 +1152,9 @@ impl App {
         // The rollback removed whatever the edit added and had selected.
         let ids: std::collections::HashSet<_> = self.tab.doc.object_ids().collect();
         self.tab.selected.retain(|id| ids.contains(id));
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
     }
     fn try_replace_document(
         &mut self,
@@ -1053,6 +1166,9 @@ impl App {
                 .map_err(|error| error.message().to_owned())?
         else {
             self.tab.selected = selected;
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             return Ok(());
         };
         if changed {
@@ -1061,15 +1177,21 @@ impl App {
         self.prepare_document_change(changed);
         self.tab.doc = candidate;
         self.tab.selected = selected;
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.commit_changed(reconciled, false);
         Ok(())
     }
     /// Shows a stored drawing, such as a version from GitHub, in place of this
     /// one as one undoable edit. It comes back exactly as stored: an edit's
     /// repairs would place its captions against the drawing it replaces.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     fn replace_with_stored(&mut self, stored: Document) {
         self.tab.selected.clear();
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         if stored == self.tab.doc {
             return;
         }
@@ -1143,6 +1265,9 @@ impl App {
     ) {
         if committed.recorded {
             self.trim_histories(tabs::HISTORY_BYTES);
+            if committed.chemistry_changed {
+                self.reconcile_studio_sources(None, false);
+            }
             self.drawing_revised(committed.chemistry_changed);
             self.status = if unit_cell_removed {
                 CELL_REMOVED_NOTICE
@@ -1170,13 +1295,23 @@ impl App {
     /// it or Undo or Redo restored it. Results for the previous revision are
     /// dropped when the chemistry changed and carried over when it did not.
     fn drawing_revised(&mut self, chemistry_changed: bool) {
+        // An edit or history step can remove the last model. Only the
+        // drawing in front owns the active tool during background updates.
+        if self.tool == Tool::Tilt && self.tabs.temporary_depth == 0 && !self.show_tilt() {
+            self.select_tool(Tool::Select);
+        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.xtb_reconcile_walsh();
         self.tab.stereo_notes.clear();
         let previous = self.tab.revision;
         self.tab.revision = previous.wrapping_add(1);
         if chemistry_changed {
-            self.detach_deleted_studio_sources();
+            // An atom edit can arrive from Properties while the cutter is
+            // active. Discard its overlay and queued releases with the cut.
+            if self.tool == Tool::MsScissors && self.tabs.temporary_depth == 0 {
+                self.cancel_canvas_gesture();
+            }
+            self.tab.inspector_ui.clear_ms_measurement();
             self.tab.analysis = None;
             self.tab.chemistry_notice = None;
             self.tab.labels_dirty = true;
@@ -1203,10 +1338,13 @@ impl App {
         self.tab.pages.fit = None;
         self.tab.camera.center = Point::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0);
         let viewport = self.guides.paper(iced::Rectangle::with_size(self.viewport));
-        let across =
-            (viewport.width - FIT_MARGIN).max(MIN_VIEWPORT) / (hi.x - lo.x).max(MIN_FIT_WIDTH);
-        let down =
-            (viewport.height - FIT_MARGIN).max(MIN_VIEWPORT) / (hi.y - lo.y).max(MIN_FIT_HEIGHT);
+        let margin = if self.phone_layout() {
+            phone::FIT_MARGIN
+        } else {
+            FIT_MARGIN
+        };
+        let across = (viewport.width - margin).max(MIN_VIEWPORT) / (hi.x - lo.x).max(MIN_FIT_WIDTH);
+        let down = (viewport.height - margin).max(MIN_VIEWPORT) / (hi.y - lo.y).max(MIN_FIT_HEIGHT);
         self.tab.camera.zoom = across.min(down).clamp(MIN_ZOOM, MAX_FIT_ZOOM);
         self.tab.fit_to_view = true;
     }
@@ -1299,10 +1437,71 @@ impl App {
         }
         self.update(message)
     }
+
+    fn canvas_scope(&self) -> (u64, u64) {
+        (self.tabs.canvas_generation, self.tab.file_epoch)
+    }
+
+    // A batch can still contain a release for the drawing we just left
+    // or undid. A background file load never owns the visible pointer.
+    fn cancel_canvas_gesture(&mut self) {
+        // A different drawing or history state can reuse the same object IDs.
+        self.cancel_color_pick();
+        self.tab.erase_stroke = false;
+        if self.tabs.temporary_depth == 0 {
+            self.tabs.canvas_generation = self.tabs.canvas_generation.wrapping_add(1);
+            self.canvas_pointer.forget();
+        }
+    }
+
+    // A tab shortcut and a release can arrive in a single batch, before
+    // the widget tree has been reconciled with the new drawing.
+    fn resolve_canvas_input(&self, message: Message) -> Option<Message> {
+        match message {
+            Message::CanvasInput(scope, Edit::Fit) => {
+                (scope == self.canvas_scope()).then_some(Message::Fit)
+            }
+            Message::Canvas(Edit::Fit) => Some(Message::Fit),
+            Message::CanvasInput(scope, edit) => {
+                (scope == self.canvas_scope()).then_some(Message::Canvas(edit))
+            }
+            message => Some(message),
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let Some(message) = self.resolve_canvas_input(message) else {
+            return Task::none();
+        };
+        // Before anything else, so no gate or shortcut handles it first.
+        if self.read_only && !viewer::allows(&message) {
+            return Task::none();
+        }
         if let Message::ResizeInspector(width) = message {
             self.resize_inspector(width);
             return Task::none();
+        }
+        // Vibration playback changes the pose only. Leave the edit pipeline
+        // and pending gestures alone between user actions.
+        if let Message::Xtb(xtb::Action::Vibrations(tick @ xtb::VibrationsAction::Tick)) = message {
+            return self.xtb_vibrations_action(tick);
+        }
+        if let Message::Studio3d(action @ studio3d::Action::ModeTick(..)) = message {
+            let tick = self.studio3d_action(action);
+            // The selection readout follows the displaced atoms during playback.
+            if self
+                .tab
+                .studio3d
+                .as_ref()
+                .is_some_and(|studio| studio.has_selection())
+            {
+                return Task::batch([tick, self.accessibility_refresh()]);
+            }
+            return tick;
+        }
+        // A layout notification must not dismiss menus or commit pending edits.
+        if let Message::Studio3d(action @ studio3d::Action::ViewportSize(..)) = message {
+            return self.studio3d_action(action);
         }
         if let Message::ProfileAnimation(profile_animation::Action::Tick { deadline, now }) =
             message
@@ -1329,8 +1528,11 @@ impl App {
         if let Message::Star(action) = message {
             return self.star_action(action);
         }
+        if let Message::Phone(action) = message {
+            return self.phone_action(action);
+        }
         // GitHub's messages change no drawing directly; see github.rs.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if let Message::GitHub(action) = message {
             let task = self.github_action(action);
             // Resolving a conflict can bring another drawing forward. The
@@ -1369,6 +1571,12 @@ impl App {
         if matches!(message, Message::Naming(naming::Action::Refresh)) {
             return Task::none();
         }
+        // Passive motion leaves the drawing and its inspector inputs alone.
+        // Closing the color menu can commit an in-place hue preview on pan.
+        let passive = self.tab.studio3d.is_none()
+            && self.style_menu.is_none()
+            && (matches!(&message, Message::Canvas(edit) if edit.is_hover() || edit.is_camera())
+                || matches!(&message, Message::InspectorScroll(_)));
         self.sync_drawing_panel_context();
         let document = (self.tab.id, self.tab.file_epoch);
         let reaction = (document, self.xtb_selected_reaction());
@@ -1380,7 +1588,20 @@ impl App {
             .map(|stored| (stored.attachment, Arc::downgrade(&stored.result)));
         let menu = self.context_menu.is_some();
         let dock_result = self.xtb_dock_result();
+        let inspector_was_open = self.inspector_open;
         let mut task = self.handle(message);
+        self.phone_settle();
+        if inspector_was_open && !self.inspector_open && self.dismiss_studio_inspector_pickers() {
+            // Compact resize bypasses the normal accessibility refresh.
+            task = Task::batch([
+                task,
+                iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                    "header-inspector",
+                ))
+                .discard(),
+                self.accessibility_refresh(),
+            ]);
+        }
         self.sync_profile_animation();
         self.sync_path_animation();
         self.xtb_irc_viewer_sync();
@@ -1389,7 +1610,7 @@ impl App {
         self.xtb_finish_pending_scheme();
         self.xtb_clear_selection_hint();
         let document_changed = document != (self.tab.id, self.tab.file_epoch);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if document_changed {
             task = Task::batch([task, self.agent_follow_front()]);
         }
@@ -1447,15 +1668,18 @@ impl App {
             tagged(self.xtb_esp_sync(), self.tab.id),
             self.cube_sync(),
         ]);
-        // Any message may change the drawing, some (previews, background
-        // labels) without a new revision, so the next view compares afresh.
-        self.tab.forget_unsaved();
+        // Previews and background labels can change a drawing without a revision.
+        if !passive || document_changed || revision != self.tab.revision {
+            self.tab.forget_unsaved();
+            self.tab.last_selection.take();
+        }
         // All Properties pages share one scrollable, which keeps its offset
         // even while a short page hides it. Another tab or a newly opened
         // drawing starts from the top, whichever path brought it forward.
         if document_changed {
             task = Task::batch([
                 task,
+                self.restore_studio_worker_focus(),
                 iced::widget::operation::snap_to(
                     "inspector-content",
                     iced::widget::operation::RelativeOffset::START,
@@ -1463,11 +1687,17 @@ impl App {
             ]);
         }
         // Versions follows the drawing in front.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let task = Task::batch([task, self.github_follow()]);
         task
     }
     fn handle(&mut self, message: Message) -> Task<Message> {
+        // Bypass input gates that would commit a draft, while still refreshing
+        // the inspector and agent session after a document replacement.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::Disk(action) = message {
+            return self.disk_event(action);
+        }
         let message = match self.update_untagged(message) {
             ControlFlow::Break(task) => return task,
             ControlFlow::Continue(message) => message,
@@ -1488,7 +1718,14 @@ impl App {
                     | Edit::RelaxDragTarget { .. }
                     | Edit::RelaxRotate { .. }
             ) | Message::ContextMenu(context_menu::Action::Pointer)
-        );
+                | Message::Nmr(
+                    nmr::Action::Moving(_)
+                        | nmr::Action::Resizing(_)
+                        | nmr::Action::RenderedSize(_)
+                )
+        ) || matches!((&message, self.tab.studio3d.as_deref()),
+                (Message::Studio3d(action), Some(studio))
+                    if !self.view_open && !self.status_style_open && studio.defer_control_refresh(action));
         let task = self.update_routed(message);
         let keyboard_after = (
             self.tab.keyboard_drawing.target(),
@@ -1532,8 +1769,17 @@ impl App {
         let message = match message {
             Message::WindowSize(size) => {
                 let compact = self.compact_inspector();
+                let phone = self.phone_layout();
+                let resized = self.window_size != size;
                 self.xtb_palette_resized(size);
                 self.window_size = size;
+                // A press in the old layout means another point in the new one.
+                if resized && (phone || self.phone_layout()) {
+                    self.cancel_canvas_gesture();
+                }
+                if phone != self.phone_layout() {
+                    self.phone.sheet = None;
+                }
                 if !compact && self.compact_inspector() {
                     self.inspector_open = false;
                 }
@@ -1564,7 +1810,7 @@ impl App {
         }
         // Agent requests check the app's state themselves (see agent.rs), so
         // no gate may drop their tickets. `update` still runs its tail.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if let Message::Agent(action) = message {
             // The user's own actions change the banner or the access list, so
             // the native tree follows; requests refresh it where they do.
@@ -1580,6 +1826,8 @@ impl App {
             Message::Settings(
                 action @ (settings_page::Action::Preview(..)
                 | settings_page::Action::CloseUps(..)
+                | settings_page::Action::JournalStyleLoaded(..)
+                | settings_page::Action::ColorThemeLoaded(..)
                 | settings_page::Action::Mlip(
                     mlip::Action::DownloadProgress { .. }
                     | mlip::Action::DownloadFinished { .. }
@@ -1813,6 +2061,10 @@ impl App {
         if let Message::MacFiles(action) = message {
             return ControlFlow::Break(self.mac_file_action(action));
         }
+        #[cfg(any(target_os = "macos", test))]
+        if let Message::MacMenu(command) = message {
+            return ControlFlow::Break(self.mac_menu_action(command));
+        }
         ControlFlow::Continue(message)
     }
 
@@ -1833,6 +2085,14 @@ impl App {
         }
     }
 
+    fn numbering_open(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.compound_batch.open() {
+            return true;
+        }
+        self.compound_labels.open()
+    }
+
     fn modal_dialog_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if self.gif_export.is_some() {
@@ -1845,8 +2105,10 @@ impl App {
             || self.assistant.viewed_image.is_some()
             || self.help_open
             || self.commands.open
+            || self.phone.sheet.is_some()
             || self.settings.open
             || self.qc_export.is_some()
+            || self.numbering_open()
             || self.ts_review_visible()
             || self.scheme_sheet_visible()
             || !self.cif_imports.is_empty()
@@ -1856,6 +2118,34 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let drawing = (self.tab.id, self.tab.file_epoch, self.tab.revision);
+        let selection = self
+            .tab
+            .last_selection
+            .take()
+            .filter(|v| {
+                v.drawing == Some(drawing)
+                    && v.selected == self.tab.selected
+                    && v.model_view == self.tab.selected_model_view
+            })
+            .unwrap_or_else(|| {
+                Box::new(models3d::ViewSelection {
+                    drawing: Some(drawing),
+                    selected: self.tab.selected.clone(),
+                    model_view: self.tab.selected_model_view,
+                    ..Default::default()
+                })
+            });
+        self.tab.view_selection.replace(Some(selection));
+        let view = self.build_view();
+        self.tab.last_selection.set(self.tab.view_selection.take());
+        view
+    }
+
+    fn build_view(&self) -> Element<'_, Message> {
+        if self.read_only {
+            return self.viewer();
+        }
         let preview = (self.tab.optimization.is_some() || self.tab.equipment_authoring.is_some())
             && self.inspector_open
             && self.inspector_tab == InspectorTab::Properties;
@@ -1877,30 +2167,42 @@ impl App {
         )));
         #[cfg(not(target_arch = "wasm32"))]
         let workspace = self.with_gif_export(workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let workspace = self.with_compound_batch(workspace);
         reshiki::accessibility::focus_scope_with(
             file_shortcuts::wrap(
                 // The command palette and Settings sit above the floating NMR
                 // panel so their modals also keep that panel from taking clicks.
                 self.with_prompt(self.with_github_dialog(self.with_recovery_manager(
-                    self.with_updates(
-                        self.with_assistant_image(
-                            self.with_settings(self.with_qc_export(workspace)),
+                    self.with_updates(self.with_assistant_image(
+                        self.with_settings(
+                            self.with_compound_labels(self.with_qc_export(workspace)),
                         ),
-                    ),
+                    )),
                 ))),
                 if self.prompt.is_some() {
                     Some(prompt::modal_key)
                 } else if github {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     {
                         Some(self.github_keys())
                     }
-                    #[cfg(target_arch = "wasm32")]
+                    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
                     None
                 } else if self.recovery_manager.open() {
                     Some(recovery_manager::modal_key)
                 } else if self.settings.open {
                     Some(settings_page::modal_key)
+                } else if self.numbering_open() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let key = if self.compound_batch.open() {
+                        compound_numbers::batch::modal_key
+                    } else {
+                        compound_numbers::modal_key
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    let key = compound_numbers::modal_key;
+                    Some(key)
                 } else if self.qc_export.is_some() {
                     Some(qc_export::modal_key)
                 } else if gif_open {
@@ -1922,17 +2224,19 @@ impl App {
                     Some(help::modal_key)
                 } else if self.commands.open {
                     Some(command_palette::modal_key)
+                } else if self.phone.sheet.is_some() {
+                    Some(phone::modal_key)
                 } else if self.tab.equipment_authoring.is_some() {
                     Some(equipment_authoring::modal_key)
                 } else {
                     None
                 },
                 if github {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     {
                         Some(github::leftover_key)
                     }
-                    #[cfg(target_arch = "wasm32")]
+                    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
                     None
                 } else if self.tab.equipment_authoring.is_some() {
                     Some(equipment_authoring::leftover_key)
@@ -1948,9 +2252,14 @@ impl App {
                             && self.tab.styles.editor.is_some())
                         || (self.inspector_tab == InspectorTab::Properties
                             && self.requested_molecular_properties())
+                        || (self.inspector_tab == InspectorTab::Templates
+                            && self.templates.editor.is_some())
                         || self.inspector_tab == InspectorTab::Icons)
                     && self.tab.inline_text.is_none()
-                    && self.context_menu.is_none(),
+                    && self.context_menu.is_none()
+                    // Queue Escape before a release in the same input batch.
+                    // The ignored-key subscription would arrive after it.
+                    || self.studio_move_active(),
             ),
             traverse,
         )
@@ -1960,16 +2269,16 @@ impl App {
 impl App {
     /// Whether a GitHub dialog owns input.
     fn github_dialog(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.github.dialog_open();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         false
     }
     /// The GitHub dialog, on the desktop.
     fn with_github_dialog<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.with_github(content);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         content
     }
 }
@@ -1978,9 +2287,10 @@ impl App {
 /// changes, then its GitHub repository, if any.
 fn window_title(name: &str, repo: Option<String>, dirty: bool) -> String {
     let dirty = if dirty { " •" } else { "" };
+    let app = crate::branding::NAME;
     match repo {
-        Some(repo) => format!("{name}{dirty} — {repo} — ReShiki"),
-        None => format!("{name}{dirty} — ReShiki"),
+        Some(repo) => format!("{name}{dirty} — {repo} — {app}"),
+        None => format!("{name}{dirty} — {app}"),
     }
 }
 
@@ -2128,6 +2438,9 @@ fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Message::Orca(..) | Message::SaveAsPicked(..) => message,
+        Message::Settings(..) if results::async_result(&message) == Some(results::Owner::App) => {
+            message
+        }
         Message::Recovery(action) if recovery_manager::completion(&action) => {
             Message::Recovery(action)
         }

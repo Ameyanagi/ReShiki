@@ -13,6 +13,24 @@ fn open(format: &str, text: &str) -> (Document, Vec<String>) {
     read(format, text).unwrap()
 }
 
+#[test]
+fn a_periodic_calculation_keeps_its_cell_and_isotopes_when_reopened() {
+    let file = crate::qcread::read(
+        "translation.gjf",
+        b"# hf\n\nPeriodic H2\n\n0 1\nH -0.37 0 0\nH 0.37 0 0\nTv 4 0 0\nTv 1 5 0\nTv 0 0 6\n",
+    )
+    .unwrap();
+    let mut step = file.jobs[0].steps[0].clone();
+    step.frame.isotopes = vec![2, 0];
+    let (doc, _) = from_frame(&step.frame, step.cell).unwrap();
+    let restored = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(restored.atoms.len(), 2);
+    assert_eq!(restored.atoms[0].isotope, 2);
+    let cell = model(&restored).cell.as_ref().unwrap();
+    assert_eq!(cell.vectors, [[4., 0., 0.], [1., 5., 0.], [0., 0., 6.]]);
+    assert_eq!(bonds_of(&restored, restored.atoms[0].id), 1);
+}
+
 fn model(doc: &Document) -> &Model3d {
     assert_eq!(doc.models.len(), 1);
     &doc.models[0]
@@ -359,6 +377,51 @@ fn molecular_xyz_and_pdb_use_the_theme_carbon_bond_scale() {
             assert!((drawn_length(&doc) - doc.drawing_style.bond_length_world).abs() < 1e-4);
             assert_eq!(doc.models[0].atoms, model.atoms);
         }
+    }
+}
+
+#[test]
+fn molecular_xyz_opens_with_distinct_hydrogen_labels_and_unchanged_coordinates() {
+    for text in [
+        include_str!("../../../../tests/fixtures/xtb/caffeine.xyz"),
+        include_str!(
+            "../../../../tests/fixtures/xtb/conformers-desktop-butanol-uff-macos-arm64.xyz"
+        ),
+    ] {
+        let (mut doc, _) = open("xyz", text);
+        let opening = model(&doc).clone();
+        assert_eq!(
+            opening.initial_view(&doc),
+            opening.rotation,
+            "Reset view restores the opening angle"
+        );
+        crate::models3d::set_display(&mut doc, 0, Display::TwoD);
+        let mut boxes: Vec<(u64, Point, Point)> = vec![];
+        for atom in &doc.atoms {
+            let Some((lo, hi)) = crate::scene::atom_label_ink_bounds(atom, &doc) else {
+                continue;
+            };
+            for &(id, a, b) in &boxes {
+                assert!(
+                    hi.x < a.x || lo.x > b.x || hi.y < a.y || lo.y > b.y,
+                    "labels {id} and {} collide",
+                    atom.id
+                );
+            }
+            boxes.push((atom.id, lo, hi));
+        }
+        assert_eq!(
+            boxes.len(),
+            doc.atoms.iter().filter(|atom| atom.element != "C").count()
+        );
+        let scale = doc.drawing_style.molecular_units_per_angstrom();
+        for bond in &doc.bonds {
+            let (a, b) = (doc.atom(bond.a).unwrap(), doc.atom(bond.b).unwrap());
+            let measured = a.position.distance(b.position).hypot(a.depth - b.depth);
+            let length = distance(xyz(&opening, a.id), xyz(&opening, b.id));
+            assert!((measured - scale * length).abs() < 1e-3);
+        }
+        assert_eq!(model(&doc).frame_positions(), opening.frame_positions());
     }
 }
 

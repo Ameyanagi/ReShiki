@@ -167,6 +167,7 @@ fn shift_double_click_toggles_text_and_arrow_without_editing_them() {
     let text_at = World::new(-85., -60.);
     let text = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id: text,
         position: text_at.offset(-5., -5.),
         text: "Conditions".into(),

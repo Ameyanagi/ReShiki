@@ -427,7 +427,7 @@ fn preparation_passes_name_revisions_and_hide_restarted_structure_counts() {
         let _ = app.assistant_action(Action::Poll);
         assert_eq!(app.assistant.status, assembled);
 
-        let _ = app.assistant_action(Action::Example("Draw water"));
+        let _ = app.assistant_action(Action::SetPrompt("Draw water".into()));
         let _ = app.assistant_action(Action::Send);
         assert_eq!(app.assistant.preparation, None);
         assert!(app.assistant.structures.is_none());
@@ -561,6 +561,7 @@ fn a_new_selection_returns_to_properties_but_styling_keeps_the_assistant() {
     app.tab.doc.add_bond(carbon, oxygen, 1, "plain");
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(80., -30.),
@@ -592,7 +593,7 @@ fn a_new_selection_returns_to_properties_but_styling_keeps_the_assistant() {
     let _ = app.assistant_action(Action::Open);
     let _ = app.assistant_action(Action::AutoApply(true));
     let _ = app.assistant_action(Action::Replace(true));
-    let _ = app.assistant_action(Action::Example("Replace this scheme"));
+    let _ = app.assistant_action(Action::SetPrompt("Replace this scheme".into()));
     let original = app.tab.doc.clone();
     let revision = app.tab.revision;
     let _ = app.update(Message::SelectAll);
@@ -821,7 +822,7 @@ fn edits_new_documents_and_cancelled_requests_cannot_be_overwritten() {
 fn async_progress_does_not_block_editing_and_additive_proposals_rebase_safely() {
     let (mut app, _) = App::new();
     app.tab.busy = false;
-    let _ = app.assistant_action(Action::Example("Draw water"));
+    let _ = app.assistant_action(Action::SetPrompt("Draw water".into()));
     let _ = app.assistant_action(Action::Send);
     assert!(app.assistant.busy);
     let serial = app.assistant.serial;
@@ -832,7 +833,7 @@ fn async_progress_does_not_block_editing_and_additive_proposals_rebase_safely() 
         .add_atom("N", reshiki::document::Point::new(120., 120.));
     app.changed(before);
     let edited = app.tab.doc.clone();
-    let _ = app.assistant_action(Action::Example("Next request while waiting"));
+    let _ = app.assistant_action(Action::SetPrompt("Next request while waiting".into()));
     assert!(app.assistant.busy);
     assert_eq!(app.assistant.input.text(), "Next request while waiting");
     let _ = app.assistant_action(Action::Stop);
@@ -921,7 +922,7 @@ fn assistant_stop_with_preview_retains_draft() {
 fn immediate_activity_stop_retains_preview_and_unverified_drafts_require_review() {
     let (mut app, _) = App::new();
     app.tab.busy = false;
-    let _ = app.assistant_action(Action::Example("Draw water"));
+    let _ = app.assistant_action(Action::SetPrompt("Draw water".into()));
     let start = std::time::Instant::now();
     let _ = app.assistant_action(Action::Send);
     assert!(start.elapsed() < std::time::Duration::from_millis(200));

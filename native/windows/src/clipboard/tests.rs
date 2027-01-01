@@ -221,6 +221,47 @@ fn editable_office_copy_and_copy_image_both_offer_a_bitmap() {
     assert_eq!(bitmap(&from_dib(&picture[&DIB]).unwrap()).unwrap(), image);
 }
 #[test]
+fn enhanced_metafile_clipboard_preserves_private_comments_and_plain_copies() {
+    let _clipboard = CLIPBOARD_TEST_LOCK.lock().unwrap();
+    let original = include_bytes!("../../../../tests/fixtures/emf-import/controlled-spectrum.emf");
+    let envelope = b"RSKD\x01\x02\x03\0";
+    let editable = reshiki_metafile::embed_drawing(original.to_vec(), envelope).unwrap();
+    let copy = |bytes: &[u8]| {
+        write(
+            vec![Representation {
+                kind: "image/emf".into(),
+                data: STANDARD.encode(bytes),
+                read_error: None,
+                embedded: None,
+                source: None,
+            }],
+            false,
+        )
+    };
+    for (bytes, expected) in [
+        (original.as_slice(), None),
+        (
+            editable.as_slice(),
+            Some(reshiki_metafile::Drawing::Envelope(envelope)),
+        ),
+    ] {
+        copy(bytes).unwrap();
+        // A failed preparation must leave the previous clipboard intact.
+        assert!(copy(b"not an EMF").is_err());
+        let packet = read_packet(false, &["image/emf".into()], true, &[], None).unwrap();
+        let rep = &packet.representations[0];
+        assert_eq!(rep.kind, "image/emf");
+        assert_eq!(rep.source.as_deref(), Some("CF_ENHMETAFILE"));
+        let restored = STANDARD.decode(&rep.data).unwrap();
+        assert_eq!(
+            reshiki_metafile::validate(&restored),
+            reshiki_metafile::validate(original)
+        );
+        assert_eq!(reshiki_metafile::drawing(&restored), expected);
+    }
+}
+
+#[test]
 fn real_clipboard_unicode_native_priority_and_invalid_write() {
     let _clipboard = CLIPBOARD_TEST_LOCK.lock().unwrap();
     let rep = |kind: &str, bytes: &[u8]| Representation {
@@ -426,6 +467,8 @@ fn typed_aliases_and_vector_formats_keep_requested_kinds() {
         ("com.adobe.pdf", "Portable Document Format"),
         ("com.adobe.pdf", "application/pdf"),
         ("public.svg-image", "image/svg+xml"),
+        ("com.microsoft.Art--GVML-ClipFormat", "Art::GVML ClipFormat"),
+        ("image/emf", "image/x-emf"),
     ] {
         assert!(registered_formats(kind).contains(&name));
         let selected = read_kind_with(

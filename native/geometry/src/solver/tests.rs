@@ -19,16 +19,6 @@ fn conformer_threads_reserve_half_the_heap_for_hydrogen_expanded_matrices() {
 }
 
 #[test]
-fn failed_embedding_ids_are_skipped_without_losing_valid_conformers() {
-    assert_eq!(
-        valid_conformer_ids(&[0, -1, 4, -7]).collect::<Vec<_>>(),
-        [0, 4]
-    );
-    assert_eq!(valid_conformer_ids(&[-1]).count(), 0);
-    assert_eq!(valid_conformer_ids(&[]).count(), 0);
-}
-
-#[test]
 fn pruning_never_searches_molecule_symmetry() {
     // The automorphism search has no deadline (C96H24 outlasted the worker).
     let request: Request = serde_json::from_value(serde_json::json!({
@@ -43,60 +33,93 @@ fn pruning_never_searches_molecule_symmetry() {
 }
 
 #[test]
+fn timeout_retry_preserves_retained_conformers_and_respects_interrupts() {
+    let mut embedded = EmbedMultipleConfsResult {
+        molecule: Molecule::default(),
+        conf_ids: vec![0, 4],
+        termination: EmbedTermination::TimedOut,
+        requested_num_confs: 8,
+        params: EmbedParams::etkdg_v3(),
+    };
+    assert_eq!(embedding_retry(&embedded), None);
+    embedded.conf_ids.clear();
+    assert_eq!(
+        embedding_retry(&embedded),
+        Some(EmbeddingRetry::SingleConformer)
+    );
+    embedded.requested_num_confs = 1;
+    assert_eq!(embedding_retry(&embedded), None);
+    embedded.requested_num_confs = 8;
+    embedded.termination = EmbedTermination::Interrupted;
+    embedded.params.failures = vec![0; EmbedFailureCause::EndOfEnum as usize];
+    embedded.params.failures[EmbedFailureCause::InitialCoords as usize] = 10;
+    assert_eq!(embedding_retry(&embedded), None);
+}
+
+#[test]
 fn retries_require_failure_evidence_and_preserve_successful_ensembles() {
-    let mut parameters = EmbedParams::etkdg_v3();
-    parameters.failures = vec![0; EmbedFailureCause::EndOfEnum as usize];
-    parameters.failures[EmbedFailureCause::ExceededTimeout as usize] = 1;
+    let mut embedded = EmbedMultipleConfsResult {
+        molecule: Molecule::default(),
+        conf_ids: Vec::new(),
+        termination: EmbedTermination::TimedOut,
+        requested_num_confs: 8,
+        params: EmbedParams::etkdg_v3(),
+    };
+    embedded.params.failures = vec![0; EmbedFailureCause::EndOfEnum as usize];
+    embedded.params.failures[EmbedFailureCause::ExceededTimeout as usize] = 1;
+    embedded.params.failures[EmbedFailureCause::InitialCoords as usize] = 13;
+    embedded.params.failures[EmbedFailureCause::EtkMinimization as usize] = 87;
     assert_eq!(
-        embedding_retry(&parameters, &[-1], 8),
-        Some(EmbeddingRetry::SingleConformer)
-    );
-    assert_eq!(embedding_retry(&parameters, &[-1], 1), None);
-    assert_eq!(embedding_retry(&parameters, &[0, -1], 8), None);
-    parameters.failures[EmbedFailureCause::InitialCoords as usize] = 13;
-    parameters.failures[EmbedFailureCause::EtkMinimization as usize] = 87;
-    assert_eq!(
-        embedding_retry(&parameters, &[], 8),
+        embedding_retry(&embedded),
         Some(EmbeddingRetry::WithoutBasicKnowledge)
     );
+    embedded.requested_num_confs = 1;
     assert_eq!(
-        embedding_retry(&parameters, &[], 1),
+        embedding_retry(&embedded),
         Some(EmbeddingRetry::WithoutBasicKnowledge)
     );
-    assert_eq!(embedding_retry(&parameters, &[0], 8), None);
-    parameters.use_basic_knowledge = false;
+    embedded.requested_num_confs = 8;
+    embedded.conf_ids.push(0);
+    assert_eq!(embedding_retry(&embedded), None);
+    embedded.conf_ids.clear();
+    embedded.params.use_basic_knowledge = false;
     assert_eq!(
-        embedding_retry(&parameters, &[-1], 8),
+        embedding_retry(&embedded),
         Some(EmbeddingRetry::SingleConformer)
     );
-    assert_eq!(embedding_retry(&parameters, &[], 1), None);
-    parameters.use_basic_knowledge = true;
-    parameters.failures.fill(0);
-    parameters.failures[EmbedFailureCause::InitialCoords as usize] = 50;
-    parameters.failures[EmbedFailureCause::EtkMinimization as usize] = 50;
-    assert_eq!(embedding_retry(&parameters, &[], 8), None);
-    parameters.failures[EmbedFailureCause::EtkMinimization as usize] = 51;
+    embedded.requested_num_confs = 1;
+    assert_eq!(embedding_retry(&embedded), None);
+    embedded.requested_num_confs = 8;
+    embedded.termination = EmbedTermination::Completed;
+    embedded.params.use_basic_knowledge = true;
+    embedded.params.failures.fill(0);
+    embedded.params.failures[EmbedFailureCause::InitialCoords as usize] = 50;
+    embedded.params.failures[EmbedFailureCause::EtkMinimization as usize] = 50;
+    assert_eq!(embedding_retry(&embedded), None);
+    embedded.params.failures[EmbedFailureCause::EtkMinimization as usize] = 51;
     assert_eq!(
-        embedding_retry(&parameters, &[], 8),
+        embedding_retry(&embedded),
         Some(EmbeddingRetry::WithoutBasicKnowledge)
     );
     // Eigenvector starts that fail outright switch to random coordinates once.
-    parameters.failures.fill(0);
-    parameters.failures[EmbedFailureCause::InitialCoords as usize] = 800;
+    embedded.params.failures.fill(0);
+    embedded.params.failures[EmbedFailureCause::InitialCoords as usize] = 800;
     assert_eq!(
-        embedding_retry(&parameters, &[], 8),
+        embedding_retry(&embedded),
         Some(EmbeddingRetry::RandomCoordinates)
     );
-    parameters.use_random_coords = true;
-    assert_eq!(embedding_retry(&parameters, &[], 8), None);
-    parameters.failures[EmbedFailureCause::ExceededTimeout as usize] = 1;
+    embedded.params.use_random_coords = true;
+    assert_eq!(embedding_retry(&embedded), None);
+    embedded.termination = EmbedTermination::TimedOut;
+    embedded.params.failures[EmbedFailureCause::ExceededTimeout as usize] = 1;
     assert_eq!(
-        embedding_retry(&parameters, &[-1], 8),
+        embedding_retry(&embedded),
         Some(EmbeddingRetry::SingleConformer)
     );
-    parameters.use_random_coords = false;
-    parameters.failures.clear();
-    assert_eq!(embedding_retry(&parameters, &[], 8), None);
+    embedded.termination = EmbedTermination::Completed;
+    embedded.params.use_random_coords = false;
+    embedded.params.failures.clear();
+    assert_eq!(embedding_retry(&embedded), None);
 }
 
 #[test]

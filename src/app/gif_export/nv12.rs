@@ -30,6 +30,49 @@ pub struct Settings {
     pub background: [u8; 3],
 }
 
+/// Fixed-rate H.264 video with even dimensions. A per-frame readout disables
+/// held-frame reuse, just as it does for the desktop's square exports.
+#[derive(Clone, Copy)]
+pub struct VideoSettings {
+    pub width: u16,
+    pub height: u16,
+    pub fps: u16,
+    pub per_frame: bool,
+    pub background: [u8; 3],
+}
+
+impl From<Settings> for VideoSettings {
+    fn from(square: Settings) -> Self {
+        Self {
+            width: square.size,
+            height: square.size,
+            fps: square.fps,
+            per_frame: square.per_frame,
+            background: square.background,
+        }
+    }
+}
+
+impl VideoSettings {
+    pub(super) fn valid(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.width.is_multiple_of(2)
+            && self.height.is_multiple_of(2)
+            && self.fps > 0
+    }
+
+    pub(super) fn dimensions(self) -> [usize; 2] {
+        [usize::from(self.width), usize::from(self.height)]
+    }
+
+    // Retain the smaller presets' rate. At 1080p and above target 6 MB
+    // for six seconds, leaving headroom for H.264 rate control and MP4 overhead.
+    pub(super) fn bitrate(self) -> u32 {
+        (u64::from(self.width) * u64::from(self.height) * 8).clamp(1_000_000, 8_000_000) as u32
+    }
+}
+
 /// BT.709 video-range NV12. Chroma averages each 2×2 block after compositing
 /// straight-alpha sRGB renderer output onto the chosen background and converting to BT.709
 /// transfer; MP4 does not preserve alpha.
@@ -37,19 +80,19 @@ pub struct Settings {
 pub(super) fn fill_yuv(
     rgba: &[u8],
     background: [u8; 3],
-    side: usize,
+    [width, height]: [usize; 2],
     y: &mut [u8],
     y_stride: usize,
     uv: &mut [u8],
     uv_stride: usize,
 ) {
     let transfer = &*SRGB_TO_BT709;
-    for row in (0..side).step_by(2) {
-        for col in (0..side).step_by(2) {
+    for row in (0..height).step_by(2) {
+        for col in (0..width).step_by(2) {
             let mut rgb = [0_i32; 3];
             for dy in 0..2 {
                 for dx in 0..2 {
-                    let offset = ((row + dy) * side + col + dx) * 4;
+                    let offset = ((row + dy) * width + col + dx) * 4;
                     let pixel = &rgba[offset..offset + 4];
                     let alpha = i32::from(pixel[3]);
                     let [r, g, b] = std::array::from_fn(|channel| {
@@ -80,16 +123,67 @@ pub(super) fn fill_yuv(
 mod tests {
     use super::*;
     #[test]
+    fn video_settings_keep_square_defaults_and_reject_invalid_nv12_dimensions() {
+        let original = VideoSettings::from(Settings {
+            size: 480,
+            fps: 20,
+            per_frame: false,
+            background: [255; 3],
+        });
+        assert_eq!(original.dimensions(), [480, 480]);
+        assert_eq!(original.bitrate(), 1_843_200);
+        let hd = VideoSettings {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            ..original
+        };
+        assert!(hd.valid());
+        assert_eq!(hd.bitrate(), 8_000_000);
+        for (width, height, fps) in [(0, 2, 1), (2, 0, 1), (3, 2, 1), (2, 3, 1), (2, 2, 0)] {
+            assert!(
+                !VideoSettings {
+                    width,
+                    height,
+                    fps,
+                    ..hd
+                }
+                .valid()
+            );
+        }
+    }
+
+    #[test]
+    fn rectangular_planes_use_rgba_width_and_independent_output_strides() {
+        let mut y = [0; 20];
+        let mut uv = [0; 12];
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        let rgba = [red, red, red, red, blue, blue, blue, blue].concat();
+        fill_yuv(&rgba, [0; 3], [2, 4], &mut y, 5, &mut uv, 6);
+        assert_eq!(
+            y,
+            [
+                63, 63, 0, 0, 0, 63, 63, 0, 0, 0, 32, 32, 0, 0, 0, 32, 32, 0, 0, 0
+            ]
+        );
+        assert_eq!(uv, [102, 240, 0, 0, 0, 0, 240, 118, 0, 0, 0, 0]);
+        fill_yuv(&rgba, [0; 3], [4, 2], &mut y, 5, &mut uv, 6);
+        assert_eq!(y[..10], [63, 63, 63, 63, 0, 32, 32, 32, 32, 0]);
+        assert_eq!(uv[..6], [171, 179, 171, 179, 0, 0]);
+    }
+
+    #[test]
     fn yuv_has_video_range_white_black_and_averaged_chroma() {
         let mut y = [0; 8];
         let mut uv = [0; 4];
-        fill_yuv(&[255; 16], [255; 3], 2, &mut y, 4, &mut uv, 4);
+        fill_yuv(&[255; 16], [255; 3], [2; 2], &mut y, 4, &mut uv, 4);
         assert_eq!(y, [235, 235, 0, 0, 235, 235, 0, 0]);
         assert_eq!(uv, [128, 128, 0, 0]);
         fill_yuv(
             &[[0, 0, 0, 255]; 4].concat(),
             [255; 3],
-            2,
+            [2; 2],
             &mut y,
             4,
             &mut uv,
@@ -99,7 +193,7 @@ mod tests {
         fill_yuv(
             &[[255, 0, 0, 0]; 4].concat(),
             [255; 3],
-            2,
+            [2; 2],
             &mut y,
             4,
             &mut uv,
@@ -110,7 +204,7 @@ mod tests {
         fill_yuv(
             &[[255, 0, 0, 255]; 4].concat(),
             [255; 3],
-            2,
+            [2; 2],
             &mut y,
             4,
             &mut uv,
@@ -127,7 +221,7 @@ mod tests {
             ]
             .concat(),
             [255; 3],
-            2,
+            [2; 2],
             &mut y,
             4,
             &mut uv,
@@ -145,7 +239,7 @@ mod tests {
             fill_yuv(
                 &[[srgb, srgb, srgb, 255]; 4].concat(),
                 [255; 3],
-                2,
+                [2; 2],
                 &mut y,
                 2,
                 &mut uv,
@@ -159,7 +253,7 @@ mod tests {
         fill_yuv(
             &[[0, 0, 0, 127]; 4].concat(),
             [255; 3],
-            2,
+            [2; 2],
             &mut y,
             2,
             &mut uv,
@@ -167,7 +261,7 @@ mod tests {
         );
         assert_eq!(y, [115; 4]);
         assert_eq!(uv, [128, 128]);
-        fill_yuv(&[0; 16], [32; 3], 2, &mut y, 2, &mut uv, 2);
+        fill_yuv(&[0; 16], [32; 3], [2; 2], &mut y, 2, &mut uv, 2);
         assert_eq!(y, [31; 4]);
     }
 }

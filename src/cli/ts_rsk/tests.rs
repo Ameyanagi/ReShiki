@@ -89,8 +89,8 @@ fn drawing_options_select_the_destination_and_keep_xyz_parsing() {
     assert_eq!(xyz.reactant.as_deref(), Some(Path::new("--rsk")));
     assert_eq!(xyz.product.as_deref(), Some(Path::new("p.xyz")));
     assert_eq!(
-        parsed(&["--gbsa", "water"]).unwrap_err(),
-        "ts uses ALPB, as the app's calculation level does; use --alpb NAME instead of --gbsa"
+        parsed(&["--rsk", "drawing.rsk", "--force", "--gbsa", "water"]).unwrap_err(),
+        "ts --rsk uses the drawing’s ALPB level. Use --solvent NAME or run ts with XYZ input for GBSA."
     );
     assert!(parsed(&["--rsk", "drawing.rsk", "--force", "--reactant", "r.xyz"]).is_err());
 }
@@ -131,6 +131,18 @@ async fn arrow_selection_reports_candidates_and_uses_a_stable_id() {
         "{err}"
     );
     assert!(err.contains("C₈H₁₂"), "{err}");
+}
+
+#[test]
+fn either_arrow_or_no_arrow_selects_the_whole_claisen_step() {
+    let mut doc = Document::from_native_file(CLAISEN).unwrap();
+    let outer = doc.reactions.remove(0);
+    for requested in [None, Some(19), Some(20)] {
+        let reaction = select_arrow(&doc, requested).unwrap();
+        assert_eq!(reaction.arrow, outer.arrow);
+        assert_eq!(reaction.reactants, outer.reactants);
+        assert_eq!(reaction.products, outer.products);
+    }
 }
 
 #[tokio::test]

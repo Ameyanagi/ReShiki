@@ -193,6 +193,27 @@ async fn conditions_fit_the_arrow_before_wrapping_at_eight_bond_lengths() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn composed_smiles_follow_the_dative_bond_preference() {
+    let proposal = Proposal {
+        molecules: vec![molecule("N->[Ag+]<-N", "")],
+        ..Default::default()
+    };
+    for (dative_arrows, display) in [(false, "solid"), (true, "plain")] {
+        let settings = DrawingSettings {
+            dative_arrows,
+            ..Default::default()
+        };
+        let (doc, _) = drafted(&proposal, &settings).await;
+        assert_eq!(doc.bonds.len(), 2);
+        for bond in &doc.bonds {
+            assert!(bond.is_dative());
+            assert_eq!(bond.display, display);
+            assert_eq!(doc.atom(bond.b).unwrap().element, "Ag");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generated_name_wrapping_does_not_leak_into_composed_text() {
     let mut settings = DrawingSettings::default();
     settings.format.name_breaks = true;

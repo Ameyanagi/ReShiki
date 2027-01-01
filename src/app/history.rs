@@ -15,9 +15,10 @@ impl App {
     }
 
     pub(super) fn step_history(&mut self, redo: bool) {
-        self.tab.erase_stroke = false;
+        self.cancel_canvas_gesture();
         let before = self.tab.doc.clone();
         let operation = self.tab.history.operation(redo);
+        let restored = self.tab.history.snapshot_id(redo);
         let selected_group = !before.outer_selected_groups(&self.tab.selected).is_empty();
         let changed = if !redo {
             self.tab.history.undo(&mut self.tab.doc)
@@ -26,6 +27,15 @@ impl App {
         };
         if changed {
             self.xtb_mo_cancel_pending();
+            if let Some((id, name)) = &mut self.tab.studio_placement_name
+                && Some(*id) == restored
+                && self.tab.path.is_none()
+            {
+                std::mem::swap(name, &mut self.tab.untitled_name);
+                if let Some(inverse) = self.tab.history.snapshot_id(!redo) {
+                    *id = inverse;
+                }
+            }
             // The canvas brightness is view state, which history leaves alone,
             // as is the calculation level.
             self.tab.doc.canvas_theme = before.canvas_theme;
@@ -39,6 +49,9 @@ impl App {
                 .restore(redo, &self.tab.doc, self.tab.file_epoch);
             self.tab.recent_molecules.restore(redo, self.tab.file_epoch);
             let chemistry_changed = chemistry_changed(&before, &self.tab.doc);
+            if chemistry_changed {
+                self.reconcile_studio_sources(restored, !redo);
+            }
             self.drawing_revised(chemistry_changed);
             if chemistry_changed {
                 reshiki::atom_labels::clear_computed(&mut self.tab.doc);

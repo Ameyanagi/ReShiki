@@ -1,6 +1,7 @@
 //! The chosen state's panel and the states list, on water with three
 //! excited states; pictures and the on-model preview on a water result
 //! with a small basis.
+use super::super::columns;
 use super::super::tests::{chart_of, opened, state, states, uv, with_states};
 use super::*;
 use crate::app::xtb::Action as XtbAction;
@@ -527,6 +528,7 @@ async fn manual_transitions_evidence() {
     let opened = crate::app::files::read(path).await;
     let task = app.update(Message::FilePrepared(opened));
     drain(&mut app, task).await;
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     let result = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
     app.xtb_show_result(&result);

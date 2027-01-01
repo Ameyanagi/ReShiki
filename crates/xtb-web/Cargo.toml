@@ -1,0 +1,28 @@
+[package]
+name = "reshiki-xtb-web"
+version.workspace = true
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Optional browser xTB worker and molecular frame preparation"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+engine = ["reshiki-xtb-jobs/browser-engine"]
+
+[dependencies]
+reshiki-xtb-worker = { path = "../xtb-worker" }
+reshiki-xtb-jobs = { path = "../xtb-jobs" }
+reshiki-process-heap = { path = "../process-heap" }
+reshiki-qcdata = { path = "../qcdata" }
+reshiki-model = { path = "../model" }
+reshiki-io = { path = "../io" }
+reshiki-geometry = { path = "../../native/geometry" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+reshiki-io = { path = "../io", features = ["browser"] }
+wasm-bindgen = "=0.2.128"

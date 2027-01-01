@@ -1,3 +1,5 @@
+// The reshiki-lite package has no library until its edition feature is selected.
+#![cfg(any(not(software_renderer), feature = "desktop-lite"))]
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -40,18 +42,18 @@ pub use reshiki_agent::envelope;
 use reshiki_io::native_windows;
 pub use reshiki_io::{
     chemistry, cleanup, compatibility, crystal, document_styles, engine, exchange, export, formats,
-    geometry, model_export, nmr, payload, piece_library, qc_input, qcdata, qcread, recovery,
-    smarts, structure_files, svg_drawing, task, template_library,
+    geometry, model_export, nmr, notebook, payload, piece_library, qc_input, qcdata, qcread,
+    recovery, smarts, structure_files, svg_drawing, task, template_library,
 };
 
 pub mod accessibility;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub mod assistant;
 #[doc(hidden)]
 pub mod browser_render;
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
-pub mod browser_worker;
+pub use reshiki_browser_worker as browser_worker;
 #[doc(hidden)]
 pub mod calculation_model;
 #[doc(hidden)]
@@ -62,7 +64,7 @@ pub mod calculation_stereo;
 #[doc(hidden)]
 pub mod cli;
 pub mod clipboard;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub mod github;
 pub mod hotkeys;
 #[cfg(not(target_arch = "wasm32"))]

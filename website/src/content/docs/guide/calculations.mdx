@@ -30,13 +30,13 @@ When the run finishes, check **Converged** and the energy in [Summary](#read-the
 
 ### Shortcuts
 
-Open **3D model ▾** in the row above the canvas (or **⋯** when the row is narrow). Choose **Optimize with GFN2-xTB** or **Opt + freq** to start at once. **Force-field 3D projection (MMFF94s)…** opens a preview, and **Calculation settings…** opens **Predict → Calculations**. Builds without calculations keep **Optimize 3D projection…**.
+Open **3D model ▾** in the row above the canvas (or **⋯** when the row is narrow). Choose **Optimize with GFN2-xTB** or **Opt + freq** to start at once. **Force-field 3D model (MMFF94s)…** opens a preview, and **Calculation settings…** opens **Predict → Calculations**. Builds without calculations keep **3D optimize…**.
 
 To start from the drawing, right-click the molecule and choose **Calculate → Energy** or **Optimize**. The card's other settings apply. Press **⌘R** on macOS or **Ctrl+R** on Windows and Linux to run the selected molecule with the card's current settings.
 
 ### Starting geometry
 
-**Run** uses the molecule’s current 3D model when available. For an ordinary molecule without a current model, ReShiki generates one with MMFF94s and keeps the 2D drawing in place. For [supported diruthenium hydride drawings](#metal-complexes-and-bridging-hydrides), it builds starting coordinates from the metal–ring and metal–hydride attachments. Other metal complexes may require an imported 3D structure.
+**Run** uses the molecule’s current 3D model when available. For an ordinary molecule without a current model, ReShiki starts with MMFF94s and tries UFF if parameters are missing. It keeps the 2D drawing in place. The [3D model method](/guide/editing/#work-with-3d-molecules) preference applies to new **Show as** views. **Run** uses the settings in the calculation card. For [supported diruthenium hydride drawings](#metal-complexes-and-bridging-hydrides), ReShiki builds starting coordinates from the metal–ring and metal–hydride attachments. Other metal complexes may require an imported 3D structure.
 
 While it runs, the card shows the step, the energy change and the time, for example `Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s`, and the 3D model follows the optimization. **Cancel** stops the run. A [conformer search](/guide/calculation-conformers/) keeps the conformers already finished. A model generated with MMFF94s has its own Undo step. A starting model built from drawn metal coordination is saved with the completed calculation.
 
@@ -132,7 +132,7 @@ The `.rsk` file stores the method and SCF settings, the starting and final geome
 - Turn on **Keep full results in this file** before saving to include the intermediate geometries and gradients. If an optimization exceeds 1,000,000 atom positions across all steps, ReShiki keeps the step energies and final geometry and omits the intermediate coordinates.
 - The threads, optimizer convergence, held atoms and run summary (run time, SCF iterations) are saved with the result, so **Recalculate** after reopening uses the same calculation settings on the current geometry (a conformer search takes its search settings from the card). The Log's per-step energies and times are kept only while the app is open.
 - Changing **Keep full results in this file** marks the drawing edited. Undo restores the previous choice.
-- When more than 5 MB of results can be reduced, **Save all** (Return) saves each result according to its storage setting. **Save lighter copy** writes a separate drawing and leaves the original open with its edits and Undo history intact. The size shown estimates the results in the copy.
+- When more than 5 MB of results can be reduced, **Save all** (Return) saves each result according to its storage setting. **Save lighter copy** writes a separate drawing and leaves the original open with its edits and Undo history intact. The size shown estimates the results in the copy. The browser downloads this copy as a separate `.rsk` file.
 - The lighter copy keeps energies, starting and final geometries and conformer coordinates. It omits intermediate optimization and reaction path coordinates, gradients, Hessians, vibrational modes, small bond orders and unpinned orbital coefficients. Imported results retain their usual storage settings.
 
 ## Platforms and licence

@@ -71,6 +71,14 @@ impl MoleculeCanvas<'_> {
                 })
         ) {
             state.touch = Default::default();
+            state.blank_tap = None;
+        }
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
+                | Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+        ) {
+            state.blank_tap = None;
         }
         if let Event::Window(iced::window::Event::RedrawRequested(now)) = event
             && state
@@ -100,12 +108,12 @@ impl MoleculeCanvas<'_> {
             }
             state.modifiers = *modifiers;
         }
-        let bend_release = state.tube_bend_capture.is_some()
+        let drag_release = (state.tube_bend_capture.is_some() || state.scissors.dragging())
             && matches!(
                 event,
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
             );
-        let position = if bend_release {
+        let position = if drag_release {
             // A button-up can carry a new cursor even when no motion packet
             // preceded it. Do not substitute an old off-canvas position.
             cursor
@@ -114,7 +122,7 @@ impl MoleculeCanvas<'_> {
         } else {
             state.cursor.or(cursor.position())
         };
-        if bend_release {
+        if drag_release {
             state.cursor = position;
         }
         let point = position.map(|p| Point::new(p.x - bounds.x, p.y - bounds.y));
@@ -135,6 +143,77 @@ impl MoleculeCanvas<'_> {
                 .or_else(|| state.touch.deadline().map(Action::request_redraw_at));
         }
         state.relaxation = None;
+        if self.tool == Tool::MsScissors && state.gesture.is_none() {
+            let completed = match event {
+                Event::Mouse(mouse::Event::CursorMoved { .. }) if state.scissors.dragging() => {
+                    state.scissors.track(self.camera.world(point?, bounds));
+                    return Some(Action::request_redraw().and_capture());
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                    if state.scissors.dragging() =>
+                {
+                    let _frame = super::cache::Frame::begin(&state.scene, self.doc);
+                    Some(state.scissors.finish(
+                        self.doc,
+                        self.camera,
+                        point.map(|p| self.camera.world(p, bounds)),
+                        &mut state.scene.borrow_mut().scissors,
+                    ))
+                }
+                Event::Mouse(mouse::Event::CursorMoved { .. }) if inside || was_inside => {
+                    return Some(Action::request_redraw());
+                }
+                // The selection is still present, but hidden during a measurement.
+                // Never let these keys fall through to its document shortcuts.
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Delete | Named::Backspace),
+                    ..
+                }) => {
+                    state.scissors.clear();
+                    Some(true)
+                }
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key:
+                        Key::Named(
+                            Named::ArrowLeft
+                            | Named::ArrowRight
+                            | Named::ArrowUp
+                            | Named::ArrowDown,
+                        ),
+                    ..
+                }) => return Some(Action::capture()),
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Character(c),
+                    modifiers,
+                    ..
+                }) if modifiers.command()
+                    && !modifiers.alt()
+                    && (c.eq_ignore_ascii_case("z")
+                        || (crate::platform::windows() && c.eq_ignore_ascii_case("y"))) =>
+                {
+                    let _frame = super::cache::Frame::begin(&state.scene, self.doc);
+                    Some(
+                        state
+                            .scissors
+                            .step_history(modifiers.shift() || c.eq_ignore_ascii_case("y")),
+                    )
+                }
+                _ => None,
+            };
+            if let Some(completed) = completed {
+                let action = if completed {
+                    let fragments = state.scissors.readouts(
+                        self.doc,
+                        &mut state.scene.get_mut().scissors,
+                        self.ms_ion,
+                    );
+                    Action::publish(Edit::MsFragments(fragments))
+                } else {
+                    Action::request_redraw()
+                };
+                return Some(action.and_capture());
+            }
+        }
         if matches!(
             event,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -171,8 +250,13 @@ impl MoleculeCanvas<'_> {
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
             }) => {
-                if matches!(state.cancel_gesture(), Some(Gesture::Erase { .. })) {
-                    return Some(Action::publish(Edit::EraseEnd));
+                let dragging_scissors = state.scissors.dragging();
+                let cancelled = state.cancel_gesture();
+                if matches!(cancelled, Some(Gesture::Erase { .. })) {
+                    return Some(Action::publish(Edit::EraseEnd).and_capture());
+                }
+                if cancelled.is_some() || dragging_scissors {
+                    return Some(Action::request_redraw().and_capture());
                 }
                 if self.arrows.source.is_some() {
                     Some(Action::publish(Edit::CancelArrowSource).and_capture())
@@ -302,6 +386,19 @@ impl MoleculeCanvas<'_> {
         } else {
             mouse::Interaction::Idle
         };
+        // An armed eyedropper shows the closest cursor Iced has for one:
+        // winit offers no pipette icon, so the pick reads as a crosshair
+        // until the sample lands.
+        if self.color_pick {
+            return mouse::Interaction::Crosshair;
+        }
+        if self.tool == Tool::MsScissors
+            && let Some(point) = cursor.position_in(bounds)
+        {
+            return state
+                .scissors
+                .cursor(self.camera.world(point, bounds), self.camera);
+        }
         if let Some(bend) = self.tube_bend {
             if matches!(state.gesture, Some(Gesture::Pan { .. }))
                 || bend.can_rotate
@@ -433,6 +530,7 @@ impl MoleculeCanvas<'_> {
         }
         if cursor.is_over(bounds) {
             if self.tool.selects() {
+                let _frame = super::cache::Frame::begin(&state.scene, self.doc);
                 if !self.reviewing_pair
                     && let Some(selection) = self.selection_box(state, bounds)
                     && let Some(p) = cursor.position()

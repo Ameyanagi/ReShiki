@@ -5,8 +5,8 @@
 """Make assets/fonts/ReShikiKeys.ttf, the browser build's symbol font, from
 DejaVu Sans 2.37 (dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf).
 
-Liberation Sans, the only other face the browser has, lacks these symbols;
-see licenses/dejavu-fonts/NOTICE. Run with
+This subset supplies interface symbols missing from Liberation Sans.
+See licenses/dejavu-fonts/NOTICE. Run with
 `uv run scripts/subset_keys_font.py path/to/DejaVuSans.ttf`.
 """
 
@@ -14,14 +14,14 @@ import hashlib
 import sys
 from pathlib import Path
 
-from fontTools import subset  # ty: ignore[unresolved-import]  (inline script dependency)
-from fontTools.ttLib import TTFont  # ty: ignore[unresolved-import]
+from fontTools import subset  # ty: ignore[import-not-found]  (inline script dependency)
+from fontTools.ttLib import TTFont  # ty: ignore[import-not-found]
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_SHA256 = "7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954"
 # The symbols the interface draws that Liberation Sans lacks. The src/app
 # test `browser_fonts_draw_every_interface_symbol` keeps this list complete.
-SYMBOLS = " ⌘⇧⌥⌃⌫↩↵↗↶↷↺↻⇌⌄▴▸▾◂▶△◢★☆✓⠿⁰⁻"
+SYMBOLS = " ⌘⇧⌥⌃⌫↩↵↗↶↷↺↻⇌⌄▴▸▾◂▶△◢★☆✓⠿⁰⁺⁻"
 # DejaVu Sans has no full-width plus; the ASCII plus stands in for it.
 ALIASES = {"＋": "+"}
 NAME = "ReShiki Keys"

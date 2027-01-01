@@ -32,7 +32,7 @@ This page explains the concepts both modes share. The other pages:
 | Runs          | Until the client closes standard input                         | One command, then exits                       |
 | Drawings      | Session documents in memory, edited by handle, with undo       | One input in, one output out                  |
 | Files         | `file_open`, `file_save` and `read_output` use granted folders | The paths you name, with your own permissions |
-| `.rsk` output | `file_save` writes `.rsk` drawings                             | Cannot write `.rsk` drawings                  |
+| `.rsk` output | `file_save` writes `.rsk` drawings                             | `convert` and `compose` write `.rsk` drawings |
 | Results       | MCP tool results                                               | The file on standard output, or one JSON line |
 
 Both modes call the same operations, so a `convert` on the command line makes
@@ -60,7 +60,7 @@ See [Folder grants](#folder-grants) for `--allow-read`, `--allow-write` and
 
 The rest of this section describes the headless server. Its stdout carries MCP
 messages only. Stderr carries a bounded, content-free log
-in lines such as `reshiki-mcp: info: ReShiki agent API (experimental) 0.18.0;
+in lines such as `reshiki-mcp: info: ReShiki agent API (experimental) 0.19.0;
 granted folders: 0 read, 1 write`. That startup banner is logged at every
 level; only `--log-level debug` lists the granted folders themselves.
 
@@ -83,12 +83,21 @@ until the client reads, closes the pipe or terminates the process.
 reshiki --mcp --attach [--instance <id>]
 ```
 
-`--attach` connects the MCP client to an open ReShiki window instead of
-starting a headless server. It works on macOS and Linux; on Windows it exits 2
-for now. The window listens only when it was started with `RESHIKI_ATTACH=1`,
-and it asks before it shares a drawing. One agent can attach to a window at a
-time. An attached agent never reads or writes files, so `--attach` takes only
-`--instance`: pass the ID the bridge lists to pick one of several windows.
+On macOS, Windows or Linux, open **Settings → Agents** and turn on **Allow agent
+connections**. You can also start ReShiki with `RESHIKI_ATTACH=1`. The switch
+applies to this session. Turning it off disconnects the agent and ends its
+grants. Each new connection needs approval to share a tab.
+
+`--attach` connects the MCP client to that window. One agent can attach to a
+window at a time. The only other option is `--instance`. If several windows
+are listening, pass the ID the bridge lists. Windows uses a named pipe in the
+same Windows sign-in session. macOS and Linux use a local socket.
+
+To inspect an unsaved drawing, grant **Read** on **This tab**. This shares
+the drawing in the window, including objects outside the selection. For a
+recovery draft, first restore it in ReShiki, then share the restored tab.
+An attached agent has no file access. A standalone server can read a copy
+saved in one of its granted folders. Neither mode scans recovery folders.
 
 The bridge checks that the window runs as the same user and holds the window's
 key, then copies stdin to the window and the window's replies to stdout until
@@ -113,7 +122,26 @@ short, with bytes but no final newline, exits 1.
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | `--help`, or the agent's input or the window's output ended between replies, even with a request still unanswered                                                                                                                |
 | 1    | No window is listening, `--instance` names none, the window belongs to another user, the protocol versions differ, the relay could not start, reading from the window failed, writing to stdout failed, or a reply was cut short |
-| 2    | A usage error (with the usage), `--attach` on Windows, or several windows are listening (their IDs are listed, without the usage)                                                                                                |
+| 2    | A usage error (with the usage) or several windows are listening (their IDs are listed, without the usage)                                                                                                                        |
+
+### Following a saved drawing
+
+A standalone agent with permission to write a folder can save changes to an
+open native drawing. ReShiki watches the front tab's file, including symbolic
+links, and checks it again when you return to a background tab. On a clean
+tab, a changed drawing opens in place, keeping the zoom and position. This
+starts a new Undo history and ends access granted to the previous drawing.
+
+If the tab has unsaved edits, ReShiki keeps them. Use **Save As** with a
+different name to keep both versions. The app checks the file again before
+saving to its original path. If file watching is interrupted, the status bar
+shows `File watch interrupted · Retrying automatically` while ReShiki retries
+in the background and checks the file again once watching resumes. If a
+replacement is incomplete or larger than 512 MiB, the current drawing stays
+open. Once it is ready, keep any local edits with **Save As** and close the
+original tab before opening the replacement, since opening a path that is
+already open selects its existing tab. Office and GitHub documents have their
+own save workflows.
 
 ## Server identity and capabilities
 
@@ -142,11 +170,11 @@ roots, sampling or input. A call with a
 ## Tools
 
 The [generated tool reference](agent-reference.md#tools) lists the 20 base tools
-and the optional `calculate` tool in catalog order, with their annotation hints,
+and the optional `calculate`, `calculate_scheme` and `path_orbitals` tools in catalog order, with their annotation hints,
 parameters and result shapes.
 `reshiki --cli tools` prints the full catalog as JSON. Every tool sets all
 four annotation hints explicitly, with `openWorldHint: false`. `file_save`,
-`apply`, `label_atoms` and `document_close` are marked destructive, so a client
+`apply`, `label_atoms`, `calculate_scheme` and `document_close` are marked destructive, so a client
 can ask you before it runs them.
 
 `apply` with `edit: "set"` edits an atom, bond or text annotation. Use the
@@ -161,6 +189,9 @@ Pass one target or an array of up to 200 distinct targets as `set`. Pass
 All edits succeed together as one Undo step.
 Surviving objects keep their IDs and the GUI's rules update anchors and
 linked captions. Changing bond order without a style uses a plain bond.
+To make an existing bond partial, set `order` to `7` and use `plain` or
+`dashed` for `style`. Set `order` back to `1`, `2` or `3` to make it a
+single, double or triple bond again.
 Blank text removes its annotation. An unchanged edit
 returns `recorded: false`. See the [apply reference](agent-reference.md#apply)
 for the tool contract and use `tools/list` for the full JSON Schema.
@@ -195,11 +226,50 @@ in row order. The labels are plain text that later edits do not update, and
 under `$defs`. A Proposal that has both members is read as well.
 
 `compose` lists a Proposal's `sketch`, a diagram with explicit coordinates,
-as a plain object, to keep the tool list small. Call `schema` with
-`{"name": "sketch"}` once, before the first sketch, for its fields and drawing
-rules; `compose` checks a sketch against that schema as before.
+as a plain object, to keep the tool list small. Fetch the fields and drawing
+rules with `schema` and `{"name":"sketch"}`. For electron arrows, atom marks
+and brackets, request `{"name":"mechanism"}` instead. The
+[SN2 example](agent-cli.md#draw-a-reaction-mechanism) shows how to use
+zero-based atom and bond indices when composing a new drawing.
 
 For a partial bond, use `order: 7`. The `plain` display draws one solid rail and one dashed rail. The `dashed` display draws two dashed rails.
+
+To edit an existing drawing, use decimal string IDs from `inspect`. The
+following `set` array puts a lone pair on atom 1, draws an electron arrow
+from it to atom 2, and brackets atoms 4 through 6 in one Undo step.
+
+```json
+[
+  { "kind": "marks", "id": "1", "lone_pairs": ["right"], "partial": null, "show_carbon": null },
+  { "kind": "flow", "style": "curved", "from": { "atom": "1", "side": "right" }, "to": "2" },
+  { "kind": "bracket", "around": ["4", "5", "6"], "superscript": "‡⁻" }
+]
+```
+
+- A `null` mark leaves that property unchanged. Use `0` or `[]` for
+  `lone_pairs` to remove pairs, `"none"` for `partial` to remove δ marks
+  and `false` for `show_carbon` to restore the drawing default.
+- `flow` draws a `curved` or `fishhook` arrow. Each end can be an atom ID,
+  the two atom IDs of a bond such as `["2","3"]`, or an atom and lone-pair
+  side as above. The edit places the marks before it attaches any arrows.
+- `bracket` also accepts `"around":{"rect":[left,top,right,bottom]}` in
+  drawing coordinates. The receipt lists new arrows and brackets in `inserted`.
+
+For A → [TS]‡ → B, `inspect` lists the net reaction once. The `arrow` is
+the incoming arrow. The optional `transition_state` contains `bracket`,
+`incoming`, `outgoing` and `atoms` as IDs, `partial_bonds` as pairs of
+atom IDs, and the transition state's `formula` and net `charge`. If both arrows
+record the same outer participants and coefficients, the bracketed molecule
+between them may have no partial bonds. In that case `partial_bonds` is empty.
+`counts.reactions` still counts both recorded links. Only the outer
+species count toward the balance. A conflicting bracket charge or composition
+is reported as an error.
+
+For a nucleophile drawn above or below the row, attach both ends of a
+`flow` arrow to link the nucleophile to a reactant. For example, a curved
+arrow from Cl⁻ to the carbon in CH₃Br can supply a missing chloride when
+ReShiki infers the starting materials. A free curve provides no atom IDs.
+Explicitly assigned roles take precedence.
 
 `convert` is for one picture or file of a structure; use `import` when you
 will inspect, edit or reuse the drawing.
@@ -233,12 +303,29 @@ followed by frequencies on the first XYZ frame. The limits are 10,000 atoms
 and 682 for frequencies, with a 30-minute cooperative deadline, checked at each accepted optimizer step (a run can end up to one worker request, at most 10 minutes, after it). Include an
 MCP progress token to receive progress notifications. A host lists
 `calculate` only when it has the calculation hook on a build with xTB
-(macOS and Linux desktop). `info` reports the engine and method
+(macOS, Windows and Linux desktop). `info` reports the engine and method
 capabilities when the hook is available.
 For GFN-FF, the whole molecular charge goes to the first fragment, and the tool
 offers no fragment charge input. As in the app, `uhf + 1` must match the
 total-electron multiplicity, which rules out GFN2-xTB lanthanides whose valence
 model requires a different parity.
+
+`calculate_scheme` adds a linked energy profile to the requested document in
+one edit. Supply the current `base_revision`, a list of `arrows` as decimal
+strings or null for all, and a fresh `idempotency_key` for a live tab.
+Only set `accept_proposed` after checking the mapping and endpoints.
+Use `barriers: false` to calculate endpoint energies alone. Inspect the
+summary for missing barriers. If the drawing changes while the calculation
+runs, refresh the revision and review the new drawing before trying again.
+The [scheme command](agent-cli.md#scheme) writes the result to a separate file.
+
+`path_orbitals` reads a snapshot of a document with a saved reaction path.
+Pass `document` and a zero-based `result` index among all calculations, or
+`null` if only one search has a path. The response includes the document
+revision, selected index and the [path report](agent-cli.md#path-orbitals)
+without coefficients. Read `report.ibos.tracks` for localized orbitals and
+candidate electron-flow arrows. On a live tab this needs read access.
+Use the CLI’s `--place-arrows` option to save editable arrows to a new drawing.
 
 ## Sessions and documents
 
@@ -304,7 +391,7 @@ The result, with the image data shortened:
     "content": [
       {
         "type": "text",
-        "text": "{\"validation\":{\"status\":\"valid\"},\"value\":{\"byte_len\":4445,\"height\":85,\"width\":177},\"versions\":{\"app\":\"0.18.0\",\"document\":60,\"engine_protocol\":1,\"operation_api\":2},\"warnings\":[]}"
+        "text": "{\"validation\":{\"status\":\"valid\"},\"value\":{\"byte_len\":4445,\"height\":85,\"width\":177},\"versions\":{\"app\":\"0.19.0\",\"document\":66,\"engine_protocol\":1,\"operation_api\":2},\"warnings\":[]}"
       },
       {
         "type": "image",
@@ -322,8 +409,8 @@ The result, with the image data shortened:
         "width": 177
       },
       "versions": {
-        "app": "0.18.0",
-        "document": 60,
+        "app": "0.19.0",
+        "document": 66,
         "engine_protocol": 1,
         "operation_api": 2
       },
@@ -370,8 +457,8 @@ Every successful `structuredContent` is one envelope,
     "revision": "0"
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 60,
+    "app": "0.19.0",
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -415,8 +502,8 @@ an old `base_revision`:
     "retryable": false
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 60,
+    "app": "0.19.0",
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   }
@@ -538,10 +625,10 @@ changes independently.
 
 | Field             | Now    | Identifies                                       |
 | ----------------- | ------ | ------------------------------------------------ |
-| `app`             | 0.18.0 | The ReShiki build                                |
+| `app`             | 0.19.0 | The ReShiki build                                |
 | `operation_api`   | 2      | The operation tools and their results            |
 | `engine_protocol` | 1      | The internal chemistry engine's request protocol |
-| `document`        | 61     | The `.rsk` drawing format                        |
+| `document`        | 66     | The `.rsk` drawing format                        |
 
 Run the `info` tool or `reshiki --cli info` for the live values. CLI JSON lines
 carry `api.operation_api` and `api.stability`.

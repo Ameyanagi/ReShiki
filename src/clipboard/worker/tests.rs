@@ -68,6 +68,7 @@ fn clipboard_request_encoding_preserves_local_fallback_for_every_operation() {
 fn drawing() -> Document {
     let mut doc = Document {
         annotations: vec![Annotation {
+            background: None,
             id: 1,
             position: Point::default(),
             text: "O₃ label".into(),

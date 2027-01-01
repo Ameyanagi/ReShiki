@@ -48,7 +48,53 @@ fn paths_do_not_require_utf8() {
     use std::os::unix::ffi::OsStringExt;
     let path = OsString::from_vec(b"drawing-\xff.rsk".to_vec());
     let args = parse([OsString::from("--open"), path.clone()]);
-    assert_eq!(args.paths, [PathBuf::from(path)]);
+    assert_eq!(args.paths, [PathBuf::from(&path)]);
+    let positional = parse([path.clone()]);
+    assert_eq!(positional.paths, [PathBuf::from(&path)]);
+    let unknown_flag = OsString::from_vec(b"--unknown-\xff".to_vec());
+    assert!(parse([unknown_flag]).paths.is_empty());
+}
+
+#[test]
+fn positional_paths_open_without_flag_and_skip_private_tokens() {
+    let args = parse(
+        [
+            r"C:\Users\me\Documents\my drawing.rsk",
+            "second.rsk3d",
+            "--open",
+            "third.rsk",
+        ]
+        .map(OsString::from),
+    );
+    assert_eq!(
+        args.paths,
+        [
+            PathBuf::from(r"C:\Users\me\Documents\my drawing.rsk"),
+            PathBuf::from("second.rsk3d"),
+            PathBuf::from("third.rsk"),
+        ]
+    );
+    let private = parse(
+        [
+            "--desktop-private",
+            "0123456789abcdef0123456789abcdef",
+            "opened.rsk",
+        ]
+        .map(OsString::from),
+    );
+    assert_eq!(private.paths, [PathBuf::from("opened.rsk")]);
+    let private_only =
+        parse(["--desktop-private", "0123456789abcdef0123456789abcdef"].map(OsString::from));
+    assert!(private_only.paths.is_empty());
+    let dashed = parse(["--", "-leading-dash.rsk", "--open"].map(OsString::from));
+    assert_eq!(
+        dashed.paths,
+        [PathBuf::from("-leading-dash.rsk"), PathBuf::from("--open")]
+    );
+    let empty = parse(["", "drawing.rsk"].map(OsString::from));
+    assert_eq!(empty.paths, [PathBuf::from("drawing.rsk")]);
+    let host_flags = parse(["--desktop-host", "-Embedding", "-psn_0_123"].map(OsString::from));
+    assert!(host_flags.paths.is_empty());
 }
 
 #[test]

@@ -51,9 +51,8 @@ pub async fn generate_name_with_options(
     style: super::IsotopeStyle,
     cancel: Cancel,
 ) -> Result<Record, Error> {
-    let expected = super::canonical_smiles(&identity.smiles).map_err(Error::Rejected)?;
-    let input = identity.generation_smiles(&expected);
-    let ordinary = identity.naming_smiles.as_deref().unwrap_or(&expected);
+    let expected = reverse::generation_identity(identity)?;
+    let (input, ordinary) = reverse::generation_inputs(identity, &expected);
     // As on the desktop, Ξ/ξ for undefined units falls back to the plain name.
     match generate_from(identity, input, &expected, style, &cancel).await {
         Err(error) if input != ordinary && !matches!(error, Error::Cancelled(_)) => {

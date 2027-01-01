@@ -100,6 +100,7 @@ impl GraphicOption {
     }
 }
 pub(super) struct Memory {
+    pub ms_label_threshold: u8,
     pub bond: Tool,
     pub ring: Tool,
     pub rectangle: GraphicOption,
@@ -111,6 +112,7 @@ pub(super) struct Memory {
 impl Default for Memory {
     fn default() -> Self {
         Self {
+            ms_label_threshold: 50,
             bond: Tool::Wedge,
             ring: Tool::Ring,
             rectangle: GraphicOption::new(GraphicKind::Rectangle),
@@ -169,6 +171,29 @@ pub fn family(tool: Tool) -> Option<Family> {
         Tool::Graphic(GraphicKind::Orbital(_)) => Some(Family::Orbitals),
         _ => None,
     }
+}
+/// The tools ReShiki Lite lists in the palette. Search and keys reach the rest.
+pub(super) fn core(tool: Tool) -> bool {
+    use reshiki::chains::ChainMode;
+    matches!(
+        tool,
+        Tool::Select
+            | Tool::Lasso
+            | Tool::Erase
+            | Tool::Bond(_)
+            | Tool::Chain(ChainMode::Straight)
+            | Tool::Text
+    ) || matches!(
+        family(tool),
+        Some(
+            Family::Atoms
+                | Family::Bonds
+                | Family::Rings
+                | Family::Arrows
+                | Family::Brackets
+                | Family::Symbols
+        )
+    )
 }
 pub(super) fn bond_tool(preset: BondPreset) -> Tool {
     match preset {
@@ -356,6 +381,19 @@ pub(super) fn graphic_options(family: Family) -> Vec<(String, GraphicOption)> {
     options
 }
 
+/// The 18 periodic-table groups, with separate rows for the f-block.
+pub(super) const PERIODIC_TABLE: [&str; 9] = [
+    "H . . . . . . . . . . . . . . . . He",
+    "Li Be . . . . . . . . . . B C N O F Ne",
+    "Na Mg . . . . . . . . . . Al Si P S Cl Ar",
+    "K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr",
+    "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe",
+    "Cs Ba La Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn",
+    "Fr Ra Ac Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og",
+    ". . Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu . .",
+    ". . Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr . .",
+];
+
 /// The ATOMS palette's R group: the Atom tool places a `*` atom labeled R.
 pub(super) const R_GROUP: &str = "R";
 
@@ -462,10 +500,8 @@ impl App {
             }
             Action::Ring(size, aromatic) => {
                 self.palette = None;
-                self.ring_size = size;
+                self.set_ring_size(size);
                 self.aromatic_ring = aromatic;
-                self.toolbar.ring = Tool::Ring;
-                self.tool = Tool::Ring;
             }
             Action::RingPreset(preset) => {
                 self.palette = None;
@@ -585,19 +621,7 @@ impl App {
         &'a self,
         mut body: iced::widget::Column<'a, Message>,
     ) -> iced::widget::Column<'a, Message> {
-        // Positions follow the 18 periodic-table groups. f-blocks are separate.
-        let rows = [
-            "H . . . . . . . . . . . . . . . . He",
-            "Li Be . . . . . . . . . . B C N O F Ne",
-            "Na Mg . . . . . . . . . . Al Si P S Cl Ar",
-            "K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr",
-            "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe",
-            "Cs Ba La Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn",
-            "Fr Ra Ac Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og",
-            ". . Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu . .",
-            ". . Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr . .",
-        ];
-        for symbols in rows {
+        for symbols in PERIODIC_TABLE {
             let mut line = row![].spacing(2);
             for symbol in symbols.split_whitespace() {
                 if symbol == "." {
@@ -858,6 +882,8 @@ impl App {
         body
     }
     pub(super) fn select_tool(&mut self, tool: Tool) {
+        // Explicitly choosing even the current tool gives it the next canvas press.
+        self.cancel_color_pick();
         if self.tool != tool {
             self.tab.inspector_ui.clear_requested_molecule();
             self.custom_element_invalid = false;

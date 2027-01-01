@@ -252,6 +252,7 @@ impl TlcPlate {
         let (x, y) = self.basis(g);
         let centre = self.spot_center(g, lane, spot.rf);
         Some(Annotation {
+            background: None,
             id: g.id,
             position: centre.offset(
                 x.x * label.offset.x + y.x * label.offset.y,

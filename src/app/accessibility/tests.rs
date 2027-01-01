@@ -345,6 +345,60 @@ fn queued_native_command_cannot_move_to_a_new_selection() {
 }
 
 #[test]
+fn queued_studio_attach_is_rejected_when_studio_selection_or_fragment_changes() {
+    use super::super::studio3d::{Action as StudioAction, FragmentKind, Preset};
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(StudioAction::OpenNewTab);
+    let _ = app.studio3d_action(StudioAction::LoadPreset(Preset::Benzene));
+    let _ = app.studio3d_action(StudioAction::SelectAtomFromList(6));
+    let _ = app.studio3d_action(StudioAction::SelectFragmentKind(FragmentKind::Methyl));
+    let _ = app.accessibility_refresh();
+    let initial_geometry = app.tab.studio3d.as_ref().unwrap().accessibility_context().0;
+    let version = app.accessibility.context_version;
+
+    // Changing the active fragment invalidates a queued attach activation.
+    let _ = app.update(Message::Studio3d(StudioAction::SelectFragmentKind(
+        FragmentKind::Trifluoromethyl,
+    )));
+    assert_ne!(version, app.accessibility.context_version);
+    assert_eq!(
+        app.accessibility_action(Action::Dispatch(
+            version,
+            Box::new(Message::Studio3d(
+                StudioAction::AttachActiveFragmentToSelected,
+            )),
+        ))
+        .units(),
+        0
+    );
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().accessibility_context().0,
+        initial_geometry
+    );
+
+    // Changing the Studio atom selection also invalidates a queued attach activation.
+    let version = app.accessibility.context_version;
+    let _ = app.update(Message::Studio3d(StudioAction::SelectAtomFromList(7)));
+    assert_ne!(version, app.accessibility.context_version);
+    assert_eq!(
+        app.accessibility_action(Action::Dispatch(
+            version,
+            Box::new(Message::Studio3d(
+                StudioAction::AttachActiveFragmentToSelected,
+            )),
+        ))
+        .units(),
+        0
+    );
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().accessibility_context().0,
+        initial_geometry
+    );
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn the_github_menu_reaches_native_controls_when_it_opens() {
     let (mut app, _) = App::new();
@@ -489,6 +543,56 @@ mod hover_controls {
     }
 
     #[tokio::test]
+    async fn vibration_controls_refresh_on_play_and_pause_but_not_each_pose() {
+        use crate::app::xtb::{self, VibrationsAction as Vibration};
+        let mut app = xtb::vibrations::tests::opened();
+        app.accessibility.window = Some(window::Id::unique());
+        let send =
+            |app: &mut App, action| app.update(Message::Xtb(xtb::Action::Vibrations(action)));
+        assert_eq!(work(send(&mut app, Vibration::Play(true))).await.1, 1);
+        assert!(app.xtb_vibrations_ticking());
+        assert_eq!(work(send(&mut app, Vibration::Tick)).await, (0, 0));
+        assert_eq!(work(send(&mut app, Vibration::Play(false))).await.1, 1);
+        assert!(!app.xtb_vibrations_ticking());
+    }
+
+    #[tokio::test]
+    async fn studio_motion_collects_on_edit_boundaries_and_skips_camera_motion() {
+        use crate::app::studio3d::{Action as StudioAction, Preset, Tool, ViewportEvent};
+        let mut app = app(Document::default());
+        for action in [
+            StudioAction::OpenNewTab,
+            StudioAction::LoadPreset(Preset::Caffeine),
+            StudioAction::SetTool(Tool::Measure),
+            StudioAction::SelectAtomFromList(0),
+            StudioAction::SelectAtomFromList(1),
+        ] {
+            let _ = app.update(Message::Studio3d(action));
+        }
+        let scope = app.tab.studio3d.as_ref().unwrap().viewport_scope();
+        for event in [
+            ViewportEvent::HoverAtom(Some(0)),
+            ViewportEvent::Orbit(0.1, 0., false),
+            ViewportEvent::Pan(1., 2.),
+            ViewportEvent::Zoom {
+                factor: 1.1,
+                offset: [0., 0.],
+            },
+        ] {
+            let task = app.update(Message::Studio3d(StudioAction::ViewportInput(scope, event)));
+            assert_eq!(work(task).await.1, 0);
+        }
+        for (action, snapshots) in [
+            (StudioAction::SlideBondLength(1.60), 1),
+            (StudioAction::SlideBondLength(1.75), 0),
+            (StudioAction::EndSliderDrag, 1),
+        ] {
+            let task = app.update(Message::Studio3d(action));
+            assert_eq!(work(task).await.1, snapshots);
+        }
+    }
+
+    #[tokio::test]
     async fn blank_motion_keeps_current_position_without_collect_or_snapshot_tasks() {
         let mut app = app(Document::default());
         app.tab.camera = Camera {
@@ -581,6 +685,25 @@ mod hover_controls {
         );
         assert_eq!(app.accessibility.sequence, sequence + 1);
         assert_eq!(app.tab.keyboard_drawing.marked(), None);
+    }
+
+    #[tokio::test]
+    async fn nmr_drag_refreshes_the_control_bounds_on_release() {
+        use crate::app::nmr::Action as Nmr;
+        let mut app = app(Document::default());
+        let _ = work(app.update(Message::Nmr(Nmr::Open))).await;
+        let position = iced::Point::new(80., 120.);
+        let size = iced::Size::new(420., 360.);
+        for event in [
+            Nmr::Moving(position),
+            Nmr::Resizing(size),
+            Nmr::RenderedSize(size),
+        ] {
+            assert_eq!(work(app.update(Message::Nmr(event))).await, (0, 0));
+        }
+        for event in [Nmr::Move(position), Nmr::Resize(size)] {
+            assert_eq!(work(app.update(Message::Nmr(event))).await.1, 1);
+        }
     }
 
     #[tokio::test]

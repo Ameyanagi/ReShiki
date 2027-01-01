@@ -380,10 +380,15 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
         .iter()
         .map(|a| (a.id, (a.start, a.end)))
         .collect();
-    let old_texts: HashMap<u64, Point> = before
+    // Saved box corner and centre for every annotation that existed before the
+    // edit. Comparing both tells a centre-preserving text resize apart from an
+    // explicit move: a resize keeps the centre (rotated or compound text) or
+    // the corner (plain text), so at most one of the two changes, while a move
+    // shifts both. Only a genuine move makes existing text attachable again.
+    let old_boxes: HashMap<u64, (Point, Point)> = before
         .annotations
         .iter()
-        .map(|a| (a.id, a.position))
+        .map(|a| (a.id, (a.position, centre(a))))
         .collect();
     let arrow_unchanged = |doc: &Document, id: u64| {
         doc.arrows
@@ -391,7 +396,16 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             .find(|a| a.id == id)
             .is_some_and(|a| old_arrows.get(&id) == Some(&(a.start, a.end)))
     };
-    let moved = |a: &Annotation| old_texts.get(&a.id) != Some(&a.position);
+    let moved = |a: &Annotation| match old_boxes.get(&a.id) {
+        // Brand-new text is always a candidate.
+        None => true,
+        // Existing text moved only when its corner and centre both shifted; a
+        // resize preserves one of them, and float rounding leaves a preserved
+        // centre within a hair of the saved one.
+        Some(&(old_position, old_centre)) => {
+            old_position != a.position && centre(a).distance(old_centre) > 1e-3
+        }
+    };
     // Explicit text moves are handled by `translated`, shared with the canvas
     // preview. Other edits preserve the saved side and clearance.
     // 2. Newly dropped or typed text.
@@ -439,7 +453,7 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             .filter(|a| stable.contains(&a.id))
             .filter(|a| {
                 owners.cell_of(a.id) == owners.cell_of(id)
-                    || (!old_texts.contains_key(&id) && owners.cell_of(id).is_none())
+                    || (!old_boxes.contains_key(&id) && owners.cell_of(id).is_none())
             })
             .filter_map(|a| slot(doc, a, text).map(|(side, distance)| (a.id, side, distance)))
             .filter(|(arrow, side, _)| {

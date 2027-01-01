@@ -7,6 +7,14 @@ use super::{
 use reshiki::models3d;
 
 impl Studio {
+    pub(super) fn cancel_move(&mut self, before: StudioSnapshot) {
+        self.restore_snapshot(before);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(held) = self.suspended_orbitals.take() {
+            self.restore_move_orbitals(*held);
+        }
+    }
+
     pub(super) fn activate_element(&mut self, element: String) {
         self.active_geometry = ElementGeometry::default_for(&element);
         self.active_element = element;
@@ -14,6 +22,7 @@ impl Studio {
     }
 
     pub(super) fn activate_palette(&mut self, palette: BuildPalette) {
+        self.set_buried_pick(None);
         self.build_palette = palette;
         match palette {
             BuildPalette::Element => {
@@ -27,17 +36,18 @@ impl Studio {
             }
             BuildPalette::FunctionalGroup => {
                 self.tool = Tool::Fragment;
-                self.status = self.active_fragment.placement_hint().into();
+                self.status = self
+                    .active_fragment
+                    .placement_hint_at(self.fragment_attach_site)
+                    .into();
             }
         }
     }
 
     fn extend_selection(&mut self, indices: Vec<usize>) {
-        for index in indices {
-            if !self.selection.contains(&index) {
-                self.selection.push(index);
-            }
-        }
+        let mut seen: std::collections::HashSet<_> = self.selection.iter().copied().collect();
+        self.selection
+            .extend(indices.into_iter().filter(|i| seen.insert(*i)));
     }
 
     pub(super) fn add_valence(&mut self, index: usize) {
@@ -88,30 +98,31 @@ impl Studio {
 
     pub(super) fn place_fragment(&mut self, anchor: Option<usize>, world: [f64; 3]) {
         let kind = self.active_fragment;
-        if let Some(reason) = anchor.and_then(|i| self.structure.fragment_attachment_error(i, kind))
+        let site = self.fragment_attach_site;
+        if let Some(reason) =
+            anchor.and_then(|i| self.structure.fragment_attachment_error_at(i, kind, site))
         {
             self.status = reason.into();
             return;
         }
         let replaces_methyl =
-            anchor.is_some_and(|idx| self.structure.methyl_replacement(idx, kind).is_some());
-        // Drawing links start with a formula title. Keep named structures
-        // and saved files independent of the composition badge.
-        let named_by_formula = self.origin.is_some()
-            && self.saved_path.is_none()
-            && self.structure.name == self.structure.formula_unicode();
+            anchor.is_some_and(|idx| self.structure.methyl_replacement_at(idx, kind, site));
         self.push_undo();
-        let (index, overlap) = self.structure.attach_fragment_at(anchor, world, kind);
-        if named_by_formula {
-            self.structure.name = self.structure.formula_unicode();
-        }
+        let (index, overlap) = self
+            .structure
+            .attach_fragment_with_site(anchor, world, kind, site);
         self.select_atom(index);
-        self.status = if replaces_methyl {
-            format!("Replaced CH₃ with {}", kind.label())
-        } else if anchor.is_some() {
-            format!("Attached {} fragment", kind.label())
+        let group = if site.is_some() {
+            kind.active_site_label(site)
         } else {
-            format!("Placed {} fragment", kind.label())
+            kind.label()
+        };
+        self.status = if replaces_methyl {
+            format!("Replaced CH₃ with {group}")
+        } else if anchor.is_some() {
+            format!("Attached {group} fragment")
+        } else {
+            format!("Placed {group} fragment")
         };
         if overlap {
             self.status
@@ -150,7 +161,9 @@ impl Studio {
         let Some(target) = slider.map(f64::from).or_else(|| input.trim().parse().ok()) else {
             return;
         };
-        let before = self.snapshot();
+        // The first effective tick already owns this gesture's undo snapshot.
+        let before =
+            (slider.is_none() || self.active_slider != Some(kind)).then(|| self.snapshot());
         let (left, right) = (self.coord_end1_mode, self.coord_end2_mode);
         let applied = match coordinate {
             Bond { a, b } => self
@@ -165,16 +178,21 @@ impl Studio {
             }
         };
         if let Some(value) = slider {
-            if applied && self.structure != before.structure {
-                self.record_slider(kind, Some(before));
-                self.pending_slider_constraint = Some(coordinate);
+            if applied
+                && before
+                    .as_ref()
+                    .is_none_or(|s| self.structure != s.structure)
+            {
+                self.record_slider(kind, before);
                 match coordinate {
                     Bond { .. } => self.bond_length_input = format!("{value:.3}"),
                     Angle { .. } => self.bond_angle_input = format!("{value:.1}"),
                     Dihedral { .. } => self.dihedral_input = format!("{value:.1}"),
                 }
             }
-        } else if applied {
+        } else if let Some(before) = before
+            && applied
+        {
             self.record_undo(before, true, true);
             self.sync_selection_inputs();
             self.status = match coordinate {
@@ -255,14 +273,29 @@ impl Studio {
                     format!("Selected {}", plural(self.selection.len(), "atom", "atoms"))
                 };
             }
-            ViewportEvent::BeginAtomDrag { index } => {
+            ViewportEvent::BeginAtomDrag { index, frame } => {
                 self.hover = None;
-                self.dragging_snapshot = Some(self.snapshot());
                 if !self.selection.contains(&index) {
                     self.select_atom(index);
                 }
+                if self.structure.adsorbate_group(&self.selection)
+                    && self
+                        .selection
+                        .iter()
+                        .any(|&i| self.structure.atoms.get(i).is_some_and(|a| a.frozen))
+                {
+                    self.status = "Unfreeze the selected frozen atoms before moving them.".into();
+                    return;
+                }
+                // The press picks the atom. A click or Escape keeps that pick
+                // when restoring the geometry and camera frame before motion.
+                self.dragging_snapshot = Some(self.geometry_snapshot());
+                self.interaction_frame = frame;
             }
             ViewportEvent::DragAtom { index, delta_world } => {
+                if self.dragging_snapshot.is_none() {
+                    return;
+                }
                 let targets = if self.selection.contains(&index) {
                     self.selection.as_slice()
                 } else {
@@ -281,6 +314,18 @@ impl Studio {
                     }
                 }
                 if moved {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if let Some(orbitals) = self.suspend_move_orbitals() {
+                        self.suspended_orbitals = Some(Box::new(orbitals));
+                    }
+                    // Move the completed trajectory only once, on the first motion.
+                    // Cancel can unwrap the Arc without copying any frames.
+                    if let Some(result) = self.compute_result.take() {
+                        let saved = self.calculation_snapshot(std::sync::Arc::new(result));
+                        if let Some(start) = &mut self.dragging_snapshot {
+                            start.calculation = Some(saved);
+                        }
+                    }
                     self.allocate_state_id(true);
                     self.invalidate_compute();
                     self.sync_selection_inputs();
@@ -288,10 +333,22 @@ impl Studio {
                     self.status = "Atom is frozen — unfreeze to move".into();
                 }
             }
-            ViewportEvent::EndAtomDrag(frame) => {
+            ViewportEvent::EndAtomDrag => {
                 if let Some(before) = self.dragging_snapshot.take() {
                     if before.structure != self.structure {
-                        // DragAtom already invalidated calculations while moving.
+                        // Validate the final pose once, never on each pointer update.
+                        if let Err(reason) = before.structure.check_adsorbate_motion(
+                            &self.structure,
+                            &before.selection,
+                            false,
+                        ) {
+                            self.cancel_move(before);
+                            self.status = reason;
+                            return;
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        self.suspended_orbitals.take();
+                        let frame = self.interaction_frame;
                         self.record_undo(before, true, false);
                         self.interaction_frame = frame;
                         let moved = self
@@ -302,8 +359,7 @@ impl Studio {
                             .count();
                         self.status = format!("Moved {} in 3D", plural(moved, "atom", "atoms"));
                     } else {
-                        self.state_id = before.state_id;
-                        self.geometry_state_id = before.geometry_state_id;
+                        self.cancel_move(before);
                     }
                 }
             }
@@ -313,7 +369,7 @@ impl Studio {
                 triple,
             } => match self.tool {
                 Tool::Select | Tool::BoxSelect | Tool::Lasso | Tool::Move => {
-                    let kind = if triple {
+                    let mut kind = if triple {
                         SmartSelectKind::Molecule
                     } else if self.structure.has_metals()
                         && self
@@ -326,7 +382,14 @@ impl Studio {
                     } else {
                         SmartSelectKind::Group
                     };
-                    match self.displayed_structure().smart_select(&[index], kind) {
+                    let result = match self.displayed_structure().smart_select(&[index], kind) {
+                        Err(_) if kind == SmartSelectKind::Ligand => {
+                            kind = SmartSelectKind::Group;
+                            self.displayed_structure().smart_select(&[index], kind)
+                        }
+                        other => other,
+                    };
+                    match result {
                         Ok((picked, msg)) => {
                             if additive {
                                 self.extend_selection(picked);
@@ -399,6 +462,8 @@ impl Studio {
                         if anchor != index {
                             self.push_undo();
                             let order = self.structure.cycle_bond_order(anchor, index);
+                            self.selection = vec![anchor, index];
+                            self.sync_selection_inputs();
                             self.status =
                                 format!("Bond #{}–#{} (order {order})", anchor + 1, index + 1);
                         }
@@ -418,6 +483,10 @@ impl Studio {
                 }
             },
             ViewportEvent::ClickAdsorptionSite(site_idx) => {
+                if self.pending_cluster.is_some() {
+                    self.pick_cluster_site(site_idx);
+                    return;
+                }
                 let (h, tilt) = match self.adsorbate_inputs() {
                     Ok(inputs) => inputs,
                     Err(reason) => {
@@ -482,7 +551,7 @@ impl Studio {
                         self.selection.clear();
                     }
                     self.bond_anchor = None;
-                    self.periodic_picker_open = false;
+                    self.periodic_picker_opener = None;
                 }
             },
         }

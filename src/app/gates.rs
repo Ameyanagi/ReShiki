@@ -11,6 +11,21 @@ use std::ops::ControlFlow::{self, Break, Continue};
 pub(super) type Gate = ControlFlow<Task<Message>, Message>;
 
 impl App {
+    /// The canvas owns the cut history. Drawing commands from menus and
+    /// buttons must not act on the selection hidden behind the preview.
+    pub(super) fn scissors_blocked_edit(&self, message: &Message) -> Option<&'static str> {
+        (self.tool == Tool::MsScissors
+            && matches!(
+                message,
+                Message::Undo
+                    | Message::Redo
+                    | Message::Delete
+                    | Message::Shortcut(super::shortcuts::Action::DeleteKey)
+                    | Message::Copy(true)
+            ))
+        .then_some("Finish MS Scissors with Done or Esc to edit the drawing")
+    }
+
     pub(super) fn gate(&mut self, message: Message) -> Gate {
         if matches!(message, Message::Canvas(Edit::RevealSelection(_))) && self.modal_dialog_open()
         {
@@ -54,6 +69,35 @@ impl App {
         if let Some(task) = self.tube_bend_gate(&message) {
             return Break(task);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.compound_batch.open() {
+            use super::compound_numbers::batch::Action;
+            match message {
+                Message::CompoundBatch(action) => return Break(self.compound_batch_action(action)),
+                Message::Escape => return Break(self.compound_batch_action(Action::Close)),
+                Message::Imports(import::Action::Dropped(path)) => {
+                    return Break(self.compound_batch_action(Action::Drop(path)));
+                }
+                _ if !atom_text::background(&message) && !self.answers_save_dialog(&message) => {
+                    return Break(Task::none());
+                }
+                _ => {}
+            }
+        }
+        if self.compound_labels.open() {
+            match &message {
+                Message::CompoundLabels(_) => {}
+                Message::Escape => {
+                    return Break(
+                        self.compound_labels_action(super::compound_numbers::Action::Close),
+                    );
+                }
+                _ if !atom_text::background(&message) && !self.answers_save_dialog(&message) => {
+                    return Break(Task::none());
+                }
+                _ => {}
+            }
+        }
         if self.recovery_manager.open() {
             match &message {
                 Message::Recovery(_) => {}
@@ -67,7 +111,7 @@ impl App {
             }
         }
         let message = self.updates_dialog_gate(message)?;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let message = self.github_dialog_gate(message)?;
         let Some(message) = self.prepare_molecule_shortcut(message) else {
             return Break(Task::none());
@@ -93,8 +137,21 @@ impl App {
         }
         let message = self.joining_gate(message)?;
         let message = self.inline_text_routing_gate(message)?;
+        if matches!(message, Message::Undo | Message::Redo) && self.editing_theme_draft() {
+            let action = if matches!(message, Message::Undo) {
+                theme_generator::Action::Undo
+            } else {
+                theme_generator::Action::Redo
+            };
+            return Break(self.theme_generator_action(action));
+        }
         let message = self.escape_gate(message)?;
         let message = self.inline_text_gate(message)?;
+        if let Some(reason) = self.scissors_blocked_edit(&message) {
+            self.status = reason.into();
+            self.error = false;
+            return Break(Task::none());
+        }
         let message = self.palette_assistant_gate(message)?;
         self.abbreviation_member_gate(message)
     }
@@ -118,10 +175,11 @@ impl App {
             || self.prompt.is_some()
             || self.recovery_manager.open()
             || self.updates.open
-            || self.github.dialog_open()
+            || self.github_dialog()
             || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
             || self.qc_export.is_some()
+            || self.numbering_open()
             || (self.gif_export.is_some() && id == self.tab.id)
         {
             return Some("A dialog is open in ReShiki");
@@ -196,6 +254,13 @@ impl App {
             self.discard_generic_expansion(*source, *epoch);
             return Break(Task::none());
         }
+        // Only sets the file message, which stays inert behind an open modal.
+        #[cfg(feature = "desktop-lite")]
+        if let Message::FileFeedback(action @ super::files::feedback::Action::FullOpened(..)) =
+            message
+        {
+            return Break(self.file_feedback_action(action));
+        }
         if let Message::Autosaved(key, result) = message {
             return Break(self.autosaved(key, result));
         }
@@ -258,6 +323,10 @@ impl App {
     /// Installs front-tab label refreshes and mapping proposals before any modal gate.
     /// exit_gate, which runs first, still defers them.
     fn background_results_gate(&mut self, message: Message) -> Gate {
+        // Before a preview's gate can refuse the files.
+        if let Message::Imports(action) = &message {
+            self.end_read(action);
+        }
         if let Message::Mapping(action @ super::reaction_mapping::Action::Ready(..)) = message {
             return Break(self.mapping_action(action));
         }
@@ -303,7 +372,7 @@ impl App {
 
     /// A GitHub dialog owns input like the Updates dialog; its own messages
     /// never reach the gates (see `App::update`).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     fn github_dialog_gate(&mut self, message: Message) -> Gate {
         if self.github.dialog_open() {
             match message {
@@ -330,6 +399,21 @@ impl App {
     /// never open under the popover.
     fn style_menu_gate(&mut self, message: Message) -> Gate {
         if self.style_menu.is_some() {
+            if self.picking_studio_color() {
+                match message {
+                    Message::Escape | Message::Canvas(Edit::StopColorPick) => {
+                        self.cancel_color_pick();
+                        return Break(Task::none());
+                    }
+                    Message::Canvas(Edit::SampleColor(at, radius)) => {
+                        // A sample changes only the draft. In particular it must
+                        // not commit an inline caption or change the selection.
+                        self.sample_color_pick(at, radius);
+                        return Break(Task::none());
+                    }
+                    _ => {}
+                }
+            }
             if matches!(message, Message::Escape) {
                 return Break(self.style_menu_action(self.style_menu_escape()));
             }
@@ -378,6 +462,11 @@ impl App {
     }
 
     fn overlay_escape_gate(&mut self, message: Message) -> Gate {
+        // An armed eyedropper ends on Escape without touching the drawing.
+        if self.tab.color_pick.is_some() && matches!(message, Message::Escape) {
+            self.cancel_color_pick();
+            return Break(Task::none());
+        }
         if self.status_style_open && matches!(message, Message::Escape) {
             return Break(self.status_style_action(super::status_style::Action::Close));
         }
@@ -402,6 +491,15 @@ impl App {
             self.templates.add_menu_open = false;
             return Break(Task::none());
         }
+        if self.inspector_open
+            && self.inspector_tab == InspectorTab::Templates
+            && self.templates.editor.is_some()
+            && self.tab.inline_text.is_none()
+            && self.tab.atom_text.is_none()
+            && matches!(message, Message::Escape)
+        {
+            return Break(self.template_message(template_library::Action::CancelDetails));
+        }
         if (self.imports.menu || self.imports.examples_menu) && matches!(message, Message::Escape) {
             self.imports.menu = false;
             self.imports.examples_menu = false;
@@ -411,7 +509,7 @@ impl App {
             self.tabs.menu = false;
             return Break(Task::none());
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if self.inspector_open
             && self.inspector_tab == InspectorTab::Assistant
             && self.assistant.menu.is_some()
@@ -520,6 +618,9 @@ impl App {
         }
         if matches!(message, Message::Escape) {
             self.tab.keyboard_drawing.set_chain_start(None);
+            if self.tool == Tool::MsScissors {
+                return Break(self.update(Message::Tool(Tool::Select)));
+            }
             return Break(if self.tab.inline_text.is_some() {
                 self.inline_action(inline_text::Action::Finish(false))
             } else if self.connecting().is_some() {
@@ -553,6 +654,8 @@ impl App {
                 )
             {
                 self.close_inspector_page()
+            } else if self.inspector_open && self.inspector_tab == InspectorTab::IsotopeEnvelope {
+                self.update(Message::Inspector(InspectorTab::Properties))
             } else if self.inspector_open
                 && self.inspector_tab == InspectorTab::Properties
                 && self.requested_molecular_properties()
@@ -561,7 +664,21 @@ impl App {
             } else if self.inspector_tab == InspectorTab::Icons {
                 // Esc closes the Icons browser, even from its search.
                 self.icon_action(super::icon_browser::Action::Close)
+            } else if self.palette.is_some() {
+                self.palette = None;
+                Task::none()
+            } else if self.assistant.menu.is_some() {
+                self.assistant.menu = None;
+                Task::none()
+            } else if self.tab.arrows.source().is_some() {
+                self.edit(Edit::CancelArrowSource);
+                Task::none()
+            } else if self.tool == Tool::EditPoints {
+                self.update(Message::Tool(Tool::Select))
             } else {
+                if !self.tab.selected.is_empty() {
+                    self.set_selection(Vec::new());
+                }
                 self.update(Message::Tool(Tool::Select))
             });
         }

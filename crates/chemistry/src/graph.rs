@@ -9,7 +9,7 @@ use super::{AtomFacts, ELEMENTS, Element};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Atom {
     pub atomic_number: u8,
@@ -21,7 +21,7 @@ pub struct Atom {
     pub radical_electrons: u8,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bond {
     /// Dense atom indices; dative bonds run from donor `a` to acceptor `b`.
@@ -33,7 +33,7 @@ pub struct Bond {
     pub aromatic: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Graph {
     pub atoms: Vec<Atom>,
@@ -241,6 +241,10 @@ impl Atom {
     }
 }
 
+fn atom_label(index: usize) -> String {
+    format!("Atom {}", index + 1)
+}
+
 impl Graph {
     /// Validate topology and field ranges without imposing chemical valences.
     pub fn validate(&self) -> Result<(), String> {
@@ -291,14 +295,14 @@ impl Graph {
     /// Strict RDKit property-cache semantics. This does not perceive aromaticity
     /// or normalize functional groups: callers must supply that chemistry first.
     pub fn valences(&self) -> Result<Vec<Valence>, String> {
-        self.calculate_valences(true)
+        self.calculate_valences(true, atom_label)
     }
 
     /// Intermediate cache used during sanitization. Topology and field limits
     /// still apply, but excessive valences are retained for normalization.
     /// This must never replace the final strict valence check.
     pub fn provisional_valences(&self) -> Result<Vec<Valence>, String> {
-        self.calculate_valences(false)
+        self.calculate_valences(false, atom_label)
     }
 
     /// A sanitizer cache can intentionally predate bond-order changes. Keep its
@@ -339,7 +343,11 @@ impl Graph {
         Ok(result)
     }
 
-    fn calculate_valences(&self, strict: bool) -> Result<Vec<Valence>, String> {
+    fn calculate_valences(
+        &self,
+        strict: bool,
+        label: impl Fn(usize) -> String,
+    ) -> Result<Vec<Valence>, String> {
         let environments = self.environments()?;
         self.atoms
             .iter()
@@ -347,7 +355,7 @@ impl Graph {
             .enumerate()
             .map(|(i, (atom, env))| {
                 atom.valence(&env, strict)
-                    .map_err(|e| format!("Atom {}: {e}", i + 1))
+                    .map_err(|e| format!("{}: {e}", label(i)))
             })
             .collect()
     }
@@ -420,9 +428,18 @@ impl Graph {
 
     /// Derive attached H counts from the graph, never from cached drawing labels.
     pub fn atom_facts(&self) -> Result<Vec<AtomFacts>, String> {
+        self.atom_facts_with_labels(atom_label)
+    }
+
+    /// As in [`Self::atom_facts`], using the caller's label for a valence
+    /// error. The label receives the zero-based index in this graph.
+    pub fn atom_facts_with_labels(
+        &self,
+        label: impl Fn(usize) -> String,
+    ) -> Result<Vec<AtomFacts>, String> {
         self.atoms
             .iter()
-            .zip(self.valences()?)
+            .zip(self.calculate_valences(true, label)?)
             .map(|(a, v)| {
                 let hydrogens = u32::from(a.explicit_hydrogens) + v.implicit_hydrogens;
                 Ok(AtomFacts {

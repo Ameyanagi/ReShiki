@@ -10,7 +10,6 @@ pub mod orbitals;
 pub mod periodic;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod report;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod run;
 pub mod scf;
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,7 +21,8 @@ pub use failure::Failure;
 pub const OPTIMIZER_SEPARATOR: &str = " · optimizer ";
 
 /// One SCF the worker ran.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Evaluation {
     pub energy: f64,
     pub scf_iterations: usize,

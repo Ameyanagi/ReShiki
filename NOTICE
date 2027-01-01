@@ -12,6 +12,7 @@ of adaptations, copyright notices, and license texts are recorded in:
   licenses/rdkit/          Molecular algorithms, data, and reference fixtures
   licenses/cclib/          Quantum chemistry input fixtures (BSD-3-Clause)
   licenses/pymatgen-test-files/  Gaussian input fixture (MIT)
+  licenses/tmqmg/          Transition metal complex SMILES test fixtures (MIT)
   licenses/centres/        Extended-tetrahedral CIP configuration (BSD-2-Clause)
   licenses/openclatura/    Structure-to-name port, rule tables, and fixtures (MIT)
   licenses/cdxml-native/   Molecular interchange parser adaptations
@@ -51,8 +52,17 @@ Individual files and fixture directories may contain additional notices.
 Dependencies retain the licenses declared by their respective projects;
 the project-level dual license does not relicense them.
 
-The naming engines come from the nazuchem git dependency, pinned at release
-v0.2.0 (5dd39d8245b43d3437c9bb2ab881eeafca8221d7). Its repository retains
+COSMolKit 0.6.6 (MIT) provides the Rust port of CoordGen 3.0.2 for 2D
+coordinates. The ReShiki fork makes drawing and the JavaScript InChI clock
+optional. Browser builds retain the clock. ReShiki enables an option to
+stop the macrocycle search as soon as a shape incurs no penalties.
+The CoordGen copyright and BSD-3-Clause terms and the SGI/HP notices for
+vertex scoring are retained in licenses/rust/texts/cosmolkit-LICENSE-d30a93209ec0.txt.
+Sources: https://github.com/Ameyanagi/COSMolKit/tree/reshiki/v0.6.6
+         https://github.com/schrodinger/coordgenlibs
+
+The naming engines come from the nazuchem git dependency, pinned at commit
+0e656c72e7bdb56e87e7dfae319bbfad83950062. Its repository retains
 the per-file provenance ledger and complete crate-local notices and license
 texts:
 name-to-structure is a Rust port of OPSIN by Daniel Lowe (MIT), tracking main
@@ -68,14 +78,16 @@ attribution records identify source locations before the split; current
 naming sources and provenance live in the external nazuchem repository at the
 pin above.
 
-Desktop builds with the Cargo feature `xtb` (Windows, macOS and Linux releases)
-and the `reshiki-xtb` Python package link axtb, an LGPL-3.0-or-later
+Desktop builds with the Cargo feature `xtb` (Windows, macOS and Linux releases),
+the `reshiki-xtb` Python package and the optional browser package
+`@ameyanagi/reshiki-xtb` link axtb, an LGPL-3.0-or-later
 implementation of the xTB methods, from the
 fork https://github.com/Ameyanagi/axtb at the revision in licenses/axtb/SOURCE.
 axtb's NOTICE there records the upstream projects it reproduces, including
 the g-xTB authors' permission for its g-xTB parts. Each such release also
 publishes reshiki-<version>-source.tar.gz with the complete corresponding
-source and rebuild steps. Other builds and packages do not contain axtb.
+source and rebuild steps. Web previews give the archive URL in
+dist/NOTICE.txt in the engine package. Other builds and packages do not contain axtb.
 
 ReShiki's optional machine learning interatomic potential (MLIP) engine
 implements the OrbMol / Orb-v3 inference architectures derived from Orbital

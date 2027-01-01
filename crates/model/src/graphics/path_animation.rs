@@ -65,12 +65,12 @@ pub struct PathFrames {
 
 mod packed {
     use base64::Engine;
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::sync::Arc;
 
     pub fn serialize<S: Serializer>(values: &Arc<[f32]>, serializer: S) -> Result<S::Ok, S::Error> {
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+        reshiki_qcdata::compact::worker::Base64(&bytes).serialize(serializer)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[f32]>, D::Error> {
@@ -81,7 +81,13 @@ mod packed {
         if text.len() / 4 * 3 > super::PathFrames::MAX_VALUES * 4 {
             return Ok(Arc::from([]));
         }
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(text) else {
+        let bytes = if let Some(raw) =
+            reshiki_qcdata::compact::worker::opened_bytes(&text, super::PathFrames::MAX_VALUES * 4)
+        {
+            raw
+        } else if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(text) {
+            decoded
+        } else {
             return Ok(Arc::from([]));
         };
         match bytes.as_chunks::<4>() {
@@ -262,6 +268,48 @@ impl PathAnimation {
     pub const MAX_FRAMES: usize = 10_000;
     /// Maximum synced orbital panels in one object.
     pub const MAX_PANELS: usize = 16;
+
+    /// A scene rendered directly from frames supplied by the caller. It
+    /// needs neither a link to a saved calculation nor a second trajectory.
+    pub fn for_rendering(
+        still_geometry: EnergyProfileGeometry,
+        ts: usize,
+        ends: [IrcEndpoint; 2],
+        reach: f32,
+        surface: Option<Figure>,
+    ) -> Self {
+        Self {
+            link: OrbitalPathLink {
+                result: String::new(),
+                attachment: 0,
+            },
+            path: PathFrames {
+                numbers: vec![],
+                charge: 0,
+                multiplicity: 1,
+                positions: std::sync::Arc::from([]),
+                samples: vec![],
+            },
+            source: String::new(),
+            ts,
+            ends,
+            reach,
+            still: StillFrame::Ts,
+            still_geometry,
+            rotation: [1., 0., 0., 0.],
+            style: Style::default(),
+            orbital: None,
+            orbital_label: String::new(),
+            surface,
+            panels: vec![],
+            include_structure: false,
+            show_labels: true,
+            card: false,
+            turn: false,
+            still_only: false,
+            repaired: false,
+        }
+    }
 
     pub fn frames(&self) -> usize {
         self.path.len()
@@ -788,13 +836,28 @@ pub fn panel_grid(count: usize) -> (usize, usize) {
     (columns, rows)
 }
 
+fn label_rgb(g: &Graphic, source: &Document) -> [u8; 3] {
+    let color = source
+        .graphics
+        .iter()
+        .find(|raw| raw.id == g.id)
+        .map_or(g.style.stroke, |raw| raw.style.stroke);
+    if color == crate::palette::Color::Ink {
+        // Canonical light-canvas ink; every renderer converts Primitive::Text
+        // once for dark canvases ([24; 3] -> [231; 3]).
+        [24, 24, 24]
+    } else {
+        crate::palette::Palette::of(source).canonical(color)
+    }
+}
+
 fn caption_primitive(
     label: &str,
     center_x: f32,
     baseline_top: f32,
     max_width: f32,
     base_size: f32,
-    source: &Document,
+    color: [u8; 3],
 ) -> Option<Primitive> {
     let label = label.trim();
     if label.is_empty() || max_width <= 4. {
@@ -812,7 +875,7 @@ fn caption_primitive(
         position: Point::new(center_x - width / 2., baseline_top),
         text: label.to_owned(),
         size,
-        color: source.canvas_theme.color([24, 24, 24]),
+        color,
         style,
     })
 }
@@ -957,7 +1020,7 @@ pub fn frame_primitives_multi(
                 baseline_top,
                 (cell_w - 6.).max(4.),
                 font_size,
-                source,
+                label_rgb(g, source),
             ) {
                 out.push(caption);
             }
@@ -1002,7 +1065,7 @@ pub fn frame_primitives(
             baseline_top,
             (width - 12.).max(4.),
             font_size,
-            source,
+            label_rgb(g, source),
         ) {
             ink.push(caption);
         }

@@ -3,6 +3,30 @@ fn model(id: &str, default: bool) -> Model {
     serde_json::from_value(serde_json::json!({"model":id,"displayName":id,"isDefault":default,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium","description":"Balanced"}]})).unwrap()
 }
 #[test]
+fn local_model_selection_never_uses_the_codex_preference() {
+    let mut prefs = Preferences::parse(br#"{"model":"account","auto_apply":true}"#).unwrap();
+    assert!(!prefs.local);
+    assert_eq!(prefs.local_url, "http://127.0.0.1:1234/v1");
+    assert_eq!(prefs.chosen_model(), Some("account"));
+    let models = vec![
+        model("server-default", true),
+        model(DEFAULT_MODEL, false),
+        model("other", false),
+    ];
+    prefs.local = true;
+    assert_eq!(prefs.resolve(&models).unwrap().id, "server-default");
+    assert!(prefs.resolve(&[]).unwrap_err().contains("local server"));
+    prefs.local_model = Some("other".into());
+    prefs.local_url = "http://127.0.0.1:8080/v1".into();
+    let mut loaded = Preferences::parse(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert_eq!(loaded.local_url, prefs.local_url);
+    assert_eq!(loaded.resolve(&models).unwrap().id, "other");
+    loaded.local = false;
+    assert_eq!(loaded.chosen_model(), Some("account"));
+    assert!(loaded.resolve(&models).is_err());
+}
+
+#[test]
 fn default_prefers_gpt_6_2_sol_but_explicit_choice_survives_refresh() {
     let mut models = vec![model("gpt-5.6-sol", true), model("gpt-6-sol", false)];
     let mut prefs = Preferences::default();

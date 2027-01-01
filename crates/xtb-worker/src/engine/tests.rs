@@ -546,6 +546,29 @@ fn water_matches_the_pinned_driver_for_every_method_and_conventions() {
 }
 
 #[test]
+fn water_hessians_use_analytic_derivatives_for_each_xtb_method() {
+    for (method, numerics) in [
+        (Method::Gfn2, "gfn2:3"),
+        (Method::Gfnff, "gfnff:1"),
+        (Method::Gxtb, "gxtb-v2.0.1:3"),
+    ] {
+        let open = water(method, Conventions::Axtb);
+        let (mut session, _) = Session::open(open.clone(), open.heap_budget().unwrap()).unwrap();
+        let result = session
+            .compute(Compute {
+                gradient: true,
+                hessian: Some(Default::default()),
+                ..Compute::default()
+            })
+            .unwrap();
+        assert_eq!(result.numerics, numerics);
+        assert_eq!(result.hessian_method.as_deref(), Some("analytic"));
+        assert_eq!(result.hessian.len(), 9 * 9);
+        assert_eq!(result.vibrations.unwrap().frequencies_cm1.len(), 3);
+    }
+}
+
+#[test]
 fn water_analytic_hessian_frequencies_match_the_driver() {
     let open = water(Method::Gfn2, Conventions::Axtb);
     let (mut session, _) = Session::open(open.clone(), open.heap_budget().unwrap()).unwrap();

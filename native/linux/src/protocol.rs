@@ -111,6 +111,22 @@ pub const READABLE: &[(&str, &[&str])] = &[
         "org.opensmiles.smiles",
         &["chemical/x-daylight-smiles", "org.opensmiles.smiles"],
     ),
+    (
+        "com.microsoft.Art--GVML-ClipFormat",
+        &["com.microsoft.Art--GVML-ClipFormat", "Art::GVML ClipFormat"],
+    ),
+    (
+        "application/x-openoffice-drawing",
+        &[
+            "application/x-openoffice-drawing;windows_formatname=\"Drawing Format\"",
+            "application/x-openoffice-drawing",
+        ],
+    ),
+    (
+        "com.microsoft.image-svg-xml",
+        &["com.microsoft.image-svg-xml"],
+    ),
+    ("image/emf", &["image/emf", "image/x-emf"]),
     ("public.png", &["image/png"]),
     ("public.tiff", &["image/tiff"]),
     ("public.jpeg", &["image/jpeg"]),

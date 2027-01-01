@@ -24,7 +24,7 @@ class GeometrySourceTests(unittest.TestCase):
         provenance = geometry_source.verify()
         self.assertEqual(provenance["version"], "2026.03.6")
         self.assertEqual(provenance["backend"]["name"], "cosmolkit")
-        self.assertEqual(provenance["backend"]["version"], "0.5.0")
+        self.assertEqual(provenance["backend"]["version"], "0.6.6")
         self.assertRegex(provenance["revision"], "^[0-9a-f]{40}$")
         self.assertEqual(provenance["revision"], provenance["backend"]["revision"])
         self.assertEqual(provenance["implementation"], "Rust")
@@ -83,7 +83,7 @@ class GeometrySourceTests(unittest.TestCase):
             source.write_bytes(original)
             package = dict(
                 name="cosmolkit-forcefields",
-                version="0.5.0",
+                version="0.6.6",
                 source=geometry_source.dependency()["source"],
                 manifest_path=str(crate / "Cargo.toml"),
             )
@@ -115,7 +115,7 @@ class GeometrySourceTests(unittest.TestCase):
                 packages.append(
                     dict(
                         name=name,
-                        version="0.5.0",
+                        version="0.6.6",
                         license="MIT",
                         manifest_path=str(source / "Cargo.toml"),
                     )
@@ -127,7 +127,7 @@ class GeometrySourceTests(unittest.TestCase):
                     (geometry_source.ROOT / "licenses/geometry" / name).read_bytes(), content
                 )
             for package in packages:
-                self.assertIn(f"DEPENDENCY: {package['name']}@0.5.0".encode(), content)
+                self.assertIn(f"DEPENDENCY: {package['name']}@0.6.6".encode(), content)
             self.assertIn(b"Copyright (c) 2026 COSMolKit Contributors", content)
             self.assertFalse((geometry_source.ROOT / "licenses/geometry/BOOST-LICENSE").exists())
 

@@ -94,20 +94,33 @@ impl Writer<'_> {
         &mut self,
         graph: &crate::chemistry::graph::Graph,
         stereocentres: &[bool],
+        frame_bond: impl Fn(&crate::document::Bond) -> bool,
+        contacts: &[Vec<usize>],
     ) -> Result<()> {
         let doc = self.doc;
         let enhanced_stereo = doc.atoms.iter().any(|a| a.stereo_group.is_some());
         let valences = graph.provisional_valences().map_err(invalid)?;
         let isotope_labels = HydrogenIsotopeLabels::new(doc);
         let mut degrees: HashMap<u64, usize> = HashMap::new();
-        // Metals whose wedges/hashes all show frame projection.
-        let mut frame_metals: HashMap<u64, bool> = HashMap::new();
+        // Centers whose wedges/hashes all show frame projection.
+        let mut frame_centers: HashMap<u64, bool> = HashMap::new();
         for b in &doc.bonds {
             for id in [b.a, b.b] {
                 *degrees.entry(id).or_default() += 1;
             }
-            if crate::coordination_geometry::frame_bond(doc, b) {
-                *frame_metals.entry(b.a).or_insert(true) &= b.projection;
+            if frame_bond(b) {
+                *frame_centers.entry(b.a).or_insert(true) &= b.projection;
+            }
+        }
+        // A grouped donation draws one line at the metal and none at its
+        // donor carbons. Only label visibility uses this painted degree.
+        for group in contacts {
+            for (i, &index) in group.iter().enumerate() {
+                let bond = doc.bonds.get(index).ok_or(Error::Limit)?;
+                *degrees.get_mut(&bond.a).ok_or(Error::Limit)? -= 1;
+                if i != 0 {
+                    *degrees.get_mut(&bond.b).ok_or(Error::Limit)? -= 1;
+                }
             }
         }
         for (i, a) in doc.atoms.iter().enumerate() {
@@ -155,9 +168,8 @@ impl Writer<'_> {
             } else if enhanced_stereo && centre {
                 self.tree.set(node, "EnhancedStereoType", "Absolute")?;
             }
-            // ChemDraw's "not a stereocentre" tells import that this metal's
-            // wedges are frame projection, not tetrahedral stereo.
-            if frame_metals.get(&a.id) == Some(&true) {
+            // Mark depth cues so ChemDraw won't infer tetrahedral stereo.
+            if frame_centers.get(&a.id) == Some(&true) {
                 self.tree.set(node, "AS", "N")?;
             }
             if let Some(color) = a.display.highlight {
@@ -419,6 +431,22 @@ impl Writer<'_> {
     }
     pub(super) fn bonds(&mut self) -> Result<()> {
         let doc = self.doc;
+        // A generated ligand's folded coordinates need not specify E/Z.
+        // Keep independent molecules in the drawing on the ordinary path.
+        let mut donors = doc
+            .bonds
+            .iter()
+            .filter(|b| b.is_dative())
+            .map(|b| b.a)
+            .peekable();
+        let coordinated: HashSet<_> = if donors.peek().is_some() {
+            crate::molecule_names::components(doc, donors)
+                .into_iter()
+                .flatten()
+                .collect()
+        } else {
+            HashSet::new()
+        };
         for b in &doc.bonds {
             let id = self.id()?;
             let order = match b.order {
@@ -445,6 +473,12 @@ impl Writer<'_> {
                     _ => return Err(invalid("Unsupported bond display")),
                 })
             };
+            let solid_dative = b.is_dative() && b.display == "solid";
+            let primary = if solid_dative {
+                "Solid"
+            } else {
+                display(&b.display)?
+            };
             let color = self.color(b.color)?;
             let n = self.tree.add(
                 Some(self.fragment),
@@ -454,10 +488,27 @@ impl Writer<'_> {
                     ("B", self.atom_xml(b.a)?),
                     ("E", self.atom_xml(b.b)?),
                     ("Order", order),
-                    ("Display", display(&b.display)?.into()),
+                    ("Display", primary.into()),
                     ("color", color),
                 ],
             )?;
+            let marker = if solid_dative {
+                Some(crate::exchange::SOLID_DATIVE_TAG)
+            } else if b.order == 2
+                && b.stereo_authoritative
+                && b.stereo.is_none()
+                && b.display == "plain"
+                && b.secondary_display.is_none()
+                && coordinated.contains(&b.a)
+            {
+                Some(crate::exchange::UNSPECIFIED_STEREO_TAG)
+            } else {
+                None
+            };
+            if let Some(name) = marker {
+                self.tree
+                    .add(Some(n), "objecttag", [("Name", name.into())])?;
+            }
             if b.order == 4 && b.projection {
                 self.tree.set(n, "IgnoreWarnings", "yes")?;
             }
@@ -847,10 +898,38 @@ impl Writer<'_> {
     /// text of its own above the property lines: ChemDraw keeps no linked
     /// chemical name, and in ChemDraw 26 a name type in linked text stops it
     /// updating the other lines.
-    pub(super) fn annotations(&mut self) -> Result<()> {
+    /// Return the wrapped sizes for backgrounds in table cells.
+    pub(super) fn annotations(&mut self) -> Result<HashMap<u64, (f32, f32)>> {
         let doc = self.doc;
+        let cells = crate::scene::table::Layout::selected_annotations(doc, |_| true);
+        let mut cell_sizes = HashMap::new();
+        let scale = self.scale;
         for a in &doc.annotations {
-            let measured = self.options.text_layout.and_then(|t| t.get(&a.id));
+            // Request metrics describe the stored caption. The scene constrains
+            // cell text along its baseline and can split even an unbroken word.
+            let effective = cells
+                .as_ref()
+                .map_or(std::borrow::Cow::Borrowed(a), |cells| cells.annotation(a));
+            let in_cell = matches!(effective, std::borrow::Cow::Owned(_));
+            let a = effective.as_ref();
+            let cell_layout = in_cell.then(|| crate::typography::cell_layout(&a.text, &a.format));
+            let cell_metrics = cell_layout.as_ref().map(|layout| {
+                if a.background.is_some() {
+                    cell_sizes.insert(a.id, (layout.width, layout.height));
+                }
+                let baseline = layout.fragments.first().map_or_else(
+                    || crate::style::text_ascent(&a.format.style),
+                    |run| run.position.y + crate::style::text_ascent(&run.style),
+                );
+                TextMetrics {
+                    width: (f64::from(layout.width) * scale) as f32,
+                    height: (f64::from(layout.height) * scale) as f32,
+                    baseline: (f64::from(baseline) * scale) as f32,
+                }
+            });
+            let measured = cell_metrics
+                .as_ref()
+                .or_else(|| self.options.text_layout.and_then(|t| t.get(&a.id)));
             let named = doc.property_captions.iter().any(|link| {
                 link.annotation == Some(a.id)
                     && link.properties.first() == Some(&Property::Name)
@@ -863,8 +942,7 @@ impl Writer<'_> {
             };
             // Laid out like the canvas: each part's own width, and the
             // property lines below the name however many rows it wraps to.
-            let scale = self.scale;
-            let width = measured.map_or(f64::from(a.size().0), |m| real(m.width) / scale);
+            let width = measured.map_or_else(|| f64::from(a.size().0), |m| real(m.width) / scale);
             // Both parts keep the caption's alignment edge or center.
             let factor = match a.format.alignment {
                 TextAlign::Center => 0.5,
@@ -872,15 +950,18 @@ impl Writer<'_> {
                 _ => 0.,
             };
             let edge = f64::from(a.position.x) + width * factor;
-            let pivot = a.centre();
+            let pivot = cell_layout.as_ref().map_or_else(
+                || a.centre(),
+                |layout| a.position.offset(layout.width / 2., layout.height / 2.),
+            );
             let part = |range: std::ops::Range<usize>, y: f32| {
                 let text = &a.text[range.clone()];
                 let mut format = a.format.clone();
                 // Its own first letter's style sets the part's line height.
                 format.style = a.format.at(range.start).clone();
-                // Only the name wraps; ChemDraw's own metrics must not wrap a
-                // property line.
-                if range.start > 0 {
+                // Outside a cell only the name wraps. Inside, both parts
+                // share the width derived for the whole caption.
+                if range.start > 0 && !in_cell {
                     format.width_pt = None;
                     format.name_breaks = false;
                 }
@@ -900,7 +981,12 @@ impl Writer<'_> {
                     format,
                     ..a.clone()
                 };
-                let (w, h) = part.size();
+                let (w, h) = if in_cell {
+                    let layout = crate::typography::cell_layout(&part.text, &part.format);
+                    (layout.width, layout.height)
+                } else {
+                    part.size()
+                };
                 part.position = Point::new((edge - f64::from(w) * factor) as f32, y);
                 // Each part keeps its place in the turned caption.
                 let centre = part.position.offset(w / 2., h / 2.);
@@ -922,7 +1008,7 @@ impl Writer<'_> {
             self.objects.push((a.id, properties));
             self.objects.push((a.id, name));
         }
-        Ok(())
+        Ok(cell_sizes)
     }
 
     pub(super) fn annotation(
@@ -1027,11 +1113,11 @@ impl Writer<'_> {
             ],
         )?;
         if let Some(width) = f.width_pt {
-            self.tree.set(
-                node,
-                "WordWrapWidth",
-                format!("{:.0}", real(width).round_ties_even()),
-            )?;
+            // Cell margins can leave less space than a stored paragraph
+            // permits. Limit only the editable whole-point wrap hint.
+            let width = real(width).round_ties_even().clamp(10., 2000.);
+            self.tree
+                .set(node, "WordWrapWidth", format!("{width:.0}"))?;
         }
         if angle != 0. {
             // Degrees in 16.16 fixed point.

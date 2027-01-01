@@ -1,7 +1,7 @@
 //! Seeded, unminimized MMFF94 starting geometries shared with the TRIC phase profile.
 
 use super::{ANGSTROM_PER_BOHR, Accuracy, EvalError, KCAL_PER_HARTREE, Potential};
-use cosmolkit::{EmbedParams, MmffForceFieldParams, MolecularForceField, Molecule};
+use cosmolkit::{EmbedParams, MmffForceFieldParams, MmffVariant, MolecularForceField, Molecule};
 use std::error::Error;
 
 pub(super) const MOLECULES: [(&str, &str); 20] = [
@@ -83,7 +83,7 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn new_field(&self) -> Result<MolecularForceField, cosmolkit::MmffForceFieldError> {
-        let params = MmffForceFieldParams::new(None, "MMFF94".into(), f64::INFINITY, true);
+        let params = MmffForceFieldParams::new(None, MmffVariant::Mmff94, f64::INFINITY, true);
         self.molecule.mmff_force_field_with_params(&params)
     }
 }
@@ -92,10 +92,11 @@ pub(super) fn prepare(smiles: &str) -> Result<Fixture, Box<dyn Error>> {
     let molecule = Molecule::from_smiles(smiles)?
         .with_hydrogens()?
         .sanitize()?;
-    let numbers: Vec<_> = molecule.atoms().iter().map(|a| a.atomic_number()).collect();
+    let numbers = molecule.atomic_numbers();
     let heavy_atoms = numbers.iter().filter(|&&z| z > 1).count();
     let charge: i32 = molecule
-        .atoms()
+        .topology()
+        .atoms
         .iter()
         .map(|a| i32::from(a.formal_charge()))
         .sum();

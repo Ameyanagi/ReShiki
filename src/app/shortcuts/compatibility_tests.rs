@@ -130,6 +130,8 @@ fn displayed_shortcuts_are_the_keys_that_run_their_commands() {
     let (command, alt) = (Modifiers::COMMAND, Modifiers::ALT);
     if cfg!(target_os = "macos") {
         assert_eq!(label(Message::Arrange(Arrange::AlignLeft)), "⌥⇧⌘L");
+        assert_eq!(label(Message::Arrange(Arrange::AlignHorizontal)), "⌥⇧⌘C");
+        assert_eq!(label(Message::Arrange(Arrange::AlignVertical)), "⌥⇧⌘M");
         assert_eq!(label(Message::Copy(true)), "⌘X");
         assert_eq!(label(Message::Delete), "⌫");
         assert_eq!(label(Message::ToggleSelectedRing), "⇧R");
@@ -144,6 +146,14 @@ fn displayed_shortcuts_are_the_keys_that_run_their_commands() {
         assert_eq!(
             label(Message::Arrange(Arrange::AlignLeft)),
             "Ctrl+Alt+Shift+L"
+        );
+        assert_eq!(
+            label(Message::Arrange(Arrange::AlignHorizontal)),
+            "Ctrl+Alt+Shift+C"
+        );
+        assert_eq!(
+            label(Message::Arrange(Arrange::AlignVertical)),
+            "Ctrl+Alt+Shift+M"
         );
         assert_eq!(label(Message::Copy(true)), "Ctrl+X");
         assert_eq!(label(Message::Delete), "Delete");
@@ -573,4 +583,52 @@ fn join_four_atoms_with_adjacent_bonds_merges_instead_of_attempting_fusion() {
     assert_eq!(app.tab.history.frames(), 1);
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn join_shortcut_merges_two_atoms_in_the_same_molecule_and_undoes_cleanly() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Document::default();
+    // Single molecule: benzene ring with a C(Me)-C_stub chain aimed at an ortho carbon.
+    let mut ring = [0; 6];
+    for (i, slot) in ring.iter_mut().enumerate() {
+        let a = (i as f32) * std::f32::consts::TAU / 6.0;
+        *slot = app
+            .tab
+            .doc
+            .add_atom("C", Point::new(42.0 * a.cos(), 42.0 * a.sin()));
+    }
+    for i in 0..6 {
+        app.tab.doc.add_bond(
+            ring[i],
+            ring[(i + 1) % 6],
+            if i % 2 == 0 { 2 } else { 1 },
+            "plain",
+        );
+    }
+    let linker = app.tab.doc.add_atom("C", Point::new(84.0, 20.0));
+    let stub = app.tab.doc.add_atom("C", Point::new(50.0, 42.0));
+    app.tab.doc.add_bond(ring[0], linker, 1, "plain");
+    app.tab.doc.add_bond(linker, stub, 1, "plain");
+    let ortho = ring[1];
+    let ortho_pos = app.tab.doc.atom(ortho).unwrap().position;
+    let before = app.tab.doc.clone();
+
+    app.tab.selected = vec![stub, ortho];
+    let _ = app.update(Message::Shortcut(Action::Join));
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.status, "Joined selected atoms or bonds");
+    assert_eq!(app.tab.doc.atoms.len(), before.atoms.len() - 1);
+    assert_eq!(app.tab.doc.bonds.len(), before.bonds.len());
+    assert_eq!(app.tab.selected, [ortho]);
+    assert_eq!(app.tab.doc.atom(ortho).unwrap().position, ortho_pos);
+    assert_eq!(app.tab.history.frames(), 1);
+    app.tab.doc.validate().unwrap();
+
+    let joined = app.tab.doc.clone();
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, joined);
 }

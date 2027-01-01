@@ -3,23 +3,84 @@ use super::{Lattice, Preset, Structure, StudioDocument};
 use crate::app::App;
 use reshiki::document::{Document, Point};
 
+fn two_models(display: reshiki::models3d::Display) -> (Document, [u64; 2], [u64; 2]) {
+    use reshiki::models3d::{self, ForceField, Model3d, Placed};
+    let (mut doc, first, [c, n]) = crate::canvas::tilt::shown(display);
+    let sites = [(c, [0., 0., 0.]), (n, [1.4, 0., 0.])].map(|(id, xyz)| Placed { id, xyz });
+    doc.models.push(Model3d::new(
+        &doc,
+        sites.to_vec(),
+        vec![],
+        ForceField::Mmff94s,
+    ));
+    models3d::set_display(&mut doc, 1, display);
+    (doc, first, [c, n])
+}
+
+#[test]
+fn edit_in_3d_explains_invalid_valence_and_allows_retry_on_the_same_sheet() {
+    use crate::app::Message;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/transition-state-endpoints/electrocyclic-octatriene.rsk"
+    ))
+    .unwrap();
+    app.tab.doc = doc.clone();
+    // The middle drawing has a carbon with five units of valence.
+    app.set_selection(vec![9]);
+    let _ = app.update(Message::Studio3d(Action::OpenLinkedFromSelection));
+    assert!(app.error);
+    assert!(
+        app.status.contains("C #9")
+            && app.status.contains("valence 5")
+            && app.status.contains("bonds"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc, doc);
+    assert_eq!(app.tab.selected, [9]);
+    assert_eq!(app.strip().count(), 1);
+    // The product can still be edited independently.
+    app.set_selection(vec![17]);
+    let _ = app.update(Message::Studio3d(Action::OpenLinkedFromSelection));
+    assert!(!app.error, "{}", app.status);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.structure.atoms[0].source, Some(17));
+    assert_eq!(studio.selection, [0]);
+}
+
+#[test]
+fn a_failed_stale_frame_rebuild_keeps_the_saved_geometry_and_selection() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (mut doc, _, [carbon, nitrogen]) = two_models(reshiki::models3d::Display::Both);
+    doc.atom_mut(carbon).unwrap().explicit_h = 5;
+    assert!(doc.models[1].is_stale(&doc));
+    app.tab.doc = doc.clone();
+    app.set_selection(vec![nitrogen]);
+    let _ = app.studio3d_action(Action::OpenLinkedModel(carbon));
+    assert!(
+        app.error && app.status.contains(&format!("C #{carbon}")) && app.status.contains("valence"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.tab.doc, doc);
+    assert_eq!(app.tab.selected, [nitrogen]);
+    assert_eq!(app.strip().count(), 1);
+}
+
 #[test]
 fn edit_in_3d_opens_the_right_clicked_model_even_in_a_multi_selection() {
     use crate::{app::Message, canvas::Edit};
-    use reshiki::models3d::{self, Display, ForceField, Model3d, Placed};
+    use reshiki::models3d::{self, Display};
 
     for display in [Display::ThreeD, Display::Both] {
         let (mut app, _) = App::new();
         app.tab.busy = false;
-        let (mut doc, _, [c, n]) = crate::canvas::tilt::shown(Display::ThreeD);
-        let sites = [(c, [0., 0., 0.]), (n, [1.4, 0., 0.])].map(|(id, xyz)| Placed { id, xyz });
-        doc.models.push(Model3d::new(
-            &doc,
-            sites.to_vec(),
-            vec![],
-            ForceField::Mmff94s,
-        ));
-        models3d::set_display(&mut doc, 1, display);
+        let (doc, _, [c, n]) = two_models(display);
         let first = doc.models[0].frame_positions();
         let at = models3d::frame_origin(&doc, &doc.models[1]).unwrap();
         let drawing = app.tab.id;
@@ -46,7 +107,332 @@ fn edit_in_3d_opens_the_right_clicked_model_even_in_a_multi_selection() {
         assert_eq!(app.tab.doc.models.len(), 2);
         assert_eq!(app.tab.doc.models[0].frame_positions(), first);
         assert_eq!(app.tab.doc.models[1].frame_positions()[1][2], 0.5);
+        assert_eq!(app.tab.selected, [c, n]);
     }
+}
+
+#[test]
+fn studio_only_replaces_the_linked_source_when_geometry_changes() {
+    use reshiki::models3d::{Display, EncounterComplex};
+    for source in [
+        "Force-field model (MMFF94s)",
+        "From the file",
+        "From the drawn metal coordination",
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let (mut doc, _, [c, n]) = two_models(Display::Both);
+        let model = &mut doc.models[1];
+        if source == "From the file" {
+            doc.models[1] = doc.models[1].clone().with_cell(&doc, None, vec![]);
+        } else if source == "From the drawn metal coordination" {
+            model.coordination_guess = true;
+        } else {
+            model.encounter = Some(EncounterComplex {
+                form: vec![[0, 1]],
+                break_: vec![],
+                hydrogen_moves: vec![],
+                method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+                solvent: None,
+                free_energy: false,
+            });
+        }
+        reshiki::models3d::require_version(&mut doc);
+        app.tab.doc = doc;
+        app.set_selection(vec![c, n]);
+        let _ = app.studio3d_action(Action::OpenLinkedModel(c));
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SetRenderStyle(super::super::RenderStyle::Stick));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let label = |app: &App| app.xtb_model_source(&app.tab.doc.models[1]).label;
+        assert_eq!(label(&app), source);
+        if let Some(complex) = &app.tab.doc.models[1].encounter {
+            assert_eq!(complex.form, [[0, 1]]);
+        }
+        app.select_tab(app.tab_index(studio).unwrap());
+        app.tab.studio3d.as_mut().unwrap().selection = vec![1];
+        let _ = app.studio3d_action(Action::NudgeSelected([0., 0., 0.5]));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert_eq!(label(&app), "3D Studio geometry");
+        if let Some(complex) = &app.tab.doc.models[1].encounter {
+            assert!(complex.form.is_empty());
+        }
+        app.step_history(false);
+        assert_eq!(label(&app), source);
+        app.step_history(true);
+        assert_eq!(label(&app), "3D Studio geometry");
+    }
+}
+
+#[test]
+fn linked_send_selects_the_updated_model_and_keeps_its_existing_picks() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (doc, [a, _], [c, n]) = two_models(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    let drawing = app.tab.id;
+    let other = app.tab.doc.models[0].clone();
+    app.set_selection(vec![c, n]);
+    let _ = app.studio3d_action(Action::OpenLinkedModel(c));
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::ToggleStudio);
+    assert_eq!(app.tab.id, drawing);
+
+    for edit in [
+        None,
+        Some(Action::SetRenderStyle(super::super::RenderStyle::Stick)),
+        Some(Action::NudgeSelected([0., 0., 0.5])),
+    ] {
+        let before = app.tab.doc.clone();
+        let undo = app.tab.history.undo_frames().count();
+        assert!(app.select_model_view(a));
+        app.select_tab(app.tab_index(studio).unwrap());
+        let changed = edit.is_some();
+        let moved = matches!(edit, Some(Action::NudgeSelected(_)));
+        if let Some(action) = edit {
+            app.tab.studio3d.as_mut().unwrap().selection = vec![1];
+            let _ = app.studio3d_action(action);
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.id, drawing);
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.selected, [c, n], "{}", app.status);
+        assert_eq!(app.selected_model_view(), None);
+        assert_eq!(app.selected_model(), Some((vec![c, n], Some(1))));
+        assert_eq!(app.tab.doc.models[0], other);
+        assert_eq!(
+            app.tab.history.undo_frames().count(),
+            undo + usize::from(changed)
+        );
+        if moved {
+            app.step_history(false);
+            assert_eq!(app.tab.doc, before);
+            app.step_history(true);
+        }
+    }
+    assert_eq!(app.tab.doc.models[1].frame_positions()[1][2], 0.5);
+    for frame in [false, true] {
+        if frame {
+            assert!(app.select_model_view(c));
+        } else {
+            app.set_selection(vec![n]);
+        }
+        let selected = app.tab.selected.clone();
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.selected, selected);
+        assert_eq!(app.selected_model_view(), frame.then_some(c));
+    }
+}
+
+fn assert_return_visible(app: &App) {
+    let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+    let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+    let visible = iced::Rectangle::with_size(paper.size());
+    for point in [lo, hi] {
+        assert!(
+            visible.contains(app.tab.camera.screen(point, paper)),
+            "{point:?} outside the drawing"
+        );
+    }
+}
+
+#[test]
+fn studio_return_reveals_the_existing_pick_without_fitting_both_views() {
+    for frame in [true, false] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.viewport = iced::Size::new(800., 600.);
+        let (mut doc, _, [c, n]) = two_models(reshiki::models3d::Display::Both);
+        doc.models[1].offset.x += 1800.;
+        app.tab.doc = doc;
+        if frame {
+            assert!(app.select_model_view(c));
+        } else {
+            app.set_selection(vec![n]);
+        }
+        let selected = app.tab.selected.clone();
+        let target = if frame {
+            reshiki::models3d::frame(&app.tab.doc, &app.tab.doc.models[1]).unwrap()
+        } else {
+            reshiki::scene::drawing_selection_bounds(&app.tab.doc, &[n], None).unwrap()
+        };
+        app.tab.camera.center = Point::new(-2000., -1000.);
+        app.tab.camera.zoom = 1.;
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SetRenderStyle(super::super::RenderStyle::Stick));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.selected, selected);
+        assert_eq!(app.selected_model_view(), frame.then_some(c));
+        assert_eq!(app.tab.camera.zoom, 1.);
+        let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+        let visible = iced::Rectangle::with_size(paper.size());
+        for point in [target.0, target.1] {
+            assert!(
+                visible.contains(app.tab.camera.screen(point, paper)),
+                "offscreen pick, frame={frame}"
+            );
+        }
+        // A deliberate close-up should survive the return, even if clipped.
+        let center = target.0.offset(1., 1.);
+        app.tab.camera.center = center;
+        app.tab.camera.zoom = 10.;
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.camera.center, center);
+        assert_eq!(app.tab.camera.zoom, 10.);
+    }
+}
+
+#[test]
+fn first_flat_update_reveals_the_picked_atom_and_preserves_a_close_up() {
+    let (mut app, [a, _, _, _]) = linked_chain();
+    app.viewport = iced::Size::new(800., 600.);
+    app.set_selection(vec![a]);
+    let before = app.tab.doc.clone();
+    app.tab.camera.center = Point::new(-2000., -1000.);
+    app.tab.camera.zoom = 1.;
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.selected, [a]);
+    assert_eq!(app.tab.camera.zoom, 1.);
+    assert_return_visible(&app);
+    app.step_history(false);
+    assert_eq!(app.tab.doc, before);
+    app.step_history(true);
+    let center = app.tab.doc.atom(a).unwrap().position;
+    app.tab.camera.center = center;
+    app.tab.camera.zoom = 10.;
+    app.select_tab(app.tab_index(studio).unwrap());
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.attach_fragment(Some(4), super::super::structure::FragmentKind::Methyl);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.atoms.len(), 5, "{}", app.status);
+    assert_eq!(app.tab.selected, [a]);
+    assert_eq!(app.tab.camera.center, center);
+    assert_eq!(app.tab.camera.zoom, 10.);
+}
+
+#[test]
+fn rebuilding_a_linked_model_keeps_a_bond_or_frame_pick_and_reveals_it() {
+    use super::super::structure::FragmentKind;
+    for frame in [false, true] {
+        let (mut app, [a, b, _, _]) = linked_chain();
+        app.viewport = iced::Size::new(800., 600.);
+        app.set_selection(vec![a]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        if frame {
+            assert!(app.select_model_view(a));
+        } else {
+            app.set_selection(vec![a, b]);
+            app.tab.selected_bond = Some(((a, b), app.tab.file_epoch));
+        }
+        let before = app.tab.doc.clone();
+        app.tab.camera.center = Point::new(-2000., -1000.);
+        app.tab.camera.zoom = 1.;
+        app.select_tab(app.tab_index(studio).unwrap());
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        s.attach_fragment(Some(4), FragmentKind::Methyl);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.atoms.len(), 5, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        if frame {
+            assert_eq!(app.selected_model_view(), Some(a));
+            assert_eq!(app.tab.selected.len(), 5);
+        } else {
+            assert_eq!(app.selected_bond(), Some((a, b)));
+            assert_eq!(app.tab.selected, [a, b]);
+        }
+        assert_return_visible(&app);
+        assert_eq!(app.tab.camera.zoom, 1.);
+        app.step_history(false);
+        assert_eq!(app.tab.doc, before);
+    }
+}
+
+#[test]
+fn deleting_the_frame_anchor_in_studio_keeps_delete_scoped_to_the_frame() {
+    let (mut app, [a, _, _, oxygen]) = linked_chain();
+    app.set_selection(vec![a]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(app.select_model_view(oxygen));
+    app.select_tab(app.tab_index(studio).unwrap());
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let site = s
+        .atoms
+        .iter()
+        .position(|atom| atom.source == Some(oxygen))
+        .unwrap();
+    let mut remove = s.adjacency()[site]
+        .iter()
+        .copied()
+        .filter(|&i| s.atoms[i].element == "H")
+        .collect::<Vec<_>>();
+    remove.push(site);
+    s.delete_atoms(&remove);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(app.tab.doc.atom(oxygen).is_none(), "{}", app.status);
+    assert_eq!(app.selected_model_view(), Some(a));
+    let _ = app.update(crate::app::Message::Delete);
+    assert_eq!(app.tab.doc.atoms.len(), 3);
+    assert_eq!(
+        app.tab.doc.models[0].display,
+        reshiki::models3d::Display::TwoD
+    );
+}
+
+#[test]
+fn returning_to_a_different_model_reveals_it_without_zooming_in() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.viewport = iced::Size::new(800., 600.);
+    let (doc, [a, _], [c, n]) = two_models(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenLinkedModel(c));
+    let studio = app.tab.id;
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.set_selection(vec![a]);
+    app.tab.camera.center = Point::new(-2000., -1000.);
+    app.tab.camera.zoom = 1.;
+    app.select_tab(app.tab_index(studio).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.selected, [c, n]);
+    assert_return_visible(&app);
+    assert_eq!(app.tab.camera.zoom, 1.);
+    let center = app.tab.camera.center;
+    app.set_selection(vec![a]);
+    app.select_tab(app.tab_index(studio).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.camera.center, center);
+}
+
+#[test]
+fn standalone_send_reveals_the_copy_beside_a_wide_drawing() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.viewport = iced::Size::new(800., 600.);
+    app.tab.camera.zoom = 1.;
+    let center = app.tab.camera.center;
+    app.tab.doc.add_atom("O", center);
+    app.tab.doc.add_atom("N", center.offset(1200., 0.));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_return_visible(&app);
+    assert_eq!(app.tab.camera.zoom, 1.);
 }
 
 #[test]
@@ -355,6 +741,97 @@ fn periodic_bond_edits_keep_the_original_and_send_a_new_crystal() {
 }
 
 #[test]
+fn projected_spacing_matches_all_pairs_for_flat_and_rotated_views() {
+    use super::super::{Camera3d, transfer::projected_spacing};
+    let flat = Camera3d {
+        rotation: [1., 0., 0., 0.],
+        ..Camera3d::default()
+    };
+    let chain: Vec<_> = (-50..=50).map(|i| [0., f64::from(i), 0.]).collect();
+    let cloud: Vec<_> = (-50..=50)
+        .map(|i| {
+            let t = f64::from(i);
+            [t.cos() * 5., t.sin(), t / 7.]
+        })
+        .collect();
+    let stacked = [[-1., 0., 1.], [1., 0., 0.], [-1., 0., -1.]];
+    // Nearest within an unsorted column, then across two columns.
+    let aligned = [
+        [-8., 0., 0.],
+        [0., 2., 0.],
+        [0., -3., 0.],
+        [0., 2.25, 0.],
+        [8., 0., 0.],
+    ];
+    let mut close = aligned.to_vec();
+    close.push([0.1, -3., 0.]);
+    for view in [flat, Camera3d::default()] {
+        for sites in [
+            &[][..],
+            &stacked[..1],
+            &stacked,
+            &chain,
+            &cloud,
+            &aligned,
+            &close,
+        ] {
+            let mut expected = f64::INFINITY;
+            for (i, &site) in sites.iter().enumerate() {
+                let [x, y, _] = view.rotate_vec(site);
+                for &other in &sites[..i] {
+                    let [u, v, _] = view.rotate_vec(other);
+                    expected = expected.min((x - u).hypot(y - v));
+                }
+            }
+            assert_eq!(projected_spacing(view, sites), expected as f32);
+        }
+    }
+}
+
+#[test]
+fn studio_insert_allocates_after_groups_and_preserves_unrelated_objects() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let a = doc.add_atom("O", Point::default());
+    let b = doc.add_atom("N", Point::new(90., 0.));
+    doc.group_selection(&[a, b]).unwrap();
+    let first = doc.next_id();
+    let before = doc.clone();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let count = 512usize;
+    for i in 0..count {
+        s.add_atom("C", [1.5 * i as f64, 0., 0.], i.checked_sub(1));
+    }
+    s.atoms[1].isotope = Some(13);
+    s.cell = Some(Lattice::from_parameters(800., 10., 10., 90., 90., 90.).unwrap());
+    s.crossings = Some(Vec::new());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.groups, before.groups);
+    assert_eq!(doc.atoms.len(), count + 2);
+    assert_eq!(doc.bonds.len(), count - 1);
+    assert_eq!(doc.atom(first + 1).unwrap().isotope, 13);
+    assert!(
+        doc.models[0]
+            .atoms
+            .iter()
+            .enumerate()
+            .all(|(i, atom)| atom.id == first + i as u64)
+    );
+    assert!(
+        doc.bonds
+            .iter()
+            .enumerate()
+            .all(|(i, bond)| bond.connects(first + i as u64, first + i as u64 + 1))
+    );
+    app.step_history(false);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
 fn large_crystal_keeps_explicit_images_across_frame_reordering_and_atom_deletion() {
     use reshiki::models3d::{Crossing, ForceField, Model3d, Placed};
     let (mut app, _) = App::new();
@@ -537,6 +1014,179 @@ fn native_import_keeps_each_documents_history_and_save_path_separate() {
     }
 }
 
+#[test]
+fn studio_save_suggestions_keep_formula_case_and_counts() {
+    let suffix = if cfg!(target_arch = "wasm32") {
+        "rsk3d.json"
+    } else {
+        "rsk3d"
+    };
+    for (name, stem) in [
+        ("C₆H₁₈LuO₃P", "C6H18LuO3P"),
+        ("Pt₀₁₂₃₄₅₆₇₈₉", "Pt0123456789"),
+        ("Pt(111)", "Pt_111"),
+        (" / ", "structure"),
+    ] {
+        let suggested = App::studio3d_default_filename(name);
+        assert_eq!(suggested, format!("{stem}.{suffix}"));
+        assert!(super::super::is_studio3d_path(suggested.as_ref()));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn save_studio_to_disk(app: &mut App) {
+    use iced::futures::StreamExt;
+    let task = app.save_studio3d_document(false, None);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn studio_appearance_survives_save_reopen_and_send_to_drawing() {
+    use super::super::RenderStyle;
+    use reshiki::models3d::{Look, Style};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalyst-A.rsk3d");
+    let studio = super::Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = StudioDocument::from_studio(&studio)
+        .to_json_pretty()
+        .unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let (mut app, _) = App::new();
+    app.open_studio3d_from_file(path.clone(), original);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().suggested_filename(),
+        "catalyst-A.rsk3d"
+    );
+    let _ = app.studio3d_action(Action::SetRenderStyle(RenderStyle::Stick));
+    let _ = app.studio3d_action(Action::ToggleLook);
+    save_studio_to_disk(&mut app).await;
+    assert!(!app.dirty());
+    let (mut reopened, _) = App::new();
+    reopened.open_studio3d_from_file(path.clone(), std::fs::read_to_string(&path).unwrap());
+    assert!(!reopened.dirty());
+    let _ = reopened.studio3d_action(Action::SendTo2d);
+    let model = &reopened.tab.doc.models[0];
+    assert_eq!(model.style, Style::Stick);
+    assert_eq!(model.look, Look::Glossy);
+}
+
+#[test]
+fn studio_appearance_edits_have_distinct_undo_steps_without_geometry_edits() {
+    use super::super::{Look, RenderStyle};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Caffeine));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.mark_saved();
+    let geometry = studio.geometry_state_id;
+    let revision = app.tab.revision;
+    let _ = app.studio3d_action(Action::SetRenderStyle(RenderStyle::BallAndStick));
+    assert!(!app.dirty());
+    let _ = app.studio3d_action(Action::SetRenderStyle(RenderStyle::Stick));
+    assert!(app.dirty());
+    assert_ne!(app.tab.revision, revision);
+    let _ = app.studio3d_action(Action::SetRenderStyle(RenderStyle::Stick));
+    let _ = app.studio3d_action(Action::ToggleLook);
+    let _ = app.studio3d_action(Action::Undo);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.look, Look::Flat);
+    assert_eq!(studio.render_style, RenderStyle::Stick);
+    assert!(app.dirty());
+    let _ = app.studio3d_action(Action::Undo);
+    assert!(!app.dirty());
+    let _ = app.studio3d_action(Action::Redo);
+    let _ = app.studio3d_action(Action::Redo);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.look, Look::Glossy);
+    assert_eq!(studio.render_style, RenderStyle::Stick);
+    assert_eq!(studio.geometry_state_id, geometry);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn studio_save_protects_external_edits_and_refreshes_its_baseline() {
+    use super::super::InputField;
+    use crate::app::Pending;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ethanol.rsk3d");
+    let studio = super::Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = StudioDocument::from_studio(&studio)
+        .to_json_pretty()
+        .unwrap();
+    let (mut app, _) = App::new();
+    std::fs::write(&path, &original).unwrap();
+    app.open_studio3d_from_file(path.clone(), original.clone());
+    let id = app.tab.id;
+    let _ = app.studio3d_action(Action::InputField(InputField::Method, "PBE0".into()));
+    assert!(app.dirty());
+    let external = original.replace("Ethanol", "External edit");
+    assert_ne!(external, original);
+    std::fs::write(&path, &external).unwrap();
+    app.pending = Some(Pending::CloseTab(id));
+    save_studio_to_disk(&mut app).await;
+    assert!(
+        app.status.contains("File changed on disk"),
+        "{}",
+        app.status
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+    assert!(app.pending.is_none() && app.dirty());
+    assert_eq!(app.tab.id, id);
+    assert!(
+        app.tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .status
+            .contains("Save As")
+    );
+    std::fs::write(&path, original).unwrap();
+    for method in ["PBE0", "B3LYP"] {
+        let _ = app.studio3d_action(Action::InputField(InputField::Method, method.into()));
+        save_studio_to_disk(&mut app).await;
+        assert!(!app.dirty());
+        assert!(std::fs::read_to_string(&path).unwrap().contains(method));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn studio_save_reuses_the_exact_opened_path_for_both_suffixes() {
+    for name in [
+        "Lu corrected studio.rsk3d",
+        "Lu corrected studio.rsk3d.json",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        let (mut app, _) = App::new();
+        let studio =
+            super::Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let text = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+        let super::super::persistence::StudioImport::Native {
+            path: opened, text, ..
+        } = prepare_import(path.clone(), text).unwrap()
+        else {
+            panic!("Expected a native Studio document");
+        };
+        app.open_studio3d_from_file(opened, text);
+        assert_eq!(app.tab.display_path(), Some(path.as_path()));
+        save_studio_to_disk(&mut app).await;
+        let saved = std::fs::read_to_string(&path).unwrap();
+        StudioDocument::from_json(&saved).unwrap();
+        assert_eq!(app.tab.display_path(), Some(path.as_path()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn reopening_a_studio_path_reuses_the_unsaved_tab() {
@@ -553,7 +1203,10 @@ fn reopening_a_studio_path_reuses_the_unsaved_tab() {
     app.open_studio3d_from_file(path.clone(), text.clone());
     assert_eq!(app.tab.name(), "salt.rsk3d.json");
     assert_eq!(app.tab.display_path(), Some(path.as_path()));
-    assert_eq!(app.title(), "salt.rsk3d.json — ReShiki 3D");
+    assert_eq!(
+        app.title(),
+        format!("salt.rsk3d.json — {} 3D", crate::branding::NAME)
+    );
     let original = app.tab.id;
     let _ = app.studio3d_action(Action::SelectAtomFromList(0));
     let _ = app.studio3d_action(Action::NudgeSelected([0.25, 0., 0.]));
@@ -576,7 +1229,10 @@ fn reopening_a_studio_path_reuses_the_unsaved_tab() {
     let s = app.tab.studio3d.as_ref().unwrap();
     assert!(s.is_dirty() && s.can_undo());
     assert_eq!(s.structure, edited);
-    assert_eq!(app.title(), "salt.rsk3d.json • — ReShiki 3D");
+    assert_eq!(
+        app.title(),
+        format!("salt.rsk3d.json • — {} 3D", crate::branding::NAME)
+    );
 }
 
 #[test]
@@ -800,6 +1456,78 @@ fn trajectory_retains_explicit_isotopes_through_studio_save() {
 }
 
 #[test]
+fn edit_in_3d_resumes_the_matching_molecule_after_its_index_changes() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (doc, first, second) = two_models(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    let drawing = app.tab.id;
+    let mut studios = vec![];
+    for ids in [first, second] {
+        app.set_selection(ids.to_vec());
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert!(app.active_is_studio3d());
+        studios.push(app.tab.id);
+        app.select_tab(app.tab_index(drawing).unwrap());
+    }
+    assert_ne!(studios[0], studios[1]);
+    app.tab.doc.models.remove(0);
+    app.set_selection(second.to_vec());
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.id, studios[1]);
+    assert_eq!(app.strip().count(), 3);
+    // Check the live drawing even when a source with the same IDs is open.
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.tab.doc.atom_mut(second[1]).unwrap().charge = 1;
+    app.set_selection(second.to_vec());
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert!(app.active_is_studio3d());
+    assert!(!studios.contains(&app.tab.id));
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().structure.atoms[1].charge,
+        1
+    );
+}
+
+#[test]
+fn header_switch_follows_the_linked_pair_even_after_visiting_another_pair() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let pair = |app: &mut App| {
+        let drawing = app.tab.id;
+        let atom = app.tab.doc.add_atom("O", Point::default());
+        app.set_selection(vec![atom]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert!(app.active_is_studio3d());
+        (drawing, app.tab.id)
+    };
+    let (drawing_a, studio_a) = pair(&mut app);
+    app.add_tab();
+    let (drawing_b, studio_b) = pair(&mut app);
+    for (previous, from, expected) in [
+        (studio_b, drawing_a, studio_a),
+        (drawing_b, studio_a, drawing_a),
+        (studio_a, drawing_b, studio_b),
+        (drawing_a, studio_b, drawing_b),
+    ] {
+        app.select_tab(app.tab_index(previous).unwrap());
+        app.select_tab(app.tab_index(from).unwrap());
+        let _ = app.studio3d_action(Action::ToggleStudio);
+        assert_eq!(app.tab.id, expected);
+        assert_eq!(app.strip().count(), 4);
+    }
+    app.select_tab(app.tab_index(drawing_a).unwrap());
+    app.tab.file_epoch += 1;
+    app.select_tab(app.tab_index(studio_b).unwrap());
+    app.select_tab(app.tab_index(drawing_a).unwrap());
+    let _ = app.studio3d_action(Action::ToggleStudio);
+    assert_eq!(
+        app.tab.id, studio_b,
+        "a replaced drawing has no matching Studio"
+    );
+}
+
+#[test]
 fn missing_source_never_inserts_into_an_unrelated_drawing() {
     for closed in [true, false] {
         let (mut app, _) = App::new();
@@ -825,6 +1553,10 @@ fn missing_source_never_inserts_into_an_unrelated_drawing() {
             tab.file_epoch += 1;
         }
         let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(app.status.contains("new drawing"), "{}", app.status);
+        if !closed {
+            assert!(!app.status.contains("no longer open"), "{}", app.status);
+        }
         assert_ne!(app.tab.id, other);
         assert_ne!(app.tab.id, source);
         assert_eq!(app.tab.doc.models.len(), 1);
@@ -1483,6 +2215,86 @@ fn aromatic_ring_takes_one_hydrogen_per_carbon_and_returns_as_aromatic() {
     assert_eq!(reopened.models[0].hydrogens.len(), 6);
 }
 
+#[tokio::test]
+async fn studio_transfer_reminders_fit_compact_new_and_linked_sends() {
+    use crate::app::{Message, drawing_polish_qa::Ui};
+    let size = iced::Size::new(1024., 640.);
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let output = std::env::var_os("RESHIKI_STUDIO_TRANSFER_QA").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (case, expected) in [
+        ("ordinary", None),
+        ("frozen", Some("Save a Studio file to keep atoms frozen.")),
+        ("internal", Some("Save a Studio file to keep constraints.")),
+        (
+            "both",
+            Some("Save a Studio file to keep frozen atoms and constraints."),
+        ),
+    ] {
+        let (mut app, _) = App::new();
+        app.recovered.clear();
+        app.tab.busy = false;
+        let _ = app.update(Message::WindowSize(size));
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let source = app.tab.id;
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        match case {
+            "frozen" => {
+                studio.selection = vec![0];
+                let _ = app.studio3d_action(Action::ToggleFreezeSelected);
+            }
+            "internal" | "both" => {
+                if case == "both" {
+                    studio.structure.atoms[2].frozen = true;
+                }
+                studio.selection = vec![0, 1];
+                let _ = app.studio3d_action(Action::ToggleInternalFreeze);
+            }
+            _ => {}
+        }
+        for (id, action, prefix) in [
+            ("studio3d-send-to-2d", "send", "Sent "),
+            (
+                "studio3d-update-2d-model",
+                "update",
+                "Updated linked 3D model",
+            ),
+        ] {
+            let snapshot = ui.semantics(&app);
+            let button = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+            assert_eq!(button.value.as_deref(), expected);
+            assert!(button.enabled && button.bounds.is_within(&iced::Rectangle::with_size(size)));
+            let visible = button.visible_bounds.unwrap();
+            assert!(
+                visible.width + 0.5 >= button.bounds.width
+                    && visible.height + 0.5 >= button.bounds.height
+            );
+            if let Some(dir) = &output {
+                ui.capture(&app, Some(&dir.join(format!("{case}-{action}.png"))));
+            }
+            ui.activate(&mut app, id);
+            assert!(
+                !app.error && app.status.starts_with(prefix),
+                "{}",
+                app.status
+            );
+            assert_eq!(app.tab.doc.models.len(), 1);
+            if let Some(reminder) = expected {
+                assert!(app.status.ends_with(reminder), "{}", app.status);
+            } else {
+                assert!(!app.status.contains("Save a Studio file"));
+            }
+            if let Some(dir) = &output {
+                ui.capture(&app, Some(&dir.join(format!("{case}-{action}-status.png"))));
+            }
+            app.select_tab(app.tab_index(source).unwrap());
+        }
+    }
+}
+
 #[test]
 fn sending_a_standalone_model_keeps_the_existing_drawing_visible() {
     let (mut app, _) = App::new();
@@ -1512,6 +2324,7 @@ fn dative_crossing_can_be_saved_in_studio_but_cannot_be_sent_as_a_drawing_crossi
     s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
     s.add_atom("Pt", [1., 0., 0.], None);
     s.add_atom("N", [9., 0., 0.], None);
+    s.atoms[0].frozen = true;
     s.crossings = Some(vec![ImageBond {
         a: 1,
         b: 0,
@@ -1531,6 +2344,7 @@ fn dative_crossing_can_be_saved_in_studio_but_cannot_be_sent_as_a_drawing_crossi
     let _ = app.studio3d_action(Action::SendTo2d);
     assert_eq!(app.tab.id, tab);
     assert!(app.error && app.status.contains("across cells"));
+    assert!(!app.status.contains("Save a Studio file"));
 }
 
 #[test]
@@ -1747,6 +2561,314 @@ fn flat_edit_in_3d_targets_the_whole_clicked_molecule_and_reuses_its_atoms() {
     assert_eq!(doc.models[1].display, reshiki::models3d::Display::Both);
 }
 
+fn copy_linked_octane() -> (App, Document) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.viewport = iced::Size::new(860., 580.);
+    app.tab.camera.zoom = 1.;
+    app.tab.camera.center = Point::new(128., 10.);
+    let doc = &mut app.tab.doc;
+    let length = doc.drawing_style.bond_length_world;
+    let ids: Vec<_> = (0..8)
+        .map(|i| {
+            doc.add_atom(
+                "C",
+                Point::new(i as f32 * length * 0.8660254, (i % 2) as f32 * length * 0.5),
+            )
+        })
+        .collect();
+    for pair in ids.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let before = doc.clone();
+    app.set_selection(vec![ids[0]]);
+    for action in [
+        Action::OpenLinkedFromSelection,
+        Action::ClearSelection,
+        Action::CopyCluster,
+    ] {
+        let _ = app.studio3d_action(action);
+        assert!(!app.error, "{}", app.status);
+    }
+    (app, before)
+}
+
+#[test]
+fn linked_paste_keeps_two_octanes_apart_and_undo_restores_the_original_chain() {
+    use crate::app::Message;
+    let (mut app, before) = copy_linked_octane();
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::PasteCluster);
+    let pose = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .structure
+        .atoms
+        .iter()
+        .filter(|a| a.element == "C")
+        .map(|a| a.xyz.map(|v| v as f32))
+        .collect::<Vec<_>>();
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 1, "{}", app.status);
+    assert_eq!(doc.atoms.len(), 16);
+    assert_eq!(doc.bonds.len(), 14);
+    for atom in &before.atoms {
+        assert_eq!(doc.atom(atom.id).unwrap().position, atom.position);
+    }
+    let gap = doc.atoms[8].position.x - doc.atoms[7].position.x;
+    assert!(
+        gap >= doc.drawing_style.bond_length_world - 0.001,
+        "gap {gap}"
+    );
+    assert_eq!(
+        doc.models[0]
+            .atoms
+            .iter()
+            .map(|a| a.xyz)
+            .collect::<Vec<_>>(),
+        pose
+    );
+    let updated = doc.clone();
+    let (lo, hi) = reshiki::scene::selection_bounds(doc, &doc.models[0].linked_atoms).unwrap();
+    let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+    for point in [lo, hi] {
+        assert!(
+            iced::Rectangle::with_size(paper.size()).contains(app.tab.camera.screen(point, paper)),
+            "{point:?} outside drawing"
+        );
+    }
+    assert_eq!(app.tab.camera.zoom, 1.);
+    assert_eq!(app.tab.selected, [before.atoms[0].id]);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, updated);
+    app.select_tab(app.tab_index(studio).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.atoms, updated.atoms);
+    assert_eq!(app.tab.doc.models.len(), 1);
+}
+
+#[test]
+fn linked_paste_uses_free_space_in_a_figure_frame_and_clears_its_border_if_full() {
+    use reshiki::graphics::{Graphic, GraphicKind};
+    for edge in [900., 220.] {
+        let (mut app, [a, ..]) = linked_chain();
+        let doc = &mut app.tab.doc;
+        for (left, right) in [(-100., edge), (155., 190.)] {
+            doc.graphics.push(Graphic::dragged(
+                doc.next_id(),
+                GraphicKind::Rectangle,
+                Point::new(left, -120.),
+                Point::new(right, 120.),
+                Default::default(),
+                Default::default(),
+                false,
+            ));
+        }
+        let before = doc.clone();
+        app.set_selection(vec![a]);
+        for action in [
+            Action::OpenLinkedFromSelection,
+            Action::ClearSelection,
+            Action::CopyCluster,
+            Action::PasteCluster,
+            Action::SendTo2d,
+        ] {
+            let _ = app.studio3d_action(action);
+            assert!(!app.error, "{}", app.status);
+        }
+        let doc = &app.tab.doc;
+        assert_eq!(doc.atoms.len(), 8);
+        assert_eq!(doc.graphics, before.graphics);
+        let ids = reshiki::molecule_names::component(doc, doc.atoms[4].id);
+        let (left, right) = reshiki::scene::selections_ink_bounds(doc, &[ids])[0].unwrap();
+        let gap = doc.drawing_style.bond_length_world - 0.001;
+        assert!(left.x >= doc.graphics[1].bounds().1.x + gap, "{left:?}");
+        if edge == 900. {
+            assert!(right.x + gap <= edge, "{right:?} outside the frame");
+        } else {
+            assert!(left.x >= doc.graphics[0].bounds().1.x + gap, "{left:?}");
+        }
+        let _ = app.update(crate::app::Message::Undo);
+        assert_eq!(app.tab.doc, before);
+    }
+}
+
+#[test]
+fn linked_paste_keeps_the_reaction_side_of_the_edited_molecule() {
+    use crate::app::Message;
+    use reshiki::{
+        arrows::{ArrowStyle, Preset as ArrowPreset},
+        document::Arrow,
+        reactions,
+    };
+    for (reverse, intermediate) in [(false, false), (true, false), (false, true)] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let a = doc.add_atom("C", Point::new(0., 0.));
+        let b = doc.add_atom("C", Point::new(42., 0.));
+        doc.add_bond(a, b, 2, "plain");
+        let [c, d, e, f] = [(294., -21.), (336., -21.), (336., 21.), (294., 21.)]
+            .map(|(x, y)| doc.add_atom("C", Point::new(x, y)));
+        for (first, last) in [(c, d), (d, e), (e, f), (f, c)] {
+            doc.add_bond(first, last, 1, "plain");
+        }
+        let add_arrow = |doc: &mut Document, start: f32, end: f32| {
+            let id = doc.next_id();
+            doc.arrows.push(Arrow::new(
+                id,
+                Point::new(start, 0.),
+                Point::new(end, 0.),
+                ArrowPreset::Forward,
+                ArrowStyle::preset(ArrowPreset::Forward),
+            ));
+            id
+        };
+        let arrow = if reverse {
+            add_arrow(doc, 231., 105.)
+        } else {
+            add_arrow(doc, 105., 231.)
+        };
+        let previous = intermediate.then(|| {
+            let first = doc.add_atom("C", Point::new(-294., 0.));
+            let second = doc.add_atom("C", Point::new(-252., 0.));
+            doc.add_bond(first, second, 1, "plain");
+            add_arrow(doc, -189., -63.)
+        });
+        let before = doc.clone();
+        let rx = reactions::preview(doc, arrow).unwrap();
+        assert_eq!((rx.reactants.len(), rx.products.len()), (1, 1));
+        app.set_selection(vec![a]);
+        for action in [
+            Action::OpenLinkedFromSelection,
+            Action::ClearSelection,
+            Action::CopyCluster,
+            Action::PasteCluster,
+            Action::SendTo2d,
+        ] {
+            let _ = app.studio3d_action(action);
+            assert!(!app.error, "{}", app.status);
+        }
+        let doc = &app.tab.doc;
+        let rx = reactions::preview(doc, arrow).unwrap();
+        assert_eq!(doc.atoms.len(), before.atoms.len() + 2);
+        let expected = if reverse { (1, 2) } else { (2, 1) };
+        assert_eq!((rx.reactants.len(), rx.products.len()), expected);
+        if let Some(previous) = previous {
+            let step = reactions::preview(doc, previous).unwrap();
+            assert_eq!((step.reactants.len(), step.products.len()), (1, 2));
+            assert!(
+                doc.atoms
+                    .iter()
+                    .skip(before.atoms.len())
+                    .all(|a| a.position.y >= doc.drawing_style.bond_length_world)
+            );
+        }
+        assert_eq!(doc.arrows, before.arrows);
+        for atom in &before.atoms {
+            assert_eq!(doc.atom(atom.id).unwrap().position, atom.position);
+        }
+        let updated = doc.clone();
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, before);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.tab.doc, updated);
+    }
+}
+
+#[test]
+fn cross_tab_paste_clears_labels_and_the_original_drawing_after_flattening() {
+    use reshiki::models3d::{self, Drawn, Layout};
+    let (mut app, _) = copy_linked_octane();
+    app.add_tab();
+    let doc = &mut app.tab.doc;
+    let c = doc.add_atom("C", Point::new(-120., 0.));
+    let o = doc.add_atom("O", Point::new(120., 0.));
+    doc.add_bond(c, o, 1, "plain");
+    app.set_selection(vec![c]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &mut app.tab.doc;
+    let saved = Drawn::of(doc, &doc.models[0]);
+    doc.atom_mut(c).unwrap().position.x = -21.;
+    doc.atom_mut(o).unwrap().position.x = 21.;
+    doc.models[0].drawn = Some(saved.kept(doc, &doc.models[0]));
+    doc.models[0].layout = Layout::View;
+    let mut panel = reshiki::graphics::Graphic::dragged(
+        doc.next_id(),
+        reshiki::graphics::GraphicKind::RoundedRectangle,
+        Point::new(-200., -220.),
+        Point::new(800., 220.),
+        Default::default(),
+        Default::default(),
+        false,
+    );
+    panel.panel = Some(Default::default());
+    doc.graphics.push(panel);
+    app.set_selection(vec![o]);
+    for action in [
+        Action::OpenLinkedFromSelection,
+        Action::PasteCluster,
+        Action::SendTo2d,
+    ] {
+        let _ = app.studio3d_action(action);
+        assert!(!app.error, "{}", app.status);
+    }
+    let doc = &mut app.tab.doc;
+    assert_eq!(doc.models.len(), 1);
+    assert_eq!(doc.atoms.len(), 10);
+    for right in [21., 120.] {
+        if right == 120. {
+            assert!(models3d::restore_drawing(doc, 0));
+        }
+        assert_eq!(doc.atom(o).unwrap().position.x, right);
+        let (_, hi) = reshiki::scene::atom_label_bounds(doc.atom(o).unwrap(), doc).unwrap();
+        let gap = doc.drawing_style.bond_length_world - 0.001;
+        for atom in &doc.atoms[2..] {
+            assert!(atom.position.x >= hi.x + gap);
+            assert!(doc.graphics[0].frame_contains(atom.position));
+        }
+    }
+}
+
+#[test]
+fn a_separate_group_clears_the_chain_without_moving_a_bonded_branch() {
+    use super::super::structure::FragmentKind;
+    let (mut app, [a, _, _, _]) = linked_chain();
+    app.set_selection(vec![a]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.active_fragment = FragmentKind::Hydroxyl;
+    let hydrogen = studio.structure.adjacency()[0]
+        .iter()
+        .copied()
+        .find(|&i| studio.structure.atoms[i].element == "H")
+        .unwrap();
+    studio.place_fragment(Some(hydrogen), [0.; 3]);
+    studio.active_fragment = FragmentKind::Phenyl;
+    studio.place_fragment(None, [5., 0., 0.]);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 1, "{}", app.status);
+    let length = doc.drawing_style.bond_length_world;
+    let branch = &doc.atoms[4];
+    assert!(doc.bond_between(a, branch.id).is_some());
+    assert!((branch.position.distance(doc.atom(a).unwrap().position) - length).abs() < 0.001);
+    let chain = reshiki::molecule_names::component(doc, a);
+    let ring = reshiki::molecule_names::component(doc, doc.atoms[5].id);
+    assert_eq!((chain.len(), ring.len()), (5, 6));
+    let bounds = reshiki::scene::selections_ink_bounds(doc, &[chain, ring]);
+    let [Some((_, right)), Some((left, _))] = bounds.as_slice() else {
+        panic!("missing ink");
+    };
+    assert!(left.x - right.x >= length - 0.001);
+}
+
 #[test]
 fn linked_fragment_add_and_delete_update_one_model_with_one_undo_each() {
     use reshiki::models3d::{self, Display};
@@ -1771,6 +2893,7 @@ fn linked_fragment_add_and_delete_update_one_model_with_one_undo_each() {
     let o = with_oh.atoms.iter().find(|a| a.element == "O").unwrap().id;
     assert!(with_oh.bond_between(c, o).is_some());
     assert_eq!(with_oh.models[0].hydrogens.len(), 1);
+    app.set_selection(vec![o]);
     app.select_tab(tab);
     app.tab
         .studio3d
@@ -1782,6 +2905,7 @@ fn linked_fragment_add_and_delete_update_one_model_with_one_undo_each() {
     assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
     assert_eq!(app.tab.doc.models[0].frame_sources(), [Some(c)]);
     assert!(app.tab.doc.atom(o).is_none());
+    assert_eq!(app.tab.selected, [c]);
     let _ = app.update(crate::app::Message::Undo);
     assert_eq!(app.tab.doc.models, with_oh.models);
     assert!(app.tab.doc.bond_between(c, o).is_some());
@@ -1829,6 +2953,627 @@ fn linked_group_keeps_its_new_drawing_id_through_studio_undo_and_redo() {
             expected.map(|x| x as f32)
         );
         assert_eq!(doc.atoms.len(), 2);
+    }
+}
+
+// Generated geometry uses local parent IDs. Resolve each to the drawing
+// atom before checking the methyls and the unprotonated coordination sites.
+fn assert_only_methyl_hydrogens(doc: &Document) {
+    let model = &doc.models[0];
+    let sources = model.geometry_sources();
+    for (atom, source) in model.atoms.iter().zip(sources) {
+        let drawn = doc.atom(source.unwrap()).unwrap();
+        let count = model
+            .hydrogens
+            .iter()
+            .filter(|h| h.parent == atom.id)
+            .count();
+        let expected = if drawn.element == "C" { 3 } else { 0 };
+        assert_eq!(
+            count, expected,
+            "wrong H count on {} #{}",
+            drawn.element, drawn.id
+        );
+    }
+}
+
+#[test]
+fn linked_phosphine_preserves_dative_paint_charge_and_typed_hydrogens_on_rebuild() {
+    use reshiki::bonds::DATIVE;
+
+    for display in ["solid", "plain", "dashed"] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let lu = doc.add_atom("Lu", Point::new(-40., 0.));
+        let p = doc.add_atom("P", Point::default());
+        doc.atom_mut(lu).unwrap().charge = 3;
+        doc.add_bond(p, lu, DATIVE, display);
+        let methyls = [(30., 0.), (0., 30.), (0., -30.)].map(|(x, y)| {
+            let c = doc.add_atom("C", Point::new(x, y));
+            doc.add_bond(p, c, 1, "plain");
+            let atom = doc.atom_mut(c).unwrap();
+            atom.no_implicit = true;
+            atom.explicit_h = 3;
+            atom.label_h = 3;
+            c
+        });
+        app.set_selection(vec![p]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let tab = app.tab.studio3d.as_mut().unwrap();
+        tab.selection = vec![0, 1];
+        let (_, bond) = tab.selected_dative_bond().unwrap();
+        assert_eq!((bond.a, bond.b, bond.order), (1, 0, DATIVE));
+        assert_eq!(tab.structure.atoms.len(), 14);
+        assert_eq!(tab.structure.add_hydrogens(), 0);
+        let _ = app.studio3d_action(Action::NudgeSelected([0., 0., 0.1]));
+        // A flat source has no frame yet, so this send must rebuild it.
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1);
+        let b = doc.bond_between(lu, p).unwrap().1;
+        assert_eq!(
+            (b.a, b.b, b.order, b.display.as_str()),
+            (p, lu, DATIVE, display)
+        );
+        assert!(!b.projection);
+        assert_eq!(doc.atom(lu).unwrap().charge, 3);
+        assert_eq!(doc.models[0].hydrogens.len(), 9);
+        assert_only_methyl_hydrogens(doc);
+        for id in methyls {
+            let c = doc.atom(id).unwrap();
+            assert_eq!((c.explicit_h, c.label_h, c.no_implicit), (3, 3, true));
+        }
+        let reopened = Structure::from_document_model(doc, 0).unwrap();
+        assert_eq!(reopened.bond_order_sum(1), 3);
+        assert_eq!(reopened.total_charge(), 3);
+        doc.validate().unwrap();
+    }
+}
+
+fn single_bonded_phosphine() -> (Document, u64, u64) {
+    let mut doc = Document::default();
+    let lu = doc.add_atom("Lu", Point::default());
+    let p = doc.add_atom("P", Point::new(40., 0.));
+    doc.add_bond(lu, p, 1, "plain");
+    for (x, y) in [(30., 0.), (0., 30.), (0., -30.)] {
+        let c = doc.add_atom("C", Point::new(40. + x, y));
+        doc.add_bond(p, c, 1, "plain");
+        let o = doc.add_atom("O", Point::new(-x, y));
+        let methyl = doc.add_atom("C", Point::new(-2. * x, 2. * y));
+        doc.add_bond(lu, o, 1, "plain");
+        doc.add_bond(o, methyl, 1, "plain");
+    }
+    (doc, lu, p)
+}
+
+#[test]
+fn linked_dative_trims_inferred_phosphine_h_across_send_undo_redo_and_reopen() {
+    use reshiki::bonds::DATIVE;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (mut drawing, lu, p) = single_bonded_phosphine();
+    // A drawn single bond refreshes the visible PH before the Studio lift.
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut drawing);
+    let phosphorus = drawing.atom(p).unwrap();
+    assert_eq!((phosphorus.label_h, phosphorus.explicit_h), (1, 0));
+    let ids = drawing.all_ids();
+    app.tab.doc = drawing;
+    app.set_selection(vec![p]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.selection = vec![0, 1];
+    assert_eq!(studio.structure.atoms.len(), 11 + 19);
+    assert_eq!(studio.structure.bond_order_sum(1), 5);
+
+    for (action, order, count) in [
+        (Action::SetSelectedBond(DATIVE), DATIVE, 18),
+        (Action::Undo, 1, 19),
+        (Action::Redo, DATIVE, 18),
+    ] {
+        let _ = app.studio3d_action(action);
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        assert_eq!(studio.selection, [0, 1]);
+        let s = &mut studio.structure;
+        assert_eq!(s.name, s.formula_unicode());
+        assert_eq!(s.atoms.len(), 11 + count);
+        assert_eq!(s.bond_order_sum(1), if order == DATIVE { 3 } else { 5 });
+        assert_eq!(
+            s.recommended_multiplicity(),
+            if order == DATIVE { 1 } else { 2 }
+        );
+        assert_eq!(s.add_hydrogens(), 0);
+
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(doc.all_ids(), ids);
+        assert_eq!(doc.models.len(), 1);
+        assert_eq!(doc.models[0].hydrogens.len(), count);
+        let bond = doc.bond_between(lu, p).unwrap().1;
+        assert_eq!(bond.order, order);
+        assert_eq!(doc.atom(p).unwrap().label_h, u32::from(order == 1));
+        if order == DATIVE {
+            assert_eq!((bond.a, bond.b, bond.display.as_str()), (p, lu, "solid"));
+            assert_only_methyl_hydrogens(&doc);
+            let reopened = Structure::from_document_model(&doc, 0).unwrap();
+            assert_eq!(reopened.bond_order_sum(1), 3);
+        }
+        app.select_tab(app.tab_index(tab).unwrap());
+    }
+
+    // Unchecking is a bond edit. Only Undo should restore the original P–H.
+    for order in [1, DATIVE, DATIVE] {
+        let _ = app.studio3d_action(Action::SetSelectedBond(order));
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.selected_dative_bond().unwrap().1.order, order);
+        assert_eq!(studio.structure.atoms.len(), 11 + 18);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        if order == 1 {
+            assert!(app.prompt.is_some());
+            let _ = app.update(crate::app::Message::Prompt(
+                crate::app::prompt::Answer::DontSave,
+            ));
+        }
+        assert!(!app.error, "{}", app.status);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.all_ids(), ids);
+        assert_eq!(doc.bond_between(lu, p).unwrap().1.order, order);
+        assert_eq!(doc.atom(p).unwrap().label_h, u32::from(order == 1));
+        assert_eq!(doc.models[0].hydrogens.len(), 18);
+        app.select_tab(app.tab_index(tab).unwrap());
+    }
+}
+
+#[test]
+fn dative_keeps_explicit_imported_and_protected_phosphine_h() {
+    use super::super::{Studio, handle_studio_local_action, structure::InternalConstraint};
+    use reshiki::bonds::DATIVE;
+    use reshiki::models3d::{ForceField, Hydrogen, Model3d, Placed};
+
+    let (mut doc, _, p) = single_bonded_phosphine();
+    let lift = |doc: &Document| Structure::from_document_2d(doc, &doc.all_ids()).unwrap();
+    let check = |s: Structure| {
+        let mut studio = Studio::new(None, s.clone(), None, None, [1; 3]);
+        studio.selection = vec![1, 0];
+        handle_studio_local_action(&mut studio, Action::SetSelectedBond(DATIVE));
+        assert_eq!(studio.selected_dative_bond().unwrap().1.order, DATIVE);
+        assert_eq!(studio.structure.atoms, s.atoms);
+        assert_eq!(studio.structure.constraints, s.constraints);
+    };
+    let flat = lift(&doc);
+    let h = flat.atoms.iter().position(|a| a.element == "H").unwrap();
+    assert!(flat.bonds.iter().any(|b| b.connects(1, h)));
+    let studio = Studio::new(None, flat.clone(), None, None, [1; 3]);
+    let json = StudioDocument::from_studio(&studio)
+        .to_json_pretty()
+        .unwrap();
+    check(StudioDocument::from_json(&json).unwrap().structure);
+    // XYZ imports can fold a real H into a model slot with no drawing ID.
+    let placed = flat
+        .atoms
+        .iter()
+        .filter_map(|a| {
+            Some(Placed {
+                id: a.source?,
+                xyz: a.xyz.map(|v| v as f32),
+            })
+        })
+        .collect();
+    let hydrogens = vec![Hydrogen {
+        parent: p,
+        xyz: flat.atoms[h].xyz.map(|v| v as f32),
+    }];
+    let mut model = Model3d::unfitted(placed, hydrogens, ForceField::Mmff94s);
+    model.file_geometry = true;
+    let mut imported = doc.clone();
+    imported.models.push(model);
+    check(Structure::from_document_model(&imported, 0).unwrap());
+    let mut manual = flat.clone();
+    manual.delete_atoms(&[h]);
+    manual.add_atom("H", flat.atoms[h].xyz, Some(1));
+    check(manual);
+    let mut constrained = flat.clone();
+    constrained.constraints.push(InternalConstraint {
+        atoms: vec![1, h],
+        scan: None,
+    });
+    check(constrained);
+    let mut frozen = flat.clone();
+    frozen.atoms[h].frozen = true;
+    check(frozen);
+    let mut heavy = flat.clone();
+    heavy.atoms[h].isotope = Some(2);
+    check(heavy);
+    let mut charged = flat.clone();
+    charged.atoms[1].charge = 1;
+    check(charged);
+    let mut unsaturated = flat;
+    unsaturated.remove_bond(1, 2);
+    check(unsaturated);
+
+    let mut typed = doc.clone();
+    let atom = typed.atom_mut(p).unwrap();
+    atom.no_implicit = true;
+    atom.explicit_h = 1;
+    atom.label_h = 1;
+    check(lift(&typed));
+    let drawn = doc.add_atom("H", Point::new(60., 20.));
+    doc.add_bond(p, drawn, 1, "plain");
+    check(lift(&doc));
+}
+
+#[test]
+fn dative_remaps_later_selection_and_constraints_with_the_trim() {
+    use super::super::{Studio, handle_studio_local_action, structure::InternalConstraint};
+    use reshiki::bonds::DATIVE;
+
+    let (doc, _, _) = single_bonded_phosphine();
+    let mut s = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+    s.remove_bond(0, 1);
+    let lu = s.add_atom("Lu", [4., 0., 0.], Some(1));
+    s.constraints.push(InternalConstraint {
+        atoms: vec![1, lu],
+        scan: None,
+    });
+    let mut studio = Studio::new(None, s, None, None, [1; 3]);
+    studio.selection = vec![lu, 1];
+    handle_studio_local_action(&mut studio, Action::SetSelectedBond(DATIVE));
+    assert_eq!(studio.selection, [lu - 1, 1]);
+    assert_eq!(studio.structure.constraints[0].atoms, [1, lu - 1]);
+    let (_, bond) = studio.selected_dative_bond().unwrap();
+    assert_eq!((bond.a, bond.b, bond.order), (1, lu - 1, DATIVE));
+}
+
+#[test]
+fn linked_projected_dative_is_not_a_checkbox_target() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let lu = doc.add_atom("Lu", Point::default());
+    let n = doc.add_atom("N", Point::new(32., 0.));
+    doc.add_bond(n, lu, reshiki::bonds::DATIVE, "wedge");
+    doc.bonds[0].projection = true;
+    app.set_selection(vec![n]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    tab.selection = vec![0, 1];
+    assert!(tab.selected_dative_bond().is_none());
+}
+
+fn assert_two_coordinated_phosphines(drawing: &Document) {
+    let mut doc = Document::from_native_file(&drawing.file_json().unwrap()).unwrap();
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut doc);
+    assert_eq!(doc.atoms.len(), 9);
+    assert_eq!(doc.models[0].hydrogens.len(), 18);
+    assert_only_methyl_hydrogens(&doc);
+    let ru = doc.atoms.iter().find(|a| a.element == "Ru").unwrap();
+    for p in doc.atoms.iter().filter(|a| a.element == "P") {
+        let bond = doc.bond_between(ru.id, p.id).unwrap().1;
+        assert_eq!(
+            (bond.a, bond.b, bond.order, bond.display.as_str()),
+            (p.id, ru.id, reshiki::bonds::DATIVE, "solid")
+        );
+        assert_eq!((p.label_h, p.explicit_h), (0, 0));
+    }
+    let state = reshiki::chemistry::document::prepare(&doc).unwrap().state;
+    let properties = reshiki::chemistry::properties(&state.graph.atom_facts().unwrap()).unwrap();
+    assert_eq!(properties.formula, "C6H18P2Ru");
+    assert_eq!(properties.unpaired_electrons, 0);
+    let lifted = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+    assert_eq!(lifted.atoms.len(), 27);
+    doc.validate().unwrap();
+}
+
+#[test]
+fn studio_atom_numbers_survive_folded_hydrogens_reload_and_linked_edits() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let mut input = super::super::tolman::tests::twisted_methyls(60.);
+    let second = input.attach_fragment(Some(0), super::FragmentKind::PMe3);
+    assert_eq!(second, 14);
+    // A file's bond list need not follow its atom order.
+    input.bonds.reverse();
+    app.tab.studio3d.as_mut().unwrap().structure = input.clone();
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let saved = app.tab.doc.file_json().unwrap();
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Document::from_native_file(&saved).unwrap();
+    let model = &app.tab.doc.models[0];
+    let frames = model.frame_positions();
+    let sources = model.frame_sources();
+    assert_eq!(sources.iter().position(Option::is_none), Some(9));
+    let donor = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .rfind(|a| a.element == "P")
+        .unwrap()
+        .id;
+    app.set_selection(vec![donor]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.selection, [second]);
+    let coordinates = |s: &Structure| {
+        s.atoms
+            .iter()
+            .map(|a| a.xyz.map(|v| v as f32))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(coordinates(&studio.structure), coordinates(&input));
+    assert_eq!(studio.structure.atoms[second].source, Some(donor));
+    for bond in &input.bonds {
+        assert!(studio.structure.bonds.contains(bond), "{bond:?}");
+    }
+
+    // Update one folded H and one heavy atom. Calculation frame numbers must not change.
+    let first_h = 3;
+    app.tab.studio3d.as_mut().unwrap().selection = vec![first_h, second];
+    let _ = app.studio3d_action(Action::NudgeSelected([0., 0., 0.15]));
+    let edited = coordinates(&app.tab.studio3d.as_ref().unwrap().structure);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let again = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let model = &again.models[0];
+    assert_eq!(model.frame_sources(), sources);
+    let mut expected = frames.clone();
+    for i in [first_h, second] {
+        let slot = frames
+            .iter()
+            .position(|p| *p == input.atoms[i].xyz.map(|v| v as f32))
+            .unwrap();
+        assert_ne!(edited[i], frames[slot]);
+        expected[slot] = edited[i];
+    }
+    assert_eq!(model.frame_positions(), expected);
+    assert_eq!(
+        coordinates(&Structure::from_document_model(&again, 0).unwrap()),
+        expected
+    );
+    assert_eq!(
+        coordinates(&Structure::from_linked_model(&again, model).unwrap()),
+        edited
+    );
+}
+
+#[test]
+fn coordinated_phosphines_keep_the_studio_h_count_in_the_drawing() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let ru = s.add_atom("Ru", [0.; 3], None);
+    for _ in 0..2 {
+        let p = s.attach_fragment(Some(ru), super::FragmentKind::PMe3);
+        assert_eq!(s.bond_order_sum(p), 3);
+    }
+    s.add_hydrogens();
+    assert_eq!(s.atoms.len(), 27);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(app.prompt.is_none());
+    assert!(!app.error, "{}", app.status);
+    assert_two_coordinated_phosphines(&app.tab.doc);
+}
+
+#[tokio::test]
+async fn imported_phosphines_offer_one_undoable_coordination_edit_before_sending() {
+    use crate::app::{Message, drawing_polish_qa::Ui};
+    let size = iced::Size::new(1024., 640.);
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let mut s = super::super::tolman::tests::twisted_methyls(60.);
+    let second = s.attach_fragment(Some(0), super::FragmentKind::PMe3);
+    s.set_bond_order(0, 1, 1);
+    s.set_bond_order(0, second, 1);
+    let initial = s.bonds.clone();
+    let xyz = s.atoms.iter().map(|a| a.xyz).collect::<Vec<_>>();
+    studio.structure = s;
+    studio.page = super::super::InspectorPage::Analyze;
+    studio.selection = vec![1];
+    let _ = app.studio3d_action(Action::SetTolmanMode(super::super::TolmanMode::Minimum));
+    let _ = app.studio3d_action(Action::ClearSelection);
+    let assert_preview = |app: &App| {
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert!(studio.selection.is_empty());
+        assert_eq!(studio.visible_tolman().unwrap().donor, 1);
+        assert!(studio.minimum_pose().is_some());
+        assert!(
+            studio
+                .structure
+                .atoms
+                .iter()
+                .map(|a| a.xyz)
+                .eq(xyz.iter().copied())
+        );
+    };
+    assert_preview(&app);
+    ui.activate(&mut app, "studio3d-send-to-2d");
+    let snapshot = ui.semantics(&app);
+    for id in ["prompt-cancel", "prompt-keep-single", "prompt-use-dative"] {
+        let button = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+        assert!(button.enabled && button.bounds.is_within(&iced::Rectangle::with_size(size)));
+    }
+    ui.activate(&mut app, "prompt-cancel");
+    assert_eq!(app.tab.id, tab);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.structure.bonds, initial);
+    assert!(studio.undo_stack.is_empty());
+    ui.activate(&mut app, "studio3d-send-to-2d");
+    ui.activate(&mut app, "prompt-use-dative");
+    assert!(!app.error, "{}", app.status);
+    assert_two_coordinated_phosphines(&app.tab.doc);
+    app.select_tab(app.tab_index(tab).unwrap());
+    assert_preview(&app);
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().structure.bonds, initial);
+    assert_preview(&app);
+    let _ = app.studio3d_action(Action::Redo);
+    assert_preview(&app);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(app.prompt.is_none());
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_two_coordinated_phosphines(&app.tab.doc);
+}
+
+#[test]
+fn a_removed_inferred_p_h_is_not_silently_readded_on_the_linked_drawing() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (mut drawing, lu, p) = single_bonded_phosphine();
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut drawing);
+    app.tab.doc = drawing;
+    app.set_selection(vec![p]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let h = studio.structure.adjacency()[1]
+        .iter()
+        .copied()
+        .find(|&i| studio.structure.atoms[i].element == "H")
+        .unwrap();
+    studio.selection = vec![h];
+    let _ = app.studio3d_action(Action::DeleteSelected);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(app.prompt.is_some());
+    let _ = app.update(crate::app::Message::Prompt(
+        crate::app::prompt::Answer::Save,
+    ));
+    let doc = &app.tab.doc;
+    assert_eq!(
+        doc.bond_between(p, lu).unwrap().1.order,
+        reshiki::bonds::DATIVE
+    );
+    assert_eq!(doc.atom(p).unwrap().label_h, 0);
+    assert_only_methyl_hydrogens(doc);
+}
+
+#[test]
+fn coordinated_phosphines_count_folded_h_but_keep_drawn_deuterium() {
+    for isotope in [None, Some(2)] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        let ru = s.add_atom("Ru", [0.; 3], None);
+        let p = s.add_atom("P", [2.2, 0., 0.], Some(ru));
+        s.add_atom("C", [3., 1., 0.], Some(p));
+        s.add_atom("C", [3., -1., 0.], Some(p));
+        let h = s.add_atom("H", [2.5, 0., 1.], Some(p));
+        s.atoms[h].isotope = isotope;
+        s.add_hydrogens();
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(app.prompt.is_some());
+        let _ = app.update(crate::app::Message::Prompt(
+            crate::app::prompt::Answer::Save,
+        ));
+        assert!(!app.error, "{}", app.status);
+        let doc = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        let p = doc.atoms.iter().find(|a| a.element == "P").unwrap();
+        let folded = u32::from(isotope.is_none());
+        assert_eq!((p.label_h, p.explicit_h), (folded, 0));
+        assert_eq!(doc.models[0].hydrogens.len(), 6 + folded as usize);
+        let s = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+        assert_eq!(s.atoms.len(), 11);
+        assert_eq!(
+            s.atoms.iter().filter_map(|a| a.isotope).collect::<Vec<_>>(),
+            isotope.into_iter().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn studio_dative_checkbox_uses_the_preferred_style_and_leaves_the_alkoxo_single() {
+    use reshiki::bonds::DATIVE;
+    for (arrows, display) in [(false, "solid"), (true, "plain")] {
+        let (mut app, _) = App::new();
+        app.appearance.dative_arrows = arrows;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab.studio3d.as_mut().unwrap();
+        let s = &mut tab.structure;
+        let lu = s.add_atom("Lu", [0.; 3], None);
+        let p = s
+            .attach_fragment_at(None, [2.8, 0., 0.], super::FragmentKind::PMe3)
+            .0;
+        s.set_bond_order(lu, p, 1);
+        let o = s.add_atom("O", [-2., 0., 0.], Some(lu));
+        s.add_atom("C", [-3.2, 0.8, 0.], Some(o));
+        tab.selection = vec![lu, p];
+        let _ = app.studio3d_action(Action::SetSelectedBond(DATIVE));
+        let _ = app.studio3d_action(Action::AddHydrogens);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = &app.tab.doc;
+        let id = |element| doc.atoms.iter().find(|a| a.element == element).unwrap().id;
+        let (lu, p, o) = (id("Lu"), id("P"), id("O"));
+        let contact = doc.bond_between(lu, p).unwrap().1;
+        assert_eq!((contact.a, contact.b, contact.order), (p, lu, DATIVE));
+        assert_eq!(contact.display, display);
+        assert!(!contact.projection);
+        assert_eq!(doc.bond_between(lu, o).unwrap().1.order, 1);
+        assert_eq!(doc.models[0].hydrogens.len(), 12);
+        assert_only_methyl_hydrogens(doc);
+        doc.validate().unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in real renderer check for the compact Studio inspector"]
+async fn studio_dative_toggle_stays_under_the_pointer() {
+    use crate::app::{Message, drawing_polish_qa::Ui};
+    use iced::{Event, mouse};
+
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size, false).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.inspector_open = true;
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    let s = &mut tab.structure;
+    let lu = s.add_atom("Lu", [0.; 3], None);
+    let p = s
+        .attach_fragment_at(None, [2.8, 0., 0.], super::FragmentKind::PMe3)
+        .0;
+    s.set_bond_order(lu, p, 1);
+    tab.selection = vec![lu, p];
+    tab.sync_selection_inputs();
+    let toggle = |ui: &mut Ui, app: &App| {
+        ui.semantics(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == "studio3d-dative")
+            .unwrap()
+    };
+    let at = toggle(&mut ui, &app).visible_bounds.unwrap().center();
+    ui.move_pointer(&mut app, at);
+    for checked in [true, false] {
+        for e in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            ui.event(
+                &mut app,
+                Event::Mouse(e),
+                &mut iced::advanced::clipboard::Null,
+            );
+        }
+        let n = toggle(&mut ui, &app);
+        assert_eq!(n.checked, Some(checked));
+        assert!(n.visible_bounds.unwrap().contains(at));
     }
 }
 
@@ -2241,6 +3986,193 @@ fn linked_rebuild_places_sibling_fragments_in_separate_directions() {
     assert!(tips[0].distance(tips[1]) > length);
 }
 
+// Check every face, including the implicit H omitted from the drawing's
+// stereo comparison. A single correct triple can hide a misplaced fourth atom.
+fn assert_lifted_windings(drawing: &Document, structure: &Structure, expected: usize) {
+    let molecule = reshiki::chemistry::document::prepare(drawing).unwrap();
+    let mut checked = 0;
+    for (center, atom) in molecule.state.metadata.atoms.iter().enumerate() {
+        if !matches!(atom.chiral_tag, 1 | 2) {
+            continue;
+        }
+        let neighbors: Vec<_> = structure
+            .bonds
+            .iter()
+            .filter_map(|bond| match (bond.a, bond.b) {
+                (a, b) if a == center => Some(b),
+                (a, b) if b == center => Some(a),
+                _ => None,
+            })
+            .collect();
+        let [a, b, c, d] = *neighbors.as_slice() else {
+            panic!("expected four neighbors at {center}");
+        };
+        for face in [[a, b, c], [a, d, b], [a, c, d], [b, d, c]] {
+            let [i, j, k] = face;
+            assert_eq!(
+                reshiki::qcdata::pyramidal_ccw([center, i, j, k].map(|n| structure.atoms[n].xyz)),
+                Some(atom.chiral_tag == 2),
+                "center {center}, face {face:?}",
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, expected);
+}
+
+#[test]
+fn a_flat_or_outdated_glucose_updates_in_place_with_the_drawn_winding() {
+    use crate::app::Message;
+    use reshiki::{models3d, science::stereo_changes_strict};
+
+    for linked in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let mut drawing = Document::from_json(include_bytes!(
+            "../../../../tests/fixtures/model-face-handles/glucose-model.rsk"
+        ))
+        .unwrap();
+        if linked {
+            let legacy = drawing.clone();
+            models3d::reconcile(&mut drawing, &legacy);
+            models3d::set_display(&mut drawing, 0, models3d::Display::TwoD);
+        } else {
+            drawing.models.clear();
+        }
+        let oxygen = drawing.atoms[0].id;
+        drawing.atoms[0].isotope = 18;
+        if linked {
+            assert!(drawing.models[0].is_stale(&drawing));
+        }
+        app.tab.doc = drawing.clone();
+        app.set_selection(vec![oxygen]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.selection, [0]);
+        let frame = studio.structure.to_qc_frame(0, 1).unwrap();
+        assert_eq!(frame.isotopes[0], 18);
+        assert_lifted_windings(&drawing, &studio.structure, 5);
+        assert!(
+            stereo_changes_strict(&drawing, &frame.drawing_atoms, &frame)
+                .unwrap()
+                .is_empty()
+        );
+
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.selected, [oxygen]);
+        let saved = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(saved.models.len(), 1, "{}", app.status);
+        assert_eq!(saved.atoms.len(), drawing.atoms.len(), "{}", app.status);
+        assert_eq!(saved.bonds, drawing.bonds);
+        for (atom, old) in saved.atoms.iter().zip(&drawing.atoms) {
+            assert_eq!(atom.id, old.id);
+            assert_eq!(atom.position, old.position);
+            assert_eq!(atom.stereo, old.stereo);
+            assert_eq!(atom.isotope, old.isotope);
+        }
+        assert!(!saved.models[0].is_stale(&saved));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, drawing);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.tab.doc, saved);
+    }
+}
+
+#[test]
+fn implicit_hydrogens_complete_shallow_and_foreshortened_stereocenters() {
+    for (json, centers) in [
+        (
+            include_bytes!(
+                "../../../../tests/fixtures/chemical-naming-rust/r-lactic-rust-native.rsk"
+            )
+            .as_slice(),
+            1,
+        ),
+        (
+            include_bytes!("../../../../tests/fixtures/stereo-repeat/glucose-input.rsk").as_slice(),
+            5,
+        ),
+    ] {
+        let drawing = Document::from_json(json).unwrap();
+        let structure = Structure::from_document_2d(&drawing, &drawing.all_ids()).unwrap();
+        assert_lifted_windings(&drawing, &structure, centers);
+    }
+}
+
+#[test]
+fn a_fourth_substituent_and_stored_winding_survive_the_initial_studio_lift() {
+    use reshiki::science::stereo_changes_strict;
+    for mark in ["wedge", "hash", "cw", "ccw", "wavy"] {
+        let mut doc = Document::default();
+        let center = doc.add_atom("C", Point::default());
+        let neighbors = [
+            ("Cl", 18., -32.),
+            ("Br", -31., 18.),
+            ("I", 31., 18.),
+            ("F", -18., -32.),
+        ]
+        .map(|(element, x, y)| {
+            let id = doc.add_atom(element, Point::new(x, y));
+            let display = if element == "F" && !matches!(mark, "cw" | "ccw") {
+                mark
+            } else {
+                "plain"
+            };
+            doc.add_bond(center, id, 1, display);
+            id
+        });
+        if matches!(mark, "cw" | "ccw") {
+            let mut order = neighbors.to_vec();
+            order.swap(0, 2);
+            doc.atom_mut(center).unwrap().stereo = Some(reshiki::document::AtomStereo {
+                winding: mark.into(),
+                neighbors: order,
+            });
+        }
+        let structure = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+        if mark == "wavy" {
+            assert_eq!(
+                structure
+                    .atoms
+                    .iter()
+                    .map(|atom| atom.xyz[2])
+                    .collect::<Vec<_>>(),
+                [0.04, -0.04, 0.04, -0.04, 0.04]
+            );
+            continue;
+        }
+        assert_lifted_windings(&doc, &structure, 1);
+        let frame = structure.to_qc_frame(0, 1).unwrap();
+        assert!(
+            stereo_changes_strict(&doc, &frame.drawing_atoms, &frame)
+                .unwrap()
+                .is_empty(),
+            "{mark}"
+        );
+    }
+}
+
+#[test]
+fn lifting_a_chain_places_hydrogens_exactly_like_manual_completion() {
+    let mut doc = Document::default();
+    let mut previous = None;
+    for i in 0..64 {
+        let element = if i == 63 { "O" } else { "C" };
+        let id = doc.add_atom(element, Point::new(i as f32 * 26., (i % 2) as f32 * 15.));
+        if let Some(other) = previous {
+            doc.add_bond(other, id, if i == 3 { 2 } else { 1 }, "plain");
+        }
+        previous = Some(id);
+    }
+    let lifted = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+    let mut manual = lifted.clone();
+    manual.atoms.truncate(doc.atoms.len());
+    manual.bonds.truncate(doc.bonds.len());
+    assert_eq!(manual.add_hydrogens(), 126);
+    assert_eq!(lifted.bonds, manual.bonds);
+    assert_eq!(lifted.atoms, manual.atoms);
+}
+
 #[test]
 fn flat_ethane_opens_with_all_hydrogens_and_returns_to_the_same_carbons() {
     let (mut app, _) = App::new();
@@ -2531,6 +4463,74 @@ fn studio_undo_restores_a_drawn_hydrogen_after_sending_its_deletion() {
 }
 
 #[test]
+fn undoing_a_drawing_deletion_resumes_the_flat_studio_edit() {
+    let (mut app, other, methyl) = open_ethyl_site(Point::new(30., 0.));
+    let studio = app.tab.id;
+    let drawing = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .origin
+        .as_ref()
+        .unwrap()
+        .tab;
+    let _ = app.studio3d_action(Action::ToggleFreezeSelected);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let before = app.tab.doc.clone();
+    app.tab.doc.delete(&[other, methyl]);
+    app.changed(before);
+    let empty = app.tab.doc.clone();
+    app.tab.doc.add_atom("N", Point::default());
+    app.changed(empty);
+    app.step_history(false);
+    app.step_history(false);
+    app.step_history(true);
+    app.step_history(false);
+    app.set_selection(vec![methyl]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.id, studio);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().structure.frozen_count(),
+        1
+    );
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.atoms.len(), 2, "{}", app.status);
+    assert!(app.tab.doc.models[0].contains(methyl));
+}
+
+#[test]
+fn only_redo_of_the_original_insertion_can_resume_a_removed_source() {
+    for redraw in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let drawing = app.tab.id;
+        let before = app.tab.doc.clone();
+        let atom = app.tab.doc.add_atom("O", Point::default());
+        app.changed(before);
+        app.set_selection(vec![atom]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        assert_ne!(studio, drawing);
+        app.select_tab(app.tab_index(drawing).unwrap());
+        app.step_history(false);
+        assert!(app.tab.doc.atoms.is_empty());
+        if redraw {
+            let before = app.tab.doc.clone();
+            assert_eq!(app.tab.doc.add_atom("O", Point::default()), atom);
+            app.changed(before);
+            app.step_history(false);
+        }
+        app.step_history(true);
+        app.set_selection(vec![atom]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert!(app.active_is_studio3d());
+        assert_eq!(app.tab.id == studio, !redraw);
+    }
+}
+
+#[test]
 fn a_new_flat_molecule_reusing_deleted_ids_does_not_receive_the_old_edit() {
     use super::super::structure::FragmentKind;
     let (mut app, other, methyl) = open_ethyl_site(Point::new(30., 0.));
@@ -2560,6 +4560,72 @@ fn a_new_flat_molecule_reusing_deleted_ids_does_not_receive_the_old_edit() {
     assert_eq!(doc.atom(methyl).unwrap().element, "C", "{}", app.status);
     assert!(!doc.models[0].contains(methyl));
     assert!(doc.atoms.iter().any(|a| a.element == "O"));
+}
+
+#[test]
+fn linked_formula_titles_follow_atom_edits_without_renaming_saved_or_custom_structures() {
+    use super::super::{Tool, ViewportEvent};
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let carbon = doc.add_atom("C", Point::default());
+    let other = doc.add_atom("C", Point::new(doc.drawing_style.bond_length_world, 0.));
+    doc.add_bond(carbon, other, 1, "plain");
+    app.set_selection(vec![carbon]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.name(), "C₂H₆");
+    for (action, title) in [
+        (Action::RemoveHydrogens, "C₂"),
+        (Action::AddHydrogens, "C₂H₆"),
+        (Action::Undo, "C₂"),
+        (Action::Redo, "C₂H₆"),
+        (Action::RemoveHydrogens, "C₂"),
+        (Action::SelectAtomFromList(1), "C₂"),
+        (Action::DeleteSelected, "C"),
+        (Action::Undo, "C₂"),
+        (Action::SetTool(Tool::Erase), "C₂"),
+        (
+            Action::Viewport(ViewportEvent::ClickAtom {
+                index: 1,
+                additive: false,
+                alt: false,
+            }),
+            "C",
+        ),
+        (Action::Undo, "C₂"),
+    ] {
+        let _ = app.studio3d_action(action);
+        let structure = &app.tab.studio3d.as_ref().unwrap().structure;
+        assert_eq!(structure.formula_unicode(), title);
+        assert_eq!(app.tab.name(), title);
+    }
+    let _ = app.studio3d_action(Action::SetTool(Tool::Select));
+    let _ = app.studio3d_action(Action::SelectAtomFromList(1));
+    let _ = app.studio3d_action(Action::SetAtomIsotopeInput("13".into()));
+    let _ = app.studio3d_action(Action::ApplyAtomProperties);
+    let s = &app.tab.studio3d.as_ref().unwrap().structure;
+    assert_ne!(s.name, "C₂");
+    assert_eq!(s.name, s.formula_unicode());
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(app.tab.name(), "C₂");
+    let _ = app.studio3d_action(Action::SubstituteSelected("N".into()));
+    let s = &app.tab.studio3d.as_ref().unwrap().structure;
+    assert!(s.formula_unicode().contains('N'));
+    assert_eq!(s.name, s.formula_unicode());
+    assert!(App::studio3d_default_filename(&s.name).contains('N'));
+
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.saved_path = Some("sample.rsk3d".into());
+    let title = studio.structure.name.clone();
+    studio.selection = vec![1];
+    let _ = app.studio3d_action(Action::DeleteSelected);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(studio.structure.name, title);
+    studio.saved_path = None;
+    studio.structure.name = "Sample A".into();
+    let _ = app.studio3d_action(Action::AddHydrogens);
+    assert_eq!(app.tab.name(), "Sample A");
 }
 
 #[test]
@@ -3026,5 +5092,376 @@ fn unchanged_linked_update_preserves_appearance_and_clean_drawing() {
             );
             assert!(!app.dirty());
         }
+    }
+}
+
+#[test]
+fn standalone_studio_sends_to_last_drawing_and_keeps_the_other_one_clean() {
+    let (mut app, _) = App::new();
+    let first = app.tab.id;
+    app.add_tab();
+    let second = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    assert_eq!(app.studio_send_target(None), app.tab_index(second));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, second);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert!(!app.strip().find(|t| t.id == first).unwrap().dirty());
+}
+
+fn linked_chain() -> (App, [u64; 4]) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let ids = [(0., "C"), (42., "C"), (84., "C"), (126., "O")]
+        .map(|(x, element)| app.tab.doc.add_atom(element, Point::new(x, 0.)));
+    for pair in ids.windows(2) {
+        app.tab.doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    (app, ids)
+}
+
+#[test]
+fn edit_in_3d_follows_the_picked_bond_instead_of_the_previous_atom() {
+    use crate::{app::Message, canvas::Edit};
+    let (mut app, [a, b, c, oxygen]) = linked_chain();
+    let drawing = app.tab.id;
+    app.set_selection(vec![oxygen]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let linked = app.tab.id;
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(Message::Canvas(Edit::ContextMenu {
+        position: iced::Point::new(120., 120.),
+        at: Point::new(21., 0.),
+        selected: vec![a, b],
+        hit: vec![a, b],
+    }));
+    assert!(app.selected_bond().is_some());
+    let edit = app.main_context_menu_action("Edit in 3D").unwrap();
+    let _ = app.update(edit);
+    assert_eq!(app.tab.id, linked);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    let sources = s
+        .selection
+        .iter()
+        .map(|&i| s.structure.atoms[i].source)
+        .collect::<Vec<_>>();
+    assert_eq!(sources, [Some(a), Some(b)]);
+    let length = s
+        .structure
+        .measure_distance(s.selection[0], s.selection[1])
+        .unwrap();
+    assert_eq!(s.bond_length_input, format!("{length:.3}"));
+    let _ = app.update(Message::Delete);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    let left = s
+        .structure
+        .atoms
+        .iter()
+        .filter_map(|a| a.source)
+        .collect::<Vec<_>>();
+    assert_eq!(left, [c, oxygen]);
+}
+
+#[test]
+fn missing_drawing_pick_clears_the_previous_studio_selection() {
+    let (mut app, [a, b, _, oxygen]) = linked_chain();
+    let drawing = app.tab.id;
+    app.set_selection(vec![b]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let linked = app.tab.id;
+    let _ = app.studio3d_action(Action::DeleteSelected);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    let before = s.structure.clone();
+    let last = s
+        .structure
+        .atoms
+        .iter()
+        .position(|x| x.source == Some(oxygen))
+        .unwrap();
+    for pick in [vec![b], vec![a, b]] {
+        let _ = app.studio3d_action(Action::SelectAtomFromList(last));
+        app.select_tab(app.tab_index(drawing).unwrap());
+        app.set_selection(pick);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert_eq!(app.tab.id, linked);
+        let s = app.tab.studio3d.as_ref().unwrap();
+        assert!(s.selection.is_empty());
+        assert!(s.status.contains("no longer"));
+        let _ = app.studio3d_action(Action::DeleteSelected);
+        assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, before);
+    }
+}
+
+#[test]
+fn edit_in_3d_distinguishes_a_picked_bond_from_a_whole_molecule() {
+    use crate::{app::Message, canvas::Edit};
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    let _ = app.update(Message::Canvas(Edit::SelectBond(b, a, Point::new(21., 0.))));
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    let sources = s
+        .selection
+        .iter()
+        .map(|&i| s.structure.atoms[i].source)
+        .collect::<Vec<_>>();
+    assert_eq!(sources, [Some(b), Some(a)]);
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.set_selection(vec![a, b]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().selection, [0]);
+}
+
+#[test]
+fn edit_in_3d_resumes_the_linked_session_before_and_after_send() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(30., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::ToggleFreezeSelected);
+    let history = app.tab.studio3d.as_ref().unwrap().undo_stack.len();
+    assert!(history > 0);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.set_selection(vec![b]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(app.tab.id, studio);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(s.structure.atoms[s.selection[0]].source, Some(b));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let _ = app.studio3d_action(Action::OpenLinkedModel(a));
+    assert_eq!(app.tab.id, studio);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(s.structure.frozen_count(), 1);
+    assert_eq!(s.undo_stack.len(), history);
+    assert_eq!(app.strip().count(), 2);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.tab.doc.models[0].atoms[0].xyz[0] += 0.5;
+    let _ = app.studio3d_action(Action::OpenLinkedModel(a));
+    assert_ne!(app.tab.id, studio);
+    assert_eq!(app.strip().count(), 3);
+}
+
+#[test]
+fn studio_updates_keep_newer_drawing_appearance_and_send_explicit_changes() {
+    use reshiki::models3d::{Look, Style};
+    for rebuild in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let studio = app.tab.id;
+        app.tab
+            .studio3d
+            .as_mut()
+            .unwrap()
+            .structure
+            .add_atom("C", [0.; 3], None);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let model = &mut app.tab.doc.models[0];
+        model.style = Style::Wireframe;
+        model.look = Look::Glossy;
+        model.rotation = [0., 1., 0., 0.];
+        let before = model.clone();
+        app.select_tab(app.tab_index(studio).unwrap());
+        if rebuild {
+            app.tab
+                .studio3d
+                .as_mut()
+                .unwrap()
+                .structure
+                .attach_fragment(Some(0), super::super::structure::FragmentKind::Hydroxyl);
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        let sent = &app.tab.doc.models[0];
+        assert_eq!(sent.style, before.style);
+        assert_eq!(sent.look, before.look);
+        assert_eq!(sent.rotation, before.rotation);
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(Action::SetRenderStyle(super::super::RenderStyle::Stick));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models[0].style, Style::Stick);
+        assert_eq!(app.tab.doc.models[0].look, Look::Glossy);
+        let _ = app.update(crate::app::Message::Undo);
+        assert_eq!(app.tab.doc.models[0].style, Style::Wireframe);
+    }
+}
+
+#[test]
+fn first_studio_placement_undo_and_redo_restore_the_drawing_name() {
+    use crate::app::Message;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let mut ethanol = Structure::preset(Preset::Ethanol);
+    ethanol.name = "Ethanol".into();
+    app.tab.studio3d.as_mut().unwrap().structure = ethanol;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.name(), "Ethanol");
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.models.is_empty());
+    assert_eq!(app.tab.name(), "Untitled");
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.name(), "Ethanol");
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.name(), "Untitled");
+
+    // A different first placement must not inherit the undone one's name.
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let mut next = Structure::preset(Preset::Ethanol);
+    next.name = "Second sample".into();
+    app.tab.studio3d.as_mut().unwrap().structure = next;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.name(), "Second sample");
+    assert!(!app.tab.history.can_redo());
+}
+
+#[test]
+fn studio_placement_preserves_a_drawing_with_only_a_caption() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
+        angle: 0.,
+        id: app.tab.doc.next_id(),
+        position: Point::default(),
+        text: "Sample series".into(),
+        format: Default::default(),
+    });
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.tab.studio3d.as_mut().unwrap().structure = Structure::preset(Preset::Ethanol);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.annotations.len(), 1);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.name(), "Untitled");
+}
+
+#[tokio::test]
+async fn undo_in_drawing_changes_update_to_send_copy_until_redo() {
+    use crate::app::{Message, drawing_polish_qa::Ui};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.recovered.clear();
+    let _ = app.update(Message::WindowSize(size));
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(30., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let update = "studio3d-update-2d-model";
+    ui.activate(&mut app, update);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    app.select_tab(app.tab_index(studio).unwrap());
+    assert!(ui.semantics(&app).nodes.iter().any(|n| n.id == update));
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.models.is_empty());
+    app.select_tab(app.tab_index(studio).unwrap());
+    let tree = ui.semantics(&app);
+    assert!(!tree.nodes.iter().any(|n| n.id == update));
+    let copy = tree
+        .nodes
+        .iter()
+        .find(|n| n.id == "studio3d-send-to-2d")
+        .unwrap();
+    assert!(copy.name.contains("separate copy") && copy.visible_bounds.is_some());
+    if let Some(dir) = std::env::var_os("RESHIKI_STUDIO_TRANSFER_QA") {
+        ui.capture(
+            &app,
+            Some(&std::path::PathBuf::from(dir).join("after-undo.png")),
+        );
+    }
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(Message::Redo);
+    app.select_tab(app.tab_index(studio).unwrap());
+    ui.activate(&mut app, update);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.models.len(), 1);
+}
+
+#[test]
+fn edit_in_3d_uses_current_drawing_after_bond_element_and_attachment_edits() {
+    for edit in ["double bond", "element", "attachment"] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let drawing = app.tab.id;
+        let a = app.tab.doc.add_atom("C", Point::default());
+        let b = app.tab.doc.add_atom("C", Point::new(30., 0.));
+        app.tab.doc.add_bond(a, b, 1, "plain");
+        app.set_selection(vec![a, b]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let old_studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models[0].hydrogens.len(), 6);
+        let before = app.tab.doc.clone();
+        reshiki::models3d::set_display(&mut app.tab.doc, 0, reshiki::models3d::Display::TwoD);
+        let doc = &mut app.tab.doc;
+        let hydrogens = match edit {
+            "double bond" => {
+                doc.bonds[0].order = 2;
+                4
+            }
+            "element" => {
+                doc.atom_mut(b).unwrap().element = "N".into();
+                5
+            }
+            _ => {
+                let c = doc.add_atom("O", Point::new(60., 0.));
+                doc.add_bond(b, c, 1, "plain");
+                6
+            }
+        };
+        app.changed(before);
+        let original = app.tab.doc.clone();
+        assert!(original.models[0].is_stale(&original), "{edit}");
+        app.set_selection(vec![a]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let fresh = app.tab.id;
+        assert_ne!(fresh, old_studio);
+        let s = &app.tab.studio3d.as_ref().unwrap().structure;
+        assert_eq!(
+            s.atoms.iter().filter(|atom| atom.element == "H").count(),
+            hydrogens,
+            "{edit}"
+        );
+        for atom in &original.atoms {
+            assert!(
+                s.atoms
+                    .iter()
+                    .any(|site| site.source == Some(atom.id) && site.element == atom.element),
+                "{edit}"
+            );
+        }
+        app.select_tab(app.tab_index(drawing).unwrap());
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        assert_eq!(app.tab.id, fresh, "{edit}");
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1, "{edit} {}", app.status);
+        assert_eq!(app.tab.doc.models[0].hydrogens.len(), hydrogens);
+        assert!(!app.tab.doc.models[0].is_stale(&app.tab.doc));
+        assert_eq!(app.tab.doc.atoms.len(), original.atoms.len());
+        let _ = app.update(crate::app::Message::Undo);
+        assert_eq!(app.tab.doc, original);
     }
 }

@@ -10,6 +10,8 @@ use std::cell::Cell;
 
 #[cfg(target_arch = "wasm32")]
 pub mod cube;
+#[cfg(any(target_arch = "wasm32", test))]
+pub mod native;
 mod snapshot;
 pub use snapshot::Snapshot;
 
@@ -182,17 +184,17 @@ struct Reply {
 fn split(bytes: &[u8], max_header: usize) -> Result<(&[u8], &[u8]), String> {
     let (length, rest) = bytes
         .split_at_checked(4)
-        .ok_or("Truncated browser export response")?;
+        .ok_or("Truncated browser worker response")?;
     let length = u32::from_le_bytes(
         length
             .try_into()
-            .map_err(|_| "Invalid browser export header")?,
+            .map_err(|_| "Invalid browser worker header")?,
     ) as usize;
     if length > max_header {
-        return Err("Browser export header exceeds its limit".into());
+        return Err("Browser worker header exceeds its limit".into());
     }
     rest.split_at_checked(length)
-        .ok_or_else(|| "Truncated browser export response".into())
+        .ok_or_else(|| "Truncated browser worker response".into())
 }
 fn reply(result: Result<export::Publication, String>) -> Result<Vec<u8>, String> {
     let (reply, bytes) = match result {
@@ -213,7 +215,7 @@ fn reply(result: Result<export::Publication, String>) -> Result<Vec<u8>, String>
     };
     let header = serde_json::to_vec(&reply).map_err(|e| e.to_string())?;
     if header.len() > MAX_HEADER_BYTES || bytes.len() > MAX_RESPONSE_BYTES {
-        return Err("Browser export response exceeds its limit".into());
+        return Err("Browser worker response exceeds its limit".into());
     }
     let mut output = Vec::with_capacity(4 + header.len() + bytes.len());
     output.extend_from_slice(
@@ -226,18 +228,23 @@ fn reply(result: Result<export::Publication, String>) -> Result<Vec<u8>, String>
     Ok(output)
 }
 #[cfg(any(target_arch = "wasm32", test))]
-fn decode(bytes: Vec<u8>) -> Result<export::Publication, String> {
+fn decode(mut bytes: Vec<u8>) -> Result<export::Publication, String> {
     if bytes.len() > MAX_RESPONSE_BYTES + MAX_HEADER_BYTES + 4 {
-        return Err("Browser export response exceeds its limit".into());
+        return Err("Browser worker response exceeds its limit".into());
     }
     let (header, body) = split(&bytes, MAX_HEADER_BYTES)?;
     let reply: Reply = serde_json::from_slice(header).map_err(|e| e.to_string())?;
     match reply.error {
         Some(error) => Err(error),
-        None => Ok(export::Publication {
-            bytes: body.to_vec(),
-            details: reply.details,
-        }),
+        None => {
+            // Keep one allocation even for an entire drawing plus its grids.
+            let start = bytes.len() - body.len();
+            bytes.drain(..start);
+            Ok(export::Publication {
+                bytes,
+                details: reply.details,
+            })
+        }
     }
 }
 
@@ -315,6 +322,9 @@ pub async fn save(
     format: &str,
     cancel: &crate::browser_worker::Cancel,
 ) -> Result<Vec<u8>, String> {
+    if matches!(format, "rsk" | "reshiki") {
+        return native::save(&document, None, cancel).await;
+    }
     if matches!(
         format,
         "png" | "svg" | "svg-office" | "pdf" | "cdxml" | "cdx"

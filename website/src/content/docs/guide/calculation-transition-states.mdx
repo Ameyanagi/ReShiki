@@ -7,6 +7,28 @@ import Screenshot from "../../../components/Screenshot.astro";
 
 Use a transition-state search to get a starting geometry and Hessian for refinement in Gaussian or ORCA. GFN2-xTB can underestimate barriers. Check which structures the path connects before interpreting the energy.
 
+## From two structures in 3D Studio
+
+Each Studio tab has one working structure. A path also holds a copy of each endpoint. To try a conformational change with one starting structure, open **Compute → NEB / TS** and choose **Use current** under **Reactant**. Choose **Edit a copy in a new tab**, move the atoms in the copy, then choose **Use current** under **Product**. The original tab stays as it was.
+
+If you already have the product, choose **From another tab or 2D path** and select **Product** beside its Studio tab, or use **Load product…** to read a file. Capturing from Compute uses the displayed geometry, including an image you are previewing. Later edits in the source tab leave the copy unchanged. To inspect a transition-state result saved with a 2D drawing, choose **Open in new tab** beside that path.
+
+<Screenshot
+  src="/doc-images/studio-neb-endpoints/pair.png"
+  alt="Studio shows the anti and gauche conformations of 1,2-dichloroethane as separate endpoints for a nine-image path."
+/>
+
+1. Check that atom numbers correspond, especially for identical elements. Both ends need matching elements and isotopes in the same order, the same net charge and, for periodic structures, the same fixed cell. Studio uses the reactant's frozen atoms. Keep those sites in place in the product.
+2. Choose **5–19 images**, including the endpoints. Start with nine. **Preview path · IDPP** adjusts intermediate geometries toward interpolated pair distances. Inspect the movement for clashes or atoms passing through one another. This step calculates no energies.
+3. In the desktop app, choose a supported engine and press **Run**. Climbing-image NEB keeps the endpoints fixed. Use relaxed endpoints for energy comparisons. A force field with fixed bonds is suitable for a torsion example. Choose an appropriate electronic structure method for making or breaking bonds.
+4. Use the arrows or slider to inspect images. **TS candidate** jumps to the highest interior image when it is above both endpoints. A path without this peak has no barrier estimate. Check convergence, then verify a candidate with a saddle search, frequencies and both directions of the reaction path before interpreting its barrier.
+
+**Max force** reports the physical force on the displayed image. Convergence uses the NEB force on movable sites. These can differ, particularly with frozen atoms. **QST2 / NEB Input** opens export options for the captured pair.
+
+If a saved 2D path identifies a saddle or climbing image, Studio can export that geometry as the starting guess for Gaussian QST3 or ORCA NEB-TS even when the profile shows **No barrier estimate**. A saved guess alone does not establish a barrier.
+
+Browsing the path leaves the working coordinates unchanged. **Align** rotates and translates the preview to match the starting orientation. If alignment changes an image you already applied, choose **Apply** again to keep its new orientation. To keep a particular geometry, choose **Apply** on that image and save a Studio copy. The Studio file contains the working structure. Keep the endpoints in separate files if you want to reconstruct the path after closing the tab.
+
 ## From a drawn reaction
 
 Draw the scheme, select its arrow and open **Predict → Calculations**. Choose what to calculate, check the **Level** and click **Run**. The button summarizes the selection, for example **Run · ΔE + barrier**.

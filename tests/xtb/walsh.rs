@@ -35,6 +35,72 @@ fn calculate(path: &IrcPath, changes: &[[usize; 2]]) -> WalshDiagram {
     .unwrap()
 }
 
+#[test]
+fn arrow_drawing_keeps_newly_sampled_tracks_on_the_selected_path() {
+    use reshiki::document::Document;
+    use std::{fs, time::Duration};
+
+    let mut drawing: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../fixtures/transition-state-endpoints/claisen-desktop-save.rsk"
+    ))
+    .unwrap();
+    let results = drawing["science"]["results"].as_array_mut().unwrap();
+    results[0]["result"]["run"]["transition_state"]["irc"]
+        .as_object_mut()
+        .unwrap()
+        .remove("orbitals");
+    results.push(results[0].clone());
+    for full in [false, true] {
+        drawing["science"]["results"][1]["keep_full"] = full.into();
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = serde_json::to_vec(&drawing).unwrap();
+        let source = dir.path().join("path.rsk");
+        fs::write(&source, &bytes).unwrap();
+        let output = super::headless::run_cli(
+            dir.path(),
+            &[
+                "path-orbitals",
+                "--from",
+                "path.rsk",
+                "--result",
+                "1",
+                "--place-arrows",
+                "arrows.rsk",
+            ],
+            b"",
+            Duration::from_secs(120),
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(fs::read(source).unwrap(), bytes);
+        let saved =
+            Document::from_native_file(&fs::read(dir.path().join("arrows.rsk")).unwrap()).unwrap();
+        assert!(saved.arrows.iter().any(|a| a.start_anchor.is_some()));
+        let diagram = |index: usize| {
+            saved.science.results[index]
+                .result
+                .run
+                .as_ref()
+                .unwrap()
+                .transition_state
+                .as_ref()
+                .unwrap()
+                .irc
+                .as_ref()
+                .unwrap()
+                .orbitals
+                .get()
+        };
+        assert!(diagram(0).is_none());
+        let sampled = diagram(1).unwrap();
+        assert!(!sampled.ibos.is_empty());
+        assert_eq!(sampled.has_coefficients(), full);
+    }
+}
+
 /// `ts --out-dir`'s irc-path.json keeps the path at full precision: reloaded, it gives
 /// `path-orbitals` the live path's orbitals, which the compact f32 copy alone would not.
 #[test]

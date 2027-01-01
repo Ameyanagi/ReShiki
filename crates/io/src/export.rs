@@ -221,16 +221,8 @@ pub async fn publication(
     dpi: u32,
     max_pixels: u64,
 ) -> Result<Publication, String> {
-    publication_within(
-        engine,
-        doc,
-        format,
-        pages,
-        editable,
-        background,
-        dpi,
-        max_pixels,
-        usize::MAX,
+    publication_scoped(
+        engine, doc, None, format, pages, editable, background, dpi, max_pixels,
     )
     .await
 }
@@ -250,12 +242,18 @@ pub async fn publication_scoped(
     max_pixels: u64,
 ) -> Result<Publication, String> {
     let (doc, plot_source) = if let Some(ids) = selection {
-        let part = crate::editing::selection(&source, ids);
-        if part.object_ids().next().is_none() {
+        let ids = ids.to_vec();
+        let result = crate::task::spawn_blocking(move || {
+            let part = crate::editing::selection(&source, &ids);
+            let has_mo = part.graphics.iter().any(|graphic| graphic.mo.is_some());
+            (part, has_mo.then(|| Box::new(source)))
+        })
+        .await
+        .map_err(|error| format!("Could not prepare the export selection: {error}"))?;
+        if result.0.object_ids().next().is_none() {
             return Err("Select objects to export".into());
         }
-        let has_mo = part.graphics.iter().any(|graphic| graphic.mo.is_some());
-        (part, has_mo.then(|| Box::new(source)))
+        result
     } else {
         (source, None)
     };
@@ -266,6 +264,7 @@ pub async fn publication_scoped(
         format,
         pages && selection.is_none(),
         editable,
+        true,
         background,
         dpi,
         max_pixels,
@@ -276,7 +275,8 @@ pub async fn publication_scoped(
 
 /// [`publication`] for a caller that accepts at most `max_bytes`: an
 /// `svg-office` figure certain to be larger fails early with [`OVER_BYTES`].
-/// The caller still checks the size of the figure it gets.
+/// The caller still checks the size of the figure it gets. Omit the app's
+/// editable-drawing status so it does not become a CLI warning.
 #[allow(clippy::too_many_arguments)]
 pub fn publication_within(
     engine: &crate::engine::LocalEngine,
@@ -290,7 +290,7 @@ pub fn publication_within(
     max_bytes: usize,
 ) -> impl std::future::Future<Output = Result<Publication, String>> {
     publication_snapshot(
-        engine, doc, None, format, pages, editable, background, dpi, max_pixels, max_bytes,
+        engine, doc, None, format, pages, editable, false, background, dpi, max_pixels, max_bytes,
     )
 }
 
@@ -302,6 +302,7 @@ async fn publication_snapshot(
     format: &'static str,
     pages: bool,
     editable: bool,
+    report_editable: bool,
     background: Background,
     dpi: u32,
     max_pixels: u64,
@@ -331,25 +332,21 @@ async fn publication_snapshot(
         .then(|| crate::arrow_anchors::export_notice(&doc))
         .flatten();
     let (figure, editable_detail) = crate::task::spawn_blocking(move || {
-        let (drawing, detail) = if editable
-            && !pages
-            && matches!(format, "png" | "svg" | "svg-office" | "pdf")
-        {
-            let envelope = crate::payload::encode(&doc)?;
-            if envelope.len() <= crate::payload::EMBED_LIMIT {
-                (
-                    Some(envelope),
-                    Some("Includes the editable drawing".to_owned()),
-                )
+        let (drawing, detail) =
+            if editable && !pages && matches!(format, "png" | "svg" | "svg-office" | "pdf" | "emf")
+            {
+                let drawing = crate::payload::for_picture(&doc)?;
+                let detail = report_editable.then(|| {
+                    if drawing.is_some() {
+                        "Includes the editable drawing".to_owned()
+                    } else {
+                        "Saved without the editable drawing: it is larger than 2 MB".to_owned()
+                    }
+                });
+                (drawing, detail)
             } else {
-                (
-                    None,
-                    Some("Saved without the editable drawing: it is larger than 2 MB".to_owned()),
-                )
-            }
-        } else {
-            (None, None)
-        };
+                (None, None)
+            };
         let figure = if pages {
             pages_pdf(&doc, background).map(|bytes| Figure {
                 bytes,
@@ -489,10 +486,45 @@ pub fn clipboard_figure_with_drawing(
     )
 }
 
-/// One vector scene and parsed tree shared by the PDF and outlined SVG
-/// flavors of the same clipboard command. PNG keeps its filled-bond scene.
+/// Prepare the clipboard picture formats together. PNG fills 2D bonds while
+/// vector formats stroke them. A 3D-only scene has no such difference.
+pub fn prepare_clipboard_images(
+    doc: &Document,
+    background: Background,
+    dpi: u32,
+    drawing: Option<&[u8]>,
+) -> (Result<Figure, String>, Result<ClipboardVectors, String>) {
+    if !doc.models.is_empty() && !doc.graphics.iter().any(|graphic| graphic.table.is_some()) {
+        let hidden = crate::models3d::hidden_atom_ids(doc);
+        if doc
+            .bonds
+            .iter()
+            .all(|bond| hidden.contains(&bond.a) || hidden.contains(&bond.b))
+        {
+            let vectors = prepare_clipboard_vectors(doc, background);
+            let png = vectors.as_ref().map_err(Clone::clone).and_then(|v| {
+                let mut figure = png_figure(
+                    &v.tree,
+                    v.paper,
+                    RasterBudget::clipboard(cfg!(windows), dpi),
+                )?;
+                if let Some(drawing) = drawing {
+                    figure.bytes = crate::payload::embed("png", figure.bytes, drawing)?;
+                }
+                with_notice(Ok(figure), || v.attachment_notice.clone())
+            });
+            return (png, vectors);
+        }
+    }
+    // Drop the full-size bitmap before preparing a separate vector tree.
+    let png = clipboard_figure_with_drawing(doc, "png", background, dpi, drawing);
+    (png, prepare_clipboard_vectors(doc, background))
+}
+
+/// One scene shared by PDF and outlined SVG, and by PNG when possible.
 pub struct ClipboardVectors {
     tree: resvg::usvg::Tree,
+    paper: Option<[u8; 3]>,
     attachment_notice: Option<String>,
 }
 
@@ -511,6 +543,7 @@ pub fn prepare_clipboard_vectors(
     SCENES.with(|scenes| scenes.set(scenes.get() + 1));
     Ok(ClipboardVectors {
         tree: parse_svg(svg)?,
+        paper,
         attachment_notice: crate::arrow_anchors::export_notice(doc),
     })
 }
@@ -543,6 +576,126 @@ pub fn office_preview(
         png: clipboard_figure_with_drawing(doc, "png", background, dpi, None)?.bytes,
         metafile: crate::native_windows::office_metafile(doc, background)?,
     })
+}
+
+/// Intrinsic frame of an ordinary, tightly cropped Office copy.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn office_frame_points(doc: &Document) -> [f32; 2] {
+    let (lo, hi) = scene::bounds(&scene::vector_primitives(doc));
+    let scale = crate::style::DEFAULT.points_per_world();
+    [(hi.x - lo.x) * scale, (hi.y - lo.y) * scale]
+}
+
+/// A placed figure can have extra margins with or without compound numbers.
+/// Check the frame against the drawing before editing so ordinary tight
+/// pastes can still resize when the molecule changes.
+#[cfg(windows)]
+pub fn office_edit_preview(
+    previous: &[u8],
+    bytes: &[u8],
+    frame_pt: Option<[f32; 2]>,
+    background: Background,
+    dpi: u32,
+) -> Result<Option<reshiki_windows::OfficePreview>, String> {
+    let edited = Document::from_json(bytes)?;
+    if let Some(frame) = frame_pt
+        && let Ok(original) = Document::from_json(previous)
+        // An EMF frame coordinate is rounded to 0.01 mm (about 0.028 pt).
+        && office_frame_points(&original).into_iter().zip(frame)
+            .any(|(tight, recorded)| (tight - recorded).abs() > 0.03)
+    {
+        // Document omits the editor's pan and zoom, unlike the file bytes.
+        // Editor Save may also lower the stored file version to the required floor.
+        if original == edited || original.current() == edited {
+            return Ok(None);
+        }
+        return office_preview_in_frame(&edited, background, dpi, frame).map(Some);
+    }
+    office_preview(&edited, background, dpi).map(Some)
+}
+
+/// Rebuild a placed object without changing its Office layout. Use one
+/// vector scene and transform for both the raster and vector presentations.
+#[cfg(windows)]
+pub fn office_preview_in_frame(
+    doc: &Document,
+    background: Background,
+    dpi: u32,
+    frame_pt: [f32; 2],
+) -> Result<reshiki_windows::OfficePreview, String> {
+    let (doc, paper) = background.apply(doc);
+    let tree = office_tree(&doc, paper, frame_pt)?;
+    Ok(reshiki_windows::OfficePreview {
+        png: png_figure(&tree, paper, RasterBudget::clipboard(true, dpi))?.bytes,
+        metafile: crate::native_windows::metafile(&tree, &doc)?,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn office_tree(
+    doc: &Document,
+    paper: Option<[u8; 3]>,
+    frame_pt: [f32; 2],
+) -> Result<resvg::usvg::Tree, String> {
+    doc.validate()?;
+    if !frame_pt.iter().all(|v| (0.1..=2880.).contains(v)) {
+        return Err("Invalid Office preview size.".into());
+    }
+    parse_svg(scene::svg_in_frame(
+        doc,
+        scene::vector_primitives(doc),
+        paper,
+        frame_pt,
+    ))
+}
+
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
+mod office_metafile;
+
+/// Representations for the Office package picture, embedded native preview
+/// and offline OLE presentation. All three use the existing object's frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct OfficeFilePreview {
+    pub png: Vec<u8>,
+    pub metafile: Vec<u8>,
+    pub wmf: Vec<u8>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn office_file_preview(
+    doc: &Document,
+    background: Background,
+    dpi: u32,
+    frame_pt: [f32; 2],
+) -> Result<OfficeFilePreview, String> {
+    #[cfg(windows)]
+    {
+        let preview = office_preview_in_frame(doc, background, dpi, frame_pt)?;
+        Ok(OfficeFilePreview {
+            png: preview.png,
+            wmf: reshiki_windows::office_wmf(&preview.metafile)?,
+            metafile: preview.metafile,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let (doc, paper) = background.apply(doc);
+        let tree = office_tree(&doc, paper, frame_pt)?;
+        let (width, height, dpi) = png_dimensions(
+            tree.size().width(),
+            tree.size().height(),
+            RasterBudget::clipboard(true, dpi),
+        )?;
+        let rgba = straight_alpha(raster(&tree, paper, dpi as f32, (width, height), (0., 0.))?);
+        let png = encode_png(&rgba, width, height, dpi)?.bytes;
+        let fallback = office_metafile::encode(&rgba, width, height, frame_pt)?;
+        let metafile = office_metafile::vector(&tree, frame_pt).unwrap_or(fallback.emf);
+        Ok(OfficeFilePreview {
+            png,
+            metafile,
+            wmf: fallback.wmf,
+        })
+    }
 }
 
 fn with_attachment_notice(
@@ -630,38 +783,45 @@ fn render_drawing(
             bytes,
             detail: None,
         }),
-        "png" => {
-            let (width, height, dpi) =
-                png_dimensions(tree.size().width(), tree.size().height(), budget)?;
-            let pixmap = raster(&tree, paper, dpi as f32, (width, height), (0., 0.))?;
-            let mut bytes = Vec::new();
-            {
-                let mut encoder = png::Encoder::new(&mut bytes, width, height);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder.set_pixel_dims(Some(png::PixelDimensions {
-                    xppu: (dpi as f64 / 0.0254).round() as u32,
-                    yppu: (dpi as f64 / 0.0254).round() as u32,
-                    unit: png::Unit::Meter,
-                }));
-                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-                writer
-                    .write_image_data(&straight_alpha(pixmap))
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(Figure {
-                bytes,
-                detail: Some(format!("PNG: {width} × {height} pixels at {dpi} dpi")),
-            })
-        }
+        "png" => png_figure(&tree, paper, budget),
         _ => Err("Unsupported drawing export".into()),
     }?;
     if let Some(drawing) = drawing
-        && format == "png"
+        && matches!(format, "png" | "emf")
     {
         figure.bytes = crate::payload::embed(format, figure.bytes, drawing)?;
     }
     Ok(figure)
+}
+
+fn png_figure(
+    tree: &resvg::usvg::Tree,
+    paper: Option<[u8; 3]>,
+    budget: RasterBudget,
+) -> Result<Figure, String> {
+    let (width, height, dpi) = png_dimensions(tree.size().width(), tree.size().height(), budget)?;
+    let pixmap = raster(tree, paper, dpi as f32, (width, height), (0., 0.))?;
+    encode_png(&straight_alpha(pixmap), width, height, dpi)
+}
+
+fn encode_png(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Result<Figure, String> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_pixel_dims(Some(png::PixelDimensions {
+            xppu: (dpi as f64 / 0.0254).round() as u32,
+            yppu: (dpi as f64 / 0.0254).round() as u32,
+            unit: png::Unit::Meter,
+        }));
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(rgba).map_err(|e| e.to_string())?;
+    }
+    Ok(Figure {
+        bytes,
+        detail: Some(format!("PNG: {width} × {height} pixels at {dpi} dpi")),
+    })
 }
 
 fn vector_figure(
@@ -741,19 +901,24 @@ pub struct CloseUps {
 
 /// The PNG export of `doc` at each of `dpis`, cut to a square `side` points
 /// across around `focus`, a point of the drawing: the same pixels at each
-/// setting as the exported file has there.
+/// setting as the exported file has there. With no focus point, center the
+/// crop on the drawing's bounds.
 pub fn png_close_ups(
     doc: &Document,
     background: Background,
-    focus: crate::document::Point,
+    focus: impl Into<Option<crate::document::Point>>,
     side: f32,
     dpis: &[u32],
 ) -> Result<CloseUps, String> {
     doc.validate()?;
     let (doc, paper) = background.apply(doc);
     let doc = doc.as_ref();
-    let tree = parse_svg(scene::svg_on(doc, paper))?;
-    let (lo, _) = scene::bounds(&scene::primitives(doc));
+    let drawing = scene::primitives(doc);
+    let (lo, hi) = scene::bounds(&drawing);
+    let focus = focus
+        .into()
+        .unwrap_or_else(|| crate::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.));
+    let tree = parse_svg(scene::svg_of(doc, drawing, paper))?;
     // Inches per drawing unit.
     let scale = crate::style::DEFAULT.points_per_world() / 72.;
     let side = side / 72.;
@@ -797,10 +962,47 @@ pub fn png_preview(
 ) -> Result<Fitted, String> {
     doc.validate()?;
     let (doc, paper) = background.apply(doc);
-    let tree = parse_svg(scene::svg_on(doc.as_ref(), paper))?;
-    let (width, height) = (tree.size().width(), tree.size().height());
+    fit_png(scene::svg_on(doc.as_ref(), paper), paper, fit, dpi)
+}
+
+/// Side-by-side previews. Canvas and transparent paper share the same ink
+/// geometry, but each needs its own SVG for halos and knockout masks.
+pub fn png_preview_pair(
+    doc: &Document,
+    fit: (u32, u32),
+    [copy, export]: [(Background, Option<u32>); 2],
+) -> Result<[Fitted; 2], String> {
+    if matches!(copy.0, Background::Color(_)) || matches!(export.0, Background::Color(_)) {
+        return Ok([
+            png_preview(doc, copy.0, fit, copy.1)?,
+            png_preview(doc, export.0, fit, export.1)?,
+        ]);
+    }
+    doc.validate()?;
+    let drawing = scene::primitives(doc);
+    let render = |(background, dpi): (Background, Option<u32>), drawing| {
+        let (_, paper) = background.apply(doc);
+        fit_png(scene::svg_of(doc, drawing, paper), paper, fit, dpi)
+    };
+    Ok([render(copy, drawing.clone())?, render(export, drawing)?])
+}
+
+/// Exact raster scale used by a fitted preview. Two requested resolutions
+/// above this limit give identical pixels, including at the last row and column.
+pub fn png_preview_dpi((width, height): (f32, f32), fit: (u32, u32), dpi: Option<u32>) -> f32 {
     let fitted = 96. * (fit.0 as f32 / width).min(fit.1 as f32 / height);
-    let dpi = dpi.map_or(fitted, |dpi| fitted.min(dpi as f32));
+    dpi.map_or(fitted, |dpi| fitted.min(dpi as f32))
+}
+
+fn fit_png(
+    svg: String,
+    paper: Option<[u8; 3]>,
+    fit: (u32, u32),
+    dpi: Option<u32>,
+) -> Result<Fitted, String> {
+    let tree = parse_svg(svg)?;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let dpi = png_preview_dpi((width, height), fit, dpi);
     let side = |css: f32, fit: u32| ((css * dpi / 96.).ceil() as u32).clamp(1, fit);
     let size = (side(width, fit.0), side(height, fit.1));
     let pixmap = raster(&tree, paper, dpi, size, (0., 0.))?;
@@ -828,8 +1030,9 @@ fn png_pixels(size: (f32, f32), dpi: u32) -> (u32, u32) {
     )
 }
 
-/// Embed the SVG as a unit-square XObject scaled to its physical point size.
-fn single_pdf(tree: &resvg::usvg::Tree, drawing: Option<&[u8]>) -> Result<Vec<u8>, String> {
+/// Write a single-page PDF at the SVG tree's physical size (96 CSS pixels per inch).
+/// An optional encoded drawing is stored in the catalog's XMP metadata.
+pub fn single_pdf(tree: &resvg::usvg::Tree, drawing: Option<&[u8]>) -> Result<Vec<u8>, String> {
     use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
     use std::collections::HashMap;
     let (chunk, root) = svg2pdf::to_chunk(tree, svg2pdf::ConversionOptions::default())

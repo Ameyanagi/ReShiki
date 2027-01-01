@@ -48,6 +48,28 @@ pub fn adapt_response(
         );
         let mut drawing = generic["document"].clone();
         let mut legacy = expected["document"].clone();
+        // Only a link's repeated atom gains a count label. Removing that
+        // addition must recover the complete original atom, including any
+        // pre-existing presentation fields on the other atoms.
+        if let Some(links) = drawing["generic"].get("links") {
+            let links: Vec<reshiki::generic::LinkNode> = serde_json::from_value(links.clone())?;
+            let atoms = drawing["atoms"]
+                .as_array_mut()
+                .context("Missing MOL atoms")?;
+            for link in links {
+                let atom = atoms
+                    .iter_mut()
+                    .find(|atom| atom["id"] == link.atom)
+                    .and_then(Value::as_object_mut)
+                    .context("Missing MOL link atom")?;
+                let display = atom.remove("display").context("Missing MOL link label")?;
+                let element = atom["element"].as_str().context("Expected link element")?;
+                anyhow::ensure!(
+                    display["variable"] == format!("[{element}]{}-{}", link.min, link.max),
+                    "MOL link label disagrees with its repeat range"
+                );
+            }
+        }
         for key in ["generic", "graphics"] {
             drawing
                 .as_object_mut()

@@ -903,6 +903,91 @@ const play = async (page) => {
   assert.equal((await state(page, "claisen")).frame, still, "reduced motion stops playback");
 };
 
+// 2D <reshiki-view> touch: pinch starting at fit zooms and takes over touch;
+// a one-finger swipe at fit scrolls the page without sticking .moving.
+const viewTouch = async (browser) => {
+  const context = await browser.newContext({
+    viewport: { width: 640, height: 640 },
+    hasTouch: true,
+  });
+  await context.route(`${origin}/**`, serve);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await page.goto(`${origin}/packages/headless/examples/view.html`);
+    await page.waitForFunction(() =>
+      [...document.querySelectorAll("reshiki-view")].every((v) => {
+        const p = v.shadowRoot?.querySelector(".picture");
+        return (
+          p &&
+          !p.hidden &&
+          Number.parseFloat(p.style.width) > 0 &&
+          !v.shadowRoot.querySelector(".status").textContent
+        );
+      }),
+    );
+    const read = () =>
+      page.evaluate(() => {
+        const s = document.getElementById("diels-alder").shadowRoot.querySelector(".stage");
+        return {
+          width: Number.parseFloat(s.querySelector(".picture").style.width),
+          zoomed: s.classList.contains("zoomed"),
+          moving: s.classList.contains("moving"),
+          touchAction: getComputedStyle(s).touchAction,
+          scrollY: window.scrollY,
+        };
+      });
+    const box = await page.locator("#diels-alder").locator(".stage").boundingBox();
+    const initial = await read();
+    assert.deepEqual([initial.zoomed, initial.touchAction], [false, "pan-x pan-y"]);
+
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, touchPoints) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const [cx, cy] = [box.x + box.width / 2, box.y + box.height / 2];
+    const pinch = (type, spread) =>
+      touch(
+        type,
+        type === "touchEnd"
+          ? []
+          : [
+              { x: cx - spread, y: cy, id: 1 },
+              { x: cx + spread, y: cy, id: 2 },
+            ],
+      );
+    await pinch("touchStart", 30);
+    for (const spread of [35, 40, 45, 50, 55, 60]) await pinch("touchMove", spread);
+    await pinch("touchEnd");
+    const pinched = await read();
+    assert.ok(
+      Math.abs(pinched.width / initial.width - 2) < 0.05,
+      `2D pinch zooms 2×: ${pinched.width / initial.width}`,
+    );
+    assert.deepEqual([pinched.zoomed, pinched.moving, pinched.touchAction], [true, false, "none"]);
+
+    await page.evaluate(() => document.getElementById("diels-alder").fit());
+    const startY = Math.min(box.y + box.height * 0.8, 620);
+    const step = (box.height * 0.6) / 12;
+    await touch("touchStart", [{ x: cx, y: startY, id: 1 }]);
+    for (let i = 1; i <= 12; i += 1)
+      await touch("touchMove", [{ x: cx, y: startY - step * i, id: 1 }]);
+    await touch("touchEnd", []);
+    await page
+      .waitForFunction(() => window.scrollY > 20, undefined, { timeout: 3000 })
+      .catch(() => {});
+    const scrolled = await read();
+    assert.ok(scrolled.scrollY > 20, `one-finger swipe at fit scrolls page: ${scrolled.scrollY}`);
+    assert.deepEqual(
+      [scrolled.zoomed, scrolled.moving, scrolled.width],
+      [false, false, initial.width],
+    );
+    assert.deepEqual(errors, [], "no 2D view page errors");
+  } finally {
+    await context.close();
+  }
+};
+
 for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
   assert.ok(["chromium", "firefox", "webkit", "software"].includes(name), `Unknown: ${name}`);
   const engine = playwright[name === "software" ? "chromium" : name];
@@ -933,6 +1018,7 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await shared(page);
     await play(page);
     await reattach(page);
+    if (name === "chromium" || name === "software") await viewTouch(browser);
     assert.deepEqual(errors, [], "no page errors");
     console.log(JSON.stringify({ browser: name, ...timing }));
   } finally {

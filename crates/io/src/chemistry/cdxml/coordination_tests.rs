@@ -457,8 +457,56 @@ fn covalent_coordination_frames_keep_projection_in_editable_interchange()
     Ok(())
 }
 
+#[tokio::test]
+async fn coordination_stereo_keeps_frame_depth_and_warns_on_editable_export()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{engine::LocalEngine, formats};
+
+    let engine = LocalEngine::default();
+    for (text, pairs) in [
+        ("F[Co@OH1](Cl)(Br)(I)(N)O", 2),
+        ("F[Fe@TB1](Cl)(Br)(I)N", 1),
+        ("[P@TB5](F)(Cl)(Br)(I)N", 1),
+        ("[Pt@SP1](F)(Cl)(Br)I", 0),
+    ] {
+        let doc = formats::read(text.as_bytes().to_vec(), "smiles").await?;
+        for format in ["cdxml", "cdx", "clipboard"] {
+            let (xml, notices) = if format == "clipboard" {
+                drawing::write_clipboard(&doc)?
+            } else {
+                let (bytes, notices) = formats::write_with_details(
+                    doc.clone(),
+                    format,
+                    &engine,
+                    formats::SvgText::Live,
+                )
+                .await?;
+                let xml = if format == "cdx" {
+                    crate::exchange::from_cdx(&bytes)?
+                } else {
+                    String::from_utf8(bytes)?
+                };
+                (xml, notices)
+            };
+            assert!(
+                notices
+                    .iter()
+                    .any(|n| n.contains("omits explicit coordination")),
+                "{text} {format}: {notices:?}"
+            );
+            assert!(!notices.iter().any(|n| n.contains("plain lines")));
+            assert_eq!(xml.matches("AS=\"N\"").count(), usize::from(pairs > 0));
+            assert_eq!(xml.matches("Display=\"WedgeBegin\"").count(), pairs);
+            assert_eq!(xml.matches("Display=\"WedgedHashBegin\"").count(), pairs);
+            let imported = assemble_cdxml(&prepare_cdxml(&xml)?)?.into_document()?;
+            assert_frame(&imported.document, &doc);
+        }
+    }
+    Ok(())
+}
+
 #[test]
-fn covalent_frame_export_exception_requires_an_unassigned_metal_at_the_narrow_end()
+fn four_coordinate_frame_requires_a_metal_or_coordination_assignment_at_the_narrow_end()
 -> Result<(), Box<dyn std::error::Error>> {
     for display in ["wedge", "hash", "hollow_wedge", "bold", "hashed"] {
         let mut doc = covalent_frame();
@@ -642,6 +690,7 @@ fn coordination_projection_cdxml_and_mol_keep_direction_charge_and_donor_hydroge
     let expected = identity(&source)?;
     for (preset, narrow_at_metal) in [
         (BondPreset::Dative, false),
+        (BondPreset::SolidDative, false),
         (BondPreset::Dashed, false),
         (BondPreset::Wedge, false),
         (BondPreset::Wedge, true),
@@ -662,8 +711,34 @@ fn coordination_projection_cdxml_and_mol_keep_direction_charge_and_donor_hydroge
         }
         let xml = drawing::write(&doc, Default::default())?;
         assert_eq!(xml.matches("Order=\"dative\"").count(), 6);
+        let solid = preset == BondPreset::SolidDative;
+        assert_eq!(
+            xml.matches("ReShikiSolidDative").count(),
+            if solid { 6 } else { 0 }
+        );
         let (clipboard_xml, clipboard_notices) = drawing::write_clipboard(&doc)?;
         assert_eq!(clipboard_xml.matches("Order=\"dative\"").count(), 6);
+        assert_eq!(
+            clipboard_notices
+                .iter()
+                .any(|n| n.contains("solid coordination lines")),
+            solid
+        );
+        if solid {
+            let reopened = Document::from_json(&doc.file_json()?)?;
+            assert_eq!(reopened.bonds, doc.bonds);
+            assert_eq!(identity(&reopened)?, expected);
+            use crate::engine::export_notices::{Route, notices};
+            let route = Route::Prepared {
+                source: &doc,
+                figure_only: false,
+            };
+            assert!(
+                notices(&doc, "mol", route)
+                    .iter()
+                    .any(|n| n.contains("solid coordination"))
+            );
+        }
         assert!(!clipboard_notices.iter().any(|n| n.contains("plain lines")));
         if doc.bonds.iter().any(|b| b.order == 5 && b.projection) {
             assert!(clipboard_notices.iter().any(|n| n.contains("ChemDraw 26")));
@@ -703,9 +778,20 @@ fn coordination_projection_cdxml_and_mol_keep_direction_charge_and_donor_hydroge
             );
             assert_eq!(
                 bond.projection,
-                !matches!(bond.display.as_str(), "plain" | "dashed")
+                !matches!(bond.display.as_str(), "plain" | "solid" | "dashed")
             );
             assert!(received.atom(bond.a).unwrap().stereo.is_none());
+            let index = imported
+                .molecule
+                .ids
+                .iter()
+                .position(|id| *id == bond.a)
+                .unwrap();
+            assert_eq!(
+                u32::from(imported.molecule.state.graph.atoms[index].explicit_hydrogens)
+                    + imported.molecule.state.valences[index].implicit_hydrogens,
+                2
+            );
         }
         assert_eq!(
             chemistry::smiles::write::write(&imported.molecule.state, Default::default())?.text,
@@ -778,6 +864,106 @@ fn coordination_projection_cdxml_and_mol_keep_direction_charge_and_donor_hydroge
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn only_an_empty_solid_dative_marker_on_its_own_bond_changes_an_arrow()
+-> Result<(), Box<dyn std::error::Error>> {
+    let input = "<CDXML BondLength='14.4'><page id='1'><fragment id='2'>
+        <n id='3' p='0 0' Element='7'/><n id='4' p='40 0' Element='27' Charge='3'/>
+        <b id='5' B='3' E='4' Order='dative' Display='Solid'></b>
+        </fragment></page></CDXML>";
+    let read = |xml: &str| -> Result<Document, Box<dyn std::error::Error>> {
+        Ok(assemble_cdxml(&prepare_cdxml(xml)?)?
+            .into_document()?
+            .document)
+    };
+    let tag = "<objecttag Name='ReShikiSolidDative'/>";
+    let marked = input.replace("</b>", &format!("{tag}</b>"));
+    for xml in [input.to_owned(), input.replace(" Display='Solid'", "")] {
+        let doc = read(&xml)?;
+        assert_eq!(doc.bonds[0].display, "plain");
+        assert!(doc.bonds[0].is_dative());
+    }
+    let binary = crate::exchange::to_cdx(&marked)?;
+    for xml in [&marked, &crate::exchange::from_cdx_tolerant(&binary)?] {
+        let doc = read(xml)?;
+        assert_eq!(doc.bonds[0].display, "solid");
+        assert!(!doc.bonds[0].projection);
+    }
+    for xml in [
+        marked.replace("Order='dative'", "Order='1'"),
+        marked.replace("Display='Solid'", "Display='Dash'"),
+        marked.replace("Display='Solid'", "Display='Solid' Display2='Dash'"),
+        marked.replace("ReShikiSolidDative", "UnknownLabel"),
+        marked.replace(tag, &tag.repeat(2)),
+        marked.replace(tag, &format!("{tag}<objecttag Name='Another'/>")),
+        marked.replace(tag, "<objecttag Name='ReShikiSolidDative' Visible='yes'/>"),
+        marked.replace(tag, "<objecttag Name='ReShikiSolidDative'>text</objecttag>"),
+        marked.replace(tag, "<objecttag Name='ReShikiSolidDative'><t/></objecttag>"),
+        input.replace("Element='7'/>", &format!("Element='7'>{tag}</n>")),
+    ] {
+        assert!(read(&xml).is_err(), "unexpectedly accepted {xml}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unspecified_marker_respects_explicit_stereo_and_independent_alkenes() -> anyhow::Result<()> {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::new(0., 36.));
+    let b = doc.add_atom("C", Point::new(21., 0.));
+    let c = doc.add_atom("C", Point::new(63., 0.));
+    let d = doc.add_atom("N", Point::new(84., -36.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 2, "plain");
+    doc.add_bond(c, d, 1, "plain");
+    doc.bonds[1].stereo_authoritative = true;
+    let xml = drawing::write(&doc, Default::default())?;
+    assert!(!xml.contains(crate::exchange::UNSPECIFIED_STEREO_TAG));
+    let unmarked = super::import_cdxml(&xml)?;
+    assert!(unmarked.document.bonds[1].stereo.is_some());
+    assert!(!unmarked.document.bonds[1].stereo_authoritative);
+
+    let metal = doc.add_atom("Cu", Point::new(126., -36.));
+    doc.atom_mut(metal).unwrap().charge = 2;
+    doc.add_bond(d, metal, 5, "solid");
+    doc.bonds[1].stereo_authoritative = true;
+    doc.bonds[1].stereo = Some("e".into());
+    doc.bonds[1].stereo_atoms = vec![a, d];
+    let xml = drawing::write(&doc, Default::default())?;
+    assert!(!xml.contains(crate::exchange::UNSPECIFIED_STEREO_TAG));
+    let explicit = super::import_cdxml(&xml)?;
+    assert_eq!(explicit.document.bonds[1].cip_label.as_deref(), Some("E"));
+    assert!(explicit.document.bonds[1].stereo.is_some());
+    Ok(())
+}
+
+#[test]
+fn unspecified_stereo_marker_rejects_conflicting_or_malformed_tags() {
+    let tag = "<objecttag Name='ReShikiUnspecifiedStereo'/>";
+    let xml = format!(
+        "<CDXML BondLength='14.4'><page id='1'><fragment id='2'>
+        <n id='3' p='0 0'/><n id='4' p='40 0'/>
+        <b id='5' B='3' E='4' Order='2' Display='Solid'>{tag}</b>
+        </fragment></page></CDXML>"
+    );
+    for invalid in [
+        xml.replace("Order='2'", "Order='1'"),
+        xml.replace("Order='2'", "Order='2' BS='E'"),
+        xml.replace("Display='Solid'", "Display='Wavy'"),
+        xml.replace(tag, &tag.repeat(2)),
+        xml.replace(
+            tag,
+            "<objecttag Name='ReShikiUnspecifiedStereo' Visible='yes'/>",
+        ),
+        xml.replace(
+            tag,
+            "<objecttag Name='ReShikiUnspecifiedStereo'>text</objecttag>",
+        ),
+    ] {
+        assert!(super::import_cdxml(&invalid).is_err(), "accepted {invalid}");
+    }
 }
 
 #[test]

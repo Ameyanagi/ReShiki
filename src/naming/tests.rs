@@ -291,6 +291,21 @@ fn selections_cannot_silently_truncate_a_molecule() -> Result<(), String> {
 }
 
 #[test]
+fn selection_cannot_split_a_stereo_group_across_molecules() {
+    let mut doc = Document::default();
+    let first = doc.add_atom("C", crate::document::Point::new(0., 0.));
+    doc.add_atom("C", crate::document::Point::new(100., 0.));
+    for atom in &mut doc.atoms {
+        atom.stereo_group = Some(crate::stereo_groups::StereoGroup {
+            kind: crate::stereo_groups::Kind::Or,
+            number: 1,
+        });
+    }
+    let error = selected_identity(&doc, &[first]).unwrap_err();
+    assert!(error.contains("complete stereo group"), "{error}");
+}
+
+#[test]
 fn naming_notice_lists_only_undefined_stereogenic_units() -> Result<(), String> {
     let mut doc = Document::default();
     let ids = ["C", "C", "O", "C", "C", "C"]
@@ -939,4 +954,155 @@ async fn iupac_audit_cases() {
         }
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn grouped_identity_rejects_partial_ring_groups_and_preserves_complete_mirrors() {
+    let partial = [
+        "C[C@H]1CC[C@@H](C)CC1 |o1:1|",
+        "C[C@@H]1CC[C@@H](C)CC1 |o1:1|",
+    ];
+    for input in partial {
+        let state = chemistry::smiles::read(input).unwrap().prepared.state;
+        assert_eq!(
+            import_identity(&state).unwrap_err(),
+            molecule_names::GROUP_SCOPE
+        );
+        assert_eq!(
+            verify_identity(input, input).unwrap_err(),
+            molecule_names::GROUP_SCOPE
+        );
+    }
+    assert_eq!(
+        verify_identity(partial[0], partial[1]).unwrap_err(),
+        molecule_names::GROUP_SCOPE
+    );
+    let pair = "O[C@H]1[C@H](O)CCCC1 |o1:1,2|";
+    let mirror = "O[C@@H]1[C@@H](O)CCCC1 |o7:1,2|";
+    verify_identity(pair, mirror).unwrap();
+    assert!(verify_identity(pair, "O[C@H]1[C@@H](O)CCCC1 |o1:1,2|").is_err());
+    assert!(verify_identity(pair, "O[C@H]1[C@H](O)CCCC1 |&1:1,2|").is_err());
+    verify_identity("C[C@@H](O)C(=O)O |&1:1|", "[CH3:5][C@H:6](O)C(=O)O |&7:1|").unwrap();
+}
+
+#[test]
+fn grouped_identity_keeps_plain_admission_checks() {
+    // The SMILES reader itself rejects wildcards. Exercise the same guard
+    // on a state supplied directly by the drawing adapter as well.
+    let query = "*[C@H](O)C |&1:1|";
+    assert!(verify_identity(query, query).is_err());
+    let radical = "[CH2]C[C@H](O)F |o1:2|";
+    let state = chemistry::smiles::read(radical).unwrap().prepared.state;
+    assert!(import_identity(&state).is_err());
+    assert!(verify_identity(radical, radical).is_err());
+    let mut state = chemistry::smiles::read("C[C@H](O)F |&1:1|")
+        .unwrap()
+        .prepared
+        .state;
+    state.graph.atoms[0].atomic_number = 0;
+    assert!(import_identity(&state).is_err());
+    state.graph.atoms[0].atomic_number = 6;
+    state.graph.bonds[0].order = 5;
+    assert!(import_identity(&state).is_err());
+    state.graph.bonds[0].order = 1;
+    state
+        .graph
+        .atoms
+        .resize(MAX_NAMING_ATOMS + 1, state.graph.atoms[0].clone());
+    assert_eq!(
+        import_identity(&state).unwrap_err(),
+        "Naming supports molecular graphs with 1–512 atoms"
+    );
+}
+
+#[tokio::test]
+async fn grouped_identity_rejects_an_unspecified_acyclic_centre_in_a_drawing() {
+    let doc = crate::engine::LocalEngine::in_process()
+        .request(crate::engine::Request::import_smiles(
+            "C[C@H](O)C(F)Cl |&1:1|",
+        ))
+        .await
+        .unwrap()
+        .document
+        .unwrap();
+    let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
+    assert_eq!(
+        structure_smiles(&doc).unwrap_err(),
+        molecule_names::GROUP_SCOPE
+    );
+    for identity in [document_identity(&doc), selected_identity(&doc, &ids)] {
+        assert!(matches!(identity, Err(reason) if reason == molecule_names::GROUP_SCOPE));
+    }
+}
+
+#[tokio::test]
+async fn grouped_name_captions_survive_renumbering_but_follow_stereo_edits() {
+    use crate::{
+        engine::{LocalEngine, Request},
+        stereo_groups::Kind,
+    };
+    for name in ["(rac)-lactic acid", "rel-(2R,3R)-3-chlorobutan-2-ol"] {
+        let record = resolve_name(name, Cancel::default()).await.unwrap();
+        let mut doc = LocalEngine::in_process()
+            .request(Request::import_prepared(record.prepared.unwrap()))
+            .await
+            .unwrap()
+            .document
+            .unwrap();
+        let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
+        let identity = selected_identity(&doc, &ids).unwrap();
+        assert_eq!(record.canonical_smiles, identity.smiles);
+        let caption = molecule_names::show(
+            &mut doc,
+            &ids,
+            name.into(),
+            identity.smiles,
+            Default::default(),
+            true,
+        )
+        .unwrap();
+        let before = doc.clone();
+        for group in doc.atoms.iter_mut().filter_map(|a| a.stereo_group.as_mut()) {
+            group.number = 7;
+        }
+        molecule_names::reconcile(&mut doc, &before);
+        assert_eq!(
+            molecule_names::label(&doc, &ids).unwrap().annotation,
+            caption
+        );
+        doc.validate().unwrap();
+        // Appending gives each independent copy its own group number. Joining
+        // the groups makes neither individual caption a complete identity.
+        let mut linked = doc.clone();
+        editing::append(&mut linked, &doc, crate::document::Point::new(300., 0.));
+        assert_eq!(linked.molecule_names.len(), 2);
+        let separate = linked.clone();
+        for group in linked
+            .atoms
+            .iter_mut()
+            .filter_map(|a| a.stereo_group.as_mut())
+        {
+            group.number = 7;
+        }
+        molecule_names::reconcile(&mut linked, &separate);
+        assert!(linked.molecule_names.is_empty());
+        for remove in [false, true] {
+            let mut changed = doc.clone();
+            for atom in &mut changed.atoms {
+                if let Some(group) = &mut atom.stereo_group {
+                    if remove {
+                        atom.stereo_group = None;
+                        break;
+                    }
+                    group.kind = match group.kind {
+                        Kind::And => Kind::Or,
+                        Kind::Or => Kind::And,
+                    };
+                }
+            }
+            molecule_names::reconcile(&mut changed, &doc);
+            assert!(changed.molecule_names.is_empty());
+            assert!(changed.annotations.iter().all(|a| a.id != caption));
+        }
+    }
 }

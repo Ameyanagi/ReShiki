@@ -1,21 +1,23 @@
 //! Exact legacy codepage tables, generated from Python's standard codecs.
-//! Each file starts with 256 little-endian u32 single-byte mappings, followed
-//! by sorted (u16 byte-pair, u32 Unicode scalar) records. 0xffffffff is undefined.
-//! These are data only; no Python process is involved in decoding.
+//! Each file starts with 256 little-endian u32 single-byte mappings.
+//! For multibyte encodings, build.rs packs the remaining pairs as u16 deltas.
 use super::{Reader, Result};
 
-pub(super) fn decode(bytes: &[u8], charset: u16) -> Result<String> {
-    let table: &[u8] = match charset {
+fn table(charset: u16) -> Result<&'static [u8]> {
+    Ok(match charset {
         10000 => include_bytes!("charsets/mac_roman.bin"),
         1252 => include_bytes!("charsets/cp1252.bin"),
         1251 => include_bytes!("charsets/cp1251.bin"),
-        932 => include_bytes!("charsets/cp932.bin"),
-        936 => include_bytes!("charsets/gbk.bin"),
-        949 => include_bytes!("charsets/cp949.bin"),
-        950 => include_bytes!("charsets/big5.bin"),
+        932 => include_bytes!(concat!(env!("OUT_DIR"), "/cp932.delta")),
+        936 => include_bytes!(concat!(env!("OUT_DIR"), "/gbk.delta")),
+        949 => include_bytes!(concat!(env!("OUT_DIR"), "/cp949.delta")),
+        950 => include_bytes!(concat!(env!("OUT_DIR"), "/big5.delta")),
         _ => return Err(format!("Unsupported drawing text charset {charset}")),
-    };
-    let (single, pairs) = table
+    })
+}
+
+pub(super) fn decode(bytes: &[u8], charset: u16) -> Result<String> {
+    let (single, pairs) = table(charset)?
         .split_at_checked(1024)
         .ok_or("Invalid built-in charset table")?;
     let mut iter = bytes.iter().copied();
@@ -88,20 +90,43 @@ pub(crate) fn symbol_char(ch: char) -> char {
 }
 
 fn lookup(pairs: &[u8], code: u16) -> Result<u32> {
-    let (mut low, mut high) = (0, pairs.len() / 6);
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let at = mid * 6;
-        let mut r = Reader::new(
-            pairs
-                .get(at..at + 6)
-                .ok_or("Invalid built-in charset pair")?,
-        );
-        match r.u16()?.cmp(&code) {
-            std::cmp::Ordering::Equal => return r.u32(),
-            std::cmp::Ordering::Less => low = mid + 1,
-            std::cmp::Ordering::Greater => high = mid,
+    const INVALID: &str = "Invalid binary drawing text encoding";
+    let at = usize::from(code.checked_sub(0x8000).ok_or(INVALID)?);
+    let (deltas, _) = pairs.as_chunks::<2>();
+    let block = deltas.get(at - at % 16..=at).ok_or(INVALID)?;
+    let point = block.iter().fold(0_u16, |value, &delta| {
+        value.wrapping_add(u16::from_le_bytes(delta))
+    });
+    if point == u16::MAX {
+        return Err(INVALID.into());
+    }
+    Ok(u32::from(point))
+}
+
+#[test]
+fn packed_charsets_match_every_original_mapping() {
+    for (charset, source) in [
+        (932, include_bytes!("charsets/cp932.bin").as_slice()),
+        (936, include_bytes!("charsets/gbk.bin").as_slice()),
+        (949, include_bytes!("charsets/cp949.bin").as_slice()),
+        (950, include_bytes!("charsets/big5.bin").as_slice()),
+    ] {
+        let (single, pairs) = table(charset).unwrap().split_at(1024);
+        assert_eq!(single, &source[..1024]);
+        let mut expected = vec![None; 65536];
+        let (records, rest) = source[1024..].as_chunks::<6>();
+        assert!(rest.is_empty());
+        for record in records {
+            let mut reader = Reader::new(record);
+            let code = reader.u16().unwrap();
+            expected[usize::from(code)] = Some(reader.u32().unwrap());
+        }
+        for code in 0..=u16::MAX {
+            assert_eq!(
+                lookup(pairs, code).ok(),
+                expected[usize::from(code)],
+                "charset {charset}, code {code:#06x}"
+            );
         }
     }
-    Err("Invalid binary drawing text encoding".into())
 }

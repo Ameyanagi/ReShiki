@@ -8,8 +8,10 @@ use reshiki::document::{Arrow, Document, Point as World};
 use reshiki::graphics::{Graphic, GraphicKind};
 use std::path::Path;
 
+mod colors;
 mod context_status;
 pub(super) mod features;
+mod ms_scissors;
 mod property_continuity;
 mod tool_focus;
 mod xtb_palette;
@@ -539,7 +541,7 @@ async fn manual_ui_layout_snapshots() {
         } else {
             &[("", crate::appearance::Mode::Light)]
         };
-        for (name, scene) in features::STATES {
+        for &(name, scene) in features::STATES {
             for &(suffix, mode) in modes {
                 let (mut app, _) = App::new();
                 app.appearance.mode = mode;
@@ -1270,12 +1272,13 @@ async fn command_keys_never_type_into_fields_and_enter_leaves_them() {
             (undo.clone(), mouse::Cursor::Unavailable),
         ],
     );
-    assert!(messages.is_empty(), "{messages:?}");
+    assert_eq!(messages, ["Undo"], "⌘Z reaches the drawing's Undo");
     assert_eq!(
         status,
-        iced::event::Status::Ignored,
-        "⌘Z reaches the drawing's Undo"
+        iced::event::Status::Captured,
+        "⌘Z queues Undo in key order once no field is focused"
     );
+    assert_eq!(app.tab.doc, before, "⌘Z restores the drawing");
 
     // The color popover's Color field, in an overlay.
     let (mut app, _) = App::new();

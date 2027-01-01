@@ -1,7 +1,7 @@
 Rust geometry backend and parameter data
 =======================================
 
-ReShiki's geometry worker uses the cosmolkit 0.5.0 crates from the COSMolKit
+ReShiki's geometry worker uses the cosmolkit 0.6.6 crates from the COSMolKit
 Rust implementation, https://github.com/Ameyanagi/COSMolKit.git. The complete Git
 revision is pinned in native/geometry/Cargo.toml and Cargo.lock and recorded
 in each release's build.json. COSMolKit retains its MIT license and the

@@ -6,6 +6,7 @@ fn turned(angle: f32) -> Document {
     let mut doc = Document::default();
     for (id, x, angle) in [(1, 40., angle), (2, 200., 0.)] {
         doc.annotations.push(Annotation {
+            background: None,
             id,
             position: Point::new(x, 60.),
             text: "hν, 25 °C".into(),

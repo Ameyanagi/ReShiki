@@ -9,8 +9,13 @@ use reshiki::typography::{
 };
 use std::ops::Range;
 
+pub(super) mod background;
 #[cfg(test)]
 mod caption_controls_tests;
+mod shape_colors;
+
+/// Widget id of the Properties caption editor.
+pub(super) const CAPTION_EDITOR: &str = "properties-caption-editor";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorScope {
@@ -18,14 +23,18 @@ pub enum ColorScope {
     All,
     Text,
     Bonds,
+    Stroke,
+    Fill,
     Rings,
     Highlights,
 }
 impl ColorScope {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::All,
         Self::Text,
         Self::Bonds,
+        Self::Stroke,
+        Self::Fill,
         Self::Rings,
         Self::Highlights,
     ];
@@ -36,6 +45,8 @@ impl std::fmt::Display for ColorScope {
             Self::All => "All selected",
             Self::Text => "Text",
             Self::Bonds => "Bonds",
+            Self::Stroke => "Shape strokes",
+            Self::Fill => "Shape fills",
             Self::Rings => "Ring interiors",
             Self::Highlights => "Highlights",
         })
@@ -113,12 +124,40 @@ impl App {
     pub(super) fn text_range(&self) -> Option<Range<usize>> {
         super::inline_text::editor_range(&self.tab.caption_editor, &self.tab.caption)
     }
+    pub(super) fn caption_script_active(&self, script: Script) -> bool {
+        if self.tab.caption.is_empty() {
+            return self.tab.caption_format.style.script == script;
+        }
+        let range = self.text_range().unwrap_or(0..self.tab.caption.len());
+        !range.is_empty()
+            && self
+                .tab
+                .caption
+                .char_indices()
+                .filter(|(offset, _)| range.contains(offset))
+                .all(|(offset, _)| self.tab.caption_format.at(offset).script == script)
+    }
+
+    pub(super) fn toggled_caption_script(&self, script: Script) -> Script {
+        if script != Script::Normal && self.caption_script_active(script) {
+            Script::Normal
+        } else {
+            script
+        }
+    }
+
     /// The script the Style bar shows as active. Selected text labels report
     /// a script that covers the whole label; element atoms take their scripts
     /// from the chemistry and do not count.
     pub(super) fn toolbar_script(&self) -> Script {
         if self.tab.inline_text.is_some() || self.tab.caption_target.is_some() {
-            return self.current_text_style().script;
+            if self.caption_script_active(Script::Subscript) {
+                return Script::Subscript;
+            }
+            if self.caption_script_active(Script::Superscript) {
+                return Script::Superscript;
+            }
+            return Script::Normal;
         }
         let mut scripts = self
             .tab
@@ -172,7 +211,7 @@ impl App {
     }
     /// An atom's color as a swatch: its explicit color, or its automatic theme
     /// ink as Ink or an exact color.
-    fn atom_paint(&self, atom: &reshiki::document::Atom) -> Paint {
+    pub(super) fn atom_paint(&self, atom: &reshiki::document::Atom) -> Paint {
         let (explicit, overridden) = self.tab.doc.abbreviation(atom.id).map_or_else(
             || {
                 (
@@ -219,6 +258,9 @@ impl App {
             .collect()
     }
     pub(super) fn current_selection_color(&self) -> Option<Paint> {
+        if matches!(self.tab.color_scope, ColorScope::Stroke | ColorScope::Fill) {
+            return self.selected_shape_color();
+        }
         if self.tab.color_scope == ColorScope::Highlights {
             let colors: Vec<_> =
                 reshiki::highlights::selected_colors(&self.tab.doc, &self.tab.selected)
@@ -247,7 +289,29 @@ impl App {
         {
             return Some(self.current_text_style().color);
         }
+        if let Some(atom) = self.selected_model_view() {
+            if self.tab.color_scope == ColorScope::Bonds {
+                return None;
+            }
+            return self
+                .tab
+                .doc
+                .models
+                .iter()
+                .find(|model| model.contains(atom) && model.has_panel_labels())
+                .map(|model| model.panel_label_color);
+        }
         let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        let hidden_panel_model_atoms: std::collections::HashSet<_> = self
+            .tab
+            .doc
+            .models
+            .iter()
+            .filter(|model| {
+                model.display == reshiki::models3d::Display::ThreeD && model.has_panel_labels()
+            })
+            .flat_map(|model| model.linked_ids(&self.tab.doc))
+            .collect();
         let mut colors = Vec::new();
         if self.tab.color_scope != ColorScope::Bonds {
             // Mixed captions already establish a mixed selection. Check them
@@ -279,9 +343,43 @@ impl App {
                     .doc
                     .atoms
                     .iter()
-                    .filter(|a| selected.contains(&a.id) && self.tab.doc.atom_visible(a.id))
+                    .filter(|a| {
+                        selected.contains(&a.id)
+                            && !hidden_panel_model_atoms.contains(&a.id)
+                            && self.tab.doc.atom_visible(a.id)
+                    })
                     .map(|a| self.atom_paint(a)),
             );
+            colors.extend(
+                self.tab
+                    .doc
+                    .models
+                    .iter()
+                    .filter(|model| {
+                        model.display == reshiki::models3d::Display::ThreeD
+                            && model.has_panel_labels()
+                            && model
+                                .linked_ids(&self.tab.doc)
+                                .iter()
+                                .any(|id| selected.contains(id))
+                    })
+                    .map(|model| model.panel_label_color),
+            );
+            if self.tab.color_scope == ColorScope::Text {
+                for g in self
+                    .tab
+                    .doc
+                    .graphics
+                    .iter()
+                    .filter(|g| selected.contains(&g.id))
+                {
+                    if let Some(mo) = g.mo.as_deref() {
+                        colors.push(mo.label_color.unwrap_or(g.style.stroke));
+                    } else if g.path_animation.is_some() {
+                        colors.push(g.style.stroke);
+                    }
+                }
+            }
         }
         if self.tab.color_scope != ColorScope::Text {
             colors.extend(
@@ -292,6 +390,8 @@ impl App {
                     .filter(|b| {
                         selected.contains(&b.a)
                             && selected.contains(&b.b)
+                            && !(hidden_panel_model_atoms.contains(&b.a)
+                                && hidden_panel_model_atoms.contains(&b.b))
                             && self.tab.doc.bond_visible(b.a, b.b)
                     })
                     .map(|b| b.color),
@@ -314,6 +414,11 @@ impl App {
                 .filter(|g| self.tab.selected.contains(&g.id) && g.picture.is_none())
             {
                 colors.push(g.style.stroke);
+                if let Some(mo) = g.mo.as_deref()
+                    && let Some(label_color) = mo.label_color
+                {
+                    colors.push(label_color);
+                }
                 colors.extend(g.style.fill.filter(|_| !g.is_icon()));
             }
         }
@@ -331,6 +436,7 @@ impl App {
         self.flag_color_input(false);
     }
     pub(super) fn sync_typography(&mut self) {
+        self.sync_text_background();
         if self.tab.inline_text.is_some() {
             self.sync_style_inputs();
             return;
@@ -501,11 +607,16 @@ impl App {
                 return;
             }
             let before = self.tab.doc.clone();
+            let stays_centred = before
+                .compound_numbers
+                .iter()
+                .any(|n| Some(n.annotation) == self.tab.caption_target);
+            let new_text = self.tab.caption.clone();
+            let new_format = self.tab.caption_format.clone();
             if let Some(label) = self.tab.doc.annotations.iter_mut().find(|a| {
                 Some(a.id) == self.tab.caption_target && self.tab.selected.contains(&a.id)
             }) {
-                label.text = self.tab.caption.clone();
-                label.format = self.tab.caption_format.clone();
+                super::inline_text::set_label_text(label, new_text, new_format, stays_centred);
             }
             self.changed(before);
         }
@@ -715,6 +826,10 @@ impl App {
         }
     }
     pub(super) fn apply_selection_color(&mut self, color: Paint) {
+        if matches!(self.tab.color_scope, ColorScope::Stroke | ColorScope::Fill) {
+            self.apply_shape_color(color);
+            return;
+        }
         if self.tab.color_scope == ColorScope::Highlights {
             self.apply_highlight_color(Some(color));
             return;
@@ -735,7 +850,44 @@ impl App {
             }
             return;
         }
+        if let Some(atom) = self.selected_model_view() {
+            let before = self.tab.doc.clone();
+            if self.tab.color_scope != ColorScope::Bonds
+                && let Some(model) = self
+                    .tab
+                    .doc
+                    .models
+                    .iter_mut()
+                    .find(|model| model.contains(atom) && model.has_panel_labels())
+            {
+                model.panel_label_color = color;
+            }
+            let changed = before != self.tab.doc;
+            self.remember_custom(Some(color), &before);
+            self.changed(before);
+            self.sync_style_inputs();
+            self.tab.text_color_input =
+                reshiki::palette::hex(Palette::of(&self.tab.doc).rgb(color));
+            self.status = if changed {
+                "Orbital label color updated".into()
+            } else {
+                format!(
+                    "No color change · Apply to {}",
+                    self.tab.color_scope.to_string().to_lowercase()
+                )
+            };
+            return;
+        }
         let before = self.tab.doc.clone();
+        let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        let hidden_panel_model_atoms: std::collections::HashSet<_> = before
+            .models
+            .iter()
+            .filter(|model| {
+                model.display == reshiki::models3d::Display::ThreeD && model.has_panel_labels()
+            })
+            .flat_map(|model| model.linked_ids(&before))
+            .collect();
         let range = self.text_range().filter(|_| {
             self.tab.selected.len() == 1
                 && self
@@ -772,6 +924,7 @@ impl App {
             for atom in &mut self.tab.doc.atoms {
                 if self.tab.selected.contains(&atom.id)
                     && !text_only
+                    && !hidden_panel_model_atoms.contains(&atom.id)
                     && !group_members.contains(&atom.id)
                 {
                     atom.display.color_override = true;
@@ -790,17 +943,43 @@ impl App {
                 for bond in &mut self.tab.doc.bonds {
                     if self.tab.selected.contains(&bond.a)
                         && self.tab.selected.contains(&bond.b)
+                        && !(hidden_panel_model_atoms.contains(&bond.a)
+                            && hidden_panel_model_atoms.contains(&bond.b))
                         && visible_bonds.contains(&(bond.a, bond.b))
                     {
                         bond.indicator.style.color = color;
                     }
                 }
+                for model in &mut self.tab.doc.models {
+                    if model.display == reshiki::models3d::Display::ThreeD
+                        && model.has_panel_labels()
+                        && model
+                            .linked_ids(&before)
+                            .iter()
+                            .any(|id| selected.contains(id))
+                    {
+                        model.panel_label_color = color;
+                    }
+                }
+                if self.tab.color_scope == ColorScope::Text {
+                    for graphic in &mut self.tab.doc.graphics {
+                        if selected.contains(&graphic.id) {
+                            if let Some(mo) = graphic.mo.as_deref_mut() {
+                                mo.label_color = (color != graphic.style.stroke).then_some(color);
+                            } else if graphic.path_animation.is_some() {
+                                graphic.style.stroke = color;
+                            }
+                        }
+                    }
+                }
             }
         }
         if bonds {
-            for bond in &mut self.tab.doc.bonds {
-                if self.tab.selected.contains(&bond.a)
-                    && self.tab.selected.contains(&bond.b)
+            let picked = self.selected_bonds();
+            for (index, bond) in self.tab.doc.bonds.iter_mut().enumerate() {
+                if picked.contains(&index)
+                    && !(hidden_panel_model_atoms.contains(&bond.a)
+                        && hidden_panel_model_atoms.contains(&bond.b))
                     && visible_bonds.contains(&(bond.a, bond.b))
                 {
                     bond.color = color;
@@ -818,6 +997,9 @@ impl App {
             for graphic in &mut self.tab.doc.graphics {
                 if self.tab.selected.contains(&graphic.id) && graphic.picture.is_none() {
                     graphic.style.stroke = color;
+                    if let Some(mo) = graphic.mo.as_deref_mut() {
+                        mo.label_color = None;
+                    }
                     if graphic.style.fill.is_some() && !graphic.is_icon() {
                         graphic.style.fill = Some(color);
                     }
@@ -912,55 +1094,97 @@ impl App {
             }
             return body.into();
         }
-        column![
-            section(if selected { "Edit text" } else { "New text" }),
+        let instruction: Element<'_, Message> = if let Some(editor) = self
+            .tab
+            .caption_target
+            .filter(|_| selected)
+            .and_then(|id| self.compound_caption_editor(id))
+        {
+            super::workspace::accessible_command(
+                "edit-compound-caption",
+                "Edit compound caption",
+                "Edit compound caption…",
+            )
+            .on_press_maybe((!self.tab.busy).then_some(Message::CompoundLabels(editor)))
+            .into()
+        } else {
             text(if selected {
                 "Changes appear on the drawing as you type."
             } else {
                 "Write a label, choose its style, then click to place."
             })
             .size(11)
-            .style(muted_text),
+            .style(muted_text)
+            .into()
+        };
+        let mut body = column![
+            section(if selected { "Edit text" } else { "New text" }),
+            instruction,
             text_editor(&self.tab.caption_editor)
+                .id(CAPTION_EDITOR)
                 .on_action(Message::CaptionAction)
                 .placeholder("Reaction conditions, labels, notes…")
                 .height(116)
                 .size(14)
                 .padding(10)
-                .key_binding(|key| {
-                    if matches!(key.status, text_editor::Status::Focused { .. })
-                        && key.modifiers.command()
-                        && let iced::keyboard::Key::Character(c) = &key.key
-                    {
-                        let style = self.current_text_style();
-                        let message = match c.as_str() {
-                            "z" => Some(if key.modifiers.shift() {
-                                Message::Redo
-                            } else {
-                                Message::Undo
-                            }),
-                            "b" => Some(Message::TextStyle(StyleChange::Bold(!style.bold))),
-                            "i" => Some(Message::TextStyle(StyleChange::Italic(!style.italic))),
-                            "u" => {
-                                Some(Message::TextStyle(StyleChange::Underline(!style.underline)))
-                            }
-                            _ => None,
-                        };
-                        message
-                            .map(text_editor::Binding::Custom)
-                            .or_else(|| text_editor::Binding::from_key_press(key))
-                    } else {
-                        text_editor::Binding::from_key_press(key)
-                    }
-                }),
+                .key_binding(|key| self.panel_key_binding(key)),
             text("Select part of the text to format it with the Style toolbar.")
                 .size(11)
                 .style(muted_text),
             self.caption_spacing_control().align_y(Alignment::Center),
             self.caption_width_control().align_y(Alignment::Center),
         ]
-        .spacing(9)
-        .into()
+        .spacing(9);
+        // A background box belongs to selected captions; the new-text draft
+        // and the labels the Style toolbar formats have none to set. The
+        // padding sits right below the wrap width, ahead of the section.
+        if self.selected_annotations().next().is_some() {
+            body = body.push(self.text_background_padding_control());
+            body = body.push(self.text_background_section());
+        }
+        body.into()
+    }
+
+    pub(super) fn panel_key_binding(
+        &self,
+        key: text_editor::KeyPress,
+    ) -> Option<text_editor::Binding<Message>> {
+        if !matches!(key.status, text_editor::Status::Focused { .. }) {
+            return text_editor::Binding::from_key_press(key);
+        }
+        if key.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
+            // A bare Unfocus deliberately bubbles in Iced. Consume this
+            // field's Escape before drawing Escape clears the selected caption.
+            return Some(text_editor::Binding::Sequence(vec![
+                text_editor::Binding::Unfocus,
+            ]));
+        }
+        let message = if let Some(script) = super::inline_text::script_key(&key) {
+            Some(Message::TextStyle(StyleChange::Script(
+                self.toggled_caption_script(script),
+            )))
+        } else if key.modifiers.command()
+            && !key.modifiers.alt()
+            && let iced::keyboard::Key::Character(c) = &key.key
+        {
+            let style = self.current_text_style();
+            match c.to_ascii_lowercase().as_str() {
+                "z" => Some(if key.modifiers.shift() {
+                    Message::Redo
+                } else {
+                    Message::Undo
+                }),
+                "b" => Some(Message::TextStyle(StyleChange::Bold(!style.bold))),
+                "i" => Some(Message::TextStyle(StyleChange::Italic(!style.italic))),
+                "u" => Some(Message::TextStyle(StyleChange::Underline(!style.underline))),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        message
+            .map(text_editor::Binding::Custom)
+            .or_else(|| text_editor::Binding::from_key_press(key))
     }
 
     fn caption_spacing_control(&self) -> Row<'_, Message> {

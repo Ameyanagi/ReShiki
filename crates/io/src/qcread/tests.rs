@@ -188,7 +188,9 @@ fn oversized_hessian_keeps_the_energy_and_geometry() {
         basis: None,
         keywords: Vec::new(),
         completion: Some(Completion::Normal),
+        separate_reference: false,
         steps: vec![Step {
+            cell: None,
             frame,
             energy_hartree: Some(-500.0),
             label: None,

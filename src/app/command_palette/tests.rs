@@ -1,4 +1,5 @@
 use super::*;
+use crate::branding::LITE;
 use crate::canvas::Tool;
 use reshiki::bonds::BondPreset;
 use reshiki::document::Document;
@@ -235,6 +236,80 @@ fn partial_charge_symbols_are_searchable_by_delta() {
     search(&mut app, "delta");
     row(&app, "Partial positive");
     row(&app, "Partial negative");
+}
+
+#[test]
+fn mass_spec_searches_open_the_molecular_property_and_scissors_stays_a_tool() {
+    let mut app = app();
+    let (a, _) = ethane(&mut app);
+    for selected in [false, true] {
+        if selected {
+            app.set_selection(vec![a]);
+        }
+        for (query, expected) in [
+            ("mass spec", "Isotope envelope"),
+            ("mass spectrum", "Isotope envelope"),
+            ("mass spectrometry", "Isotope envelope"),
+            ("adduct", "Isotope envelope"),
+            ("isotope pattern", "Isotope envelope"),
+            ("isotope envelope", "Isotope envelope"),
+            ("scissors", "MS Scissors"),
+            ("ms scissors", "MS Scissors"),
+        ] {
+            search(&mut app, query);
+            assert_eq!(top(&app).name, expected, "{query}, selected={selected}");
+            let _ = app.update(Message::Commands(Action::Close));
+        }
+    }
+}
+
+#[test]
+fn isotope_envelope_opens_without_scissors_and_keeps_the_drawing() {
+    use crate::app::InspectorTab;
+    let mut app = app();
+    let (atom, _) = ethane(&mut app);
+    let original = app.tab.doc.clone();
+    app.inspector_open = false;
+    search(&mut app, "isotope envelope");
+    assert_eq!(top(&app).name, "Isotope envelope");
+    assert_eq!(app.command_unavailable(top(&app)), None);
+    let _ = app.update(Message::Commands(Action::Submit));
+    assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+    assert!(app.inspector_open);
+    assert_eq!(app.tool, Tool::Select);
+    assert!(app.tab.selected.is_empty());
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![atom])));
+    assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+    let _ = app.update(Message::Escape);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.tab.selected, vec![atom]);
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[test]
+fn ms_scissors_needs_no_selection_and_preserves_an_existing_one() {
+    for selected in [false, true] {
+        let mut app = app();
+        let (a, _) = ethane(&mut app);
+        if selected {
+            app.set_selection(vec![a]);
+        }
+        let before = app.tab.doc.clone();
+        let selection = app.tab.selected.clone();
+        search(&mut app, "ms scissors");
+        assert_eq!(top(&app).name, "MS Scissors");
+        assert_eq!(app.command_unavailable(top(&app)), None);
+        let _ = app.update(Message::Commands(Action::Submit));
+        assert_eq!(app.tool, Tool::MsScissors);
+        assert!(!app.commands.open);
+        assert_eq!(app.tab.selected, selection);
+        let _ = app.update(Message::Escape);
+        assert_eq!(app.tool, Tool::Select);
+        assert_eq!(app.tab.selected, selection);
+        assert_eq!(app.tab.doc, before);
+        assert!(!app.tab.history.can_undo());
+    }
 }
 
 #[test]
@@ -496,6 +571,7 @@ fn indexed_command_targets_match_the_original_selection_and_pointing_query() {
     let (a, b) = ethane(&mut app);
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(100., 100.),
@@ -1045,6 +1121,34 @@ fn double_bond_edits_the_selected_then_the_pointed_bond_or_chooses_the_tool() {
 }
 
 #[test]
+fn a_bond_command_on_a_pointed_cp_line_keeps_its_atoms_from_delete() {
+    // The triple bond has no meaning on the line and only explains it.
+    for name in ["Coordination (dashed) bond", "Triple bond"] {
+        for pointed in [true, false] {
+            let mut app = app();
+            app.tab.doc = Document::default();
+            let doc = &mut app.tab.doc;
+            let (fe, ring) = crate::canvas::add_cp_ring(doc, Point::default());
+            app.tab.keyboard_drawing.leave();
+            if pointed {
+                app.tab.hover = Some((Point::new(0., 85.), app.tab.file_epoch));
+            } else {
+                app.tab.selected = vec![ring[0], fe];
+            }
+            search(&mut app, name);
+            let index = row(&app, name);
+            let _ = app.update(Message::Commands(Action::Run(index)));
+            assert_eq!(app.selected_bond().is_some(), pointed, "{name}");
+            app.tab.hover = None;
+            let _ = app.update(Message::Delete);
+            // Two atoms selected as atoms are still deleted as atoms.
+            let left = (app.tab.doc.atoms.len(), app.tab.doc.bonds.len());
+            assert_eq!(left, if pointed { (6, 5) } else { (4, 3) }, "{name}");
+        }
+    }
+}
+
+#[test]
 fn element_and_group_label_the_target_atom_or_insert_at_the_center() {
     let mut app = app();
     let (a, _) = ethane(&mut app);
@@ -1147,6 +1251,7 @@ fn tool_and_menu_entries_send_their_messages() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn nmr_runs_the_predict_button_message() {
     let mut app = app();
@@ -1258,6 +1363,7 @@ fn caption_and_graphic_selections_never_fall_back_to_pointer_or_hotspot() {
         let (a, b) = ethane(&mut app);
         let caption = app.tab.doc.next_id();
         app.tab.doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: caption,
             position: Point::new(150., 100.),
@@ -1368,20 +1474,18 @@ fn quit_on_a_dirty_tab_asks_to_save_and_bang_discards() {
 fn start_here_leads_an_empty_palette_until_a_command_runs() {
     let mut app = app();
     open(&mut app);
+    // ReShiki Lite predicts nothing for a plain drawing.
+    let mut start = START_HERE.to_vec();
+    start.retain(|name| !LITE || *name != "Predict NMR");
     let state = &app.commands;
-    assert_eq!(
-        state.start_here(),
-        START_HERE.len(),
-        "every name is a command"
-    );
+    assert_eq!(state.start_here(), start.len(), "every name is a command");
     let mut lead: Vec<_> = (state.ranked().into_iter())
-        .take(START_HERE.len())
+        .take(start.len())
         .map(|command| command.name.as_str())
         .collect();
     // Commands that need a molecule follow the ones an empty drawing can run.
     assert_eq!(lead[..3], ["Import structure or name", "Benzene", "Open…"]);
     lead.sort_unstable();
-    let mut start = START_HERE;
     start.sort_unstable();
     assert_eq!(lead, start);
 
@@ -1392,18 +1496,15 @@ fn start_here_leads_an_empty_palette_until_a_command_runs() {
     let heading = HEADING_HEIGHT + ROW_SPACING;
     (state.selected, state.scroll_offset, state.viewport_height) = (0, 100., 4. * row);
     assert_eq!(row_scroll_offset(state), 0.);
-    state.selected = START_HERE.len();
+    state.selected = start.len();
     state.scroll_offset = 0.;
     assert_eq!(
         row_scroll_offset(state),
-        START_HERE.len() as f32 * row + 2. * heading + ROW_HEIGHT - 4. * row,
+        start.len() as f32 * row + 2. * heading + ROW_HEIGHT - 4. * row,
         "the row's bottom, below both headings"
     );
     state.scroll_offset = 1000.;
-    assert_eq!(
-        row_scroll_offset(state),
-        START_HERE.len() as f32 * row + heading
-    );
+    assert_eq!(row_scroll_offset(state), start.len() as f32 * row + heading);
     // A category chip shows plain rows.
     let _ = app.update(Message::Commands(Action::Filter(Some(Category::File))));
     assert_eq!(app.commands.start_here(), 0);
@@ -1425,6 +1526,7 @@ fn recent_commands_lead_an_empty_query() {
     assert_eq!(ranked[1].name, "Lasso tool");
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn available_recents_lead_blocked_recents_on_an_empty_query() {
     let mut app = app();
@@ -1914,11 +2016,17 @@ fn force_field_command_title_and_legacy_search_follow_xtb_availability() {
     let (a, b) = ethane(&mut app);
     app.tab.selected = vec![a, b];
     let expected = if crate::app::xtb::available() {
-        "Force-field 3D projection (MMFF94s)…"
+        "Force-field 3D model (MMFF94s)…"
     } else {
-        "Optimize 3D projection…"
+        "3D optimize…"
     };
     search(&mut app, "3d optimize");
+    if LITE {
+        assert!(app.commands.hidden_query && app.commands.current().is_none());
+        let entries = crate::app::help::registry::entries();
+        assert!(entries.iter().all(|entry| entry.name != expected));
+        return;
+    }
     assert_eq!(top(&app).name, expected);
     assert!(matches!(
         &top(&app).run,
@@ -1982,9 +2090,10 @@ fn xtb_commands_rank_first_for_calculation_intents() {
     search(&mut app, "optimize");
     let ranked = app.commands.ranked();
     let position = |name| ranked.iter().position(|c| c.name == name).unwrap();
-    assert!(position("Optimize with GFN2-xTB") < position("Force-field 3D projection (MMFF94s)…"));
+    assert!(position("Optimize with GFN2-xTB") < position("Force-field 3D model (MMFF94s)…"));
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn mo_diagram_command_from_command_k_dispatches_the_orbitals_action() {
     use crate::app::xtb::{self, orbitals};
@@ -2407,6 +2516,8 @@ fn ran_as(query: &str, message: Message) -> (Document, Document) {
 #[test]
 fn command_word_prefixes_take_a_value() {
     use reshiki::editing::Transform;
+    // ReShiki Lite tilts only drawings with a model.
+    let offered = |query: &str| !LITE || !query.starts_with("ti");
     for (query, message) in [
         ("rot 30", Message::Transform(Transform::Rotate(30.))),
         ("rotate ccw 30", Message::Transform(Transform::Rotate(-30.))),
@@ -2417,7 +2528,10 @@ fn command_word_prefixes_take_a_value() {
         ("ti ri 20", Message::Transform(Transform::TiltY(-20.))),
         ("tilt x -15", Message::Transform(Transform::TiltX(-15.))),
         ("tilt y 15", Message::Transform(Transform::TiltY(15.))),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(query, _)| offered(query))
+    {
         let (palette, direct) = ran_as(query, message);
         assert_eq!(palette, direct, "{query}");
     }
@@ -2436,7 +2550,10 @@ fn command_word_prefixes_take_a_value() {
     // With nothing selected, the row still ranks first, greyed, instead of a
     // chemical name.
     let mut app = app();
-    for query in ["rot 30", "tilt up 20", "scale 150"] {
+    for query in ["rot 30", "tilt up 20", "scale 150"]
+        .into_iter()
+        .filter(|query| offered(query))
+    {
         search(&mut app, query);
         assert!(app.command_unavailable(top(&app)).is_some(), "{query}");
         assert!(
@@ -2489,6 +2606,7 @@ fn out_of_range_font_sizes_stay_first_and_leave_the_document_and_input_untouched
     let mut app = app();
     let id = app.tab.doc.next_id();
     app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id,
         position: Point::default(),
@@ -2692,8 +2810,29 @@ fn ring_presets_have_tools_and_loose_words_find_them() {
     }
 }
 
+#[cfg(feature = "desktop-lite")]
 #[test]
-fn studio_search_and_header_offer_linked_and_blank_tabs() {
+fn desktop_lite_hides_unavailable_studio_and_calculation_commands() {
+    let mut app = app();
+    app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+    app.set_selection(app.tab.doc.all_ids());
+    let entries = crate::app::help::registry::entries();
+    for name in [
+        "New blank Studio",
+        "Edit selection in 3D Studio",
+        "Run current setup",
+    ] {
+        assert!(entries.iter().all(|entry| entry.name != name));
+    }
+    for query in ["studio", "New blank Studio", "Edit selection in 3D Studio"] {
+        search(&mut app, query);
+        assert!(app.commands.hidden_query && app.commands.current().is_none());
+    }
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn studio_search_offers_linked_and_blank_tabs() {
     use crate::app::studio3d::Action as Studio;
 
     let mut app = app();
@@ -2703,7 +2842,7 @@ fn studio_search_and_header_offer_linked_and_blank_tabs() {
     app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
     app.set_selection(app.tab.doc.all_ids());
     let source = app.tab.doc.clone();
-    let _ = app.update(Message::Commands(Action::StudioChoices));
+    search(&mut app, "studio");
     assert_eq!(app.commands.query, "studio");
     assert!(matches!(&top(&app).run, Run::Send(messages)
         if matches!(messages.as_slice(), [Message::Studio3d(Studio::OpenLinkedFromSelection)])));
@@ -2720,6 +2859,45 @@ fn studio_search_and_header_offer_linked_and_blank_tabs() {
     assert!(value["structure"]["atoms"].as_array().unwrap().len() >= 6);
 }
 
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn studio_search_explains_read_only_frames_before_running_edits() {
+    use crate::app::studio3d::{Action as Studio, Preset, prepare_import};
+    let mut app = app();
+    let xyz = "2\nFirst\nH 0 0 0\nH 0.74 0 0\n2\nSecond\nH 0 0 0\nH 0.76 0 0\n";
+    let _ = app.studio3d_action(Studio::OpenNewTab);
+    let _ = app.studio3d_action(Studio::ImportedFile(
+        app.tab.id,
+        prepare_import("pair.xyz".into(), xyz).map(Some),
+    ));
+    let _ = app.studio3d_action(Studio::ScrubTrajectory(1));
+    let _ = app.update(Message::SelectAll);
+    let _ = app.update(Message::Copy(false));
+    let blocked = |app: &App, name| app.command_unavailable(&app.commands.items[row(app, name)]);
+    open(&mut app);
+    for name in ["Delete", "Paste atoms"] {
+        assert!(
+            blocked(&app, name).is_some_and(|reason| reason.contains("working structure")),
+            "{name}"
+        );
+    }
+    for name in ["Measure", "Copy atoms", "Copy XYZ"] {
+        assert_eq!(blocked(&app, name), None);
+    }
+    let _ = app.update(Message::Commands(Action::Close));
+    let _ = app.studio3d_action(Studio::ReturnToWorkingStructure);
+    let _ = app.update(Message::SelectAll);
+    open(&mut app);
+    for name in ["Delete", "Paste atoms"] {
+        assert_eq!(blocked(&app, name), None);
+    }
+    let _ = app.update(Message::Commands(Action::Close));
+    let _ = app.studio3d_action(Studio::LoadPreset(Preset::Silicon));
+    open(&mut app);
+    assert!(blocked(&app, "Paste atoms").unwrap().contains("slab"));
+}
+
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn studio_search_excludes_drawing_catalog_and_dynamic_insertions() {
     let mut app = app();
@@ -2730,7 +2908,15 @@ fn studio_search_excludes_drawing_catalog_and_dynamic_insertions() {
     for name in ["Benzene", "Clean up", "Export panel", "Use 2D drawing mode"] {
         assert!(!app.commands.catalog().iter().any(|c| c.name == name));
     }
-    for name in ["Import structure…", "Measure", "Copy XYZ", "Save structure"] {
+    for name in [
+        "Import structure…",
+        "Measure",
+        "Analyze",
+        "Copy XYZ",
+        "Copy atoms",
+        "Paste atoms",
+        "Save structure",
+    ] {
         row(&app, name);
     }
     for query in [
@@ -2748,7 +2934,7 @@ fn studio_search_excludes_drawing_catalog_and_dynamic_insertions() {
     assert_eq!(app.tab.doc, before);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 #[test]
 fn studio_file_aliases_capture_the_active_structure_and_setup() {
     use crate::app::studio3d::{Action as Studio, InputField};
@@ -2780,7 +2966,10 @@ fn studio_file_aliases_capture_the_active_structure_and_setup() {
         let _ = app.update(Message::Studio3d(Studio::SavedStudioDoc(
             app.tab.id,
             1,
-            Ok(Some("Studio Audit.rsk3d".into())),
+            Ok(Some((
+                "Studio Audit.rsk3d".into(),
+                crate::app::files::watch::Fingerprint::exact(b"saved"),
+            ))),
         )));
         assert!(!app.dirty(), "{alias} saved the Studio setup");
     }
@@ -3123,6 +3312,7 @@ fn chemical_name_format_command_requires_selected_text_boxes_and_undoes_once() {
     let mut app = app();
     let atom = app.tab.doc.add_atom("C", Point::default());
     app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: 2,
         position: Point::new(0., 50.),
@@ -3541,12 +3731,11 @@ fn drawing_mode_only_offers_model_commands_for_the_linked_selection() {
     for (ids, visible) in [(plain.to_vec(), false), (modeled.to_vec(), true)] {
         app.set_selection(ids);
         open(&mut app);
+        let listed = |name: &str| app.commands.catalog().iter().any(|c| c.name == name);
+        assert!(!listed("New blank Studio"));
+        assert_eq!(listed("Edit selection in 3D Studio"), visible && !LITE);
         for name in ["Show as 3D model", "Show as 2D and 3D"] {
-            assert_eq!(
-                app.commands.catalog().iter().any(|c| c.name == name),
-                visible,
-                "{name}"
-            );
+            assert_eq!(listed(name), visible, "{name}");
         }
         let _ = app.update(Message::Commands(Action::Close));
     }
@@ -3597,8 +3786,16 @@ fn drawing_mode_filters_fixed_and_typed_tilt_commands_only_in_plain_drawings() {
     let _ = app.update(shortcut.clone());
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
-    assert!(app.status.contains("before tilting"));
+    let reason = if LITE {
+        "with a 3D model"
+    } else {
+        "before tilting"
+    };
+    assert!(app.status.contains(reason), "{}", app.status);
     assert!(catalog::parameterised(&app, "rotate 15").is_some());
+    if LITE {
+        return;
+    }
     app.appearance.drawing_focus = false;
     let _ = app.update(shortcut);
     assert_ne!(app.tab.doc, before);
@@ -3608,7 +3805,9 @@ fn drawing_mode_filters_fixed_and_typed_tilt_commands_only_in_plain_drawings() {
 #[test]
 fn drawing_mode_enter_on_a_hidden_command_never_runs_a_fuzzy_match() {
     let mut app = app();
-    run(&mut app, "Use 2D drawing mode");
+    if !LITE {
+        run(&mut app, "Use 2D drawing mode");
+    }
     run(&mut app, "Benzene");
     assert_eq!(app.tab.doc.atoms.len(), 6);
     let before = app.tab.doc.clone();
@@ -3635,7 +3834,13 @@ fn drawing_mode_enter_on_a_hidden_command_never_runs_a_fuzzy_match() {
         } else {
             "3D optimize..."
         },
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        ["Show all tools", "Use 2D drawing mode"]
+            .into_iter()
+            .filter(|_| LITE),
+    ) {
         let _ = app.update(Message::Commands(Action::Query(query.into())));
         let _ = app.update(Message::Commands(Action::Submit));
         assert_eq!(app.tab.doc, before, "{query}");
@@ -3668,7 +3873,9 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
     app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
     app.set_selection(app.tab.doc.all_ids());
     let before = app.tab.doc.clone();
-    run(&mut app, "Use 2D drawing mode");
+    if !LITE {
+        run(&mut app, "Use 2D drawing mode");
+    }
     assert!(app.drawing_focus());
     assert!(
         app.context_commands()
@@ -3677,8 +3884,8 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
     );
     open(&mut app);
     let listed = |name: &str| app.commands.catalog().iter().any(|c| c.name == name);
+    assert_eq!(listed("Show all tools"), !LITE);
     for name in [
-        "Show all tools",
         "Molecular formula and properties",
         "Clean up",
         "Export panel",
@@ -3689,7 +3896,7 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
         "Show as 3D model",
         "Tilt tool",
         "Predict NMR",
-        "Optimize 3D projection…",
+        "3D optimize…",
     ] {
         assert!(!listed(name), "{name}");
     }
@@ -3699,14 +3906,152 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
         shortcuts::key_message(&key, &key, Modifiers::COMMAND | Modifiers::SHIFT).unwrap();
     let _ = app.update(shortcut);
     assert!(app.tab.optimization.is_none());
-    assert!(app.status.contains("2D"), "{}", app.status);
-    run(&mut app, "Show all tools");
-    assert!(!app.drawing_focus());
-    assert!(
-        app.context_commands()
-            .iter()
-            .any(|c| c.label.contains("3D"))
-    );
+    let reason = if LITE { "ReShiki Lite" } else { "2D" };
+    assert!(app.status.contains(reason), "{}", app.status);
+    if !LITE {
+        run(&mut app, "Show all tools");
+        assert!(!app.drawing_focus());
+        assert!(
+            app.context_commands()
+                .iter()
+                .any(|c| c.label.contains("3D"))
+        );
+    }
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
+}
+
+#[test]
+fn ms_scissors_disables_drawing_history_and_removal_commands_until_done() {
+    let mut app = app();
+    let (atom, _) = ethane(&mut app);
+    app.set_selection(vec![atom]);
+    for tool in [Tool::MsScissors, Tool::Select] {
+        let _ = app.update(Message::Tool(tool));
+        for name in ["Undo", "Redo", "Delete", "Cut"] {
+            search(&mut app, name);
+            let command = &app.commands.items[row(&app, name)];
+            let reason = app.command_unavailable(command);
+            if tool == Tool::MsScissors {
+                assert!(reason.is_some_and(|s| s.contains("MS Scissors")), "{name}");
+            } else {
+                assert_eq!(reason, None, "{name}");
+            }
+            let _ = app.update(Message::Commands(Action::Close));
+        }
+    }
+}
+
+#[test]
+fn import_into_this_tab_is_discoverable_and_distinct_from_open() {
+    let mut app = app();
+    let list = catalog::build(&app);
+    let matches: Vec<_> = list
+        .iter()
+        .filter(|command| command.name == "Import into this tab…")
+        .collect();
+    assert_eq!(matches.len(), 1);
+    let import = matches[0];
+    assert_eq!(import.category, Category::File);
+    assert_eq!(import.need, Need::Nothing);
+    assert!(import.name.chars().count() <= 30);
+    assert!(import.detail.chars().count() <= 80);
+    assert!(matches!(
+        &import.run,
+        Run::Send(messages)
+            if matches!(
+                messages.as_slice(),
+                [Message::Imports(super::super::import::Action::Choose)]
+            )
+    ));
+
+    let open_cmd = list
+        .iter()
+        .find(|command| command.name == "Open…")
+        .expect("Open… stays in the palette");
+    assert_eq!(open_cmd.category, Category::File);
+    assert!(matches!(
+        &open_cmd.run,
+        Run::Send(messages) if matches!(messages.as_slice(), [Message::Open])
+    ));
+
+    for query in [
+        "import into this tab",
+        "import file",
+        "import rsk",
+        "import cdx",
+        "import picture",
+    ] {
+        search(&mut app, query);
+        assert_eq!(top(&app).name, "Import into this tab…", "{query}");
+        let _ = app.update(Message::Commands(Action::Close));
+    }
+}
+
+#[test]
+fn print_command_remains_available_in_browser_and_keeps_assistant_excluded() {
+    use crate::app::{InspectorTab, assistant, printing};
+    use reshiki::printing::Scope;
+
+    assert!(!catalog::browser_unavailable(&Message::Printing(
+        printing::Action::Start(Scope::Document)
+    )));
+    assert!(!catalog::browser_unavailable(&Message::Printing(
+        printing::Action::Start(Scope::Selection)
+    )));
+    assert!(catalog::browser_unavailable(&Message::Assistant(
+        assistant::Action::Open
+    )));
+    assert!(catalog::browser_unavailable(&Message::Inspector(
+        InspectorTab::Assistant
+    )));
+
+    let mut app = app();
+    let list = catalog::build(&app);
+    let print = list
+        .iter()
+        .find(|command| command.name == "Print…")
+        .expect("Print… is listed in the palette");
+    assert_eq!(print.category, Category::File);
+    assert_eq!(print.need, Need::Nothing);
+    assert_eq!(
+        print.keys,
+        shortcuts::label(&Message::Printing(printing::Action::Start(Scope::Document))).unwrap()
+    );
+    assert!(matches!(
+        &print.run,
+        Run::Send(messages)
+            if matches!(
+                messages.as_slice(),
+                [Message::Printing(printing::Action::Start(Scope::Document))]
+            )
+    ));
+
+    search(&mut app, "print");
+    assert_eq!(top(&app).name, "Print…");
+}
+
+#[test]
+fn saved_and_built_in_drawing_styles_apply_from_the_palette() {
+    use reshiki::document_styles::Preset;
+    let mut app = app();
+    let mut lab = Preset::Nature.style();
+    lab.name = "Lab 7".into();
+    lab.font_size_pt = 13.;
+    app.save_style(lab.clone()).unwrap();
+    for (query, style) in [
+        ("Drawing style: Lab 7", lab),
+        ("Drawing style: RSC", Preset::Rsc.style()),
+    ] {
+        search(&mut app, query);
+        assert_eq!(top(&app).name, query);
+        let _ = app.update(Message::Commands(Action::Submit));
+        assert_eq!(app.tab.doc.drawing_style, style);
+    }
+    app.delete_style("Lab 7").unwrap();
+    assert!(
+        catalog::build(&app)
+            .iter()
+            .all(|command| command.name != "Drawing style: Lab 7")
+    );
 }

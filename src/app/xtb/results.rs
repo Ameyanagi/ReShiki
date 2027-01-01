@@ -39,13 +39,25 @@ pub(crate) fn limitations(result: &CalcResult) -> Caveat {
     if let Settings::Xtb(settings) = &result.settings
         && settings.method == qcdata::XtbMethod::Mlip
     {
-        return Caveat::Provenance(match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
+        let note = match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
             Some(ep) => format!(
                 "ML potential: energy, gradients, frequencies and IR are from the ML weights. Orbitals, Mulliken charges, dipole and bond orders are from single-point {} (ML energy kept).",
                 ep.label()
             ),
             None => "ML potential: energy, gradients, frequencies and IR are from the ML weights (enable hybrid xTB in Settings for orbitals, Mulliken charges and bond orders).".into(),
-        });
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if settings
+            .mlip
+            .as_ref()
+            .and_then(|m| m.weights_sha256.as_deref())
+            .is_some_and(reshiki_mlip::catalog::is_omat_checkpoint)
+        {
+            return Caveat::Provenance(format!(
+                "{note} Orb-v3 OMat energy is spin-independent. The reported multiplicity describes the input."
+            ));
+        }
+        return Caveat::Provenance(note);
     }
     Caveat::Standing(LIMITATIONS)
 }
@@ -596,6 +608,20 @@ pub(super) fn summary_grid_rows(
     input: &Frame,
     output: &Frame,
 ) -> Vec<SummaryRow> {
+    grid_with_warning(
+        result,
+        input,
+        output,
+        structure_warning(result, input, output),
+    )
+}
+
+pub(super) fn grid_with_warning(
+    result: &CalcResult,
+    input: &Frame,
+    output: &Frame,
+    warning: Option<String>,
+) -> Vec<SummaryRow> {
     let mut rows = Vec::new();
     if let Some(charges) = result.charges.first() {
         let values = &charges.values;
@@ -633,7 +659,7 @@ pub(super) fn summary_grid_rows(
             outcome.push_str(&format!("\u{00a0}· RMSD from start {rmsd:.2} Å"));
         }
         rows.push(SummaryRow::text("Optimization", outcome));
-        if let Some(warning) = structure_warning(result, input, output) {
+        if let Some(warning) = warning {
             rows.push(SummaryRow::text("Connectivity", warning));
         }
     }
@@ -977,7 +1003,7 @@ pub(crate) fn log(
 ) -> String {
     log_with_ts(
         result,
-        frame,
+        structure_warning(result, frame, frame),
         frame,
         info,
         method,
@@ -988,7 +1014,7 @@ pub(crate) fn log(
 
 pub(super) fn log_with_ts(
     result: &CalcResult,
-    input: &Frame,
+    warning: Option<String>,
     frame: &Frame,
     info: Option<&RunInfo>,
     method: &str,
@@ -1114,7 +1140,7 @@ pub(super) fn log_with_ts(
             Status::NotConverged { reason } => format!("optimization not converged: {reason}"),
             Status::Failed { reason } => format!("failed: {reason}"),
         });
-        if let Some(warning) = structure_warning(result, input, frame) {
+        if let Some(warning) = warning {
             lines.push(warning);
         }
     }

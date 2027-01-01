@@ -4,7 +4,7 @@ use crate::{
     document::Document,
     ops::wire::ObjectId,
     reactions::{
-        self, Participant, Reaction, Role,
+        self, DrawnTransitionState, Participant, Reaction, Role,
         review::{self, Input},
         ts_plan::TsPlanError,
     },
@@ -54,8 +54,39 @@ struct Balance {
 }
 
 #[derive(Debug, Serialize)]
+struct TransitionStateJson {
+    bracket: ObjectId,
+    incoming: ObjectId,
+    outgoing: ObjectId,
+    atoms: Vec<ObjectId>,
+    formula: String,
+    charge: i32,
+    partial_bonds: Vec<[ObjectId; 2]>,
+}
+
+impl From<DrawnTransitionState> for TransitionStateJson {
+    fn from(ts: DrawnTransitionState) -> Self {
+        Self {
+            bracket: ObjectId(ts.bracket),
+            incoming: ObjectId(ts.incoming),
+            outgoing: ObjectId(ts.outgoing),
+            atoms: object_ids(&ts.atoms),
+            formula: ts.formula,
+            charge: ts.charge,
+            partial_bonds: ts
+                .partial_bonds
+                .into_iter()
+                .map(|(a, b)| [ObjectId(a), ObjectId(b)])
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 pub(super) struct ReactionJson {
     arrow: ObjectId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition_state: Option<TransitionStateJson>,
     reactants: Vec<SpeciesJson>,
     products: Vec<SpeciesJson>,
     agents: Vec<SpeciesJson>,
@@ -71,6 +102,8 @@ pub(super) struct ReactionJson {
 
 pub(super) struct Step {
     reaction: Reaction,
+    transition_state: Option<DrawnTransitionState>,
+    resolution_error: Option<&'static str>,
     source: Source,
 }
 
@@ -84,6 +117,9 @@ enum Source {
 /// Keep stored links and add steps for ordinary arrows that have no links yet.
 pub(super) fn steps(doc: &Document, selected: Option<&HashSet<u64>>) -> Vec<Step> {
     let has = |id: &u64| selected.is_none_or(|ids| ids.contains(id));
+    // A failed resolution may depend on a bracket, second arrow or species
+    // outside a selection. Only a complete inspection can report that error.
+    let complete = selected.is_none_or(|ids| doc.object_ids().all(|id| ids.contains(&id)));
     let all = |r: &Reaction| {
         selected.is_none()
             || (r.ids().iter().all(has)
@@ -91,36 +127,59 @@ pub(super) fn steps(doc: &Document, selected: Option<&HashSet<u64>>) -> Vec<Step
     };
     let previews = reactions::Previews::new(doc);
     let explicit: HashSet<_> = doc.reactions.iter().map(|r| r.arrow).collect();
-    let mut steps: Vec<_> = doc
-        .reactions
-        .iter()
-        .filter_map(|reaction| previews.preview(reaction.arrow).ok())
-        .filter(&all)
-        .map(|reaction| Step {
-            reaction,
-            source: Source::Assigned,
-        })
-        .collect();
     let cycled = crate::cycles::part_ids(doc);
-    for arrow in doc
+    let inferred = doc
         .arrows
         .iter()
         .filter(|a| has(&a.id) && !explicit.contains(&a.id) && !cycled.contains(&a.id))
-    {
-        match previews.preview(arrow.id) {
-            Ok(reaction) if all(&reaction) => steps.push(Step {
+        .map(|a| a.id);
+    // Both arrows of A → [TS]‡ → B refer to the same step. Keep the drawn
+    // links for the object count, but list the outer reaction just once.
+    let mut seen = HashSet::new();
+    doc.reactions
+        .iter()
+        .map(|r| r.arrow)
+        .chain(inferred)
+        .filter_map(|id| {
+            let (reaction, transition_state, resolution_error) = match previews.resolve(id) {
+                Ok(step) => (step.reaction, step.transition_state, None),
+                Err(error) if complete => (previews.raw(id).ok()?, None, Some(error)),
+                Err(_) => return None,
+            };
+            if !seen.insert(reaction.arrow) || !all(&reaction) {
+                return None;
+            }
+            if let Some(ts) = &transition_state
+                && !(has(&ts.outgoing) && has(&ts.bracket) && ts.atoms.iter().all(has))
+            {
+                return None;
+            }
+            let assigned = explicit.contains(&reaction.arrow)
+                && transition_state
+                    .as_ref()
+                    .is_none_or(|ts| explicit.contains(&ts.outgoing));
+            Some(Step {
                 reaction,
-                source: Source::Inferred,
-            }),
-            _ => {}
-        }
-    }
-    steps
+                transition_state,
+                resolution_error,
+                source: if assigned {
+                    Source::Assigned
+                } else {
+                    Source::Inferred
+                },
+            })
+        })
+        .collect()
 }
 
 impl Step {
     pub(super) fn inspect(self, doc: &Document, candidate: &mut Option<Document>) -> ReactionJson {
-        let Self { reaction, source } = self;
+        let Self {
+            reaction,
+            source,
+            transition_state,
+            resolution_error,
+        } = self;
         let conditions = reactions::condition_text(doc, &reaction)
             .map(str::trim)
             .filter(|text| !text.is_empty() && *text != "+")
@@ -139,6 +198,7 @@ impl Step {
         };
         let mut report = ReactionJson {
             arrow: ObjectId(reaction.arrow),
+            transition_state: transition_state.map(Into::into),
             reactants: raw(Role::Reactant),
             products: raw(Role::Product),
             agents,
@@ -151,7 +211,9 @@ impl Step {
             ts_reason: None,
             errors: Vec::new(),
         };
-        let inputs = if reaction.ready() {
+        let inputs = if let Some(error) = resolution_error {
+            Err(error.into())
+        } else if reaction.ready() {
             review::inputs(doc, &reaction)
         } else {
             Err("Assign reactants and products first".into())
@@ -199,6 +261,15 @@ impl Step {
             }
         }
         report.ts_reason = report.errors.first().cloned().or_else(|| {
+            if report.transition_state.is_some() {
+                return match review::with_roles(doc, reaction.arrow) {
+                    Ok(projected) => {
+                        ts_preflight(&projected, reaction.arrow, &inputs, (reactants, products))
+                            .err()
+                    }
+                    Err(error) => Some(error.into()),
+                };
+            }
             let source = if matches!(source, Source::Inferred)
                 && matches!((reactants, products), (1 | 2, 1 | 2))
             {

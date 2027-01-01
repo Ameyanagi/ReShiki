@@ -604,3 +604,34 @@ fn retained_hydrogen_vertices_do_not_consume_the_legacy_atom_token_limit() {
     molecule.atoms.resize(MAX_IR_ATOMS + 1, IrAtom::default());
     assert!(from_ir(&molecule).unwrap_err().contains("import size"));
 }
+
+#[test]
+fn grouped_name_projection_keeps_the_same_tetrahedral_members_after_hydrogen_removal() {
+    for (name, kind, members) in [
+        ("rac-(2R)-2-hydroxypropanoic acid", 2, 1),
+        ("rel-(1R,2R)-cyclohexane-1,2-diol", 1, 2),
+    ] {
+        let source = structure(name).to_ir().unwrap();
+        let prepared = from_ir(&source).unwrap();
+        let (projected, survivors) = name_import_projection(&prepared).unwrap();
+        let [group] = projected.state.metadata.groups.as_slice() else {
+            panic!("{name}")
+        };
+        assert_eq!((group.kind, group.atoms.len()), (kind, members));
+        assert_eq!(
+            group
+                .atoms
+                .iter()
+                .map(|&index| survivors[index])
+                .collect::<Vec<_>>(),
+            prepared.state.metadata.groups[0].atoms
+        );
+        assert!(
+            group
+                .atoms
+                .iter()
+                .all(|&i| matches!(projected.state.metadata.atoms[i].chiral_tag, 1 | 2))
+        );
+        assert!(canonical_identity(&projected.state).is_err(), "{name}");
+    }
+}

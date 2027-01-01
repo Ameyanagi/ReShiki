@@ -12,7 +12,7 @@ use reshiki::document::Document;
 use reshiki::qcdata::{AtomicCharges, CalcResult, ChargeScheme, Frame, Spin};
 use reshiki::science::{self, Freshness, Stored};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell, RefMut},
     collections::{HashMap, HashSet},
     sync::{Arc, Weak},
 };
@@ -117,6 +117,19 @@ impl Default for Dock {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FRESHNESS_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The chemistry of a linked molecule is independent of which result,
+/// inspector or dock row is asking for it. Arrow and path checks stay live.
+#[derive(Default)]
+struct AttachmentChecks {
+    drawing: Option<(crate::app::document_tab::TabId, u64, u64)>,
+    freshness: HashMap<u64, Freshness>,
+}
+
 /// One document's palette.
 #[derive(Default)]
 pub(crate) struct Palette {
@@ -151,11 +164,13 @@ pub(crate) struct Palette {
     pub(super) tabs: Option<usize>,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
+    metrics: RefCell<Option<Metrics>>,
     /// The path headline this palette last wrote to the status line: the tag that
     /// lets it replace its own message and nothing else.
     headline: Option<String>,
     /// Arrow path choices for one drawing revision; freshness is too slow per frame.
     picks: RefCell<Vec<(PickKey, Option<usize>)>>,
+    attachments: RefCell<AttachmentChecks>,
     hovered_bond: Option<hover::Preview>,
     /// The reaction and its species calculation level, if the overview has one.
     pub(super) reaction_energy: Option<(u64, Option<Level>)>,
@@ -203,9 +218,17 @@ struct Sizes {
     results: Vec<(Weak<CalcResult>, bool)>,
     attachments: Vec<science::Attachment>,
     pins: HashMap<String, Vec<(Spin, u32)>>,
-    index: usize,
-    /// Saved bytes and extra full-result data for the shown result.
-    bytes: (usize, usize),
+    /// Measure each visited row once while its storage policy is unchanged.
+    bytes: Vec<Option<(usize, usize)>>,
+}
+
+/// Derived from immutable result and frame data, independent of selection and layout.
+struct Metrics {
+    result: Weak<CalcResult>,
+    input: Weak<Frame>,
+    output: Weak<Frame>,
+    warning: Option<String>,
+    grid: OnceCell<Vec<results::SummaryRow>>,
 }
 
 impl Palette {
@@ -297,6 +320,7 @@ impl Palette {
 
 /// The result the palette shows and what goes with it.
 pub(super) struct Shown<'a> {
+    metrics: &'a RefCell<Option<Metrics>>,
     pub index: usize,
     pub stored: &'a Stored,
     pub input: &'a Arc<Frame>,
@@ -310,6 +334,39 @@ pub(super) struct Shown<'a> {
 }
 
 impl Shown<'_> {
+    fn metrics(&self) -> RefMut<'_, Metrics> {
+        let result = &self.stored.result;
+        RefMut::map(self.metrics.borrow_mut(), |cache| {
+            cache.take_if(|entry| {
+                !is(&entry.result, result)
+                    || entry.input.as_ptr() != Arc::as_ptr(self.input)
+                    || entry.output.as_ptr() != Arc::as_ptr(self.frame)
+            });
+            cache.get_or_insert_with(|| Metrics {
+                result: Arc::downgrade(result),
+                input: Arc::downgrade(self.input),
+                output: Arc::downgrade(self.frame),
+                warning: results::structure_warning(result, self.input, self.frame),
+                grid: OnceCell::new(),
+            })
+        })
+    }
+
+    fn grid(&self) -> Vec<results::SummaryRow> {
+        let metrics = self.metrics();
+        metrics
+            .grid
+            .get_or_init(|| {
+                results::grid_with_warning(
+                    &self.stored.result,
+                    self.input,
+                    self.frame,
+                    metrics.warning.clone(),
+                )
+            })
+            .clone()
+    }
+
     pub(super) fn method(&self) -> String {
         results::method_line(&self.stored.result, self.frame)
     }
@@ -343,7 +400,8 @@ impl Shown<'_> {
     }
 
     pub(super) fn repeatable(&self) -> bool {
-        results::config(&self.stored.result, self.frame, self.atoms, 1).is_some()
+        results::config(&self.stored.result, self.frame, self.atoms, 1)
+            .is_some_and(|config| super::browser::refusal(config.task, config.method).is_none())
     }
 
     /// Only atoms present in the drawing can carry a preview or placed charge.
@@ -624,13 +682,27 @@ impl App {
         } else {
             None
         };
+        let freshness = {
+            let mut checks = self.tab.xtb.palette.attachments.borrow_mut();
+            let drawing = (self.tab.id, self.tab.file_epoch, self.tab.revision);
+            if checks.drawing != Some(drawing) {
+                checks.drawing = Some(drawing);
+                checks.freshness.clear();
+            }
+            *checks.freshness.entry(link.id).or_insert_with(|| {
+                #[cfg(test)]
+                FRESHNESS_CHECKS.set(FRESHNESS_CHECKS.get() + 1);
+                link.freshness(doc)
+            })
+        };
         Some(Shown {
+            metrics: &self.tab.xtb.palette.metrics,
             index,
             stored,
             input: science.frame(&link.frame)?,
             frame: science.frame(&stored.result.frame)?,
             atoms: &link.atoms,
-            stale: link.freshness(doc) == Freshness::Stale
+            stale: freshness == Freshness::Stale
                 || is_ts && (arrow.is_none() || self.xtb_ts_search_stale(&stored.result)),
             arrow,
             info: self.tab.xtb.info(&stored.result),
@@ -799,7 +871,9 @@ impl App {
                 || self
                     .xtb_palette_result()
                     .and_then(|(_, stored)| ts::saved_search(&stored.result)?.arrow)
-                    .is_some_and(|shown| shown != arrow))
+                    .is_some_and(|shown| {
+                        !reshiki::reactions::Previews::new(&self.tab.doc).same_step(shown, arrow)
+                    }))
         {
             return false;
         }
@@ -1083,7 +1157,7 @@ impl App {
 
     /// Whether the card can repeat this molecule's newest calculation.
     pub(in crate::app) fn xtb_can_recalculate_molecule(&self) -> bool {
-        super::available()
+        super::can_calculate()
             && self
                 .xtb_newest()
                 .and_then(|entry| self.xtb_result(entry))
@@ -1201,14 +1275,13 @@ impl App {
     }
 
     /// "Saved in file" and the data Keep full adds for the shown result,
-    /// measured again when the calculation data, shown result or pins change.
+    /// measured again when the calculation data or pins change.
     fn xtb_sizes(&self, shown: &Shown<'_>) -> (usize, usize) {
         let doc = &self.tab.doc;
         let science = &doc.science;
         let pins = doc.orbital_pins();
         let same = |sizes: &Sizes| {
-            sizes.index == shown.index
-                && sizes.attachments == science.attachments
+            sizes.attachments == science.attachments
                 && sizes.pins == pins
                 && sizes.results.len() == science.results.len()
                 && sizes
@@ -1227,14 +1300,18 @@ impl App {
                     .map(|s| (Arc::downgrade(&s.result), s.keep_full))
                     .collect(),
                 attachments: science.attachments.clone(),
-                index: shown.index,
-                bytes: science
-                    .saved_result_size(shown.index, &pins)
-                    .unwrap_or_default(),
+                bytes: vec![None; science.results.len()],
                 pins,
             }),
         };
-        sizes.bytes
+        let Some(row) = sizes.bytes.get_mut(shown.index) else {
+            return (0, 0);
+        };
+        *row.get_or_insert_with(|| {
+            science
+                .saved_result_size(shown.index, &sizes.pins)
+                .unwrap_or_default()
+        })
     }
 
     /// The on-screen charges and energy for the current result.
@@ -1471,7 +1548,7 @@ impl App {
                 if matches!(action, Action::CopyLog) {
                     let log = results::log_with_ts(
                         &shown.stored.result,
-                        shown.input,
+                        shown.metrics().warning.clone(),
                         shown.frame,
                         shown.info,
                         &method,
@@ -1587,6 +1664,8 @@ impl App {
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 let open = self.open_file_paths();
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+                let github_root = self.github.root.clone();
                 return Task::perform(
                     async move {
                         let path = if let Some(path) = destination {
@@ -1619,11 +1698,35 @@ impl App {
                         {
                             return Action::LighterCopyConflict(owner);
                         }
+                        // Only change the snapshot's storage policy. The native
+                        // file writer applies it while preserving rows used by figures.
+                        for stored in &mut copy.science.results {
+                            if stored.can_make_lighter() {
+                                stored.keep_full = false;
+                            }
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        let result = {
+                            let cancel = reshiki::browser_worker::Cancel::default();
+                            reshiki::browser_render::native::save(&copy, Some(view), &cancel)
+                                .await
+                                .and_then(|bytes| files::write(&path, &bytes))
+                                .map(|()| Some(path))
+                        };
+                        #[cfg(not(target_arch = "wasm32"))]
                         let result = reshiki::task::spawn_blocking(move || {
                             #[cfg(any(windows, target_os = "linux"))]
                             let _target_owner = crate::desktop::write_target(&path)?;
-                            science::make_lighter(&mut copy);
-                            files::write(&path, &copy.file_json_with_view(Some(view))?)?;
+                            #[cfg(not(feature = "desktop-lite"))]
+                            let github = github_root.as_deref().is_some_and(|root| {
+                                reshiki::github::workcopy::locate(root, &path).is_some()
+                            });
+                            #[cfg(feature = "desktop-lite")]
+                            let github = false;
+                            files::write(
+                                &path,
+                                &copy.file_json_with_view((!github).then_some(view))?,
+                            )?;
                             Ok(Some(path))
                         })
                         .await
@@ -1643,8 +1746,13 @@ impl App {
             }
             Action::LighterCopySaved(result) => match result {
                 Ok(Some(path)) => {
+                    let action = if cfg!(target_arch = "wasm32") {
+                        "Started downloading lighter copy"
+                    } else {
+                        "Saved lighter copy"
+                    };
                     self.status = format!(
-                        "Saved lighter copy · {}\nThe original stays open and unchanged.",
+                        "{action} · {}\nThe original stays open and unchanged.",
                         path.display()
                     );
                     self.error = false;
@@ -1985,7 +2093,17 @@ impl App {
     /// Save asks once per document when its results exceed [`science::LIGHTER_BYTES`]
     /// and can get smaller. `then` is the save that goes on after.
     pub(in crate::app) fn xtb_size_question(&mut self, then: Message) -> bool {
-        if self.tab.xtb.palette.size_checked {
+        // Measuring the saved sizes compresses all imported calculation data.
+        // Skip it unless there is a choice the user could actually make.
+        if self.tab.xtb.palette.size_checked
+            || !self
+                .tab
+                .doc
+                .science
+                .results
+                .iter()
+                .any(Stored::can_make_lighter)
+        {
             return false;
         }
         let pins = self.tab.doc.orbital_pins();
@@ -1996,9 +2114,6 @@ impl App {
         self.tab.xtb.palette.size_checked = true;
         let mut lighter = self.tab.doc.science.clone();
         let results = lighter.make_lighter_with_pins(&pins);
-        if results == 0 {
-            return false;
-        }
         let after = lighter.file_bytes_with_pins(&pins);
         if after >= bytes {
             return false;

@@ -27,7 +27,7 @@ use std::sync::Arc;
 pub const IMPORT: ToolSpec = ToolSpec {
     name: "import",
     title: Some("Import structure"),
-    description: "Import structure text or a chemical name as a new session document and return its handle, revision, object counts and molecular analysis. Every call creates another document, even for the same text; close the ones you no longer need with document_close.",
+    description: "Import a structure or name. Returns a new handle, revision and analysis.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: false,
@@ -41,7 +41,7 @@ pub(crate) fn schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "format": {"type": "string", "enum": IMPORT_FORMATS, "description": "smarts reads a query with explicit predicates; rsmi is reaction SMILES; cdx takes the binary file as base64 text; reshiki (also rsk) takes a native ReShiki drawing's JSON; name takes a chemical name such as caffeine or 2-methylpropan-1-ol, parsed offline; auto tells SMILES, MOL, RXN, reaction SMILES, InChI and CDXML apart and never reads text as a name."},
+            "format": {"type": "string", "enum": IMPORT_FORMATS, "description": "Use smarts for queries, rsmi for reaction SMILES, cdx for base64, reshiki or rsk for drawing JSON and name for offline chemical names. auto detects SMILES, MOL, RXN, reaction SMILES, InChI and CDXML."},
             "text": {"type": "string", "description": "At most max_text_bytes, or max_cdx_base64 for cdx; info reports both."},
         },
         "required": ["format", "text"],

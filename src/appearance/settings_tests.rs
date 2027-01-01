@@ -85,6 +85,55 @@ fn appearance_preferences_survive_file_reload_independently() {
 }
 
 #[test]
+fn remembered_and_fixed_drawing_preferences_survive_file_reload_independently() {
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    std::fs::write(&path, r#"{"mode":"dark"}"#).unwrap();
+    let mut settings = Settings::load_from(&path);
+    assert!(settings.default_journal_preset.is_none());
+    assert!(settings.default_color_theme.is_none());
+    let mut imported = Preset::Nature.style();
+    imported.name = "Lab".into();
+    settings.default_journal_preset = Some(JournalPresetDefault::Custom(imported.name.clone()));
+    settings.custom_journal_styles.push(imported);
+    settings.default_style_file = Some("style-lab.reshiki-style".into());
+    settings.last_drawing_style = Some(Preset::Rsc.style());
+    settings.default_color_theme = Some(ColorThemeDefault::Builtin(ColorTheme::Jmol));
+    settings.last_color_theme = Some(ColorThemeDefault::Library {
+        id: "soft-jmol".into(),
+        name: "Soft Jmol".into(),
+    });
+    settings.save_to(&path).unwrap();
+    assert!(Settings::load_from(&path) == settings);
+
+    settings.custom_journal_styles[0].bond_length_pt = -1.;
+    settings.save_to(&path).unwrap();
+    let loaded = Settings::load_from(&path);
+    // The style library skips it, without losing what the file holds.
+    assert_eq!(loaded.custom_journal_styles, settings.custom_journal_styles);
+    assert_eq!(
+        loaded.default_journal_preset,
+        settings.default_journal_preset
+    );
+    assert_eq!(loaded.last_drawing_style, settings.last_drawing_style);
+    assert_eq!(loaded.mode, Mode::Dark);
+}
+
+#[test]
+fn keyboard_drawing_starts_on_and_its_preference_survives_reload() {
+    assert!(Settings::default().keyboard_drawing);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    std::fs::write(&path, r#"{"mode":"dark"}"#).unwrap();
+    let mut settings = Settings::load_from(&path);
+    assert!(settings.keyboard_drawing);
+    settings.keyboard_drawing = false;
+    settings.save_to(&path).unwrap();
+    assert!(!Settings::load_from(&path).keyboard_drawing);
+}
+
+#[test]
 fn molecular_weight_precision_defaults_to_three_decimals_and_survives_reload() {
     assert!(!Settings::default().two_decimal_weight);
     let dir = tempfile::tempdir().unwrap();
@@ -351,5 +400,53 @@ fn chemdraw_format_defaults_to_cdxml_and_survives_reload() {
     assert_eq!(
         Settings::load_from(&path).chemdraw_format,
         ChemDrawFormat::Cdx
+    );
+}
+
+#[test]
+fn dative_arrows_defaults_to_solid_line_and_survives_reload() {
+    assert!(!Settings::default().dative_arrows);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    // Settings from before the preference existed default to solid lines.
+    std::fs::write(&path, r#"{"mode":"dark","smart_guides":false}"#).unwrap();
+    let mut settings = Settings::load_from(&path);
+    assert!(!settings.dative_arrows);
+    assert_eq!(settings.mode, Mode::Dark);
+    assert!(!settings.smart_guides);
+    for arrows in [true, false] {
+        settings.dative_arrows = arrows;
+        settings.save_to(&path).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["dative_arrows"], arrows);
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.dative_arrows, arrows);
+        assert_eq!(loaded.mode, Mode::Dark);
+        assert!(!loaded.smart_guides);
+    }
+}
+
+#[test]
+fn named_colors_survive_restart_and_an_older_settings_file_starts_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    std::fs::write(&path, "{}").unwrap();
+    let mut settings = Settings::load_from(&path);
+    assert!(settings.saved_colors.is_empty());
+    settings.saved_colors = vec![
+        SavedColor {
+            name: "配位子".into(),
+            rgb: [18, 95, 139],
+        },
+        SavedColor {
+            name: "Metal".into(),
+            rgb: [0, 0, 0],
+        },
+    ];
+    settings.save_to(&path).unwrap();
+    assert_eq!(
+        Settings::load_from(&path).saved_colors,
+        settings.saved_colors
     );
 }

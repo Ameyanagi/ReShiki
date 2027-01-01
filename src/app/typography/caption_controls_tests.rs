@@ -8,6 +8,7 @@ fn selected_caption() -> App {
     app.tab.doc = Document::default();
     app.tab.doc.annotations = vec![
         Annotation {
+            background: None,
             angle: 0.,
             id: 1,
             position: Point::new(20., 30.),
@@ -19,6 +20,7 @@ fn selected_caption() -> App {
             },
         },
         Annotation {
+            background: None,
             angle: 0.,
             id: 2,
             position: Point::new(200., 30.),
@@ -261,9 +263,20 @@ mod rendered {
     #[derive(Default)]
     struct Fields {
         spacing_label: Option<Rectangle>,
+        width_label: Option<Rectangle>,
         width: Option<Rectangle>,
         has_width_units: bool,
         select_width: bool,
+    }
+    impl Fields {
+        /// The wrap width input sits on the same row as its label; the
+        /// background section's padding, line, stroke and fill inputs are on
+        /// lower rows and must not be mistaken for it.
+        fn shares_label_row(&self, bounds: Rectangle) -> bool {
+            self.width_label.is_some_and(|label| {
+                bounds.y < label.y + label.height && label.y < bounds.y + bounds.height
+            })
+        }
     }
     impl Operation for Fields {
         fn traverse(&mut self, children: &mut dyn FnMut(&mut dyn Operation)) {
@@ -275,6 +288,7 @@ mod rendered {
             }
             if text == "Wrap width (pt)" {
                 self.has_width_units = true;
+                self.width_label = Some(bounds);
             }
         }
         fn text_input(
@@ -283,9 +297,12 @@ mod rendered {
             bounds: Rectangle,
             state: &mut dyn operation::TextInput,
         ) {
+            if !self.shares_label_row(bounds) {
+                return;
+            }
             assert!(
                 self.width.replace(bounds).is_none(),
-                "the caption panel has one width input"
+                "the wrap width row has one input"
             );
             if self.select_width {
                 state.select_all();
@@ -486,6 +503,7 @@ mod rendered {
 fn chemical_name_formatting_replaces_selected_annotation_spans_in_one_undo() {
     let mut app = selected_caption();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 3,
         position: Point::default(),

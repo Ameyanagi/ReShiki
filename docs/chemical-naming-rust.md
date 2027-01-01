@@ -133,9 +133,15 @@ Changing the selection returns to **Properties**. **Import** opens the Import ta
 
 ## Limits
 
-- Ambiguous names, unsupported stereo, relative or racemic
-  qualifiers, radicals, polymers and queries are rejected
-  with a reason. A rejected name leaves the drawing and Undo history unchanged.
+- Local naming supports one [AND or OR group](atom-labels.md#enhanced-stereo-groups)
+  covering all tetrahedral stereocentres of a molecule. Try `(rac)-lactic acid`
+  or `rel-(2R,3R)-3-chlorobutan-2-ol`. A verified name uses `rac-` for the
+  racemate or `rel-` for relative configuration. Renumbering the group or
+  inverting all its centres together preserves the assignment.
+- Mixed groups, partial assignments, unspecified or axial stereochemistry
+  within grouped structures, ambiguous names, radicals, polymers and queries
+  are rejected with a reason. A rejected name leaves the drawing and Undo
+  history unchanged.
 - Local name input accepts salts and mixtures. All components are verified,
   previewed left to right without overlap and inserted as separate fragments.
   Components with positive net charge come first; other relative order is

@@ -799,16 +799,7 @@ fn assert_stable_stereo(document: &Document) -> anyhow::Result<()> {
     let exported = molfile::write_document(document)?;
     let reimported = molfile::read(&exported)?.molecule;
     assert_eq!(axes(&reimported)?, expected_axes);
-    // The drawing reads an axis wedge at a ring amide N as a centre and MOL
-    // does not, as on main. Every other centre must survive MOL.
-    let mut carbon_centers = expected_centers;
-    carbon_centers.retain(|id, _| {
-        document
-            .atoms
-            .iter()
-            .any(|atom| atom.id == *id && atom.element != "N")
-    });
-    assert_eq!(tetrahedral_codes(&reimported)?, carbon_centers);
+    assert_eq!(tetrahedral_codes(&reimported)?, expected_centers);
     Ok(())
 }
 
@@ -909,18 +900,20 @@ async fn coupled_axes_import_warns_exactly_for_missing_stereo() -> anyhow::Resul
     let read = read_wedges(&document)?;
     let actual_axes = axes(&read)?;
     let actual_centers = centers(&read);
+    // #1150: an axis wedge at the ring amide N must not invent an S centre.
+    assert_eq!(actual_centers, source_centers);
+    assert!(!actual_axes.is_empty(), "Lost all axis wedges");
+    assert!(
+        document
+            .atoms
+            .iter()
+            .filter(|atom| atom.element == "N")
+            .all(|atom| atom.stereo.is_none() && atom.cip_label.is_none())
+    );
     for axis in &actual_axes {
         assert!(
             expected_axes.contains(axis),
             "Invented or reversed axis {axis:?}"
-        );
-    }
-    for (id, tag) in &source_centers {
-        assert!(
-            actual_centers
-                .iter()
-                .all(|(actual, actual_tag)| actual != id || actual_tag == tag),
-            "Reversed centre {id}"
         );
     }
     let mut expected_warnings = Vec::new();
@@ -931,18 +924,19 @@ async fn coupled_axes_import_warns_exactly_for_missing_stereo() -> anyhow::Resul
             expected_warnings.push(format!("The wedges in this layout cannot show the atropisomer axis {a}–{b}; ReShiki drew the structure without that axis"));
         }
     }
-    for (id, _) in &source_centers {
-        if !actual_centers.iter().any(|(actual, _)| actual == id) {
-            let atom = chemistry::stereo_lint::atom_name(&document, *id);
-            expected_warnings.push(format!("The wedges in this layout cannot show the stereocentre {atom}; ReShiki drew the structure without it"));
-        }
-    }
     assert_eq!(response.warnings, expected_warnings);
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     assert!(!response.warnings.is_empty());
     assert_stable_stereo(&document)?;
     // Initial analysis, subsequent analysis and export use the same stereo.
     let analysis = response.analysis.unwrap();
+    assert!(!analysis.smiles.contains("[N@"), "{}", analysis.smiles);
+    assert!(analysis.smiles.contains("[C@"), "{}", analysis.smiles);
+    let block = molfile::write_document(&document)?;
+    let (opened, _, _) = molfile::read(&block)?.display_document()?;
+    let reopened = molecular::prepare(&opened)?;
+    assert_eq!(tetrahedral_codes(&reopened)?, tetrahedral_codes(&read)?);
+    assert_eq!(axes(&reopened)?, actual_axes);
     let engine = if std::env::var_os("RESHIKI_INCHI_HELPER").is_some() {
         crate::engine::LocalEngine::default()
     } else {

@@ -7,18 +7,20 @@
 //! sanitizes and perceives stereo. `read` also handles CX extensions and names.
 mod atom;
 mod chirality;
+mod coordination;
+pub use coordination::{Configuration, drawing_stereo_supported};
 mod prepare;
 pub mod stereo;
 pub mod symbols;
 pub mod traversal;
 pub mod write;
-pub use prepare::{Prepared, prepare};
+pub use prepare::{Prepared, prepare, prepare_with_order};
 mod read;
 pub use read::reaction_part;
 pub use read::reaction_part_partial;
 pub use read::{
-    Configuration, Dropped, Imported, InputAtom, parse_input_for_import, read,
-    read_dropping_flagged_ez, read_partial,
+    Dropped, Imported, InputAtom, parse_input_for_import, read, read_dropping_flagged_ez,
+    read_partial,
 };
 
 #[cfg(test)]

@@ -179,7 +179,11 @@ async fn image_only_copy_has_no_chemical_text_and_retains_picture_formats() {
     assert!(outcome.image_only);
     let mut expected = vec!["com.adobe.pdf"];
     expected.extend(CDX_TYPES);
-    expected.extend(["public.png", "public.svg-image", NATIVE]);
+    expected.extend(["public.png", "public.svg-image"]);
+    if cfg!(windows) {
+        expected.push("image/emf");
+    }
+    expected.push(NATIVE);
     assert_eq!(
         representations
             .iter()
@@ -198,6 +202,17 @@ async fn image_only_copy_has_no_chemical_text_and_retains_picture_formats() {
     .unwrap();
     assert_eq!(drawing.all_ids(), rings(false).all_ids());
     assert!(drawing.graphics.is_empty());
+    if cfg!(windows) {
+        let emf = representations
+            .iter()
+            .find(|r| r.kind == "image/emf")
+            .unwrap()
+            .bytes()
+            .unwrap();
+        crate::pictures::emf_dimensions(&emf).unwrap();
+        let restored = payload::read(&emf).unwrap().unwrap();
+        assert_eq!(restored, drawing);
+    }
 }
 
 #[tokio::test]
@@ -366,7 +381,7 @@ async fn editable_equipment_credits_survive_but_private_theme_metadata_stays_out
             for item in items.iter().filter(|i| {
                 matches!(
                     i.kind.as_str(),
-                    "public.png" | "public.svg-image" | "com.adobe.pdf"
+                    "public.png" | "public.svg-image" | "com.adobe.pdf" | "image/emf"
                 )
             }) {
                 check(payload::read(&item.bytes().unwrap()).unwrap().unwrap());
@@ -390,12 +405,18 @@ async fn editable_equipment_credits_survive_but_private_theme_metadata_stays_out
     assert!(!outcome.embedded);
     assert_eq!(
         items.len(),
-        if cfg!(target_arch = "wasm32") { 2 } else { 3 }
+        if cfg!(target_arch = "wasm32") {
+            2
+        } else if cfg!(windows) {
+            4
+        } else {
+            3
+        }
     );
     for item in &items {
         assert!(matches!(
             item.kind.as_str(),
-            "public.png" | "public.svg-image" | "com.adobe.pdf"
+            "public.png" | "public.svg-image" | "com.adobe.pdf" | "image/emf"
         ));
         let bytes = item.bytes().unwrap();
         assert!(payload::read(&bytes).is_none());

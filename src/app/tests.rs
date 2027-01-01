@@ -114,19 +114,23 @@ fn idle_windows_stop_polling_and_pending_work_restarts_timers() -> Result<(), St
     app.tab.busy = false;
     let idle = subscriptions(&app);
     // Window close and keyboard/mouse events are always subscribed.
-    // macOS adds Finder events; macOS/Windows add the native accessibility
-    // action receiver and window/input events; Linux adds window-open
-    // events for clipboard initialization. Windows/Linux add desktop launch
-    // requests. Agent attach requests arrive on one app-lifetime receiver,
-    // which waits without polling. These streams do not poll.
-    let event_streams = 3
-        + usize::from(cfg!(target_os = "macos"))
+    // macOS adds Finder events and menu bar actions; macOS/Windows add the
+    // native accessibility action receiver and window/input events; Linux adds
+    // window-open events for clipboard initialization. Windows/Linux add
+    // desktop launch requests. Agent attach requests, which ReShiki Lite does
+    // not take, arrive on one app-lifetime receiver. These streams do not poll.
+    let event_streams = 2
+        + usize::from(!crate::branding::LITE)
+        + 2 * usize::from(cfg!(target_os = "macos"))
         + 2 * usize::from(cfg!(any(target_os = "macos", windows)))
         + usize::from(cfg!(target_os = "linux"))
         + usize::from(cfg!(any(windows, target_os = "linux")));
     assert_eq!(idle, event_streams);
     app.assistant.busy = true;
-    assert_eq!(subscriptions(&app), idle + 1);
+    assert_eq!(
+        subscriptions(&app),
+        idle + usize::from(!crate::branding::LITE)
+    );
     app.assistant.busy = false;
     app.tab.labels_dirty = true;
     assert_eq!(subscriptions(&app), idle); // Labels use a task, not a polling timer.
@@ -307,6 +311,7 @@ fn cleanup_with_only_a_caption_selected_changes_nothing() {
     app.tab.doc.add_bond(a, b, 1, "plain");
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(0., 60.),
@@ -1296,6 +1301,7 @@ fn library_authoring_is_independent_of_drawing_history_and_repeat_placement_keep
     assert_eq!(app.templates.library.templates[0].anchor, Anchor::Atom(b));
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(0., 60.),
@@ -1449,6 +1455,7 @@ fn palette_keeps_text_range_formatting_and_recolors_graphics_only_in_all_scope()
     let (mut app, _) = App::new();
     app.tab.doc = Document::default();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Point::default(),
@@ -1517,6 +1524,7 @@ fn palette_scopes_recolor_selected_bonds_and_objects_in_one_undo() {
         Default::default(),
     ));
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 5,
         position: Point::new(0., 120.),
@@ -1701,6 +1709,356 @@ fn matching_dative_click_swaps_direction_like_reverse_bonds_in_one_undo_step() {
     assert!(!reversed.error, "{}", reversed.status);
     assert_eq!(reversed.tab.doc.bonds, clicked.bonds);
     assert_eq!(reversed.tab.doc, clicked);
+}
+
+#[test]
+fn a_cp_ring_line_is_edited_as_one_contact() {
+    use reshiki::bonds::BondPreset;
+    use reshiki::scene::ring_contacts;
+    use reshiki::typography::StyleChange;
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::default();
+    let doc = &mut app.tab.doc;
+    let (fe, ring) = crate::canvas::add_cp_ring(doc, Point::default());
+    let original = doc.clone();
+    let line = Point::new(0., 85.);
+    let contacts = |app: &App| ring_contacts(&app.tab.doc, ring[0], fe);
+    assert!(contacts(&app).is_some());
+    // Styles without a meaning here leave the line and explain it.
+    for tool in [
+        Tool::Bond(2),
+        Tool::Bond(3),
+        Tool::Wedge,
+        Tool::StyledBond(BondPreset::Bold),
+    ] {
+        app.tool = tool;
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        assert_eq!(app.tab.doc.bonds, original.bonds, "{tool:?}");
+        assert!(!app.error && app.status.contains("five contacts"));
+    }
+    // Matching clicks never swap ring and metal.
+    for tool in [Tool::Bond(1), Tool::StyledBond(BondPreset::Dative)] {
+        app.tool = tool;
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        assert_eq!(app.tab.doc.bonds, original.bonds, "{tool:?}");
+    }
+    assert!(!app.tab.history.can_undo());
+    app.tool = Tool::StyledBond(BondPreset::Dashed);
+    for _ in 0..2 {
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        let bonds = contacts(&app).unwrap();
+        assert!(bonds.iter().all(|&i| {
+            let bond = &app.tab.doc.bonds[i];
+            bond.display == "dashed" && bond.is_dative() && bond.b == fe
+        }));
+    }
+    let _ = app.update(Message::BondColor("#205091".into()));
+    let _ = app.update(Message::ApplyBondColor);
+    let blue = reshiki::palette::Color::Custom([0x20, 0x50, 0x91]);
+    assert!(app.tab.doc.bonds[contacts(&app).unwrap()[4]].color == blue);
+    let red = reshiki::palette::Color::Custom([200, 20, 20]);
+    let _ = app.update(Message::TextStyle(StyleChange::Color(red)));
+    assert!(contacts(&app).is_some());
+    let _ = app.update(Message::BondDepth(true));
+    assert!(contacts(&app).is_some());
+    let _ = app.update(Message::ReverseBonds);
+    let bond = &app.tab.doc.bonds[contacts(&app).unwrap()[4]];
+    assert!(bond.color == red && bond.z_order > 0);
+    // A larger selection still edits the whole line.
+    let other = app.tab.doc.add_atom("Cl", Point::new(0., 200.));
+    app.tab.doc.add_bond(other, fe, 5, "plain");
+    app.set_selection(vec![ring[0], fe, other]);
+    for preset in [BondPreset::Dashed, BondPreset::SolidDative] {
+        let _ = app.update(Message::ApplyBondPreset(preset));
+        let bonds = contacts(&app).unwrap();
+        for bond in bonds.into_iter().map(|i| &app.tab.doc.bonds[i]) {
+            assert_eq!(BondPreset::of(bond), Some(preset));
+        }
+    }
+    let _ = app.update(Message::ApplyBondColor);
+    assert!(contacts(&app).is_some());
+    let _ = app.update(Message::BondDepth(false));
+    assert!(contacts(&app).is_some());
+    app.tab.doc.delete(&[other]);
+    app.set_selection(vec![]);
+    app.tool = Tool::StyledBond(BondPreset::Dashed);
+    let _ = app.update(Message::Canvas(Edit::Click(line)));
+    assert!(app.selected_bond().is_some());
+    let _ = app.update(Message::Shortcut(shortcuts::Action::DeleteKey));
+    assert_eq!((app.tab.doc.bonds.len(), app.tab.doc.atoms.len()), (5, 6));
+    while app.tab.history.can_undo() {
+        let _ = app.update(Message::Undo);
+    }
+    assert_eq!(app.tab.doc.bonds, original.bonds);
+}
+
+#[test]
+fn an_alkene_centroid_line_is_edited_as_one_contact() {
+    use reshiki::bonds::BondPreset;
+    use reshiki::scene::{ring_contacts, ring_line_atoms};
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::default();
+    let pt = app.tab.doc.add_atom("Pt", Point::new(0., 84.));
+    let c1 = app.tab.doc.add_atom("C", Point::new(-21., 0.));
+    let c2 = app.tab.doc.add_atom("C", Point::new(21., 0.));
+    app.tab.doc.add_bond(c1, c2, 2, "plain");
+    app.tab.doc.add_bond(c1, pt, 5, "plain");
+    app.tab.doc.add_bond(c2, pt, 5, "plain");
+    let original = app.tab.doc.clone();
+    let line = Point::new(0., 42.);
+    let contacts = |app: &App| ring_contacts(&app.tab.doc, c1, pt);
+    assert_eq!(contacts(&app).map(|bonds| bonds.len()), Some(2));
+    // Selecting the centroid line expands to both C=C carbons and the metal,
+    // and targets both donor contacts without including the C=C bond itself.
+    let _ = app.update(Message::Canvas(Edit::SelectBond(c1, pt, line)));
+    assert!(app.selected_bond().is_some());
+    assert_eq!(app.selected_bonds().len(), 2);
+    let expanded = ring_line_atoms(&app.tab.doc, &app.tab.selected).unwrap();
+    assert_eq!(expanded.len(), 3);
+    assert!([c1, c2, pt].into_iter().all(|id| expanded.contains(&id)));
+    // Unsupported styles leave both contacts intact and explain it for both contacts.
+    for tool in [
+        Tool::Bond(2),
+        Tool::Bond(3),
+        Tool::Wedge,
+        Tool::StyledBond(BondPreset::Bold),
+    ] {
+        app.status.clear();
+        app.tool = tool;
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        assert_eq!(app.tab.doc.bonds, original.bonds, "{tool:?}");
+        assert!(app.selected_bond().is_some(), "{tool:?}");
+        assert!(
+            !app.error && app.status.contains("both contacts"),
+            "{tool:?}: {}",
+            app.status
+        );
+    }
+    app.status.clear();
+    let _ = app.update(Message::SetBondDative(false));
+    assert_eq!(app.tab.doc.bonds, original.bonds);
+    assert!(
+        !app.error && app.status.contains("both contacts"),
+        "{}",
+        app.status
+    );
+    // Matching clicks keep donation toward the metal without pushing undo entries.
+    for tool in [Tool::Bond(1), Tool::StyledBond(BondPreset::Dative)] {
+        app.tool = tool;
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        assert_eq!(app.tab.doc.bonds, original.bonds, "{tool:?}");
+    }
+    assert!(!app.tab.history.can_undo());
+    // Supported styles, color, depth and reverse treat both contacts as one line.
+    app.tool = Tool::StyledBond(BondPreset::Dashed);
+    let _ = app.update(Message::Canvas(Edit::Click(line)));
+    let bonds = contacts(&app).unwrap();
+    assert_eq!(bonds.len(), 2);
+    assert!(bonds.iter().all(|&i| {
+        let bond = &app.tab.doc.bonds[i];
+        bond.display == "dashed" && bond.is_dative() && bond.b == pt
+    }));
+    let _ = app.update(Message::BondColor("#205091".into()));
+    let _ = app.update(Message::ApplyBondColor);
+    let blue = reshiki::palette::Color::Custom([0x20, 0x50, 0x91]);
+    assert!(
+        contacts(&app)
+            .unwrap()
+            .into_iter()
+            .all(|i| app.tab.doc.bonds[i].color == blue)
+    );
+    let _ = app.update(Message::BondDepth(true));
+    assert!(
+        contacts(&app)
+            .unwrap()
+            .into_iter()
+            .all(|i| app.tab.doc.bonds[i].z_order > 0)
+    );
+    let _ = app.update(Message::ReverseBonds);
+    assert!(
+        contacts(&app)
+            .unwrap()
+            .into_iter()
+            .all(|i| app.tab.doc.bonds[i].b == pt)
+    );
+    // A larger selection containing one donor and the metal still edits both contacts.
+    let cl = app.tab.doc.add_atom("Cl", Point::new(0., 140.));
+    app.tab.doc.add_bond(cl, pt, 5, "plain");
+    app.set_selection(vec![c1, pt, cl]);
+    for preset in [BondPreset::SolidDative, BondPreset::Dashed] {
+        let _ = app.update(Message::ApplyBondPreset(preset));
+        let bonds = contacts(&app).unwrap();
+        assert_eq!(bonds.len(), 2);
+        for bond in bonds.into_iter().map(|i| &app.tab.doc.bonds[i]) {
+            assert_eq!(BondPreset::of(bond), Some(preset));
+        }
+    }
+    let _ = app.update(Message::ApplyBondPreset(BondPreset::Wedge));
+    let bonds = contacts(&app).unwrap();
+    assert_eq!(bonds.len(), 2);
+    for bond in bonds.into_iter().map(|i| &app.tab.doc.bonds[i]) {
+        assert_eq!(BondPreset::of(bond), Some(BondPreset::Dashed));
+    }
+    // Deleting the picked line removes both contacts and keeps C=C and the metal.
+    app.tab.doc.delete(&[cl]);
+    app.set_selection(vec![]);
+    app.tool = Tool::StyledBond(BondPreset::Dashed);
+    let _ = app.update(Message::Canvas(Edit::Click(line)));
+    assert!(app.selected_bond().is_some());
+    let _ = app.update(Message::Shortcut(shortcuts::Action::DeleteKey));
+    assert_eq!((app.tab.doc.bonds.len(), app.tab.doc.atoms.len()), (1, 3));
+    assert!(app.tab.doc.atom(c1).is_some());
+    assert!(app.tab.doc.atom(c2).is_some());
+    assert!(app.tab.doc.atom(pt).is_some());
+    assert_eq!(
+        app.tab.doc.bond_between(c1, c2).map(|(_, b)| b.order),
+        Some(2)
+    );
+    assert!(contacts(&app).is_none());
+    let _ = app.update(Message::Undo);
+    assert_eq!(contacts(&app).map(|bonds| bonds.len()), Some(2));
+    while app.tab.history.can_undo() {
+        let _ = app.update(Message::Undo);
+    }
+    assert_eq!(app.tab.doc.bonds, original.bonds);
+}
+
+#[test]
+fn allyl_diene_and_arene_centroid_lines_are_edited_and_erased_as_one_contact() {
+    use reshiki::bonds::BondPreset;
+    use reshiki::scene::{ring_contacts, ring_line_atoms};
+
+    for (expected_contacts, phrase, ligand_bonds) in [
+        (3usize, "all three contacts", 2usize),
+        (4usize, "all four contacts", 3usize),
+        (6usize, "all six contacts", 6usize),
+        (8usize, "all 8 contacts", 8usize),
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.doc = Document::default();
+        let (metal, donors, line) = match expected_contacts {
+            3 => {
+                let pd = app.tab.doc.add_atom("Pd", Point::new(0., 90.));
+                let c: Vec<u64> = [
+                    Point::new(-42., 15.),
+                    Point::new(0., 0.),
+                    Point::new(42., 15.),
+                ]
+                .into_iter()
+                .map(|p| app.tab.doc.add_atom("C", p))
+                .collect();
+                app.tab.doc.atom_mut(c[0]).unwrap().charge = -1;
+                app.tab.doc.add_bond(c[0], c[1], 1, "plain");
+                app.tab.doc.add_bond(c[1], c[2], 2, "plain");
+                for &donor in &c {
+                    app.tab.doc.add_bond(donor, pd, 5, "plain");
+                }
+                (pd, c, Point::new(0., 55.))
+            }
+            4 => {
+                let fe = app.tab.doc.add_atom("Fe", Point::new(0., 90.));
+                let c: Vec<u64> = [
+                    Point::new(-60., 20.),
+                    Point::new(-20., 0.),
+                    Point::new(20., 0.),
+                    Point::new(60., 20.),
+                ]
+                .into_iter()
+                .map(|p| app.tab.doc.add_atom("C", p))
+                .collect();
+                for (i, order) in [(0, 2), (1, 1), (2, 2)] {
+                    app.tab.doc.add_bond(c[i], c[i + 1], order, "plain");
+                }
+                for &donor in &c {
+                    app.tab.doc.add_bond(donor, fe, 5, "plain");
+                }
+                (fe, c, Point::new(0., 50.))
+            }
+            n => {
+                let cr = app.tab.doc.add_atom("Cr", Point::new(0., 120.));
+                let ring: Vec<u64> = (0..n)
+                    .map(|i| {
+                        let (s, c) = (std::f32::consts::TAU * i as f32 / n as f32).sin_cos();
+                        app.tab.doc.add_atom("C", Point::new(60. * c, 40. * s))
+                    })
+                    .collect();
+                for i in 0..n {
+                    app.tab.doc.add_bond(
+                        ring[i],
+                        ring[(i + 1) % n],
+                        if i % 2 == 0 { 2 } else { 1 },
+                        "plain",
+                    );
+                    app.tab.doc.add_bond(ring[i], cr, 5, "plain");
+                }
+                (cr, ring, Point::new(0., 85.))
+            }
+        };
+        let original = app.tab.doc.clone();
+        let contacts = |app: &App| ring_contacts(&app.tab.doc, donors[0], metal);
+
+        // Grouping and picking attach all contacts without including ligand bonds.
+        assert_eq!(contacts(&app).map(|b| b.len()), Some(expected_contacts));
+        let _ = app.update(Message::Canvas(Edit::SelectBond(donors[0], metal, line)));
+        assert!(app.selected_bond().is_some());
+        assert_eq!(app.selected_bonds().len(), expected_contacts);
+        let expanded = ring_line_atoms(&app.tab.doc, &app.tab.selected).unwrap();
+        assert_eq!(expanded.len(), expected_contacts + 1);
+        assert!(expanded.contains(&metal) && donors.iter().all(|id| expanded.contains(id)));
+
+        // Rejected tools leave all contacts intact and name the contact count.
+        app.status.clear();
+        app.tool = Tool::Bond(2);
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        assert_eq!(app.tab.doc.bonds, original.bonds);
+        assert!(
+            !app.error && app.status.contains(phrase),
+            "{expected_contacts}: {}",
+            app.status
+        );
+        app.status.clear();
+        let _ = app.update(Message::SetBondDative(false));
+        assert_eq!(app.tab.doc.bonds, original.bonds);
+        assert!(
+            !app.error && app.status.contains(phrase),
+            "{expected_contacts}: {}",
+            app.status
+        );
+        assert!(!app.tab.history.can_undo());
+
+        // A supported style updates every contact together and undoes cleanly.
+        app.tool = Tool::StyledBond(BondPreset::Dashed);
+        let _ = app.update(Message::Canvas(Edit::Click(line)));
+        let styled = contacts(&app).unwrap();
+        assert_eq!(styled.len(), expected_contacts);
+        assert!(styled.iter().all(|&i| {
+            let bond = &app.tab.doc.bonds[i];
+            bond.display == "dashed" && bond.is_dative() && bond.b == metal
+        }));
+
+        // Erasing across the centroid line removes all contacts without losing
+        // the ligand or metal, and Undo restores the contacts then the original.
+        app.tool = Tool::Erase;
+        let start = line.offset(-15., 0.);
+        let end = line.offset(15., 0.);
+        let _ = app.update(Message::Canvas(Edit::EraseStart(start)));
+        let _ = app.update(Message::Canvas(Edit::EraseTo(start, end)));
+        let _ = app.update(Message::Canvas(Edit::EraseEnd));
+        assert!(contacts(&app).is_none());
+        assert_eq!(
+            (app.tab.doc.bonds.len(), app.tab.doc.atoms.len()),
+            (ligand_bonds, expected_contacts + 1)
+        );
+        assert!(app.tab.doc.atom(metal).is_some());
+        assert!(donors.iter().all(|&id| app.tab.doc.atom(id).is_some()));
+
+        let _ = app.update(Message::Undo);
+        assert_eq!(contacts(&app).map(|b| b.len()), Some(expected_contacts));
+        while app.tab.history.can_undo() {
+            let _ = app.update(Message::Undo);
+        }
+        assert_eq!(app.tab.doc.bonds, original.bonds);
+    }
 }
 
 #[test]
@@ -2016,6 +2374,7 @@ fn partial_typography_edit_and_repeated_backspace_restore_with_undo() {
     use reshiki::typography::{StyleChange, TextFormat};
     let (mut app, _) = App::new();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Point::default(),
@@ -3061,6 +3420,7 @@ fn text_click_on_an_existing_label_selects_it_without_a_history_step() {
     let label = app.tab.doc.next_id();
     let position = Point::new(0., 60.);
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: label,
         position,

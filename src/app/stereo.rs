@@ -106,6 +106,9 @@ impl App {
             self.check_results = false;
         } else {
             self.tab.selected = units(&self.tab.stereo_notes);
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             self.tool = Tool::Select;
             self.sync_bonds();
         }
@@ -128,6 +131,9 @@ impl App {
                     self.reveal_if_clipped(lo, hi);
                 }
                 self.tab.selected = atoms.clone();
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 self.tab.pulse = Some((atoms, iced::time::Instant::now()));
                 self.tool = Tool::Select;
                 self.sync_bonds();
@@ -222,6 +228,9 @@ impl App {
             }
         }
         self.tab.selected = units(&notes);
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.changed(before);
         self.status = format!(
             "Reversed {} stereo bond{} · Check drawing again",

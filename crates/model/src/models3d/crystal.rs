@@ -419,13 +419,29 @@ pub fn analysis_notice(doc: &crate::document::Document) -> &'static str {
 /// Import notes of the models containing `ids`, or all models for an empty
 /// selection. Notes describe the source import, rather than chemistry errors.
 pub fn import_notes<'a>(doc: &'a crate::document::Document, ids: &[u64]) -> Vec<&'a str> {
+    import_notes_with(doc, ids, |index| {
+        doc.models
+            .get(index)
+            .is_some_and(|model| model.is_stale(doc))
+    })
+}
+
+/// Use the caller's per-document staleness cache when building the inspector.
+pub fn import_notes_with<'a>(
+    doc: &'a crate::document::Document,
+    ids: &[u64],
+    mut stale: impl FnMut(usize) -> bool,
+) -> Vec<&'a str> {
+    let selected = std::cell::LazyCell::new(|| ids.iter().copied().collect::<HashSet<_>>());
     let mut seen = HashSet::new();
     doc.models
         .iter()
-        .filter(|m| ids.is_empty() || ids.iter().any(|id| m.contains(*id)))
+        .enumerate()
+        .filter(|(_, m)| !m.notes.is_empty())
+        .filter(|(_, m)| ids.is_empty() || m.linked_atoms.iter().any(|id| selected.contains(id)))
         // An outdated model's notes describe a structure no longer drawn.
-        .filter(|m| !m.is_stale(doc))
-        .flat_map(|m| m.notes.iter().map(String::as_str))
+        .filter(|(index, _)| !stale(*index))
+        .flat_map(|(_, m)| m.notes.iter().map(String::as_str))
         .filter(|note| seen.insert(*note))
         .collect()
 }
@@ -440,6 +456,7 @@ pub fn composition(
     doc: &crate::document::Document,
     ids: &[u64],
 ) -> Result<crate::chemistry::Properties, String> {
+    let ids: HashSet<_> = ids.iter().copied().collect();
     let facts = doc
         .atoms
         .iter()

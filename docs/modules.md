@@ -21,7 +21,7 @@ explains how the crates and modules fit together.
 - `src/app.rs`
 - `src/app/abbreviations.rs`
 - `src/app/accessibility.rs`: Window lifecycle and a bounded, generation-checked native action queue.
-- `src/app/add_panel.rs`: Shared search for templates, chemical names and SMILES in the Add tab.
+- `src/app/add_panel.rs`: Search, save and import drawing templates in the Add tab.
 - `src/app/agent.rs`: Answers attached agents' requests on the UI thread.
 - `src/app/agent/view.rs`: The attached agent's status-bar pill, consent banner and access list.
 - `src/app/animation.rs`: Frame-by-frame playback and reaction-coordinate readouts.
@@ -32,7 +32,7 @@ explains how the crates and modules fit together.
 - `src/app/arrows/attachments.rs`: Two target clicks are one document edit; the source is tab-local UI state.
 - `src/app/assistant.rs`: The assistant
 - `src/app/assistant/attachments.rs`: Image attachments
-- `src/app/assistant/connection.rs`: Connecting to Codex and loading the account and model catalog, guarded by the request serial.
+- `src/app/assistant/connection.rs`: Connecting to Codex or a loopback local server and loading its model catalog, guarded by the request serial.
 - `src/app/assistant/drafts.rs`: Reviewing drafts
 - `src/app/assistant/image_viewer.rs`: The full-window viewer for an attached or sent image.
 - `src/app/assistant/menus.rs`: The composer's popup menus
@@ -58,13 +58,30 @@ explains how the crates and modules fit together.
 - `src/app/cleanup.rs`
 - `src/app/clipboard.rs`
 - `src/app/clipboard/latency_qa.rs`: Opt-in phase measurements; native recordings establish presented-frame timing.
+- `src/app/color_editor.rs`: Reusable native iced 0.14 color picker with perceptual OKLCH and RGB editing.
+- `src/app/color_editor/math.rs`: Perceptual color math, gamut bounds, contrast grading, and rasterizers for the native color editor.
+- `src/app/color_editor/view.rs`: Native iced 0.14 widgets and layout for the reusable color editor.
+- `src/app/color_pick.rs`: The style panels' eyedropper
 - `src/app/color_popover.rs`: Style bar menus
+- `src/app/color_popover/entry.rs`: The rich picker beside a panel's custom color field.
+- `src/app/color_popover/studio.rs`: The rich picker and color library of the color popover, and the picker for a custom background in Settings.
+- `src/app/color_swatches.rs`: The drawing owns its paint references and recent colors.
 - `src/app/command_palette.rs`: The command palette
 - `src/app/command_palette/catalog.rs`: The palette's commands
 - `src/app/command_palette/focus.rs`: F6 moves between the palette search and its live action buttons.
 - `src/app/compound_numbers.rs`: Compound numbering uses the normal caption transaction and text editor.
+- `src/app/compound_numbers/batch.rs`: Desktop batch numbering.
+- `src/app/compound_numbers/dialog.rs`: A drawing owns the captions.
+- `src/app/compound_numbers/files.rs`: A preview owns the exact changed copies.
+- `src/app/compound_numbers/office_objects.rs`: Resolve existing OLE and picture placements without following external links or modifying XML.
+- `src/app/compound_numbers/office_package.rs`: Edit only verified ReShiki drawings.
+- `src/app/compound_numbers/office_picture.rs`: Editable Office pictures and Word add-in previews.
+- `src/app/compound_numbers/office_record.rs`: Word add-in records as written by integrations/office/host-adapters/common.js.
+- `src/app/compound_numbers/office_storage.rs`: In-memory editing of ReShiki's OLE compound file.
+- `src/app/compound_numbers/office_word.rs`: Append immutable Word add-in records without reserializing Office markup.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
+- `src/app/context_menu/colors.rs`: Color commands for the clicked object, all in the style bar's color popover.
 - `src/app/cube.rs`: Open and place sampled surfaces on the models they describe.
 - `src/app/cycles.rs`: Catalytic cycles
 - `src/app/cycles/layout.rs`: Explicit cycle shapes and their dimensions in Properties.
@@ -93,14 +110,19 @@ explains how the crates and modules fit together.
 - `src/app/file_shortcuts.rs`
 - `src/app/files.rs`
 - `src/app/files/feedback.rs`: File results close to the drawing, with an action when the result can be used or retried.
+- `src/app/files/feedback/full.rs`: ReShiki Lite's handoff
 - `src/app/files/orca.rs`: Convert ORCA checkpoints privately, then open the existing Molden reader.
 - `src/app/files/performance.rs`
+- `src/app/files/watch.rs`: Follow the front native drawing on disk.
+- `src/app/files/watch/fingerprint.rs`: Compare files without reloading pictures, calculation arrays or the editor's session caches.
 - `src/app/frames_import.rs`: Choose the job or geometry to open from a calculation or a multi-frame file.
 - `src/app/gates.rs`: Modal gates that run before message dispatch.
 - `src/app/generic.rs`: Finite expansion creates a new drawing; the source and its history stay intact.
 - `src/app/gif_export.rs`: Desktop export for molecular previews and placed figures.
 - `src/app/gif_export/encode.rs`
 - `src/app/gif_export/frame_cache.rs`: Keep finished frames through their last use in holds and reverse passes.
+- `src/app/gif_export/model.rs`: One molecular model, painted through the same SVG renderer as its thumbnail.
+- `src/app/gif_export/model_panel.rs`: Options and a live preview for animating one molecular model.
 - `src/app/gif_export/mp4.rs`: Safe, cancellable MP4 export with atomic destination replacement.
 - `src/app/gif_export/multi.rs`: Synchronized orbital panels and separate-file animation jobs.
 - `src/app/gif_export/nv12.rs`: Pixel layout and color conversion shared by the native H.264 encoders.
@@ -108,6 +130,7 @@ explains how the crates and modules fit together.
 - `src/app/gif_export/orbital_raster.rs`: Labeled orbital panels sharing one synchronized raster animation frame.
 - `src/app/gif_export/placed.rs`: Options, timing and rendering for a placed reaction-path export.
 - `src/app/gif_export/publication.rs`: Staged animation files and publication after the window accepts a completed job.
+- `src/app/gif_export/stills.rs`: Full-size, straight-alpha PNG frames, encoded one at a time.
 - `src/app/github.rs`: GitHub in the editor
 - `src/app/github/account.rs`: The sign-in dialog
 - `src/app/github/compare.rs`: Two versions of a drawing side by side, with what changed marked by kind
@@ -121,12 +144,14 @@ explains how the crates and modules fit together.
 - `src/app/graphics/heads.rs`
 - `src/app/graphics/path.rs`: Contextual pen authoring and node edits.
 - `src/app/graphics/path_cleanup.rs`: Selection-wide path commands share one document transaction with curved arrows.
+- `src/app/graphics/style_controls.rs`: The graphic pane's style rows as one reusable widget set
 - `src/app/help.rs`: The Keys filter
 - `src/app/help/examples.rs`: Before/after drawings for Help, made by running the shortcut's own edit on a small fixture, so the preview cannot drift from the behavior.
 - `src/app/help/registry.rs`: The one list of shortcuts that Help searches and shows.
 - `src/app/help/search.rs`: Fuzzy ranking over the shortcut registry and the command palette.
 - `src/app/history.rs`: Undo and redo of drawing history.
 - `src/app/host.rs`: Requests from the page that hosts the browser editor; see web.rs.
+- `src/app/host_tabs.rs`: Which tab the browser host means.
 - `src/app/hover_qa.rs`: Opt-in real-widget evidence for the exact large-gallery pointer report.
 - `src/app/icon_browser.rs`: The Icons tool
 - `src/app/icons.rs`
@@ -141,17 +166,23 @@ explains how the crates and modules fit together.
 - `src/app/inspector.rs`: Selection-focused properties and task-based export controls.
 - `src/app/inspector/context.rs`: Properties follows the selection; an idle canvas shows drawing settings, while a drawing tool shows the same defaults as its context row.
 - `src/app/inspector/identity.rs`: One-click molecular identity, using the Properties analysis and naming caches.
+- `src/app/inspector/isotope_envelope.rs`: Inspect an intact molecule or the last MS Scissors result for this drawing.
+- `src/app/inspector/isotope_envelope/figure.rs`: Editable isotope results.
+- `src/app/inspector/isotope_envelope/insert.rs`: Insert a snapshot as ordinary drawing objects in one document edit.
 - `src/app/inspector_pages.rs`: Chemical names and Assistant are pages within the ordinary inspector tabs.
 - `src/app/ir_figure.rs`: Properties for an infrared figure placed as a group of drawing objects.
 - `src/app/ir_figure/view.rs`: Properties for a placed IR figure; every edit applies as it is made.
 - `src/app/joining.rs`
+- `src/app/key_object.rs`: "Align to key object"
 - `src/app/keyboard_drawing.rs`: Application routing for the pointer-independent drawing hotspot.
 - `src/app/label_refresh.rs`: A single label calculation in flight, with exact snapshot identity checks.
 - `src/app/linked_properties.rs`: Property captions shown from the Properties panel pins and the right-click "Show properties" menu.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
+- `src/app/macos_menu.rs`: Native macOS menu bar specification, action dispatch, and event subscription.
 - `src/app/mlip.rs`: Machine Learning Potential (OrbMol / Orb-v3) management for Settings
 - `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
+- `src/app/models3d/polyhedra.rs`: Coordination polyhedra choices for a crystal's 3D model (#1227).
 - `src/app/models3d/refine.rs`: Drive a starting-geometry refinement and keep its progress attached to the model job.
 - `src/app/models3d/selection.rs`: A linked model frame can be selected independently of its source drawing.
 - `src/app/models3d/thumbnail.rs`: Prepared ball-and-stick thumbnails using the paper's model renderer.
@@ -183,12 +214,15 @@ explains how the crates and modules fit together.
 - `src/app/office.rs`: An Office save target belongs to its document tab, not to the whole window.
 - `src/app/optimization.rs`: Detached, single-flight 3D optimization sessions.
 - `src/app/optimization/bench.rs`: Opt-in comparison of the production live-relaxation schedule and fixed-20 requests, using the packaged geometry worker and identical seeded starts.
+- `src/app/optimization/coordination.rs`: Per-center UFF coordination choices for Relaxed 3D previews.
 - `src/app/pages.rs`
 - `src/app/palettes.rs`: Compact visual flyouts for toolbar families.
 - `src/app/performance.rs`: Opt-in, release-mode timings of editing work on the event-loop thread.
 - `src/app/performance/equipment.rs`: Opt-in comparison of repeated equipment views with cold and retained tile drawings.
 - `src/app/performance/hover.rs`: Hover profiling through the application update and the real widget renderer.
 - `src/app/performance/redraw.rs`: Redraw and memory workloads
+- `src/app/phone.rs`: The browser editor on a phone
+- `src/app/phone/swipe.rs`: A list of buttons one finger can scroll.
 - `src/app/pictures.rs`: Asynchronous picture replacement and selection-aware size controls.
 - `src/app/piece_libraries.rs`: Equipment libraries in the Equipment browser
 - `src/app/piece_libraries/loading.rs`: One scan per folder at a time, with at most the newest refresh waiting.
@@ -202,6 +236,8 @@ explains how the crates and modules fit together.
 - `src/app/qc_export.rs`: Export input for Gaussian, ORCA and GAMESS
 - `src/app/reaction_mapping.rs`: The reaction inspector edits chemical map numbers and reviews detached fits.
 - `src/app/reactions.rs`
+- `src/app/reactions/notebook.rs`: The reaction notebook of the drawing in front (#1325)
+- `src/app/reactions/notebook/view.rs`: Compact accessible rows for a read reaction notebook (#1325).
 - `src/app/recovery_capture.rs`: Opt-in real-renderer recovery fixtures, also runnable on the unmodified base.
 - `src/app/recovery_manager.rs`: Review abandoned drawings before restoring or discarding them.
 - `src/app/recovery_manager/view.rs`
@@ -215,45 +251,75 @@ explains how the crates and modules fit together.
 - `src/app/startup.rs`
 - `src/app/status_style.rs`: Journal dimensions and color theme share one status-bar chooser.
 - `src/app/stereo.rs`: Advisory drawing checks and explicit, undoable stereobond fixes.
+- `src/app/studio3d/analyze.rs`: Molecular & steric descriptors (vdW area/volume, ovality, Rg, Sterimol L/B1/B5, Cavallo buried volume %V_bur), Kabsch structure overlay, trajectory/MD analysis (geometry time series, RDF/coordination number, MSD/diffusion, H-bonds), and animated GIF / PNG sequence export.
+- `src/app/studio3d/buried.rs`: Atom membership shared by buried volume and solid angle.
 - `src/app/studio3d/cif.rs`: Choose a CIF block before expanding its symmetry or extracting a molecule.
+- `src/app/studio3d/cluster.rs`: Session clipboard, slab placement preview and camera-independent rigid edits.
 - `src/app/studio3d/compute.rs`: Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
 - `src/app/studio3d/compute/chart.rs`: Energy and force charts for Studio calculation trajectories.
 - `src/app/studio3d/compute/constrained.rs`: Studio adapter for Wilson-B/SHAKE relaxations on atomic-unit potentials.
 - `src/app/studio3d/compute/local.rs`: Harmonic bonds and short-range repulsion for the Local Preview engine.
 - `src/app/studio3d/compute/worker.rs`: External MLIP worker requests, process lifetime and trajectory validation.
 - `src/app/studio3d/editing.rs`: Coordinate editing, placement tools and viewport gestures for the active Studio tab.
+- `src/app/studio3d/ensemble.rs`: Native 3D Studio Conformer Search (torsion sampling + native optimization + Kabsch RMSD deduplication + Boltzmann ensemble ranking) and Climbing-Image Nudged Elastic Band (IDPP interpolation + CI-NEB barrier paths).
+- `src/app/studio3d/hpc.rs`: Project Mode Batch Queue & Remote HPC Job Runner (Slurm / PBS / SGE / SSH).
 - `src/app/studio3d/icons.rs`: Minimalist monochrome vector glyphs for ReShiki 3D Studio, matching ReShiki's native `src/app/icons.rs` line weight and visual grammar.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
 - `src/app/studio3d/mod.rs`: Studio tabs, undo history and action dispatch for molecular and crystal editing.
+- `src/app/studio3d/orbital.rs`: A tab-local GFN2 single point and transient isosurfaces.
+- `src/app/studio3d/orbital/field.rs`: Build one signed molecular orbital on Studio's native background worker.
+- `src/app/studio3d/particles.rs`: Per-tab nanoparticle inputs.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
+- `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
+- `src/app/studio3d/solid.rs`: Directional coverage at the selected atom.
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.
-- `src/app/studio3d/structure/copied_group.rs`: A detached substituent for reuse within a Studio tab.
+- `src/app/studio3d/structure/cluster.rs`: Detached, rigid Studio structures and their placement on slab sites.
+- `src/app/studio3d/structure/copied_group.rs`: A detached substituent for reuse across Studio tabs.
 - `src/app/studio3d/structure/fragments.rs`: Element and fragment placement, valence and hydrogen completion.
 - `src/app/studio3d/structure/geometry.rs`: Internal coordinates, stereochemistry and molecular symmetry.
 - `src/app/studio3d/structure/images.rs`: Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 - `src/app/studio3d/structure/materials.rs`: Periodic cell construction, Miller slabs and crystal modifications.
+- `src/app/studio3d/structure/nanoparticle.rs`: Centered, nonperiodic nanoparticle sites in Å, before assigning atoms or bonds.
 - `src/app/studio3d/structure/presets.rs`: Built-in molecular, crystal and slab structures.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
+- `src/app/studio3d/structure/selection_transform.rs`: Camera-independent rigid edits of the current Studio selection.
 - `src/app/studio3d/surface.rs`: Per-tab adsorption preview, site markers and placement feedback.
+- `src/app/studio3d/tolman.rs`: Estimate a phosphine’s Tolman angle at its current geometry or after a torsion search.
+- `src/app/studio3d/tolman/minimum.rs`: Search ligand torsions while keeping the P–X framework and cone axis fixed.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
+- `src/app/studio3d/transfer/handedness.rs`: Check the copied double bonds and draw new tetrahedral centers without changing user marks.
 - `src/app/studio3d/transfer/layout.rs`: Position new branches without moving any retained drawing atom.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
+- `src/app/studio3d/view/analyze.rs`: Analyze inspector page
+- `src/app/studio3d/view/analyze/buried.rs`: Buried-volume controls and an axial projection of the sampled sphere.
+- `src/app/studio3d/view/analyze/solid.rs`: Two equal-area hemispheres share a camera frame and a single analysis.
+- `src/app/studio3d/view/analyze/tolman.rs`: The buried-volume picks identify the donor.
 - `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.
-- `src/app/studio3d/view/build/templates.rs`: Attached fragment previews.
+- `src/app/studio3d/view/build/geometries.rs`: Visual 3D coordination-geometry tiles for Element & organometallic building.
+- `src/app/studio3d/view/build/templates.rs`: ReShiki-cleaned 2D chemical drawings and interactive attachment-position picker for Studio fragments.
 - `src/app/studio3d/view/cache.rs`: World-space analysis shared by the viewport, its badges and the inspector.
 - `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
+- `src/app/studio3d/view/cell/particles.rs`: Nanoparticle controls and fixed, small examples for the shape gallery.
+- `src/app/studio3d/view/clusters.rs`: Studio's cross-tab atom clipboard and rigid transforms.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
+- `src/app/studio3d/view/compute/orbitals.rs`: A separate single point for the currently displayed molecular geometry.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
+- `src/app/studio3d/view/inspector.rs`: Isolate inspector focus, presses, menus and queued actions by Studio tab.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
+- `src/app/studio3d/viewport/draw/buried.rs`: Clipped buried volume or angular shadows on a sphere.
+- `src/app/studio3d/viewport/draw/tolman.rs`: A finite guide through the measured ligand.
 - `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.
+- `src/app/studio3d/zmatrix.rs`: Bidirectional Cartesian (XYZ) ↔ Internal Coordinates (Z-Matrix) conversion using bond-graph spanning trees and NeRF Cartesian reconstruction.
+- `src/app/style_library.rs`: Named drawing styles the user saved or imported, one file each in the application data folder.
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.
 - `src/app/tables.rs`: Native table creation and explicit cell editing.
 - `src/app/tabs.rs`: Document tabs
 - `src/app/template_library.rs`
+- `src/app/template_library/import.rs`: Stage chosen files for review without touching the editor or the saved library.
 - `src/app/template_style_evidence.rs`: Opt-in renderer snapshots through the real editor dispatch, usable on baseline too.
 - `src/app/theme_files.rs`: Theme picker and portable library, independent of journal drawing styles.
 - `src/app/theme_generator.rs`: A draft-only theme workbench
@@ -261,8 +327,11 @@ explains how the crates and modules fit together.
 - `src/app/tlc/view.rs`: TLC lanes and spots, with plate settings one click away.
 - `src/app/tool_button.rs`: Direct selection with a delayed flyout and an explicit corner target.
 - `src/app/typography.rs`
+- `src/app/typography/background.rs`: The text panel's background section
+- `src/app/typography/shape_colors.rs`: Shape-only operations for the shared color menu.
 - `src/app/updates.rs`
 - `src/app/view_settings.rs`: Window, camera and view-aid preferences.
+- `src/app/viewer.rs`: The read-only editor a web page can mount
 - `src/app/wayland_qa.rs`: Observation only
 - `src/app/widgets.rs`: The panels' shared controls
 - `src/app/windows_libreoffice_save.rs`: A LibreOffice watcher briefly opens the edit file while checking for saves.
@@ -270,8 +339,10 @@ explains how the crates and modules fit together.
 - `src/app/workspace/inspector_divider.rs`: The inspector's leading edge captures a drag across both sides of the divider.
 - `src/app/workspace/inspector_motion_qa.rs`: Matched captures from the actual widget tree and renderer; opt-in only.
 - `src/app/workspace/layout_snapshots.rs`: Opt-in headless snapshots of key UI states at the default and minimum window sizes.
+- `src/app/workspace/layout_snapshots/colors.rs`: Reproduce the Color Studio review images with the application renderer.
 - `src/app/workspace/layout_snapshots/context_status.rs`: Snapshots of the context row in keyboard drawing, the Check drawing findings and the status bar at the minimum and default window sizes.
 - `src/app/workspace/layout_snapshots/features.rs`: Snapshot scenes for the UI surfaces added after the maintainability refactor (40c8d82a)
+- `src/app/workspace/layout_snapshots/ms_scissors.rs`: Exercise the real palette, viewport and canvas in a single retained tree.
 - `src/app/workspace/layout_snapshots/property_continuity.rs`: Matched real renderer fixtures for molecular Properties continuity.
 - `src/app/workspace/layout_snapshots/tool_focus.rs`: Focus rings on both columns of the tool palette must fit its scroll viewport.
 - `src/app/workspace/layout_snapshots/xtb_palette.rs`: The actual bottom dock, including chrome, at the minimum window size.
@@ -279,6 +350,7 @@ explains how the crates and modules fit together.
 - `src/app/workspace/model_face_qa.rs`: Matched real-renderer and pointer evidence for model faces, frames and hints.
 - `src/app/workspace/selection_canvas_qa.rs`: Opt-in renderer/input regression, also used for matched visual evidence.
 - `src/app/xtb.rs`: Predict → Calculations
+- `src/app/xtb/browser.rs`: What the browser editor's optional xTB worker runs
 - `src/app/xtb/conformers.rs`: Conformer search
 - `src/app/xtb/conformers/bench.rs`: Developer-only command for timing the desktop app's conformer search.
 - `src/app/xtb/conformers/export.rs`: Conformer ensembles as files
@@ -309,7 +381,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/results/methods.rs`: The methods paragraph Copy methods text writes for a stored result, citing the BibTeX keys of docs/references/xtb.bib for what actually ran.
 - `src/app/xtb/run.rs`: Stream the shared xTB job's progress to the Calculate card.
 - `src/app/xtb/selection.rs`: Guidance when the drawing does not identify one molecule to calculate.
-- `src/app/xtb/source.rs`: Where a molecule's 3D coordinates came from (an xTB conformer, an optimized geometry or step, the file or the force field) and the other geometries its current xTB results hold, for the input-file dialog and the Undo status.
+- `src/app/xtb/source.rs`: Sources of a molecule's 3D coordinates for the input-file dialog and Undo status, including saved xTB results, Studio, imported files, metal coordination and force-field generation.
 - `src/app/xtb/state.rs`: The Calculate card's settings, a run's progress and the finish decision, kept free of iced and the worker so they can be tested alone.
 - `src/app/xtb/tone.rs`: Text lines in the xTB card and results palette
 - `src/app/xtb/ts.rs`: Transition-state searches and reaction-path previews from the reaction arrow.
@@ -362,17 +434,20 @@ explains how the crates and modules fit together.
 - `src/appearance.rs`: Interface preferences and defaults for new drawings.
 - `src/assistant/codex.rs`: Small JSONL app-server client using the user's existing Codex sign-in.
 - `src/assistant/codex/connection.rs`: Setup failures are classified at their source, never by matching provider text.
+- `src/assistant/local.rs`: Opt-in, text-only Chat Completions for new drawings on a loopback server.
 - `src/assistant/mod.rs`: Reviewed, editable drawing proposals.
 - `src/assistant/settings.rs`: Catalog-driven assistant choices with an application default and explicit overrides.
-- `src/attach.rs`: Live attach on macOS and Linux, through a private socket for each window.
-- `src/attach/endpoint.rs`: The attach folder and each window's lock, socket, key and record in it.
+- `src/attach.rs`: Opt-in live attachment through a private Unix socket or a Windows named pipe.
+- `src/attach/endpoint.rs`: Per-window locks, keys and records in the user's private attach folder.
+- `src/attach/endpoint/unix.rs`: Per-user Unix endpoints and local peer checks.
 - `src/attach/listener.rs`: The window's side of live attach, which serves MCP for one agent at a time.
+- `src/attach/pipe.rs`: Named pipes have no write half-close.
 - `src/attach/proof.rs`: The handshake in which each side proves it holds the window's key.
 - `src/branding.rs`: The Reaction Cycle mark shared by the desktop app and release packages.
 - `src/browser_render.rs`: Browser export jobs use the existing renderers in a separate worker memory.
 - `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
+- `src/browser_render/native.rs`: Native file jobs.
 - `src/browser_render/snapshot.rs`: File JSON omits transient display state.
-- `src/browser_worker.rs`: One bounded module worker per job kind.
 - `src/calculation_model.rs`: Stage, align and apply a model produced for a calculation.
 - `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
 - `src/calculation_model/stages.rs`: Select the starting model and prepare, generate and stage its replacement.
@@ -398,15 +473,18 @@ explains how the crates and modules fit together.
 - `src/canvas/input/release.rs`: Pointer releases
 - `src/canvas/input/touch.rs`: Touch ownership and gestures, using the ordinary mouse paths for editing.
 - `src/canvas/input/tube_bend.rs`: Pointer ownership only while the rotating leg is being dragged.
+- `src/canvas/isotope_envelope.rs`: A linear mass scale shared by compact cards and the molecular inspector.
 - `src/canvas/layered.rs`: Retain the canvas program's geometry order across vector and raster layers.
 - `src/canvas/markers.rs`: Selection decorations in world coordinates, retained with the current scene.
 - `src/canvas/models3d.rs`: 3D models on the paper (#386)
 - `src/canvas/models3d/tiles.rs`: 3D model images on the canvas (#386).
 - `src/canvas/models3d/tiles/raster.rs`: Paint the common model shapes with resvg's rasterizer, bypassing SVG serialization and parsing.
 - `src/canvas/movement.rs`: A shared constraint for the drag preview and the committed movement.
+- `src/canvas/ms_scissors.rs`: Temporary MS measurements live on the paper, outside the document and its edit history.
+- `src/canvas/ms_scissors/cards.rs`: Screen-sized callouts, attached to the original atoms.
 - `src/canvas/nmr.rs`: Session-only NMR assignments.
 - `src/canvas/optimization.rs`: Pointer interaction for a detached optimization preview.
-- `src/canvas/overlay.rs`: Shared colors for editor overlays.
+- `src/canvas/overlay.rs`: Shared colors and placement geometry for editor overlays.
 - `src/canvas/pages.rs`
 - `src/canvas/paper.rs`: The drawing paper, layer by layer
 - `src/canvas/paper/bond_text.rs`: Preview a caption bond against the ink that remains visible during the drag.
@@ -415,7 +493,7 @@ explains how the crates and modules fit together.
 - `src/canvas/paper/fragment/cell.rs`: Repaint one cell at its original position between two retained paint bands.
 - `src/canvas/paper/fragment/edit.rs`: Keep the stationary drawing while a handle, member or attachment changes shape.
 - `src/canvas/paper/fragment/plots.rs`: Inputs that a stationary scientific diagram reads from a moving molecule.
-- `src/canvas/paper/geometry.rs`: Retain the paper's static selection markers and tessellated scene together.
+- `src/canvas/paper/geometry.rs`: Retain selection markers separately from the paper's tessellated scene.
 - `src/canvas/paper/memo.rs`: One completed preview for an unchanged placement or drag.
 - `src/canvas/paper/overlays.rs`: Editing aids drawn over the document
 - `src/canvas/paper/placement.rs`: Previews that place new structure onto the draft, stroking the conflict when a placement fails.
@@ -439,6 +517,7 @@ explains how the crates and modules fit together.
 - `src/canvas/tilt.rs`: Screen-space tilt gestures share the same projection as the inspector tilt fields.
 - `src/canvas/tlc.rs`: One TLC placement factory for the live gesture and its committed graphic.
 - `src/canvas/tool.rs`: Drawing tools and their usage hints.
+- `src/canvas/viewer.rs`: The drawing as a read-only editor shows it
 - `src/cli.rs`: `reshiki --cli`
 - `src/cli/analyze.rs`: `reshiki --cli analyze`
 - `src/cli/args.rs`: Token parsing for the grammar in `commands::COMMANDS`, described by `reshiki --cli help`.
@@ -453,14 +532,18 @@ explains how the crates and modules fit together.
 - `src/cli/host.rs`: The in-process `HeadlessHost` a CLI command runs on, called through `ToolHost::call` like `reshiki --mcp` calls it.
 - `src/cli/io.rs`: The CLI's file and standard-input access
 - `src/cli/mcp_usage.rs`: Shared MCP help and heap limits for headless entry points.
+- `src/cli/movie.rs`: Turn an existing traced IRC into a movie without opening a window.
+- `src/cli/movie_input.rs`: Full IRC geometries and their optimized reactant energy for movie export.
 - `src/cli/name.rs`: `reshiki --cli name`
 - `src/cli/path_orbitals.rs`: `path-orbitals`
 - `src/cli/pieces.rs`: `reshiki --cli pieces`
 - `src/cli/predict_nmr.rs`: `reshiki --cli predict-nmr`
+- `src/cli/reactions.rs`: Read recorded reaction steps before normal editing can drop source IDs.
 - `src/cli/read_output.rs`: `reshiki --cli read-output`
 - `src/cli/reference.rs`: Deterministic agent documentation from the live CLI and operation contracts.
 - `src/cli/render.rs`: `reshiki --cli render`
 - `src/cli/render_orbital.rs`: Render one stored or freshly calculated orbital to SVG or PNG.
+- `src/cli/scheme.rs`: Calculate the selected scheme on a copy, preserving the drawing's saved view.
 - `src/cli/simulate.rs`: Molecular and periodic calculations through the same worker jobs as Studio.
 - `src/cli/skill.rs`: The Agent Skill folder `reshiki --cli skill` writes
 - `src/cli/skill/references.rs`: Skill references rendered from live command help, operation contracts and MCP setup options.
@@ -468,6 +551,7 @@ explains how the crates and modules fit together.
 - `src/cli/ts.rs`: Transition-state searches using the isolated xTB or molecular MLIP worker.
 - `src/cli/ts/geometry.rs`: XYZ admission and atom mapping before a transition-state search.
 - `src/cli/ts/output.rs`: Transition-state table and optional machine-readable outputs.
+- `src/cli/ts/solvent.rs`: XYZ searches use the drawing level's solvent names with either xTB model.
 - `src/cli/ts/source.rs`: Admit a previous, verified GFN2 result without guessing legacy provenance.
 - `src/cli/ts/worker.rs`: Shared thread-affine workers used by CLI and desktop TS searches.
 - `src/cli/ts_rsk.rs`: Run a drawing's reaction using the desktop calculation and storage pipeline.
@@ -477,8 +561,11 @@ explains how the crates and modules fit together.
 - `src/clipboard/copy_as/chemdoodle.rs`: Bounded reaction handoff using the published ChemDoodle JSON format
 - `src/clipboard/libreoffice.rs`: The optional LibreOffice extension exchanges only ReShiki's native data.
 - `src/clipboard/linux.rs`: Wayland uses the focused GUI owner; X11 retains its persistent worker.
+- `src/clipboard/macos.rs`: A pasteboard can hold several independent items.
 - `src/clipboard/model_files.rs`: Put one model file on the native clipboard by referencing a staged file.
 - `src/clipboard/name.rs`: Chemical names retain their source text alongside rich text typography.
+- `src/clipboard/office.rs`: Recover pictures in a GVML clipboard selection without opening Office or following links.
+- `src/clipboard/office/impress.rs`: LibreOffice's Drawing Format
 - `src/clipboard/priority.rs`: Shared paste order.
 - `src/clipboard/worker.rs`: Browser clipboard preparation uses the existing pipeline and ordered flavors.
 - `src/clipboard/worker/host.rs`: Clipboard writes on WebKit must stay within the original user gesture.
@@ -535,15 +622,22 @@ explains how the crates and modules fit together.
 - `src/native_process.rs`: Mechanical pipe operations; native worker policies remain in their callers.
 - `src/office_addin.rs`: The optional Microsoft 365 task pane acknowledges the exact native save only after Office reads back the intended embedded object.
 - `src/path_orbitals.rs`: What the Path tab shows for a transition-state path's orbitals, without the window
+- `src/path_orbitals/arrows.rs`: Editable electron-flow arrows from the localized tracks of a saved path.
 - `src/path_orbitals/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
+- `src/path_orbitals/export.rs`: Phase-aligned orbital surfaces and camera fit for path previews and movies.
 - `src/path_orbitals/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/path_orbitals/irc.rs`: A transition-state report's IRC as the path the Path tab and `ts --out-dir` keep.
 - `src/path_orbitals/localized.rs`: IBO track names in the calculation's format, with the path's atom names.
+- `src/path_orbitals/movie.rs`: Fixed-camera reaction films.
+- `src/path_orbitals/movie/layout.rs`: Compose 16:9 white publication-quality movie frames for reaction-path orbitals.
+- `src/path_orbitals/movie/legend.rs`: The energy timeline and readout under each frame of a reaction-path movie.
 - `src/path_orbitals/report.rs`: What `reshiki --cli path-orbitals` reports for a path whose orbitals are computed
+- `src/path_orbitals/saved.rs`: Select a saved search for a path report, movie or editable electron-flow arrows.
 - `src/path_orbitals/scale.rs`: Round axis intervals shared by the Path plot and GIF export.
 - `src/path_orbitals/symmetry.rs`: Mirror labels, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/platform.rs`: The keyboard conventions of the system the editor runs on.
 - `src/printing.rs`: Snapshot-based printing.
+- `src/printing/browser.rs`: The browser's own print dialog for a prepared PDF.
 - `src/reaction_energy.rs`: Select independent endpoint minima and calculate a reaction's energy.
 - `src/reaction_energy/batch.rs`: Sequence independent endpoint calculations against a single reaction.
 - `src/reaction_profile.rs`: Build and refresh energy profiles from reaction and path calculations.
@@ -551,8 +645,12 @@ explains how the crates and modules fit together.
 - `src/reaction_profile/path.rs`: Build energy profiles for discovered paths and multistep reaction schemes.
 - `src/reaction_profile/plan.rs`: Read the selected, drawn reaction path without changing the drawing.
 - `src/reaction_profile/plan/chemistry.rs`: Exact atom/isotope/charge accounting and single-molecule inputs.
+- `src/reaction_profile/run.rs`: Shared preparation, result storage and figure placement for calculation of a reaction scheme.
+- `src/reaction_profile/run/native.rs`: Blocking entry point for CLI and agent hosts.
+- `src/reaction_profile/run/output.rs`: Place a linked figure and describe the same calculation in host-neutral JSON.
 - `src/reaction_profile/source.rs`: Resolve the current drawing sources of saved energy profiles.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.
+- `src/rendering/software.rs`: ReShiki Lite on Windows always draws with Tiny Skia and never probes adapters.
 - `src/session.rs`: GUI-free startup arguments and host edit-session ownership.
 - `src/ts_search.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
 - `src/ts_search/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
@@ -567,10 +665,12 @@ explains how the crates and modules fit together.
 - `src/updates.rs`: Channel-aware release checks and verified, staged stable updates.
 - `src/updates/browser.rs`: Release checks and links in the browser, where the host page ships updates.
 - `src/updates/install.rs`: Download only official stable artifacts; stage before touching the running app.
-- `src/updates/install_browser.rs`: The browser build has no installer; the host page serves new releases.
+- `src/updates/install_disabled.rs`: The browser and Lite builds cannot install full desktop releases.
 - `src/web.rs`: The editor in the browser.
 - `src/web/ime.rs`: Typing with an input method in the browser editor
+- `src/web/lifecycle.rs`: A WebAssembly instance can run one winit loop at a time.
 - `src/web/storage.rs`: Application data in the browser (see `reshiki::storage::browser`)
+- `src/web/xtb.rs`: The host owns the optional xTB worker.
 - `src/window_fit.rs`: Windows work-area sizing; UI scale stays under Iced's DPI handling.
 - `src/workers.rs`: Worker modes
 - `src/xtb_agent.rs`: The worker-backed calculation hook for the CLI and MCP hosts.
@@ -604,6 +704,8 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/apply.rs`: The `apply` tool
 - `crates/agent/src/ops/budget.rs`: Resource budgets for the operation API and the document cost helpers they are measured with.
 - `crates/agent/src/ops/calculate.rs`: The `calculate` tool
+- `crates/agent/src/ops/calculate/orbitals.rs`: Read the localized and canonical orbitals of a saved IRC without editing the drawing.
+- `crates/agent/src/ops/calculate/scheme.rs`: Calculate a reaction scheme on a snapshot, then commit the profile as one edit.
 - `crates/agent/src/ops/catalog.rs`: The operation tool catalog and the argument decoder for each tool.
 - `crates/agent/src/ops/compose.rs`: The `compose` tool
 - `crates/agent/src/ops/convert.rs`: The `convert` tool
@@ -633,6 +735,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/selection.rs`: Read the current canvas selection and the selected drawing objects.
 - `crates/agent/src/ops/session.rs`: Session documents
 - `crates/agent/src/ops/set.rs`: In-place property edits over an apply snapshot.
+- `crates/agent/src/ops/set/mechanism.rs`: Mechanism edits use decimal object IDs in place of the sketch's indices.
 - `crates/agent/src/ops/store.rs`: The documents store
 - `crates/agent/src/ops/wire.rs`: Wire types and JSON Schema helpers for the operation API.
 - `crates/agent/src/progress.rs`: Composition progress, independent of the chat transport that displays it.
@@ -640,8 +743,20 @@ explains how the crates and modules fit together.
 - `crates/agent/src/review/ligands.rs`: Bounded presentation edits for independently attached Cp/Cp\* ligands.
 - `crates/agent/src/sketch.rs`: Bounded vector reconstruction for source diagrams that SMILES cannot lay out.
 - `crates/agent/src/sketch/ligand.rs`: Build known haptic ligands from chemistry first, then project their geometry.
+- `crates/agent/src/sketch/mechanism.rs`: Mechanism annotations use the same mark placement and arrow anchors as the editor.
+- `crates/agent/src/sketch/mechanism/schema.rs`
 - `crates/agent/src/stability.rs`: The agent API's experimental labels, shared by `reshiki --mcp` and `reshiki --cli` so every surface states the same status.
 - `crates/agent/src/tool_spec.rs`: Protocol-neutral tool definitions.
+
+## reshiki-browser-worker
+
+- `crates/browser-worker/src/lib.rs`: One bounded module worker per job kind.
+
+## reshiki-buried-volume
+
+- `crates/buried-volume/src/lib.rs`: Numerical kernels for Studio's buried volume and solid angle views.
+- `crates/buried-volume/src/solid.rs`: Solid angle of the union of atom shadows, measured on the unit sphere.
+- `crates/buried-volume/src/surface.rs`: Clip analytic ligand surfaces to the sampling sphere and to the opaque molecular model.
 
 ## reshiki-chemistry
 
@@ -680,6 +795,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/inchi.rs`: InChI strings and checked molecular input preparation.
 - `crates/chemistry/src/inchi/generator.rs`: InChI generation and import through an isolated, versioned Rust helper.
 - `crates/chemistry/src/inchi/generator/transport.rs`
+- `crates/chemistry/src/inchi/groups.rs`: InChI's relative/racemic flag applies to the whole stereo layer.
 - `crates/chemistry/src/inchi/helper.rs`: Relaunch the current application in worker mode.
 - `crates/chemistry/src/inchi/input.rs`: Owned input for the InChI 1.07.3 generator; no kernel or FFI is called here.
 - `crates/chemistry/src/inchi/kernel.rs`: Toolkit adapter for the pure Rust `cosmolkit-inchi` dependency.
@@ -693,7 +809,9 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/inchi/validation.rs`: Structural checks for serialized molecules, without chemical preparation.
 - `crates/chemistry/src/inchi/wire.rs`: Shared, bounded, versioned process protocol.
 - `crates/chemistry/src/inchi/worker.rs`: One bounded, cancellable InChI operation using the pure Rust Cargo dependency.
-- `crates/chemistry/src/isotopes.rs`: Mass-number entry and nuclide hints for atom editing.
+- `crates/chemistry/src/isotopes.rs`: Mass-number entry, nuclide hints and isotope envelope previews.
+- `crates/chemistry/src/isotopes/adduct.rs`
+- `crates/chemistry/src/isotopes/envelope.rs`
 - `crates/chemistry/src/kekulize.rs`: Bounded Kekulé bond assignment from RDKit Kekulize.cpp (2026.03.6).
 - `crates/chemistry/src/kekulize/search.rs`: Iterative search and dummy-atom backtracking from RDKit Kekulize.cpp.
 - `crates/chemistry/src/lib.rs`: Molecular preparation, drawing reconstruction and properties in safe Rust.
@@ -716,6 +834,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/smiles.rs`: SMILES graph construction adapted from RDKit smiles.ll/smiles.yy, SmilesParseOps.cpp and Canon.cpp (2026.03.6).
 - `crates/chemistry/src/smiles/atom.rs`
 - `crates/chemistry/src/smiles/chirality.rs`: Coordination permutation tables adapted from RDKit NontetrahedralStereo.cpp.
+- `crates/chemistry/src/smiles/coordination.rs`: Coordination tags in bond insertion order.
 - `crates/chemistry/src/smiles/prepare.rs`
 - `crates/chemistry/src/smiles/read.rs`: Default SMILES import annotations adapted from SmilesParse.cpp and CXSmilesOps.cpp, Copyright (C) 2001-2022 Greg Landrum and contributors.
 - `crates/chemistry/src/smiles/read/retained_properties.rs`
@@ -829,7 +948,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/chemistry/reaction/smiles.rs`: Reaction framing adapted from RDKit DaylightParser.cpp (2026.03.6).
 - `crates/io/src/cleanup.rs`: Cleanup request options; these are session state, not document formatting.
 - `crates/io/src/compatibility.rs`: Read earlier installations and share file-import compatibility rules.
-- `crates/io/src/coordination_geometry.rs`: Recognize depiction-only wedge/hash bonds at coordination-frame metals.
+- `crates/io/src/coordination_geometry.rs`: Recognize depiction-only wedge/hash bonds at coordination centers.
 - `crates/io/src/crystal.rs`: Crystal and periodic structures (#417)
 - `crates/io/src/crystal/build.rs`: From atoms and a lattice to a drawing
 - `crates/io/src/crystal/cif.rs`: CIF
@@ -840,6 +959,28 @@ explains how the crates and modules fit together.
 - `crates/io/src/crystal/xyz.rs`: Plain XYZ (a molecule without a cell) and extended XYZ, whose comment line gives the cell as `Lattice="ax ay az bx by bz cx cy cz"` and the columns as `Properties=species:S:1:pos:R:3:…`.
 - `crates/io/src/document_styles.rs`: Transactional document formatting, independent of chemistry and the interface.
 - `crates/io/src/engine.rs`
+- `crates/io/src/engine/browser.rs`: Editor chemistry work runs outside the page.
+- `crates/io/src/engine/coordgen.rs`: Atom-ordered 2D coordinates from COSMolKit's Rust port of CoordGen.
+- `crates/io/src/engine/coordgen/symmetry.rs`: Orient porphyrins rigidly.
+- `crates/io/src/engine/coordination.rs`: Draw metal complexes from their coordination sites and ligand connectivity.
+- `crates/io/src/engine/coordination/branches.rs`: Cut only independent substituents at a donor.
+- `crates/io/src/engine/coordination/carbon.rs`: Coordinated carbon donors need a visible C.
+- `crates/io/src/engine/coordination/chelates.rs`: Put metals inside donor rings and make space beside crowded chelates.
+- `crates/io/src/engine/coordination/cp.rs`: Projected 2D layouts for η⁵ Cp and Cp\* complexes.
+- `crates/io/src/engine/coordination/pi.rs`: Projected π ligands and metal clusters.
+- `crates/io/src/engine/coordination/pi/arene.rs`: Project a complete conjugated ring and carry each pendant fragment rigidly with its attachment point.
+- `crates/io/src/engine/coordination/pi/bridges.rs`: Project both ends of a bridge together.
+- `crates/io/src/engine/coordination/pi/clusters.rs`: Project shared donors from the connectivity of the whole metal core.
+- `crates/io/src/engine/coordination/pi/scaffold.rs`: Collapse metal contacts into a skeleton.
+- `crates/io/src/engine/coordination/pi/scaffold/arms.rs`: Fit each ligand as a single rigid group.
+- `crates/io/src/engine/coordination/pi/scaffold/network.rs`: Views of an irregular or nonplanar core.
+- `crates/io/src/engine/coordination/pincer.rs`: Three-donor ligands with two equivalent arms.
+- `crates/io/src/engine/coordination/quality.rs`: Compare completed projections in the same view that supplies the ink to the renderer.
+- `crates/io/src/engine/coordination/relax.rs`: Last resort for cages and multidentate ligands that cannot be split into independently movable arms.
+- `crates/io/src/engine/coordination/rigid.rs`: Draw a fused or multiply bound ligand without its metal and orient the intact skeleton around its actual donors.
+- `crates/io/src/engine/coordination/tripod.rs`: Project three independent arms between a common hub and the metal.
+- `crates/io/src/engine/coordination/turns.rs`: A terminal branch may still be folded over the metal or a neighbour.
+- `crates/io/src/engine/coordination_layout.rs`: Translate only the coordinates of complete, unconstrained metal complexes.
 - `crates/io/src/engine/export_notices.rs`: Ordered export loss notices for each native response route.
 - `crates/io/src/engine/native_aromatic.rs`: Finish a selected aromatic display edit without changing the source snapshot.
 - `crates/io/src/engine/native_cleanup.rs`: Atomic cleanup using the detached Rust layout and drawing pipeline.
@@ -866,6 +1007,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/exchange/drawing/groups.rs`
 - `crates/io/src/exchange/drawing/labels.rs`
 - `crates/io/src/exchange/drawing/ligands.rs`: Hidden-charge and aromatic-ligand presentation using native CDX symbols.
+- `crates/io/src/exchange/drawing/models.rs`: A ChemDraw model is one group of ordinary shapes in projection order.
 - `crates/io/src/exchange/drawing/objects.rs`
 - `crates/io/src/exchange/drawing/partial_charges.rs`
 - `crates/io/src/exchange/drawing/reaction_goldens.rs`: Reproducible editable reaction drawings for before/after reader checks.
@@ -878,6 +1020,8 @@ explains how the crates and modules fit together.
 - `crates/io/src/exchange/schema.rs`
 - `crates/io/src/exchange/values.rs`
 - `crates/io/src/export.rs`
+- `crates/io/src/export/office_metafile.rs`: Raster fallback for Office previews, using the same uncompressed 24-bit DIB in MS-EMF EMR_STRETCHDIBITS and MS-WMF META_STRETCHDIB.
+- `crates/io/src/export/office_metafile/vector.rs`: EMF paths for opaque 2D drawings.
 - `crates/io/src/formats.rs`: Drawings read from and written to named formats, as the CLI and the MCP tools exchange them.
 - `crates/io/src/geometry.rs`: Detached molecular geometry, stable drawing identities and isolated solving.
 - `crates/io/src/geometry/client.rs`: One immutable native request per disposable process.
@@ -887,7 +1031,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/geometry/metal_cluster/ligand.rs`: Local η5-ring coordinates from connectivity.
 - `crates/io/src/geometry/view.rs`: Proper rigid view transforms.
 - `crates/io/src/geometry/wire.rs`: Byte-bounded, versioned frames; native memory layouts never cross the pipe.
-- `crates/io/src/geometry/worker.rs`: Framed self-executable worker.
+- `crates/io/src/geometry/worker.rs`: Geometry requests share one protocol between the native process and browser worker.
 - `crates/io/src/lib.rs`
 - `crates/io/src/model_export.rs`: Static molecular meshes for slide presentations and 3D printing.
 - `crates/io/src/model_export/glb.rs`: Self-contained glTF 2.0 binary meshes, using only core materials and attributes.
@@ -900,8 +1044,12 @@ explains how the crates and modules fit together.
 - `crates/io/src/nmr/dataset.rs`: Reproducible measured-only nmrshiftdb2 SDF transformation.
 - `crates/io/src/nmr/labels.rs`: Predicted shifts written onto a drawing as atom numbers, for scripts.
 - `crates/io/src/nmr/shifts.rs`: The NMR prediction that Python, the command line and MCP return.
+- `crates/io/src/notebook.rs`: Recorded reaction steps from editable drawings.
+- `crates/io/src/notebook/chemdraw.rs`: Resolve the original scheme records before the editor projects them onto single-arrow reactions.
+- `crates/io/src/notebook/native.rs`
 - `crates/io/src/orbital_scene.rs`: A calculation's molecule and orbitals, drawn at any rotation
-- `crates/io/src/payload.rs`: Editable drawing snapshots carried by ordinary PNG, SVG, and PDF figures.
+- `crates/io/src/orbital_scene/raw.rs`: Pair XYZ geometries with the CLI's worker metadata and separate MO arrays.
+- `crates/io/src/payload.rs`: Editable drawing snapshots carried by ordinary PNG, SVG, PDF and EMF figures.
 - `crates/io/src/piece_library.rs`: Libraries of equipment pieces
 - `crates/io/src/preview.rs`: The editor's PNG preview of a drawing, shared by the assistant's canvas tools, the MCP `render` and `convert` tools, the CLI and the browser library, so every surface draws the same pixels.
 - `crates/io/src/qc_input.rs`: Quantum chemistry input files and Cartesian geometry exports.
@@ -919,10 +1067,15 @@ explains how the crates and modules fit together.
 - `crates/io/src/qcread/excited.rs`: Shared conventions for reading electronic excitations.
 - `crates/io/src/qcread/fchk.rs`: Gaussian formatted checkpoints, read from the documented record layout.
 - `crates/io/src/qcread/gaussian.rs`: Gaussian log jobs, coordinate steps, and results.
-- `crates/io/src/qcread/input.rs`: Geometry sections of Gaussian, ORCA and GAMESS input files.
+- `crates/io/src/qcread/input.rs`: Geometry sections of Gaussian, ORCA, GAMESS and Turbomole input files.
 - `crates/io/src/qcread/molden.rs`: Molden records, converted at the boundary to the canonical AO convention.
 - `crates/io/src/qcread/orca.rs`: ORCA output read job by job into geometries, energies, orbital levels and vibrations.
 - `crates/io/src/qcread/orca_excited.rs`: ORCA's TD-DFT/TDA state, one-photon spectrum and NTO output sections.
+- `crates/io/src/qcread/periodic.rs`: Periodic calculation geometries.
+- `crates/io/src/qcread/periodic/cp2k.rs`
+- `crates/io/src/qcread/periodic/espresso.rs`
+- `crates/io/src/qcread/periodic/vasp.rs`
+- `crates/io/src/qcread/qchem.rs`: Q-Chem molecular inputs and complete Standard Nuclear Orientation tables.
 - `crates/io/src/qcread/sdf.rs`: Molecular geometries from native MOL and SD records.
 - `crates/io/src/qcread/xyz.rs`: Molecular geometries from plain and extended XYZ.
 - `crates/io/src/recovery.rs`
@@ -994,6 +1147,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/atom_text/hydride.rs`: Explicit atom labels are chemical input, independent of valence checking.
 - `crates/model/src/atom_text/stereo.rs`: Relabelling a ligand does not rotate the unchanged tetrahedral atom beside it.
 - `crates/model/src/attachments.rs`: Semantic attachment nodes.
+- `crates/model/src/attachments/cp.rs`: Coordinate-independent recognition of explicit η⁵ Cp / Cp\* rings.
 - `crates/model/src/bond_joins.rs`: Shared, bounded corners for normal, bold and tapered bond outlines.
 - `crates/model/src/bonds.rs`: Bond appearance is independent of chemical order and absolute stereochemistry.
 - `crates/model/src/canvas_theme.rs`: Document page colors, independent of journal dimensions and application chrome.
@@ -1008,6 +1162,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/chemistry/abbreviations/residues.rs`: Two-sided amino-acid residues.
 - `crates/model/src/chemistry/document.rs`: Prepare the molecular graph from an editable drawing without changing it.
 - `crates/model/src/chemistry/document/aromatic.rs`: Selected aromatic rings can change presentation without changing chemistry.
+- `crates/model/src/chemistry/document/coordination.rs`: Read the final clockwise order on the page, after layout rotations or reflections.
 - `crates/model/src/chemistry/document/output.rs`: Convert verified chemistry back to an editable drawing.
 - `crates/model/src/chemistry/document/output/fusion_hydrogens.rs`: Clear generated fusion H labels before assigning their stereobonds.
 - `crates/model/src/chemistry/mod.rs`: The reshiki-chemistry core plus the document and abbreviation adapters.
@@ -1018,7 +1173,9 @@ explains how the crates and modules fit together.
 - `crates/model/src/compare/chemistry.rs`: One molecule as chemistry, for comparing
 - `crates/model/src/compare/fit.rs`: The 2D fit (Kabsch) that best carries one set of points onto another, with what is left over
 - `crates/model/src/compare/structure.rs`: Molecules matched by structure
-- `crates/model/src/compound_numbers.rs`: Compound numbers are ordinary bold text, linked to atom instances rather than chemical identity.
+- `crates/model/src/compound_numbers.rs`: Compound labels are ordinary bold annotations attached to atom instances.
+- `crates/model/src/compound_numbers/identity.rs`: Structure matching for compound labels.
+- `crates/model/src/compound_numbers/series.rs`: Shared compound labels for one explicit numbering operation.
 - `crates/model/src/crossings.rs`: Drawing depth at crossings; never changes chemical connectivity.
 - `crates/model/src/crossings/depth.rs`: Resolve crossings at their actual XYZ intersection, with explicit layers taking precedence over automatic depth.
 - `crates/model/src/crossings/ring_strokes.rs`: Crossing clearance for cubic aromatic circles and partial ring curves.
@@ -1117,7 +1274,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/highlights.rs`: Persistent atom and bond paint, independent of molecular ink and selection.
 - `crates/model/src/ionic.rs`: Explicitly replace selected metal–heteroatom lines with separated ions.
 - `crates/model/src/joining.rs`: Move existing fragments through the same geometry used by template attachment.
-- `crates/model/src/joining/atom_merge.rs`: Join three or more selected atoms without moving the surrounding fragments.
+- `crates/model/src/joining/atom_merge.rs`: Join selected atoms in place without moving the surrounding fragments.
 - `crates/model/src/joining/coordination.rs`: In-place donor-to-metal contacts preserve both endpoint atoms.
 - `crates/model/src/joining/plan.rs`: Route classification shared by Join admission and shortcut execution.
 - `crates/model/src/layouts.rs`: Lasting rows, columns and grids.
@@ -1128,6 +1285,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/linked_properties.rs`: Property captions linked to a molecule
 - `crates/model/src/materials3d.rs`: Geometry algorithms for molecules, crystals and surfaces
 - `crates/model/src/models3d.rs`: 3D models of structures (#386)
+- `crates/model/src/models3d/alignment.rs`
 - `crates/model/src/models3d/bridges.rs`: Readable editable projections of several hydrogens bridging a metal pair.
 - `crates/model/src/models3d/cell_occlusion.rs`: Cell ink visible past the model's space-filling balls.
 - `crates/model/src/models3d/contact.rs`: Where overlapping 3D-model balls meet.
@@ -1136,6 +1294,8 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/ellipsoids.rs`: ORTEP displacement ellipsoids in Cartesian ångström and their exact silhouettes.
 - `crates/model/src/models3d/export_geometry.rs`: Static molecular solids shared by the 3D file exporters.
 - `crates/model/src/models3d/polish.rs`: Persistent generated chemistry, separate from the live source drawing.
+- `crates/model/src/models3d/polyhedra.rs`: Coordination shells in the original lattice, independent of display copies.
+- `crates/model/src/models3d/polyhedron_view.rs`: Place one coordination shell at each displayed copy of its centre.
 - `crates/model/src/models3d/reaction_row.rs`: Align the models of a reaction beneath its drawing.
 - `crates/model/src/models3d/surface.rs`: Orbital isosurfaces drawn as vector shapes in a 3D model (see docs/plans/xtb-surfaces.md).
 - `crates/model/src/models3d/surface/draw.rs`: Orbital meshes and their projection into a model's picture.
@@ -1157,9 +1317,11 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential sampled on a lattice for a density surface.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
 - `crates/model/src/molecule_names/axis_markers.rs`: Private naming identity for CIP-labelled biaryl axes.
+- `crates/model/src/molecule_names/grouped.rs`: Named enantiomeric pairs.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
 - `crates/model/src/molecule_names/identity_parity.rs`: Keep the app's chemistry copy and the standalone kernel identity in agreement.
 - `crates/model/src/molecule_names/ir.rs`: Direct preparation of naming IR, preserving its atom and bond identities.
+- `crates/model/src/ms_scissors.rs`: Homolytic bond cuts for the MS Scissors preview.
 - `crates/model/src/orbital_levels.rs`: Molecular-orbital levels
 - `crates/model/src/pages.rs`: Physical publication pages, independent of viewport zoom and molecular scale.
 - `crates/model/src/palette.rs`: Theme palettes
@@ -1186,6 +1348,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reactions/review/scheme.rs`: Scheme preview and routing for arrows with resting states.
 - `crates/model/src/reactions/review/sheet.rs`: Prepare a reaction review sheet and validate its atom map, plan and species.
 - `crates/model/src/reactions/review/species.rs`: Editable species inputs and their validation for reaction review.
+- `crates/model/src/reactions/transition_state.rs`: A drawn transition state connects two arrows but is never an energy minimum.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
 - `crates/model/src/reactions/ts_plan/transfers.rs`: Re-solve hydrogen transfers around pinned pairs, and tell a guess from a clear least-motion choice.
@@ -1212,6 +1375,8 @@ explains how the crates and modules fit together.
 - `crates/model/src/scene/depth_field.rs`: Depth interpolation for scene ink and view-occlusion geometry.
 - `crates/model/src/scene/graph.rs`: Atom and bond lookups by atom ID, built once per scene stage instead of scanning the whole drawing for every atom or bond.
 - `crates/model/src/scene/group_labels.rs`: Decisions made when a chemical label is placed, using its actual glyph ink.
+- `crates/model/src/scene/haptic.rs`: Paint explicitly donated π systems at their centroids without changing the individual donor bonds in the editable molecular graph.
+- `crates/model/src/scene/haptic/pi.rs`: Recognize explicit donations by alkenes, conjugated chains and aromatic faces.
 - `crates/model/src/scene/model_preview.rs`: Keep the drawing's expensive bond and label scene while a molecular model moves.
 - `crates/model/src/scene/occlusion.rs`: Vector ink sources for chemical depth occlusion.
 - `crates/model/src/scene/performance.rs`: Opt-in release-mode measurements of how model queries grow with the drawing.
@@ -1321,6 +1486,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/basis.rs`: Basis sets, molecular orbitals and the canonical atomic-orbital contract.
 - `crates/qcdata/src/capabilities.rs`: Method × task capabilities and calculation admission checks.
 - `crates/qcdata/src/compact.rs`: Compact encodings for floating-point arrays in their field's declared units.
+- `crates/qcdata/src/compact/worker.rs`: Transfer binary fields between the editor and a drawing worker.
 - `crates/qcdata/src/esp.rs`: Electron density and molecular electrostatic potential from stored Gaussian orbitals.
 - `crates/qcdata/src/esp/integrals.rs`: McMurchie–Davidson nuclear-attraction integrals for contracted Gaussians.
 - `crates/qcdata/src/excited.rs`: Electronic excited states and their reported orbital contributions.
@@ -1376,7 +1542,9 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/periodic/polymer/neighbors.rs`: Fractional cell bins.
 - `crates/xtb-jobs/src/periodic/polymer/parameters.rs`: Selected OPLS-AA constants and assignments for the polymer examples.
 - `crates/xtb-jobs/src/report.rs`: Full-precision JSON data for xTB results and their geometries.
-- `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
+- `crates/xtb-jobs/src/run.rs`: A calculation job and its result, shared by the editor and worker.
+- `crates/xtb-jobs/src/run/solver.rs`: Drive one open molecule through every optimization and final evaluation.
+- `crates/xtb-jobs/src/run/transport.rs`: Private editor-to-worker report format.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
 - `crates/xtb-jobs/src/warm.rs`: Warm ML Potential workers reused across consecutive jobs.
@@ -1385,10 +1553,17 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/wh/geometry.rs`: Mapped least-squares rigid fits, face selection and Cartesian endpoint placement.
 - `crates/xtb-jobs/src/wh/seed.rs`: Preserve the drawn cis/trans arrangement of an unbranched, mirror-symmetric carbon skeleton when generating a fresh 3D structure.
 
+## reshiki-xtb-web
+
+- `crates/xtb-web/src/calculation.rs`: Public molecular inputs and the editor's full-fidelity job transport.
+- `crates/xtb-web/src/geometry.rs`: Build a single molecular frame inside the disposable calculation worker.
+- `crates/xtb-web/src/lib.rs`: The optional xTB module.
+
 ## reshiki-xtb-worker
 
 - `crates/xtb-worker/src/ao.rs`: Conversion from axtb's spherical AOs to qcdata's unit-norm canonical AOs.
 - `crates/xtb-worker/src/bin/reshiki-xtb-worker.rs`
+- `crates/xtb-worker/src/browser.rs`: One Web Worker owns one desktop protocol session.
 - `crates/xtb-worker/src/client.rs`: Persistent, synchronous supervision of one bounded xTB worker.
 - `crates/xtb-worker/src/engine.rs`: Warm-started calculations through the pinned axtb driver.
 - `crates/xtb-worker/src/lib.rs`: The xTB protocol, client and engine-backed worker.
@@ -1426,6 +1601,7 @@ explains how the crates and modules fit together.
 - `native/macos/src/attach.rs`: The two macOS calls live attach needs that no safe wrapper offers.
 - `native/macos/src/clipboard.rs`: Explicit, bounded access to one pasteboard item.
 - `native/macos/src/lib.rs`: macOS document-open events, isolated from the safe editor and chemistry code.
+- `native/macos/src/menu.rs`: Native macOS top menu bar (`NSMenu`) wired into ReShiki's event stream.
 - `native/macos/src/mp4.rs`: H.264 export through the system AVFoundation encoder.
 - `native/macos/src/printing.rs`: Snapshot printing through AppKit/PDFKit, on the worker's main thread.
 - `native/macos/src/save_panel.rs`: The AppKit Save panel for drawings and fixed-format exports.
@@ -1443,15 +1619,19 @@ explains how the crates and modules fit together.
 - `native/windows/src/clipboard.rs`
 - `native/windows/src/credentials.rs`: One generic credential in the user's Credential Manager, by target name.
 - `native/windows/src/desktop.rs`: Local, authenticated desktop IPC.
+- `native/windows/src/desktop/attach.rs`: A local pipe per opt-in window.
+- `native/windows/src/desktop/records.rs`: Per-user storage for opt-in desktop attachment.
 - `native/windows/src/lib.rs`: Safe entry points for the editor.
 - `native/windows/src/metafile_worker.rs`: Native file playback is isolated from the editor and bounded by a Windows job, including allocations GDI+ makes outside the Rust global allocator.
 - `native/windows/src/mp4.rs`: H.264 movies written with the Windows Media Foundation sink writer.
+- `native/windows/src/mp4/fast_start.rs`: Media Foundation can accept the fast-start attribute and still put the index last.
 - `native/windows/src/mp4/foundation.rs`: Optional Media Foundation entry points.
 - `native/windows/src/ole.rs`: Out-of-process OLE embedding.
 - `native/windows/src/ole/embedded.rs`: Read embedded ChemDraw's root CONTENTS stream without activating its server.
 - `native/windows/src/ole/object.rs`
 - `native/windows/src/ole/storage.rs`
 - `native/windows/src/printing.rs`
+- `native/windows/src/printing/office_lines.rs`: One-pixel underlays for the classic GDI half of our Office recordings.
 - `native/windows/src/recovery.rs`: Recovery copies must be recycled, never silently permanently deleted.
 - `native/windows/src/stdio.rs`: Keeps this process's standard handles out of the processes it starts.
 - `native/windows/src/window.rs`: Physical monitor/window measurements.

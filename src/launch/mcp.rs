@@ -191,7 +191,7 @@ fn mcp_request(args: &[OsString]) -> Result<McpRequest, McpUsageError> {
         if let Some(option) = serving {
             return Err(McpUsageError::AttachOnly(option));
         }
-        if !help && !cfg!(any(target_os = "macos", target_os = "linux")) {
+        if !help && !cfg!(any(windows, target_os = "macos", target_os = "linux")) {
             return Err(McpUsageError::Attach);
         }
     }
@@ -264,10 +264,10 @@ pub(crate) fn mcp(args: Vec<OsString>) -> ! {
     let protected = protect_standard_handles();
     let (level, read, write) = match mcp_request(&args) {
         Ok(McpRequest::Serve { level, read, write }) => (level, read, write),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         Ok(McpRequest::Attach { instance }) => super::attach::attach(instance.as_deref()),
         // mcp_request refuses --attach where there is no transport yet.
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Ok(McpRequest::Attach { instance }) => {
             drop(instance);
             process::exit(USAGE)

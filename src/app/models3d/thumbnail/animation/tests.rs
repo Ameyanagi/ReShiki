@@ -125,7 +125,7 @@ fn offscreen_movie_frames_have_square_nonempty_pixels_and_a_moving_plot_marker()
     for side in [480, 720, 1080] {
         for transparent in [false, true] {
             let mut renderer = AnimationRenderer::new(&doc, 0, side, transparent).unwrap();
-            renderer.fit(&frames).unwrap();
+            renderer.fit(&frames, 1.).unwrap();
             let first = renderer.render(&positions, Some(&plot)).unwrap();
             assert_eq!(first.len(), side as usize * side as usize * 4);
             assert!(
@@ -150,4 +150,52 @@ fn offscreen_movie_frames_have_square_nonempty_pixels_and_a_moving_plot_marker()
     plot.points = &[[0., 18.6]];
     let mut renderer = AnimationRenderer::new(&doc, 0, 480, true).unwrap();
     assert!(renderer.render(&positions, Some(&plot)).is_ok());
+}
+
+#[test]
+fn movie_outline_scale_is_independent_of_the_model_size_on_paper() {
+    let (mut doc, positions) = molecule();
+    let mut frame = |size| {
+        doc.models[0].size = size;
+        let mut renderer = AnimationRenderer::new(&doc, 0, 480, false).unwrap();
+        renderer
+            .fit(std::slice::from_ref(&positions), 0.85)
+            .unwrap();
+        renderer.render(&positions, None).unwrap()
+    };
+    let small = frame(16.);
+    let large = frame(480.);
+    assert!(
+        small == large,
+        "Fitting the model on paper changed the movie"
+    );
+}
+
+#[test]
+fn zoom_enlarges_atoms_without_magnifying_their_outlines() {
+    let (doc, positions) = molecule();
+    let measure = |zoom| {
+        let mut renderer = AnimationRenderer::new(&doc, 0, 480, false).unwrap();
+        renderer
+            .fit(std::slice::from_ref(&positions), zoom)
+            .unwrap();
+        renderer.positions(&positions).unwrap();
+        let (lo, hi) = renderer.bounds;
+        let scale = MODEL_SIDE / (hi.x - lo.x);
+        models3d::primitives(&renderer.doc)
+            .into_iter()
+            .find_map(|p| match p {
+                reshiki::scene::Primitive::Sphere {
+                    radius,
+                    outline: Some(line),
+                    ..
+                } => Some((radius * scale, line.width * scale)),
+                _ => None,
+            })
+            .expect("outlined atom")
+    };
+    let (radius, stroke) = measure(1.);
+    let (close_radius, close_stroke) = measure(4.);
+    assert!((close_radius / radius - 4.).abs() < 0.001);
+    assert!(stroke < 1.5 && close_stroke == stroke);
 }

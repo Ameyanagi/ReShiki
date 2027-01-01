@@ -330,13 +330,20 @@ async fn a_narrow_context_row_keeps_selection_commands_ahead_of_global_modes() -
     app.tab.selected = app.tab.doc.all_ids();
     let commands = app.context_commands();
     let labels: Vec<_> = commands.iter().map(|c| c.label).collect();
-    let (model, overflow_model) = if super::super::xtb::available() {
-        ("3D model ▾", "Force-field 3D projection (MMFF94s)…")
-    } else {
-        ("Optimize 3D projection…", "Optimize 3D projection…")
-    };
-    assert_eq!(labels[labels.len() - 2..], ["Keyboard drawing", model]);
     let names: Vec<_> = commands.iter().map(|c| c.menu).collect();
+    // The last command folds first. ReShiki Lite has no global modes there.
+    let (model, overflow_last) = if LITE {
+        ("", names[names.len() - 1])
+    } else if super::super::xtb::available() {
+        ("3D model ▾", "Force-field 3D model (MMFF94s)…")
+    } else {
+        ("3D optimize…", "3D optimize…")
+    };
+    if LITE {
+        assert_eq!(labels.last(), Some(&"Labels…"));
+    } else {
+        assert_eq!(labels[labels.len() - 2..], ["Keyboard drawing", model]);
+    }
     let mut partly_folded = 0;
     for width in (360..=1200).step_by(40) {
         let size = iced::Size::new(width as f32, 46.);
@@ -362,7 +369,7 @@ async fn a_narrow_context_row_keeps_selection_commands_ahead_of_global_modes() -
             && !shown.is_empty()
         {
             partly_folded += 1;
-            assert!(more.name.contains(overflow_model), "{}", more.name);
+            assert!(more.name.contains(overflow_last), "{}", more.name);
             assert!(!more.name.contains("Join"), "{width} px: {}", more.name);
         }
     }
@@ -564,6 +571,7 @@ fn compact_properties_reveals_a_selected_shape() {
 fn compact_properties_reveals_a_selected_caption() {
     assert_compact_object_reveal(|doc, id, anchor| {
         doc.annotations.push(reshiki::document::Annotation {
+            background: None,
             id,
             position: anchor.offset(-20., -2.),
             text: "Rate-limiting step".into(),
@@ -641,6 +649,13 @@ async fn compact_inspector_owns_wheel_and_hover_input() {
             &mut clipboard::Null,
             &mut messages,
         );
+        let messages: Vec<_> = messages
+            .into_iter()
+            .map(|m| {
+                app.resolve_canvas_input(m)
+                    .expect("input from the current drawing")
+            })
+            .collect();
         assert_eq!(
             messages.iter().any(|message| matches!(
                 message,

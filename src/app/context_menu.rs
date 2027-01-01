@@ -1,16 +1,18 @@
 //! Commands for the object under a secondary click, or the current selection.
 use super::object_toolbar::Command;
 use super::workspace::horizontal_line;
-use super::{App, InspectorTab, Message, inspector};
+use super::{App, InspectorTab, Message, inspector, template_library};
 use crate::canvas::Tool;
 use iced::widget::{button, column, container, rich_text, row, scrollable, text};
 use iced::{Color, Element, Length, Point, Task, keyboard::key::Named};
+use reshiki::clipboard::CopyFormat;
 use reshiki::export::Background as Paper;
 use std::borrow::Cow;
 
 mod cascade;
 #[cfg(test)]
 mod cascade_tests;
+mod colors;
 use reshiki::{
     bonds::BondPreset,
     chemistry::stereo_lint,
@@ -23,6 +25,8 @@ pub enum Page {
     Main,
     Align,
     Bonds,
+    /// Colors of the clicked object, its uses and its theme.
+    Color,
     Tilt,
     /// Show the selected molecule as 2D, 3D or both.
     Model,
@@ -95,17 +99,34 @@ pub enum Action {
     Key(Named),
     FocusedKey(usize, usize, Named),
     Run(Box<Message>),
+    SaveMoleculeTemplate,
     Properties(bool),
     /// Open the xTB settings in Predict.
     XtbSettings,
     /// Flip the Editable drawing choice of Copy image on; the menu stays open.
     Editable,
 }
+// Retain only format diagnostics while the menu is open. The actual copy
+// always takes a fresh snapshot. Model and busy checks stay live.
+struct CopyChecks {
+    key: (super::document_tab::TabId, u64, u64),
+    selected: Vec<u64>,
+    reasons: [Option<&'static str>; CopyFormat::ALL.len()],
+}
+
+#[cfg(test)]
+thread_local! {
+    static COPY_SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct State {
+    copy_checks: std::cell::RefCell<Option<CopyChecks>>,
     pub position: Point,
     pub page: Page,
     /// Raw hit IDs; `None` denotes a menu opened from the context toolbar.
     pub hit: Option<Vec<u64>>,
+    /// The click picked part of a molecule, without an explicit fragment selection.
+    pub picked_fragment: bool,
     /// Source atom of the clicked frame, independent of group selection.
     pub model_hit: Option<u64>,
     /// The exact secondary-click position on the drawing, before group expansion.
@@ -126,7 +147,9 @@ impl State {
         Self {
             position,
             page,
+            copy_checks: Default::default(),
             hit: None,
+            picked_fragment: false,
             model_hit: None,
             at: None,
             children: vec![],
@@ -223,7 +246,7 @@ impl App {
                 idle,
             ),
             (
-                "Force-field 3D projection (MMFF94s)…",
+                "Force-field 3D model (MMFF94s)…",
                 Message::Optimization(super::optimization::Action::Begin),
                 model,
             ),
@@ -260,7 +283,7 @@ impl App {
     fn edit_in_3d_entry(&self, frame: Option<u64>) -> Entry {
         use super::studio3d::Action::{OpenLinkedFromSelection, OpenLinkedModel};
         Entry::command(
-            "Edit in 3D",
+            super::studio3d::EDIT_MODEL,
             Message::Studio3d(frame.map_or(OpenLinkedFromSelection, OpenLinkedModel)),
             self.can_open_model_in_studio(),
         )
@@ -270,20 +293,23 @@ impl App {
         use Entry::{Hint, Separator};
         let command = Entry::command;
         let submenu = Entry::page;
-        let atoms = self
-            .tab
-            .doc
-            .atoms
-            .iter()
-            .any(|a| self.tab.selected.contains(&a.id));
-        let bonds = self
-            .tab
-            .doc
-            .bonds
-            .iter()
-            .any(|b| self.tab.selected.contains(&b.a) && self.tab.selected.contains(&b.b));
-        let tilt = crate::canvas::tilt::available(&self.tab.doc, &self.tab.selected);
-        let multiple = self.alignment_count() >= 2;
+        // Most submenus need none of the drawing-wide selection queries.
+        let selected = std::cell::LazyCell::new(|| {
+            self.tab
+                .selected
+                .iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+        });
+        let atoms = || self.tab.doc.atoms.iter().any(|a| selected.contains(&a.id));
+        let bonds = || {
+            self.tab
+                .doc
+                .bonds
+                .iter()
+                .any(|b| selected.contains(&b.a) && selected.contains(&b.b))
+        };
+        let tilt = || crate::canvas::tilt::available(&self.tab.doc, &self.tab.selected);
         match page {
             Page::Main if let Some(atom) = self.selected_model_view() => {
                 let mut entries = vec![
@@ -296,7 +322,7 @@ impl App {
                     submenu("Tilt", Page::Tilt),
                     submenu("Show as", Page::Model),
                 ];
-                if !self.drawing_focus() && super::xtb::available() {
+                if !self.drawing_focus() && super::xtb::can_calculate() {
                     entries.push(submenu("Calculate", Page::Calculate));
                 }
                 entries.extend([
@@ -304,6 +330,7 @@ impl App {
                     command("Copy", Message::Copy(false), true),
                     submenu("Copy as", Page::CopyAs),
                     self.export_selection_entry(),
+                    self.save_template_entry(),
                     Entry::Item {
                         label: "Properties…",
                         action: Action::Properties(false),
@@ -334,7 +361,7 @@ impl App {
             ])
             .collect(),
             Page::Main => {
-                let mut entries = self.main_entries(atoms, bonds, tilt);
+                let mut entries = self.main_entries(atoms(), bonds(), tilt());
                 if let Some(atom) = self.context_menu.as_ref().and_then(|menu| menu.model_hit) {
                     entries.insert(0, self.edit_in_3d_entry(Some(atom)));
                 }
@@ -342,27 +369,32 @@ impl App {
             }
             Page::CopyAs => self.copy_as_entries(),
             Page::CopyImageOn => self.copy_image_on_entries(),
-            Page::Tilt => vec![
-                Hint("3D tilt · selected objects"),
-                command("Drag to tilt", Message::Tool(Tool::Tilt), tilt),
-                Separator,
-                command("X −15°", Message::Transform(Transform::TiltX(-15.)), tilt),
-                command("X +15°", Message::Transform(Transform::TiltX(15.)), tilt),
-                command("Y −15°", Message::Transform(Transform::TiltY(-15.)), tilt),
-                command("Y +15°", Message::Transform(Transform::TiltY(15.)), tilt),
-                Separator,
-                command(
-                    "Emphasize front bonds",
-                    Message::InspectorAction(inspector::Action::DepthBonds),
-                    bonds && self.selected_model_view().is_none(),
-                ),
-                Hint("Labels stay upright"),
-            ],
+            Page::Tilt => {
+                let tilt = tilt();
+                vec![
+                    Hint("3D tilt · selected objects"),
+                    command("Drag to tilt", Message::Tool(Tool::Tilt), tilt),
+                    Separator,
+                    command("X −15°", Message::Transform(Transform::TiltX(-15.)), tilt),
+                    command("X +15°", Message::Transform(Transform::TiltX(15.)), tilt),
+                    command("Y −15°", Message::Transform(Transform::TiltY(-15.)), tilt),
+                    command("Y +15°", Message::Transform(Transform::TiltY(15.)), tilt),
+                    Separator,
+                    command(
+                        "Emphasize front bonds",
+                        Message::InspectorAction(inspector::Action::DepthBonds),
+                        bonds() && self.selected_model_view().is_none(),
+                    ),
+                    Hint("Labels stay upright"),
+                ]
+            }
             Page::Model => self.model_entries(),
             Page::Calculate => {
                 use super::xtb::{Action, CalcTask, Entry};
                 let idle = !self.tab.busy && !self.xtb_running();
                 CalcTask::ALL
+                    .into_iter()
+                    .filter(|&task| super::xtb::offers(task))
                     .map(|task| {
                         command(
                             task.label(),
@@ -370,21 +402,22 @@ impl App {
                             idle,
                         )
                     })
-                    .into()
+                    .collect()
             }
             Page::Properties => self.property_entries(),
             Page::Purpose => reshiki::purpose::Purpose::ALL
                 .into_iter()
                 .map(|p| Entry::command(p.label(), Message::Purpose(p), true))
                 .collect(),
-            Page::Align => self.align_entries(atoms, multiple),
-            Page::Bonds => self.bond_entries(bonds),
+            Page::Align => self.align_entries(atoms(), self.alignment_count() >= 2),
+            Page::Bonds => self.bond_entries(bonds()),
+            Page::Color => self.more_color_entries(),
             // Two objects can already make a lasting row or column.
-            Page::AlignObjects => [
-                self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]),
-                self.layout_entries(),
-            ]
-            .concat(),
+            Page::AlignObjects => {
+                let mut entries = self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]);
+                entries.extend(self.layout_entries());
+                entries
+            }
             Page::Distribute => {
                 let mut entries = self.arrange_entries(&[&Command::DISTRIBUTE]);
                 entries.extend(self.layout_entries());
@@ -471,7 +504,11 @@ impl App {
         [
             first,
             self.atom_entries(atoms),
-            self.molecule_entries(atoms),
+            self.main_color_entries(),
+            self.molecule_entries(atoms)
+                .into_iter()
+                .chain([self.save_template_entry()])
+                .collect(),
             self.structure_entries(atoms, bonds, tilt),
             self.generic_entries(),
             if let &[id] = self.tab.selected.as_slice()
@@ -689,10 +726,33 @@ impl App {
         entries
     }
 
-    /// Name the clicked molecule, or select all of it.
+    /// Name the clicked molecule, edit its label, or select all of it.
     fn molecule_entries(&self, atoms: bool) -> Vec<Entry> {
         let command = Entry::command;
+        let compound_labels = |target| {
+            command(
+                "Compound labels…",
+                Message::CompoundLabels(super::compound_numbers::Action::Open(target)),
+                !self.tab.busy,
+            )
+        };
         let mut entries = vec![];
+        // A caption hit identifies its own molecule even inside a larger selection.
+        let hit = self
+            .context_menu
+            .as_ref()
+            .and_then(|menu| menu.hit.as_deref())
+            .unwrap_or(&self.tab.selected);
+        if let [id] = hit
+            && let Some(link) = self
+                .tab
+                .doc
+                .compound_numbers
+                .iter()
+                .find(|n| n.annotation == *id)
+        {
+            entries.push(compound_labels(link.atoms.clone()));
+        }
         if !atoms {
             return entries;
         }
@@ -758,10 +818,21 @@ impl App {
             let missing = Property::MASSES
                 .into_iter()
                 .any(|p| !shown(&self.tab.doc, &target, p));
+            entries.push(compound_labels(target.clone()));
             entries.push(command(
                 "Number compound",
                 Message::NumberCompound(target.clone()),
                 reshiki::compound_numbers::label(&self.tab.doc, &target).is_none(),
+            ));
+            entries.push(command(
+                "Isotope envelope",
+                Message::Inspector(InspectorTab::IsotopeEnvelope),
+                true,
+            ));
+            entries.push(command(
+                "MS Scissors",
+                Message::Tool(Tool::MsScissors),
+                true,
             ));
             entries.push(command(
                 "Show formula & masses below",
@@ -953,26 +1024,22 @@ impl App {
                 .context_menu
                 .as_ref()
                 .is_none_or(|menu| menu.model_hit.is_none())
-                && self.tab.selected.iter().all(|id| {
-                    self.tab
-                        .doc
-                        .atom(*id)
-                        .is_some_and(|atom| atom.purpose.is_chemical() && atom.element != "*")
-                })
+                && self.only_chemical_atoms_selected()
             {
                 entries.push(self.edit_in_3d_entry(None));
             }
         }
         // Builds that cannot calculate hide it, as they hide Run.
-        if !self.drawing_focus() && super::xtb::available() {
-            if self.selected_cycle().is_none() && self.xtb_scheme_selection() {
+        if !self.drawing_focus() && super::xtb::can_calculate() {
+            let reactions = super::xtb::available();
+            if reactions && self.selected_cycle().is_none() && self.xtb_scheme_selection() {
                 entries.push(command(
                     "Calculate scheme…",
                     super::xtb::ts::scheme::open_message(),
                     self.xtb_scheme_open_action().is_some(),
                 ));
             }
-            if let Some(arrow) = self.context_calculate_reaction_arrow() {
+            if reactions && let Some(arrow) = self.context_calculate_reaction_arrow() {
                 entries.push(command(
                     "Calculate",
                     Message::Xtb(super::xtb::Action::Ts(super::xtb::ts::Action::Calculate(
@@ -1124,6 +1191,28 @@ impl App {
         )
     }
 
+    fn save_template_entry(&self) -> Entry {
+        let enabled = self.templates.editor.is_none() && !self.templates.pending();
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| menu.picked_fragment)
+        {
+            Entry::Item {
+                label: "Save molecule as template…",
+                action: Action::SaveMoleculeTemplate,
+                enabled,
+                swatch: None,
+            }
+        } else {
+            Entry::command(
+                "Save selection as template…",
+                Message::Templates(template_library::Action::BeginSave),
+                enabled,
+            )
+        }
+    }
+
     /// Copy image on ›, where a native clipboard can hold pictures.
     fn copy_image_on_entry(&self) -> Option<Entry> {
         reshiki::clipboard::available().then(|| Entry::page("Copy image on", Page::CopyImageOn))
@@ -1197,9 +1286,40 @@ impl App {
     fn copy_as_entries(&self) -> Vec<Entry> {
         use Entry::{Hint, Separator};
         let command = Entry::command;
-        use reshiki::clipboard::{CopyFormat, chemical_snapshot, selection_or_drawing};
-        let snapshot = selection_or_drawing(&self.tab.doc, &self.tab.selected);
-        let chemical = chemical_snapshot(&self.tab.doc, &snapshot);
+        use reshiki::clipboard::{chemical_snapshot, selection_or_drawing};
+        let key = (self.tab.id, self.tab.file_epoch, self.tab.revision);
+        let menu = self.context_menu.as_ref();
+        let cached = menu.and_then(|menu| {
+            let checks = menu.copy_checks.borrow();
+            let checks = checks.as_ref()?;
+            (checks.key == key && checks.selected == self.tab.selected).then_some(checks.reasons)
+        });
+        let checks = cached.unwrap_or_else(|| {
+            #[cfg(test)]
+            COPY_SNAPSHOTS.with(|count| count.set(count.get() + 1));
+            let snapshot = selection_or_drawing(&self.tab.doc, &self.tab.selected);
+            let chemical = chemical_snapshot(&self.tab.doc, &snapshot);
+            let reasons = CopyFormat::ALL.map(|format| {
+                if format.is_model_file() {
+                    None
+                } else if format.is_chemical() {
+                    match &chemical {
+                        Ok(doc) => format.unavailable_reason_for_selection(&self.tab.doc, doc),
+                        Err(reason) => Some(*reason),
+                    }
+                } else {
+                    format.unavailable_reason(&snapshot)
+                }
+            });
+            if let Some(menu) = menu {
+                menu.copy_checks.replace(Some(CopyChecks {
+                    key,
+                    selected: self.tab.selected.clone(),
+                    reasons,
+                }));
+            }
+            reasons
+        });
         let busy = self.clipboard_working();
         let mut entries = vec![Hint(if self.tab.selected.is_empty() {
             "Copy as · whole drawing"
@@ -1207,23 +1327,16 @@ impl App {
             "Copy as · selected objects"
         })];
         let mut reasons = Vec::new();
-        for format in CopyFormat::ALL {
+        for (format, mut reason) in CopyFormat::ALL.into_iter().zip(checks) {
             if matches!(
                 format,
                 CopyFormat::Glb | CopyFormat::Mol | CopyFormat::Cdxml | CopyFormat::Rxn
             ) {
                 entries.push(Separator);
             }
-            let reason = if format.is_model_file() {
-                self.model_copy_target(format).err()
-            } else if format.is_chemical() {
-                match &chemical {
-                    Ok(doc) => format.unavailable_reason_for_selection(&self.tab.doc, doc),
-                    Err(reason) => Some(*reason),
-                }
-            } else {
-                format.unavailable_reason(&snapshot)
-            };
+            if format.is_model_file() {
+                reason = self.model_copy_target(format).err();
+            }
             entries.push(command(
                 format.label(),
                 Message::CopyAs(format),
@@ -1527,6 +1640,16 @@ impl App {
                     .context_menu
                     .as_ref()
                     .is_some_and(|menu| self.context_has_model_menu(menu.page));
+                // A secondary click inside a multi-selection preserves it. For the
+                // isotope envelope, the clicked molecule identifies the spectrum.
+                if matches!(
+                    message.as_ref(),
+                    Message::Inspector(InspectorTab::IsotopeEnvelope)
+                ) && let Some(target) = self.context_property_target()
+                    && self.property_target(&[]).as_ref() != Some(&target)
+                {
+                    self.set_selection(target);
+                }
                 self.context_menu = None;
                 let task = self.update(*message);
                 return if model {
@@ -1534,6 +1657,11 @@ impl App {
                 } else {
                     task
                 };
+            }
+            Action::SaveMoleculeTemplate => {
+                self.context_menu = None;
+                self.set_selection(self.tab.doc.complete_selection(&self.tab.selected));
+                return self.update(Message::Templates(template_library::Action::BeginSave));
             }
             Action::XtbSettings => {
                 self.context_menu = None;
@@ -1698,10 +1826,9 @@ impl App {
         Task::none()
     }
 
-    fn context_width(&self, page: Page) -> f32 {
+    fn context_width(&self, entries: &[Entry]) -> f32 {
         use super::workspace::{font_width, text_width};
-        let content = self
-            .context_entries(page)
+        let content = entries
             .iter()
             .filter_map(|entry| match entry {
                 Entry::Item {
@@ -1761,6 +1888,7 @@ impl App {
             );
         }
         let all_entries = self.context_entries(page);
+        let width = self.context_width(&all_entries);
         let pinned = if page == Page::Main {
             all_entries
                 .iter()
@@ -1933,7 +2061,7 @@ impl App {
         };
         let content = container(body)
             .padding(5)
-            .width(self.context_width(page))
+            .width(width)
             .style(|theme| {
                 crate::appearance::panel_surface(
                     theme,

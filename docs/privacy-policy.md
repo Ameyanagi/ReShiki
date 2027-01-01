@@ -1,7 +1,7 @@
 # Privacy policy
 
 This page describes ReShiki's application and project website. Updated
-2026-12-12. ReShiki is maintained by
+2026-12-25. ReShiki is maintained by
 [@Ameyanagi](https://github.com/Ameyanagi); its source and documentation are
 available in the [project repository](https://github.com/Ameyanagi/ReShiki).
 
@@ -87,8 +87,8 @@ do not send drawings, clipboard contents, assistant prompts, or signing
 credentials. Choosing a download or **Update and restart** also contacts GitHub
 and its release-download infrastructure.
 
-To disable automatic checks, open **ReShiki → Check for updates** and turn off
-**Check automatically**. Manual checks remain available. Automatic checks never
+To disable automatic checks, open **Settings → Updates** and turn off
+**Check for updates automatically**. Manual checks remain available. Automatic checks never
 install an update without your action. The current Windows installer does not
 offer this preference during installation; it is available in the application.
 
@@ -99,7 +99,7 @@ for channel and download behavior.
 
 ## Optional Codex assistant
 
-The assistant is optional. Opening or connecting it uses your locally installed
+Codex is the default provider. Opening the assistant with Codex selected uses your locally installed
 Codex and account, including account and model discovery. Sending a drawing
 request uses Codex's configured model service and requires internet access.
 
@@ -120,6 +120,16 @@ configure another provider, consult that provider's privacy policy as well.
 Ordinary drawing and chemistry do not require connecting the assistant. Read
 [Set up Codex](assistant-setup.md#what-happens-when-you-send-a-request) before
 sending a request or image.
+
+## Optional local server
+
+In **Settings → Assistant**, choose **Local server** to use an OpenAI-compatible
+server on this computer. **Test connection** asks it for its model list.
+**Send** shares your request, the conversation text and instructions for
+producing a drawing. ReShiki sends no canvas, selection or images in this mode.
+Text you type or paste is part of the request. The server's configuration
+determines what it keeps and whether it contacts other services. ReShiki
+only connects to a loopback IP address and does not fall back to Codex.
 
 ## Optional agent API and command line (experimental)
 
@@ -152,7 +162,7 @@ standard input and output.
 - The client's privacy terms, and those of its model service, apply to
   everything it receives.
 
-**Live attachment.** On macOS and Linux, launching a window with `RESHIKI_ATTACH=1` enables a local socket for `reshiki --mcp --attach`. This is off by default. Choose which open tabs to share and whether to allow edits. The agent can read the whole of each shared drawing, including content outside the selection. Your client and its model service may receive that content. The attached agent cannot open or save files through ReShiki. Use the agent's name in the status bar to revoke access to a tab or disconnect. [Sharing controls](https://reshiki.com/guide/agents/#share-an-open-drawing).
+**Live attachment.** On desktop, turning on **Allow agent connections** in **Settings → Agents** or starting with `RESHIKI_ATTACH=1` enables `reshiki --mcp --attach` through a local socket on macOS and Linux or a named pipe on Windows. This is off by default. Choose which open tabs to share and whether to allow edits. The agent can read the whole of each shared drawing, including content outside the selection. Your client and its model service may receive that content. The attached agent cannot open or save files through ReShiki. Use the agent's name in the status bar to revoke access to a tab or disconnect. [Sharing controls](https://reshiki.com/guide/agents/#share-an-open-drawing).
 
 **Command-line mode.** `reshiki --cli` reads and writes exactly the paths you
 pass on the command line, with your own permissions. Folder grants do not
@@ -174,9 +184,10 @@ that optional integration.
 ## Website and external links
 
 The project website is published through GitHub Pages and served through
-Cloudflare. The installation guide requests the public GitHub releases API to show the
-latest stable version and link to its desktop packages. GitHub's hosting and API privacy practices apply to these
-requests.
+Cloudflare. The installation guide makes two requests to the public GitHub
+releases API: one for the latest stable release and one for recent releases to
+find the newest Nightly. It uses the results to link to the desktop packages.
+GitHub's hosting and API privacy practices apply to these requests.
 
 Cloudflare adds [Cloudflare Web Analytics](https://www.cloudflare.com/web-analytics/)
 to the website's pages, including the browser preview: each page loads a script
@@ -187,11 +198,22 @@ sent. [Cloudflare's privacy policy](https://www.cloudflare.com/privacypolicy/)
 applies.
 
 **Browser preview.** The editor at [reshiki.com/demo](https://reshiki.com/demo/)
-runs in your browser, and the files you open or save stay on your computer. The
-first time a drawing or file name needs Japanese, Korean or Chinese characters,
-and the page cannot read a font installed on your computer, the editor downloads
-a Noto Sans subset from [jsDelivr](https://www.jsdelivr.com/terms/privacy-policy-jsdelivr-net)
-once per language. That request carries no drawing data.
+runs in your browser, and the files you open or save stay on your computer. To
+support offline use after the first visit, the preview registers a service
+worker scoped to `/demo/` and stores its own application files (the page,
+manifest, icons, JavaScript, WebAssembly and the seven supplied example drawings)
+in your browser's Cache Storage.
+After the editor opens, it saves the files needed for 2D drawing in the
+background. The larger worker for chemistry and image export downloads when a
+tool needs it, which can happen automatically on desktop. It is kept in that
+cache only if you choose **Keep all tools offline** or an earlier version of the
+preview already saved it.
+That cache only covers `/demo/` and never stores your own drawings. You can clear it
+at any time in your browser's site data settings. The first time a drawing or
+file name needs Japanese, Korean or Chinese characters, and the page cannot read
+a font installed on your computer, the editor downloads a Noto Sans subset from
+[jsDelivr](https://www.jsdelivr.com/terms/privacy-policy-jsdelivr-net) once per
+language. That request carries no drawing data.
 
 Links to documentation, sponsors, release downloads, and other sites open those
 services in your browser. Their privacy policies apply when you visit them.

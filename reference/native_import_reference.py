@@ -11,6 +11,7 @@ import support.frozen_radicals  # noqa: F401  (before check_supported is importe
 from rdkit import Chem, RDLogger, rdBase
 from reference_annotations import molecular_extension
 from smiles_engine_reference import sssr, unspecified_ez
+from support.coordination_import import expected_import
 
 from engine.worker import handle
 
@@ -73,6 +74,8 @@ def emit(name, text, restriction=None, *, format="cdxml"):
         failure = None
     except (ValueError, RuntimeError, KeyError, IndexError, OverflowError, ET.ParseError) as error:
         expected, failure = None, str(error)
+    if format in ("smiles", "rsmi"):
+        expected = expected_import(text, format, expected, failure)
     print(
         json.dumps(
             dict(
@@ -84,7 +87,7 @@ def emit(name, text, restriction=None, *, format="cdxml"):
                 restriction=restriction,
                 molecular_extension=molecular_extension(name, text),
                 unspecified_ez=unspecified_ez(text) if expected and format == "smiles" else None,
-                sssr=sssr(expected),
+                sssr=sssr(expected, text),
             )
         )
     )

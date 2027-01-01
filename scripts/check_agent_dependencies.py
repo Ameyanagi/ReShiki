@@ -14,7 +14,7 @@ foreign targets without installing them, so one host covers all release targets.
 
 The xTB audit rejects copyleft licenses and the axtb fork in default production
 graphs for release targets and WebAssembly. It requires exactly the pinned LGPL
-fork crates as the copyleft packages in every native xTB build. All other
+fork crates as the copyleft packages in every native and browser xTB build. All other
 xTB dependencies face the existing license check. The lock, worker revision,
 source notice and upstream license files must agree.
 """
@@ -39,7 +39,7 @@ BASELINE_COMMIT = "40c8d82a5ed213685a7eedd150a0b7adf6899846"
 SERDE_JSON_FORBIDDEN = frozenset({"preserve_order", "arbitrary_precision"})
 # Reviewed P1 addition: schemars 1.x, which rmcp's `server` requires, enables
 # alloc. serde_json gates that code on any(std, alloc), so with std on it is a no-op.
-# cosmolkit-conformer 0.5.0 enables raw_value, which only adds the opt-in
+# cosmolkit-conformer enables raw_value, which only adds the opt-in
 # RawValue type; Value, json! and number output are unchanged.
 SERDE_JSON_REVIEWED = frozenset({"alloc", "raw_value"})
 RMCP_FORBIDDEN = ("*client*", "transport-*", "auth*", "*reqwest*", "*http*", "macros")
@@ -83,6 +83,15 @@ WEBPKI_ROOT_CERTS_CDLA_REVIEW = {
     "license": "CDLA-Permissive-2.0",
     "source": "registry+https://github.com/rust-lang/crates.io-index",
     "checksum": "58ec80e73fd8baf57bf0d9615554c75348bda990d6d5bbeab964dd068319fecb",
+}
+# The native file watcher ships the CC0 text. Only this archive is covered.
+# See licenses/rust/notify-8.2.2-cc0-review.json.
+NOTIFY_CC0_REVIEW = {
+    "name": "notify",
+    "version": "8.2.2",
+    "license": "CC0-1.0",
+    "source": "registry+https://github.com/rust-lang/crates.io-index",
+    "checksum": "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab",
 }
 AXTB_SOURCE = "https://github.com/Ameyanagi/axtb"
 AXTB_LICENSE = "LGPL-3.0-or-later"
@@ -282,8 +291,8 @@ def axtb_locked_source(revision):
 def pin_problems(root, locked_packages, xtb_metadata, revision):
     expected_source = axtb_locked_source(revision)
     problems = []
-    # The two gemm patches come from the fork too and must move with the pin.
-    for name in ("axtb-driver", "gemm-common", "private-gemm-x86"):
+    # The driver and all three registry patches must use the same fork revision.
+    for name in ("axtb-driver", "gemm-common", "private-gemm-x86", "faer-traits"):
         sources = [
             package.get("source")
             for package in locked_packages
@@ -358,36 +367,21 @@ def network_problems(target, packages):
     ]
 
 
-def selected_mit_license(package, locked_packages):
-    """Match the explicit MIT choice against both metadata and locked provenance."""
-    choice = AHO_CORASICK_MIT_CHOICE
-    if any(
-        package.get(field) != choice[field] for field in ("name", "version", "license", "source")
-    ):
-        return False
-    return any(
-        all(
-            locked.get(field) == choice[field]
-            for field in ("name", "version", "source", "checksum")
-        )
-        for locked in locked_packages
-    )
-
-
-def reviewed_certificate_data_license(package, locked_packages):
-    """Accept only the exact published certificate-data archive reviewed for CDLA."""
-    reviewed = WEBPKI_ROOT_CERTS_CDLA_REVIEW
-    if any(
-        package.get(field) != reviewed[field] for field in ("name", "version", "license", "source")
-    ):
-        return False
-    return any(
-        all(
-            locked.get(field) == reviewed[field]
-            for field in ("name", "version", "source", "checksum")
-        )
-        for locked in locked_packages
-    )
+def reviewed_archive(package, locked_packages):
+    """Match the published terms and the locked source of the same review."""
+    for review in (AHO_CORASICK_MIT_CHOICE, WEBPKI_ROOT_CERTS_CDLA_REVIEW, NOTIFY_CC0_REVIEW):
+        if all(
+            package.get(field) == review[field]
+            for field in ("name", "version", "license", "source")
+        ) and any(
+            all(
+                locked.get(field) == review[field]
+                for field in ("name", "version", "source", "checksum")
+            )
+            for locked in locked_packages
+        ):
+            return True
+    return False
 
 
 def kde_protocol_problems(root, locked_packages):
@@ -410,8 +404,7 @@ def license_problems(metadata, known, locked_packages):
         if (
             key not in known
             and not license_allowed(package.get("license"))
-            and not selected_mit_license(package, locked_packages)
-            and not reviewed_certificate_data_license(package, locked_packages)
+            and not reviewed_archive(package, locked_packages)
         ):
             problems.append(
                 f"{key} has a license outside the allowed list: {package.get('license')!r}"
@@ -447,9 +440,11 @@ def verify(root=ROOT, metadata=None):
     revision = axtb_revision(root)
     for target in (*RELEASE_TARGETS, "wasm32-unknown-unknown"):
         problems += default_copyleft_problems(target, license_tree(root, target, "--workspace"))
-        if target in RELEASE_TARGETS:
+        if target == "wasm32-unknown-unknown":
+            entries = license_tree(root, target, "-p", "reshiki-xtb-web", "--features", "engine")
+        else:
             entries = license_tree(root, target, "-p", "reshiki", "--features", "xtb")
-            problems += xtb_copyleft_problems(target, entries, revision)
+        problems += xtb_copyleft_problems(target, entries, revision)
 
     xtb_metadata = json.loads(
         run(root, "cargo", "metadata", "--locked", "--format-version", "1", "--features", "xtb")

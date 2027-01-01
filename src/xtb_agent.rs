@@ -10,7 +10,8 @@ use crate::{
 use reshiki_agent::ops::{
     calculate::{
         CalcFuture, CalcRequest, CalcTask, CalcValue, Calculated, Calculations, DEADLINE_EXCEEDED,
-        Engine, EngineIdentity, Frequencies, Optimization, method_name,
+        DrawingTools, Engine, EngineIdentity, Frequencies, Optimization, method_name, orbitals,
+        scheme,
     },
     progress::{Monotonic, Progress},
 };
@@ -46,34 +47,136 @@ impl Calculations for AgentCalculations {
 
     fn calculate(&self, request: CalcRequest, progress: Option<Arc<Monotonic>>) -> CalcFuture {
         let started = Instant::now();
-        let cancel = Cancel::default();
-        let guard = CancelOnDrop(cancel.clone());
-        let (tx, rx) = oneshot::channel();
-        let spawned = thread::Builder::new()
-            .name("xtb-agent".into())
-            .spawn(move || {
-                let _ = tx.send(run(request, progress.as_deref(), &cancel, started));
-            });
-        match spawned {
-            Ok(_) => Box::pin(guard.receive(rx)),
-            Err(_) => Box::pin(std::future::ready(Err(
-                "could not start the xTB calculation".into(),
-            ))),
-        }
+        Box::pin(spawn(move |cancel| {
+            run(request, progress.as_deref(), cancel, started)
+        }))
     }
+
+    fn drawing_tools(&self) -> Option<DrawingTools> {
+        let scheme: scheme::Hook = Arc::new(|request, progress| {
+            Box::pin(async move {
+                use crate::reaction_profile::run::{Options, calculate_scheme};
+
+                let deadline = request.deadline;
+                let job = spawn(move |cancel| {
+                    let _hold = request.hold;
+                    let mut options = Options::from_document(&request.document);
+                    options.arrows = request.arrows;
+                    options.barriers = request.barriers.unwrap_or(options.barriers);
+                    options.free_energy = request.free_energy.unwrap_or(options.free_energy);
+                    options.accept_proposed = request.accept_proposed;
+                    options.images = request.images.unwrap_or(options.images);
+                    options.threads = request.threads.unwrap_or(options.threads);
+                    let mut completed = 0.0;
+                    let output =
+                        calculate_scheme(&request.document, &options, cancel, |message| {
+                            if let Some(progress) = &progress {
+                                completed += 1.0;
+                                progress.report(Progress {
+                                    completed,
+                                    total: None,
+                                    message: Some(message),
+                                });
+                            }
+                        })?;
+                    Ok(scheme::Output {
+                        document: output.document,
+                        complete: output.complete,
+                        summary: output.summary,
+                    })
+                });
+                until_deadline(deadline, job).await
+            })
+        });
+        let path_orbitals: orbitals::Hook = Arc::new(|request, progress| {
+            let deadline = request.deadline;
+            let job = spawn(move |cancel| {
+                use crate::path_orbitals::{report, saved};
+
+                let _hold = request.hold;
+                let selected = saved::select(&request.document, request.result)?;
+                let mut path = selected.path.clone();
+                let forming = &selected.search.forming_bonds;
+                let breaking = &selected.search.breaking_bonds;
+                let mut warnings = selected.warnings;
+                warnings.extend(path.orbitals.warning());
+                saved::compute(
+                    &mut path,
+                    selected.settings,
+                    forming,
+                    breaking,
+                    cancel,
+                    |n, total| {
+                        if let Some(progress) = &progress {
+                            progress.report(Progress {
+                                completed: n as f64,
+                                total: Some(total as f64),
+                                message: Some(format!("Path orbitals at sample {n} of {total}")),
+                            });
+                        }
+                    },
+                )?;
+                let (plot, off, view) =
+                    report::resolve_with_cancel(&path, forming, None, || cancel.is_cancelled())
+                        .ok_or_else(|| {
+                            if cancel.is_cancelled() {
+                                "Calculation canceled"
+                            } else {
+                                "the path's orbitals cannot be plotted"
+                            }
+                        })?;
+                let report = report::json(
+                    &plot,
+                    &path,
+                    (forming, breaking),
+                    (view, false, off.as_deref()),
+                    false,
+                );
+                Ok(orbitals::Output {
+                    result: selected.index,
+                    report,
+                    warnings,
+                })
+            });
+            Box::pin(until_deadline(deadline, job))
+        });
+        Some(DrawingTools {
+            scheme,
+            path_orbitals,
+        })
+    }
+}
+
+// A single calculation can outlast the deadline between progress reports.
+async fn until_deadline<T>(
+    deadline: Option<Instant>,
+    job: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    if let Some(deadline) = deadline {
+        tokio::time::timeout_at(deadline.into(), job)
+            .await
+            .map_err(|_| DEADLINE_EXCEEDED.to_owned())?
+    } else {
+        job.await
+    }
+}
+
+async fn spawn<T: Send + 'static>(
+    work: impl FnOnce(&Cancel) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let cancel = Cancel::default();
+    let _guard = CancelOnDrop(cancel.clone());
+    let (tx, rx) = oneshot::channel();
+    thread::Builder::new()
+        .name("xtb-agent".into())
+        .spawn(move || {
+            let _ = tx.send(work(&cancel));
+        })
+        .map_err(|_| "could not start the xTB calculation".to_owned())?;
+    rx.await.map_err(|_| WORKER_STOPPED.to_owned())?
 }
 
 struct CancelOnDrop(Cancel);
-
-impl CancelOnDrop {
-    async fn receive(
-        self,
-        rx: oneshot::Receiver<Result<Calculated, String>>,
-    ) -> Result<Calculated, String> {
-        let _guard = self;
-        rx.await.map_err(|_| WORKER_STOPPED.to_owned())?
-    }
-}
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

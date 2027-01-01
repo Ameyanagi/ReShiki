@@ -1314,12 +1314,39 @@ impl CalcResult {
         if matches!(self.settings, Settings::Xtb(_)) {
             return Cow::Owned(self.light(pinned));
         }
-        let bytes = self.heavy_bytes();
+        let (full, unpinned) = self.import_sizes();
+        self.imported_for_file(heavy_budget, pinned, full, unpinned)
+    }
+
+    /// Standalone pretty JSON sizes of a full result and its unpinned light form.
+    pub fn import_sizes(&self) -> (usize, usize) {
+        (
+            self.pretty_json_bytes(),
+            self.light(&[]).pretty_json_bytes(),
+        )
+    }
+
+    /// Use standalone pretty JSON lengths measured by the file writer. The
+    /// browser can compress large arrays in a worker before applying this policy.
+    pub fn imported_for_file(
+        &self,
+        heavy_budget: usize,
+        pinned: &[(Spin, u32)],
+        full: usize,
+        unpinned: usize,
+    ) -> Cow<'_, Self> {
+        let bytes = full.saturating_sub(unpinned);
         if bytes <= heavy_budget {
             Cow::Borrowed(self)
         } else {
             let mut light = self.light(pinned);
-            let dropped_bytes = bytes.saturating_sub(light.heavy_bytes());
+            // With no pins this is precisely the unpinned form we just
+            // measured. It can still contain a large conformer trajectory.
+            let dropped_bytes = if pinned.is_empty() {
+                bytes
+            } else {
+                bytes.saturating_sub(light.heavy_bytes())
+            };
             light.omitted_bytes = Some(
                 self.omitted_bytes
                     .unwrap_or(0)
@@ -1328,29 +1355,31 @@ impl CalcResult {
             // Dropping data must make the file smaller: pinned rows can
             // encode larger than the whole set (deflate's stored fallback),
             // and the counter itself takes room.
-            let size = |result: &Self| {
-                serde_json::to_vec_pretty(result)
-                    .expect("saved result serializes to JSON")
-                    .len()
-            };
-            if dropped_bytes == 0 || size(&light) >= size(self) {
+            // The counter adds at most one pretty-printed field with a
+            // 20-digit unsigned value. Only remeasure a close call or pins.
+            const MAX_COUNTER: usize = ",\n  \"omitted_bytes\": ".len() + 20;
+            if dropped_bytes == 0
+                || ((!pinned.is_empty() || dropped_bytes <= MAX_COUNTER)
+                    && light.pretty_json_bytes() >= full)
+            {
                 return Cow::Borrowed(self);
             }
             Cow::Owned(light)
         }
     }
 
+    fn pretty_json_bytes(&self) -> usize {
+        serde_json::to_vec_pretty(self)
+            .expect("validated result serializes to JSON")
+            .len()
+    }
+
     /// Measure the additional pretty-printed JSON bytes of the full result.
     ///
     /// Expects a validated result and may panic otherwise.
     pub fn heavy_bytes(&self) -> usize {
-        let full = serde_json::to_vec_pretty(self)
-            .expect("full result serializes to JSON")
-            .len();
-        let light = serde_json::to_vec_pretty(&self.light(&[]))
-            .expect("light result serializes to JSON")
-            .len();
-        full.saturating_sub(light)
+        let (full, unpinned) = self.import_sizes();
+        full.saturating_sub(unpinned)
     }
 
     /// Measure the pretty-printed JSON for the saved form in bytes.

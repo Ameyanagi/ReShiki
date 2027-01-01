@@ -8,12 +8,18 @@ description = "Exchange formats, chemistry engine, export and recovery for ReShi
 
 [features]
 default = []
+# Keep Lite settings, drafts and caches separate from the full desktop app.
+desktop-lite = []
 # Opt into JavaScript-backed operational clocks in wasm-bindgen hosts.
-browser = ["reshiki-process-heap/browser"]
+browser = ["dep:reshiki-browser-worker", "reshiki-process-heap/browser", "reshiki-model/browser"]
 # Optional Python/RDKit development oracles, never part of release builds.
 rdkit-reference = ["reshiki-model/rdkit-reference"]
 
 [dependencies]
+# Detached CoordGen coordinates only. ReShiki owns molecule drawing and export.
+cosmolkit-depict = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "c753835e5bef582bb737c7a19819633df32dff76", default-features = false, features = ["coordgen-stop-at-zero"] }
+cosmolkit-model = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "c753835e5bef582bb737c7a19819633df32dff76" }
+reshiki-metafile = { path = "../metafile" }
 reshiki-model = { path = "../model" }
 reshiki-optimize = { path = "../optimize" }
 reshiki-qcdata = { path = "../qcdata" }
@@ -59,6 +65,7 @@ rustix = { version = "1.1.4", features = ["process"] }
 # The browser has no processes, files or threads; blocking work runs inline,
 # and only the JoinError type is still needed there.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+reshiki-browser-worker = { path = "../browser-worker", optional = true }
 tokio = { version = "1", default-features = false, features = ["rt"] }
 web-time = "1"
 

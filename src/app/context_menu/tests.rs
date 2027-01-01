@@ -67,6 +67,79 @@ fn the_selection_context_menu_exports_with_the_picture_panel_settings() {
 }
 
 #[test]
+fn template_command_keeps_the_mixed_selection_and_protects_the_open_draft() -> Result<(), String> {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let caption = add_caption(&mut app.tab.doc, "Catalyst");
+    let selected = app.tab.doc.all_ids();
+    app.tab.doc.add_atom("O", World::new(300., 0.));
+    let before = app.tab.doc.clone();
+    app.set_selection(selected.clone());
+    app.inspector_open = false;
+    app.templates.active = true;
+    app.tool = Tool::Template;
+    let _ = app.update(Message::Canvas(Edit::ContextMenu {
+        at: World::new(150., 100.),
+        position: Point::ORIGIN,
+        selected: selected.clone(),
+        hit: vec![caption],
+    }));
+    let label = "Save selection as template…";
+    run_item(&mut app, Page::Main, label)?;
+    assert!(app.context_menu.is_none());
+    assert!(app.inspector_open && app.inspector_tab == InspectorTab::Templates);
+    assert!(app.templates.editor.is_some());
+    assert_eq!(app.tool, Tool::Select);
+    assert_eq!(app.tab.selected, selected);
+    assert_eq!(app.templates.preview().unwrap().all_ids(), selected);
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+
+    app.edit(Edit::ContextMenu {
+        at: World::default(),
+        position: Point::ORIGIN,
+        selected: vec![caption],
+        hit: vec![caption],
+    });
+    assert_eq!(enabled(&app, Page::Main, label), Some(false));
+    Ok(())
+}
+
+#[test]
+fn template_command_expands_only_a_newly_picked_fragment() -> Result<(), String> {
+    for already_selected in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+        let molecule = app.tab.doc.all_ids();
+        let fragment = molecule[..2].to_vec();
+        let other = add_caption(&mut app.tab.doc, "Other selection");
+        app.set_selection(if already_selected {
+            fragment.clone()
+        } else {
+            vec![other]
+        });
+        app.edit(Edit::ContextMenu {
+            at: World::default(),
+            position: Point::ORIGIN,
+            selected: fragment.clone(),
+            hit: fragment.clone(),
+        });
+        assert_eq!(app.tab.selected, fragment);
+        let (label, expected) = if already_selected {
+            ("Save selection as template…", fragment)
+        } else {
+            ("Save molecule as template…", molecule)
+        };
+        run_item(&mut app, Page::Main, label)?;
+        assert_eq!(app.tab.selected, expected);
+        assert_eq!(app.templates.preview().unwrap().all_ids(), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn reaction_calculate_command_uses_the_clicked_arrow_and_respects_xtb_availability() {
     use crate::app::xtb::{self, ts};
     use reshiki::purpose::Purpose;
@@ -434,6 +507,53 @@ fn marked_atom_menu_starts_positioning_without_changing_the_drawing() -> Result<
 }
 
 #[test]
+fn isotope_envelope_targets_the_hit_molecule_inside_a_multi_selection() -> Result<(), String> {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let a = app.tab.doc.add_atom("C", World::new(0., 0.));
+    let b = app.tab.doc.add_atom("O", World::new(110., 0.));
+    let original = app.tab.doc.clone();
+    app.edit(Edit::ContextMenu {
+        at: World::new(110., 0.),
+        position: Point::new(40., 20.),
+        selected: vec![a, b],
+        hit: vec![b],
+    });
+    run_item(&mut app, Page::Main, "Isotope envelope")?;
+    assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+    assert_eq!(app.tab.selected, [b]);
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+    Ok(())
+}
+
+#[test]
+fn many_color_commands_fold_into_a_page_without_the_first() -> Result<(), String> {
+    let (mut app, _) = App::new();
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let atom = app.tab.doc.atoms.first_mut().ok_or("ring atom")?;
+    atom.display.color_override = true;
+    let id = atom.id;
+    app.edit(Edit::ContextMenu {
+        at: Default::default(),
+        position: Point::new(30., 40.),
+        selected: vec![id],
+        hit: vec![id],
+    });
+    let main = outline(&app, Page::Main);
+    assert!(
+        main.windows(2)
+            .any(|pair| pair == ["Edit atom color…", "Color options"])
+    );
+    assert!(!main.contains(&"Use theme color"));
+    assert_eq!(
+        outline(&app, Page::Color),
+        ["Use theme color", "—", "Edit element color in theme…"]
+    );
+    Ok(())
+}
+
+#[test]
 fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result<(), String> {
     let (mut app, _) = App::new();
     app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
@@ -452,14 +572,21 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Edit atom label…",
             "Edit atom map…",
             "—",
+            "Edit atom color…",
+            "Edit element color in theme…",
+            "—",
             "Mark as resting state",
             "Show chemical name",
             "Chemical names…",
+            "Compound labels…",
             "Number compound",
+            "Isotope envelope",
+            "MS Scissors",
             "Show formula & masses below",
             "Show properties",
             "Select molecule",
             "Purpose",
+            "Save molecule as template…",
             "—",
             "Join selected atoms or bonds",
             "Merge selected atoms",
@@ -491,6 +618,24 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
         )
         .collect::<Vec<_>>()
     );
+    assert!(app.context_entries(Page::Main).iter().any(|entry| matches!(
+        entry,
+        Entry::Item {
+            label: "Isotope envelope",
+            action: Action::Run(message),
+            enabled: true,
+            ..
+        } if matches!(message.as_ref(), Message::Inspector(InspectorTab::IsotopeEnvelope))
+    )));
+    assert!(app.context_entries(Page::Main).iter().any(|entry| matches!(
+        entry,
+        Entry::Item {
+            label: "MS Scissors",
+            action: Action::Run(message),
+            enabled: true,
+            ..
+        } if matches!(message.as_ref(), Message::Tool(Tool::MsScissors))
+    )));
     // Join and Merge both stay, unavailable below their minimum selection.
     assert_eq!(
         enabled(&app, Page::Main, "Join selected atoms or bonds"),
@@ -673,6 +818,7 @@ fn pet_repeat() -> reshiki::document::Document {
 fn add_caption(doc: &mut reshiki::document::Document, text: &str) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id,
         position: World::new(150., 100.),
@@ -1196,6 +1342,39 @@ fn copy_as_menu_names_scope_and_explains_disabled_reactions() -> Result<(), Stri
 }
 
 #[test]
+fn copy_as_reuses_one_snapshot_until_selection_or_drawing_changes() {
+    let (mut app, _) = App::new();
+    let a = app.tab.doc.add_atom("C", World::default());
+    let b = app.tab.doc.add_atom("O", World::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.context_menu = Some(State::new(Point::ORIGIN, Page::CopyAs));
+    let name_enabled = |app: &App| {
+        app.context_entries(Page::CopyAs).iter().any(|entry| {
+            matches!(entry, Entry::Item { action: Action::Run(message), enabled: true, .. }
+                if matches!(message.as_ref(), Message::CopyAs(CopyFormat::Name)))
+        })
+    };
+    let count = || COPY_SNAPSHOTS.with(std::cell::Cell::get);
+    let before = count();
+    assert!(name_enabled(&app));
+    assert!(name_enabled(&app));
+    app.copy_as_busy = true;
+    assert!(!name_enabled(&app));
+    app.copy_as_busy = false;
+    assert_eq!(count(), before + 1);
+    app.tab.selected = vec![a];
+    assert!(!name_enabled(&app));
+    assert_eq!(count(), before + 2);
+    app.tab.doc.bonds.clear();
+    app.tab.revision += 1;
+    assert!(name_enabled(&app));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.tab.file_epoch += 1;
+    assert!(!name_enabled(&app));
+    assert_eq!(count(), before + 4);
+}
+
+#[test]
 fn copy_as_name_menu_requires_a_complete_molecule() {
     use reshiki::clipboard::CopyFormat;
 
@@ -1232,6 +1411,7 @@ fn copy_as_menu_offers_both_model_files_for_one_current_model() {
         vec![],
         ForceField::default(),
     ));
+    app.context_menu = Some(State::new(Point::ORIGIN, Page::CopyAs));
     let offered = |app: &App, format| {
         app.context_entries(Page::CopyAs).iter().find_map(|entry| {
             let Entry::Item {
@@ -1355,21 +1535,26 @@ fn row_menus_toggle_and_explain_unavailable_arrange_commands() -> Result<(), Str
         vec![
             "Optimize with GFN2-xTB",
             "Opt + freq",
-            "Force-field 3D projection (MMFF94s)…",
+            "Force-field 3D model (MMFF94s)…",
             "Calculation settings…",
         ]
     } else {
-        vec!["Optimize 3D projection…"]
+        vec!["3D optimize…"]
     };
     let folded = |labels: &[&'static str]| -> Vec<&'static str> { [labels, &model].concat() };
     assert_eq!(
-        labels(&app, Page::More(2)),
-        folded(&["Group"]),
+        labels(&app, Page::More(3)),
+        folded(&["Group", "Compound labels…"]),
         "Default keyboard drawing folds the global commands first"
     );
     assert_eq!(
-        labels(&app, Page::More(4)),
-        folded(&["Move & attach…", "Coordinate in place…", "Group",]),
+        labels(&app, Page::More(5)),
+        folded(&[
+            "Move & attach…",
+            "Coordinate in place…",
+            "Group",
+            "Compound labels…"
+        ]),
         "⋯ keeps the folded commands in row order"
     );
     let _ = app.update(Message::KeyboardDrawing(
@@ -1801,6 +1986,7 @@ fn chemical_name_format_menu_targets_annotations_and_uses_document_history() {
     app.tab.selected = vec![atom];
     assert!(!labels(&app, Page::Main).contains(&"Format as chemical name"));
     app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: 2,
         position: World::new(0., 50.),
@@ -2082,6 +2268,64 @@ fn show_formula_and_masses_below_adds_the_missing_lines_in_one_step() -> Result<
 }
 
 #[test]
+fn compound_caption_menu_edits_its_molecule_even_in_a_larger_selection() -> Result<(), String> {
+    use crate::app::compound_numbers::Action as Labels;
+    use reshiki::compound_numbers::label;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Default::default();
+    let other = app.tab.doc.add_atom("C", World::default());
+    let oxygen = app.tab.doc.add_atom("O", World::new(200., 0.));
+    let _ = app.update(Message::NumberCompound(vec![oxygen]));
+    let caption = label(&app.tab.doc, &[oxygen]).unwrap().annotation;
+    let before = app.tab.doc.clone();
+    for selected in [vec![caption], vec![other, caption]] {
+        app.edit(Edit::ContextMenu {
+            at: app.tab.doc.annotations[0].position,
+            position: Point::new(30., 40.),
+            selected,
+            hit: vec![caption],
+        });
+        assert_eq!(enabled(&app, Page::Main, "Number compound"), None);
+        app.tab.busy = true;
+        assert_eq!(enabled(&app, Page::Main, "Compound labels…"), Some(false));
+        app.tab.busy = false;
+        run_item(&mut app, Page::Main, "Compound labels…")?;
+        assert!(app.compound_labels.open());
+        let _ = app.update(Message::CompoundLabels(Labels::Label("3a".into())));
+        let _ = app.update(Message::CompoundLabels(Labels::Apply));
+        let link = label(&app.tab.doc, &[oxygen]).unwrap();
+        assert_eq!(link.annotation, caption);
+        assert_eq!(link.text, "3a");
+        assert!(label(&app.tab.doc, &[other]).is_none());
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_text_that_looks_like_a_compound_label_keeps_its_text_menu() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Default::default();
+    app.tab.doc.add_atom("C", World::default());
+    let text = add_caption(&mut app.tab.doc, "3a (81%)");
+    app.edit(Edit::ContextMenu {
+        at: app.tab.doc.annotations[0].position,
+        position: Point::new(30., 40.),
+        selected: vec![text],
+        hit: vec![text],
+    });
+    assert_eq!(enabled(&app, Page::Main, "Compound labels…"), None);
+    assert_eq!(
+        enabled(&app, Page::Main, "Format as chemical name"),
+        Some(true)
+    );
+}
+
+#[test]
 fn number_compound_context_action_targets_clicked_molecule_once() -> Result<(), String> {
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -2132,6 +2376,33 @@ fn a_shapes_arrange_menu_offers_its_stacking_order() {
 }
 
 #[test]
+fn the_align_menus_offer_the_align_commands_and_no_key_object_entry() {
+    let (mut app, _) = App::new();
+    // A molecule plus an arrow: two objects, as the align commands expect.
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let arrow = app.tab.doc.next_id();
+    app.tab.doc.arrows.push(Arrow::new(
+        arrow,
+        World::new(100., 100.),
+        World::new(160., 100.),
+        Default::default(),
+        Default::default(),
+    ));
+    app.tab.selected = app.tab.doc.all_ids();
+    // The key object is designated by clicking a selected object, never from
+    // a menu entry.
+    for page in [Page::AlignObjects, Page::Align] {
+        assert!(
+            !labels(&app, page)
+                .iter()
+                .any(|label| label.contains("key object")),
+            "{page:?} kept a key-object entry"
+        );
+    }
+    assert!(labels(&app, Page::AlignObjects).contains(&"Align left"));
+}
+
+#[test]
 fn select_structures_in_cycle_picks_every_part_and_not_the_circle() -> Result<(), String> {
     let (mut app, _) = App::new();
     let mut parts = vec![];
@@ -2143,6 +2414,7 @@ fn select_structures_in_cycle_picks_every_part_and_not_the_circle() -> Result<()
         let id = app.tab.doc.next_id();
         let style = app.tab.doc.drawing_style.text_style();
         app.tab.doc.annotations.push(reshiki::document::Annotation {
+            background: None,
             angle: 0.,
             id,
             position: World::new(x, y),

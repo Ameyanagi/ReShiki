@@ -16,6 +16,10 @@ fn reject_snaps_the_chat_and_state_only_actions_return_no_task() {
     for action in [
         Action::ClearImage,
         Action::Model(None),
+        Action::Local(false),
+        Action::Local(true),
+        Action::LocalUrl("http://127.0.0.1:8080/v1".into()),
+        Action::Local(false),
         Action::Menu(Some(Menu::Models)),
         Action::Effort("high".into()),
         Action::Tier("default".into()),
@@ -58,6 +62,49 @@ fn attachment_and_connection_results_return_no_task() {
     let current = Action::Connected(serial, Err(codex::ConnectionError::ModelsFailed));
     assert_eq!(app.assistant_action(current).units(), 0);
     assert!(app.assistant.error);
+
+    let _ = app.assistant_action(Action::Local(true));
+    let serial = app.assistant.serial;
+    let late_local = Action::LocalConnected(serial.wrapping_add(1), Err("stale local".into()));
+    assert_eq!(app.assistant_action(late_local).units(), 0);
+    assert!(!app.assistant.error);
+    let current_local = Action::LocalConnected(serial, Err("local down".into()));
+    assert_eq!(app.assistant_action(current_local).units(), 0);
+    assert!(app.assistant.error);
+    assert_eq!(
+        app.assistant.connection,
+        super::setup::Connection::Unchecked
+    );
+    assert_eq!(app.assistant.status, "local down");
+}
+
+#[test]
+fn local_actions_are_classified_and_open_does_not_auto_connect_local() {
+    use crate::app::results::{Owner, async_result};
+    assert_eq!(
+        async_result(&Message::Assistant(Action::LocalConnected(
+            0,
+            Err("down".into())
+        ))),
+        Some(Owner::App)
+    );
+    assert_eq!(async_result(&Message::Assistant(Action::Local(true))), None);
+    assert_eq!(
+        async_result(&Message::Assistant(Action::LocalUrl(
+            "http://127.0.0.1:8080/v1".into()
+        ))),
+        None
+    );
+
+    let mut app = fresh();
+    let _ = app.assistant_action(Action::Local(true));
+    let _ = app.assistant_action(Action::Open);
+    assert!(!app.assistant.busy);
+    assert_eq!(
+        app.assistant.connection,
+        super::setup::Connection::Unchecked
+    );
+    assert_eq!(app.inspector_tab, InspectorTab::Assistant);
 }
 
 #[test]

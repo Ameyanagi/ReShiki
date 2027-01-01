@@ -332,6 +332,7 @@ fn table_command_and_numeric_half_turns_keep_the_frame_center_with_off_center_ca
             ] {
                 let id = app.tab.doc.next_id();
                 app.tab.doc.annotations.push(Annotation {
+                    background: None,
                     id,
                     position,
                     text: if cell == 0 { "A" } else { "B" }.into(),
@@ -537,6 +538,7 @@ fn bonds_and_chains_from_cell_captions_keep_membership_in_one_undo_step() {
         let (mut app, atom, cell) = app();
         let text = app.tab.doc.next_id();
         app.tab.doc.annotations.push(reshiki::document::Annotation {
+            background: None,
             id: text,
             position: Point::new(90., 80.),
             text: "N".into(),

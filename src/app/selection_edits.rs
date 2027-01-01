@@ -2,10 +2,40 @@
 use super::{App, Message};
 use crate::canvas::Tool;
 use reshiki::{
-    document::Point,
+    document::{Document, Point},
     editing,
     graphics::{BracketSides, Graphic, GraphicStyle},
+    scene,
 };
+
+/// Center a figure below its source and skip any drawings or captions in the way.
+pub(super) fn figure_below(doc: &Document, ids: &[u64], size: Point) -> Option<Point> {
+    let scheme = reshiki::molecule_names::include_annotations(doc, ids);
+    let other: Vec<_> = doc.object_ids().filter(|id| !scheme.contains(id)).collect();
+    let gap = doc.drawing_style.bond_length_world;
+    let mut selections = vec![scheme];
+    selections.extend(reshiki::editing::groups(doc, &other));
+    let bounds = scene::selections_bounds(doc, &selections);
+    let [Some((lo, hi)), rest @ ..] = bounds.as_slice() else {
+        return None;
+    };
+    let x = lo.x + (hi.x - lo.x - size.x) * 0.5;
+    let mut obstacles: Vec<_> = rest
+        .iter()
+        .flatten()
+        .copied()
+        .chain(reshiki::models3d::zero_order_obstacles(doc))
+        .filter(|(lo, hi)| lo.x < x + size.x + gap && hi.x > x - gap)
+        .collect();
+    obstacles.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    let mut y = hi.y + gap;
+    for (lo, hi) in obstacles {
+        if lo.y < y + size.y + gap && hi.y + gap > y {
+            y = hi.y + gap;
+        }
+    }
+    Some(Point::new(x, y))
+}
 
 impl App {
     /// Replaces the selection and refreshes its cached inspector controls.
@@ -13,7 +43,17 @@ impl App {
         self.tab.connect = None;
         self.tab.selected_bond = None;
         self.tab.selected_model_view = None;
+        if self.inspector_tab == super::InspectorTab::IsotopeEnvelope
+            && self.tab.selected != ids
+            && ids.iter().any(|&id| self.tab.doc.atom(id).is_some())
+        {
+            self.inspect_intact_molecule();
+        }
         self.tab.selected = ids;
+        // A key object that left the selection is cleared silently.
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.sync_requested_molecular_properties();
         self.sync_typography();
         self.sync_graphics();
@@ -208,6 +248,11 @@ impl App {
         let before = self.tab.doc.clone();
         let ids = self.tab.selected.clone();
         self.tab.selected = editing::duplicate(&mut self.tab.doc, &ids, Point::new(28.0, 28.0));
+        // Duplicate replaces the selection with copies; a key left behind is
+        // cleared here so Select All cannot bring it back.
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.changed(before);
         self.tool = Tool::Select;
     }
@@ -219,8 +264,16 @@ impl App {
         // its model and tilt turns it, while a flip has no 3D equivalent (a
         // mirrored model would be the other enantiomer), so it skips them.
         let selected = &self.tab.selected;
+        let tilt_line = matches!(
+            transform,
+            editing::Transform::TiltX(_) | editing::Transform::TiltY(_)
+        )
+        .then(|| reshiki::scene::ring_line_atoms(&self.tab.doc, selected))
+        .flatten();
         let ids = match transform {
-            editing::Transform::TiltX(_) | editing::Transform::TiltY(_) => selected.clone(),
+            editing::Transform::TiltX(_) | editing::Transform::TiltY(_) => {
+                tilt_line.clone().unwrap_or_else(|| selected.clone())
+            }
             editing::Transform::Rotate(_) => {
                 reshiki::models3d::without_hidden(&self.tab.doc, selected)
             }
@@ -241,6 +294,12 @@ impl App {
         let revision = self.tab.revision;
         self.changed(before);
         if self.tab.revision != revision
+            && let Some(ids) = tilt_line
+            && reshiki::scene::ring_line_atoms(&self.tab.doc, &self.tab.selected).is_none()
+        {
+            self.set_selection(ids);
+        }
+        if self.tab.revision != revision
             && let editing::Transform::Rotate(degrees) = transform
         {
             self.status = format!(
@@ -259,7 +318,16 @@ impl App {
             return;
         }
         let before = self.tab.doc.clone();
-        editing::arrange(&mut self.tab.doc, &self.tab.selected, arrange);
+        match self
+            .tab
+            .key_object
+            .active(&self.tab.doc, &self.tab.selected)
+        {
+            Some(key) => {
+                editing::arrange_to_key(&mut self.tab.doc, &self.tab.selected, arrange, key)
+            }
+            None => editing::arrange(&mut self.tab.doc, &self.tab.selected, arrange),
+        }
         self.changed(before);
     }
     pub(super) fn delete_selection(&mut self) {
@@ -276,6 +344,9 @@ impl App {
             &reshiki::arrow_labels::with_labels(&self.tab.doc, &self.tab.selected),
         );
         self.tab.doc.delete(&ids);
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.changed(before);
     }
     /// Pointer-picked bonds still use endpoints for movement and styling.
@@ -284,11 +355,20 @@ impl App {
     }
     pub(super) fn delete_bond(&mut self, a: u64, b: u64) {
         let before = self.tab.doc.clone();
-        self.tab.doc.invalidate_chemistry(&[a, b]);
-        self.tab.doc.bonds.retain(|bond| !bond.connects(a, b));
-        reshiki::generic::prune(&mut self.tab.doc);
+        // A centroid line takes all its contacts with it.
+        let removed: Vec<_> = reshiki::scene::ring_contacts(&before, a, b)
+            .into_iter()
+            .flatten()
+            .filter_map(|index| before.bonds.get(index))
+            .map(|bond| (bond.a, bond.b))
+            .chain([(a, b)])
+            .collect();
+        self.tab.doc.delete_bonds(&removed);
         self.tab.selected.clear();
         self.tab.selected_bond = None;
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.changed(before);
     }
     pub(super) fn select_all_objects(&mut self) {

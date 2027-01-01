@@ -797,7 +797,14 @@ fn apply(volume: &mut Volume, edit: Edit, before: &Document) {
     match edit {
         Edit::Field(field) => {
             volume.placed = volume.placement(field);
-            set_computed_limit(volume, computed_limit(before));
+            // Showing a hidden computed surface creates a new placement.
+            // Its sampling threshold is deliberately below the display iso.
+            if let Some(placed) = &mut volume.placed
+                && let Some(esp) = &mut placed.esp
+            {
+                placed.iso = reshiki_io::esp_scene::Options::default().iso;
+                esp.limit = initial_computed_limit(before);
+            }
         }
         Edit::Hide => volume.placed = None,
         Edit::Panel => {
@@ -856,11 +863,27 @@ fn can_rescale(doc: &Document, volume: &Volume) -> bool {
 /// The Fixed range (a.u.) editable computed ESPs and their panels share;
 /// `None` is Auto.
 pub(super) fn computed_limit(doc: &Document) -> Option<f32> {
+    computed_esps(doc).find_map(|esp| esp.limit)
+}
+
+/// The range for a newly placed computed ESP: the shared Auto or Fixed scale
+/// when a redrawable one is already shown or panelled, otherwise the headless
+/// renderer's default. Imported cubes and saved pictures keep their own scale.
+pub(super) fn initial_computed_limit(doc: &Document) -> Option<f32> {
+    if computed_esps(doc).next().is_some() {
+        computed_limit(doc)
+    } else {
+        Some(reshiki_io::esp_scene::Options::default().range_eh_per_e)
+    }
+}
+
+/// Each redrawable computed ESP's mapping, shown or in a panel.
+fn computed_esps(doc: &Document) -> impl Iterator<Item = Esp> + '_ {
     doc.models
         .iter()
         .filter_map(|model| model.volume.as_ref())
         .filter(|volume| can_rescale(doc, volume))
-        .find_map(|volume| {
+        .filter_map(|volume| {
             let potential = volume.computed.as_ref()?.potential;
             volume
                 .placed
@@ -868,7 +891,6 @@ pub(super) fn computed_limit(doc: &Document) -> Option<f32> {
                 .chain(volume.panels.iter().map(|panel| panel.placement))
                 .filter_map(|placement| placement.esp)
                 .find(|esp| esp.field == potential)
-                .and_then(|esp| esp.limit)
         })
 }
 

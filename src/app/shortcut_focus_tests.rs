@@ -1,5 +1,7 @@
 //! Real widget dispatch, followed by the same ignored-key routing as the app.
-use super::{App, InspectorTab, Message, assistant, shortcuts, updates};
+#[cfg(not(feature = "desktop-lite"))]
+use super::assistant;
+use super::{App, InspectorTab, Message, shortcuts, updates};
 use crate::canvas::Tool;
 use iced::advanced::{
     Layout, Shell, layout, mouse,
@@ -16,6 +18,7 @@ use iced::keyboard::{
 use iced::{Event, Rectangle, Size};
 
 mod blank_canvas;
+mod color_studio;
 mod hover_delete;
 mod inspector_pages;
 mod keys_palette;
@@ -26,14 +29,14 @@ mod view_footer;
 #[cfg(feature = "xtb")]
 mod xtb_dock;
 
-struct Ui {
+pub(super) struct Ui {
     renderer: iced::Renderer,
     tree: Tree,
     viewport: Rectangle,
 }
 
 impl Ui {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         Self::with_backend(None).await
     }
 
@@ -51,7 +54,7 @@ impl Ui {
         }
     }
 
-    fn event(
+    pub(super) fn event(
         &mut self,
         app: &App,
         event: Event,
@@ -256,7 +259,7 @@ impl Ui {
         }
     }
 
-    async fn key(
+    pub(super) async fn key(
         &mut self,
         app: &mut App,
         key: Key,
@@ -339,6 +342,7 @@ fn press(key: Key, code: Code, modifiers: Modifiers, text: Option<&str>) -> Even
     })
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 fn assistant_app() -> App {
     let (mut app, _) = App::new();
     app.inspector_open = true;
@@ -349,6 +353,46 @@ fn assistant_app() -> App {
         )),
     )));
     app
+}
+
+#[tokio::test]
+async fn send_to_2d_distinguishes_same_named_tabs_and_close_buttons() {
+    use super::studio3d::{Action as StudioAction, Preset};
+
+    let mut ui = Ui::with_backend(Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(StudioAction::OpenNewTab);
+    let _ = app.studio3d_action(StudioAction::LoadPreset(Preset::Ethanol));
+    let studio = app.tab.id.0;
+    let title = app.tab.name();
+    let _ = app.studio3d_action(StudioAction::SendTo2d);
+    let drawing = app.tab.id.0;
+    assert_ne!(studio, drawing);
+    assert_eq!(app.tab.name(), title);
+
+    let snapshot = ui.semantics(&app);
+    let name = |id: String| {
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .name
+            .as_str()
+    };
+    assert!(
+        name(format!("document-tab-{studio}")).starts_with(&format!("{title} (3D Studio) tab"))
+    );
+    assert!(name(format!("document-tab-{drawing}")).starts_with(&format!("{title} tab")));
+    assert_eq!(
+        name(format!("document-tab-close-{studio}")),
+        format!("Close {title} (3D Studio)")
+    );
+    assert_eq!(
+        name(format!("document-tab-close-{drawing}")),
+        format!("Close {title}")
+    );
 }
 
 #[tokio::test]
@@ -1023,6 +1067,32 @@ async fn first_escape_cancels_focused_atom_label_without_applying_the_draft() {
 
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
+async fn first_escape_cancels_a_focused_template_form_without_changing_the_drawing() {
+    use super::template_library::Action;
+    let mut ui = Ui::new().await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let original = app.tab.doc.clone();
+    let task = app.update(Message::Templates(Action::BeginSave));
+    ui.run_task(&mut app, task).await;
+    assert!(ui.input(&app, "template-name").1);
+    ui.key(
+        &mut app,
+        Key::Named(Named::Escape),
+        Code::Escape,
+        Modifiers::empty(),
+        None,
+    )
+    .await;
+    assert!(app.templates.editor.is_none());
+    assert!(app.templates.library.templates.is_empty());
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer input check"]
 async fn first_escape_cancels_focused_partial_style_without_changing_either_document() {
     use super::document_styles::{Action, Field};
     use reshiki::style::units::Unit;
@@ -1224,6 +1294,7 @@ async fn style_escape_keeps_context_menu_and_inline_caption_priority() {
     assert!(!app.tab.history.can_redo());
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn assistant_shortcuts_follow_actual_prompt_focus() {
@@ -1267,10 +1338,12 @@ async fn assistant_shortcuts_follow_actual_prompt_focus() {
                     "{messages:?}"
                 );
             } else {
-                assert_eq!(status, iced::event::Status::Ignored);
                 assert!(!messages.iter().any(|m| matches!(m, Message::Assistant(_))));
                 if index == 0 {
+                    assert_eq!(status, iced::event::Status::Captured);
                     assert!(matches!(messages.as_slice(), [Message::Paste]));
+                } else {
+                    assert_eq!(status, iced::event::Status::Ignored);
                 }
             }
         }
@@ -1281,6 +1354,7 @@ async fn assistant_shortcuts_follow_actual_prompt_focus() {
     assert!(!app.tab.history.can_undo());
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn zoom_keys_stay_in_a_focused_editor_and_zoom_after_blur() {
@@ -1339,6 +1413,7 @@ async fn zoom_keys_stay_in_a_focused_editor_and_zoom_after_blur() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn updates_dialog_captures_keys_before_editors_file_commands_and_canvas() {
@@ -1450,6 +1525,7 @@ async fn updates_dialog_captures_keys_before_editors_file_commands_and_canvas() 
     assert!(!app.tab.history.can_undo());
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn about_keyboard_traversal_copies_version_and_opens_update_settings() {
@@ -1707,7 +1783,7 @@ async fn focused_numeric_field_keeps_arrow_keys_out_of_drawing_transforms() {
         ),
         mouse::Cursor::Unavailable,
     );
-    assert_eq!(status, iced::event::Status::Ignored);
+    assert_eq!(status, iced::event::Status::Captured);
     assert!(matches!(
         messages.as_slice(),
         [Message::Transform(reshiki::editing::Transform::Rotate(15.))]
@@ -1726,6 +1802,9 @@ async fn keyboard_drawing_mode_keeps_real_fields_in_charge_of_typing_arrows_and_
     use reshiki::{document::Point, keyboard_drawing::Target};
 
     for panel in ["numeric", "sidebar labels", "assistant", "atom label"] {
+        if crate::branding::LITE && panel == "assistant" {
+            continue;
+        }
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(Size::new(1280., 1800.));
         let (mut app, _) = App::new();
@@ -2154,7 +2233,7 @@ async fn join_chord_stays_in_real_fields_and_coordinates_selected_en_after_blur(
                 let selected = app.tab.selected.clone();
                 let camera = (app.tab.camera.center, app.tab.camera.zoom);
                 let (status, messages) = ui.event(&app, chord(), mouse::Cursor::Unavailable);
-                assert_eq!(status, iced::event::Status::Ignored);
+                assert_eq!(status, iced::event::Status::Captured);
                 assert!(matches!(
                     messages.as_slice(),
                     [Message::Shortcut(shortcuts::Action::Join)]
@@ -2181,7 +2260,7 @@ async fn join_chord_stays_in_real_fields_and_coordinates_selected_en_after_blur(
                 let (status, messages) = ui.event(&app, chord(), mouse::Cursor::Unavailable);
                 assert_eq!(
                     status,
-                    iced::event::Status::Ignored,
+                    iced::event::Status::Captured,
                     "{panel}: {messages:?}"
                 );
                 assert!(matches!(
@@ -3362,6 +3441,7 @@ async fn add_name_and_smiles_return_focus_only_after_a_successful_insert() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn updates_automatic_check_supports_modal_keyboard_traversal_and_activation() {

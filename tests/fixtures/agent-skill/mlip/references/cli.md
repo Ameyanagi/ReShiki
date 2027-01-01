@@ -12,6 +12,7 @@ Commands:
   render-orbital  Render a molecular orbital surface to SVG or PNG
   compose         Lay out an assistant Proposal (JSON) and write it as a file
   analyze         Print molecular properties as one JSON line
+  reactions       Export recorded reaction steps and source references as JSON
   predict-nmr     Print predicted NMR shifts as one JSON line
   read-output     Print quantum chemistry job summaries and calculated values as one JSON line
   export-input    Write a quantum-chemistry input from an XYZ structure
@@ -21,7 +22,7 @@ Commands:
   pieces          Check or render equipment piece files
   info            Print versions, limits and formats as one JSON line
   tools           Print the agent tool catalog as one JSON line
-  schema          Print a JSON Schema: reshiki --cli schema proposal
+  schema          Print a JSON Schema for a proposal or mechanism drawing
   skill           Write an Agent Skill folder that teaches AI agents to use ReShiki
   help            Show this help, or a command's help: reshiki --cli help <command>
 
@@ -65,7 +66,7 @@ Documentation: https://reshiki.com/guide/agents/
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli convert (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                              [-o OUTPUT|-] [--svg-text MODE] [--pages]
-                             [--force] [--receipt]
+                             [--no-editable-drawing] [--force] [--receipt]
                              [--nucleus NUCLEUS --labels FORMAT [--decimals N]]
 
 Converts a structure or drawing, making the file as the app's Export does.
@@ -73,10 +74,11 @@ Converts a structure or drawing, making the file as the app's Export does.
 Input, exactly one of:
   INPUT          A file. Without --from, its extension picks the format:
                  .rsk, .reshiki and .moruno are ReShiki drawings; .mol, .rxn,
-                 .rsmi, .cdxml, .cdx, .cds and .inchi are read as such. Crystal files
+                 .rsmi, .smarts, .cdxml, .cdx, .cds and .inchi are read as such. Crystal files
                  (.cif, .pdb, .ent, .vasp, .poscar, .contcar, .xyz, .extxyz,
                  or POSCAR/CONTCAR names without a molecular extension)
-                 are not supported by the CLI, including with --from auto.
+                 are not supported by convert, including with --from auto.
+                 PNG, SVG and PDF pictures open the ReShiki drawing inside.
                  Other names are read as SMILES.
   -              Standard input; needs --from.
   --smiles TEXT  SMILES text; cannot be combined with --from.
@@ -86,7 +88,7 @@ Options:
                  rsk is another name for reshiki. name reads a chemical
                  name, parsed offline:
                  echo caffeine | reshiki --cli convert - --from name --to smiles
-  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
+  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi, rsk.
                  rsmi is reaction SMILES; rxn and rsmi need a reaction.
                  Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT      Write the file to OUTPUT. Without -o, or with -o -, the file
@@ -96,6 +98,9 @@ Options:
   --svg-text MODE
                  Draw svg text as outlines (outline, the default), the same
                  in every viewer, or keep it as text (live).
+  --no-editable-drawing
+                 Omit the editable drawing from PNG, SVG and single-figure PDF.
+                 Use this for journal submissions. --pages always omits it.
   --force        Replace OUTPUT if it exists; otherwise that is an error.
   --receipt      With -o OUTPUT, print one JSON line to stdout:
                  {"receipt": {"format", "byte_len", "detail"}, "api": {…}}.
@@ -109,8 +114,8 @@ Options:
                  2 for 1H (7.26 ppm) and 1 for 13C (128.4 ppm).
 
 Inputs are at most 16777216 bytes (16777218 for cdx), so a ReShiki drawing with
-large embedded pictures that the app opens can be too large here. rsk and
-emf files cannot be written.
+large embedded pictures that the app opens can be too large here. Use rsk
+to keep an editable native drawing. EMF output is unavailable.
 
 Export details, such as PNG size and dpi, are printed to stderr as a
 `reshiki: warning:` line; this does not mean the command failed.
@@ -122,7 +127,7 @@ Export details, such as PNG size and dpi, are printed to stderr as a
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli render (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                             [-o OUTPUT|-] [--svg-text MODE] [--width N]
-                            [--height N] [--force]
+                            [--height N] [--no-editable-drawing] [--force]
 
 Renders the preview the assistant looks at: png on white, scaled to fit
 --width × --height, or svg with a transparent surround. For figures to
@@ -137,6 +142,8 @@ Options:
   --svg-text MODE
                Draw svg text as outlines (outline, the default), the same
                in every viewer, or keep it as text (live).
+  --no-editable-drawing
+               Omit the editable drawing from PNG and SVG previews.
   --width N    The widest a png may be, in pixels (default 1600).
   --height N   The tallest a png may be, in pixels (default 1000).
                Each is 1 to 8192, and a png has at most 16000000 pixels.
@@ -182,7 +189,7 @@ Options:
 ```text
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli compose (PROPOSAL | -) [--to FORMAT] [-o OUTPUT|-] [--pages]
-                             [--svg-text MODE] [--force] [--receipt]
+                             [--svg-text MODE] [--no-editable-drawing] [--force] [--receipt]
 
 Lays out a Proposal as ReShiki's assistant composes its drafts, in the
 default style, then writes the drawing as convert does.
@@ -193,7 +200,7 @@ https://reshiki.com/developer/agent-reference/#proposal
 Run `reshiki --cli schema proposal` for the schema.
 
 Options:
-  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
+  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi, rsk.
                Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT    Write the file to OUTPUT. Without -o, or with -o -, the file
                goes to stdout and needs --to; pdf, png and cdx are never
@@ -202,11 +209,13 @@ Options:
   --svg-text MODE
                Draw svg text as outlines (outline, the default), the same
                in every viewer, or keep it as text (live).
+  --no-editable-drawing
+               Omit the drawing from PNG, SVG and single-figure PDF.
   --force      Replace OUTPUT if it exists; otherwise that is an error.
   --receipt    With -o OUTPUT, print one receipt JSON line to stdout, as
                convert does.
 
-A ReShiki drawing (.rsk) cannot be written.
+Use rsk for a native drawing with editable arrows, marks and brackets.
 
 Export details, such as PNG size and dpi, are printed to stderr as a
 `reshiki: warning:` line; this does not mean the command failed.
@@ -222,6 +231,21 @@ Prints the molecular properties of a structure or drawing as one JSON line:
 SMILES, formula, mass, exact mass, logP, TPSA, hydrogen-bond donors and
 acceptors, rings, unpaired electrons, InChI and InChIKey, under
 value.analysis. The input is read as for convert (reshiki --cli help convert).
+```
+
+## reshiki --cli reactions
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli reactions FILE [-o FILE.json] [--force]
+
+Export the reaction steps recorded in a drawing. The version 1 JSON includes
+participants, coefficients, conditions, source references and links between steps.
+Check summary.incomplete for partial records or arrows with no assigned roles.
+ReShiki never infers roles from positions here.
+
+Write one JSON line to standard output or use -o FILE.json. Add --force to
+replace an existing JSON file. The input drawing stays unchanged.
 ```
 
 ## reshiki --cli predict-nmr
@@ -394,11 +418,11 @@ Experimental: ReShiki's agent tools, schemas and results may change between rele
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
-    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--charge N] [--uhf N] [--alpb NAME | --gbsa NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
 
 Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas
-phase or, with --alpb, in implicit solvent. The app's solvents are
+phase or in implicit solvent (--alpb or --gbsa). Both models accept
 water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
 g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
@@ -427,6 +451,7 @@ Options:
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
   --alpb NAME                  Run every step in this ALPB solvent, as the app's Level block does.
+  --gbsa NAME                  Run every step in this GBSA solvent. Use only one solvent model.
   --etemp K                    Set the initial electronic temperature in kelvin.
   --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
   --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.
@@ -475,6 +500,32 @@ Options:
 Exit 0 for a verified transition state or discovered route, 1 for a calculation
 failure, unverified candidate or endpoint-only result, and 2 for usage or
 review errors. The drawing is saved only when there is a result to store.
+
+Reaction-path movie
+
+Usage: reshiki --cli ts --from DIR|FILE.rsk --animate FILE.mp4 [--result N]
+    [--orbital NAME]... [--localized NAME]... [--iso VALUE]
+    [--size WIDTHxHEIGHT] [--camera W,X,Y,Z|fit-reacting-atoms] [--background white]
+    [--fps N] [--duration SECONDS] [--ts-hold SECONDS] [--posters DIR]
+
+Show the structure or up to four synchronized orbital panels in argument order.
+The profile shows kcal/mol relative to the optimized reactant. Use path-orbitals
+to find orbital names and localized ranks. Output files must be new.
+
+Options:
+  --from PATH                  Read a ts --out-dir with report.json and irc-path.json, or a full .rsk save.
+  --animate FILE.mp4           Create a new H.264 video of the reaction path.
+  --result N                   Pick the zero-based calculation index in a drawing with several paths.
+  --orbital NAME               Show a TS level such as HOMO-1 or a canonical track name. Repeat for more panels.
+  --localized NAME             Show a localized track by label or one-based rank. Repeat for more panels.
+  --iso VALUE                  Use the same isovalue for all panels (default 0.05).
+  --size WIDTHxHEIGHT          Use even pixel dimensions (default 1920x1080, up to 3840x2160).
+  --camera VIEW                Use a W,X,Y,Z quaternion or fit-reacting-atoms (default).
+  --background white           Use white paper. H.264 has no transparent background.
+  --fps N                      Set the frame rate from 1 to 60 (default 30).
+  --duration SECONDS           Set the total running time, including the pause (default 6, maximum 60).
+  --ts-hold SECONDS            Hold the saddle for this long (default 0.6).
+  --posters DIR                Save R.png, TS.png and P.png beside each other in this directory.
 ```
 
 ## reshiki --cli pieces
@@ -530,10 +581,11 @@ api.operation_api. Run `reshiki --cli help --json` for the commands as JSON.
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli schema NAME
 
-NAME is proposal: the Proposal JSON Schema compose reads. reshiki --mcp
-publishes a shorter form of it, without explanation and replace_ids, which
-compose fills in. It is printed as one JSON line without the experimental
-label, so it can be saved and used as a schema file.
+Use proposal for the standard Proposal schema that compose reads. Use
+mechanism to include electron arrows, atom marks and brackets in a sketch.
+Both print a single JSON line that you can save as a schema file.
+The MCP compose tool fills in explanation and replace_ids. Its schema
+tool returns the sketch fields for the names sketch and mechanism.
 ```
 
 ## reshiki --cli skill

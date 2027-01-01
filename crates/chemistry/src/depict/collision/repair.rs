@@ -39,6 +39,71 @@ impl Input<'_> {
                 shortened_ring |= maximum - minimum > tolerance;
             }
             if !shortened_ring {
+                // ShortenBonds may shrink the same substituent repeatedly
+                // (#1122). Keep the flips and opened angles, restore only
+                // affected terminals, then let the path rotate at full length.
+                let mut terminals = Vec::new();
+                for (&id, end) in &value.atoms {
+                    session.spend(1)?;
+                    if end.fixed || self.degree(id)? != 1 {
+                        continue;
+                    }
+                    let parent = self.only_neighbor(id)?;
+                    // In a two-atom component either end is a terminal.
+                    // Restore the bond once, leaving a pinned end in place.
+                    if parent < id && self.degree(parent)? == 1 && !atom(value, parent)?.fixed {
+                        continue;
+                    }
+                    let before = sub(
+                        atom(original, id)?.location,
+                        atom(original, parent)?.location,
+                    )?;
+                    let length = squared(before)?.sqrt();
+                    let pivot = atom(value, parent)?.location;
+                    let direction = sub(end.location, pivot)?;
+                    let current = squared(direction)?.sqrt();
+                    if (length - bond_length).abs() <= tolerance
+                        && current > 0.75
+                        && current < length - tolerance
+                    {
+                        terminals.push((id, pivot, scale(direction, length / current)?, current));
+                    }
+                }
+                if terminals.is_empty() {
+                    return Ok(());
+                }
+                // Keep clear terminals at full length. For blocked ones try
+                // one native shortening step, then keep their previous length.
+                // Start each trial from the same angles so rotations don't add up.
+                let mut limits = BTreeMap::new();
+                for trial in 0..3 {
+                    session.spend(value.atoms.len())?;
+                    let mut candidate = value.clone();
+                    let mut moved = false;
+                    for &(id, pivot, vector, current) in &terminals {
+                        let fraction = limits.get(&id).copied().unwrap_or(1.0);
+                        if current < fraction * bond_length - tolerance {
+                            atom_mut(&mut candidate, id)?.location =
+                                add(pivot, scale(vector, fraction)?)?;
+                            moved = true;
+                        }
+                    }
+                    if !moved {
+                        break;
+                    }
+                    self.path_angle_expansion(&mut candidate, session)?;
+                    let collisions = self.find_in_place(&mut candidate, true, true, session)?;
+                    if collisions.is_empty() {
+                        *value = candidate;
+                        break;
+                    }
+                    session.spend(collisions.len())?;
+                    let limit = if trial == 0 { 0.9 } else { 0.0 };
+                    for (a, b) in collisions {
+                        limits.insert(a, limit);
+                        limits.insert(b, limit);
+                    }
+                }
                 return Ok(());
             }
             let mut spiro = false;

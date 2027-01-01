@@ -726,3 +726,76 @@ fn fill_only_path_selection_keeps_visible_width_for_the_next_drawing() {
         drawn.validate().unwrap();
     }
 }
+
+#[test]
+fn the_document_background_choice_fills_with_paper_and_renders() {
+    use reshiki::palette::Color;
+    // The shared fill row's "Document background" button emits exactly this
+    // control, which the graphic pane maps to its style change.
+    let control = style_controls::Control::Style(GraphicChange::Fill(Some(Color::Paper)));
+    let mut app = ready(vec![shape(1, GraphicKind::Rectangle)], vec![1]);
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::Graphics(Action::from(control)));
+    assert_eq!(app.tab.doc.graphics[0].style.fill, Some(Color::Paper));
+    assert_undo_redo(&mut app, &before);
+    // The panel renders the choice above the palette, active on the fill.
+    let _ = app.graphic_panel();
+}
+
+#[test]
+fn the_pattern_picker_pairs_the_list_with_the_editable_shapes_pattern() {
+    use reshiki::graphics::LinePattern;
+    // A mixed selection led by an MO diagram whose pattern cannot be edited:
+    // the picker still shows the dashed rectangle's own pattern.
+    let mut mo = shape(1, GraphicKind::MoDiagram);
+    mo.style.pattern = LinePattern::Solid;
+    let mut rect = shape(2, GraphicKind::Rectangle);
+    rect.style.pattern = LinePattern::Dashed;
+    let selected: Vec<&Graphic> = vec![&mo, &rect];
+    let (patterns, pattern) = pattern_picker(&selected, GraphicKind::Rectangle, LinePattern::Wavy);
+    assert_eq!(patterns, Some(LinePattern::ALL.as_slice()));
+    assert_eq!(
+        pattern,
+        LinePattern::Dashed,
+        "the picker shows the editable shape's pattern, not the MO's"
+    );
+
+    // A single shape keeps showing its own pattern.
+    let solid = shape(3, GraphicKind::Rectangle);
+    let selected: Vec<&Graphic> = vec![&solid];
+    let (_, pattern) = pattern_picker(&selected, GraphicKind::Ellipse, LinePattern::Dashed);
+    assert_eq!(pattern, LinePattern::Solid);
+
+    // A symbol-only selection picks the plain patterns with its own pattern.
+    let mut symbol = shape(4, GraphicKind::Symbol(SymbolKind::CirclePlus));
+    symbol.style.pattern = LinePattern::Dotted;
+    let selected: Vec<&Graphic> = vec![&symbol];
+    let (patterns, pattern) = pattern_picker(&selected, GraphicKind::Rectangle, LinePattern::Wavy);
+    assert_eq!(patterns, Some(LinePattern::PLAIN.as_slice()));
+    assert_eq!(pattern, LinePattern::Dotted);
+
+    // An empty selection falls back to the panel's default kind and style.
+    let (patterns, pattern) = pattern_picker(&[], GraphicKind::Arc, LinePattern::Wavy);
+    assert_eq!(patterns, Some(LinePattern::ALL.as_slice()));
+    assert_eq!(pattern, LinePattern::Wavy);
+}
+
+#[test]
+fn a_mixed_selection_renders_the_panel_with_the_editable_shapes_pattern() {
+    use reshiki::graphics::LinePattern;
+    let mut mo = shape(1, GraphicKind::MoDiagram);
+    mo.style.pattern = LinePattern::Solid;
+    let mut rect = shape(2, GraphicKind::Rectangle);
+    rect.style.pattern = LinePattern::Dashed;
+    let app = ready(vec![mo, rect], vec![1, 2]);
+    // The synced style leads with the MO's pattern…
+    assert_eq!(app.tab.graphic_style.pattern, LinePattern::Solid);
+    // …while the panel pairs the picker with the rectangle's pattern.
+    let (_, pattern) = pattern_picker(
+        &app.tab.doc.graphics.iter().collect::<Vec<&Graphic>>(),
+        GraphicKind::MoDiagram,
+        app.tab.graphic_style.pattern,
+    );
+    assert_eq!(pattern, LinePattern::Dashed);
+    let _ = app.graphic_panel();
+}

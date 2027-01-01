@@ -4,10 +4,15 @@
 //! `reshiki --mcp ...` and `reshiki --cli ...` run without a window. Every
 //! other argv keeps the existing worker, Office, engine-check and GUI routing.
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(all(
+    any(windows, target_os = "macos", target_os = "linux"),
+    not(feature = "desktop-lite")
+))]
 pub(crate) mod attach;
+#[cfg(not(feature = "desktop-lite"))]
 mod mcp;
 
+#[cfg(not(feature = "desktop-lite"))]
 pub(crate) use mcp::mcp;
 use reshiki::cli::{
     FAILURE, USAGE,
@@ -59,15 +64,21 @@ pub(crate) fn mode(args: impl IntoIterator<Item = OsString>) -> Launch {
     }
 }
 
-/// Inspect GUI flags without treating a native filename consumed by `--open`
-/// as a mode switch (and without converting native paths to UTF-8).
+/// Inspect GUI flags without treating a native filename consumed by `--open`,
+/// an argument after `--`, or a `--desktop-private` token as a mode switch
+/// (and without converting native paths to UTF-8).
 pub(crate) fn gui_flag(args: impl IntoIterator<Item = OsString>, flag: &str) -> bool {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
         if arg == "--open" {
             let _ = args.next();
         } else if arg == flag {
             return true;
+        } else if arg == "--desktop-private" {
+            let _ = args.next();
         }
     }
     false
@@ -136,6 +147,18 @@ pub(super) fn protect_standard_handles() -> reshiki_windows::Protected {
         }
     }
 }
+
+/// ReShiki Lite serves no agents: `--mcp`, whatever follows it, is a usage
+/// error and never opens the window.
+#[cfg(feature = "desktop-lite")]
+pub(crate) fn mcp(_: Vec<OsString>) -> ! {
+    let _ = writeln!(io::stderr(), "{MCP_NEEDS_FULL}");
+    process::exit(USAGE)
+}
+
+#[cfg(feature = "desktop-lite")]
+const MCP_NEEDS_FULL: &str = "reshiki-lite: --mcp needs full ReShiki. \
+     ReShiki Lite has no MCP server or agent connections.";
 
 /// `reshiki --cli`: runs one command and exits with its code.
 ///

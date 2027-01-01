@@ -132,6 +132,28 @@ pub(crate) fn model_images_of(owner: u64) -> usize {
     MODEL_IMAGES.with_borrow(|cache| cache.tiles.values().filter(|t| t.3 == owner).count())
 }
 
+/// Raster interval, logical start and logical size for each visible tile.
+/// Use the actual rounded end of each rectangle as the next start. Adding
+/// the tile size to a fractional origin and locating its neighbor from
+/// the raster grid independently can leave a one-pixel gap after sampling.
+fn image_tile_spans(
+    visible: std::ops::Range<u32>,
+    full: u32,
+    origin: f32,
+    ratio: f32,
+) -> impl Iterator<Item = (u32, u32, f32, f32)> + Clone {
+    let side = TILE as u32;
+    let first = visible.start / side * side;
+    let mut edge = origin + first as f32 * ratio;
+    (first..visible.end).step_by(side as usize).map(move |lo| {
+        let hi = lo.saturating_add(side).min(full);
+        let start = edge;
+        let size = origin + hi as f32 * ratio - start;
+        edge += size;
+        (lo, hi, start, size)
+    })
+}
+
 impl ModelImage {
     fn paint_region(
         &self,
@@ -271,7 +293,7 @@ impl ModelImage {
     }
 
     /// Raster pixels per point it draws at: 2, or 1 while dragged round.
-    #[cfg(all(test, feature = "xtb"))]
+    #[cfg(test)]
     pub(crate) fn oversample(&self) -> f32 {
         self.oversample
     }
@@ -356,32 +378,19 @@ impl ModelImage {
             return;
         }
 
-        let tile_side = TILE as u32;
-        let first_tx = vis_x0 / tile_side;
-        let last_tx = (vis_x1 - 1) / tile_side;
-        let first_ty = vis_y0 / tile_side;
-        let last_ty = (vis_y1 - 1) / tile_side;
-
+        let columns = image_tile_spans(vis_x0..vis_x1, full_w, anchor.x, draw_ratio);
+        let rows = image_tile_spans(vis_y0..vis_y1, full_h, anchor.y, draw_ratio);
         let mut specs = Vec::new();
         let mut miss_x0 = u32::MAX;
         let mut miss_y0 = u32::MAX;
         let mut miss_x1 = 0_u32;
         let mut miss_y1 = 0_u32;
 
-        for ty in first_ty..=last_ty {
-            let py0 = ty * tile_side;
-            let py1 = ((ty + 1) * tile_side).min(full_h);
-            let th = py1.saturating_sub(py0);
-            if th == 0 {
-                continue;
-            }
-            for tx in first_tx..=last_tx {
-                let px0 = tx * tile_side;
-                let px1 = ((tx + 1) * tile_side).min(full_w);
-                let tw = px1.saturating_sub(px0);
-                if tw == 0 {
-                    continue;
-                }
+        for (py0, py1, y, height) in rows {
+            let th = py1 - py0;
+            for (px0, px1, x, width) in columns.clone() {
+                let tw = px1 - px0;
+                let rect = Rectangle::new(Point::new(x, y), Size::new(width, height));
                 let mut hasher = DefaultHasher::new();
                 "tiled model transparent".hash(&mut hasher);
                 self.key.hash(&mut hasher);
@@ -400,7 +409,7 @@ impl ModelImage {
                     miss_x1 = miss_x1.max(px1);
                     miss_y1 = miss_y1.max(py1);
                 }
-                specs.push((tile_key, px0, py0, tw, th, cached));
+                specs.push((tile_key, px0, py0, tw, th, rect, cached));
             }
         }
 
@@ -422,7 +431,7 @@ impl ModelImage {
             .then(render_missing)
             .flatten();
 
-        for (tile_key, px0, py0, tw, th, cached) in specs {
+        for (tile_key, px0, py0, tw, th, rect, cached) in specs {
             let handle = if let Some(h) = cached {
                 h
             } else if let Some(pixels) = &missing {
@@ -438,15 +447,7 @@ impl ModelImage {
                     {
                         rgba.extend_from_slice(row.get(x..x + tw as usize * 4)?);
                     }
-                    // Only edge and translucent pixels need demultiplication.
-                    for p in rgba.as_chunks_mut::<4>().0 {
-                        let [r, g, b, a] = *p;
-                        if !matches!(a, 0 | 255) {
-                            let c = resvg::tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a)?
-                                .demultiply();
-                            *p = [c.red(), c.green(), c.blue(), a];
-                        }
-                    }
+                    demultiply(&mut rgba)?;
                     Some(rgba)
                 };
                 let Some(h) = MODEL_IMAGES
@@ -459,16 +460,7 @@ impl ModelImage {
                 continue;
             };
 
-            frame.draw_image(
-                Rectangle::new(
-                    Point::new(
-                        anchor.x + px0 as f32 * draw_ratio,
-                        anchor.y + py0 as f32 * draw_ratio,
-                    ),
-                    Size::new(tw as f32 * draw_ratio, th as f32 * draw_ratio),
-                ),
-                canvas::Image::new(handle),
-            );
+            frame.draw_image(rect, canvas::Image::new(handle));
         }
     }
 
@@ -650,9 +642,9 @@ struct Tile {
     parts: Vec<Part>,
 }
 
-/// A surface reaches several tiles as a whole. During rotation a bounded
-/// image avoids parsing and painting that full surface for each tile.
-fn turning_tile(tiles: &[Tile]) -> Option<Tile> {
+/// Clip a small surface only once. Separate clips change antialiasing where
+/// the contour crosses a tile boundary, which shifts during a rigid drag.
+fn surface_tile(tiles: &[Tile]) -> Option<Tile> {
     let [first, rest @ ..] = tiles else {
         return None;
     };
@@ -686,7 +678,7 @@ fn turning_tile(tiles: &[Tile]) -> Option<Tile> {
     parts.sort_unstable();
     parts.dedup();
     let mut hasher = DefaultHasher::new();
-    "turning orbital".hash(&mut hasher);
+    "joined surface".hash(&mut hasher);
     for tile in tiles {
         tile.key.hash(&mut hasher);
     }
@@ -826,7 +818,7 @@ fn key(primitive: &Primitive, hasher: &mut DefaultHasher) {
 
 /// Bounds and hashes of an immutable scene run. The paper owns this alongside
 /// the Rc scene, so neither pointer reuse nor an edited preview can stale it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::canvas) struct PreparedRun {
     parts: Vec<PreparedPart>,
     plan: Option<(PlanKey, std::rc::Rc<[Tile]>)>,
@@ -840,6 +832,7 @@ struct PreparedPart {
     hi: World,
     key: u64,
     part: Part,
+    surface: bool,
 }
 
 struct TileBuilder {
@@ -848,14 +841,21 @@ struct TileBuilder {
     parts: Vec<Part>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct PlanKey {
     scale: u32,
     dark: bool,
     cells: [[i64; 2]; 2],
+    join_surfaces: bool,
 }
 
 impl PreparedRun {
+    /// Whether both runs drew with the very same tile plan.
+    #[cfg(test)]
+    pub(in crate::canvas) fn shares_plan_with(&self, other: &Self) -> bool {
+        matches!((&self.plan, &other.plan), (Some((_, a)), Some((_, b))) if std::rc::Rc::ptr_eq(a, b))
+    }
+
     pub fn new(run: &[Primitive]) -> Self {
         // A contour strokes every bond's outline at once; only its polygons
         // reaching a tile are copied for rasterization, with their order kept.
@@ -878,6 +878,7 @@ impl PreparedRun {
                         hi: hi.offset(MARGIN, MARGIN),
                         key: hasher.finish(),
                         part,
+                        surface: has_orbital(&p),
                     }
                 })
             })
@@ -904,6 +905,7 @@ impl PreparedRun {
             scale: scale.to_bits(),
             dark: theme.is_dark(),
             cells,
+            join_surfaces: samples == OVERSAMPLE || ROTATING.get(),
         };
         if let Some((cached, tiles)) = &self.plan
             && *cached == key
@@ -917,6 +919,7 @@ impl PreparedRun {
         // Visit only cells each part reaches, instead of testing every part
         // against every visible cell. Sorted cells preserve the old tile order.
         let mut cells: BTreeMap<(i64, i64), TileBuilder> = BTreeMap::new();
+        let mut split_surface = false;
         let [lo, hi] = key.cells;
         for part in &self.parts {
             let b = [
@@ -934,6 +937,9 @@ impl PreparedRun {
                 (b[2] - 1).div_euclid(TILE).min(hi[0]),
                 (b[3] - 1).div_euclid(TILE).min(hi[1]),
             ];
+            if part.surface && first[0] <= last[0] && first[1] <= last[1] && first != last {
+                split_surface = true;
+            }
             for ty in first[1]..=last[1] {
                 for tx in first[0]..=last[0] {
                     let cell = cells.entry((ty, tx)).or_insert_with(|| {
@@ -979,6 +985,14 @@ impl PreparedRun {
                 }
             })
             .collect();
+        let tiles = if key.join_surfaces
+            && split_surface
+            && let Some(tile) = surface_tile(&tiles)
+        {
+            std::rc::Rc::from([tile])
+        } else {
+            tiles
+        };
         self.plan = Some((key, tiles.clone()));
         tiles
     }
@@ -988,16 +1002,17 @@ impl PreparedRun {
         camera: Camera,
         bounds: Rectangle,
         theme: reshiki::canvas_theme::CanvasTheme,
-        mut draw: impl FnMut(&[Tile], f32),
+        mut draw: impl FnMut(&[Tile], f32, Option<[i64; 2]>),
     ) {
         if REUSE_STILL.get() && TILES.with_borrow(|cache| !cache.tiles.is_empty()) {
             let fine = self.plan(camera, bounds, theme, OVERSAMPLE);
+            let fine_origin = fine.first().map(|tile| [tile.rect[0], tile.rect[1]]);
             let (mut still, mut moving): (Vec<&Tile>, Vec<&Tile>) = TILES.with_borrow(|cache| {
                 fine.iter()
                     .partition(|tile| cache.tiles.contains_key(&tile.key))
             });
             if moving.is_empty() {
-                draw(&fine, OVERSAMPLE);
+                draw(&fine, OVERSAMPLE, fine_origin);
                 return;
             }
             // Adjacent models can share one run. Keep touching tiles together:
@@ -1020,7 +1035,7 @@ impl PreparedRun {
             }
             if !still.is_empty() {
                 let tiles: Vec<_> = still.into_iter().cloned().collect();
-                draw(&tiles, OVERSAMPLE);
+                draw(&tiles, OVERSAMPLE, fine_origin);
                 // Remove only what we drew. The coarser grid can reach other
                 // parts just outside the visible fine cells at a viewport edge.
                 let retained: std::collections::HashSet<_> = tiles
@@ -1036,12 +1051,12 @@ impl PreparedRun {
                         .collect(),
                     ..Default::default()
                 };
-                draw(&changed.plan(camera, bounds, theme, TURNING), TURNING);
+                draw(&changed.plan(camera, bounds, theme, TURNING), TURNING, None);
                 return;
             }
         }
         let samples = SAMPLES.get();
-        draw(&self.plan(camera, bounds, theme, samples), samples);
+        draw(&self.plan(camera, bounds, theme, samples), samples, None);
     }
 
     pub fn draw(
@@ -1054,17 +1069,22 @@ impl PreparedRun {
         drag_origin: Option<Camera>,
     ) {
         HAS_RASTER_RUN.set(true);
-        self.grids(camera, bounds, frame.canvas_theme(), |tiles, samples| {
-            draw_tiles(
-                frame,
-                run,
-                (tiles, samples),
-                camera,
-                bounds,
-                opacity,
-                drag_origin,
-            );
-        });
+        self.grids(
+            camera,
+            bounds,
+            frame.canvas_theme(),
+            |tiles, samples, anchor_origin| {
+                draw_tiles(
+                    frame,
+                    run,
+                    (tiles, samples, anchor_origin),
+                    camera,
+                    bounds,
+                    opacity,
+                    drag_origin,
+                );
+            },
+        );
     }
 }
 
@@ -1097,20 +1117,52 @@ pub(in crate::canvas) fn draw(
 
 /// All tiles in a run use one sample grid. Software image positions are
 /// integral in sample space, so round the drag delta once for the whole run.
+/// On GPU, snap the tile grid origin to an integer logical pixel so 512-texel
+/// tile seams land between 1× pixel centers and never clamp bilinear
+/// downsampling against an adjacent atlas entry's edge padding.
 fn tile_anchor(origin: Point, delta: Vector, samples: f32, software: bool) -> Point {
-    let snap = |v: f32| (v * samples).round() / samples;
+    // Round uniformly toward +infinity for the tile origin so splitting off a
+    // negative-x tile never shifts stationary tiles by one grid step.
+    let grid = if software { samples } else { 1. };
+    let snap_origin = |v: f32| (v * grid + 0.5).floor() / grid;
+    let snap_delta = |v: f32| (v * samples).round() / samples;
     let delta = if software {
-        Vector::new(snap(delta.x), snap(delta.y))
+        Vector::new(snap_delta(delta.x), snap_delta(delta.y))
     } else {
         delta
     };
-    Point::new(snap(origin.x), snap(origin.y)) + delta
+    Point::new(snap_origin(origin.x), snap_origin(origin.y)) + delta
+}
+
+/// Anchor a run's raster coordinates `(ax, ay)` to logical screen space at
+/// the world-origin tile grid, whichever tile comes first or however the run
+/// was split across cells. GPU seams land on integer logical pixels, software
+/// tiles on its sample grid.
+fn run_anchor(
+    origin: [i64; 2],
+    start: Camera,
+    delta: Vector,
+    bounds: Rectangle,
+    oversample: f32,
+    software: bool,
+) -> ([i64; 2], Point) {
+    // Splitting off a leading tile must not move the others, so both
+    // renderers anchor at raster 0. Software keeps its sample grid and delta.
+    let [gx, gy] = origin.map(|v| v.div_euclid(TILE) * TILE);
+    let logical = |v: i64| v as f32 / oversample;
+    let base = tile_anchor(
+        start.screen(World::default(), bounds),
+        delta,
+        oversample,
+        software,
+    );
+    ([gx, gy], base + Vector::new(logical(gx), logical(gy)))
 }
 
 fn draw_tiles(
     frame: &mut layered::Frame<'_>,
     run: &[Primitive],
-    (tiles, oversample): (&[Tile], f32),
+    (tiles, oversample, anchor_origin): (&[Tile], f32, Option<[i64; 2]>),
     camera: Camera,
     bounds: Rectangle,
     opacity: f32,
@@ -1118,66 +1170,138 @@ fn draw_tiles(
 ) {
     let scale = camera.zoom * oversample;
     let theme = frame.canvas_theme();
-    let merged = if oversample == TURNING
-        && ROTATING.get()
-        && tiles.len() > 1
-        && tiles
-            .iter()
-            .flat_map(|tile| &tile.parts)
-            .filter_map(|&(i, _)| run.get(i))
-            .any(has_orbital)
-    {
-        turning_tile(tiles)
-    } else {
-        None
-    };
-    let tiles = merged.as_ref().map_or(tiles, std::slice::from_ref);
-    let Some([ox, oy, ..]) = tiles.first().map(|tile| tile.rect) else {
+    let Some([first_x, first_y, ..]) = tiles.first().map(|tile| tile.rect) else {
         return;
     };
-    let world = |x: i64, y: i64| World::new(x as f32 / scale, y as f32 / scale);
+    let origin = anchor_origin.unwrap_or([first_x, first_y]);
     let start = drag_origin.unwrap_or(camera);
     let delta = Vector::new(
         (start.center.x - camera.center.x) * camera.zoom,
         (start.center.y - camera.center.y) * camera.zoom,
     );
-    let anchor = tile_anchor(
-        start.screen(world(ox, oy), bounds),
+    let ([ax, ay], anchor) = run_anchor(
+        origin,
+        start,
         delta,
+        bounds,
         oversample,
         frame.uses_tiny_skia(),
     );
     let logical = |v: i64| v as f32 / oversample;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut fresh = render_cold(run, tiles, scale, theme);
+    #[cfg(target_arch = "wasm32")]
+    let mut fresh: Vec<Option<Vec<u8>>> = Vec::new();
     frame.split();
-    for tile in tiles {
+    for (i, tile) in tiles.iter().enumerate() {
         let [x0, y0, x1, y1] = tile.rect;
         let size = [(x1 - x0) as u32, (y1 - y0) as u32];
         let render = || {
             #[cfg(test)]
             TILE_RENDERS.with(|n| n.set(n.get() + 1));
-            pixels_on(
-                &primitives(run, &tile.parts),
-                world(x0, y0),
-                scale,
-                size[0],
-                size[1],
-                theme,
-            )
+            fresh
+                .get_mut(i)
+                .and_then(Option::take)
+                .or_else(|| tile_pixels(run, tile, scale, theme))
         };
         let Some(handle) = TILES.with_borrow_mut(|cache| cache.get(tile.key, 0, size, render))
         else {
             continue;
         };
+        let start_x = anchor.x + logical(x0 - ax);
+        let start_y = anchor.y + logical(y0 - ay);
+        let end_x = anchor.x + logical(x1 - ax);
+        let end_y = anchor.y + logical(y1 - ay);
         frame.draw_tile(
             Rectangle::new(
-                anchor + iced::Vector::new(logical(x0 - ox), logical(y0 - oy)),
-                Size::new(logical(x1 - x0), logical(y1 - y0)),
+                Point::new(start_x, start_y),
+                Size::new(end_x - start_x, end_y - start_y),
             ),
             canvas::Image::new(handle).opacity(opacity),
             oversample,
         );
     }
     frame.split();
+}
+
+/// The pixels of `tile`, cut from `run` at `scale` raster pixels per unit.
+fn tile_pixels(
+    run: &[Primitive],
+    tile: &Tile,
+    scale: f32,
+    theme: reshiki::canvas_theme::CanvasTheme,
+) -> Option<Vec<u8>> {
+    let [x0, y0, x1, y1] = tile.rect;
+    pixels_on(
+        &primitives(run, &tile.parts),
+        World::new(x0 as f32 / scale, y0 as f32 / scale),
+        scale,
+        (x1 - x0) as u32,
+        (y1 - y0) as u32,
+        theme,
+    )
+}
+
+/// A busy figure's first frame can miss several tiles, each its own SVG
+/// parse and resvg pass. Render a few of them on scoped threads; the cache
+/// still looks up, admits and evicts every tile in order on this thread.
+/// Empty, and no threads, for warm frames and a single cold tile.
+#[cfg(not(target_arch = "wasm32"))]
+fn render_cold(
+    run: &[Primitive],
+    tiles: &[Tile],
+    scale: f32,
+    theme: reshiki::canvas_theme::CanvasTheme,
+) -> Vec<Option<Vec<u8>>> {
+    // At most 16 MB of tiles at once, on at most four threads.
+    const MOST: usize = 16;
+    const WORKERS: usize = 4;
+    if tiles.len() < 2 {
+        return Vec::new();
+    }
+    let cold: Vec<(usize, &Tile)> = TILES.with_borrow(|cache| {
+        tiles
+            .iter()
+            .enumerate()
+            .filter(|(_, tile)| !cache.tiles.contains_key(&tile.key))
+            .take(MOST)
+            .collect()
+    });
+    if cold.len() < 2 {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(WORKERS)
+        .min(cold.len());
+    if workers < 2 {
+        return Vec::new();
+    }
+    let mut pixels = vec![None; tiles.len()];
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = cold
+            .chunks(cold.len().div_ceil(workers))
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|&(i, tile)| (i, tile_pixels(run, tile, scale, theme)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for thread in threads {
+            let rendered = thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            for (i, tile) in rendered {
+                if let Some(slot) = pixels.get_mut(i) {
+                    *slot = tile;
+                }
+            }
+        }
+    });
+    pixels
 }
 
 /// Straight-alpha RGBA pixels of `run`, rendered as figure export does.
@@ -1201,7 +1325,7 @@ fn pixels_on(
     theme: reshiki::canvas_theme::CanvasTheme,
 ) -> Option<Vec<u8>> {
     let hi = origin.offset(width as f32 / scale, height as f32 / scale);
-    let svg = scene::svg_part_on(run, origin, hi, theme, Some(theme.background()));
+    let svg = scene::svg_raster_part_on(run, origin, hi, theme, Some(theme.background()));
     let tree = reshiki::export::parse_svg(svg).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
     resvg::render(
@@ -1209,16 +1333,23 @@ fn pixels_on(
         resvg::tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    Some(
-        pixmap
-            .pixels()
-            .iter()
-            .flat_map(|p| {
-                let c = p.demultiply();
-                [c.red(), c.green(), c.blue(), c.alpha()]
-            })
-            .collect(),
-    )
+    let mut rgba = pixmap.take();
+    demultiply(&mut rgba)?;
+    Some(rgba)
+}
+
+/// Straight alpha from premultiplied RGBA, in place. Only edge and
+/// translucent pixels change: a clear pixel is all zero and an opaque one
+/// already straight.
+fn demultiply(rgba: &mut [u8]) -> Option<()> {
+    for p in rgba.as_chunks_mut::<4>().0 {
+        let [r, g, b, a] = *p;
+        if !matches!(a, 0 | 255) {
+            let c = resvg::tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a)?.demultiply();
+            *p = [c.red(), c.green(), c.blue(), a];
+        }
+    }
+    Some(())
 }
 
 #[cfg(test)]

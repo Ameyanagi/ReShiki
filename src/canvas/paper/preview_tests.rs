@@ -24,6 +24,7 @@ fn drawing_an_unrelated_rectangle_preserves_a_legacy_caption_in_preview() {
     holder.text = Some(2);
     doc.graphics.push(holder);
     doc.annotations.push(Annotation {
+        background: None,
         id: 2,
         position: World::new(-118., -73.),
         text: "A saved caption with its original layout".into(),
@@ -382,6 +383,7 @@ async fn preview_fragments_match_whole_previews() {
 #[tokio::test]
 #[ignore = "Equipment preview cache and pixel regression check; requires a headless renderer"]
 async fn equipment_preview_reuses_the_draft_and_retains_separated_ink() {
+    use crate::canvas::performance::drag_audit::in_one_canvas_generation;
     use iced::advanced::Renderer as _;
     use iced::advanced::renderer::Headless;
     use iced::advanced::{
@@ -460,10 +462,15 @@ async fn equipment_preview_reuses_the_draft_and_retains_separated_ink() {
             .clone()
             .unwrap()
     };
-    let (cold, _) = shot(&canvas, &tree, true);
-    let first = cached(&tree);
-    let (warm, reduced) = shot(&canvas, &tree, true);
-    assert!(Rc::ptr_eq(&first, &cached(&tree)));
+    // Mesh publication in a concurrent test legitimately expires the preview.
+    // Compare pointer identity only across frames with the same resources.
+    let (cold, first, warm, reduced, second) = in_one_canvas_generation(|| {
+        let (cold, _) = shot(&canvas, &tree, true);
+        let first = cached(&tree);
+        let (warm, reduced) = shot(&canvas, &tree, true);
+        (cold, first, warm, reduced, cached(&tree))
+    });
+    assert!(Rc::ptr_eq(&first, &second));
     assert!(first.fragment.get().unwrap().is_some());
     assert!(
         cold == warm,
@@ -567,11 +574,14 @@ async fn equipment_preview_reuses_the_draft_and_retains_separated_ink() {
 
     tree.state.downcast_mut::<State>().cursor =
         Some(canvas.camera.screen(World::new(-225., 0.), bounds));
-    let (near, _) = shot(&canvas, &tree, true);
-    let overlap = cached(&tree);
+    let (near, overlap, near_warm, next) = in_one_canvas_generation(|| {
+        let (near, _) = shot(&canvas, &tree, true);
+        let overlap = cached(&tree);
+        let (warm, _) = shot(&canvas, &tree, true);
+        (near, overlap, warm, cached(&tree))
+    });
     assert!(overlap.fragment.get().unwrap().is_none());
-    let (near_warm, _) = shot(&canvas, &tree, true);
-    assert!(Rc::ptr_eq(&overlap, &cached(&tree)));
+    assert!(Rc::ptr_eq(&overlap, &next));
     assert!(overlap.whole.get().is_some());
     let (near_whole, _) = shot(&canvas, &tree, false);
     compare("equipment-overlap", &near, &near_whole);

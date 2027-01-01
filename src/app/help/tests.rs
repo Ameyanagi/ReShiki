@@ -230,6 +230,7 @@ fn search_ranks_names_keys_and_synonyms() {
     );
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn calculation_help_follows_the_executable_binding() {
     use crate::app::{shortcuts, xtb};
@@ -245,13 +246,14 @@ fn calculation_help_follows_the_executable_binding() {
             ));
             assert_eq!(entry.keys, shortcuts::label(message).unwrap());
         } else {
-            assert!(!xtb::available());
+            assert!(!xtb::can_calculate());
             assert!(entry.keys.contains("Calculation engine required"));
         }
     }
     assert_eq!(top("studio").name, "Edit selection in 3D Studio");
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn studio_keys_are_scoped_and_run_the_same_tools_as_the_viewport() {
     use crate::app::studio3d;
@@ -271,6 +273,11 @@ fn studio_keys_are_scoped_and_run_the_same_tools_as_the_viewport() {
             let index = app.help.current(&app.help.results(false)).unwrap();
             assert!(matches!(&app.help.command(index).unwrap().run,
                 Run::Send(messages) if matches!(messages.as_slice(), [Message::Studio3d(studio3d::Action::SetTool(t))] if *t == tool)));
+        }
+        for (query, expected) in [("cmd c", "Copy atoms"), ("cmd v", "Paste atoms")] {
+            let _ = app.update(Message::Help(Action::Query(query.into())));
+            let index = app.help.current(&app.help.results(false)).unwrap();
+            assert_eq!(app.help.command(index).unwrap().name, expected);
         }
         for query in ["benzene", "rerun", "wedge"] {
             let _ = app.update(Message::Help(Action::Query(query.into())));
@@ -349,6 +356,23 @@ fn registry_uses_menu_bindings_and_covers_every_context() {
             .iter()
             .all(|e| !e.keys.is_empty() && !e.name.is_empty())
     );
+}
+
+#[test]
+fn print_shortcut_is_listed_and_searchable_in_help() {
+    let expected = crate::app::shortcuts::label(&Message::Printing(
+        crate::app::printing::Action::Start(reshiki::printing::Scope::Document),
+    ))
+    .unwrap();
+    let entry = entries()
+        .iter()
+        .find(|entry| entry.name == "Print")
+        .expect("Print shortcut is listed in Help");
+    assert_eq!(entry.keys, expected);
+    assert_eq!(entry.scope, registry::Scope::Anywhere);
+    assert_eq!(top("print").name, "Print");
+    assert!(search::score(entry, "cmd p").is_some());
+    assert!(search::score(entry, "ctrl p").is_some());
 }
 
 #[test]

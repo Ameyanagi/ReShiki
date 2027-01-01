@@ -6,6 +6,7 @@
 //! (.github/workflows/checks.yml).
 use crate::headless;
 
+#[cfg(not(feature = "desktop-lite"))]
 use reshiki::assistant::Proposal;
 use std::{fs, path::Path, process::Output, time::Duration};
 use tempfile::TempDir;
@@ -96,6 +97,15 @@ fn convert_writes_a_file_or_stdout() {
     assert!(text(&output.stdout).contains("M  END"));
     assert!(!stderr.contains("reshiki: error"), "{stderr}");
     assert_eq!(files(&dir), ["eth.mol"]);
+
+    to_file(
+        dir.path(),
+        &["convert", "eth.mol", "-o", "eth.rsk"],
+        "eth.rsk",
+    );
+    let back = cli(dir.path(), &["convert", "eth.rsk", "--to", "smiles"]);
+    assert_eq!(back.status.code(), Some(0), "{}", text(&back.stderr));
+    assert_eq!(text(&back.stdout), "CCO");
 }
 
 #[test]
@@ -113,6 +123,7 @@ fn convert_reads_a_pipeline_from_stdin() {
     assert!(second.stdout.is_empty(), "{}", text(&second.stdout));
     let svg = fs::read(dir.path().join("eth.svg")).expect("eth.svg");
     assert!(svg.starts_with(b"<svg"), "{}", text(&svg));
+    assert!(matches!(reshiki::payload::read(&svg), Some(Ok(_))));
 }
 
 #[test]
@@ -121,7 +132,7 @@ fn convert_usage_errors_exit_2() {
     assert_usage(&dir, &["convert", "eth.mol"]);
     let stdin = assert_usage(&dir, &["convert", "-"]);
     assert!(stdin.contains("needs --from"), "{stdin}");
-    for output in ["x.rsk", "x.emf", "x.xyz"] {
+    for output in ["x.zip", "x.emf", "x.xyz"] {
         let stderr = assert_usage(&dir, &["convert", "eth.mol", "-o", output]);
         assert!(stderr.contains("unsupported output format"), "{stderr}");
     }
@@ -387,6 +398,7 @@ fn compose_writes_the_scheme_as_convert_does() {
     assert_eq!(files(&dir), ["proposal.json", "scheme.pdf"]);
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn compose_rejects_an_invalid_proposal_as_the_assistant_does() {
     let dir = tempfile::tempdir().expect("working folder");

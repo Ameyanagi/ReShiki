@@ -1552,6 +1552,7 @@ impl Layout {
     fn annotation(&self, g: &Graphic, label: &Label) -> Annotation {
         let angle = text_angle(g.axis_x, g.axis_y);
         let mut a = Annotation {
+            background: None,
             id: g.id,
             position: Point::default(),
             text: label.text.clone(),

@@ -1,6 +1,6 @@
 use super::{App, Job, Message, Request};
 use iced::Task;
-use reshiki::cleanup::{Options, Orientation, Scope};
+use reshiki::cleanup::{Layout, Options, Orientation, Scope};
 
 #[derive(Debug, Clone)]
 pub struct CleanupJob {
@@ -27,6 +27,10 @@ pub enum Action {
     Scope(Scope),
     Orientation(Orientation),
     StyleBondLength(bool),
+    /// The layout engine of later Clean ups: Automatic (CoordGen for
+    /// macrocycles), Native, or CoordGen for every whole molecule. Choosing
+    /// one redraws nothing.
+    Layout(Layout),
     /// Tidies the selected scheme, or every one in the drawing, as one Undo
     /// step (Clean up reaction, Shift+Cmd/Ctrl+X). Reactions today; other
     /// schemes, such as catalytic cycles, belong behind this same command.
@@ -58,6 +62,7 @@ impl App {
             Action::Menu(false) => self.cleanup_menu = false,
             Action::Scope(scope) => self.cleanup_options.scope = scope,
             Action::Orientation(mode) => self.cleanup_options.set_orientation(mode),
+            Action::Layout(layout) => self.cleanup_options.layout = layout,
             Action::StyleBondLength(enabled) => {
                 self.appearance.cleanup_style_bond_length = enabled;
                 self.save_preference(

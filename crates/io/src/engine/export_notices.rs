@@ -110,6 +110,7 @@ fn drawing_losses(
         notices.extend(crate::exchange::drawing::energy_profile_export_notice(
             appearance,
         ));
+        notices.extend(crate::exchange::drawing::model_export_notice(appearance));
         notices.extend(chemdraw_lacks(appearance, format));
     }
     // Preparation can change appearance, so rear opacity reads the source document.
@@ -117,14 +118,49 @@ fn drawing_losses(
     if matches!(format, "mol" | "smiles" | "inchi") && crate::rear_opacity::present(appearance) {
         notices.push(crate::rear_opacity::EXPORT_NOTICE.into());
     }
-    if document.bonds.iter().any(|bond| bond.is_projected_dative()) {
+    coordination_notices(document, appearance, format, &mut notices);
+    notices
+}
+
+pub(crate) fn coordination_notices(
+    document: &Document,
+    appearance: &Document,
+    format: &str,
+    notices: &mut Vec<String>,
+) {
+    if matches!(format, "cdxml" | "cdx")
+        && appearance
+            .atoms
+            .iter()
+            .any(|a| a.stereo.as_ref().and_then(|s| s.coordination()).is_some())
+    {
+        notices.push("CDXML/CDX omits explicit coordination configurations. Use stereochemical SMILES or native ReShiki to keep them.".into());
+    }
+    let exported = |bond: &crate::document::Bond| {
+        !matches!(format, "cdxml" | "cdx") || !crate::models3d::hides(document, bond.a)
+    };
+    if document
+        .bonds
+        .iter()
+        .any(|bond| bond.is_projected_dative() && exported(bond))
+    {
         match format {
             "mol" => notices.push(DATIVE_MOL_NOTICE.into()),
             "cdxml" | "cdx" => notices.push(DATIVE_CDX_NOTICE.into()),
             _ => {}
         }
     }
-    notices
+    if document
+        .bonds
+        .iter()
+        .any(|bond| bond.is_dative() && bond.display == "solid" && exported(bond))
+    {
+        match format {
+            "mol" => notices.push("MOL keeps donor direction and metal charge. It omits the solid coordination line style.".into()),
+            "cdxml" | "cdx" => notices.push("ReShiki saves solid coordination lines in a bond tag. Other editors may display arrows or discard the tag when saving.".into()),
+            _ => {}
+        }
+    }
 }
 
 /// What ChemDraw has no place for: panels and object purpose. ReShiki keeps
@@ -141,7 +177,7 @@ fn chemdraw_lacks(document: &Document, format: &str) -> Option<String> {
     let purposes: Vec<_> = [Purpose::Reference, Purpose::Illustration]
         .into_iter()
         .filter(|p| {
-            document.atoms.iter().any(|a| a.purpose == *p)
+            document.atoms.iter().any(|a| a.purpose == *p && !crate::models3d::hides(&document, a.id))
                 // An arrow through nodes opens again as a path.
                 || document
                     .arrows
@@ -315,6 +351,7 @@ mod tests {
             ArrowStyle::preset(Preset::Forward),
         ));
         doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 2,
             position: Point::new(40., -40.),

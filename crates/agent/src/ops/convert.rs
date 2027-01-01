@@ -32,7 +32,7 @@ const PREVIEW: &str = "preview";
 pub const CONVERT: ToolSpec = ToolSpec {
     name: "convert",
     title: Some("Convert structure"),
-    description: "Convert structure text in one call, keeping no session document: read input as import reads it, then return a file as export makes it, or with to preview the PNG preview render draws, attached as an image to look at. Returns a receipt {format, byte_len, detail}, the preview's width and height, and the molecular analysis. Use import when you will edit, inspect or reuse the drawing.",
+    description: "Convert text to a file or preview without keeping a document.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: true,
@@ -207,7 +207,15 @@ pub(crate) async fn convert(
             let render::Preview { bytes, size } = ctx
                 .blocking(move || {
                     let format = render::Format::Png;
-                    render::preview(&doc, format, width, height, SvgText::Outline, &limits)
+                    render::preview(
+                        &doc,
+                        format,
+                        width,
+                        height,
+                        SvgText::Outline,
+                        false,
+                        &limits,
+                    )
                 })
                 .await?;
             let receipt = ExportReceipt {
@@ -236,7 +244,7 @@ pub(crate) async fn convert(
             svg_text,
         } => {
             let (bytes, receipt, more) =
-                export_bytes(&ctx, &engine, doc, format, pages, svg_text, &budgets).await?;
+                export_bytes(&ctx, &engine, doc, format, pages, svg_text, false, &budgets).await?;
             warnings.extend(more);
             Ok(ToolResult::valid(
                 Converted {

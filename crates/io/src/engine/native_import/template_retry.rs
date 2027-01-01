@@ -8,7 +8,13 @@ mod bridges;
 
 /// Count severe nonbonded atom-pair and atom-bond overlaps using a spatial grid.
 /// Counts saturate once the result is known to be no better than the current layout.
-fn collisions(state: &State, positions: &[Point3], stop: usize, bond_length: f64) -> usize {
+fn collisions(
+    state: &State,
+    positions: &[Point3],
+    stop: usize,
+    bond_length: f64,
+    placed: &[bool],
+) -> usize {
     let clearance = 0.5 * bond_length;
     let bond_clearance = 0.3 * bond_length;
     let bonds: HashSet<_> = state
@@ -20,6 +26,9 @@ fn collisions(state: &State, positions: &[Point3], stop: usize, bond_length: f64
     let mut cells = HashMap::<(i64, i64), Vec<(usize, &Point3)>>::new();
     let mut count = 0usize;
     for (id, point) in positions.iter().enumerate() {
+        if placed.get(id) == Some(&true) {
+            continue;
+        }
         let cell = (
             (point.x / clearance).floor() as i64,
             (point.y / clearance).floor() as i64,
@@ -48,6 +57,9 @@ fn collisions(state: &State, positions: &[Point3], stop: usize, bond_length: f64
         return count;
     }
     for bond in &state.graph.bonds {
+        if placed.get(bond.a) == Some(&true) {
+            continue;
+        }
         let (Some(a), Some(b)) = (positions.get(bond.a), positions.get(bond.b)) else {
             continue;
         };
@@ -82,11 +94,12 @@ fn collisions(state: &State, positions: &[Point3], stop: usize, bond_length: f64
 
 /// Longest minus shortest bond, in bond lengths. Fused macrocycles such as
 /// porphyrins embed without collisions but with stretched bonds (#1113).
-fn spread(state: &State, positions: &[Point3], bond_length: f64) -> f64 {
+fn spread(state: &State, positions: &[Point3], bond_length: f64, placed: &[bool]) -> f64 {
     let (shortest, longest) = state
         .graph
         .bonds
         .iter()
+        .filter(|bond| placed.get(bond.a) != Some(&true))
         .filter_map(|bond| positions.get(bond.a).zip(positions.get(bond.b)))
         .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
         .fold((f64::INFINITY, 0_f64), |(lo, hi), l| (lo.min(l), hi.max(l)));
@@ -122,46 +135,49 @@ fn templated(
     Some(positions)
 }
 
+/// Score only the components that still need a layout. `placed` marks whole
+/// components that have their own coordinates, or is empty for all-native work.
 pub(in crate::engine) fn improve(
     state: &State,
     ranks: &[depict::ranks::AtomProperties],
     original: Vec<Point3>,
     bond_length: f64,
+    placed: &[bool],
 ) -> Vec<Point3> {
     if !bridged(state) {
         return original;
     }
-    let count = collisions(state, &original, 4096, bond_length);
+    let count = collisions(state, &original, 4096, bond_length, placed);
     if count == 0 {
         // A stretched macrocycle is kept unless its template draws every bond
         // at the same length without introducing a collision (#1113).
         if !crate::chemistry::document::refine()
-            || spread(state, &original, bond_length) <= STRETCHED
+            || spread(state, &original, bond_length, placed) <= STRETCHED
         {
             return original;
         }
         return templated(state, ranks, bond_length)
             .filter(|positions| {
-                spread(state, positions, bond_length) <= STRETCHED
-                    && collisions(state, positions, 1, bond_length) == 0
+                spread(state, positions, bond_length, placed) <= STRETCHED
+                    && collisions(state, positions, 1, bond_length, placed) == 0
             })
             .unwrap_or(original);
     }
     if let Some(positions) = templated(state, ranks, bond_length) {
-        if collisions(state, &positions, count, bond_length) < count {
+        if collisions(state, &positions, count, bond_length, placed) < count {
             return positions;
         }
         if !crate::chemistry::document::refine() {
             return original;
         }
-        if let Some(positions) = bridges::clear(state, &positions, bond_length) {
+        if let Some(positions) = bridges::clear(state, &positions, bond_length, placed) {
             return positions;
         }
     }
     if !crate::chemistry::document::refine() {
         return original;
     }
-    if let Some(positions) = bridges::clear(state, &original, bond_length) {
+    if let Some(positions) = bridges::clear(state, &original, bond_length, placed) {
         return positions;
     }
     original

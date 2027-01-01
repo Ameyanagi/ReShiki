@@ -6,7 +6,7 @@ See also [template placement](template-placement.md). Templates retain explicitl
 
 ## Search
 
-Open **Add** and use **Name, SMILES or template**. Choose a template card for interactive placement, or press **Enter** to insert the molecule described by the name or SMILES. The **⋯** button opens library import, export and **Save selection as template…**. See [Build with templates](https://reshiki.com/guide/templates/).
+Open **Add** and use **Name, SMILES or template**. Choose a template card for interactive placement, or press **Enter** to insert the molecule described by the name or SMILES. Use **All**, **My templates** or **Favorites** to narrow your search. See [Build with templates](https://reshiki.com/guide/templates/).
 
 Search matches names, collections, SMILES and keywords. Exact names and keyword
 codes rank ahead of prefix and substring matches. IUPAC aliases such as
@@ -50,20 +50,40 @@ metal.
 
 ## Custom templates
 
-Saving a selection captures its atoms, captions, arrows and graphics, and keeps
-nested and integral groups whose members are all included. Saving writes only
-the library, never the drawing or its history. **Replace from selection**
-resets the remembered anchor to Auto because object IDs may change. **Remove
-template** removes only the library entry, and **Undo library change** restores
-the latest replacement, anchor change or removal until the next library write.
-Placed instances are independent of the library. Built-in entries cannot be
-edited; place one and save its selection to make an editable copy.
+Choose **Add → + New template**. A selection captures its atoms, captions,
+arrows, graphics and any groups with all members selected. Clear the selection
+first to capture the whole drawing. You can also right-click a selection or
+an unselected molecule to save it directly.
+
+Check the preview, enter a name and collection, then choose **Save template**.
+Select **← My templates** to see the new entry at the top of your list.
+You can place the same template in other drawings, and each copy stays editable.
+To customize a built-in entry, place it and save a copy.
+
+![A whole benzofuran drawing ready to save in the Scaffolds collection](images/template-library/new.webp)
+
+**Edit** changes the name or collection. **Replace from selection** resets the
+remembered anchor to Auto because object IDs may change. **Remove template**
+removes only the library entry. **Undo library change** reverses the last
+import, replacement, anchor change or removal until the next library write.
+These operations leave the drawing and its undo history intact.
 
 ## Persistence and exchange
 
 Custom entries and favorite IDs are stored in `templates.json` in ReShiki's local application data directory, or `RESHIKI_DATA_DIR` when specified. Writes use a complete temporary file and atomic replacement. OS file locking serializes local library writes; a stale editor must Reload before writing. Invalid/corrupt collections are reported and never silently overwritten.
 
-**Export** writes custom entries and favorites as a versioned `.reshiki-templates` JSON collection. **Import** validates the whole collection before merging it. Identical templates are deduplicated, repeated imports are idempotent, and conflicting edited versions are kept as separate entries with distinct IDs. Import/export does not modify the current drawing. Collections use ReShiki's own file format.
+**Add → Import templates…** accepts one or more ReShiki drawings (`.rsk`),
+ChemDraw drawings (`.cdx`, `.cdxml`) and exported libraries
+(`.reshiki-templates`). Each drawing becomes one template. Review the previews
+and any conversion warnings before choosing **Import**. Drawing names come
+from the filenames. You can rename a single drawing and set a collection for
+all drawings in the batch. Entries from exported libraries keep their own
+names, collections, favorites and attachment points.
+
+If a file fails to load, nothing in the batch is added. Identical entries are
+skipped and edited versions are kept separately. **Add → ⋯ → Export template
+library…** saves the custom entries and favorites as a versioned
+`.reshiki-templates` JSON file.
 
 ## Biological templates
 
@@ -77,7 +97,8 @@ Custom entries and favorite IDs are stored in `templates.json` in ReShiki's loca
 - Ordinary attachment requires matching supported elements, charge/isotope and available valence; it excludes stereocenters, explicit-H/mapped sites and unsupported target bond styles. Metal-to-metal atom sharing also accepts differing elements and charges while retaining the drawing atom's identity. General aromatic re-kekulization and arbitrary post-insertion joining remain incomplete.
 - There is no modifier-driven free resizing during placement or viewport auto-pan. Selection handles can resize a placed instance.
 - Captions remain upright under rotation, and the existing annotation model does not support arbitrary rotated text.
-- Collections contain at most 2048 custom templates, each with at most 10000 drawing objects; imports are limited to 32 MB. There is no shared cloud library or third-party palette/CDX interchange.
+- A saved library or exported collection can contain up to 2,048 custom templates and occupy up to 32 MB. Each template can contain up to 10,000 drawing objects. Libraries are local.
+- A ChemDraw sheet with multiple structures or pages is imported as one drawing. To save the structures separately, open the drawing and save each selection.
 
 The original 2026-09-20 desktop and test checks are in
 [the template library record](changes/template-library-20260920.md). The

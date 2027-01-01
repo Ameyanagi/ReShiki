@@ -40,8 +40,8 @@ BASE_TOOLS = (
     "export_input",
     "read_output",
 )
-# Builds with xTB append calculate after the base catalog.
-TOOLS = (*BASE_TOOLS, "calculate")
+# Packaged xTB builds provide the calculation and drawing hooks.
+TOOLS = (*BASE_TOOLS, "calculate", "calculate_scheme", "path_orbitals")
 CLIENT_INFO = {"name": "reshiki-package-check", "version": "1.0.0"}
 
 

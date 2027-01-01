@@ -321,3 +321,62 @@ fn a_failed_worker_keeps_the_options_and_error_visible() {
     );
     assert!(app.status.contains("No free space"));
 }
+
+#[test]
+fn preview_zoom_survives_movie_and_orbital_fitting() {
+    use xtb::ts::{Action as Ts, irc::viewer::Action as Camera};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ink = |source: Source, name: &str| {
+        let path = dir.path().join(format!("{name}.gif"));
+        let options = Options {
+            background: Background::Transparent,
+            ..Options::default()
+        };
+        assert!(render(&source, options, Format::Gif, &[1], &Work::default(), &path).unwrap());
+        if let Some(out) = std::env::var_os("RESHIKI_ANIMATION_EXPORT_EVIDENCE") {
+            std::fs::copy(&path, PathBuf::from(out).join(format!("{name}.gif"))).unwrap();
+        }
+        let mut decode = gif::DecodeOptions::new();
+        decode.set_color_output(gif::ColorOutput::RGBA);
+        let mut gif = decode
+            .read_info(std::fs::File::open(path).unwrap())
+            .unwrap();
+        let frame = gif.read_next_frame().unwrap().unwrap();
+        // Exclude the label below the orbital panel.
+        frame
+            .buffer
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(480 * 375)
+            .filter(|p| p[3] != 0)
+            .count()
+    };
+    let (mut path, _, _) = orbital_diagram::tests::surface_app();
+    let _ = path.update(orbital_diagram::select_for_export(
+        PathOrbital::Canonical(orbital_diagram::tests::HOMO),
+        true,
+    ));
+    let mut mode = xtb::vibrations::tests::opened();
+    let sources = |path: &App, mode: &App| {
+        [
+            ("irc", path.xtb_irc_gif_source().unwrap()),
+            ("orbital", path.orbital_export_source().unwrap()),
+            ("mode", mode.xtb_vibration_gif_source().unwrap()),
+        ]
+    };
+    let original = sources(&path, &mode);
+    for app in [&mut path, &mut mode] {
+        let zoom = Ts::IrcView(Camera::Zoom(0.5));
+        let _ = app.update(Message::Xtb(xtb::Action::Ts(zoom)));
+    }
+    for ((name, full), (_, half)) in original.into_iter().zip(sources(&path, &mode)) {
+        let normal = ink(full, name);
+        let small = ink(half, &format!("{name}-half"));
+        assert!(
+            small > 0 && normal > 2 * small,
+            "{name}: {normal} vs {small}"
+        );
+    }
+}

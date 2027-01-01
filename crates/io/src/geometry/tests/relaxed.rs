@@ -64,6 +64,54 @@ fn strict_is_the_default_and_legacy_chemistry_rejections_keep_their_messages() {
 }
 
 #[test]
+fn uff_centers_follow_drawing_ids_across_preview_operations() {
+    use reshiki_geometry::Operation;
+    let mut doc = ethanol();
+    doc.atom_mut(41).unwrap().element = "Fe".into();
+    doc.atom_mut(89).unwrap().element = "Fe".into();
+    let mut prepared = Prepared::relaxed(&doc, &[]).unwrap();
+    let original_projection = prepared.materialized.clone();
+    assert_eq!(prepared.uff_centers(), [(41, "Fe", None), (89, "Fe", None)]);
+    let tetra = Some(UffCoordination::Tetrahedral);
+    let oct = Some(UffCoordination::Octahedral);
+    assert!(!prepared.set_uff_coordination(3, tetra));
+    assert!(!prepared.set_uff_coordination(90, tetra));
+    assert!(prepared.set_uff_coordination(89, oct));
+    assert!(!prepared.set_uff_coordination(89, oct));
+    assert!(prepared.set_uff_coordination(41, tetra));
+    let conf = conformer(&prepared);
+    for operation in [Operation::Generate, Operation::Relax, Operation::Evaluate] {
+        let request = if operation == Operation::Generate {
+            prepared.generation_request(ForceField::Uff, DEFAULT_SEED)
+        } else {
+            prepared.native_request(ForceField::Uff, operation, Some(&conf), &[], 20)
+        }
+        .unwrap();
+        let frame = wire::encode(&request, wire::MAX_REQUEST_BYTES).unwrap();
+        let decoded: reshiki_geometry::Request =
+            wire::decode(&frame, wire::MAX_REQUEST_BYTES).unwrap();
+        assert_eq!(
+            decoded
+                .atoms
+                .iter()
+                .map(|atom| atom.uff_coordination)
+                .collect::<Vec<_>>(),
+            [tetra, None, oct]
+        );
+    }
+    assert!(prepared.set_uff_coordination(41, None));
+    assert_eq!(prepared.uff_centers(), [(41, "Fe", None), (89, "Fe", oct)]);
+    assert_eq!(prepared.source(), &doc);
+    assert_eq!(prepared.materialized, original_projection);
+    assert!(
+        Prepared::new(&ethanol(), &[])
+            .unwrap()
+            .uff_centers()
+            .is_empty()
+    );
+}
+
+#[test]
 fn relaxed_bond_codes_preserve_dative_donor_direction_and_nonaromatic_partial_order() {
     for (left, right, drawing, native) in [
         ("N", "Fe", 5, 17),

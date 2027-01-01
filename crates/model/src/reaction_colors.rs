@@ -735,6 +735,7 @@ pub fn set_legend(
             let mut candidate = doc.clone();
             let id = candidate.next_id();
             candidate.annotations.push(Annotation {
+                background: None,
                 angle: 0.,
                 id,
                 position: Point::default(),

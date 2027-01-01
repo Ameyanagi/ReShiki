@@ -209,6 +209,7 @@ fn a_large_origin_does_not_amplify_center_rounding_during_resize() {
 fn text(doc: &mut Document, center: Point, value: &str) -> u64 {
     let id = doc.next_id();
     let mut a = Annotation {
+        background: None,
         id,
         angle: 0.,
         position: Point::default(),

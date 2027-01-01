@@ -22,12 +22,13 @@ pub(crate) async fn run(
     terminal: bool,
 ) -> Result<(), CliError> {
     let Convert {
+        editable,
         input,
         export,
         labels,
     } = convert;
     refuse_binary(&export.format, &export.output, terminal)?;
-    let mut session = Session::new();
+    let mut session = Session::new().with_editable_pictures(editable);
     let document = session.import(input, err).await?;
     if let Some(labels) = labels {
         label(&mut session, &document, labels, err).await?;
@@ -89,37 +90,39 @@ pub(crate) async fn write(
         force,
         receipt,
     } = export;
-    let pages = if pages {
-        Value::Bool(true)
+    let (bytes, summary) = if format == "rsk" {
+        let bytes = session.native_bytes(document)?;
+        let summary = json!({"format": format, "byte_len": bytes.len(), "detail": null});
+        (bytes, summary)
     } else {
-        Value::Null
-    };
-    let result = session
-        .call(
-            "export",
-            json!({
-                "document": document,
-                "format": format,
-                "pages": pages,
-                "svg_text": svg_text,
-            }),
-            err,
-        )
-        .await?;
-    let Some(file) = result.files.into_iter().next() else {
-        return Err(CliError::Failed(
-            "internal error: export returned no file".into(),
-        ));
-    };
-    emit(&file.bytes, &output, force, out)?;
-    if receipt {
-        let receipt = result
+        let result = session
+            .call(
+                "export",
+                json!({
+                    "document": document,
+                    "format": format,
+                    "pages": pages.then_some(true),
+                    "svg_text": svg_text,
+                }),
+                err,
+            )
+            .await?;
+        let Some(file) = result.files.into_iter().next() else {
+            return Err(CliError::Failed(
+                "internal error: export returned no file".into(),
+            ));
+        };
+        let summary = result
             .value
             .get("value")
             .and_then(|value| value.get("receipt"))
             .cloned()
             .unwrap_or(Value::Null);
-        let line = labelled(Map::from_iter([("receipt".to_owned(), receipt)]));
+        (file.bytes, summary)
+    };
+    emit(&bytes, &output, force, out)?;
+    if receipt {
+        let line = labelled(Map::from_iter([("receipt".to_owned(), summary)]));
         writeln!(out, "{line}").map_err(CliError::Stdout)?;
     }
     Ok(())

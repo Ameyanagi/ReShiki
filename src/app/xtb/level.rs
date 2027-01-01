@@ -1,8 +1,8 @@
 //! The drawing's calculation level: one method and solvent for every run,
 //! chosen beside each Calculate button and saved with the file.
-use super::Action;
 use super::state::{METHODS, SOLVENTS};
 use super::tone::{Tone, line};
+use super::{Action, CalcTask, browser};
 use crate::app::{App, Message};
 use iced::widget::{column, container, responsive, row, text};
 use iced::{Alignment, Element, Length};
@@ -72,11 +72,7 @@ impl App {
     pub(crate) fn mlip_level_summary(&self) -> String {
         match self.appearance.mlip.active_model(None) {
             Some(m) => {
-                let dom = if m.charge_spin_aware {
-                    "charge & spin aware"
-                } else {
-                    "neutral closed-shell only"
-                };
+                let dom = m.domain_label();
                 #[cfg(not(target_arch = "wasm32"))]
                 let ep =
                     if self.appearance.mlip.electronic_properties && reshiki_xtb_worker::INCLUDED {
@@ -232,20 +228,20 @@ pub(super) fn molecule_line<'a>(
             })
         };
         let method: Element<'a, Message> = if idle && !fixed {
+            let methods: Vec<_> = (METHODS.into_iter())
+                .filter(|method| browser::refusal(CalcTask::Energy, *method).is_none())
+                .map(Method)
+                .collect();
             let choose = |m: Method| Message::Xtb(Action::Method(m.0));
             reshiki::accessibility::select(
                 "xtb-level-method",
                 "Method",
-                METHODS.map(Method).to_vec(),
+                methods.clone(),
                 level.method.label(),
                 choose,
-                crate::appearance::pick_list(
-                    METHODS.map(Method).to_vec(),
-                    Some(Method(level.method)),
-                    choose,
-                )
-                .text_size(12)
-                .width(Length::Fill),
+                crate::appearance::pick_list(methods, Some(Method(level.method)), choose)
+                    .text_size(12)
+                    .width(Length::Fill),
             )
             .into()
         } else {

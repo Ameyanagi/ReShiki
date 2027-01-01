@@ -89,7 +89,7 @@ fn alpha_glucose() -> Result<Document, String> {
     Ok(doc)
 }
 
-fn depicted_smiles(text: &str) -> anyhow::Result<Document> {
+pub(crate) fn depicted_smiles(text: &str) -> anyhow::Result<Document> {
     use crate::chemistry::{depict, document, smiles};
     let prepared = smiles::prepare(text)?;
     let state = prepared.state;
@@ -110,6 +110,28 @@ fn depicted_smiles(text: &str) -> anyhow::Result<Document> {
     let labels = drawing.labels()?;
     let doc = drawing.finish(labels)?;
     Ok(doc)
+}
+
+#[test]
+fn replacing_a_coordination_center_removes_its_projection() -> anyhow::Result<()> {
+    let mut source = depicted_smiles("F[Co@OH1](Cl)(Br)(I)(N)O")?;
+    assert_eq!(
+        crate::chemistry::document::project_coordination(&mut source),
+        None
+    );
+    assert_eq!(source.bonds.iter().filter(|b| b.projection).count(), 4);
+    let metal = source.atoms.iter().find(|a| a.element == "Co").unwrap().id;
+    let after = apply(&source, metal, "Fe", Mode::Auto).map_err(anyhow::Error::msg)?;
+    let replaced = after.atom(metal).unwrap();
+    assert_eq!(replaced.element, "Fe");
+    assert!(replaced.stereo.is_none());
+    assert!(
+        after
+            .bonds
+            .iter()
+            .all(|b| !b.projection && b.display == "plain")
+    );
+    Ok(())
 }
 
 fn pentaerythritol() -> anyhow::Result<(Document, Vec<u64>)> {

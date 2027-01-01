@@ -12,7 +12,9 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::text::{Span, Wrapping};
 use iced::widget::{Space, column, container, rich_text, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length, Task};
-use reshiki::{atom_text::Mode, document::Point, keyboard_drawing::Target as Hotspot};
+use reshiki::{
+    atom_text::Mode, document::Point, keyboard_drawing::Target as Hotspot, scene::ring_contacts,
+};
 use std::{
     borrow::Cow,
     cmp::Reverse,
@@ -55,13 +57,15 @@ pub(super) const START_HERE: [&str; 8] = [
 /// A whole word of a command's name scores 60; weaker best matches also
 /// offer to insert the query as a chemical name or SMILES.
 const STRONG: u32 = 60;
-const HIDDEN_COMMAND: &str =
-    "This command is hidden in 2D drawing mode. Search for “Show all tools” to enable it.";
+const HIDDEN_COMMAND: &str = if crate::branding::LITE {
+    "ReShiki Lite does not offer this command for this drawing."
+} else {
+    "This command is hidden in 2D drawing mode. Search for “Show all tools” to enable it."
+};
 
 #[derive(Debug, Clone)]
 pub enum Action {
     Open,
-    StudioChoices,
     Close,
     Query(String),
     /// Move the selection by this many rows, stopping at either end.
@@ -419,6 +423,19 @@ impl App {
         command.is_some_and(|c| self.command_unavailable(c).is_some())
     }
 
+    // Commands with the same requirement share a check for this target only.
+    // Running a command still checks the live selection again.
+    fn cached_unavailable(
+        &self,
+        need: Need,
+        target: &Target,
+        cache: &mut HashMap<Need, Option<&'static str>>,
+    ) -> Option<&'static str> {
+        *cache
+            .entry(need)
+            .or_insert_with(|| self.need_unavailable(need, target))
+    }
+
     fn need_unavailable(&self, need: Need, target: &Target) -> Option<&'static str> {
         let selection_unavailable = || {
             self.tab
@@ -656,7 +673,7 @@ impl App {
                 let next = (at + step).rem_euclid(FILTERS.len() as isize) as usize;
                 return self.palette_filter(FILTERS.get(next).copied().flatten());
             }
-            Action::Open | Action::StudioChoices => {
+            Action::Open => {
                 self.help_open = false;
                 self.palette = None;
                 self.context_menu = None;
@@ -665,11 +682,7 @@ impl App {
                 let state = &mut self.commands;
                 state.open = true;
                 state.studio = studio;
-                state.query = if matches!(action, Action::StudioChoices) {
-                    "studio".into()
-                } else {
-                    String::new()
-                };
+                state.query.clear();
                 state.filter = None;
                 state.viewport_height = 0.;
                 state.catalog = items.len();
@@ -767,16 +780,14 @@ impl App {
             _ => 0,
         };
         let prefer_selection = !typed.is_empty() && !self.tab.selected.is_empty();
-        let use_outcome_titles = super::xtb::available()
+        let use_outcome_titles = super::xtb::can_calculate()
             && prefer_selection
             && !reshiki::editing::ELEMENTS.contains(&typed.as_str());
         let normalized = search::normalize_spelling(&typed);
         let normalized = (normalized != typed).then_some(normalized.as_str());
         let mut availability = HashMap::new();
         let mut is_blocked = |need| {
-            availability
-                .entry(need)
-                .or_insert_with(|| self.need_unavailable(need, &target))
+            self.cached_unavailable(need, &target, &mut availability)
                 .is_some()
         };
         // A blocked scale or flip keeps its explanation first, followed by the
@@ -1201,6 +1212,11 @@ impl App {
     fn select_target(&mut self, target: &Target) {
         if target.pointed {
             self.tab.selected = target.ids();
+            // A Cp ring's line stays picked, so Delete keeps its end atoms.
+            self.tab.selected_bond = target
+                .bond()
+                .filter(|&(a, b)| ring_contacts(&self.tab.doc, a, b).is_some())
+                .map(|bond| (bond, self.tab.file_epoch));
         }
     }
 
@@ -1280,19 +1296,9 @@ impl App {
         search: Element<'a, Message>,
         list: Element<'a, Message>,
         detail: Element<'a, Message>,
+        keys: usize,
     ) -> Element<'a, Message> {
         let counts = self.commands.categories();
-        let query = if self.help_open {
-            &self.help.query
-        } else {
-            &self.commands.query
-        };
-        let keys = search::rank(
-            super::help::workspace_entries(self.commands.studio),
-            query,
-            self.help_contextual(),
-        )
-        .len();
         let active = if self.help_open {
             Some(Category::Keys)
         } else {
@@ -1431,6 +1437,8 @@ impl App {
         }
         let state = &self.commands;
         let target = self.command_target();
+        let mut availability = HashMap::new();
+        let mut unavailable = |need| self.cached_unavailable(need, &target, &mut availability);
         let current = state.current();
         let name = match current {
             Some(command) => format!(
@@ -1439,7 +1447,7 @@ impl App {
                 if state.results.len() == 1 { "" } else { "s" },
                 self.command_result_title(command),
                 command.category.label(),
-                self.need_unavailable(command.need, &target)
+                unavailable(command.need)
                     .map(|reason| format!(", unavailable: {reason}"))
                     .unwrap_or_default()
             ),
@@ -1501,7 +1509,7 @@ impl App {
                 &self.command_result_title(command),
                 query,
                 position == state.selected,
-                self.need_unavailable(command.need, &target),
+                unavailable(command.need),
                 Message::Commands(Action::Run(index)),
             ));
         }
@@ -1529,12 +1537,18 @@ impl App {
                     entry,
                     &self.command_result_title(command),
                     &command.detail,
-                    self.need_unavailable(command.need, &target),
+                    unavailable(command.need),
                     None,
                 )
             })
             .unwrap_or_else(|| Space::new().into());
-        self.palette_surface(base, search.into(), list.into(), detail)
+        let keys = search::rank(
+            super::help::workspace_entries(state.studio),
+            &state.query,
+            self.help_contextual(),
+        )
+        .len();
+        self.palette_surface(base, search.into(), list.into(), detail, keys)
     }
 }
 

@@ -9,6 +9,9 @@ use iced::widget::{container, mouse_area, opaque, row, text};
 use iced::{Alignment, Element, Length, Subscription};
 use std::sync::Arc;
 
+#[cfg(feature = "desktop-lite")]
+pub(in crate::app) mod full;
+
 #[derive(Clone, Debug)]
 pub enum Action {
     Activate,
@@ -18,6 +21,10 @@ pub enum Action {
     #[cfg(not(target_arch = "wasm32"))]
     Revealed(Result<(), String>),
     ExportWriteFailed(String, Arc<Prepared>),
+    #[cfg(feature = "desktop-lite")]
+    OpenInFull,
+    #[cfg(feature = "desktop-lite")]
+    FullOpened(full::Request, Result<(), full::Failure>),
 }
 
 pub(in crate::app) enum FollowUp {
@@ -25,6 +32,12 @@ pub(in crate::app) enum FollowUp {
     #[cfg(not(target_arch = "wasm32"))]
     Reveal(PathBuf),
     ChooseFolder(Arc<Prepared>),
+    #[cfg(feature = "desktop-lite")]
+    SaveCopy(crate::app::document_tab::TabId),
+    #[cfg(feature = "desktop-lite")]
+    OpenInFull(PathBuf),
+    #[cfg(feature = "desktop-lite")]
+    InstallGuide,
 }
 
 pub(in crate::app) struct Feedback {
@@ -156,6 +169,17 @@ impl App {
                                 .then_some(export.origin);
                         return Arc::unwrap_or_clone(export).start();
                     }
+                    #[cfg(feature = "desktop-lite")]
+                    Some(FollowUp::SaveCopy(tab)) => return self.save_copy_for_full(tab),
+                    #[cfg(feature = "desktop-lite")]
+                    Some(FollowUp::OpenInFull(path)) => {
+                        return full::open(full::Request {
+                            path,
+                            drawing: None,
+                        });
+                    }
+                    #[cfg(feature = "desktop-lite")]
+                    Some(FollowUp::InstallGuide) => return full::install_guide(),
                     None => {}
                 }
             }
@@ -171,6 +195,10 @@ impl App {
                 self.status = error;
                 self.error = true;
             }
+            #[cfg(feature = "desktop-lite")]
+            Action::OpenInFull => return self.open_in_full(),
+            #[cfg(feature = "desktop-lite")]
+            Action::FullOpened(request, result) => self.full_opened(request, result),
         }
         Task::none()
     }
@@ -250,6 +278,12 @@ impl App {
             FollowUp::Reveal(_) => super::SHOW_FILE,
             FollowUp::ChooseFolder(_) if cfg!(target_arch = "wasm32") => "Try download again",
             FollowUp::ChooseFolder(_) => "Choose folder…",
+            #[cfg(feature = "desktop-lite")]
+            FollowUp::SaveCopy(_) => super::SAVE_AS,
+            #[cfg(feature = "desktop-lite")]
+            FollowUp::OpenInFull(_) => full::OPEN,
+            #[cfg(feature = "desktop-lite")]
+            FollowUp::InstallGuide => "Install guide ↗",
         });
         let controls = row![message]
             .push(label.map(|label| {
@@ -300,6 +334,16 @@ mod tests {
     use super::*;
     use iced::futures::{StreamExt, poll};
     use std::pin::pin;
+
+    #[test]
+    fn only_lite_offers_to_open_in_full_reshiki() {
+        let (app, _) = App::new();
+        let offered = crate::app::command_palette::catalog::build(&app)
+            .iter()
+            .filter(|command| command.name == "Open in Full ReShiki")
+            .count();
+        assert_eq!(offered, usize::from(crate::branding::LITE));
+    }
 
     #[tokio::test]
     async fn a_file_receipt_only_posts_one_update_at_expiration() {

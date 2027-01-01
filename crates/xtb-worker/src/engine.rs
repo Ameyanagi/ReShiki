@@ -12,7 +12,12 @@ use reshiki_qcdata::{
 
 pub(crate) const VERSION: &str = axtb_driver::VERSION;
 
-pub(crate) fn hello() -> Hello {
+#[cfg(target_arch = "wasm32")]
+use crate::browser::{MAX_ATOMS, MAX_HESSIAN_ATOMS};
+#[cfg(not(target_arch = "wasm32"))]
+use protocol::{MAX_ATOMS, MAX_HESSIAN_ATOMS};
+
+pub fn hello() -> Hello {
     #[cfg_attr(not(feature = "mlip"), allow(unused_mut))]
     let mut methods = Method::ALL.to_vec();
     #[cfg(feature = "mlip")]
@@ -27,8 +32,8 @@ pub(crate) fn hello() -> Hello {
             rev: crate::AXTB_REV.into(),
         }),
         methods,
-        max_atoms: protocol::MAX_ATOMS,
-        max_hessian_atoms: protocol::MAX_HESSIAN_ATOMS,
+        max_atoms: MAX_ATOMS,
+        max_hessian_atoms: MAX_HESSIAN_ATOMS,
     }
 }
 
@@ -43,7 +48,14 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn open(open: Open, heap_bytes: usize) -> Result<(Self, Opened), ResponseError> {
-        open.admit(None, None, protocol::MAX_ATOMS)?;
+        #[cfg(target_arch = "wasm32")]
+        if open.threads != 1 || heap_bytes > crate::browser::HEAP_BYTES {
+            return Err(ResponseError::new(
+                ErrorKind::Limit,
+                "Browser xTB uses one thread and at most 256 MiB of heap",
+            ));
+        }
+        open.admit(None, None, MAX_ATOMS)?;
         reshiki_process_heap::begin(heap_bytes);
         let method = driver_method(open.method);
         let uhf = validate_electrons(&open, method)?;
@@ -183,8 +195,15 @@ impl Session {
             };
             &admission
         };
+        #[cfg(target_arch = "wasm32")]
+        if compute.hessian.is_some() && self.atoms() > MAX_HESSIAN_ATOMS {
+            return Err(ResponseError::new(
+                ErrorKind::Limit,
+                format!("Browser Hessians support at most {MAX_HESSIAN_ATOMS} atoms"),
+            ));
+        }
         self.open
-            .admit(Some(current), self.basis_functions, protocol::MAX_ATOMS)?;
+            .admit(Some(current), self.basis_functions, MAX_ATOMS)?;
         let positions = compute
             .positions
             .clone()

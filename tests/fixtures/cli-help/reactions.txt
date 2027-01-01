@@ -1,0 +1,10 @@
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli reactions FILE [-o FILE.json] [--force]
+
+Export the reaction steps recorded in a drawing. The version 1 JSON includes
+participants, coefficients, conditions, source references and links between steps.
+Check summary.incomplete for partial records or arrows with no assigned roles.
+ReShiki never infers roles from positions here.
+
+Write one JSON line to standard output or use -o FILE.json. Add --force to
+replace an existing JSON file. The input drawing stays unchanged.

@@ -1,29 +1,37 @@
-//! Live attach on macOS and Linux, through a private socket for each window.
+//! Opt-in live attachment through a private Unix socket or a Windows named
+//! pipe. Each window publishes a record in a directory private to the user.
+//! Both sides prove they hold the window's key before exchanging MCP bytes.
 //!
-//! A bridge finds the socket through the window's record and is served only
-//! after both sides prove they hold the window's key.
-//!
-//! Every file lives in one folder that only this user can open (mode 0700).
-//! A window holds `<instance>.lock` for as long as it runs, beside
-//! `<instance>.sock` (0600), `<instance>.key` (32 random bytes, 0600) and
-//! `<instance>.json`, its record: process, build, protocol range and title,
-//! never a secret. A set whose lock no process holds was left by a crash; the
-//! next window to start removes it, and the bridge never connects to it.
+//! A window holds `<instance>.lock` alongside its 32-byte `.key`, its
+//! public metadata in `.json` and, on Unix, the local `.sock`. A set whose
+//! lock is free after a crash is ignored and removed on the next startup.
+#[cfg(windows)]
+pub(crate) use reshiki_windows::desktop::attach::Stream;
+#[cfg(unix)]
+pub(crate) use std::os::unix::net::UnixStream as Stream;
+
 pub(crate) mod endpoint;
 mod listener;
+#[cfg(any(windows, test))]
+pub(crate) mod pipe;
 pub(crate) mod proof;
 
 #[cfg(not(test))]
 pub(crate) use listener::start;
 #[cfg(test)]
-pub(crate) use listener::{ANOTHER_AGENT, serve};
+pub(crate) use listener::{ANOTHER_AGENT, Service, serve};
+pub(crate) use listener::{enabled, shutdown};
 
 /// The attach protocol versions this build speaks, lowest and highest.
 pub(crate) const PROTOCOL: [u32; 2] = [1, 1];
 
-/// Turns the listener on until Settings › Agents has its switch.
+/// Explicit opt-in at window startup.
 #[cfg_attr(test, expect(dead_code, reason = "Tests serve a window of their own"))]
 pub(crate) const ENABLE_VARIABLE: &str = "RESHIKI_ATTACH";
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
+pub(crate) mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "attach/windows_tests.rs"]
 pub(crate) mod tests;

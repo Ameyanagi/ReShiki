@@ -113,7 +113,10 @@ impl Input<'_> {
         ranks: &[i32],
         lengths: &IdealLengths,
     ) -> Result<Option<Fragment>, Error> {
-        self.coordination_with_budget(center, ranks, lengths, &mut { self.work_limit })
+        // This low-level constructor mirrors RDKit, including its axial table.
+        self.with_budget(&mut { self.work_limit }, |work| {
+            self.coordination_work(center, ranks, lengths, false, work)
+        })
     }
     pub(in crate::depict) fn coordination_with_budget(
         &self,
@@ -123,7 +126,7 @@ impl Input<'_> {
         remaining: &mut usize,
     ) -> Result<Option<Fragment>, Error> {
         self.with_budget(remaining, |work| {
-            self.coordination_work(center, ranks, lengths, work)
+            self.coordination_work(center, ranks, lengths, true, work)
         })
     }
     fn coordination_work(
@@ -131,6 +134,7 @@ impl Input<'_> {
         center: usize,
         ranks: &[i32],
         lengths: &IdealLengths,
+        use_opposite_ligand: bool,
         work: &mut super::Work,
     ) -> Result<Option<Fragment>, Error> {
         let tag = at(&self.metadata.atoms, center)?.chiral_tag;
@@ -208,7 +212,13 @@ impl Input<'_> {
                     Point { x: length, y: 0.0 },
                 ];
                 let first = self.axial(center, false)?;
-                let second = self.axial(center, true)?;
+                // RDKit's reverse axial lookup swaps TB10 and TB11. For an
+                // actual drawing use the trans partner of the first axis,
+                // which agrees with the SMILES permutation and 3D perception.
+                let second = match first {
+                    Some(id) if use_opposite_ligand && degree == 5 => self.across(center, id)?,
+                    _ => self.axial(center, true)?,
+                };
                 if let Some(id) = first {
                     points.insert(id, point(*at(&ideal, 0)?)?);
                 }

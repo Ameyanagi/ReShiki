@@ -112,6 +112,7 @@ fn outside_swept_strokes_preserve_owned_atoms_bonds_text_and_graphics() {
     let b = doc.add_atom("O", Point::new(170., 50.));
     doc.add_bond(a, b, 1, "plain");
     doc.annotations.push(Annotation {
+        background: None,
         id: 3,
         position: Point::new(120., 90.),
         text: "Full hidden caption".into(),
@@ -204,6 +205,7 @@ fn a_single_swept_stroke_erases_both_affine_cells_without_reaching_wrong_cell_ov
 fn wrapped_caption_rows_are_erasable_using_the_derived_cell_height() {
     let mut doc = Document::default();
     doc.annotations.push(Annotation {
+        background: None,
         id: 1,
         position: Point::new(5., 5.),
         text: "CompleteUnbrokenCaption".into(),
@@ -250,6 +252,7 @@ fn an_inside_eraser_cannot_reach_fully_hidden_ink_just_beyond_the_cell_edge() {
     let b = doc.add_atom("C", Point::new(101., 80.));
     doc.add_bond(a, b, 1, "plain");
     doc.annotations.push(Annotation {
+        background: None,
         id: 3,
         position: Point::new(101., 100.),
         text: "Hidden".into(),

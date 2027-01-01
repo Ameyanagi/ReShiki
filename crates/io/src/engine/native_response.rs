@@ -5,13 +5,13 @@
 //! drawing states from the same request snapshot. All chemical work and drawing
 //! serialization run on blocking tasks; only the bounded helper exchange is async.
 use super::{
-    Analysis, Request, Response,
+    Analysis, DrawnProperties, PropertyAnalysis, Request, Response,
     export_notices::{self, Route},
 };
 use crate::{
     chemistry::{
         self, document as molecular,
-        inchi::{generator, helper, input, kernel, key},
+        inchi::{generator, groups as inchi_groups, helper, input, kernel, key},
         molfile, rings, smiles,
     },
     document::Document,
@@ -126,19 +126,18 @@ struct Draft {
     warnings: Vec<String>,
 }
 
+pub(crate) const COORDINATION_INCHI_NOTICE: &str = "InChI and InChIKey cannot preserve coordination stereochemistry. Use stereochemical SMILES or native ReShiki.";
 pub(crate) const ALLENE_INCHI_NOTICE: &str = "Allene InChI and InChIKey require an ordinary 2D depiction; use stereochemical SMILES or MOL export";
 pub const SMILES_AXIAL_NOTICE: &str =
     "SMILES has no notation for atropisomer axes; the axial configuration was dropped.";
-pub(crate) const STEREO_GROUP_INCHI_NOTICE: &str =
-    "InChI export doesn't support racemic (AND) or relative (OR) stereo groups yet";
 
-fn has_stereo_groups(molecule: &molecular::Molecule) -> bool {
+fn has_coordination_stereo(molecule: &molecular::Molecule) -> bool {
     molecule
         .state
         .metadata
-        .groups
+        .atoms
         .iter()
-        .any(|group| matches!(group.kind, 1 | 2))
+        .any(|atom| matches!(atom.chiral_tag, 6..=8))
 }
 
 fn has_allene_stereo(molecule: &molecular::Molecule) -> bool {
@@ -156,7 +155,9 @@ fn allene_inchi_unavailable(molecule: &molecular::Molecule, projected: bool) -> 
 }
 
 pub(super) fn identifier_notices(molecule: &molecular::Molecule, projected: bool) -> Vec<String> {
-    if allene_inchi_unavailable(molecule, projected) {
+    if has_coordination_stereo(molecule) {
+        vec![COORDINATION_INCHI_NOTICE.into()]
+    } else if allene_inchi_unavailable(molecule, projected) {
         vec![ALLENE_INCHI_NOTICE.into()]
     } else {
         Vec::new()
@@ -262,6 +263,113 @@ pub(crate) async fn execute(request: Request) -> Result<Response, Error> {
     execute_with_config(request, None).await
 }
 
+fn permits_drawn_properties(error: &Error) -> bool {
+    match error {
+        // Only the sanitizer's strict graph.valences() step qualifies.
+        Error::Drawing(molecular::Error::Sanitization(e)) => {
+            e.stage == chemistry::sanitize::Stage::Properties
+        }
+        // Descriptor evaluation reports calculation limits as strings.
+        // Invalid rules, topology and other chemistry errors must propagate.
+        Error::Chemistry(message) => matches!(
+            message.as_str(),
+            "Descriptor work limit exceeded"
+                | "Descriptor hydrogen expansion exceeds 500,000 atoms"
+        ),
+        _ => false,
+    }
+}
+
+/// Count graph H atoms and explicitly attached H once each. Neither cached
+/// drawing labels nor a provisional valence can supply an implicit count.
+fn drawn_composition(
+    document: &Document,
+    uncapped_h: &[(usize, u32)],
+) -> Result<chemistry::Properties, String> {
+    crate::ms_scissors::validate_mass_elements(document)?;
+    let graph = molecular::drawing_graph(document).map_err(|error| error.to_string())?;
+    let mut facts = graph
+        .atoms
+        .iter()
+        .map(|atom| chemistry::AtomFacts {
+            atomic_number: atom.atomic_number,
+            isotope: atom.isotope,
+            charge: atom.charge,
+            hydrogens: atom.explicit_hydrogens,
+            radical_electrons: atom.radical_electrons,
+        })
+        .collect::<Vec<_>>();
+    for &(index, count) in uncapped_h {
+        let atom = facts.get_mut(index).ok_or("Missing atom at a cut bond")?;
+        atom.hydrogens = u8::try_from(count).map_err(|_| "Invalid explicit hydrogen count")?;
+    }
+    chemistry::properties(&facts)
+}
+
+/// Composition for the inspector's immediate summary. Crystal and attachment
+/// drawings continue to use their dedicated composition paths.
+/// The flag indicates that the result counts only atoms explicitly drawn.
+pub fn property_composition(
+    fragment: &crate::editing::AnalysisFragment,
+) -> Result<(chemistry::Properties, bool), String> {
+    match molecular::prepare(&fragment.document).map_err(Error::from) {
+        Ok(molecule) => Ok((
+            chemistry::properties(&molecule.state.graph.atom_facts()?)?,
+            false,
+        )),
+        Err(error) if permits_drawn_properties(&error) => Ok((
+            drawn_composition(&fragment.document, &fragment.uncapped_h)?,
+            true,
+        )),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(super) async fn analyze_properties(
+    fragment: crate::editing::AnalysisFragment,
+    config: Option<Config>,
+) -> Result<PropertyAnalysis, String> {
+    let crate::editing::AnalysisFragment {
+        document,
+        uncapped_h,
+    } = fragment;
+    let request = Arc::new(Request::molecule("analyze", document));
+    let reason = match execute_molecular(Arc::clone(&request), config).await {
+        Ok(response) => {
+            return response
+                .analysis
+                .map(PropertyAnalysis::Complete)
+                .ok_or_else(|| {
+                    response
+                        .warnings
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| "No molecular properties were returned.".into())
+                });
+        }
+        Err(error) if permits_drawn_properties(&error) => error.to_string(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let composition = crate::task::spawn_blocking(move || {
+        drawn_composition(
+            request
+                .document
+                .as_ref()
+                .ok_or("Missing property drawing")?,
+            &uncapped_h,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    Ok(PropertyAnalysis::Drawn(DrawnProperties {
+        formula: composition.formula,
+        display_formula: composition.display_formula,
+        mass: composition.mass,
+        exact_mass: composition.exact_mass,
+        reason,
+    }))
+}
+
 pub(crate) async fn execute_with_config(
     mut request: Request,
     config: Option<Config>,
@@ -276,6 +384,13 @@ pub(crate) async fn execute_with_config(
         *document =
             crate::purpose::only(document, crate::purpose::Purpose::is_chemical).into_owned();
     }
+    execute_molecular(Arc::new(request), config).await
+}
+
+async fn execute_molecular(
+    request: Arc<Request>,
+    config: Option<Config>,
+) -> Result<Response, Error> {
     if distance_route(&request) || attachment_analysis_route(&request) {
         // This precedes the attachment-only MOL route, which otherwise does
         // not need ordinary molecular preparation. Validation stays first
@@ -315,21 +430,31 @@ pub(crate) async fn execute_with_config(
         })
         .await?;
     }
+    let mol = request.format.as_deref() == Some("mol");
     if request.protocol == crate::engine::PROTOCOL
         && request.operation == "export"
-        && matches!(request.format.as_deref(), Some("cdxml" | "cdx"))
-        && request
-            .document
-            .as_ref()
-            .is_some_and(crate::generic::present)
+        && matches!(request.format.as_deref(), Some("cdxml" | "cdx" | "mol"))
+        && request.document.as_ref().is_some_and(|doc| {
+            if mol {
+                !doc.generic.links.is_empty()
+                    && doc.generic.repeats.is_empty()
+                    && doc.generic.alternatives.is_empty()
+            } else {
+                crate::generic::present(doc)
+            }
+        })
     {
         // Generic choices are validated drawing data, not a concrete molecule.
         // Keep their source geometry and definitions without preparing an
         // identity that would require choosing atoms or expanding repeats.
         return crate::task::spawn_blocking(move || {
             let document = request.document.as_ref().ok_or(Error::MissingDocument)?;
-            document.validate().map_err(Error::Chemistry)?;
-            let output = encode_drawing(document, &request, true)?;
+            let (output, stereo_fallback) = if mol {
+                molfile::write_document_with_fallback(document)?
+            } else {
+                document.validate().map_err(Error::Chemistry)?;
+                (encode_drawing(document, &request, true)?, false)
+            };
             let mut warnings = vec![crate::generic::NOTICE.into()];
             warnings.extend(export_notices::notices(
                 document,
@@ -339,6 +464,9 @@ pub(crate) async fn execute_with_config(
                     figure_only: false,
                 },
             ));
+            if stereo_fallback {
+                warnings.push(molfile::STEREO_FALLBACK_NOTICE.into());
+            }
             Ok(Response {
                 document: Some(document.clone()),
                 analysis: None,
@@ -349,7 +477,6 @@ pub(crate) async fn execute_with_config(
         })
         .await?;
     }
-    let request = Arc::new(request);
     let source = Arc::clone(&request);
     let prepared = crate::task::spawn_blocking(move || {
         let Some(document) = source.document.as_ref().filter(|document| {
@@ -490,15 +617,11 @@ fn begin(request: &Request, prepared: Option<&Prepared>) -> Result<Draft, Error>
     let projected = molfile::has_projected_coordinates(document);
     if request.operation == "export"
         && request.format.as_deref() == Some("inchi")
-        && has_stereo_groups(&prepared.molecule)
+        && let Some(notice) = identifier_notices(&prepared.molecule, projected)
+            .into_iter()
+            .next()
     {
-        return Err(Error::Chemistry(STEREO_GROUP_INCHI_NOTICE.into()));
-    }
-    if request.operation == "export"
-        && request.format.as_deref() == Some("inchi")
-        && allene_inchi_unavailable(&prepared.molecule, projected)
-    {
-        return Err(Error::Chemistry(ALLENE_INCHI_NOTICE.into()));
+        return Err(Error::Chemistry(notice));
     }
     // The original to_document pass precedes Analyze. Full CIP operates on
     // the detached drawing, never on the molecule used for identifiers.
@@ -547,8 +670,9 @@ fn prepare_identifiers(
     // Allene parity is passed through real planar coordinates and terminal
     // wedges. Projected drawings cannot use that route without inventing XY.
     let inchi = if identifiers
-        && !has_stereo_groups(molecule)
+        && inchi_groups::for_state(&molecule.state).is_ok()
         && !bonds.iter().any(|b| matches!(b.order, 5 | 6))
+        && !has_coordination_stereo(molecule)
         && !allene_inchi_unavailable(molecule, projected)
     {
         // A flattened view must not invent stereochemistry from its XY. The
@@ -662,12 +786,18 @@ fn finish(
                 response.warnings.extend(analysis.smiles_notice.clone());
                 analysis.smiles.clone()
             }
-            "inchi" => response
-                .analysis
-                .as_ref()
-                .ok_or(Error::Empty)?
-                .inchi
-                .clone(),
+            "inchi" => {
+                let inchi = &response.analysis.as_ref().ok_or(Error::Empty)?.inchi;
+                if inchi.is_empty() {
+                    let state = &prepared.ok_or(Error::MissingPrepared)?.molecule.state;
+                    match inchi_groups::for_state(state) {
+                        Err(reason) => return Err(Error::Chemistry(reason.into())),
+                        Ok(Some(_)) => return Err(Error::Chemistry(inchi_groups::LOST.into())),
+                        Ok(None) => {}
+                    }
+                }
+                inchi.clone()
+            }
             "mol" => {
                 let molecule = &prepared.ok_or(Error::MissingPrepared)?.molecule;
                 let (output, stereo_fallback) = molfile::write_drawing_absolute(
@@ -716,6 +846,8 @@ fn encode_drawing(
 mod axial_tests;
 #[cfg(test)]
 mod distance_tests;
+#[cfg(test)]
+mod property_tests;
 #[cfg(test)]
 mod stereo_group_tests;
 #[cfg(test)]

@@ -62,3 +62,9 @@ gemm (https://github.com/sarah-quinones/gemm, https://github.com/sarah-quinones/
   storage (third_party/README.md). They keep their own LICENSE files. The patch applies to builds of
   this repository (the axtb program and the Python wheels), not to crates that depend on axtb
   from crates.io.
+
+faer (https://github.com/sarah-quinones/faer-rs), MIT
+  third_party/faer-traits (0.22.1) is a copy of this crate, a dependency of faer, with its
+  square root taken from faer-traits 0.24 (third_party/README.md). It carries faer-rs's LICENSE
+  file. The patch applies to builds of this repository, not to crates that depend on axtb from
+  crates.io.

@@ -27,10 +27,11 @@ fn xtb_context_row_ends_in_one_3d_model_menu_for_any_selection() {
         assert!(last.model_menu());
         assert!(last.enabled);
         assert_eq!(commands.iter().filter(|c| c.model_menu()).count(), 1);
-        assert!(!commands.iter().any(|c| matches!(
-            c.label,
-            "Optimize with GFN2-xTB" | "Optimize 3D projection…"
-        )));
+        assert!(
+            !commands
+                .iter()
+                .any(|c| matches!(c.label, "Optimize with GFN2-xTB" | "3D optimize…"))
+        );
     }
     app.tab.busy = true;
     assert!(!app.context_commands().last().unwrap().enabled);
@@ -49,17 +50,24 @@ fn non_xtb_context_row_keeps_the_plain_3d_optimize_action() {
     for selected in [vec![], app.tab.doc.all_ids()] {
         app.tab.selected = selected;
         let commands = app.context_commands();
+        if LITE {
+            // ReShiki Lite starts no 3D model from the row.
+            assert!(commands.iter().any(|c| c.label == "Labels…"));
+            assert!(!commands.iter().any(|c| c.label.contains("3D")));
+            assert!(!commands.iter().any(RowCommand::model_menu));
+            continue;
+        }
         let last = commands.last().unwrap();
-        assert_eq!(
-            (last.label, last.menu),
-            ("Optimize 3D projection…", "Optimize 3D projection…")
-        );
+        assert_eq!((last.label, last.menu), ("3D optimize…", "3D optimize…"));
         assert!(matches!(
             last.message,
             Message::Optimization(super::super::optimization::Action::Begin)
         ));
         assert!(!commands.iter().any(RowCommand::model_menu));
         assert!(last.enabled);
+    }
+    if LITE {
+        return;
     }
     app.tab.busy = true;
     assert!(!app.context_commands().last().unwrap().enabled);
@@ -77,7 +85,7 @@ fn fitting_folds_the_3d_model_menu_as_one_trailing_command() {
     let commands = app.context_commands();
     assert_eq!(
         commands.iter().map(|c| c.label).collect::<Vec<_>>(),
-        ["Keyboard drawing", "3D model ▾",]
+        ["Labels…", "Keyboard drawing", "3D model ▾"]
     );
     let widths: Vec<_> = commands
         .iter()
@@ -106,7 +114,7 @@ fn model_menu_actions_keep_order_and_wait_for_busy_work() {
         [
             "Optimize with GFN2-xTB",
             "Opt + freq",
-            "Force-field 3D projection (MMFF94s)…",
+            "Force-field 3D model (MMFF94s)…",
             "Calculation settings…",
         ]
     );

@@ -12,11 +12,13 @@ use iced::{
     Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector,
     keyboard, touch, window,
 };
+use std::{cell::Cell, rc::Rc};
 
 /// An ordinary Iced button with semantics and actual keyboard focus.
 /// The same `on_press` value drives mouse, keyboard and native activation.
 pub struct Button<'a, Message> {
     id: String,
+    owner: Option<u64>,
     name: String,
     inner: iced_button::Button<'a, Message>,
     action: Option<Message>,
@@ -25,6 +27,7 @@ pub struct Button<'a, Message> {
     expanded: Option<bool>,
     value: Option<String>,
     tab_stop: bool,
+    focus_transfer: Option<Rc<Cell<bool>>>,
 }
 
 pub fn button<'a, Message: Clone + 'static>(
@@ -34,6 +37,7 @@ pub fn button<'a, Message: Clone + 'static>(
 ) -> Button<'a, Message> {
     Button {
         id: id.into(),
+        owner: None,
         name: name.into(),
         inner: iced_button(content),
         action: None,
@@ -42,10 +46,17 @@ pub fn button<'a, Message: Clone + 'static>(
         expanded: None,
         value: None,
         tab_stop: true,
+        focus_transfer: None,
     }
 }
 
 impl<'a, Message: Clone + 'static> Button<'a, Message> {
+    /// A new document must not inherit keyboard focus or a held press.
+    pub fn owner(mut self, owner: u64) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
     pub fn width(mut self, width: impl Into<Length>) -> Self {
         self.inner = self.inner.width(width);
         self
@@ -79,6 +90,19 @@ impl<'a, Message: Clone + 'static> Button<'a, Message> {
         self
     }
 
+    /// This button is replaced by a focused editor after activation. Iced
+    /// can still dispatch keys to the old view before applying the messages.
+    /// Arm only on an actual activation, and keep the flag off the retained
+    /// tree so a rebuilt view always starts with normal shortcuts.
+    pub fn opens_editor(mut self) -> Element<'a, Message> {
+        let pending = Rc::new(Cell::new(false));
+        self.focus_transfer = Some(pending.clone());
+        Element::new(self).map(move |message| {
+            pending.set(true);
+            message
+        })
+    }
+
     /// Override the accessible state while keeping the press action, so an
     /// unavailable command can still explain why it cannot run.
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -110,6 +134,7 @@ impl<'a, Message: Clone + 'static> Button<'a, Message> {
 #[derive(Default)]
 struct State {
     id: String,
+    owner: Option<u64>,
     enabled: bool,
     focused: bool,
     space_down: bool,
@@ -136,6 +161,7 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Button<'_, M
     fn state(&self) -> tree::State {
         tree::State::new(State {
             id: self.id.clone(),
+            owner: self.owner,
             enabled: self.action.is_some(),
             ..State::default()
         })
@@ -147,9 +173,13 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Button<'_, M
     }
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
-        if state.id != self.id || state.enabled != self.action.is_some() {
+        if state.id != self.id
+            || state.owner != self.owner
+            || state.enabled != self.action.is_some()
+        {
             *state = State {
                 id: self.id.clone(),
+                owner: self.owner,
                 enabled: self.action.is_some(),
                 ..State::default()
             };
@@ -237,6 +267,16 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Button<'_, M
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
+        if state.focused
+            && self
+                .focus_transfer
+                .as_ref()
+                .is_some_and(|pending| pending.get())
+            && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
+        {
+            shell.capture_event();
+            return;
+        }
         let was_focused = state.focused;
         if self.action.is_none() {
             state.unfocus();
@@ -250,6 +290,13 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Button<'_, M
             // Keep logical focus like Iced text inputs, but never activate a
             // held Space after the user switches applications.
             Event::Window(window::Event::Unfocused) => state.space_down = false,
+            // A tab shortcut can be consumed above this button, then leave it
+            // focused on a different document. Cancel only the pending press.
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers))
+                if modifiers.control() || modifiers.alt() || modifiers.logo() =>
+            {
+                state.space_down = false;
+            }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,

@@ -1,6 +1,7 @@
 //! Theme palettes: eight named hues plus Ink, in a Strong row (bonds, text,
 //! strokes) and a Tint row (fills, ring interiors, highlight boxes). Each row has
-//! one OKLCH lightness and target chroma per theme and canvas.
+//! one OKLCH lightness and target chroma per theme and canvas, unless the
+//! author has given individual swatches an exact color.
 use crate::{
     canvas_theme::{CanvasTheme, ColorTheme},
     color_contrast::{Oklch, Rgb},
@@ -273,12 +274,19 @@ impl Tones {
             |theme| theme.tones(canvas),
         )
     }
-    /// A row's color at any hue angle; chroma drops at fixed L and h to fit sRGB.
-    pub fn rgb(&self, row: Row, degrees: u16) -> Rgb {
-        let [l, c] = match row {
+    fn row(&self, row: Row) -> [f64; 2] {
+        match row {
             Row::Strong => self.strong,
             Row::Tint => self.tint,
-        };
+        }
+    }
+    /// The theme's OKLCH lightness, before gamut mapping or RGB rounding.
+    pub fn lightness(&self, row: Row) -> f64 {
+        self.row(row)[0]
+    }
+    /// A row's color at any hue angle; chroma drops at fixed L and h to fit sRGB.
+    pub fn rgb(&self, row: Row, degrees: u16) -> Rgb {
+        let [l, c] = self.row(row);
         Oklch {
             l,
             c,
@@ -325,7 +333,17 @@ impl Palette {
         Self::in_mode(doc, doc.canvas_theme)
     }
     pub fn in_mode(doc: &Document, canvas: CanvasTheme) -> Self {
-        Self::new(Tones::of(doc, canvas), Hues::of(doc), canvas)
+        match &doc.custom_theme {
+            Some(theme) => theme.swatches(canvas),
+            None => Self::new(doc.color_theme.tones(canvas), Hues::default(), canvas),
+        }
+    }
+    pub(crate) fn set_swatch(&mut self, hue: Hue, row: Row, rgb: Rgb) {
+        let colors = match row {
+            Row::Strong => &mut self.strong,
+            Row::Tint => &mut self.tint,
+        };
+        *slot(colors.each_mut(), hue) = rgb;
     }
     pub fn swatch(&self, hue: Hue, row: Row) -> Rgb {
         slot(
@@ -412,6 +430,53 @@ pub fn parse_color(text: &str) -> Option<Rgb> {
 
 /// Every stored document color, for resolution and migration passes.
 pub fn for_each_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color)) {
+    for_each_canvas_color_mut(doc, &mut visit);
+    for graphic in &mut doc.graphics {
+        if let Some(mo) = &mut graphic.mo {
+            for picture in &mut mo.pictures {
+                if let Some(phases) = &mut picture.figure.look.phase_colors {
+                    visit(&mut phases[0]);
+                    visit(&mut phases[1]);
+                }
+            }
+        }
+        if let Some(animation) = &mut graphic.path_animation {
+            if let Some(figure) = &mut animation.surface
+                && let Some(phases) = &mut figure.look.phase_colors
+            {
+                visit(&mut phases[0]);
+                visit(&mut phases[1]);
+            }
+            for panel in &mut animation.panels {
+                if let Some(figure) = &mut panel.surface
+                    && let Some(phases) = &mut figure.look.phase_colors
+                {
+                    visit(&mut phases[0]);
+                    visit(&mut phases[1]);
+                }
+            }
+        }
+    }
+    for model in &mut doc.models {
+        if let Some(figure) = &mut model.surface
+            && let Some(phases) = &mut figure.look.phase_colors
+        {
+            visit(&mut phases[0]);
+            visit(&mut phases[1]);
+        }
+        for panel in &mut model.panels {
+            if let Some(phases) = &mut panel.figure.look.phase_colors {
+                visit(&mut phases[0]);
+                visit(&mut phases[1]);
+            }
+        }
+    }
+}
+
+/// Stored 2D document colors that rendering backends pass through
+/// `CanvasTheme::color`. Excludes 3D surface `phase_colors`, which emit exact
+/// RGB values directly into `Primitive::Surface`.
+pub(crate) fn for_each_canvas_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color)) {
     for atom in &mut doc.atoms {
         if let Some(color) = &mut atom.display.highlight {
             visit(color);
@@ -441,6 +506,15 @@ pub fn for_each_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color))
         for span in &mut text.format.spans {
             visit(&mut span.style.color);
         }
+        if let Some(background) = &mut text.background {
+            visit(&mut background.style.stroke);
+            if let Some(fill) = &mut background.style.fill {
+                visit(fill);
+            }
+            if let Some(gradient) = &mut background.style.effects.gradient {
+                visit(&mut gradient.from);
+            }
+        }
     }
     for arrow in &mut doc.arrows {
         if let Some(style) = &mut arrow.style {
@@ -456,6 +530,11 @@ pub fn for_each_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color))
         if let Some(tlc) = &mut graphic.tlc {
             tlc.for_each_color_mut(&mut visit);
         }
+        if let Some(mo) = &mut graphic.mo
+            && let Some(color) = &mut mo.label_color
+        {
+            visit(color);
+        }
         visit(&mut graphic.style.stroke);
         if let Some(fill) = &mut graphic.style.fill {
             visit(fill);
@@ -463,6 +542,9 @@ pub fn for_each_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color))
         if let Some(gradient) = &mut graphic.style.effects.gradient {
             visit(&mut gradient.from);
         }
+    }
+    for model in &mut doc.models {
+        visit(&mut model.panel_label_color);
     }
     for fill in &mut doc.ring_fills {
         visit(&mut fill.color);
@@ -476,9 +558,20 @@ pub fn for_each_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color))
         }
     }
 }
-/// Read-only twin of `for_each_color_mut`; a test keeps the two in step.
-pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
-    let atoms = doc.atoms.iter().flat_map(|a| {
+/// Read-only twin of `for_each_color_mut`. Keep each object's paints together
+/// so a label, its stereo indicator and its number count as one object.
+fn colors_by_object(doc: &Document) -> impl Iterator<Item = ((u8, usize), Color)> + '_ {
+    fn group<T: IntoIterator<Item = Color>>(
+        collection: u8,
+        items: impl Iterator<Item = T>,
+    ) -> impl Iterator<Item = ((u8, usize), Color)> {
+        items.enumerate().flat_map(move |(index, paints)| {
+            paints
+                .into_iter()
+                .map(move |paint| ((collection, index), paint))
+        })
+    }
+    let atoms = doc.atoms.iter().map(|a| {
         a.text_style
             .as_ref()
             .map(|s| s.color)
@@ -492,19 +585,22 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
             ])
             .chain(a.display.number.as_ref().map(|n| n.style.color))
     });
-    let bonds = doc.bonds.iter().flat_map(|b| {
+    let bonds = doc.bonds.iter().map(|b| {
         [b.color, b.indicator.style.color]
             .into_iter()
             .chain(b.highlight)
     });
-    let texts = doc.annotations.iter().flat_map(|t| {
-        std::iter::once(t.format.style.color).chain(t.format.spans.iter().map(|s| s.style.color))
+    let texts = doc.annotations.iter().map(|t| {
+        std::iter::once(t.format.style.color)
+            .chain(t.format.spans.iter().map(|s| s.style.color))
+            .chain(t.background.iter().flat_map(|b| {
+                std::iter::once(b.style.stroke)
+                    .chain(b.style.fill)
+                    .chain(b.style.effects.gradient.map(|g| g.from))
+            }))
     });
-    let arrows = doc
-        .arrows
-        .iter()
-        .filter_map(|a| a.style.as_ref().map(|s| s.color));
-    let graphics = doc.graphics.iter().flat_map(|g| {
+    let arrows = doc.arrows.iter().map(|a| a.style.as_ref().map(|s| s.color));
+    let graphics = doc.graphics.iter().map(|g| {
         std::iter::once(g.style.stroke)
             .chain(g.style.fill)
             .chain(g.style.effects.gradient.map(|gradient| gradient.from))
@@ -515,23 +611,70 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
                     .flat_map(|cell| cell.borders.iter().map(|border| border.color))
             }))
             .chain(g.tlc.iter().flat_map(|t| t.colors()))
+            .chain(g.mo.iter().filter_map(|mo| mo.label_color))
+            .chain(g.mo.iter().flat_map(|mo| {
+                mo.pictures
+                    .iter()
+                    .filter_map(|p| p.figure.look.phase_colors)
+                    .flatten()
+            }))
+            .chain(g.path_animation.iter().flat_map(|a| {
+                a.surface
+                    .iter()
+                    .chain(a.panels.iter().filter_map(|p| p.surface.as_ref()))
+                    .filter_map(|f| f.look.phase_colors)
+                    .flatten()
+            }))
     });
-    let fills = doc.ring_fills.iter().map(|f| f.color);
-    let abbreviations = doc.abbreviations.iter().flat_map(|g| {
+    let models = doc.models.iter().map(|m| {
+        std::iter::once(m.panel_label_color).chain(
+            m.surface
+                .iter()
+                .chain(m.panels.iter().map(|p| &p.figure))
+                .filter_map(|f| f.look.phase_colors)
+                .flatten(),
+        )
+    });
+    let fills = doc.ring_fills.iter().map(|f| [f.color]);
+    let abbreviations = doc.abbreviations.iter().map(|g| {
         g.label_style
             .as_ref()
             .map(|style| style.color)
             .into_iter()
             .chain(g.highlight)
     });
-    atoms
-        .chain(bonds)
-        .chain(texts)
-        .chain(arrows)
-        .chain(graphics)
-        .chain(fills)
-        .chain(abbreviations)
-        .any(test)
+    group(0, atoms)
+        .chain(group(1, bonds))
+        .chain(group(2, texts))
+        .chain(group(3, arrows))
+        .chain(group(4, graphics))
+        .chain(group(5, models))
+        .chain(group(6, fills))
+        .chain(group(7, abbreviations))
+}
+
+pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
+    colors_by_object(doc).any(|(_, paint)| test(paint))
+}
+
+/// Count each paint once per object, in first-use order. Palette references
+/// and literal colors remain distinct even when their display bytes coincide.
+pub fn color_uses(doc: &Document) -> Vec<(Color, usize)> {
+    let mut seen = std::collections::HashMap::new();
+    let mut uses = Vec::new();
+    for (owner, paint) in colors_by_object(doc) {
+        let (index, last) = seen.entry(paint).or_insert_with(|| {
+            uses.push((paint, 0));
+            (uses.len() - 1, None)
+        });
+        if *last != Some(owner)
+            && let Some((_, count)) = uses.get_mut(*index)
+        {
+            *count += 1;
+            *last = Some(owner);
+        }
+    }
+    uses
 }
 
 pub const RECENT_LIMIT: usize = 8;
@@ -555,6 +698,16 @@ pub fn set_hues(doc: &mut Document, hues: Hues) {
         doc.custom_theme = Some(Box::new(theme));
     }
     if let Some(theme) = &mut doc.custom_theme {
+        // Editing a hue regenerates its pair of swatches on both canvases.
+        // Unrelated slots keep their custom colors.
+        for hue in Hue::ALL {
+            if theme.hues.get(hue) != hues.get(hue) {
+                for mode in CanvasTheme::ALL {
+                    theme.set_swatch(mode, hue, Row::Strong, None);
+                    theme.set_swatch(mode, hue, Row::Tint, None);
+                }
+            }
+        }
         theme.hues = hues;
     }
     doc.require_version(crate::document::CUSTOM_THEMES);

@@ -1,7 +1,7 @@
 //! Default SMILES import annotations adapted from SmilesParse.cpp and
 //! CXSmilesOps.cpp, Copyright (C) 2001-2022 Greg Landrum and contributors.
 //! BSD-3-Clause; see licenses/rdkit/LICENSE and NOTICE.
-use super::{Error, Parsed, Prepared, Result, parse_inner, prepare};
+use super::{Configuration, Error, Parsed, Prepared, Result, parse_inner, prepare};
 use crate::{
     cx,
     kekulize::Direction,
@@ -16,13 +16,6 @@ use std::collections::{HashMap, HashSet};
 pub struct InputAtom {
     pub position: usize,
     pub element: &'static str,
-}
-
-#[derive(Debug)]
-pub enum Configuration {
-    SquarePlanar,
-    TrigonalBipyramidal,
-    Octahedral,
 }
 
 #[derive(Debug)]
@@ -251,6 +244,18 @@ impl Annotations {
                 self.context.annotations.substance_groups.push(atoms);
             }
             cx::Event::Wedge { bond, begin, kind } => {
+                // A wedge drawn from a tagged coordination center is projection
+                // depth. Feeding it to tetrahedral perception can erase the tag
+                // or turn @SP into @/@@. Keep the original donor endpoints too.
+                if Configuration::from_tag(at(&parsed.metadata.atoms, begin)?.chiral_tag).is_some()
+                {
+                    if kind == 2 {
+                        return Err(Error::Unsupported(
+                            "CXSMILES wavy bond (w:) conflicts with explicit coordination stereochemistry",
+                        ));
+                    }
+                    return Ok(());
+                }
                 let b = parsed.graph.bonds.get_mut(bond).ok_or(Error::Limit)?;
                 if b.a != begin {
                     std::mem::swap(&mut b.a, &mut b.b);
@@ -460,10 +465,24 @@ fn reaction_part_with(
         annotations.apply(&mut parsed, event)?;
     }
     annotations.numeric_props(&mut parsed)?;
+    // A CX override replaces the bracket permutation even when malformed.
+    // Reactions skip prepare::finish, where molecules reject these errors.
+    // Let the normal strict and partial paths handle the missing assignment.
+    for (atom, &invalid) in parsed
+        .metadata
+        .atoms
+        .iter_mut()
+        .zip(&annotations.context.permutation_errors)
+    {
+        if invalid && atom.chiral_tag >= 4 {
+            atom.chiral_permutation = None;
+        }
+    }
     let mut dropped = Vec::new();
     if let Some(positions) = positions {
         partial_graph(&mut parsed, &mut annotations, positions, &mut dropped)?;
     }
+    check_coordination_input(&mut parsed, positions, &mut dropped)?;
     prepare::validate_allenes(&parsed)?;
     if annotations
         .queries
@@ -511,9 +530,7 @@ fn reaction_part_with(
     }
     // RDKit can derive more than four, as in [LiH2]; drawings keep 0-4.
     if state.graph.atoms.iter().any(|a| a.radical_electrons > 4)
-        || state.metadata.atoms.iter().enumerate().any(|(i, a)| {
-            !stereo::allene::supported(&state.graph, i, a.chiral_tag, a.chiral_permutation)
-        })
+        || !super::drawing_stereo_supported(&state)
         || state.metadata.bonds.iter().any(|b| b.stereo > 7)
     {
         return Err(Error::Unsupported(
@@ -603,6 +620,45 @@ fn reaction_part_with(
     Ok(imported)
 }
 
+// Sanitization erases tags outside its degree range before partial_state
+// can report them. Bracket H also lacks a ligand ID. A separately bonded
+// [H] has its own ID and is retained by the hydrogen removal pass.
+fn check_coordination_input(
+    parsed: &mut Parsed,
+    positions: Option<&[usize]>,
+    dropped: &mut Vec<Dropped>,
+) -> Result<()> {
+    let centers = super::coordination::centers(&parsed.graph, &parsed.metadata);
+    if centers.is_empty() {
+        return Ok(());
+    }
+    let grouped: HashSet<_> = parsed
+        .metadata
+        .groups
+        .iter()
+        .flat_map(|group| group.atoms.iter().copied())
+        .collect();
+    for (id, class, degree) in centers {
+        let atom = at(&parsed.graph.atoms, id)?;
+        if atom.explicit_hydrogens == 0 && (2..=class.degree()).contains(&degree) {
+            continue;
+        }
+        let Some(positions) = positions.filter(|_| !grouped.contains(&id)) else {
+            return Err(Error::Unsupported(
+                "coordination stereochemistry with unsupported ligand count or bracket hydrogen",
+            ));
+        };
+        dropped.push(Dropped::Configuration {
+            atom: input_atom(atom, *at(positions, id)?)?,
+            class,
+        });
+        let meta = parsed.metadata.atoms.get_mut(id).ok_or(Error::Limit)?;
+        meta.chiral_tag = 0;
+        meta.chiral_permutation = None;
+    }
+    Ok(())
+}
+
 fn partial_state(
     state: &mut State,
     positions: &[usize],
@@ -617,29 +673,16 @@ fn partial_state(
         .iter()
         .flat_map(|group| group.atoms.iter().copied())
         .collect();
-    for (id, (atom, meta)) in state
-        .graph
-        .atoms
-        .iter()
-        .zip(&mut state.metadata.atoms)
-        .enumerate()
-    {
+    for (id, class) in super::coordination::unsupported(state) {
         if grouped.contains(&id) {
             continue;
         }
-        let input = input_atom(atom, *at(positions, id)?)?;
-        let class = match meta.chiral_tag {
-            6 => Some(Configuration::SquarePlanar),
-            7 => Some(Configuration::TrigonalBipyramidal),
-            8 => Some(Configuration::Octahedral),
-            _ => None,
-        };
-        if let Some(class) = class {
-            dropped.push(Dropped::Configuration { atom: input, class });
-            meta.chiral_tag = 0;
-            meta.chiral_permutation = Some(0);
-            changed = true;
-        }
+        let atom = input_atom(at(&state.graph.atoms, id)?, *at(positions, id)?)?;
+        dropped.push(Dropped::Configuration { atom, class });
+        let meta = state.metadata.atoms.get_mut(id).ok_or(Error::Limit)?;
+        meta.chiral_tag = 0;
+        meta.chiral_permutation = None;
+        changed = true;
     }
     if changed {
         let clean = crate::sanitize::sanitize(&state.graph, &state.metadata, &state.directions)?;
@@ -910,10 +953,11 @@ fn read_with(text: &str, keep_stated_ez: bool, partial: bool) -> Result<Imported
     }
     annotations.numeric_props(&mut parsed)?;
     let mut dropped = Vec::new();
-    if partial {
-        let positions = (0..parsed.graph.atoms.len()).collect::<Vec<_>>();
-        partial_graph(&mut parsed, &mut annotations, &positions, &mut dropped)?;
+    let positions = partial.then(|| (0..parsed.graph.atoms.len()).collect::<Vec<_>>());
+    if let Some(positions) = &positions {
+        partial_graph(&mut parsed, &mut annotations, positions, &mut dropped)?;
     }
+    check_coordination_input(&mut parsed, positions.as_deref(), &mut dropped)?;
     prepare::validate_allenes(&parsed)?;
     let conf = annotations.conformer();
     if annotations.atom_stereo {

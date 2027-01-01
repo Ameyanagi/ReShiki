@@ -423,6 +423,12 @@ async fn attachment_analysis_retains_drawing_without_molecular_identifiers() -> 
             .unwrap()
             .attachment = Some(kind);
         document.validate().map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            analyze_properties(document.clone().into(), None)
+                .await
+                .unwrap_err(),
+            LOSS_ATTACHMENT
+        );
         let request = Request::molecule("analyze", document.clone());
         for response in [
             execute(request.clone()).await?,

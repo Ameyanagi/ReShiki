@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod arrange_tests;
 #[cfg(test)]
+mod coordination_tests;
+#[cfg(test)]
 mod nearest_tests;
 #[cfg(test)]
 mod preserved_selection_tests;
@@ -137,18 +139,24 @@ pub(crate) fn selection_with_diagrams(
     part
 }
 
-fn selection_part(doc: &Document, ids: &[u64]) -> Document {
-    let ids = crate::graphics::table::with_contents(doc, ids);
+/// A table carries its contents and a painted ring line carries its entire ligand.
+fn transform_ids(doc: &Document, ids: &[u64]) -> Vec<u64> {
+    crate::scene::ring_line_atoms(doc, ids)
+        .unwrap_or_else(|| crate::graphics::table::with_contents(doc, ids))
+}
+
+/// The IDs covered by `ids` after table, generic, attachment and abbreviation
+/// expansion, matching [`selection`] without cloning the drawing.
+pub fn selection_ids(doc: &Document, ids: &[u64]) -> Vec<u64> {
+    let ids = transform_ids(doc, ids);
     let ids = crate::generic::selection(doc, &ids);
     let ids = crate::attachments::selection(doc, &ids);
-    let ids: HashSet<_> = doc
-        .expand_abbreviation_selection(&ids)
-        .into_iter()
-        .collect();
-    let mut ids: HashSet<_> =
-        crate::molecule_names::include_annotations(doc, &ids.iter().copied().collect::<Vec<_>>())
-            .into_iter()
-            .collect();
+    doc.expand_abbreviation_selection(&ids)
+}
+
+fn selection_part(doc: &Document, ids: &[u64]) -> Document {
+    let mut ids: HashSet<_> = selection_ids(doc, ids).into_iter().collect();
+    crate::molecule_names::include_linked_annotations(doc, &mut ids);
     crate::arrow_labels::include_labels(doc, &mut ids);
     crate::shape_text::include_texts(doc, &mut ids);
     let mut part = doc.clone();
@@ -175,16 +183,18 @@ fn selection_part(doc: &Document, ids: &[u64]) -> Document {
     }
     let removed: Vec<_> = doc.object_ids().filter(|id| !ids.contains(id)).collect();
     if !removed.is_empty() {
-        part.delete_preserving_layout(&removed);
+        // Deletion records crystal bond provenance and can shorten live links.
+        // Test the original links against the same set used for removal.
+        let rings = crate::scene::painted_rings(doc);
+        let removed = part.delete_preserving_layout(&removed);
+        crate::scene::keep_released_rings(&mut part, &rings);
+        part.models = doc
+            .models
+            .iter()
+            .filter(|model| !model.linked_atoms.iter().any(|id| removed.contains(id)))
+            .cloned()
+            .collect();
     }
-    // Keep models through deletion so it records crystal bond provenance.
-    // Check the original links, before pruning can shorten a partial selection.
-    part.models = doc
-        .models
-        .iter()
-        .filter(|model| model.linked_ids(doc).iter().all(|id| ids.contains(id)))
-        .cloned()
-        .collect();
     part.depth_appearance =
         crate::depth_appearance::selection(doc, &ids.iter().copied().collect::<Vec<_>>());
     // A cycle copied without some parts draws only the ones it holds.
@@ -424,6 +434,27 @@ pub fn analysis_atoms(doc: &Document, selected: &[u64]) -> Vec<u64> {
 /// count, such as an imported ChemDraw label, get explicit ones, so the open
 /// valences do not read as radicals while intended radicals stay.
 pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
+    analysis_fragment(doc, atoms).document
+}
+
+/// Keep the original hydrogen counts at cut bonds. A complete analysis uses the
+/// capped fragment, but its artificial hydrogens are never part of a drawn mass.
+pub struct AnalysisFragment {
+    pub document: Document,
+    /// Fragment atom index and original explicit H count, for changed atoms only.
+    pub uncapped_h: Vec<(usize, u32)>,
+}
+
+impl From<Document> for AnalysisFragment {
+    fn from(document: Document) -> Self {
+        Self {
+            document,
+            uncapped_h: Vec::new(),
+        }
+    }
+}
+
+pub fn analysis_fragment(doc: &Document, atoms: &[u64]) -> AnalysisFragment {
     let mut part = selection_part(doc, atoms);
     crate::atom_labels::clear_computed(&mut part);
     let kept: HashSet<_> = part.atoms.iter().map(|a| a.id).collect();
@@ -486,7 +517,13 @@ pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
             }
         }
     }
-    for atom in part.atoms.iter_mut().filter(|a| a.no_implicit) {
+    let mut uncapped_h = Vec::new();
+    for (index, atom) in part
+        .atoms
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, a)| a.no_implicit)
+    {
         let Some(v) = valence.get(&atom.id).filter(|v| v.cut != Some(0)) else {
             continue;
         };
@@ -514,14 +551,20 @@ pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
             }
         }
         if fits(kept, cut) {
-            atom.explicit_h += cut / 2;
+            if cut >= 2 {
+                uncapped_h.push((index, atom.explicit_h));
+                atom.explicit_h += cut / 2;
+            }
         } else {
             // Preparation reinterprets other atoms that would exceed their
             // valence, such as a neutral nitro N, so they recalculate.
             atom.no_implicit = false;
         }
     }
-    part
+    AnalysisFragment {
+        document: part,
+        uncapped_h,
+    }
 }
 
 /// Insert `source` at `offset` under new IDs and return the inserted IDs.
@@ -1014,7 +1057,7 @@ pub fn center(doc: &Document, ids: &[u64]) -> Point {
 }
 
 pub fn transform(doc: &mut Document, ids: &[u64], transform: Transform) {
-    let ids = crate::graphics::table::with_contents(doc, ids);
+    let ids = transform_ids(doc, ids);
     let ids = ids.as_slice();
     if let Transform::TiltX(degrees) | Transform::TiltY(degrees) = transform {
         crate::projection::tilt(doc, ids, degrees, matches!(transform, Transform::TiltX(_)));
@@ -1056,7 +1099,7 @@ pub fn transform(doc: &mut Document, ids: &[u64], transform: Transform) {
 
 /// Uniform, orientation-preserving transform used by the selection handles.
 pub fn transform_about(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32, degrees: f32) {
-    let ids = crate::graphics::table::with_contents(doc, ids);
+    let ids = transform_ids(doc, ids);
     let ids = ids.as_slice();
     if !scale.is_finite()
         || scale <= 0.0
@@ -1121,9 +1164,17 @@ pub fn transform_display(doc: &mut Document, ids: &[u64], vector: impl Fn(Point)
     let (x, y) = (vector(Point::new(1., 0.)), vector(Point::new(0., 1.)));
     let mirrored = x.x * y.y - x.y * y.x < 0.;
     let ids: HashSet<_> = doc.expand_abbreviation_selection(ids).into_iter().collect();
+    let mut reflected_centers = HashSet::new();
     for a in &mut doc.atoms {
         if !ids.contains(&a.id) {
             continue;
+        }
+        if mirrored
+            && let Some(stereo) = &a.stereo
+            && stereo.coordination().is_some()
+            && stereo.neighbors.iter().all(|id| ids.contains(id))
+        {
+            reflected_centers.insert(a.id);
         }
         for offset in [
             a.display.number.as_mut().and_then(|n| n.offset.as_mut()),
@@ -1169,7 +1220,21 @@ pub fn transform_display(doc: &mut Document, ids: &[u64], vector: impl Fn(Point)
         }
         if mirrored {
             b.double_position = b.double_position.reversed();
-            if !b.projection {
+            if b.projection {
+                // A reflected coordination sphere also turns through the
+                // page. Keep the dative donor and narrow end unchanged.
+                let tip = if b.narrowed_at_acceptor() { b.b } else { b.a };
+                if reflected_centers.contains(&tip) {
+                    b.display = match b.display.as_str() {
+                        "wedge" => "hash",
+                        "hash" => "wedge",
+                        "wedge_end" => "hash_end",
+                        "hash_end" => "wedge_end",
+                        _ => continue,
+                    }
+                    .into();
+                }
+            } else {
                 b.display = match (b.order, b.display.as_str()) {
                     (1, "wedge") => "hash",
                     (1, "hash") => "wedge",
@@ -1217,7 +1282,7 @@ fn transform_hydrogen_positions(doc: &mut Document, ids: &[u64], vector: impl Fn
 /// Stretch the drawing in its plane without reflecting atoms or resizing text.
 /// Projection depth stays unchanged: this changes X/Y, not the Z axis.
 pub fn scale_axes_about(doc: &mut Document, ids: &[u64], pivot: Point, x: f32, y: f32) {
-    let ids = crate::graphics::table::with_contents(doc, ids);
+    let ids = transform_ids(doc, ids);
     let ids = ids.as_slice();
     if !x.is_finite()
         || !y.is_finite()
@@ -1241,6 +1306,12 @@ pub fn scale_axes_about(doc: &mut Document, ids: &[u64], pivot: Point, x: f32, y
         },
         vector,
     );
+    // Even a whole sphere can lose its readable angles under a stretch.
+    // Keep the assignment and repaint depth only where it can still be shown.
+    if x != y {
+        let moved = doc.abbreviation_selection_set(ids);
+        crate::chemistry::document::project_coordination_matching(doc, |id| moved.contains(&id));
+    }
     if let Some(before) = fitted {
         crate::cycles::fit_transformed(&before, doc, ids);
     }
@@ -1282,14 +1353,17 @@ fn map_positions(
             }
         }
     }
-    let boundary: Vec<_> = doc
+    let boundary: HashSet<_> = doc
         .bonds
         .iter()
         .filter(|b| ids.contains(&b.a) != ids.contains(&b.b))
         .flat_map(|b| [b.a, b.b])
         .collect();
     if !boundary.is_empty() {
-        doc.invalidate_chemistry(&boundary);
+        doc.invalidate_chemistry_matching(
+            |id| boundary.contains(id),
+            crate::document::ChemistryEdit::Move,
+        );
     }
     // Offsets and the like follow `transform_display`.
     for a in &mut doc.atoms {
@@ -1334,6 +1408,9 @@ fn map_positions(
     // Derived markers must reach their final sites before attachment offsets
     // are rebased, in both the preview and the committed document.
     crate::projection::sync_centroids(doc);
+    if !boundary.is_empty() {
+        doc.check_moved_coordination(|id| ids.contains(&id).then_some(0));
+    }
     crate::arrow_anchors::transformed(doc, &ids.into_iter().collect::<Vec<_>>(), vector);
 }
 
@@ -1431,6 +1508,21 @@ pub fn groups(doc: &Document, ids: &[u64]) -> Vec<Vec<u64>> {
     result
 }
 pub fn arrange(doc: &mut Document, ids: &[u64], action: Arrange) {
+    arrange_with_key(doc, ids, action, None);
+}
+
+/// Aligns or distributes `ids` relative to the group holding `key`, which
+/// never moves. `key` must be a non-empty subset of `ids`; otherwise this is
+/// a safe no-op.
+pub fn arrange_to_key(doc: &mut Document, ids: &[u64], action: Arrange, key: &[u64]) {
+    let selected: HashSet<_> = ids.iter().copied().collect();
+    if key.is_empty() || !key.iter().all(|id| selected.contains(id)) {
+        return;
+    }
+    arrange_with_key(doc, ids, action, Some(key));
+}
+
+fn arrange_with_key(doc: &mut Document, ids: &[u64], action: Arrange, key: Option<&[u64]>) {
     let horizontal = matches!(
         action,
         Arrange::AlignHorizontal
@@ -1499,43 +1591,159 @@ pub fn arrange(doc: &mut Document, ids: &[u64], action: Arrange) {
     if groups.len() < 2 {
         return;
     }
-    let coordinate = |p: Point| if horizontal { p.x } else { p.y };
-    groups.sort_by(|a, b| coordinate(a.1.0).total_cmp(&coordinate(b.1.0)));
-    let lo = groups
-        .iter()
-        .map(|g| coordinate(g.1.0))
-        .fold(f32::INFINITY, f32::min);
-    let hi = groups
-        .iter()
-        .map(|g| coordinate(g.1.1))
-        .fold(f32::NEG_INFINITY, f32::max);
-    let size: f32 = groups
-        .iter()
-        .map(|g| coordinate(g.1.1) - coordinate(g.1.0))
-        .sum();
-    let gap = (hi - lo - size) / (groups.len() - 1) as f32;
-    let mut target = lo;
-    let mut moves = Vec::with_capacity(groups.len());
-    for (group, (min, max)) in groups {
-        let delta = if distribute {
-            target - coordinate(min)
-        } else if matches!(action, Arrange::AlignLeft | Arrange::AlignTop) {
-            lo - coordinate(min)
-        } else if matches!(action, Arrange::AlignRight | Arrange::AlignBottom) {
-            hi - coordinate(max)
-        } else {
-            (lo + hi - coordinate(min) - coordinate(max)) / 2.0
-        };
-        moves.push(if horizontal {
-            (group, delta, 0.0)
-        } else {
-            (group, 0.0, delta)
-        });
-        target += coordinate(max) - coordinate(min) + gap;
+    // Every group touching a key id joins the fixed anchor; the anchor's
+    // bounds are the union of those groups' bounds. A key id the spacing
+    // step dropped (a `+` sign of a fully selected reaction) leaves no
+    // anchor, which is a no-op.
+    let mut anchor: Option<(Point, Point)> = None;
+    // Ids of the anchored groups: the fixed key's atoms, which the separator
+    // reflow below must never move. A graphic key holds no atoms, so its
+    // protection is naturally empty.
+    let mut anchor_ids: Vec<u64> = Vec::new();
+    if let Some(key_ids) = key {
+        let key_set: HashSet<_> = key_ids.iter().copied().collect();
+        let mut moving = Vec::with_capacity(groups.len());
+        for (group, bounds) in groups {
+            if group.iter().any(|id| key_set.contains(id)) {
+                anchor_ids.extend(group);
+                anchor = Some(match anchor {
+                    Some((alo, ahi)) => (
+                        Point::new(alo.x.min(bounds.0.x), alo.y.min(bounds.0.y)),
+                        Point::new(ahi.x.max(bounds.1.x), ahi.y.max(bounds.1.y)),
+                    ),
+                    None => (bounds.0, bounds.1),
+                });
+            } else {
+                moving.push((group, bounds));
+            }
+        }
+        if anchor.is_none() {
+            return;
+        }
+        groups = moving;
+    }
+    if groups.is_empty() {
+        return;
+    }
+    let mut moves = Vec::with_capacity(groups.len() + usize::from(anchor.is_some()));
+    match anchor {
+        Some(key) => key_relative_moves(groups, action, horizontal, distribute, key, &mut moves),
+        None => {
+            let coordinate = |p: Point| if horizontal { p.x } else { p.y };
+            groups.sort_by(|a, b| coordinate(a.1.0).total_cmp(&coordinate(b.1.0)));
+            let lo = groups
+                .iter()
+                .map(|g| coordinate(g.1.0))
+                .fold(f32::INFINITY, f32::min);
+            let hi = groups
+                .iter()
+                .map(|g| coordinate(g.1.1))
+                .fold(f32::NEG_INFINITY, f32::max);
+            let size: f32 = groups
+                .iter()
+                .map(|g| coordinate(g.1.1) - coordinate(g.1.0))
+                .sum();
+            let gap = (hi - lo - size) / (groups.len() - 1) as f32;
+            let mut target = lo;
+            for (group, (min, max)) in groups {
+                let delta = if distribute {
+                    target - coordinate(min)
+                } else if matches!(action, Arrange::AlignLeft | Arrange::AlignTop) {
+                    lo - coordinate(min)
+                } else if matches!(action, Arrange::AlignRight | Arrange::AlignBottom) {
+                    hi - coordinate(max)
+                } else {
+                    (lo + hi - coordinate(min) - coordinate(max)) / 2.0
+                };
+                moves.push(if horizontal {
+                    (group, delta, 0.0)
+                } else {
+                    (group, 0.0, delta)
+                });
+                target += coordinate(max) - coordinate(min) + gap;
+            }
+        }
     }
     doc.translate_units(&moves);
     if let Some(authored) = authored {
-        crate::reaction_mapping::reflow_separators(&authored, doc);
+        crate::reaction_mapping::reflow_separators(&authored, doc, &anchor_ids);
+    }
+}
+
+/// Placement steps for [`arrange_to_key`]: the key group never moves.
+fn key_relative_moves(
+    groups: Vec<(Vec<u64>, (Point, Point))>,
+    action: Arrange,
+    horizontal: bool,
+    distribute: bool,
+    key: (Point, Point),
+    moves: &mut Vec<(Vec<u64>, f32, f32)>,
+) {
+    let coordinate = |p: Point| if horizontal { p.x } else { p.y };
+    let mut groups = groups;
+    groups.sort_by(|a, b| coordinate(a.1.0).total_cmp(&coordinate(b.1.0)));
+    if !distribute {
+        for (group, (min, max)) in groups {
+            let delta = if matches!(action, Arrange::AlignLeft | Arrange::AlignTop) {
+                coordinate(key.0) - coordinate(min)
+            } else if matches!(action, Arrange::AlignRight | Arrange::AlignBottom) {
+                coordinate(key.1) - coordinate(max)
+            } else {
+                (coordinate(key.0) + coordinate(key.1) - coordinate(min) - coordinate(max)) / 2.0
+            };
+            moves.push(if horizontal {
+                (group, delta, 0.0)
+            } else {
+                (group, 0.0, delta)
+            });
+        }
+        return;
+    }
+    // Distribute relative to the key: the gap is the uniform one `arrange`
+    // would give every adjacent pair over the original selection span
+    // (all groups, key included), but the key stays pinned and each side of
+    // it is packed contiguously outward with that gap. Outer groups may
+    // therefore leave the original span; that is the approved key-object
+    // behaviour, distinct from `arrange`'s span-preserving walk.
+    let mut extents: Vec<(f32, f32)> = groups
+        .iter()
+        .map(|(_, b)| (coordinate(b.0), coordinate(b.1)))
+        .collect();
+    extents.push((coordinate(key.0), coordinate(key.1)));
+    let lo = extents.iter().map(|e| e.0).fold(f32::INFINITY, f32::min);
+    let hi = extents
+        .iter()
+        .map(|e| e.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let size: f32 = extents.iter().map(|e| e.1 - e.0).sum();
+    let gap = (hi - lo - size) / (extents.len() - 1) as f32;
+    let centre = (coordinate(key.0) + coordinate(key.1)) / 2.0;
+    let (left, right): (Vec<_>, Vec<_>) = groups
+        .into_iter()
+        .partition(|(_, b)| coordinate(b.0) <= centre);
+    {
+        let mut edge = coordinate(key.0);
+        for (group, (min, max)) in left.into_iter().rev() {
+            let delta = edge - gap - coordinate(max);
+            moves.push(if horizontal {
+                (group, delta, 0.0)
+            } else {
+                (group, 0.0, delta)
+            });
+            edge = coordinate(min) + delta;
+        }
+    }
+    {
+        let mut edge = coordinate(key.1);
+        for (group, (min, max)) in right {
+            let delta = edge + gap - coordinate(min);
+            moves.push(if horizontal {
+                (group, delta, 0.0)
+            } else {
+                (group, 0.0, delta)
+            });
+            edge = coordinate(max) + delta;
+        }
     }
 }
 
@@ -1567,12 +1775,14 @@ pub fn nearest_bond_where(
         .map(|atom| (atom.id, atom.position))
         .collect();
     let two_sided = doc.abbreviations.iter().any(|group| group.exit.is_some());
+    let grouped = crate::scene::contact_starts(doc);
     doc.bonds
         .iter()
         .enumerate()
         .filter_map(|(i, b)| {
             let (a_id, z_id) = (b.a, b.b);
             let (a, z) = (*positions.get(&a_id)?, *positions.get(&z_id)?);
+            let a = grouped.get(&i).copied().unwrap_or(a);
             if !cells.contains(a_id, p) {
                 return None;
             }

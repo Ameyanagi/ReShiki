@@ -1,14 +1,5 @@
 //! Store finished calculations from a reaction scheme.
 use crate::app::App;
-use reshiki::calculation_result::{attach_drawn_result as save, same_drawn_atoms as same_atoms};
-#[cfg(test)]
-use reshiki::{
-    document::Document,
-    qcdata::{CalcResult, Frame},
-    science::{self, Launch},
-};
-#[cfg(test)]
-use std::sync::Arc;
 
 impl App {
     pub(in crate::app) fn xtb_finish_pending_scheme(&mut self) {
@@ -36,60 +27,13 @@ impl App {
             return;
         }
         let before = self.tab.doc.clone();
-        let doc = &mut self.tab.doc;
-        let mut errors = Vec::new();
-        for value in &state.work.report.species {
-            let Some(species) = state.plan.species.get(value.species) else {
-                continue;
-            };
-            // Reused results keep the atom correspondence of their original
-            // drawing. Never attach a duplicate's frame to the representative.
-            for atoms in &species.instances {
-                if let Err(reason) = save(
-                    doc,
-                    atoms,
-                    value.launch.as_ref(),
-                    &value.result,
-                    std::slice::from_ref(&value.frame),
-                ) {
-                    errors.push(format!("{} · {reason}", species.label));
-                }
-            }
-        }
-        // Cycle saddles use temporary arrows in the runner. Only the live
-        // scheme and cycle-linked figure own those step results.
-        let authored_steps = if state.plan.cycle.is_some() {
-            &[]
-        } else {
-            state.work.report.steps.as_slice()
-        };
-        for (index, step) in authored_steps.iter().enumerate() {
-            let Some(step) = step else {
-                continue;
-            };
-            let (Some(ts), Some(launch)) = (&step.ts, &step.launch) else {
-                continue;
-            };
-            let Ok(reaction) = reshiki::reactions::preview(doc, step.arrow) else {
-                continue;
-            };
-            let drawn = reaction
-                .reactants
-                .iter()
-                .chain(&reaction.products)
-                .flat_map(|participant| reshiki::reactions::molecules(doc, &participant.atoms))
-                .find(|atoms| same_atoms(&launch.atoms, atoms));
-            if let Some(atoms) = drawn {
-                let segments = step.discovered.iter().flat_map(|path| &path.segments);
-                for (result, frames) in std::iter::once((ts, &step.frames))
-                    .chain(segments.map(|segment| (&segment.ts, &segment.frames)))
-                {
-                    if let Err(reason) = save(doc, &atoms, Some(launch), result, frames) {
-                        errors.push(format!("Step {} · {reason}", index + 1));
-                    }
-                }
-            }
-        }
+        // Saved instances keep their own drawing atoms. An authored 2→2
+        // saddle is stored on both reactants with its separated endpoints.
+        let errors = reshiki::reaction_profile::run::store_results(
+            &mut self.tab.doc,
+            &state.plan,
+            &state.work.report,
+        );
         let save_error = (!errors.is_empty()).then(|| {
             format!(
                 "Could not save every result with the drawing. {}",
@@ -120,11 +64,14 @@ mod tests {
     use super::*;
     use crate::app::xtb::{self, run};
     use reshiki::{
-        document::{Arrow, Point},
-        qcdata,
+        calculation_result::{attach_drawn_result as save, same_drawn_atoms as same_atoms},
+        document::{Arrow, Document, Point},
+        qcdata::{self, CalcResult, Frame},
         reactions::{Participant, Reaction},
+        science::{self, Launch},
     };
     use std::cell::Cell;
+    use std::sync::Arc;
 
     fn water_result() -> (Arc<Frame>, Arc<CalcResult>) {
         let frame = Arc::new(Frame {
@@ -144,6 +91,34 @@ mod tests {
         }
         result.status = qcdata::Status::Converged;
         (frame, Arc::new(result))
+    }
+
+    fn app_with(
+        doc: Document,
+        plan: super::super::plan::Plan,
+        work: super::super::run::State,
+    ) -> App {
+        let (mut app, _) = App::new();
+        app.tab.doc = doc;
+        app.tab.busy = false;
+        app.tab.xtb.scheme = Some(super::super::State {
+            options: vec![super::super::run::StepOptions::default(); plan.steps.len()],
+            plan,
+            endpoint_warning: false,
+            name_requests: Vec::new(),
+            refresh_names: false,
+            level: crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
+            mlip: None,
+            sheet: false,
+            original: None,
+            reviews: None,
+            work,
+            epoch: app.tab.file_epoch,
+            revision: app.tab.revision,
+            checked: Cell::new(None),
+            pending_save: None,
+        });
+        app
     }
 
     #[test]
@@ -223,30 +198,73 @@ mod tests {
             result,
             launch: Some(launch),
         });
-        let (mut app, _) = App::new();
-        app.tab.doc = doc;
-        app.tab.busy = false;
-        app.tab.xtb.scheme = Some(super::super::State {
-            options: vec![super::super::run::StepOptions::default(); 2],
-            plan,
-            endpoint_warning: false,
-            name_requests: Vec::new(),
-            refresh_names: false,
-            level: crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
-            mlip: None,
-            sheet: false,
-            original: None,
-            reviews: None,
-            work,
-            epoch: app.tab.file_epoch,
-            revision: app.tab.revision,
-            checked: Cell::new(None),
-            pending_save: None,
-        });
+        let mut app = app_with(doc, plan, work);
         app.xtb_store_scheme(false);
         assert_eq!(app.tab.doc.science.results.len(), 1);
         let link = &app.tab.doc.science.attachments[0];
         assert!(same_atoms(&link.atoms, &[second]));
         assert!(!link.atoms.contains(&Some(atoms[0])));
+    }
+
+    #[test]
+    fn an_authored_two_to_two_saddle_is_saved_on_both_drawn_reactants() {
+        // H2O + HCl → HOCl + H2: the search starts from both reactants.
+        let mut doc = Document::default();
+        let oxygen = doc.add_atom("O", Point::new(0., 0.));
+        let chlorine = doc.add_atom("Cl", Point::new(120., 0.));
+        let product = [
+            doc.add_atom("O", Point::new(400., 0.)),
+            doc.add_atom("Cl", Point::new(436., 0.)),
+        ];
+        doc.add_bond(product[0], product[1], 1, "plain");
+        let hydrogen = doc.add_atom("H", Point::new(560., 0.));
+        let arrow = doc.next_id();
+        doc.arrows.push(Arrow::new(
+            arrow,
+            Point::new(200., 0.),
+            Point::new(320., 0.),
+            Default::default(),
+            Default::default(),
+        ));
+        let participant = |atoms: &[u64]| Participant {
+            atoms: atoms.to_vec(),
+            coefficient: 1,
+        };
+        let mut reaction = Reaction::new(arrow);
+        reaction.reactants = vec![participant(&[oxygen]), participant(&[chlorine])];
+        reaction.products = vec![participant(&product), participant(&[hydrogen])];
+        doc.reactions.push(reaction);
+        let plan = super::super::plan::Plan::balanced_single(&doc, arrow).unwrap();
+        let frame = Arc::new(Frame {
+            numbers: vec![8, 17, 1],
+            positions_angstrom: xtb::tests::START.to_vec(),
+            charge: 0,
+            multiplicity: 1,
+            isotopes: vec![],
+            masses_amu: vec![],
+            drawing_atoms: vec![],
+        });
+        let result = Arc::new(
+            run::example_computed(-1., 1.)
+                .to_calc_result(&frame, qcdata::Task::Optimize, &run::example_engine(), None)
+                .unwrap(),
+        );
+        let level = crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+        let mut work = super::super::run::State::default();
+        work.report.steps.push(Some(super::super::run::StepValue {
+            ts: Some(result),
+            frames: vec![frame.clone()],
+            launch: Some(Launch {
+                atoms: vec![Some(oxygen), Some(chlorine), None],
+                baseline: science::baseline(&doc, &[oxygen, chlorine]),
+                frame,
+            }),
+            ..super::super::run::StepValue::empty(arrow, level)
+        }));
+        let mut app = app_with(doc, plan, work);
+        app.xtb_store_scheme(false);
+        assert_eq!(app.tab.doc.science.results.len(), 1, "{}", app.status);
+        let link = &app.tab.doc.science.attachments[0];
+        assert!(same_atoms(&link.atoms, &[oxygen, chlorine]));
     }
 }

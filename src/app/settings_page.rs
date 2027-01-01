@@ -7,6 +7,7 @@ use super::{
     workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment},
 };
 use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Model3dMethod, Settings};
+use crate::branding::LITE;
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{
     Space, canvas, column, container, image, row, scrollable, stack, text, tooltip,
@@ -31,6 +32,11 @@ const CLOSE_UP_POINTS: f32 = 12.;
 const CLOSE_UP_SIZE: f32 = 120.;
 /// The box a whole picture fits on screen.
 const PICTURE: (f32, f32) = (240., 140.);
+const PREVIEW_FIT: (u32, u32) = ((PICTURE.0 * 2.) as u32, (PICTURE.1 * 2.) as u32);
+const SAVED_FOOTER: &str = "Saved automatically.";
+const AGENTS_SESSION_NOTE: &str = "For this session only. Access is not saved across restarts.";
+const MIXED_SEARCH_FOOTER: &str =
+    "Other settings are saved automatically. Agent connections apply to this session only.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
@@ -41,23 +47,32 @@ pub enum Section {
     Names,
     Calculations,
     Assistant,
+    Agents,
     Updates,
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Drawing,
         Self::CopyExport,
         Self::Names,
         Self::Calculations,
         Self::Assistant,
+        Self::Agents,
         Self::Updates,
     ];
 
-    /// The browser editor has no local assistant and updates with its page.
+    /// The browser editor has no local assistant and updates with its page;
+    /// ReShiki Lite has no assistant, agent connections or updater;
+    /// live agent connections need a desktop platform.
     fn shown(self) -> bool {
-        !cfg!(target_arch = "wasm32") || !matches!(self, Self::Assistant | Self::Updates)
+        match self {
+            Self::Assistant => !cfg!(target_arch = "wasm32") && !LITE,
+            Self::Updates => !cfg!(target_arch = "wasm32") && !LITE,
+            Self::Agents => !LITE && cfg!(any(windows, target_os = "macos", target_os = "linux")),
+            _ => true,
+        }
     }
 
     pub(super) fn label(self) -> &'static str {
@@ -68,20 +83,23 @@ impl Section {
             Self::Names => "Names & checks",
             Self::Calculations => "Calculations",
             Self::Assistant => "Assistant",
+            Self::Agents => "Agents",
             Self::Updates => "Updates",
         }
     }
 
     fn summary(self) -> &'static str {
         match self {
-            Self::Appearance => "The interface, and the canvas that new drawings start with.",
+            Self::Appearance => "Choose the interface and how new drawings look.",
             Self::Drawing => "Guides and controls while you draw.",
             Self::CopyExport => {
                 "Pictures and ChemDraw files that Copy, Copy image, Copy as and file export write."
             }
             Self::Names => "Chemical names, molecular weight and Check drawing.",
+            Self::Calculations if LITE => "Units and the method for 3D models.",
             Self::Calculations => "Units and machine learning potentials.",
-            Self::Assistant => "The model, and how its edits reach the drawing.",
+            Self::Assistant => "The provider, model, and how its edits reach the drawing.",
+            Self::Agents => "Let local MCP agents request access to this window for this session.",
             Self::Updates => "How ReShiki finds new versions.",
         }
     }
@@ -97,6 +115,10 @@ pub enum Action {
     ClearQuery,
     NewCanvas(CanvasTheme),
     DrawingFocus(bool),
+    /// Whether ReShiki starts with keyboard drawing on.
+    KeyboardDrawing(bool),
+    DativeArrows(bool),
+    ApplyDativeStyle,
     DrawingUnit(Unit),
     EnergyUnit(EnergyUnit),
     UpdateProfileUnits,
@@ -125,6 +147,18 @@ pub enum Action {
     /// Machine learning potential model setup, download, and device preferences.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Mlip(super::mlip::Action),
+    /// Default journal preset or saved style for new blank drawings.
+    DefaultJournalPreset(Option<crate::appearance::JournalPresetDefault>),
+    /// Default color theme for new blank drawings.
+    DefaultColorTheme(Option<crate::appearance::ColorThemeDefault>),
+    /// Open a file picker to import a journal style.
+    ImportJournalStyle,
+    /// A journal style file was imported (None = user cancelled).
+    JournalStyleLoaded(Box<Result<Option<reshiki::style::DrawingStyle>, String>>),
+    /// Open a file picker to import a color theme.
+    ImportColorTheme,
+    /// A color theme file was imported (None = user cancelled).
+    ColorThemeLoaded(Box<Result<Option<reshiki::theme_files::ThemeFile>, String>>),
 }
 
 /// A drawing at a revision: its tab, file epoch, revision and label
@@ -137,6 +171,9 @@ pub type PreviewKey = (Drawing, Pictures);
 
 /// The drawing revision and the paper used to compare PNG resolutions.
 pub type CloseUpKey = (Drawing, CanvasTheme);
+
+const PICTURE_ROW: &str = "Preview";
+const CLOSE_UP_ROW: &str = "Close-ups";
 
 /// The backgrounds of the copied and the exported picture, and the PNG
 /// resolution the exported one shows, while the Export tab is on PNG.
@@ -159,16 +196,22 @@ impl Preview {
     /// Retina screens.
     fn render(doc: &Document, pictures: Pictures) -> Result<Self, String> {
         let sample = doc.all_ids().is_empty().then(|| sample_structure(doc));
-        let fit = ((PICTURE.0 * 2.) as u32, (PICTURE.1 * 2.) as u32);
-        let [copy, export] = pictures.map(|(paper, dpi)| {
-            reshiki::export::png_preview(sample.as_ref().unwrap_or(doc), paper, fit, dpi)
-        });
-        let (copy, export) = (copy?, export?);
+        let doc = sample.as_ref().unwrap_or(doc);
         let handle =
             |p: reshiki::export::Fitted| image::Handle::from_rgba(p.pixels.0, p.pixels.1, p.rgba);
+        let (size, copy, export) = if pictures[0] == pictures[1] {
+            let (paper, dpi) = pictures[1];
+            let picture = reshiki::export::png_preview(doc, paper, PREVIEW_FIT, dpi)?;
+            let size = picture.size;
+            let export = handle(picture);
+            (size, export.clone(), export)
+        } else {
+            let [copy, export] = reshiki::export::png_preview_pair(doc, PREVIEW_FIT, pictures)?;
+            (export.size, handle(copy), handle(export))
+        };
         Ok(Self {
-            size: export.size,
-            pictures: [handle(copy), handle(export)],
+            size,
+            pictures: [copy, export],
             sample: sample.is_some(),
         })
     }
@@ -213,18 +256,12 @@ impl Preview {
 fn close_ups(doc: &Document, paper: CanvasTheme) -> Result<Vec<image::Handle>, String> {
     let sample = doc.all_ids().is_empty().then(|| sample_structure(doc));
     let doc = sample.as_ref().unwrap_or(doc);
-    let focus = match doc
+    let focus = doc
         .atoms
         .iter()
         .find(|atom| atom.element != "C")
         .or(doc.atoms.first())
-    {
-        Some(atom) => atom.position,
-        None => {
-            let (lo, hi) = reshiki::scene::bounds(&reshiki::scene::primitives(doc));
-            reshiki::document::Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.)
-        }
-    };
+        .map(|atom| atom.position);
     let close_ups = reshiki::export::png_close_ups(
         doc,
         Paper::Color(paper.background()),
@@ -243,14 +280,14 @@ fn close_ups(doc: &Document, paper: CanvasTheme) -> Result<Vec<image::Handle>, S
 /// `key` is being rendered or is the latest result.
 fn render_once<K: Copy + PartialEq + Send + 'static, T: Send + 'static>(
     rendering: &mut Option<K>,
-    latest: Option<&K>,
+    current: bool,
     key: K,
     shown: bool,
     doc: &Document,
     render: impl FnOnce(&Document) -> Result<T, String> + Send + 'static,
     done: fn(K, Result<T, String>) -> Action,
 ) -> Task<Message> {
-    if latest == Some(&key) {
+    if current {
         // Back to the latest result: a render still running is stale.
         *rendering = None;
         return Task::none();
@@ -270,8 +307,39 @@ fn render_once<K: Copy + PartialEq + Send + 'static, T: Send + 'static>(
     )
 }
 
-/// `a` with the section's preferences back to the built-in ones. Saved
-/// colors and the Custom color stay.
+/// Indices of ordinary visible dative bonds (`plain` or `solid`) whose drawn
+/// style differs from `arrows`, skipping multi-centre/variable attachments,
+/// grouped Cp centre lines, dashed, projected, arc, distance-derived and hidden bonds.
+fn ordinary_dative_bonds(doc: &Document, arrows: bool) -> Vec<usize> {
+    let target = if arrows { "plain" } else { "solid" };
+    let attachment = |id| doc.atom(id).is_some_and(|atom| atom.attachment.is_some());
+    let candidate = |bond: &reshiki::document::Bond| {
+        bond.is_dative()
+            && !bond.projection
+            && !bond.distance_derived
+            && !bond.ring_arc
+            && bond.secondary_display.is_none()
+            && matches!(bond.display.as_str(), "plain" | "solid")
+            && bond.display != target
+            && !attachment(bond.a)
+            && !attachment(bond.b)
+    };
+    if !doc.bonds.iter().any(candidate) {
+        return Vec::new();
+    }
+    let grouped = reshiki::scene::contact_starts(doc);
+    doc.bonds
+        .iter()
+        .enumerate()
+        .filter_map(|(index, bond)| {
+            (candidate(bond) && !grouped.contains_key(&index) && doc.bond_drawn(bond.a, bond.b))
+                .then_some(index)
+        })
+        .collect()
+}
+
+/// Reset the section's choices while keeping saved colors, imports, and
+/// the last style and theme applied to a drawing.
 fn restored(section: Section, a: &Settings) -> Settings {
     let d = Settings::default();
     let mut a = a.clone();
@@ -279,11 +347,16 @@ fn restored(section: Section, a: &Settings) -> Settings {
         Section::Appearance => {
             a.mode = d.mode;
             a.canvas_theme = d.canvas_theme;
+            a.default_journal_preset = None;
+            a.default_style_file = None;
+            a.default_color_theme = None;
         }
         Section::Drawing => {
             a.drawing_focus = d.drawing_focus;
+            a.keyboard_drawing = d.keyboard_drawing;
             a.smart_guides = d.smart_guides;
             a.arrange_controls = d.arrange_controls;
+            a.dative_arrows = d.dative_arrows;
             a.drawing_style_unit = d.drawing_style_unit;
             a.ruler_unit = d.ruler_unit;
         }
@@ -310,7 +383,7 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.mlip.electronic_properties = d.mlip.electronic_properties;
             a.mlip.electronic_method = d.mlip.electronic_method;
         }
-        Section::Assistant | Section::Updates => {}
+        Section::Assistant | Section::Agents | Section::Updates => {}
     }
     a
 }
@@ -345,6 +418,8 @@ pub(super) struct State {
     pub(super) open: bool,
     section: Section,
     query: String,
+    /// Which preview rows passed the current nonempty search.
+    matching_previews: (bool, bool),
     /// While the color picker is open: the typed color, and whether it could
     /// not be read.
     color: Option<(String, bool)>,
@@ -360,6 +435,14 @@ pub(super) struct State {
     save_error: Option<(Section, String)>,
     /// Live MLIP downloader, hardware probe, and setup feedback.
     pub(super) mlip: super::mlip::State,
+    /// Overrides [`crate::attach::enabled`] in settings tests so they never
+    /// open a real attach socket.
+    #[cfg(all(
+        test,
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
+    agent_connections_override: Option<bool>,
 }
 
 /// Command+, (Ctrl+, on Windows and Linux).
@@ -379,7 +462,12 @@ impl App {
         match action {
             Action::Open(section) => {
                 settings.open = true;
-                settings.section = section.unwrap_or(settings.section);
+                settings.section = section
+                    .filter(|section| section.shown())
+                    .unwrap_or(settings.section);
+                if !settings.section.shown() {
+                    settings.section = Section::default();
+                }
                 settings.query.clear();
                 settings.color = None;
                 self.help_open = false;
@@ -387,7 +475,7 @@ impl App {
                 self.palette = None;
                 self.context_menu = None;
                 let focus = iced::widget::operation::focus(SEARCH);
-                if settings.section == Section::Calculations {
+                if settings.section == Section::Calculations && !LITE {
                     return Task::batch([focus, self.mlip_probe_hardware_if_needed()]);
                 }
                 return focus;
@@ -399,13 +487,16 @@ impl App {
                 return iced::advanced::widget::operate(super::keyboard_drawing::ReleaseFocus);
             }
             Action::Section(section) => {
+                if !section.shown() {
+                    return Task::none();
+                }
                 settings.section = section;
                 settings.query.clear();
                 let snap = iced::widget::operation::snap_to(
                     PANE,
                     iced::widget::operation::RelativeOffset::START,
                 );
-                if section == Section::Calculations {
+                if section == Section::Calculations && !LITE {
                     return Task::batch([snap, self.mlip_probe_hardware_if_needed()]);
                 }
                 return snap;
@@ -413,13 +504,30 @@ impl App {
             Action::Mlip(action) => return self.mlip_settings_action(action),
             Action::Query(query) => {
                 settings.query = query;
+                let words: Vec<_> = settings
+                    .query
+                    .split_whitespace()
+                    .map(str::to_lowercase)
+                    .collect();
+                if !words.is_empty() {
+                    let mut matches = (false, false);
+                    for (group, items) in self.settings_groups(Section::CopyExport) {
+                        for item in items {
+                            let visible = match item.name {
+                                PICTURE_ROW => &mut matches.0,
+                                CLOSE_UP_ROW => &mut matches.1,
+                                _ => continue,
+                            };
+                            *visible = found(&words, Section::CopyExport, group, &item);
+                        }
+                    }
+                    self.settings.matching_previews = matches;
+                }
                 #[cfg(not(target_arch = "wasm32"))]
-                if settings.mlip.hardware.is_none() && !settings.mlip.probing_hardware {
-                    let words: Vec<_> = settings
-                        .query
-                        .split_whitespace()
-                        .map(str::to_lowercase)
-                        .collect();
+                if !LITE
+                    && self.settings.mlip.hardware.is_none()
+                    && !self.settings.mlip.probing_hardware
+                {
                     // A substring can match rows far below the visible search results.
                     // Only an explicit device search should start hardware detection.
                     if words.iter().any(|word| device_word(word))
@@ -448,10 +556,23 @@ impl App {
                 self.appearance.canvas_theme = theme;
                 self.save_preference(Section::Appearance, "canvas");
             }
+            // ReShiki Lite has no full workspace to switch to.
+            Action::DrawingFocus(_) if LITE => {}
             Action::DrawingFocus(enabled) => {
                 self.appearance.drawing_focus = enabled;
                 self.sync_drawing_focus();
                 self.save_preference(Section::Drawing, "2D drawing mode");
+            }
+            Action::KeyboardDrawing(enabled) => {
+                self.appearance.keyboard_drawing = enabled;
+                self.save_preference(Section::Drawing, "keyboard drawing");
+            }
+            Action::DativeArrows(arrows) => {
+                self.appearance.dative_arrows = arrows;
+                self.save_preference(Section::Drawing, "dative bond style");
+            }
+            Action::ApplyDativeStyle => {
+                self.apply_dative_style_to_drawing();
             }
             Action::DrawingUnit(unit) => {
                 self.appearance.drawing_style_unit = unit;
@@ -483,6 +604,7 @@ impl App {
             Action::AddColor => {
                 if settings.color.take().is_none() {
                     settings.color = Some((String::new(), false));
+                    self.color_studio.close_background();
                     return iced::widget::operation::focus(COLOR);
                 }
             }
@@ -529,6 +651,73 @@ impl App {
                     settings.close_ups = Some((key, tiles));
                 }
             }
+            Action::DefaultJournalPreset(choice) => {
+                self.appearance.default_style_file = match &choice {
+                    Some(crate::appearance::JournalPresetDefault::Custom(name)) => {
+                        self.style_library.file_name(name)
+                    }
+                    _ => None,
+                };
+                self.appearance.default_journal_preset = choice;
+                self.save_preference(Section::Appearance, "default drawing style");
+            }
+            Action::DefaultColorTheme(choice) => {
+                self.appearance.default_color_theme = choice;
+                self.save_preference(Section::Appearance, "default color theme");
+            }
+            Action::ImportJournalStyle => {
+                return Task::perform(super::document_styles::pick_import(), |result| {
+                    Message::Settings(Action::JournalStyleLoaded(Box::new(result)))
+                });
+            }
+            Action::JournalStyleLoaded(result) => match *result {
+                Ok(Some(style)) => {
+                    let name = style.name.clone();
+                    let saved = self.import_default_style(style);
+                    self.preference_saved(Section::Appearance, "default drawing style", saved);
+                    if self.settings.save_error.is_none() {
+                        self.status = format!("{name} imported and set as default");
+                        self.error = false;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.status = error;
+                    self.error = true;
+                }
+            },
+            Action::ImportColorTheme => {
+                return Task::perform(super::theme_files::pick_import(), |result| {
+                    Message::Settings(Action::ColorThemeLoaded(Box::new(result)))
+                });
+            }
+            Action::ColorThemeLoaded(result) => match *result {
+                Ok(Some(theme)) => {
+                    let id = theme.id.clone();
+                    let name = theme.name.clone();
+                    if let Err(error) = self.theme_library.persist(theme) {
+                        self.status = error;
+                        self.error = true;
+                    } else {
+                        self.appearance.default_color_theme =
+                            Some(crate::appearance::ColorThemeDefault::Library {
+                                id,
+                                name: name.clone(),
+                            });
+                        self.sync_theme_preferences();
+                        self.save_preference(Section::Appearance, "default color theme");
+                        if self.settings.save_error.is_none() {
+                            self.status = format!("{name} imported and set as default");
+                            self.error = false;
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.status = error;
+                    self.error = true;
+                }
+            },
             Action::Restore(section) => return self.restore_defaults(section),
         }
         Task::none()
@@ -537,8 +726,9 @@ impl App {
     /// Whether the section's preferences are the built-in ones.
     fn at_defaults(&self, section: Section) -> bool {
         match section {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.assistant_at_defaults(),
+            Section::Agents => true,
             Section::Updates => self.update_preferences() == Default::default(),
             _ => restored(section, &self.appearance) == self.appearance,
         }
@@ -547,19 +737,23 @@ impl App {
     /// Puts the section's preferences back to the built-in ones. Saved colors
     /// stay. Updating linked figures is a separate drawing edit.
     fn restore_defaults(&mut self, section: Section) -> Task<Message> {
-        self.status = if section == Section::Calculations {
+        if section == Section::Agents {
+            return Task::none();
+        }
+        self.status = if section == Section::Calculations && !LITE {
             "Calculations restored to defaults (downloaded models kept)".into()
         } else {
             format!("{} restored to defaults", section.label())
         };
         self.error = false;
         match section {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.restore_assistant_defaults(),
             Section::Updates => return self.restore_update_defaults(),
             _ => {
                 self.appearance = restored(section, &self.appearance);
                 match section {
+                    Section::Appearance => self.host_dark = None,
                     Section::Drawing => {
                         self.sync_drawing_style_unit();
                         self.sync_ruler_unit();
@@ -589,29 +783,60 @@ impl App {
             && self.inspector_tab == super::InspectorTab::Export;
         let background = export_panel.then_some(self.export_tab_background).flatten();
         let png = export_panel && tab.inspector_ui.figure == super::inspector::FigureFormat::Png;
+        let export = (
+            background
+                .unwrap_or(a.export_background)
+                .paper(a.custom_background),
+            png.then(|| a.export_dpi.get()),
+        );
+        // Export shows only the exported picture. Reserve a separate copy
+        // preview for Settings, where both backgrounds appear side by side.
+        let copy = if export_panel {
+            export
+        } else {
+            (a.copy_background.paper(a.custom_background), None)
+        };
         (
             (tab.id, tab.file_epoch, tab.revision, tab.label_generation),
-            [
-                (
-                    background
-                        .unwrap_or(a.copy_background)
-                        .paper(a.custom_background),
-                    None,
-                ),
-                (
-                    background
-                        .unwrap_or(a.export_background)
-                        .paper(a.custom_background),
-                    png.then(|| a.export_dpi.get()),
-                ),
-            ],
+            [copy, export],
         )
     }
 
+    // A color change on one side leaves the other side visible. Only an
+    // exact key can reuse an error, as it may come from either paper.
+    fn matching_pictures(&self, (drawing, pictures): PreviewKey) -> [bool; 2] {
+        let Some(((shown, previous), result)) = &self.settings.preview else {
+            return [false; 2];
+        };
+        if *shown != drawing {
+            return [false; 2];
+        }
+        if *previous == pictures {
+            return [true; 2];
+        }
+        let Ok(preview) = result else {
+            return [false; 2];
+        };
+        // The file label follows the requested DPI even when both
+        // resolutions are above the preview's raster limit.
+        let scale = |dpi| reshiki::export::png_preview_dpi(preview.size, PREVIEW_FIT, dpi);
+        let same =
+            |(paper, old), (next, new)| paper == next && (old == new || scale(old) == scale(new));
+        [
+            same(previous[0], pictures[0]),
+            same(previous[1], pictures[1]),
+        ]
+    }
+
+    pub(super) fn current_preview(&self) -> Option<&(PreviewKey, Result<Preview, String>)> {
+        self.settings
+            .preview
+            .as_ref()
+            .filter(|_| self.matching_pictures(self.preview_key())[1])
+    }
+
     fn close_up_key(&self, drawing: Drawing) -> CloseUpKey {
-        let canvas = self.tab.doc.canvas_theme;
-        let mode = self.appearance.mode;
-        let paper = if mode.is_dark(canvas) {
+        let paper = if self.dark_interface() {
             CanvasTheme::Dark
         } else {
             CanvasTheme::Light
@@ -625,23 +850,76 @@ impl App {
     pub(super) fn render_png_preview(&mut self) -> Task<Message> {
         let key = self.preview_key();
         let close_up = self.close_up_key(key.0);
-        let export_tab = self.inspector_open && self.inspector_tab == super::InspectorTab::Export;
+        let [copy_ready, export_ready] = self.matching_pictures(key);
+        let mut current = export_ready && (!self.settings.open || copy_ready);
         let (doc, settings) = (&self.tab.doc, &mut self.settings);
+        let (pictures, tiles) = if !settings.open {
+            (
+                self.inspector_open && self.inspector_tab == super::InspectorTab::Export,
+                false,
+            )
+        } else if settings.query.trim().is_empty() {
+            let visible = settings.section == Section::CopyExport;
+            (visible, visible)
+        } else {
+            settings.matching_previews
+        };
+        let keep = if (pictures || tiles)
+            && !current
+            && copy_ready != export_ready
+            && settings.rendering != Some(key)
+            && let Some((previous, Ok(preview))) = &mut settings.preview
+        {
+            let [copied, exported] = &mut preview.pictures;
+            if key.1[0] == key.1[1] {
+                if copy_ready {
+                    *exported = copied.clone();
+                } else {
+                    *copied = exported.clone();
+                }
+                *previous = key;
+                current = true;
+                None
+            } else {
+                let unchanged = if copy_ready { copied } else { exported };
+                Some((unchanged.clone(), preview.size))
+            }
+        } else {
+            None
+        };
         Task::batch([
             render_once(
                 &mut settings.rendering,
-                settings.preview.as_ref().map(|(key, _)| key),
+                current,
                 key,
-                settings.open || export_tab,
+                // The resolution strip uses the whole picture's dimensions.
+                pictures || tiles,
                 doc,
-                move |doc| Preview::render(doc, key.1),
+                move |doc| {
+                    let Some((unchanged, size)) = keep else {
+                        return Preview::render(doc, key.1);
+                    };
+                    let [copy, export] = key.1;
+                    let changed = if copy_ready { export } else { copy };
+                    let mut next = Preview::render(doc, [changed; 2])?;
+                    if copy_ready {
+                        next.pictures[0] = unchanged;
+                    } else {
+                        next.pictures[1] = unchanged;
+                        next.size = size;
+                    }
+                    Ok(next)
+                },
                 Action::Preview,
             ),
             render_once(
                 &mut settings.rendering_close_ups,
-                settings.close_ups.as_ref().map(|(key, _)| key),
+                settings
+                    .close_ups
+                    .as_ref()
+                    .is_some_and(|(key, _)| *key == close_up),
                 close_up,
-                settings.open,
+                tiles,
                 doc,
                 move |doc| close_ups(doc, close_up.1),
                 Action::CloseUps,
@@ -666,12 +944,19 @@ impl App {
         self.save_preference(Section::CopyExport, "background");
     }
 
-    /// A failed save of the section's preferences, which save on their own.
+    /// A failed save of the section's preferences, which save on their own,
+    /// or a failed live-agent listener start.
     fn section_error(&self, section: Section) -> Option<&str> {
         match section {
             Section::Updates => self.updates.error(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Section::Assistant => self.assistant_choices().save_error,
+            #[cfg(all(
+                any(windows, target_os = "macos", target_os = "linux"),
+                not(feature = "desktop-lite")
+            ))]
+            Section::Agents => (self.error && self.status.starts_with("Agents cannot connect"))
+                .then_some(self.status.as_str()),
             _ => None,
         }
         .or(self
@@ -680,6 +965,31 @@ impl App {
             .as_ref()
             .filter(|(failed, _)| *failed == section)
             .map(|(_, error)| error.as_str()))
+    }
+
+    fn apply_dative_style_to_drawing(&mut self) {
+        if self.active_is_studio3d() {
+            return;
+        }
+        let arrows = self.appearance.dative_arrows;
+        let indices = ordinary_dative_bonds(&self.tab.doc, arrows);
+        if indices.is_empty() {
+            return;
+        }
+        let target = if arrows { "plain" } else { "solid" };
+        let before = self.tab.doc.clone();
+        let updated = indices.len();
+        for index in indices {
+            if let Some(bond) = self.tab.doc.bonds.get_mut(index) {
+                bond.display = target.into();
+            }
+        }
+        self.changed(before);
+        if !self.error {
+            let plural = if updated == 1 { "" } else { "s" };
+            let style = if arrows { "arrow" } else { "solid line" };
+            self.status = format!("Applied the {style} style to {updated} dative bond{plural}");
+        }
     }
 
     /// Saves the preferences. A failure shows in the status bar and in
@@ -707,7 +1017,36 @@ impl App {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
-        let sections = Section::ALL.into_iter().filter(|s| s.shown());
+        let sections: Vec<_> = Section::ALL
+            .into_iter()
+            .filter(|s| s.shown())
+            .map(|section| {
+                let groups = if words.is_empty() && section != state.section {
+                    Vec::new()
+                } else {
+                    self.settings_groups(section)
+                };
+                let matches = groups
+                    .iter()
+                    .map(|(title, items)| {
+                        items
+                            .iter()
+                            .filter(|item| found(&words, section, *title, item))
+                            .count()
+                    })
+                    .sum::<usize>();
+                (section, groups, matches)
+            })
+            .collect();
+        let found_agents = !words.is_empty()
+            && sections
+                .iter()
+                .any(|(section, _, matches)| *section == Section::Agents && *matches > 0);
+        let found_saved = !words.is_empty()
+            && sections
+                .iter()
+                .any(|(section, _, matches)| *section != Section::Agents && *matches > 0);
+        let found_any = found_agents || found_saved;
         let search = reshiki::accessibility::text_input(
             SEARCH,
             "Search settings",
@@ -736,23 +1075,7 @@ impl App {
         });
         let mut nav = column![stack![search, clear]].spacing(3).width(190);
         let mut pane = column![].spacing(18);
-        let mut found_any = false;
-        for section in sections {
-            let groups = if words.is_empty() && section != state.section {
-                Vec::new()
-            } else {
-                self.settings_groups(section)
-            };
-            let matches = groups
-                .iter()
-                .map(|(title, items)| {
-                    items
-                        .iter()
-                        .filter(|item| found(&words, section, *title, item))
-                        .count()
-                })
-                .sum::<usize>();
-            found_any |= matches > 0;
+        for (section, groups, matches) in sections {
             let current = words.is_empty() && section == state.section;
             nav = nav.push(
                 reshiki::accessibility::button(
@@ -798,7 +1121,12 @@ impl App {
                     pane = pane.push(self.section_error(section).map(error));
                 }
             } else if matches > 0 {
-                pane = pane.push(heading(section.label(), "", 15));
+                let summary = if section == Section::Agents && found_saved {
+                    AGENTS_SESSION_NOTE
+                } else {
+                    ""
+                };
+                pane = pane.push(heading(section.label(), summary, 15));
                 for (title, items) in groups {
                     let items: Vec<_> = items
                         .into_iter()
@@ -819,6 +1147,7 @@ impl App {
             );
         }
         let close = Message::Settings(Action::Close);
+        let footer = settings_footer(!words.is_empty(), state.section, found_saved, found_agents);
         let page = column![
             row![
                 text("Settings").size(22),
@@ -847,7 +1176,7 @@ impl App {
             ]
             .spacing(24)
             .height(Length::Fill),
-            text("Saved automatically.").size(12).style(muted_text),
+            text(footer).size(12).style(muted_text),
         ]
         .spacing(16);
         modal(base, page.into(), 880., 640., Placement::Center, close)
@@ -879,40 +1208,132 @@ impl App {
         use super::{object_toolbar, stereo, view_settings::Action as View};
         let a = &self.appearance;
         match section {
-            Section::Appearance => vec![(
-                None,
-                vec![
-                    Item::choice(
-                        "Interface",
-                        "Match canvas follows each drawing's canvas.",
-                        choices(
-                            "settings-interface",
-                            &crate::appearance::Mode::ALL.map(|mode| (mode, mode.to_string())),
-                            a.mode,
-                            Message::Appearance,
-                        ),
+            Section::Appearance => {
+                use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
+                let journal_options = reshiki::document_styles::Preset::ALL
+                    .into_iter()
+                    .map(JournalPresetDefault::Builtin)
+                    .chain(
+                        self.style_library
+                            .styles()
+                            .map(|style| JournalPresetDefault::Custom(style.name.clone())),
+                    );
+                let (journal, journal_detail) = match &a.default_journal_preset {
+                    Some(JournalPresetDefault::Custom(name))
+                        if self.style_library.default_style(a).is_none() =>
+                    {
+                        let detail = format!(
+                            "The default style {name} is not available, so new drawings use the last style you applied."
+                        );
+                        (None, detail)
+                    }
+                    choice => (
+                        choice.clone(),
+                        "New drawings use the last style you applied, a journal preset or one of your saved styles.".into(),
                     ),
-                    Item::choice(
-                        "Canvas for new drawings",
-                        "Each drawing keeps its own canvas once made.",
-                        choices(
-                            "settings-new-canvas",
-                            &CanvasTheme::ALL.map(|theme| (theme, theme.to_string())),
-                            a.canvas_theme,
-                            |theme| Message::Settings(Action::NewCanvas(theme)),
+                };
+                let theme_options = reshiki::canvas_theme::ColorTheme::ALL
+                    .into_iter()
+                    .map(ColorThemeDefault::Builtin)
+                    .chain(self.theme_library.themes().iter().map(|theme| {
+                        ColorThemeDefault::Library {
+                            id: theme.id.clone(),
+                            name: theme.name.clone(),
+                        }
+                    }));
+                vec![(
+                    None,
+                    vec![
+                        Item::choice(
+                            "Interface",
+                            "Match canvas follows each drawing's canvas.",
+                            choices(
+                                "settings-interface",
+                                &crate::appearance::Mode::ALL.map(|mode| (mode, mode.to_string())),
+                                self.interface_mode(),
+                                Message::Appearance,
+                            ),
                         ),
-                    ),
-                ],
-            )],
-            Section::Drawing => vec![(
-                None,
-                vec![
+                        Item::choice(
+                            "Canvas for new drawings",
+                            "Each drawing keeps its own canvas once made.",
+                            choices(
+                                "settings-new-canvas",
+                                &CanvasTheme::ALL.map(|theme| (theme, theme.to_string())),
+                                a.canvas_theme,
+                                |theme| Message::Settings(Action::NewCanvas(theme)),
+                            ),
+                        ),
+                        Item::choice(
+                            "Default drawing style",
+                            journal_detail,
+                            drawing_default(
+                                journal_options,
+                                journal,
+                                Action::DefaultJournalPreset,
+                                "settings-import-journal-style",
+                                "Import styles…",
+                                Action::ImportJournalStyle,
+                            ),
+                        ),
+                        Item::choice(
+                            "Default color theme",
+                            "New drawings use the last theme you applied or a fixed theme.",
+                            drawing_default(
+                                theme_options,
+                                a.default_color_theme.clone(),
+                                Action::DefaultColorTheme,
+                                "settings-import-color-theme",
+                                "Import theme…",
+                                Action::ImportColorTheme,
+                            ),
+                        ),
+                    ],
+                )]
+            }
+            Section::Drawing => {
+                let dative_choices = choices(
+                    "settings-dative-bonds",
+                    &[(false, "Solid line".into()), (true, "Arrow".into())],
+                    a.dative_arrows,
+                    |arrows| Message::Settings(Action::DativeArrows(arrows)),
+                );
+                let pending = if self.active_is_studio3d() {
+                    0
+                } else {
+                    ordinary_dative_bonds(&self.tab.doc, a.dative_arrows).len()
+                };
+                let dative_control: Element<'_, Message> = if pending > 0 {
+                    let style = if a.dative_arrows {
+                        "arrow"
+                    } else {
+                        "solid line"
+                    };
+                    let plural = if pending == 1 { "" } else { "s" };
+                    column![
+                        dative_choices,
+                        text_button(
+                            "settings-dative-apply",
+                            format!(
+                                "Apply the {style} style to {pending} dative bond{plural} in this drawing"
+                            ),
+                            "Apply to drawing",
+                            Some(Message::Settings(Action::ApplyDativeStyle)),
+                        ),
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::End)
+                    .into()
+                } else {
+                    dative_choices
+                };
+                let mut items = vec![
                     Item::check(
-                        "settings-drawing-focus",
-                        "2D drawing mode",
-                        "Hide 3D and prediction tools while drawing. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
-                        a.drawing_focus,
-                        Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
+                        "settings-keyboard-drawing",
+                        "Keyboard drawing at startup",
+                        "Draw from the keyboard in Select and Lasso. F8 turns it on or off in every open tab until you quit.",
+                        a.keyboard_drawing,
+                        Message::Settings(Action::KeyboardDrawing(!a.keyboard_drawing)),
                     ),
                     Item::check(
                         "settings-smart-guides",
@@ -929,6 +1350,11 @@ impl App {
                         Message::ObjectToolbar(object_toolbar::Action::Visible(
                             !a.arrange_controls,
                         )),
+                    ),
+                    Item::choice(
+                        "Dative bonds",
+                        "Solid line or arrow for new coordination contacts and SMILES imports. Independent of charge labels.",
+                        dative_control,
                     ),
                     Item::choice(
                         "Drawing Style units",
@@ -950,31 +1376,44 @@ impl App {
                             |unit| Message::View(View::RulerUnit(unit)),
                         ),
                     ),
-                ],
-            )],
-            Section::Calculations => {
-                let mut items = vec![
-                    Item::choice(
-                        "Energy unit",
-                        "Relative energies in results, exports and new figures. Placed figures keep their units.",
-                        choices(
-                            "settings-energy-unit",
-                            &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
-                            a.energy_unit,
-                            |unit| Message::Settings(Action::EnergyUnit(unit)),
+                ];
+                if !LITE {
+                    items.insert(
+                        0,
+                        Item::check(
+                            "settings-drawing-focus",
+                            "2D drawing mode",
+                            "Hide 3D and prediction tools while drawing. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
+                            a.drawing_focus,
+                            Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
                         ),
+                    );
+                }
+                vec![(None, items)]
+            }
+            Section::Calculations => {
+                let mut items = vec![Item::choice(
+                    "Energy unit",
+                    "Relative energies in results, exports and new figures. Placed figures keep their units.",
+                    choices(
+                        "settings-energy-unit",
+                        &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
+                        a.energy_unit,
+                        |unit| Message::Settings(Action::EnergyUnit(unit)),
                     ),
-                    Item::choice(
+                )];
+                if !LITE {
+                    items.push(Item::choice(
                         "3D model method",
-                        "Default calculation method for Show as 3D and Show as 2D and 3D. Auto uses MMFF94s and falls back to UFF and MLIP/xTB refinement when needed.",
+                        "For new models shown as 3D or Both. Auto starts with MMFF94s and falls back to UFF when needed.",
                         choices(
                             "settings-model-3d-method",
                             &Model3dMethod::ALL.map(|method| (method, method.label().to_owned())),
                             a.model_3d_method,
                             |method| Message::Settings(Action::Model3dMethod(method)),
                         ),
-                    ),
-                ];
+                    ));
+                }
                 let affected = self
                     .strip()
                     .filter_map(|tab| {
@@ -1002,9 +1441,11 @@ impl App {
                         ),
                     );
                 }
+                #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
                 let mut groups = vec![(None, items)];
+                // ReShiki Lite has no engine for these to set up.
                 #[cfg(not(target_arch = "wasm32"))]
-                {
+                if !LITE {
                     use super::mlip::Action as MlipAction;
                     use crate::appearance::MlipElectronicMethod;
                     let mlip_msg = |act| Message::Settings(Action::Mlip(act));
@@ -1083,7 +1524,7 @@ impl App {
                             ),
                         ),
                         Item::wide(
-                            "Preview",
+                            PICTURE_ROW,
                             "This drawing, as each one writes it.",
                             row![self.captioned_picture(false), self.captioned_picture(true)]
                                 .spacing(16),
@@ -1091,7 +1532,7 @@ impl App {
                         Item::wide(
                             "Your colors",
                             "Pick one to use it as Custom.",
-                            self.saved_colors(),
+                            self.background_colors(),
                         ),
                     ],
                 ),
@@ -1109,7 +1550,7 @@ impl App {
                             dpi_choices("settings-export-dpi", a.export_dpi, Action::ExportDpi),
                         ),
                         Item::wide(
-                            "Close-ups",
+                            CLOSE_UP_ROW,
                             "This drawing at each resolution.",
                             self.dpi_strip(),
                         ),
@@ -1201,11 +1642,12 @@ impl App {
                 ],
             )],
             Section::Assistant => vec![(None, self.assistant_items())],
+            Section::Agents => self.agent_groups(),
             Section::Updates => vec![(None, self.update_items())],
         }
     }
 
-    fn saved_colors(&self) -> Element<'_, Message> {
+    fn background_colors(&self) -> Element<'_, Message> {
         let a = &self.appearance;
         let mut colors = row![].spacing(8).align_y(Alignment::Center);
         for &rgb in &a.background_colors {
@@ -1244,8 +1686,19 @@ impl App {
                     Some(Message::Settings(Action::PickColor(rgb))),
                 )
             };
+            if let Some(picker) = self.background_picker() {
+                return picker;
+            }
             let body = column![
-                text("New background color").size(13),
+                row![
+                    text("New background color").size(13).width(Length::Fill),
+                    super::color_popover::command_link(
+                        "settings-color-picker",
+                        "Color picker…".into(),
+                        Message::ColorStudio(super::color_popover::StudioAction::Background),
+                    ),
+                ]
+                .align_y(Alignment::Center),
                 super::color_popover::palette_swatches(
                     &palette,
                     Hues::default(),
@@ -1317,7 +1770,10 @@ impl App {
     /// checkerboard where it is transparent. Just a preview: it does nothing
     /// when clicked, and takes no focus.
     pub(super) fn picture(&self, id: &str, exported: bool) -> Element<'_, Message> {
-        let content: Element<'_, Message> = match &self.settings.preview {
+        let [copy_ready, export_ready] = self.matching_pictures(self.preview_key());
+        let current = if exported { export_ready } else { copy_ready };
+        let content: Element<'_, Message> = match self.settings.preview.as_ref().filter(|_| current)
+        {
             Some(((_, [(copy_paper, _), (export_paper, _)]), Ok(preview))) => {
                 let [copy, export] = &preview.pictures;
                 let (handle, paper) = if exported {
@@ -1365,7 +1821,7 @@ impl App {
     /// Export use it.
     fn dpi_strip(&self) -> Element<'_, Message> {
         let a = &self.appearance;
-        let preview = self.settings.preview.as_ref().map(|(_, preview)| preview);
+        let preview = self.current_preview().map(|(_, preview)| preview);
         let key = self.close_up_key(self.preview_key().0);
         let close_ups = self
             .settings
@@ -1449,7 +1905,7 @@ impl App {
         column![strip, note].spacing(6).into()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     fn assistant_items(&self) -> Vec<Item<'_>> {
         use super::assistant::Action;
         /// A model choice; `None` is the default model.
@@ -1461,7 +1917,13 @@ impl App {
             }
         }
         let choices_now = self.assistant_choices();
-        let models: Vec<_> = std::iter::once(Model(None, "Default · GPT-6.2 Sol".into()))
+        let local = choices_now.local;
+        let default = if local {
+            "Server default"
+        } else {
+            "Default · GPT-6.2 Sol"
+        };
+        let models: Vec<_> = std::iter::once(Model(None, default.into()))
             .chain(
                 choices_now
                     .models
@@ -1473,6 +1935,90 @@ impl App {
             .iter()
             .find(|m| m.0.as_deref() == choices_now.model)
             .cloned();
+        let provider = Item::choice(
+            "Provider",
+            "Codex runs through the Codex app. Local server uses a model you run yourself.",
+            choices(
+                "settings-assistant-provider",
+                &[(false, "Codex".into()), (true, "Local server".into())],
+                local,
+                |value| (!choices_now.busy).then_some(Message::Assistant(Action::Local(value))),
+            ),
+        );
+        let model = Item::choice(
+            "Model",
+            match (local, choices_now.models.is_empty()) {
+                (true, true) => "Test the connection to load the server's models.",
+                (true, false) => "Server default uses the model the server has loaded.",
+                (false, true) => "Connect the assistant to load your available models.",
+                (false, false) => {
+                    "Default uses GPT-6.2 Sol when available, or else your account default."
+                }
+            },
+            crate::appearance::close_on_escape(
+                crate::appearance::pick_list(models, selected, |model: Model| {
+                    Message::Assistant(Action::Model(model.0))
+                })
+                .text_size(12)
+                .padding([6, 10])
+                .width(220),
+            ),
+        );
+        if local {
+            // Typing only edits the address; nothing connects until Test connection.
+            let url = reshiki::accessibility::text_input(
+                "settings-assistant-local-url",
+                "Local server address",
+                "http://127.0.0.1:1234/v1",
+                choices_now.local_url,
+            )
+            .style(crate::appearance::input_style)
+            .on_input(|url| Message::Assistant(Action::LocalUrl(url)))
+            .size(12)
+            .padding([6, 10])
+            .width(Length::Fill);
+            // The last local check's result, also the Test button's accessible value.
+            let feedback = choices_now.local_connection;
+            let mut test = reshiki::accessibility::button(
+                "settings-assistant-test",
+                "Test connection",
+                text("Test connection").size(12),
+            )
+            .padding([4, 8])
+            .style(crate::appearance::secondary)
+            .on_press_maybe(
+                (!choices_now.busy && !choices_now.local_url.trim().is_empty())
+                    .then_some(Message::Assistant(Action::Connect)),
+            );
+            if let Some((status, _)) = feedback {
+                test = test.value(status);
+            }
+            let status = feedback.map(|(status, error)| {
+                text(status)
+                    .size(11)
+                    .style(if error { text::danger } else { muted_text })
+            });
+            return vec![
+                provider,
+                Item::wide(
+                    "Server address",
+                    "An OpenAI-compatible server on this computer, at a loopback IP address such \
+                     as http://127.0.0.1:1234/v1 or http://[::1]:1234/v1. Only your request and \
+                     conversation text are sent; no drawing data, selection or images.",
+                    column![
+                        row![url, test].spacing(8).align_y(Alignment::Center),
+                        status
+                    ]
+                    .spacing(6),
+                ),
+                model,
+                Item::choice(
+                    "Edit mode",
+                    "Local models propose new drawings from text. Drafts are previews you insert yourself.",
+                    text("Insert manually").size(12).style(muted_text),
+                ),
+            ];
+        }
         let effort: Element<'_, Message> = match choices_now.resolved {
             Some(model) => choices(
                 "settings-effort",
@@ -1490,22 +2036,8 @@ impl App {
                 .into(),
         };
         vec![
-            Item::choice(
-                "Model",
-                if choices_now.models.is_empty() {
-                    "Connect the assistant to load your available models."
-                } else {
-                    "Default uses GPT-6.2 Sol when available, or else your account default."
-                },
-                crate::appearance::close_on_escape(
-                    crate::appearance::pick_list(models, selected, |model: Model| {
-                        Message::Assistant(Action::Model(model.0))
-                    })
-                    .text_size(12)
-                    .padding([6, 10])
-                    .width(220),
-                ),
-            ),
+            provider,
+            model,
             Item::choice("Reasoning", "For the model in use.", effort),
             Item::choice(
                 "Edit mode",
@@ -1515,8 +2047,46 @@ impl App {
         ]
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
     fn assistant_items(&self) -> Vec<Item<'_>> {
+        Vec::new()
+    }
+
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
+    fn agent_connections_enabled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(enabled) = self.settings.agent_connections_override {
+            return enabled;
+        }
+        crate::attach::enabled()
+    }
+
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
+    fn agent_groups(&self) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
+        let enabled = self.agent_connections_enabled();
+        vec![(
+            None,
+            vec![Item::check(
+                "settings-agent-connections",
+                "Allow agent connections",
+                "Local MCP agents can attach and request access to this window for this session only. Sharing tabs still needs your approval; turning this off disconnects any attached agent and ends access.",
+                enabled,
+                Message::Agent(super::agent::Action::AllowConnections(!enabled)),
+            )],
+        )]
+    }
+
+    #[cfg(any(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        feature = "desktop-lite"
+    ))]
+    fn agent_groups(&self) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
         Vec::new()
     }
 
@@ -1646,6 +2216,27 @@ impl<'a> Item<'a> {
     }
 }
 
+fn settings_footer(
+    filtering: bool,
+    section: Section,
+    found_saved: bool,
+    found_agents: bool,
+) -> &'static str {
+    if !filtering {
+        if section == Section::Agents {
+            AGENTS_SESSION_NOTE
+        } else {
+            SAVED_FOOTER
+        }
+    } else if found_agents && !found_saved {
+        AGENTS_SESSION_NOTE
+    } else if found_agents && found_saved {
+        MIXED_SEARCH_FOOTER
+    } else {
+        SAVED_FOOTER
+    }
+}
+
 fn device_word(word: &str) -> bool {
     matches!(word, "device" | "devices" | "hardware" | "gpu" | "cpu")
 }
@@ -1724,6 +2315,51 @@ pub(super) fn text_button<'a>(
         .style(crate::appearance::secondary)
         .on_press_maybe(message)
         .into()
+}
+
+/// A fixed starting choice, or the last value explicitly applied to a drawing.
+#[derive(Clone, PartialEq)]
+struct DrawingDefault<T>(Option<T>);
+
+impl<T: std::fmt::Display> std::fmt::Display for DrawingDefault<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            None => f.write_str("Remember last used"),
+            Some(choice) => choice.fmt(f),
+        }
+    }
+}
+
+fn drawing_default<'a, T: Clone + PartialEq + std::fmt::Display + 'a>(
+    options: impl Iterator<Item = T>,
+    selected: Option<T>,
+    select: fn(Option<T>) -> Action,
+    import_id: &'static str,
+    import_label: &'static str,
+    import: Action,
+) -> Element<'a, Message> {
+    let options = std::iter::once(DrawingDefault(None))
+        .chain(options.map(|choice| DrawingDefault(Some(choice))))
+        .collect::<Vec<_>>();
+    row![
+        crate::appearance::close_on_escape(
+            crate::appearance::pick_list(options, Some(DrawingDefault(selected)), move |choice| {
+                Message::Settings(select(choice.0))
+            })
+            .text_size(12)
+            .padding([6, 10])
+            .width(220),
+        ),
+        text_button(
+            import_id,
+            import_label,
+            import_label,
+            Some(Message::Settings(import))
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// A segmented choice between labeled values.

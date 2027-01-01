@@ -11,6 +11,7 @@ use super::super::{
     shortcuts::{self, TabKey, keys, tab_keys},
     studio3d, tabs, template_library, view_settings, xtb,
 };
+use crate::branding::LITE;
 use crate::canvas::Tool;
 use iced::keyboard::Modifiers;
 use reshiki::{
@@ -406,7 +407,10 @@ pub(crate) fn build(app: &App) -> Vec<Command> {
 /// typing one exactly cannot run a fuzzy match in its place.
 pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     if let Some(studio) = app.tab.studio3d.as_deref() {
-        return (studio_commands(studio), Vec::new());
+        return (
+            studio_commands(studio, app.studio_cluster.is_some()),
+            Vec::new(),
+        );
     }
     let mut list = inserts(app);
     list.extend(bonds());
@@ -426,7 +430,7 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     );
     list.push(blank_studio());
     // GitHub rows only where they apply now, such as Send for unsent drawings.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     list.extend(
         app.github_palette()
             .into_iter()
@@ -472,12 +476,22 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     }));
     list.extend(view(app));
     list.extend(tools());
+    if app.tool == Tool::MsScissors {
+        for command in &mut list {
+            if let Run::Send(messages) = &command.run
+                && let Some(reason) = messages.iter().find_map(|m| app.scissors_blocked_edit(m))
+            {
+                command.need = Need::Blocked(reason);
+            }
+        }
+    }
     let mut hidden = Vec::new();
     if app.drawing_focus() {
-        // Keep the former command names from falling through to chemical insertion.
-        hidden.push("3D optimize…".into());
-        hidden.push("Force-field 3D model (MMFF94s)…".into());
-        let structure = app.structure_controls().is_some();
+        let structure = app.structure_controls();
+        let edit_studio = !LITE && matches!(structure, Some((_, Some(_))));
+        if !edit_studio {
+            hidden.push("studio".into());
+        }
         list.retain(|command| {
             let Run::Send(messages) = &command.run else {
                 return true;
@@ -489,7 +503,9 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
                     }
                     Message::Nmr(nmr::Action::Open) => true,
                     Message::Inspector(InspectorTab::Predict) => !app.show_predict_tab(),
-                    Message::Models3d(_) => !structure,
+                    Message::Models3d(_) => structure.is_none(),
+                    Message::Studio3d(studio3d::Action::OpenLinkedFromSelection) => !edit_studio,
+                    Message::Studio3d(studio3d::Action::OpenNewTab) => true,
                     _ => false,
                 });
             if hide {
@@ -499,7 +515,13 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
             !hide
         });
     }
-    if cfg!(target_arch = "wasm32") {
+    if LITE {
+        // Only one is listed at a time, but typing either must run nothing.
+        let switches = ["Show all tools", "Use 2D drawing mode"];
+        list.retain(|command| !switches.contains(&command.name.as_str()));
+        hidden.extend(switches.map(String::from));
+    }
+    if cfg!(target_arch = "wasm32") || LITE {
         list.retain(|command| match &command.run {
             Run::Send(messages) => !messages.iter().any(browser_unavailable),
             _ => true,
@@ -510,9 +532,9 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
 
 /// A row that opens a drawing or repository known here, or a link.
 pub(crate) fn github_place(name: &str) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     return name.starts_with(crate::app::github::OPEN_FROM_ROW);
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
     {
         let _ = name;
         false
@@ -523,10 +545,10 @@ pub(crate) fn github_place(name: &str) -> bool {
 /// `history`, `versions`, `send` or `repo`: that row ranks first. Rows of
 /// drawings and repositories known here go by their own names.
 pub(crate) fn github_word(command: &Command, query: &str) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     let github = matches!(&command.run, Run::Send(messages)
         if messages.iter().any(|message| matches!(message, Message::GitHub(_))));
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
     let github = false;
     github
         && !github_place(&command.name)
@@ -537,12 +559,12 @@ pub(crate) fn github_word(command: &Command, query: &str) -> bool {
             .any(|word| word.eq_ignore_ascii_case(query))
 }
 
-/// Commands the browser build cannot run: the assistant needs a local Codex
-/// process, and printing a native dialog.
-fn browser_unavailable(message: &Message) -> bool {
+/// Commands the browser build and ReShiki Lite cannot run: the assistant needs
+/// a local Codex process.
+pub(super) fn browser_unavailable(message: &Message) -> bool {
     matches!(
         message,
-        Message::Assistant(_) | Message::Printing(_) | Message::Inspector(InspectorTab::Assistant)
+        Message::Assistant(_) | Message::Inspector(InspectorTab::Assistant)
     )
 }
 
@@ -735,6 +757,9 @@ fn bonds() -> Vec<Command> {
                     BondPreset::BoldDouble => "thick",
                     BondPreset::CrossedDouble => "either e z stereo",
                     BondPreset::Dative => "coordinate arrow",
+                    BondPreset::SolidDative => {
+                        "dative single coordination metal donor ligand lone pair"
+                    }
                 };
                 Command::new(
                 name,
@@ -942,6 +967,21 @@ fn edits(app: &App) -> Vec<Command> {
             "panel frame box card background figure",
             Message::Figure(figure_panels::Action::Wrap),
         ),
+        #[cfg(not(target_arch = "wasm32"))]
+        send(
+            "Number compounds in files…",
+            Edit,
+            "Number drawings or embedded Office figures and save copies in a new folder.",
+            "batch numbered labels series apply drawings folder office word docx powerpoint pptx excel xlsx embedded",
+            Message::CompoundLabels(crate::app::compound_numbers::Action::Files),
+        ),
+        send(
+            "Compound labels…",
+            Edit,
+            "Number matching structures together or use labels from another drawing.",
+            "label compounds number numbering renumber series parent drawing yield",
+            Message::CompoundLabels(crate::app::compound_numbers::Action::Open(Vec::new())),
+        ),
         send(
             "Define as equipment piece…",
             Edit,
@@ -1043,13 +1083,13 @@ fn edits(app: &App) -> Vec<Command> {
         )
         .need(Need::OneAtom),
         selection(
-            if xtb::available() {
-                "Force-field 3D projection (MMFF94s)…"
+            if xtb::can_calculate() {
+                "Force-field 3D model (MMFF94s)…"
             } else {
-                "Optimize 3D projection…"
+                "3D optimize…"
             },
-            "Preview an optimized 3D projection before applying it to the drawing",
-            if xtb::available() {
+            "Generate an optimized 3D conformer",
+            if xtb::can_calculate() {
                 "conformer mmff uff geometry optimize 3d optimize"
             } else {
                 "conformer mmff uff geometry optimize"
@@ -1579,6 +1619,13 @@ fn analysis(app: &App) -> Vec<Command> {
             "stereo wedges hashes redraw iupac",
             vec![Message::Stereo(super::super::stereo::Action::Redraw)],
         ),
+        Command::new(
+            "Isotope envelope",
+            Analyze,
+            "Preview isotope peaks or ion adducts and insert a table or spectrum below a molecule",
+            "mass spec mass spectrum mass spectrometry isotope pattern natural isotopic distribution exact mass abundance insert table fragments adduct ammonium sodium potassium protonated deprotonated m/z",
+            Run::Send(vec![Message::Inspector(InspectorTab::IsotopeEnvelope)]),
+        ),
         molecule(
             "Predict NMR",
             "Predict ¹H or ¹³C NMR shifts for the selected molecule",
@@ -1743,11 +1790,24 @@ fn analysis(app: &App) -> Vec<Command> {
             )
             .need(Need::XtbScheme),
         );
+    }
+    if xtb::can_calculate() {
+        let (detail, synonyms) = if xtb::available() {
+            (
+                "Energy, geometry optimization or conformer search with GFN2-xTB, g-xTB, GFN-FF or an ML potential",
+                "xtb gfn2 gfn-ff gfnff g-xtb gxtb ml mlip potential machine learning neural orb orbmol orb-v3 semiempirical quantum chemistry energy optimize calculate conformer conformers search ensemble dft homo lumo orbital frequencies ir",
+            )
+        } else {
+            (
+                "Energy, geometry optimization or frequencies with GFN2-xTB, g-xTB or GFN-FF",
+                "xtb gfn2 gfn-ff gfnff g-xtb gxtb semiempirical quantum chemistry energy optimize calculate dft homo lumo orbital frequencies ir",
+            )
+        };
         list.push(Command::new(
             "Calculate…",
             Analyze,
-            "Energy, geometry optimization or conformer search with GFN2-xTB, g-xTB, GFN-FF or an ML potential",
-            "xtb gfn2 gfn-ff gfnff g-xtb gxtb ml mlip potential machine learning neural orb orbmol orb-v3 semiempirical quantum chemistry energy optimize calculate conformer conformers search ensemble dft homo lumo orbital frequencies ir",
+            detail,
+            synonyms,
             Run::Send(xtb::settings_messages().into()),
         ));
         for (name, detail, synonyms, entry, search_title) in [
@@ -1787,6 +1847,9 @@ fn analysis(app: &App) -> Vec<Command> {
                 None,
             ),
         ] {
+            if matches!(entry, xtb::Entry::Task(task) if !xtb::offers(task)) {
+                continue;
+            }
             let mut command = molecule(
                 name,
                 detail,
@@ -2065,7 +2128,7 @@ fn blank_studio() -> Command {
     )
 }
 
-fn studio_commands(studio: &studio3d::Studio) -> Vec<Command> {
+fn studio_commands(studio: &studio3d::Studio, can_paste: bool) -> Vec<Command> {
     use Category::{Edit, File, View};
     use studio3d::{Action, InspectorPage, Tool};
     let available = |enabled, reason| {
@@ -2076,6 +2139,7 @@ fn studio_commands(studio: &studio3d::Studio) -> Vec<Command> {
         }
     };
     let atoms = available(studio.has_atoms(), "Add or import atoms first");
+    let edit_block = studio.preview_edit_block();
     let mut list = document_commands(true);
     list.push(blank_studio());
     list.push(send(
@@ -2126,9 +2190,9 @@ fn studio_commands(studio: &studio3d::Studio) -> Vec<Command> {
             "backspace remove",
             Message::Delete,
         )
-        .need(available(
-            studio.has_selection(),
-            "Select one or more atoms first",
+        .need(edit_block.map_or_else(
+            || available(studio.has_selection(), "Select one or more atoms first"),
+            Need::Blocked,
         )),
         send(
             "Undo",
@@ -2142,6 +2206,28 @@ fn studio_commands(studio: &studio3d::Studio) -> Vec<Command> {
         send("Redo", Edit, "Redo a Studio edit", "history", Message::Redo)
             .need(available(studio.can_redo(), "Nothing to redo"))
             .alias(&["red", "redo"]),
+        send(
+            "Copy atoms",
+            Edit,
+            "Copy selected atoms or the entire structure for pasting in Studio",
+            "clipboard cluster",
+            Message::Copy(false),
+        )
+        .need(atoms),
+        send(
+            "Paste atoms",
+            Edit,
+            "Paste atoms copied from a Studio tab",
+            "clipboard cluster",
+            Message::Paste,
+        )
+        .need(if can_paste {
+            edit_block
+                .or_else(|| studio.paste_target_block())
+                .map_or(Need::Nothing, Need::Blocked)
+        } else {
+            Need::Blocked("Copy atoms from a Studio tab first")
+        }),
         send(
             "Copy XYZ",
             Edit,
@@ -2199,6 +2285,10 @@ fn studio_commands(studio: &studio3d::Studio) -> Vec<Command> {
             InspectorPage::Compute,
             "Open calculations and trajectory frames",
         ),
+        (
+            InspectorPage::Analyze,
+            "Inspect measurements, overlays and trajectories",
+        ),
         (InspectorPage::Input, "Prepare calculation input files"),
     ] {
         list.push(send(
@@ -2233,10 +2323,10 @@ fn files() -> Vec<Command> {
         )
         .keys(keys(command, "I")),
         send(
-            "Import file…",
+            "Import into this tab…",
             File,
-            "Insert structures from files",
-            "mol sdf cdxml cdx",
+            "Insert .rsk, CDX/CDXML, MOL/RXN, SMILES or picture files",
+            "file files rsk drawing merge combine mixed mol sdf rxn cdxml cdx cds smiles smi picture image png",
             Message::Imports(import::Action::Choose),
         ),
         send(
@@ -2329,6 +2419,17 @@ fn files() -> Vec<Command> {
         )
         .keys(keys(command | alt, "O")),
     ]);
+    #[cfg(feature = "desktop-lite")]
+    {
+        use super::super::files::feedback;
+        list.push(send(
+            feedback::full::OPEN,
+            File,
+            "Open this saved .rsk file in the full app, for calculations and 3D",
+            "handoff desktop edition xtb orbitals calculate switch",
+            Message::FileFeedback(feedback::Action::OpenInFull),
+        ));
+    }
     for format in reshiki::clipboard::CopyFormat::ALL {
         list.push(send(
             format!("Copy as {}", format.label()),
@@ -2558,7 +2659,11 @@ fn view(app: &App) -> Vec<Command> {
         send(
             "Settings",
             View,
-            "App-wide preferences: appearance, drawing, copy and export backgrounds, names, updates",
+            if LITE {
+                "App-wide preferences: appearance, drawing, copy and export backgrounds, names"
+            } else {
+                "App-wide preferences: appearance, drawing, copy and export backgrounds, names, updates"
+            },
             "preferences options background transparent export copy picture editable",
             Message::Settings(super::super::settings_page::Action::Open(None)),
         )
@@ -2650,13 +2755,26 @@ fn view(app: &App) -> Vec<Command> {
             Message::ColorTheme(theme),
         ));
     }
-    for preset in reshiki::document_styles::Preset::ALL {
+    for choice in app.style_choices() {
+        use super::super::document_styles::Choice;
+        let (name, detail, synonyms) = match &choice {
+            Choice::Journal(preset) => (
+                preset.to_string(),
+                "Apply a journal drawing style",
+                "journal acs style publication",
+            ),
+            choice => (
+                choice.to_string(),
+                "Apply one of your saved drawing styles",
+                "my custom preset style",
+            ),
+        };
         list.push(send(
-            format!("Drawing style: {preset}"),
+            format!("Drawing style: {name}"),
             View,
-            "Apply a journal drawing style",
-            "journal acs style publication",
-            Message::QuickDrawingStyle(super::super::document_styles::Choice::Journal(preset)),
+            detail,
+            synonyms,
+            Message::QuickDrawingStyle(choice),
         ));
     }
     list
@@ -2677,6 +2795,13 @@ fn tools() -> Vec<Command> {
         tool("Select tool", "pointer arrow pick", Tool::Select).keys("v"),
         tool("Lasso tool", "freehand select", Tool::Lasso).keys("l"),
         tool("Tilt tool", "3d rotate perspective", Tool::Tilt),
+        send(
+            "MS Scissors",
+            T,
+            "Drag across bonds to preview exact radical masses and isotope patterns",
+            "fragment scissors cut homolysis radical cleavage",
+            Message::Tool(Tool::MsScissors),
+        ),
         tool(
             "Straight chain tool",
             "alkyl zigzag carbon chain",
@@ -2853,7 +2978,7 @@ fn starts(typed: &[&str], words: &[&str]) -> bool {
 /// "ch -1", "el Pd", "font 12", "bond len 14", "ri 7", "chain 5".
 pub(crate) fn parameterised(app: &App, query: &str) -> Option<Command> {
     // A github.com link: one row that opens what it names.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     if !app.active_is_studio3d()
         && let Some((name, detail, action)) = app.github_link_row(query)
     {

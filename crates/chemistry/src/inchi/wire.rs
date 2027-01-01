@@ -102,9 +102,16 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8], limit: usize) -> Result<T, Stri
 }
 impl Request {
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_budget(|_| {})
+    }
+
+    /// Reject an invalid budget before arming the allocator. Graph checks
+    /// allocate scratch storage and belong inside the operation's budget.
+    pub(super) fn validate_with_budget(&self, begin: impl FnOnce(usize)) -> Result<(), String> {
         if self.heap_bytes == 0 || self.heap_bytes > generator::MAX_HEAP_BYTES {
             return Err("Invalid helper heap budget".into());
         }
+        begin(self.heap_bytes);
         match &self.operation {
             Operation::Generate(m) => {
                 m.validate().map_err(|e| e.to_string())?;

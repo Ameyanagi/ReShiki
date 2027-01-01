@@ -98,19 +98,20 @@ import { init } from "@ameyanagi/reshiki-headless";
 await init(new URL("/assets/reshiki_web_bg.wasm", location.href));
 ```
 
-| Function                                           | Result                                                                        |
-| -------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `read(data, format)`                               | `{ drawing, warnings }`: the native drawing (`rsk`) and the import warnings.  |
-| `convert(data, from, to, { svgText })`             | The structure or drawing in another format.                                   |
-| `renderSvg(data, format, { svgText, theme })`      | The editor's SVG preview, with a transparent surround.                        |
-| `renderEsp(densityCube, espCube, options)`         | A fixed-scale SVG of the mapped density surface and an optional JSON mesh.    |
-| `openScene(data, format, { result })`              | A calculation's molecule and orbitals, drawn at any rotation (below).         |
-| `renderPng(data, format, { maxWidth, maxHeight })` | The editor's PNG preview on white, scaled to fit (1600 × 1000 by default).    |
-| `smiles(data, format)`                             | The canonical SMILES.                                                         |
-| `inchi(data, format)`                              | The standard InChI.                                                           |
-| `predictNmr(data, format, nucleus)`                | Offline `"1H"` or `"13C"` shifts, reference statistics and data credit.       |
-| `addFont(font)`                                    | Adds a font (a URL or bytes) that figures fall back to, such as for Japanese. |
-| `version()`                                        | The ReShiki release version, e.g. `0.18.0` (including any prerelease suffix). |
+| Function                                           | Result                                                                                  |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `read(data, format)`                               | `{ drawing, warnings }`: the native drawing (`rsk`) and the import warnings.            |
+| `convert(data, from, to, { svgText })`             | The structure or drawing in another format.                                             |
+| `renderSvg(data, format, { svgText, theme })`      | The editor's SVG preview, with a transparent surround.                                  |
+| `renderEsp(densityCube, espCube, options)`         | A fixed-scale SVG of the mapped density surface and an optional JSON mesh.              |
+| `openScene(data, format, { result })`              | A calculation's molecule and orbitals, drawn at any rotation (below).                   |
+| `openOrbitals(xyz, calculations, { reference })`   | A scene from XYZ coordinates and one CLI orbital calculation per frame.                 |
+| `renderPng(data, format, { maxWidth, maxHeight })` | The editor's PNG preview on white, scaled to fit (1600 × 1000 by default).              |
+| `smiles(data, format)`                             | The canonical SMILES.                                                                   |
+| `inchi(data, format)`                              | Standard InChI, or nonstandard InChI for a single representable AND or OR stereo group. |
+| `predictNmr(data, format, nucleus)`                | Offline `"1H"` or `"13C"` shifts, reference statistics and data credit.                 |
+| `addFont(font)`                                    | Adds a font (a URL or bytes) that figures fall back to, such as for Japanese.           |
+| `version()`                                        | The ReShiki release version, e.g. `0.19.0` (including any prerelease suffix).           |
 
 `data` is a string or a `Uint8Array`; `cdx` input must be bytes.
 
@@ -168,6 +169,53 @@ for (const warning of warnings) console.warn(warning);
 const mol = await convert(drawing, "rsk", "mol");
 ```
 
+## Drawing view element
+
+`@ameyanagi/reshiki-headless/view` defines `<reshiki-view>` (`ReshikiView`): a
+read-only 2D drawing or structure rendered by `renderSvg`. For interactive 3D
+orbital scenes, use `@ameyanagi/reshiki-headless/viewer` below.
+
+```html
+<script type="module">
+  import "@ameyanagi/reshiki-headless/view";
+</script>
+<reshiki-view src="scheme.rsk" alt="Diels–Alder mechanism" controls></reshiki-view>
+```
+
+- Each figure renders inside a shadow root as an `<img>` backed by a blob URL,
+  never inlined into the page DOM. The blob URL is revoked when the picture is
+  replaced or the element leaves the page.
+- Drag or two fingers pan; pinch, Ctrl/⌘ with the wheel, or `+` and `−` zoom;
+  `0`, `Home` or a double click fits. A plain wheel scrolls the page. With the
+  drawing focused, the arrow keys pan, `+`/`=` and `-` zoom, and `0` or `Home`
+  fit; Tab and Escape are left to the page.
+- Attributes: `src` (a drawing or structure URL), `format` (any input format
+  `renderSvg` accepts; `rsk` by default), `theme` (`light` or `dark`, which also
+  gives the stage a white `#fff` or dark `#0f1217` background so the picture
+  reads on any page; when omitted, a drawing keeps its saved theme on a
+  transparent stage and the chrome inherits the page's `color-scheme`), `alt`
+  (the accessible label, `"Drawing"` by default), and `controls` (boolean
+  attribute showing the built-in zoom out, zoom in and fit bar). Changing
+  `theme` redraws in place without resetting zoom or pan.
+- `load(data, format?)` draws a string or `Uint8Array` directly (`format`
+  defaults to the `format` attribute, else `rsk`), resolving once decoded and
+  shown (waiting if the element is disconnected until it reconnects) and
+  rejecting with the render or decode error, or an `AbortError` `DOMException`
+  if a later `load()` or `src` change replaces it. `fit()`, `zoomIn()` and
+  `zoomOut()` adjust zoom (`0.5` to `8`) and pan from script. The element
+  dispatches `load` once a picture is ready and `error` (`ErrorEvent`) when
+  fetching, rendering or decoding fails; a failure clears the stage rather than
+  leaving the previous picture shown.
+- Style it through `::part()` (`frame`, `stage`, `picture`, `status`, `bar`,
+  `button`, `zoom-out`, `zoom-in`, `fit`) and the `--reshiki-view-ink`,
+  `-muted`, `-bar`, `-border`, `-accent`, `-button`, `-background` (overrides
+  the stage background behind the picture) and `-min-height` (200px by default)
+  custom properties.
+
+`examples/view.html` shows two independent 2D drawings; after building, serve it
+with `bun packages/headless/examples/serve.ts` and open
+`http://127.0.0.1:8081/packages/headless/examples/view.html`.
+
 ## Orbitals
 
 `openScene` opens a ReShiki drawing (`.rsk`) with xTB results, or a Molden
@@ -189,6 +237,36 @@ await scene.showOrbital({ orbital: "HOMO", iso: 0.05 });
 figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" });
 ```
 
+You can also use the output of `reshiki --cli calc --task orbitals molecule.xyz`
+directly. Supply the original XYZ file because the calculation JSON omits the
+geometry. The calculation can be a parsed object, JSON text or UTF-8 bytes.
+
+```js
+import { openOrbitals } from "@ameyanagi/reshiki-headless";
+
+const scene = await openOrbitals(xyz, calculation);
+try {
+  await scene.showOrbital("HOMO");
+  const view = { rotation: [1, 0, 0, 0], size: 1200 };
+  const svg = await scene.render(view);
+  const png = await scene.renderPng(view);
+} finally {
+  await scene.close();
+}
+```
+
+For a sequence, pass a multi-frame XYZ and a JSON array in the same order.
+Keep the atom order, method, charge and spin fixed. `{ reference: 0 }` selects
+the first frame for orbital names and the initial view. Set another zero-based
+index to change it. The reference occupies the scene's `TS` slot. The raw
+frames carry no assignment of reactant and product. Select a frame by index
+with `scene.render({ frame: 2 })`. The scene follows the orbital between
+neighbouring frames and keeps its lobe colours consistent through sign changes.
+
+`scene.renderPng(view)` returns PNG bytes. Both output formats accept a square
+`size` from 1 to 4000 pixels. PNG defaults to 1024 pixels and a transparent
+background. Set `background: "#ffffff"` for white.
+
 - `format` is `"rsk"` (the default) or `"molden"`. A Molden file is read as
   the desktop reads it, so its lobes keep the desktop's signs and colours.
   The reader decides for the whole basis: if one shell has no verified
@@ -199,11 +277,15 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
     file that names PySCF only in its title is not);
   - pure d and f shells from ORCA's `orca_2mkl` (not its Cartesian d and f,
     nor g);
+  - pure or Cartesian d and f shells from axtb 0.2.0 and 0.3.0 with
+    `gxtb-v1.1` or `gxtb-v2.0.1`. Keep the driver's title and shell flags
+    intact. ReShiki uses the valence electron count to infer charge from
+    a complete set of orbitals;
   - every shell of a file whose producer is not named, by the Molden
     convention.
 
-  Other files open with their levels and energies only: g-xTB (it puts d
-  shells on carbon), GFN2 with heavier elements, Gaussian, Psi4 and other
+  Some files open with their levels and energies only. These include
+  other g-xTB writers, GFN2 with heavier elements, Gaussian, Psi4 and other
   named programs with d, f or g shells, and ORCA without the `orca_2mkl`
   title. `scene.warnings` says why, and showing a level rejects with `failed`.
 
@@ -281,6 +363,69 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   atoms piled on one another in a reaction path, but also dense metal clusters (in a 15-atom
   caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
+
+## Local xTB in a browser (web preview)
+
+For browser calculations install
+[`@ameyanagi/reshiki-xtb@next`](https://github.com/Ameyanagi/ReShiki/tree/main/packages/xtb#readme)
+separately. If you used the earlier web preview, change the import from
+`@ameyanagi/reshiki-headless/xtb/browser` to `@ameyanagi/reshiki-xtb`.
+The provider API is unchanged. The headless package does not include the engine.
+
+## Local xTB calculations in Node
+
+The optional `@ameyanagi/reshiki-headless/xtb` entry runs `reshiki --cli`
+asynchronously on local files. Install a matching native ReShiki build with
+xTB support. Put `reshiki` on `PATH` or pass `executable` with its path to
+any call. This Node entry is independent of the optional browser worker.
+
+```js
+import { ts, pathOrbitals, calculateScheme } from "@ameyanagi/reshiki-headless/xtb";
+
+const search = await ts({ rsk: "reaction.rsk", output: "path.rsk" });
+if (search.complete) {
+  const orbitals = await pathOrbitals({
+    from: "path.rsk",
+    svg: "orbitals.svg",
+    png: "orbitals.png",
+    placeArrows: "arrows.rsk",
+  });
+  console.log(orbitals.report);
+} else {
+  console.warn(search.stdout, search.stderr);
+}
+
+const profile = await calculateScheme({
+  input: "chain.rsk",
+  output: "profile.rsk",
+  energiesOnly: true,
+});
+console.log(profile.complete, profile.report);
+```
+
+- `ts` returns the saved drawing as `report`. Choose an `arrow` by drawing ID
+  when needed. Full results are saved by default so the path can be analysed
+  later. Set `keepFull: false` for a light save.
+- For XYZ, use `ts({ reactant: "r.xyz", product: "p.xyz", outDir: "run" })`
+  with matching atom order, or supply one endpoint and one-based bond changes
+  such as `ts({ reactant: "diene.xyz", form: [[1, 6], [4, 5]], outDir: "run" })`.
+  Both `form` and `break` describe the change from reactant to product.
+  The report comes from `run/report.json`.
+- `pathOrbitals` reads a full drawing or a search directory with
+  `irc-path.json`. For a drawing, `result` selects a zero-based calculation
+  index and `placeArrows` names a new drawing. Use `json` to keep the orbital
+  report on disk, `coefficients: true` to include coefficients and `diagram`
+  to select `"energy"`, `"symmetry"` or `"wh"`.
+- `calculateScheme` writes a drawing with its energy profile and returns the
+  JSON summary printed to stdout. Omit `energiesOnly` to search for barriers.
+  For drawing searches and schemes, `acceptProposed: true` accepts proposed
+  atom mappings and endpoints marked as transition states.
+
+Use fresh output paths. Each call returns `{ complete, report, stdout, stderr }`.
+Check `complete` before using the results. A TS search or scheme that exits
+with status 1 and produces a JSON report returns `complete: false`, including
+when an XYZ search saves a failure report. A missing executable, invalid
+arguments or a run without a usable report rejects the promise.
 
 ## Viewer element
 
@@ -386,22 +531,30 @@ its rows.
   under one drawing unit. Outlined SVG text is drawn with Liberation Sans
   glyphs; live SVG text names Arial, so a browser draws it with the viewer's
   Arial or a substitute.
-- PNG/SVG previews and SVG, PNG, PDF, CDXML and CDX conversions use a module
+- Reading drawings, converting files, generating identifiers, predicting
+  NMR shifts, rendering figures and building orbital scenes use a module
   Web Worker when the host supports it. It starts on first use, uses the exact
   module supplied to `init`, and receives the fonts accepted by `addFont`.
   Keep the package's `src` and `dist` folders together; bundlers follow the
   worker's `new URL(..., import.meta.url)` reference. Browser worker scripts
   must be served from the page's origin and allowed by its Content Security
   Policy (`worker-src 'self'` when that directive is set).
-- Rendering requests run one at a time, with at most eight pending. Loading,
+- The queue accepts eight requests at a time, including the running request.
+  Reads, identifiers, NMR and text conversions share this limit with rendering,
+  including when the browser falls back to the calling thread. For larger
+  batches, await each call or use groups of at most eight. For example,
+  `for (const input of drawings) results.push(await smiles(input, "mol"))`.
+  Excess calls reject with `code: "failed"`. Loading,
   running, and waiting in the queue each have a 60-second limit. A stopped
   worker is replaced on the next request; a dispatched request is never
   repeated on the calling thread. These failures reject with `code: "failed"`.
   Hosts without Worker, or unable to start it before dispatch, retain direct
-  execution. Those hosts can block on large drawings. Other operations still
-  run on the calling thread; InChI and 3D work have no browser time limit.
+  execution. Those hosts can block on large drawings. Initialization, font
+  registration and version queries stay on the calling thread.
 
 ## Build and test
+
+For a standard build without the optional engine, run
 
 ```sh
 scripts/build_wasm.sh          # from the repository root

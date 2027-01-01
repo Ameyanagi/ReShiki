@@ -91,7 +91,7 @@ fn blank_letters_and_growth_do_not_need_hover_and_restore_cursor_with_history() 
 }
 
 #[test]
-fn new_and_loaded_tabs_enable_keyboard_drawing_and_keep_other_tabs_opted_out() {
+fn new_and_loaded_tabs_follow_the_windows_keyboard_drawing_choice() {
     let mut app = app();
     let _ = app.context_key("n");
     let first_tab = app.tab.id;
@@ -99,6 +99,8 @@ fn new_and_loaded_tabs_enable_keyboard_drawing_and_keep_other_tabs_opted_out() {
     assert!(!app.tab.keyboard_drawing.enabled());
     let _ = app.update(Message::New);
     assert_ne!(app.tab.id, first_tab);
+    assert!(!app.tab.keyboard_drawing.enabled());
+    let _ = app.update(Message::KeyboardDrawing(Action::Toggle));
     assert!(app.keyboard_drawing_active());
     assert!(matches!(
         app.tab.keyboard_drawing.target(),
@@ -109,7 +111,7 @@ fn new_and_loaded_tabs_enable_keyboard_drawing_and_keep_other_tabs_opted_out() {
     assert!(app.tab.hover.is_none());
     let _ = app.update(Message::Tabs(super::super::tabs::Action::Cycle(false)));
     assert_eq!(app.tab.id, first_tab);
-    assert!(!app.tab.keyboard_drawing.enabled());
+    assert!(app.keyboard_drawing_active());
 
     let (mut loaded, _) = App::new();
     loaded.tab.busy = false;
@@ -131,6 +133,98 @@ fn new_and_loaded_tabs_enable_keyboard_drawing_and_keep_other_tabs_opted_out() {
         Some(loaded.tab.doc.atom(atom).unwrap().position)
     );
     assert!(loaded.tab.hover.is_none());
+}
+
+#[test]
+fn the_choice_covers_every_tab_and_keeps_each_drawings_target_and_mark() {
+    use super::super::tabs::Action as Tabs;
+    fn all(app: &App, enabled: bool) -> bool {
+        app.strip()
+            .all(|tab| tab.keyboard_drawing.enabled() == enabled)
+    }
+    let mut app = app();
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("C", Point::new(200., 0.));
+    app.tab.saved = app.tab.doc.clone();
+    app.tab
+        .keyboard_drawing
+        .set_target(Target::Atom(b), &app.tab.doc);
+    app.tab.keyboard_drawing.mark(a);
+    let first = app.tab.id;
+    let drawing = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    let _ = app.update(Message::Tabs(Tabs::New));
+    assert_eq!(app.strip().count(), 2);
+
+    let _ = app.update(Message::KeyboardDrawing(Action::Toggle));
+    assert!(all(&app, false));
+    let _ = app.update(Message::Tabs(Tabs::New));
+    app.show_opened(Document::default(), Some("opened.rsk".into()));
+    assert!(
+        all(&app, false),
+        "New and opened drawings follow the window"
+    );
+    let _ = app.close_active_tab();
+    app.reset_tab();
+    assert!(all(&app, false));
+
+    // The marked drawing keeps its target and mark in front as behind.
+    for _ in 0..2 {
+        let _ = app.update(Message::KeyboardDrawing(Action::Toggle));
+        assert!(all(&app, true));
+        let _ = app.update(Message::Tabs(Tabs::Select(first)));
+        assert!(app.keyboard_drawing_active());
+        assert_eq!(app.tab.keyboard_drawing.target(), Target::Atom(b));
+        assert_eq!(app.tab.keyboard_drawing.marked(), Some(a));
+        let _ = app.update(Message::KeyboardDrawing(Action::Leave));
+        assert!(all(&app, false));
+    }
+    assert_eq!(app.tab.doc, drawing);
+    assert_eq!(app.tab.revision, revision);
+    assert!(!app.dirty());
+    assert!(!app.tab.history.can_undo());
+    assert!(app.appearance.keyboard_drawing, "The startup default stays");
+}
+
+#[test]
+fn switching_tabs_never_shows_an_outdated_on_or_off_message() {
+    use super::super::tabs::Action as Tabs;
+    let mut app = app();
+    let first = app.tab.id;
+    let _ = app.update(Message::KeyboardDrawing(Action::Toggle));
+    assert_eq!(app.status, "Keyboard drawing off");
+    let _ = app.update(Message::Tabs(Tabs::New));
+    let second = app.tab.id;
+    app.status = "Unrelated".into();
+    let _ = app.update(Message::Tabs(Tabs::New));
+    let _ = app.update(Message::KeyboardDrawing(Action::Toggle));
+    assert_eq!(app.status, "Keyboard drawing on");
+    let _ = app.update(Message::Tabs(Tabs::Select(second)));
+    assert_eq!(app.status, "Unrelated");
+    let _ = app.update(Message::Tabs(Tabs::Select(first)));
+    assert!(app.tab.keyboard_drawing.enabled());
+    assert_eq!(app.status, "Keyboard drawing on");
+}
+
+#[test]
+fn settings_choose_how_the_window_starts_without_switching_open_tabs() {
+    use super::super::settings_page::{Action as Settings, Section};
+    let preferences = crate::appearance::Settings {
+        keyboard_drawing: false,
+        ..Default::default()
+    };
+    let (mut app, _) = App::with_preferences(Default::default(), preferences, Default::default());
+    assert!(!app.tab.keyboard_drawing.enabled());
+    let _ = app.update(Message::New);
+    let _ = app.close_active_tab();
+    assert!(!app.tab.keyboard_drawing.enabled());
+    let _ = app.update(Message::Settings(Settings::KeyboardDrawing(true)));
+    assert!(app.appearance.keyboard_drawing);
+    assert!(!app.tab.keyboard_drawing.enabled(), "Only the next start");
+    let _ = app.update(Message::Settings(Settings::KeyboardDrawing(false)));
+    let _ = app.update(Message::Settings(Settings::Restore(Section::Drawing)));
+    assert!(app.appearance.keyboard_drawing);
+    assert!(!app.dirty());
 }
 
 #[test]
@@ -1459,6 +1553,29 @@ fn marked_coordination_is_explicit_and_preserves_ordinary_connect_checks() {
     );
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, original);
+}
+
+#[test]
+fn marked_coordination_draws_the_preferred_dative_style() {
+    for (arrows, display) in [(false, "solid"), (true, "plain")] {
+        let mut app = app();
+        app.appearance.dative_arrows = arrows;
+        let metal = app.tab.doc.add_atom("Co", Point::default());
+        app.tab.doc.atom_mut(metal).unwrap().charge = 3;
+        let donor = app.tab.doc.add_atom("N", Point::new(40., 0.));
+        app.tab.doc.atom_mut(donor).unwrap().explicit_h = 3;
+        app.tab
+            .keyboard_drawing
+            .set_target(Target::Atom(donor), &app.tab.doc);
+        let _ = app.keyboard_drawing_action(Action::Mark);
+        app.tab
+            .keyboard_drawing
+            .set_target(Target::Atom(metal), &app.tab.doc);
+        let _ = app.keyboard_context_key("}");
+        assert!(!app.error, "{}", app.status);
+        let (_, contact) = app.tab.doc.bond_between(donor, metal).unwrap();
+        assert_eq!((contact.order, contact.display.as_str()), (5, display));
+    }
 }
 
 #[test]

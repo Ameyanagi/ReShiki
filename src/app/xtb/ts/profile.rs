@@ -75,6 +75,15 @@ pub(in crate::app::xtb) struct SourceCache {
     stamp: Option<(u64, u64)>,
     cycles: BTreeMap<u64, Option<Arc<Document>>>,
     figures: BTreeMap<u64, CachedSources>,
+    smooth: Option<SmoothPlayback>,
+}
+
+// Live search results can change without editing the drawing. Keep only
+// weak identities so a closed search can release its trajectory.
+struct SmoothPlayback {
+    graphic: u64,
+    live: Vec<Weak<CalcResult>>,
+    available: bool,
 }
 
 struct CachedSources {
@@ -224,7 +233,8 @@ impl App {
     /// Whether placing a profile for `arrow` draws a transition-state barrier
     /// rather than separated-species endpoints alone.
     pub(in crate::app::xtb) fn xtb_arrow_places_path_profile(&self, arrow: u64) -> bool {
-        let answer = self.xtb_resolve_reaction(&self.tab.doc, arrow, None);
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
+        let answer = self.xtb_resolve_reaction_canonical(&self.tab.doc, arrow, None);
         let profile_answer = reaction_profile::Answer {
             search: answer.result.map(Arc::as_ref),
             stale: answer.stale,
@@ -239,7 +249,7 @@ impl App {
         }
         answer.batch.is_none()
             && self
-                .xtb_ts_card_result(arrow)
+                .xtb_ts_arrow_result(&self.tab.doc, arrow)
                 .found()
                 .is_some_and(|result| {
                     self.xtb_single_path_for(result)
@@ -256,6 +266,7 @@ impl App {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;
         }
+        let arrow = arrow.map(|id| self.xtb_canonical_arrow(&self.tab.doc, id));
         if self.xtb_scheme_result_selected()
             && self.xtb_scheme_profile_available()
             && arrow.is_none_or(|arrow| self.xtb_referenced_arrow_profile(arrow))
@@ -273,15 +284,27 @@ impl App {
             })
             .map(|g| g.id);
         let arrow = arrow
-            .or_else(|| self.selected_reaction_arrow().map(|arrow| arrow.id))
+            .or_else(|| {
+                self.selected_reaction_arrow()
+                    .map(|arrow| self.xtb_canonical_arrow(&self.tab.doc, arrow.id))
+            })
             .or_else(|| match self.tab.selected.as_slice() {
-                [id] => profile(&self.tab.doc, *id).filter(|p| p.linked)?.source,
-                [] => self.xtb_shown()?.arrow,
+                [id] => profile(&self.tab.doc, *id)
+                    .filter(|p| p.linked)?
+                    .source
+                    .map(|id| self.xtb_canonical_arrow(&self.tab.doc, id)),
+                [] => self
+                    .xtb_shown()?
+                    .arrow
+                    .map(|id| self.xtb_canonical_arrow(&self.tab.doc, id)),
                 _ => None,
             })
             .or_else(|| self.xtb_review_target());
         if let Some(arrow) = arrow
-            && let Some(result) = self.xtb_ts_card_result(arrow).found().cloned()
+            && let Some(result) = self
+                .xtb_ts_arrow_result(&self.tab.doc, arrow)
+                .found()
+                .cloned()
         {
             self.xtb_restore_single_path(&result);
             if self.xtb_single_path_for(&result) {
@@ -291,7 +314,7 @@ impl App {
                 }
                 // The arrow card can show newer endpoint energies after a failed rerun.
                 if self
-                    .xtb_resolve_reaction(&self.tab.doc, arrow, None)
+                    .xtb_resolve_reaction_canonical(&self.tab.doc, arrow, None)
                     .batch
                     .is_none()
                 {
@@ -322,7 +345,7 @@ impl App {
             self.select_energy_profile(id);
             return;
         }
-        let answer = self.xtb_resolve_reaction(doc, reaction.arrow, None);
+        let answer = self.xtb_resolve_reaction_canonical(doc, reaction.arrow, None);
         let fresh = self.xtb_resolved_profile(doc, &reaction, answer);
         let Some(fresh) = fresh else {
             self.status = "Calculate a reaction energy first".into();
@@ -450,10 +473,11 @@ impl App {
         arrow: u64,
         finishing_serial: Option<u64>,
     ) -> bool {
+        let arrow = self.xtb_canonical_arrow(doc, arrow);
         let Some(reaction) = reaction_profile::linked_reaction(doc, arrow) else {
             return false;
         };
-        let answer = self.xtb_resolve_reaction(doc, arrow, finishing_serial);
+        let answer = self.xtb_resolve_reaction_canonical(doc, arrow, finishing_serial);
         let new_answer = reaction_profile::is_new_arrow_answer(
             doc,
             answer.result,
@@ -542,114 +566,119 @@ impl ProfileIrc {
 }
 
 impl App {
+    pub(in crate::app) fn energy_profile_has_path(&self, id: u64, profile: &EnergyProfile) -> bool {
+        if profile.steps.iter().all(|step| step.irc.is_empty()) {
+            return false;
+        }
+        let live = self.xtb_scheme_profile_results(profile);
+        let cache = &self.tab.xtb.profile_sources;
+        {
+            let mut cache = cache.borrow_mut();
+            cache.at((self.tab.file_epoch, self.tab.revision));
+            if let Some(previous) = &cache.smooth
+                && previous.graphic == id
+                && previous.live.len() == live.len()
+                && previous
+                    .live
+                    .iter()
+                    .zip(&live)
+                    .all(|(old, current)| super::super::is(old, current))
+            {
+                return previous.available;
+            }
+        }
+        // Resolving a source may itself use the profile cache.
+        let available = self
+            .profile_paths(profile, &live)
+            .any(|path| path.is_some());
+        cache.borrow_mut().smooth = Some(SmoothPlayback {
+            graphic: id,
+            live: live.iter().map(Arc::downgrade).collect(),
+            available,
+        });
+        available
+    }
+
     pub(in crate::app) fn energy_profile_paths(
         &self,
         profile: &EnergyProfile,
     ) -> Vec<Option<ProfileIrc>> {
+        self.profile_paths(profile, &self.xtb_scheme_profile_results(profile))
+            .collect()
+    }
+
+    fn profile_paths<'a>(
+        &'a self,
+        profile: &'a EnergyProfile,
+        transient: &'a [Arc<CalcResult>],
+    ) -> impl Iterator<Item = Option<ProfileIrc>> + 'a {
         let doc = &self.tab.doc;
         // A scheme can have several saddles and additional spectator models.
         // Match its full geometry and trace below, step by step.
         let resolved = profile
             .source
             .filter(|_| profile.steps.len() == 1 && self.xtb_profile_reactions(profile).is_some())
-            .and_then(|arrow| self.xtb_resolve_reaction(doc, arrow, None).result);
-        let transient = self.xtb_scheme_profile_results(profile);
-        profile
-            .steps
-            .iter()
-            .map(|step| {
-                if step.irc.is_empty() {
+            .and_then(|arrow| self.xtb_ts_card_display_result(arrow).found());
+        profile.steps.iter().map(move |step| {
+            if step.irc.is_empty() {
+                return None;
+            }
+            let from = profile.states.get(step.from)?.energy_kcal;
+            let to = profile.states.get(step.to)?.energy_kcal;
+            let ts = profile.states.get(step.transition?)?;
+            let bind = |result: &Arc<CalcResult>| {
+                let path = irc::saved(result).filter(|p| p.has_frames())?;
+                // A scheme barrier can use an isolated-species reference
+                // rather than the search's endpoint complex. The plotted
+                // saddle energy uniquely defines the common reference.
+                let reference = result.energy_hartree? - ts.energy_kcal / KCAL_PER_HARTREE;
+                let mut samples = irc_trace(path, reference, ts.energy_kcal)?;
+                let endpoints = [
+                    EnergyProfileSample {
+                        x: 0.,
+                        energy_kcal: from,
+                    },
+                    EnergyProfileSample {
+                        x: 1.,
+                        energy_kcal: to,
+                    },
+                ];
+                let expected = iter_irc_points(&samples, endpoints);
+                // Full saves round positions before reconstructing arc lengths.
+                let agrees = step.irc.iter().zip(expected).all(|(a, b)| {
+                    (a.x - b.x).abs() < 1e-4 && (a.energy_kcal - b.energy_kcal).abs() < 1e-6
+                });
+                if step.irc.len() != samples.len() + 2 || !agrees {
                     return None;
                 }
-                let from = profile.states.get(step.from)?.energy_kcal;
-                let to = profile.states.get(step.to)?.energy_kcal;
-                let ts = profile.states.get(step.transition?)?;
-                let bind = |result: &Arc<CalcResult>| {
-                    let path = irc::saved(result).filter(|p| p.has_frames())?;
-                    // A scheme barrier can use an isolated-species reference
-                    // rather than the search's endpoint complex. The plotted
-                    // saddle energy uniquely defines the common reference.
-                    let reference = result.energy_hartree? - ts.energy_kcal / KCAL_PER_HARTREE;
-                    let mut samples = irc_trace(path, reference, ts.energy_kcal)?;
-                    let endpoints = [
-                        EnergyProfileSample {
-                            x: 0.,
-                            energy_kcal: from,
-                        },
-                        EnergyProfileSample {
-                            x: 1.,
-                            energy_kcal: to,
-                        },
-                    ];
-                    let expected = iter_irc_points(&samples, endpoints);
-                    // Full saves round positions before reconstructing arc lengths.
-                    let agrees = step.irc.iter().zip(expected).all(|(a, b)| {
-                        (a.x - b.x).abs() < 1e-4 && (a.energy_kcal - b.energy_kcal).abs() < 1e-6
-                    });
-                    if step.irc.len() != samples.len() + 2 || !agrees {
-                        return None;
-                    }
-                    for (sample, &point) in samples.iter_mut().zip(step.irc.iter().skip(1)) {
-                        sample.point = point;
-                    }
-                    Some(ProfileIrc {
-                        result: Arc::clone(result),
-                        samples,
-                    })
-                };
-                resolved.and_then(bind).or_else(|| {
-                    // A multistep figure can refer to more than one saved calculation.
-                    // Require its saddle geometry as well as its trace to match.
-                    let saddle = ts.geometry.as_ref()?.frame.hash();
-                    transient
-                        .iter()
-                        .rev()
-                        .chain(
-                            doc.science
-                                .results
-                                .iter()
-                                .rev()
-                                .map(|stored| &stored.result),
-                        )
-                        .find_map(|result| (result.frame == saddle).then(|| bind(result)).flatten())
+                for (sample, &point) in samples.iter_mut().zip(step.irc.iter().skip(1)) {
+                    sample.point = point;
+                }
+                Some(ProfileIrc {
+                    result: Arc::clone(result),
+                    samples,
                 })
+            };
+            resolved.and_then(bind).or_else(|| {
+                // A multistep figure can refer to more than one saved calculation.
+                // Require its saddle geometry as well as its trace to match.
+                let saddle = ts.geometry.as_ref()?.frame.hash();
+                transient
+                    .iter()
+                    .rev()
+                    .chain(
+                        doc.science
+                            .results
+                            .iter()
+                            .rev()
+                            .map(|stored| &stored.result),
+                    )
+                    .find_map(|result| (result.frame == saddle).then(|| bind(result)).flatten())
             })
-            .collect()
+        })
     }
 }
 
 fn profile_origin(doc: &Document, reaction: &Reaction, size: Point) -> Option<Point> {
-    profile_origin_for_ids(doc, &reaction.ids(), size)
-}
-
-pub(in crate::app::xtb) fn profile_origin_for_ids(
-    doc: &Document,
-    ids: &[u64],
-    size: Point,
-) -> Option<Point> {
-    let scheme = reshiki::molecule_names::include_annotations(doc, ids);
-    let other: Vec<_> = doc.object_ids().filter(|id| !scheme.contains(id)).collect();
-    let gap = doc.drawing_style.bond_length_world;
-    let mut selections = vec![scheme];
-    selections.extend(reshiki::editing::groups(doc, &other));
-    let bounds = scene::selections_bounds(doc, &selections);
-    let [Some((lo, hi)), rest @ ..] = bounds.as_slice() else {
-        return None;
-    };
-    let x = lo.x + (hi.x - lo.x - size.x) * 0.5;
-    let mut obstacles: Vec<_> = rest
-        .iter()
-        .flatten()
-        .copied()
-        .chain(reshiki::models3d::zero_order_obstacles(doc))
-        .filter(|(lo, hi)| lo.x < x + size.x + gap && hi.x > x - gap)
-        .collect();
-    obstacles.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
-    let mut y = hi.y + gap;
-    for (lo, hi) in obstacles {
-        if lo.y < y + size.y + gap && hi.y + gap > y {
-            y = hi.y + gap;
-        }
-    }
-    Some(Point::new(x, y))
+    crate::app::selection_edits::figure_below(doc, &reaction.ids(), size)
 }

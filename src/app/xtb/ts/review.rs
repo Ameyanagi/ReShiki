@@ -1402,8 +1402,35 @@ message_from!(Action, |action| Message::Xtb(XtbAction::Ts(
     TsAction::ReviewSheet(action)
 )));
 
+/// Whether the document could contain a drawn A → [TS]‡ → B step.
+pub(super) fn has_transition_state_bracket(doc: &Document) -> bool {
+    doc.graphics.iter().any(|graphic| {
+        graphic.kind == reshiki::graphics::GraphicKind::Brackets
+            && graphic.sides == reshiki::graphics::BracketSides::Both
+            && graphic
+                .superscript
+                .as_deref()
+                .and_then(reactions::transition_state_charge)
+                .is_some()
+    })
+}
+
+/// Both arrows of a drawn A → [TS]‡ → B select one reaction by its incoming arrow.
+pub(super) fn canonical_arrow(doc: &Document, arrow: u64) -> u64 {
+    if !has_transition_state_bracket(doc) {
+        return arrow;
+    }
+    reactions::Previews::new(doc)
+        .resolve(arrow)
+        .map_or(arrow, |step| step.reaction.arrow)
+}
+
 pub(super) fn scheme_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let source = with_roles(doc, arrow).map_err(|_| TsPlanError::NotReaction)?;
+    let arrow = match &source {
+        Cow::Owned(projected) => projected.reactions.last().map_or(arrow, |r| r.arrow),
+        Cow::Borrowed(_) => arrow,
+    };
     ts_plan::plan(&source, arrow)
 }
 
@@ -1473,14 +1500,21 @@ impl App {
     pub(in crate::app) fn xtb_review_target(&self) -> Option<u64> {
         let doc = &self.tab.doc;
         if let Some(arrow) = self.selected_reaction_arrow() {
-            return reaction_arrow(doc, arrow.id).then_some(arrow.id);
+            return reaction_arrow(doc, arrow.id).then(|| self.xtb_canonical_arrow(doc, arrow.id));
         }
-        let mut candidates = doc
-            .arrows
-            .iter()
-            .filter(|arrow| reactions::preview(doc, arrow.id).is_ok());
-        let first = candidates.next()?;
-        candidates.next().is_none().then_some(first.id)
+        let previews = reactions::Previews::new(doc);
+        let mut first = None;
+        for arrow in &doc.arrows {
+            let Ok(step) = previews.resolve(arrow.id) else {
+                continue;
+            };
+            match first {
+                None => first = Some(step.reaction.arrow),
+                Some(id) if id == step.reaction.arrow => {}
+                Some(_) => return None,
+            }
+        }
+        first
     }
 
     pub(in crate::app) fn ts_review_open(&self) -> bool {
@@ -1499,21 +1533,24 @@ impl App {
     }
 
     pub(in crate::app) fn xtb_automatic_mapping_pending(&self, arrow: u64) -> bool {
-        self.tab.xtb.ts_review.as_ref().is_some_and(|dialog| {
-            dialog.arrow == arrow
-                && dialog.at == self.review_stamp()
-                && matches!(dialog.mapping, Mapping::Finding)
-                && !dialog.visible()
-        })
+        let Some(dialog) = self.tab.xtb.ts_review.as_ref() else {
+            return false;
+        };
+        dialog.at == self.review_stamp()
+            && matches!(dialog.mapping, Mapping::Finding)
+            && !dialog.visible()
+            && dialog.arrow == self.xtb_canonical_arrow(&self.tab.doc, arrow)
     }
 
-    pub(in crate::app) fn xtb_scheme_ignored(&self, arrow: u64) -> Option<Element<'_, Message>> {
+    pub(super) fn xtb_scheme_ignored(
+        &self,
+        reaction: &reactions::Reaction,
+    ) -> Option<Element<'_, Message>> {
         if !available() {
             return None;
         }
-        let reaction = reactions::preview(&self.tab.doc, arrow).ok()?;
-        let added = balanced_hydrogen(&self.tab.doc, &reaction);
-        species::ignored(&self.tab.doc, &reaction, added).map(|text| line(text, Tone::Muted))
+        let added = balanced_hydrogen(&self.tab.doc, reaction);
+        species::ignored(&self.tab.doc, reaction, added).map(|text| line(text, Tone::Muted))
     }
 
     fn xtb_map_reviewed(
@@ -1578,6 +1615,7 @@ impl App {
     }
 
     pub(super) fn xtb_finer_path_images(&self, arrow: u64) -> Option<usize> {
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         // Prefer the request when an interrupted run leaves an older result in
         // the card. Refinement requests reuse a band or a saddle.
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -1589,7 +1627,8 @@ impl App {
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
         let failed_images = None;
         let images = failed_images.or_else(|| {
-            let card::ArrowResult::Found(result) = self.xtb_ts_card_result(arrow) else {
+            let card::ArrowResult::Found(result) = self.xtb_ts_arrow_result(&self.tab.doc, arrow)
+            else {
                 return None;
             };
             let band = saved_search(result)
@@ -1633,22 +1672,28 @@ impl App {
         };
         self.xtb.page = Page::Xtb;
         let _ = self.show_inspector_tab(InspectorTab::Predict);
+        let doc = &self.tab.doc;
+        let resolved = reactions::Previews::new(doc).resolve(arrow);
+        let canonical = resolved.as_ref().map_or(arrow, |step| step.reaction.arrow);
         let options = ReviewOptions {
             hydrogens: self
                 .tab
                 .xtb
                 .ts_card
-                .hydrogen_pins((self.tab.file_epoch, arrow)),
+                .hydrogen_pins((self.tab.file_epoch, canonical)),
             mode,
             explicit,
             retry,
             energy_fallback,
             free_energy: self.tab.xtb.ts_card.free_energy,
         };
-        let doc = &self.tab.doc;
-        let endpoint_warning = reactions::preview(doc, arrow)
-            .is_ok_and(|reaction| species::has_drawn_transition_state(doc, &reaction));
-        match self.prepare_review(doc, arrow, options, endpoint_warning) {
+        let endpoint_warning = resolved
+            .as_ref()
+            .is_ok_and(|step| species::has_drawn_transition_state(doc, &step.reaction));
+        match resolved
+            .map_err(str::to_owned)
+            .and_then(|step| self.prepare_review(doc, step, options, endpoint_warning))
+        {
             // A review leaves the selection, and so the results dock, alone
             // until Run selects the reaction.
             Ok((dialog, task)) => self.show_prepared_review(dialog, task),
@@ -1675,7 +1720,11 @@ impl App {
             energy_fallback: false,
             free_energy,
         };
-        match self.prepare_review(&document, arrow, options, false) {
+        match reactions::Previews::new(&document)
+            .resolve(arrow)
+            .map_err(str::to_owned)
+            .and_then(|step| self.prepare_review(&document, step, options, false))
+        {
             Ok((mut dialog, task)) => {
                 dialog.scheme = Some((index, Arc::new(document)));
                 dialog.detached_map = detached_map;
@@ -1688,7 +1737,7 @@ impl App {
     fn prepare_review(
         &self,
         doc: &Document,
-        arrow: u64,
+        step: reactions::ResolvedStep,
         options: ReviewOptions,
         endpoint_warning: bool,
     ) -> Result<(Dialog, Task<Message>), String> {
@@ -1700,6 +1749,8 @@ impl App {
             energy_fallback,
             free_energy,
         } = options;
+        let reaction = step.reaction;
+        let arrow = reaction.arrow;
         let path_points = match retry {
             Some(Retry::FinerPath) => self
                 .xtb_finer_path_images(arrow)
@@ -1708,7 +1759,6 @@ impl App {
             Some(_) => "20".into(),
             None => DEFAULT_PATH_POINTS.into(),
         };
-        let reaction = reactions::preview(doc, arrow)?;
         let source = with_roles(doc, arrow)?;
         let (sheet, changes) = Sheet::open(
             &source,
@@ -1743,11 +1793,18 @@ impl App {
         let energy_accepted = self.xtb_map_reviewed(&source, arrow, true, &[]);
         let reviewed = self.xtb_map_reviewed(&source, arrow, false, &hydrogens);
         let accepted = reviewed
-            || left.iter().chain(&right).all(|id| {
-                source
-                    .atom(*id)
-                    .is_some_and(|a| a.map_num != 0 && a.map_origin == MapOrigin::User)
-            });
+            || (!left.is_empty()
+                && left.iter().chain(&right).all(|id| {
+                    source
+                        .atom(*id)
+                        .is_some_and(|a| a.map_num != 0 && a.map_origin == MapOrigin::User)
+                }));
+        let inferred = match &step.transition_state {
+            Some(ts) => ![ts.incoming, ts.outgoing]
+                .into_iter()
+                .all(|id| doc.reactions.iter().any(|r| r.arrow == id)),
+            None => matches!(source, Cow::Owned(_)),
+        };
         let mut dialog = Dialog {
             sheet,
             id,
@@ -1764,7 +1821,7 @@ impl App {
             edit_species,
             advanced: false,
             changes,
-            inferred: matches!(source, Cow::Owned(_)),
+            inferred,
             unmapped_isotope_hydrogen,
             ignored: species::ignored(&source, &reaction, added_hydrogen),
             target_stereo_note: (mode == Mode::TransitionState)

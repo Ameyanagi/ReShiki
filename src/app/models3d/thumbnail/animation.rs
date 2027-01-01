@@ -6,6 +6,9 @@ use reshiki::palette::{Color, Hue, Palette, Row};
 use resvg::tiny_skia;
 use std::fmt::Write;
 
+// Width of the molecule panel in the movie's 720-unit SVG.
+const MODEL_SIDE: f32 = 672.;
+
 /// Plot coordinates have already been converted to the selected display units.
 /// Readout and direction use the same formatted strings as live playback.
 pub(in crate::app) struct AnimationPlot<'a> {
@@ -24,7 +27,6 @@ pub(in crate::app) struct AnimationRenderer {
     side: u32,
     transparent: bool,
     bounds: (Point, Point),
-    size: f32,
     reach: f32,
 }
 
@@ -43,6 +45,10 @@ impl AnimationRenderer {
             .get(model_index)
             .cloned()
             .ok_or("The animated 3D model is no longer available")?;
+        // The drawing may shrink this model to fit a reaction row. At that
+        // size the minimum stroke width would be magnified with the artwork.
+        // Paint in movie units before fitting the trajectory instead.
+        model.size = MODEL_SIDE;
         model.display = Display::ThreeD;
         model.morph = None;
         model.turning = false;
@@ -65,10 +71,9 @@ impl AnimationRenderer {
         if points.is_empty() || points.iter().flat_map(|(_, p)| p).any(|v| !v.is_finite()) {
             return Err("The 3D model has invalid coordinates".into());
         }
-        let size = model.size;
         let reach = model.reach(&doc);
         let bounds = models3d::frame(&doc, model).ok_or("The 3D model has no frame")?;
-        if !size.is_finite() || size <= 0. || !reach.is_finite() || reach <= 0. {
+        if !reach.is_finite() || reach <= 0. {
             return Err("The 3D model has an invalid size".into());
         }
         Ok(Self {
@@ -76,14 +81,17 @@ impl AnimationRenderer {
             side,
             transparent,
             bounds,
-            size,
             reach,
         })
     }
 
     /// Reserve one camera envelope before rendering, so moving atoms do not
     /// make the movie zoom in and out or clip its widest phase.
-    pub(in crate::app) fn fit(&mut self, frames: &[Vec<[f32; 3]>]) -> Result<(), String> {
+    pub(in crate::app) fn fit(
+        &mut self,
+        frames: &[Vec<[f32; 3]>],
+        zoom: f32,
+    ) -> Result<(), String> {
         if frames.is_empty() {
             return Err("The animation has no frames".into());
         }
@@ -96,6 +104,9 @@ impl AnimationRenderer {
             self.bounds.1.x = self.bounds.1.x.max(hi.x);
             self.bounds.1.y = self.bounds.1.y.max(hi.y);
         }
+        // Keep the fitted viewport fixed. Magnify the geometry before the
+        // model renderer chooses stroke widths, just as the preview does.
+        self.reach /= zoom;
         Ok(())
     }
 
@@ -147,11 +158,11 @@ impl AnimationRenderer {
         let (top, height) = if plot.is_some() {
             (20., 412.)
         } else {
-            (24., 672.)
+            (24., MODEL_SIDE)
         };
         let _ = write!(
             svg,
-            "<svg x=\"24\" y=\"{top}\" width=\"672\" height=\"{height}\" viewBox=\"{} {} {} {}\">{body}</svg>",
+            "<svg x=\"24\" y=\"{top}\" width=\"{MODEL_SIDE}\" height=\"{height}\" viewBox=\"{} {} {} {}\">{body}</svg>",
             lo.x,
             lo.y,
             hi.x - lo.x,
@@ -198,7 +209,7 @@ impl AnimationRenderer {
             .models
             .first_mut()
             .ok_or("Missing animated 3D model")?;
-        model.size = self.size * reach / self.reach;
+        model.size = MODEL_SIDE * reach / self.reach;
         Ok(())
     }
 }

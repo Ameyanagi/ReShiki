@@ -246,12 +246,12 @@ pub fn separated_updates(
     if !crate::xtb_data::arrow::current_plan(doc, arrow).is_ok_and(|plan| plan.shape == (2, 2)) {
         return Vec::new();
     }
+    let previews = crate::reactions::Previews::new(doc);
     doc.science
         .results
         .iter()
         .filter_map(|stored| {
-            let saved =
-                saved_search(&stored.result).filter(|search| search.arrow == Some(arrow))?;
+            let saved = crate::xtb_data::ts::saved_search_on(&previews, arrow, &stored.result)?;
             if stale(&stored.result) {
                 return None;
             }

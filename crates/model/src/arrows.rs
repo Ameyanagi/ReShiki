@@ -277,6 +277,27 @@ fn unit(a: Point, b: Point) -> Point {
     let d = a.distance(b).max(0.0001);
     Point::new((b.x - a.x) / d, (b.y - a.y) / d)
 }
+
+/// Build one Hermite cubic segment on an offset curve, clamping exploding or
+/// reversed tangents near curvature singularities so offset shafts and heads
+/// never balloon out of bounds.
+pub(super) fn hermite_cubic(p0: Point, p1: Point, v0: Point, v1: Point, dt: f32) -> PathCommand {
+    let chord = Point::new(p1.x - p0.x, p1.y - p0.y);
+    let chord_len = chord.distance(Point::default());
+    let handle = |v: Point| {
+        let h = Point::new(v.x * dt / 3., v.y * dt / 3.);
+        let len = h.distance(Point::default());
+        let forward = h.x * chord.x + h.y * chord.y;
+        if !len.is_finite() || chord_len < 1e-4 || forward <= 0. || len > chord_len * 0.6 {
+            Point::new(chord.x / 3., chord.y / 3.)
+        } else {
+            h
+        }
+    };
+    let h0 = handle(v0);
+    let h1 = handle(v1);
+    PathCommand::Cubic(p0.offset(h0.x, h0.y), p1.offset(-h1.x, -h1.y), p1)
+}
 /// Even-odd point-in-polygon test over closed flattened outlines.
 fn inside(p: Point, polygons: &[Vec<Point>]) -> bool {
     let mut odd = false;
@@ -1021,11 +1042,7 @@ impl Arrow {
                     let p1 = self.offset_point(t1, offset);
                     let v0 = self.offset_velocity(t0, offset);
                     let v1 = self.offset_velocity(t1, offset);
-                    commands.push(Cubic(
-                        p0.offset(v0.x * dt / 3., v0.y * dt / 3.),
-                        p1.offset(-v1.x * dt / 3., -v1.y * dt / 3.),
-                        p1,
-                    ));
+                    commands.push(hermite_cubic(p0, p1, v0, v1, dt));
                 }
                 return commands;
             }
@@ -1208,52 +1225,139 @@ impl Arrow {
             } else {
                 self.node_span() * 0.4
             });
+        let curved =
+            self.cubic.is_some() || (self.control_point().is_some() && self.kind != "bent");
         let speed = self
             .offset_velocity(to, offset)
             .distance(Point::default())
             .max(0.0001);
-        let neck = if self.cubic.is_some() {
+        let neck = if curved {
             self.cubic_radial_inset(to, from, length * (1. - s.head_notch), offset)
         } else {
             to - sign * (length * (1. - s.head_notch) / speed).min(span * 0.4)
         };
-        let direction = if self.cubic.is_some() {
-            unit(
-                self.offset_point_side(neck, offset, to > from),
-                self.offset_point_side(to, offset, to > from),
-            )
+        let tip_center = self.offset_point_side(to, offset, to > from);
+        let neck_center = self.offset_point_side(neck, offset, to > from);
+        let chord = neck_center.distance(tip_center);
+        let direction = if curved && chord > 0.0001 {
+            unit(neck_center, tip_center)
         } else {
             self.shaft_tangent(to, sign < 0.)
         };
+        let barbed = Point::new(direction.y * side, -direction.x * side);
         let inner = offset + side * sign * radius;
         let outer = offset - side * sign * radius;
+        let follow_curve = curved
+            && self.half_head_curve_is_gentle(
+                neck,
+                to,
+                offset,
+                inner,
+                neck_center,
+                chord,
+                direction,
+                barbed,
+                length,
+                radius,
+            );
         // Continue the shaft's unbarbed edge all the way to the tip. Closing
         // a triangle on the shaft centerline leaves its round cap exposed.
-        let tip = self.offset_point_side(to, inner, to > from);
-        let wing = tip.offset(
-            -direction.x * length + direction.y * side * (width + radius),
-            -direction.y * length - direction.x * side * (width + radius),
-        );
-        let mut commands = vec![
-            Move(tip),
-            Line(wing),
-            Line(self.offset_point_side(neck, outer, to > from)),
-            Line(self.offset_point_side(neck, inner, to > from)),
-        ];
-        if self.kind == "bent" || self.control_point().is_none() && self.cubic.is_none() {
-            commands.push(Line(tip));
+        // On sharply bent or hooked curves, keep the half-head rigid in its
+        // chord frame so the unbarbed edge never balloons, folds, or twists.
+        let (tip, neck_outer, neck_inner) = if follow_curve || !curved {
+            (
+                self.offset_point_side(to, inner, to > from),
+                self.offset_point_side(neck, outer, to > from),
+                self.offset_point_side(neck, inner, to > from),
+            )
         } else {
+            (
+                tip_center.offset(-barbed.x * radius, -barbed.y * radius),
+                neck_center.offset(barbed.x * radius, barbed.y * radius),
+                neck_center.offset(-barbed.x * radius, -barbed.y * radius),
+            )
+        };
+        let wing = tip.offset(
+            -direction.x * length + barbed.x * (width + radius),
+            -direction.y * length + barbed.y * (width + radius),
+        );
+        let mut commands = vec![Move(tip), Line(wing), Line(neck_outer), Line(neck_inner)];
+        if follow_curve {
             commands.extend(self.shaft_body(n, neck, to, inner).into_iter().skip(1));
+        } else {
+            commands.push(Line(tip));
         }
         commands.push(Close);
-        // Overlap the shortened shaft's cap inside the filled neck.
-        let shaft_end = if self.cubic.is_some() {
-            self.cubic_inset(neck, to, radius * 1.25, 0.25, offset)
-        } else {
+        // Overlap the shortened shaft's cap inside the filled neck when the
+        // head follows the curve cleanly; otherwise stop at the rigid neck
+        // center so the round shaft cap forms a clean miterless join.
+        let shaft_end = if !curved {
             let overlap = (radius * 1.25 / speed).min((to - neck).abs() * 0.25);
             neck + sign * overlap
+        } else if follow_curve {
+            self.cubic_inset(neck, to, radius * 1.25, 0.25, offset)
+        } else {
+            neck
         };
         Some((commands, shaft_end))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn half_head_curve_is_gentle(
+        &self,
+        neck: f32,
+        to: f32,
+        offset: f32,
+        inner: f32,
+        neck_center: Point,
+        chord: f32,
+        direction: Point,
+        barbed: Point,
+        length: f32,
+        radius: f32,
+    ) -> bool {
+        if chord < 0.0001 {
+            return false;
+        }
+        let reverse = to < neck;
+        let aligned = |t: f32| {
+            let tan = self.shaft_tangent(t, reverse);
+            tan.x * direction.x + tan.y * direction.y
+        };
+        if aligned(neck) < 0.88 || aligned(to) < 0.88 {
+            return false;
+        }
+        let max_perp = (length * 0.12).max(radius);
+        let mut prev_u = f32::NEG_INFINITY;
+        let mut prev_inner_u = f32::NEG_INFINITY;
+        let steps = 16;
+        for i in 0..=steps {
+            let t = neck + (to - neck) * i as f32 / steps as f32;
+            if aligned(t) < 0.85 {
+                return false;
+            }
+            let center = self.offset_point_side(t, offset, !reverse);
+            let du =
+                (center.x - neck_center.x) * direction.x + (center.y - neck_center.y) * direction.y;
+            let dv = (center.x - neck_center.x) * barbed.x + (center.y - neck_center.y) * barbed.y;
+            if du < prev_u - 1e-3 || du < -0.05 * chord || du > 1.05 * chord || dv.abs() > max_perp
+            {
+                return false;
+            }
+            prev_u = du;
+            let edge = self.offset_point_side(t, inner, !reverse);
+            let eu =
+                (edge.x - neck_center.x) * direction.x + (edge.y - neck_center.y) * direction.y;
+            let ev = (edge.x - neck_center.x) * barbed.x + (edge.y - neck_center.y) * barbed.y;
+            if eu < prev_inner_u - 1e-3
+                || eu < -radius - 0.05 * chord
+                || eu > chord + radius + 0.05 * chord
+                || (ev + radius).abs() > max_perp
+            {
+                return false;
+            }
+            prev_inner_u = eu;
+        }
+        true
     }
     fn head_trim(&self, s: &ArrowStyle, kind: Head, at: f32, toward: f32) -> f32 {
         if kind == Head::None || s.shape == HeadShape::Open {

@@ -379,4 +379,25 @@ fn alternating_double_bond_borazine_build_falls_back_to_uff_and_queues_refinemen
     assert!(matches!(generated, stages::Generated::Refine(Some(_))));
     #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
     assert!(matches!(generated, stages::Generated::Model(_)));
+
+    let direct = stages::Build::prepare_with_method(
+        &doc,
+        &atoms,
+        Default::default(),
+        stages::Model3dMethod::Uff,
+    )
+    .unwrap();
+    assert_eq!(direct.force_field, crate::geometry::ForceField::Uff);
+    let Ok(stages::Generated::Model(mut model)) = direct.generated(&doc, &optimized) else {
+        panic!("Explicit UFF should finish directly");
+    };
+    direct.finish(&mut model, optimized.force_field, None);
+    model.display = Display::Both;
+    assert!(direct.stage(&doc, model).apply(&mut doc));
+    let saved = serde_json::to_vec(&doc).unwrap();
+    let reopened = Document::from_json(&saved).unwrap();
+    assert_eq!(
+        reopened.models[0].notes,
+        ["UFF type B_2 (trigonal planar) for B"]
+    );
 }

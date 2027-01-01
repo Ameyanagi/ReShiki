@@ -55,6 +55,7 @@ fn rows_change_the_same_preferences_as_the_existing_controls() {
     assert!(
         Section::ALL
             .into_iter()
+            .filter(|section| section.shown())
             .all(|section| !app.settings_groups(section).is_empty())
     );
     let _ = app.update(Message::Settings(Action::NewCanvas(CanvasTheme::Dark)));
@@ -72,6 +73,147 @@ fn rows_change_the_same_preferences_as_the_existing_controls() {
     assert_eq!(app.appearance.copy_background, Background::Black);
     assert_eq!(app.appearance.export_background, Background::White);
     assert!(!app.error, "{}", app.status);
+}
+
+#[test]
+fn blank_drawings_sync_tools_at_startup_new_and_last_tab_close() {
+    use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let settings = Settings {
+        default_journal_preset: Some(JournalPresetDefault::Builtin(Preset::Nature)),
+        default_color_theme: Some(ColorThemeDefault::Builtin(ColorTheme::Pastel)),
+        ..Default::default()
+    };
+    let (mut app, _) = App::with_preferences(Default::default(), settings, Default::default());
+    let check = |app: &App| {
+        let tab = &app.tab;
+        let style = Preset::Nature.style();
+        assert_eq!(tab.doc.drawing_style, style);
+        assert_eq!(tab.doc.color_theme, ColorTheme::Pastel);
+        assert_eq!(tab.bond_drawing.length, style.bond_length_world);
+        assert_eq!(tab.drawing_length_input, style.bond_length_pt.to_string());
+        assert_eq!(tab.caption_format.style, style.text_style());
+        assert_eq!(tab.font_size_input, style.font_size_pt.to_string());
+        assert_eq!(tab.graphic_style.width_pt, style.line_width_pt);
+        assert_eq!(tab.arrows.style.width_pt, style.line_width_pt);
+        assert_eq!(tab.doc, tab.saved);
+        assert!(tab.reusable());
+        assert!(!tab.history.can_undo());
+    };
+    check(&app);
+    let first = app.tab.id;
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.id, first);
+    check(&app);
+    let _ = app.close_active_tab();
+    assert_ne!(app.tab.id, first);
+    check(&app);
+    app.show_opened(Document::default(), Some("original.rsk".into()));
+    let opened = app.tab.id;
+    let _ = app.update(Message::New);
+    assert_ne!(app.tab.id, opened);
+    check(&app);
+    let _ = app.close_active_tab();
+    assert_eq!(app.tab.id, opened);
+    assert_eq!(app.tab.doc, Document::default());
+}
+
+#[test]
+fn blank_drawings_remember_explicit_choices_across_restart_and_ignore_history_and_files() {
+    use crate::app::document_styles::Choice;
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let mut app = app();
+    assert_eq!(app.tab.doc.drawing_style, Preset::Jacs.style());
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Publication);
+    let _ = app.update(Message::QuickDrawingStyle(Choice::Journal(Preset::Nature)));
+    let _ = app.update(Message::ColorTheme(ColorTheme::Jmol));
+    let _ = app.update(Message::Undo);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Publication);
+    assert_eq!(app.tab.doc.drawing_style, Preset::Jacs.style());
+    app.show_opened(Document::default(), Some("original.rsk".into()));
+    let settings = serde_json::from_slice(&serde_json::to_vec(&app.appearance).unwrap()).unwrap();
+    let (mut app, _) = App::with_preferences(Default::default(), settings, Default::default());
+    assert_eq!(app.tab.doc.drawing_style, Preset::Nature.style());
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Jmol);
+    assert!(app.tab.reusable());
+    let _ = app.settings_action(Action::DefaultJournalPreset(Some(
+        crate::appearance::JournalPresetDefault::Builtin(Preset::Rsc),
+    )));
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, Preset::Rsc.style());
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Jmol);
+    let _ = app.settings_action(Action::DefaultJournalPreset(None));
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, Preset::Nature.style());
+}
+
+#[test]
+fn blank_drawings_keep_imports_and_remember_explicit_edits_while_defaults_are_fixed() {
+    use crate::app::document_styles::Action as Style;
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let mut app = app();
+    let mut style = Preset::Nature.style();
+    style.name = "Lab".into();
+    let _ = app.settings_action(Action::JournalStyleLoaded(Box::new(Ok(Some(
+        style.clone(),
+    )))));
+    style.font_size_pt = 13.;
+    let _ = app.settings_action(Action::JournalStyleLoaded(Box::new(Ok(Some(
+        style.clone(),
+    )))));
+    let theme = reshiki::theme_files::bundled().unwrap().remove(0);
+    let _ = app.settings_action(Action::ColorThemeLoaded(Box::new(Ok(Some(theme.clone())))));
+    assert_eq!(app.tab.doc, Document::default());
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, style);
+    assert_eq!(app.tab.doc.custom_theme.as_ref().unwrap().id, theme.id);
+    assert!(app.tab.reusable());
+    for action in [
+        Style::Open,
+        Style::Font("Times New Roman".into()),
+        Style::Apply,
+    ] {
+        let _ = app.update(Message::DrawingStyle(action));
+    }
+    let edited = app.tab.doc.drawing_style.clone();
+    assert_eq!(edited.font_family, "Times New Roman");
+    let _ = app.update(Message::ColorTheme(ColorTheme::Vesta));
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, style);
+    assert_eq!(app.tab.doc.custom_theme.as_ref().unwrap().id, theme.id);
+    let _ = app.settings_action(Action::Restore(Section::Appearance));
+    assert!(app.style_library.styles().eq([&style]));
+    assert_eq!(app.theme_library.themes(), &[theme]);
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, edited);
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Vesta);
+    assert!(app.tab.doc.custom_theme.is_none());
+    assert!(app.tab.reusable());
+}
+
+#[test]
+fn blank_drawings_remember_reselected_values_after_an_error() {
+    use crate::app::document_styles::Choice;
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let mut app = app();
+    let opened = Document {
+        drawing_style: Preset::Nature.style(),
+        color_theme: ColorTheme::Pastel,
+        ..Document::default()
+    };
+    app.show_opened(opened.clone(), Some("article.rsk".into()));
+    assert!(app.appearance.last_drawing_style.is_none());
+    assert!(app.appearance.last_color_theme.is_none());
+    app.error = true;
+    let _ = app.update(Message::QuickDrawingStyle(Choice::Journal(Preset::Nature)));
+    assert!(!app.error);
+    app.error = true;
+    let _ = app.update(Message::ColorTheme(ColorTheme::Pastel));
+    assert!(!app.error);
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, opened.drawing_style);
+    assert_eq!(app.tab.doc.color_theme, opened.color_theme);
 }
 
 #[test]
@@ -182,6 +324,7 @@ fn the_color_picker_saves_a_palette_color_without_changing_the_drawing() {
 }
 
 /// Settings shows a failed save of the preferences that save on their own.
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn failed_update_and_assistant_saves_show_in_their_sections() {
     let mut app = app();
@@ -195,7 +338,7 @@ fn failed_update_and_assistant_saves_show_in_their_sections() {
     ));
     assert_eq!(
         app.section_error(Section::Updates),
-        Some("Could not save update preferences: disk full")
+        (!LITE).then_some("Could not save update preferences: disk full")
     );
     assert_eq!(
         app.section_error(Section::Assistant),
@@ -263,6 +406,132 @@ fn png_resolution_rows_and_the_export_tab_change_the_preferences() {
         "a choice closes the menu"
     );
     assert!(!app.error, "{}", app.status);
+}
+
+#[test]
+fn settings_only_renders_visible_preview_rows_and_matching_search_results() {
+    let mut app = app();
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));
+    assert!(app.settings.rendering.is_none());
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("journal".into())));
+    assert!(app.settings.rendering.is_none());
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("preview".into())));
+    assert_eq!(app.settings.rendering, Some(app.preview_key()));
+    assert!(app.settings.rendering_close_ups.is_none());
+    let _ = app.update(Message::Settings(Action::Query("close-ups".into())));
+    assert_eq!(
+        app.settings.rendering_close_ups,
+        Some(app.close_up_key(app.preview_key().0))
+    );
+}
+
+#[test]
+fn identical_preview_settings_share_pixels_and_never_show_a_different_drawing() {
+    let mut app = app();
+    let _ = app.update(Message::Inspector(super::super::InspectorTab::Export));
+    let key = app.preview_key();
+    let preview = Preview::render(&app.tab.doc, key.1).unwrap();
+    assert_eq!(preview.pictures[0].id(), preview.pictures[1].id());
+    let _ = app.update(Message::Settings(Action::Preview(key, Ok(preview))));
+    assert!(app.current_preview().is_some());
+    app.tab.file_epoch += 1;
+    assert!(app.current_preview().is_none());
+}
+
+#[tokio::test]
+async fn changing_one_background_keeps_the_other_thumbnail() {
+    use iced::futures::StreamExt;
+    let mut app = app();
+    app.settings.open = true;
+    app.settings.section = Section::CopyExport;
+    app.appearance.copy_background = Background::Transparent;
+    app.appearance.export_background = Background::Canvas;
+    let key = app.preview_key();
+    let initial = Preview::render(&app.tab.doc, key.1).unwrap();
+    app.settings.preview = Some((key, Ok(initial)));
+    // Simulate an already rendered resolution strip.
+    let close_up_key = app.close_up_key(key.0);
+    app.settings.close_ups = Some((close_up_key, Ok(vec![])));
+    for changed in [0, 1] {
+        let old = app
+            .current_preview()
+            .unwrap()
+            .1
+            .as_ref()
+            .unwrap()
+            .pictures
+            .clone();
+        if changed == 0 {
+            app.appearance.copy_background = Background::White;
+        } else {
+            app.appearance.export_background = Background::Black;
+        }
+        assert_eq!(
+            app.matching_pictures(app.preview_key()),
+            [changed != 0, changed != 1]
+        );
+        let mut stream = iced_runtime::task::into_stream(app.render_png_preview()).unwrap();
+        let Some(iced_runtime::Action::Output(Message::Settings(Action::Preview(key, result)))) =
+            stream.next().await
+        else {
+            panic!("missing preview")
+        };
+        let shown = result.unwrap();
+        assert_eq!(old[1 - changed].id(), shown.pictures[1 - changed].id());
+        assert_ne!(old[changed].id(), shown.pictures[changed].id());
+        assert!(stream.next().await.is_none());
+        let _ = app.update(Message::Settings(Action::Preview(key, Ok(shown))));
+    }
+    let black = app.current_preview().unwrap().1.as_ref().unwrap().pictures[1].id();
+    app.appearance.copy_background = Background::Black;
+    assert_eq!(app.render_png_preview().units(), 0);
+    let shown = app.current_preview().unwrap().1.as_ref().unwrap();
+    assert!(shown.pictures.iter().all(|picture| picture.id() == black));
+}
+
+#[test]
+fn fitted_export_preview_reuses_only_identical_pixels_and_discards_stale_renders() {
+    use crate::app::{InspectorTab, inspector::FigureFormat};
+    use reshiki::document::Point;
+
+    let mut app = app();
+    // At this width the box limits 600/1200 dpi, but 150 dpi has fewer pixels.
+    app.tab.doc.add_atom("N", Point::default());
+    app.tab.doc.add_atom("O", Point::new(350., 0.));
+    let _ = app.update(Message::Inspector(InspectorTab::Export));
+    let original = app.preview_key();
+    let preview = Preview::render(&app.tab.doc, original.1).unwrap();
+    let id = preview.pictures[1].id();
+    let _ = app.update(Message::Settings(Action::Preview(original, Ok(preview))));
+    app.tab.inspector_ui.figure = FigureFormat::Png;
+    for dpi in [Dpi::ALL[2], Dpi::ALL[3]] {
+        app.appearance.export_dpi = dpi;
+        assert_eq!(app.render_png_preview().units(), 0);
+        let shown = app.current_preview().unwrap().1.as_ref().unwrap();
+        assert_eq!(shown.pictures[1].id(), id);
+        assert!(shown.describe(dpi).starts_with(&dpi.get().to_string()));
+    }
+    app.appearance.export_dpi = Dpi::ALL[0];
+    assert!(app.render_png_preview().units() > 0);
+    assert!(app.current_preview().is_none());
+    let low = app.preview_key();
+    let low_preview = Preview::render(&app.tab.doc, low.1);
+    app.appearance.export_dpi = Dpi::ALL[3];
+    assert_eq!(app.render_png_preview().units(), 0);
+    assert!(app.settings.rendering.is_none());
+    let _ = app.update(Message::Settings(Action::Preview(low, low_preview)));
+    assert_eq!(
+        app.current_preview().unwrap().1.as_ref().unwrap().pictures[1].id(),
+        id
+    );
+    app.export_tab_background = Some(Background::Black);
+    assert!(app.current_preview().is_none());
+    assert!(app.render_png_preview().units() > 0);
+    app.export_tab_background = None;
+    app.tab.label_generation += 1;
+    assert!(app.current_preview().is_none());
 }
 
 /// Pictures render once per drawing and choice while Settings or the Export
@@ -422,6 +691,43 @@ fn close_ups_render_once_per_drawing_revision() {
         super::super::inspector::Action::ResolutionMenu(true),
     ));
     assert_eq!(app.settings.rendering_close_ups, None);
+}
+
+#[test]
+fn transparent_and_canvas_previews_build_one_scene_and_match_separate_exports() {
+    use reshiki::scene::SCENE_BUILDS;
+    let mut doc = reshiki::rings::Preset::Benzene.document(42., false);
+    doc.atoms[0].element = "O".into();
+    doc.atoms[1].display.number = Some(reshiki::atom_labels::Number {
+        text: "7".into(),
+        offset: None,
+        style: reshiki::atom_labels::number_style(),
+    });
+    for theme in [CanvasTheme::Light, CanvasTheme::Dark] {
+        doc.canvas_theme = theme;
+        for pair in [
+            [(Paper::Transparent, None), (Paper::Canvas, Some(150))],
+            [(Paper::Canvas, None), (Paper::Transparent, None)],
+        ] {
+            SCENE_BUILDS.set(0);
+            let preview = Preview::render(&doc, pair).unwrap();
+            assert_eq!(SCENE_BUILDS.get(), 1);
+            for ((paper, dpi), picture) in pair.into_iter().zip(&preview.pictures) {
+                let single = reshiki::export::png_preview(&doc, paper, (480, 280), dpi).unwrap();
+                let image::Handle::Rgba {
+                    width,
+                    height,
+                    pixels,
+                    ..
+                } = picture
+                else {
+                    panic!("expected RGBA pixels")
+                };
+                assert_eq!((*width, *height), single.pixels);
+                assert!(pixels.as_ref() == single.rgba.as_slice());
+            }
+        }
+    }
 }
 
 /// The pictures are the exporter's, on each background: transparent shows
@@ -627,10 +933,12 @@ fn restore_defaults_resets_only_its_section_and_keeps_saved_colors() {
 /// Restore defaults in Assistant and Updates puts back their own preferences.
 #[test]
 fn restore_defaults_resets_the_assistant_and_update_preferences() {
-    use super::super::{assistant::Action as Assistant, updates::Action as Updates};
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+    use super::super::assistant::Action as Assistant;
+    use super::super::updates::Action as Updates;
     use reshiki::updates::{Channel, Preferences};
     let mut app = app();
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     {
         let _ = app.update(Message::Assistant(Assistant::Model(Some("gpt".into()))));
         let _ = app.update(Message::Assistant(Assistant::AutoApply(true)));
@@ -640,9 +948,15 @@ fn restore_defaults_resets_the_assistant_and_update_preferences() {
         assert_eq!((choices.model, choices.auto_apply), (None, false));
         assert!(app.at_defaults(Section::Assistant));
     }
+    let before = app.update_preferences();
     let _ = app.update(Message::Updates(Updates::Channel(Channel::Nightly)));
     let _ = app.update(Message::Updates(Updates::Automatic(false)));
     let _ = app.update(Message::Updates(Updates::Saved(Ok(()))));
+    if LITE {
+        assert!(!Section::Updates.shown());
+        assert_eq!(app.update_preferences(), before);
+        return;
+    }
     assert!(!app.at_defaults(Section::Updates));
     let _ = app.update(Message::Settings(Action::Restore(Section::Updates)));
     assert_eq!(app.update_preferences(), Preferences::default());
@@ -688,6 +1002,7 @@ async fn settings_rows_show_failures_wait_for_naming_and_reach_the_picker() {
     let _ = app.update(Message::Updates(super::super::updates::Action::Saved(Err(
         "disk full".into(),
     ))));
+    #[cfg(not(feature = "desktop-lite"))]
     let _ = app.update(Message::Assistant(
         super::super::assistant::Action::PreferencesSaved(Err("read-only".into())),
     ));
@@ -701,7 +1016,11 @@ async fn settings_rows_show_failures_wait_for_naming_and_reach_the_picker() {
     ] {
         let _ = app.update(Message::Settings(Action::Query(query.into())));
         let (texts, _) = rendered(&app, &mut renderer);
-        assert!(texts.iter().any(|text| text == shown), "{query}: {texts:?}");
+        assert_eq!(
+            texts.iter().any(|text| text == shown),
+            !LITE,
+            "{query}: {texts:?}"
+        );
     }
 
     let unknown = |app: &App, renderer: &mut iced::Renderer| {
@@ -1184,6 +1503,7 @@ fn reloaded_ruler_units_replace_an_unsaved_browser_choice_and_cached_input() {
     ));
     let before = doc.clone();
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 2,
         position: Point::new(20., -40.),
@@ -1221,7 +1541,8 @@ fn export_panel_background_defaults_and_explicit_swatch_keep_settings_independen
     assert_eq!(app.export_picture_background(), Background::White);
     assert_eq!(
         app.preview_key().1,
-        [(Paper::Transparent, None), (Paper::Color([255; 3]), None)]
+        [(Paper::Color([255; 3]), None); 2],
+        "the Export inspector only shows the exported picture"
     );
     let _ = app.update(Message::InspectorAction(Inspector::ExportBackground(Some(
         Background::Black,
@@ -1275,7 +1596,7 @@ fn export_panel_overrides_reset_together_on_reopen_or_restored_defaults() {
     assert_eq!(app.export_tab_editable, None);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop-lite")))]
 #[test]
 fn mlip_settings_groups_are_searchable_confirm_default_removal_and_preserve_models_on_restore() {
     use crate::app::mlip::Action as MlipAction;
@@ -1628,6 +1949,96 @@ fn wave_one_exact_mass_hint_distinguishes_properties_and_captions() {
 }
 
 #[test]
+fn drawing_mode_tilt_resets_on_undo_of_the_last_studio_model() {
+    use crate::app::studio3d::Action as StudioAction;
+    use crate::canvas::Tool;
+    use reshiki::document::Point;
+
+    let mut app = app();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+    let _ = app.update(Message::Studio3d(StudioAction::OpenLinkedFromSelection));
+    assert!(app.active_is_studio3d());
+    let _ = app.update(Message::Studio3d(StudioAction::SendTo2d));
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+    let models = app.tab.doc.models.clone();
+    let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+    assert_eq!(app.tab.selected, [a, b]);
+
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.models.is_empty());
+    assert!(!app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+    assert_eq!(app.tab.selected, [a, b]);
+    assert!(!app.tab.history.can_undo() && app.tab.history.can_redo());
+
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc.models, models);
+    assert_eq!(app.tab.selected, [a, b]);
+    assert!(app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+}
+
+#[test]
+fn drawing_mode_tilt_follows_the_front_drawing_even_for_a_hidden_model() {
+    use crate::app::tabs;
+    use crate::canvas::Tool;
+
+    let mut app = app();
+    app.tab.busy = false;
+    let plain = app.tab.id;
+    app.add_tab();
+    let modeled = app.tab.id;
+    let (doc, ids, _) = crate::canvas::tilt::shown(reshiki::models3d::Display::TwoD);
+    app.show_opened(doc, None);
+    app.tab.busy = false;
+    app.set_selection(ids.to_vec());
+    let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+
+    app.in_tab(plain, |app| {
+        let before = app.tab.doc.clone();
+        app.tab
+            .doc
+            .add_atom("N", reshiki::document::Point::default());
+        app.changed(before);
+        assert!(app.tab.history.can_undo());
+    })
+    .unwrap();
+    assert_eq!(app.tool, Tool::Tilt);
+    let _ = app.update(Message::Tabs(tabs::Action::Select(plain)));
+    assert!(!app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+    let _ = app.update(Message::Tabs(tabs::Action::Select(modeled)));
+    assert!(app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+
+    let _ = app.update(Message::Delete);
+    assert!(app.tab.doc.models.is_empty());
+    assert_eq!(app.tool, Tool::Select);
+    let _ = app.update(Message::Undo);
+    assert!(app.show_tilt());
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+    let _ = app.update(Message::Redo);
+    assert!(!app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
 fn drawing_mode_is_opt_in_persistent_and_reversible_without_editing_the_document() {
     use crate::app::{InspectorTab, studio3d};
     use crate::canvas::Tool;
@@ -1677,6 +2088,59 @@ fn drawing_mode_is_opt_in_persistent_and_reversible_without_editing_the_document
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn a_2d_edit_preserves_full_models_orbitals_and_reaction_paths_on_save() {
+    use reshiki::document::{Document, Point, View};
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/io/tests/fixtures/orbital-scene");
+    for name in ["butadiene.rsk", "diels-alder-ts.rsk", "claisen-path.rsk"] {
+        let bytes = std::fs::read(fixtures.join(name)).unwrap();
+        let original = Document::from_native_file(&bytes).unwrap();
+        assert!(!original.models.is_empty());
+        assert!(original.science.results.iter().any(|r| r.keep_full));
+        // OrbitalCache compares shared pointers. Compare the actual payload across loads.
+        let science = serde_json::to_value(&original.science).unwrap();
+        let mut app = app();
+        let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+        let opened = crate::app::files::prepare_contents(name.into(), Ok(bytes)).await;
+        let _ = app.file_prepared(opened);
+        app.tab.busy = false;
+        assert!(app.drawing_focus());
+        assert_eq!(app.tab.doc.models, original.models, "{name}");
+        assert!(
+            serde_json::to_value(&app.tab.doc.science).unwrap() == science,
+            "{name} changed on open"
+        );
+
+        // Changing an unrelated 2D molecule must not invalidate the stored calculation.
+        let before = app.tab.doc.clone();
+        let added = app.tab.doc.add_atom("F", Point::new(800., 0.));
+        app.changed(before);
+        let snapshot = app.tab.xtb.orbitals.save_snapshot(app.tab.doc.clone());
+        let saved = snapshot
+            .file_json_with_view(Some(View {
+                center: app.tab.camera.center,
+                zoom: app.tab.camera.zoom,
+            }))
+            .unwrap();
+        let reopened = Document::from_native_file(&saved).unwrap();
+        assert_eq!(reopened.atom(added).unwrap().element, "F");
+        assert_eq!(reopened.models, original.models, "{name}");
+        assert!(
+            serde_json::to_value(&reopened.science).unwrap() == science,
+            "{name} changed on save"
+        );
+
+        let _ = app.update(Message::Undo);
+        assert!(app.tab.doc.atom(added).is_none());
+        assert!(
+            serde_json::to_value(&app.tab.doc.science).unwrap() == science,
+            "{name} changed on undo"
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
     for action in [
@@ -1693,7 +2157,7 @@ fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
             assert!(!app.settings.mlip.probing_hardware);
         }
         let _ = app.settings_action(action);
-        assert!(app.settings.mlip.probing_hardware);
+        assert_eq!(app.settings.mlip.probing_hardware, !crate::branding::LITE);
     }
     let mut app = app();
     let _ = app.settings_action(Action::Open(Some(Section::Drawing)));
@@ -1702,6 +2166,19 @@ fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
         assert!(!app.settings.mlip.probing_hardware, "{query}");
     }
     let _ = app.settings_action(Action::Query("gpu".into()));
+    if LITE {
+        assert!(!app.settings.mlip.probing_hardware);
+        assert!(
+            app.settings_groups(Section::Calculations)
+                .into_iter()
+                .all(|(title, items)| {
+                    items
+                        .iter()
+                        .all(|item| !found(&["gpu".into()], Section::Calculations, title, item))
+                })
+        );
+        return;
+    }
     let _ = app.settings_action(Action::Mlip(crate::app::mlip::Action::HardwareDetected(
         "CPU (faer)".into(),
     )));
@@ -1733,15 +2210,25 @@ fn model_3d_method_updates_searches_and_restores_in_calculations() {
     assert_eq!(app.appearance.model_3d_method, Model3dMethod::Auto);
     assert!(app.at_defaults(Section::Calculations));
 
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+    assert_eq!(
+        Model3dMethod::ALL,
+        [Model3dMethod::Auto, Model3dMethod::Uff]
+    );
     for method in Model3dMethod::ALL {
         let _ = app.update(Message::Settings(Action::Model3dMethod(method)));
         assert_eq!(app.appearance.model_3d_method, method);
+        let saved = serde_json::to_vec(&app.appearance).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Settings>(&saved)
+                .unwrap()
+                .model_3d_method,
+            method
+        );
         assert!(!app.error, "{}", app.status);
     }
 
-    let _ = app.update(Message::Settings(Action::Model3dMethod(
-        Model3dMethod::Gfn2Xtb,
-    )));
+    let _ = app.update(Message::Settings(Action::Model3dMethod(Model3dMethod::Uff)));
     assert!(!app.at_defaults(Section::Calculations));
 
     let found_names: Vec<_> = app
@@ -1766,4 +2253,565 @@ fn model_3d_method_updates_searches_and_restores_in_calculations() {
     let _ = app.update(Message::Settings(Action::Restore(Section::Calculations)));
     assert_eq!(app.appearance.model_3d_method, Model3dMethod::Auto);
     assert!(app.at_defaults(Section::Calculations));
+}
+
+#[test]
+fn agents_section_is_platform_gated_searchable_clear_and_never_persisted() {
+    let mut app = app();
+    assert_eq!(
+        Section::Agents.shown(),
+        !LITE && cfg!(any(windows, target_os = "macos", target_os = "linux"))
+    );
+
+    #[cfg(any(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        feature = "desktop-lite"
+    ))]
+    {
+        assert!(app.settings_groups(Section::Agents).is_empty());
+        let _ = app.update(Message::Settings(Action::Open(Some(Section::Agents))));
+        assert_ne!(app.settings.section, Section::Agents);
+        let _ = app.update(Message::Settings(Action::Section(Section::Agents)));
+        assert_ne!(app.settings.section, Section::Agents);
+    }
+
+    #[cfg(all(
+        any(windows, target_os = "macos", target_os = "linux"),
+        not(feature = "desktop-lite")
+    ))]
+    {
+        // Reachable without Codex or any named model loaded.
+        assert!(app.assistant_choices().models.is_empty());
+        let _ = app.update(Message::Settings(Action::Open(Some(Section::Agents))));
+        assert_eq!(app.settings.section, Section::Agents);
+        assert!(!app.agent_connections_enabled());
+        assert!(app.at_defaults(Section::Agents));
+
+        let groups = app.settings_groups(Section::Agents);
+        assert_eq!(groups.len(), 1);
+        let (title, items) = &groups[0];
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.name, "Allow agent connections");
+        assert!(item.detail.contains("request access to this window"));
+        assert!(item.detail.contains("this session"));
+        assert!(item.detail.contains("approval"));
+        assert!(item.detail.contains("disconnects"));
+        for text in [Section::Agents.summary(), item.name, item.detail.as_ref()] {
+            let lower = text.to_lowercase();
+            assert!(!lower.contains("codex"), "{text}");
+            assert!(!lower.contains("gpt"), "{text}");
+        }
+        for query in [
+            "agent",
+            "agents",
+            "attach",
+            "mcp",
+            "connections",
+            "disconnect",
+        ] {
+            assert!(
+                found(&[query.into()], Section::Agents, *title, item),
+                "query `{query}` did not match Agents setting"
+            );
+        }
+
+        drop(groups);
+        // Session-only: restoring defaults leaves appearance and status untouched,
+        // and no agent grant is written to Settings JSON.
+        let before_settings = serde_json::to_string(&app.appearance).unwrap();
+        let before_status = app.status.clone();
+        let _ = app.update(Message::Settings(Action::Restore(Section::Agents)));
+        assert_eq!(
+            serde_json::to_string(&app.appearance).unwrap(),
+            before_settings
+        );
+        assert_eq!(app.status, before_status);
+
+        // Listener startup failures surface inline in the Agents section and clear on retry.
+        assert_eq!(app.section_error(Section::Agents), None);
+        crate::app::agent::START_FAILS.with(|fails| fails.set(true));
+        let _ = app.update(Message::Agent(crate::app::agent::Action::AllowConnections(
+            true,
+        )));
+        assert!(
+            app.section_error(Section::Agents)
+                .is_some_and(|message| message.contains("refused")),
+            "{:?}",
+            app.section_error(Section::Agents)
+        );
+        let _ = app.update(Message::Agent(crate::app::agent::Action::AllowConnections(
+            true,
+        )));
+        assert_eq!(app.section_error(Section::Agents), None);
+        assert!(!crate::attach::enabled(), "tests never open a real socket");
+    }
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn agents_switch_is_accessible_toggles_allow_connections_and_fits_narrow_widths() {
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::widget::operation;
+
+    let activate_message = |ui: &mut Ui, app: &App, id: &str| {
+        let mut activate = reshiki::accessibility::Activate::<Message>::new(id);
+        ui.operate(app, &mut operation::black_box(&mut activate));
+        activate.message().cloned()
+    };
+
+    for size in [reshiki::MIN_DESKTOP_SIZE, Size::new(700., 640.)] {
+        let mut app = app();
+        let mut ui = Ui::new(size, false).await;
+        let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));
+
+        let nav = ui
+            .semantics(&app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == "settings-section-agents")
+            .expect("Agents nav button");
+        assert_eq!(nav.name, "Agents");
+        assert!(nav.enabled);
+        let nav_visible = nav.visible_bounds.expect("Agents nav button visible");
+        assert!(nav_visible.width > 0. && nav_visible.height > 0.);
+        assert!(nav.bounds.x >= 0. && nav.bounds.x + nav.bounds.width <= size.width);
+        assert!(nav.bounds.y >= 0. && nav.bounds.y + nav.bounds.height <= size.height);
+
+        ui.activate(&mut app, "settings-section-agents");
+        assert_eq!(app.settings.section, Section::Agents);
+
+        let nodes = ui.semantics(&app).nodes;
+        assert!(
+            !nodes
+                .iter()
+                .any(|node| node.id == "settings-restore-agents"),
+            "session-only switch has no Restore defaults button"
+        );
+        let switch = nodes
+            .into_iter()
+            .find(|node| node.id == "settings-agent-connections")
+            .expect("Allow agent connections checkbox");
+        assert_eq!(switch.name, "Allow agent connections");
+        assert!(switch.enabled);
+        assert_eq!(switch.checked, Some(false));
+        let visible = switch.visible_bounds.expect("switch visible");
+        assert!(visible.width > 0. && visible.height > 0.);
+        assert!(switch.bounds.x >= 0. && switch.bounds.x + switch.bounds.width <= size.width);
+        assert!(switch.bounds.y >= 0. && switch.bounds.y + switch.bounds.height <= size.height);
+        assert!(matches!(
+            activate_message(&mut ui, &app, "settings-agent-connections"),
+            Some(Message::Agent(crate::app::agent::Action::AllowConnections(
+                true
+            )))
+        ));
+
+        // Simulate the enabled session state without opening a real socket.
+        app.settings.agent_connections_override = Some(true);
+        let switch = ui
+            .semantics(&app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == "settings-agent-connections")
+            .expect("Allow agent connections checkbox when enabled");
+        assert!(switch.enabled);
+        assert_eq!(switch.checked, Some(true));
+        assert!(matches!(
+            activate_message(&mut ui, &app, "settings-agent-connections"),
+            Some(Message::Agent(crate::app::agent::Action::AllowConnections(
+                false
+            )))
+        ));
+
+        // Activating in test mode exercises App::update without opening a real socket.
+        app.settings.agent_connections_override = None;
+        ui.activate(&mut app, "settings-agent-connections");
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.status, "Agents can connect");
+        assert!(!crate::attach::enabled(), "tests never open a real socket");
+    }
+}
+
+#[test]
+fn settings_footer_distinguishes_saved_agents_only_and_mixed_search_results() {
+    assert_eq!(
+        settings_footer(false, Section::Appearance, false, false),
+        SAVED_FOOTER
+    );
+    assert_eq!(
+        settings_footer(false, Section::Agents, false, false),
+        AGENTS_SESSION_NOTE
+    );
+    assert_eq!(
+        settings_footer(true, Section::Appearance, true, false),
+        SAVED_FOOTER
+    );
+    assert_eq!(
+        settings_footer(true, Section::Appearance, false, false),
+        SAVED_FOOTER
+    );
+    assert_eq!(
+        settings_footer(true, Section::Appearance, false, true),
+        AGENTS_SESSION_NOTE
+    );
+    assert_eq!(
+        settings_footer(true, Section::Appearance, true, true),
+        MIXED_SEARCH_FOOTER
+    );
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn agents_search_and_section_never_claim_saved_automatically() {
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::widget::{Id, Operation};
+
+    let visible_texts = |ui: &mut Ui, app: &App| {
+        struct Texts(Vec<String>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+                self.0.push(text.into());
+            }
+        }
+        let mut texts = Texts(Vec::new());
+        ui.operate(app, &mut texts);
+        texts.0
+    };
+
+    let mut app = app();
+    let mut ui = Ui::new(Size::new(1280., 820.), false).await;
+
+    // Agents section shows session-only copy, never "Saved automatically.".
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Agents))));
+    let agents_texts = visible_texts(&mut ui, &app);
+    assert!(agents_texts.iter().any(|t| t == AGENTS_SESSION_NOTE));
+    assert!(!agents_texts.iter().any(|t| t == SAVED_FOOTER));
+
+    // Searching "MCP" from another section matches only Agents and does not say "Saved automatically.".
+    let _ = app.update(Message::Settings(Action::Section(Section::Appearance)));
+    let _ = app.update(Message::Settings(Action::Query("MCP".into())));
+    let mcp_texts = visible_texts(&mut ui, &app);
+    assert!(mcp_texts.iter().any(|t| t == "Allow agent connections"));
+    assert!(mcp_texts.iter().any(|t| t == AGENTS_SESSION_NOTE));
+    assert!(!mcp_texts.iter().any(|t| t == SAVED_FOOTER));
+
+    // Mixed search ("connect" matches both Assistant and Agents) keeps session-only status explicit
+    // on both the Agents section heading and the footer.
+    let _ = app.update(Message::Settings(Action::Query("connect".into())));
+    let mixed_texts = visible_texts(&mut ui, &app);
+    assert!(mixed_texts.iter().any(|t| t == "Model"));
+    assert!(mixed_texts.iter().any(|t| t == "Allow agent connections"));
+    assert!(mixed_texts.iter().any(|t| t == AGENTS_SESSION_NOTE));
+    assert!(mixed_texts.iter().any(|t| t == MIXED_SEARCH_FOOTER));
+    assert!(!mixed_texts.iter().any(|t| t == SAVED_FOOTER));
+
+    // Saved-only search keeps the standard "Saved automatically." footer.
+    let _ = app.update(Message::Settings(Action::Query("background".into())));
+    let saved_texts = visible_texts(&mut ui, &app);
+    assert!(saved_texts.iter().any(|t| t == SAVED_FOOTER));
+    assert!(!saved_texts.iter().any(|t| t == AGENTS_SESSION_NOTE));
+    assert!(!saved_texts.iter().any(|t| t == MIXED_SEARCH_FOOTER));
+}
+
+/// Codex stays the default; Local shows its address and Test connection,
+/// hides Codex-only rows, and typing an address connects to nothing.
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+#[tokio::test]
+async fn assistant_provider_switches_rows_without_connecting_while_typing() {
+    use super::super::assistant::Action as Assistant;
+    use super::super::drawing_polish_qa::Ui;
+    let mut app = app();
+    open(&mut app, Section::Assistant);
+    let mut ui = Ui::new(Size::new(1280., 820.), false).await;
+    let find = |ui: &mut Ui, app: &App, id: &str| {
+        ui.semantics(app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == id)
+    };
+    let codex = find(&mut ui, &app, "settings-assistant-provider-codex").expect("Codex");
+    assert_eq!(codex.checked, Some(true));
+    assert!(find(&mut ui, &app, "settings-assistant-local-url").is_none());
+    assert!(find(&mut ui, &app, "settings-auto-apply-review-first").is_some());
+
+    let _ = app.update(Message::Assistant(Assistant::Local(true)));
+    let _ = app.update(Message::Assistant(Assistant::LocalUrl(
+        "http://127.0.0.1:1234/v1".into(),
+    )));
+    assert!(!app.assistant.busy, "typing must not start a connection");
+    let local = find(&mut ui, &app, "settings-assistant-provider-local-server").expect("Local");
+    assert_eq!(local.checked, Some(true));
+    assert!(find(&mut ui, &app, "settings-assistant-local-url").is_some());
+    assert!(find(&mut ui, &app, "settings-assistant-test").is_some_and(|n| n.enabled));
+    assert!(find(&mut ui, &app, "settings-auto-apply-review-first").is_none());
+    assert!(
+        !ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id.starts_with("settings-effort"))
+    );
+
+    app.assistant.busy = true;
+    assert!(find(&mut ui, &app, "settings-assistant-test").is_some_and(|n| !n.enabled));
+    assert!(find(&mut ui, &app, "settings-assistant-provider-codex").is_some_and(|n| !n.enabled));
+}
+
+/// Test connection reports failure and success inside Settings, as visible
+/// text and as the button's accessible value.
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+#[tokio::test]
+async fn local_test_connection_shows_its_result_in_settings() {
+    use super::super::assistant::Action as Assistant;
+    use iced::advanced::renderer::Headless;
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let mut app = app();
+    open(&mut app, Section::Assistant);
+    let _ = app.update(Message::Assistant(Assistant::Local(true)));
+    let _ = app.update(Message::Assistant(Assistant::Connect));
+    let failure = "Could not reach the local server. Check the server and URL.";
+    let serial = app.assistant.request_serial();
+    let _ = app.update(Message::Assistant(Assistant::LocalConnected(
+        serial,
+        Err(failure.into()),
+    )));
+    assert_eq!(
+        app.assistant_choices().local_connection,
+        Some((failure, true))
+    );
+    let (texts, nodes) = rendered(&app, &mut renderer);
+    assert!(texts.iter().any(|text| text == failure), "{texts:?}");
+    let test = nodes
+        .iter()
+        .find(|node| node.id == "settings-assistant-test")
+        .expect("Test connection");
+    assert!(test.enabled);
+    assert_eq!(test.value.as_deref(), Some(failure));
+
+    let _ = app.update(Message::Assistant(Assistant::Connect));
+    let serial = app.assistant.request_serial();
+    let _ = app.update(Message::Assistant(Assistant::LocalConnected(
+        serial,
+        Ok(reshiki::assistant::codex::Account {
+            connected: true,
+            models: Vec::new(),
+        }),
+    )));
+    let success = "Connected to local server";
+    assert_eq!(
+        app.assistant_choices().local_connection,
+        Some((success, false))
+    );
+    let (texts, nodes) = rendered(&app, &mut renderer);
+    assert!(texts.iter().any(|text| text == success), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == failure));
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node.id == "settings-assistant-test"
+                && node.value.as_deref() == Some(success))
+    );
+}
+
+#[test]
+fn dative_bonds_setting_defaults_persists_searches_and_restores() {
+    use reshiki::document::Point;
+
+    let legacy: Settings = serde_json::from_str(r#"{"mode":"dark","smart_guides":false}"#).unwrap();
+    assert!(!legacy.dative_arrows);
+    assert!(!legacy.smart_guides);
+
+    let mut app = app();
+    assert!(!app.appearance.dative_arrows);
+    assert!(app.at_defaults(Section::Drawing));
+
+    let donor = app.tab.doc.add_atom("O", Point::default());
+    let metal = app.tab.doc.add_atom("Fe", Point::new(50., 0.));
+    app.tab.doc.atom_mut(donor).unwrap().charge = -1;
+    app.tab.doc.atom_mut(donor).unwrap().display.hide_charge = true;
+    app.tab.doc.atom_mut(metal).unwrap().charge = 3;
+    app.tab.doc.atom_mut(metal).unwrap().display.hide_charge = true;
+    app.tab.doc.add_bond(donor, metal, 5, "plain");
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+
+    // Opening Settings and changing the default must not edit the drawing.
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Drawing))));
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+
+    let _ = app.update(Message::Settings(Action::DativeArrows(true)));
+    assert!(app.appearance.dative_arrows);
+    assert!(!app.at_defaults(Section::Drawing));
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.revision, revision);
+    assert!(!app.tab.history.can_undo());
+
+    let saved = serde_json::to_vec(&app.appearance).unwrap();
+    assert!(
+        serde_json::from_slice::<Settings>(&saved)
+            .unwrap()
+            .dative_arrows
+    );
+
+    for query in [
+        "dative",
+        "dative bonds",
+        "solid line",
+        "arrow",
+        "coordination",
+        "smiles",
+    ] {
+        let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        let matches = app
+            .settings_groups(Section::Drawing)
+            .into_iter()
+            .any(|(title, items)| {
+                items.iter().any(|item| {
+                    item.name == "Dative bonds" && found(&words, Section::Drawing, title, item)
+                })
+            });
+        assert!(matches, "query {query} missed Dative bonds");
+    }
+
+    let _ = app.update(Message::Settings(Action::Restore(Section::Drawing)));
+    assert!(!app.appearance.dative_arrows);
+    assert!(app.at_defaults(Section::Drawing));
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[test]
+fn apply_dative_style_updates_only_ordinary_visible_dative_bonds_with_undo() {
+    use reshiki::document::Point;
+    use reshiki::models3d::{Display, Model3d, Placed};
+
+    let mut app = app();
+    let doc = &mut app.tab.doc;
+
+    // Complex with ordinary plain, ordinary solid, dashed, projected, and covalent bonds.
+    let metal = doc.add_atom("Fe", Point::new(0., 0.));
+    doc.atom_mut(metal).unwrap().charge = 3;
+    doc.atom_mut(metal).unwrap().display.hide_charge = true;
+    let o_plain = doc.add_atom("O", Point::new(-50., 0.));
+    doc.atom_mut(o_plain).unwrap().charge = -1;
+    doc.atom_mut(o_plain).unwrap().display.hide_charge = true;
+    let o_solid = doc.add_atom("O", Point::new(50., 0.));
+    let o_dashed = doc.add_atom("O", Point::new(0., -50.));
+    let o_proj = doc.add_atom("O", Point::new(0., 50.));
+    let c_cov = doc.add_atom("C", Point::new(-92., 0.));
+    doc.add_bond(o_plain, metal, 5, "plain");
+    let custom_color = reshiki::palette::Color::Custom([32, 80, 145]);
+    let custom_highlight = Some(reshiki::palette::Color::Custom([250, 220, 80]));
+    {
+        let bond = doc
+            .bonds
+            .iter_mut()
+            .find(|b| b.a == o_plain && b.b == metal)
+            .unwrap();
+        bond.color = custom_color;
+        bond.highlight = custom_highlight;
+    }
+    doc.add_bond(o_solid, metal, 5, "solid");
+    doc.add_bond(o_dashed, metal, 5, "dashed");
+    doc.add_bond(o_proj, metal, 5, "wedge");
+    doc.bonds
+        .iter_mut()
+        .find(|b| b.a == o_proj && b.b == metal)
+        .unwrap()
+        .projection = true;
+    doc.add_bond(c_cov, o_plain, 1, "plain");
+
+    // Grouped η⁵-Cp ring (five plain dative contacts painted as one centre line).
+    crate::canvas::add_cp_ring(doc, Point::new(260., 0.));
+    assert_eq!(reshiki::scene::contact_starts(doc).len(), 5);
+
+    // Multi-centre attachment contacts (plain and solid must stay untouched).
+    let attach_a = doc.add_atom("C", Point::new(560., 0.));
+    let attach_b = doc.add_atom("C", Point::new(602., 0.));
+    doc.add_bond(attach_a, attach_b, 2, "plain");
+    let attach_center = reshiki::attachments::add(
+        doc,
+        &[attach_a, attach_b],
+        reshiki::attachments::Kind::MultiCenter,
+    )
+    .unwrap();
+    let attach_metal = doc.add_atom("Pd", Point::new(581., 50.));
+    doc.add_bond(attach_center, attach_metal, 5, "plain");
+    let attach_metal_solid = doc.add_atom("Pt", Point::new(581., -50.));
+    doc.add_bond(attach_center, attach_metal_solid, 5, "solid");
+
+    // Hidden dative bond (atoms shown only as a 3D model).
+    let h_donor = doc.add_atom("N", Point::new(420., 0.));
+    let h_metal = doc.add_atom("Co", Point::new(470., 0.));
+    doc.add_bond(h_donor, h_metal, 5, "plain");
+    let mut model = Model3d::new(
+        doc,
+        vec![
+            Placed {
+                id: h_donor,
+                xyz: [0., 0., 0.],
+            },
+            Placed {
+                id: h_metal,
+                xyz: [2., 0., 0.],
+            },
+        ],
+        vec![],
+        Default::default(),
+    );
+    model.display = Display::ThreeD;
+    doc.models.push(model);
+
+    // Comparing every bond also checks colors, highlights, projections, grouped
+    // contacts, attachment bonds, and bonds hidden behind the model.
+    let original = app.tab.doc.clone();
+    let expected = |display: &str| {
+        let mut bonds = original.bonds.clone();
+        for donor in [o_plain, o_solid] {
+            let i = original.bond_position(donor, metal).unwrap();
+            bonds[i].display = display.into();
+        }
+        bonds
+    };
+    assert_eq!(ordinary_dative_bonds(&app.tab.doc, false).len(), 1);
+    let _ = app.update(Message::Settings(Action::ApplyDativeStyle));
+    assert_eq!(app.tab.doc.bonds, expected("solid"));
+    assert!(app.tab.doc.atom(metal).unwrap().display.hide_charge);
+    assert!(app.tab.doc.atom(o_plain).unwrap().display.hide_charge);
+    assert!(app.tab.history.can_undo());
+
+    // Applying again when nothing differs is a no-op.
+    let after_solid = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    let _ = app.update(Message::Settings(Action::ApplyDativeStyle));
+    assert_eq!(app.tab.doc, after_solid);
+    assert_eq!(app.tab.revision, revision);
+
+    // Undo / Redo round-trip cleanly.
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, original);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, after_solid);
+
+    // Switching to Arrow leaves the drawing alone until Apply to drawing is clicked.
+    let _ = app.update(Message::Settings(Action::DativeArrows(true)));
+    assert_eq!(app.tab.doc, after_solid);
+    assert_eq!(ordinary_dative_bonds(&app.tab.doc, true).len(), 2);
+
+    let _ = app.update(Message::Settings(Action::ApplyDativeStyle));
+    assert_eq!(app.tab.doc.bonds, expected("plain"));
+    assert!(app.tab.doc.atom(metal).unwrap().display.hide_charge);
+    assert!(app.tab.doc.atom(o_plain).unwrap().display.hide_charge);
+
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, after_solid);
 }

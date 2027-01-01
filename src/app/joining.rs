@@ -160,18 +160,21 @@ impl App {
     /// Shared by the context row, its overflow menu and the selection menu.
     pub(super) fn selected_join_commands(&self) -> [super::workspace::RowCommand; 2] {
         use super::{shortcuts, workspace::RowCommand};
-        let atoms = self.tab.selected.iter().all(|id| {
-            self.tab.doc.atom(*id).is_some_and(|a| {
-                a.centroid.is_empty()
-                    && a.attachment.is_none()
-                    && !self
-                        .tab
-                        .doc
-                        .abbreviations
-                        .iter()
-                        .any(|group| group.members.contains(id))
-            })
-        });
+        let doc = &self.tab.doc;
+        let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        let atoms = selected.len() >= 2
+            && doc
+                .atoms
+                .iter()
+                .filter(|a| {
+                    selected.contains(&a.id) && a.centroid.is_empty() && a.attachment.is_none()
+                })
+                .count()
+                == self.tab.selected.len()
+            && !doc
+                .abbreviations
+                .iter()
+                .any(|group| group.members.iter().any(|id| selected.contains(id)));
         let active = self.tab.joining.is_none();
         [
             RowCommand {
@@ -193,11 +196,7 @@ impl App {
     /// overflow menu and the selection menu.
     pub(super) fn selected_attach_commands(&self) -> [super::workspace::RowCommand; 2] {
         use super::workspace::RowCommand;
-        let atoms = self
-            .tab
-            .selected
-            .iter()
-            .any(|id| self.tab.doc.atom(*id).is_some());
+        let atoms = self.selection_has_atoms();
         [
             RowCommand {
                 label: "Move & attach…",
@@ -220,9 +219,48 @@ impl App {
         if reshiki::generic::touches(&self.tab.doc, &self.tab.selected) {
             return Err(reshiki::generic::JOIN_NOTICE.into());
         }
+        let center = self.selected_atom_label_center(
+            &self.tab.selected,
+            "Select at least three distinct atoms to merge.",
+        )?;
+        reshiki::joining::merge_atoms_at(&self.tab.doc, &self.tab.selected, center)
+    }
+
+    /// Merge two atoms in the same fragment in place. When one atom is a
+    /// degree-1 terminal stub and the other has degree >= 2, keep the anchored
+    /// vertex in place so rings and junctions stay undistorted; otherwise place
+    /// the merged atom at the selected labels' bounds center.
+    pub(super) fn merge_selected_pair(
+        &self,
+        source: u64,
+        target: u64,
+    ) -> Result<(Document, Vec<u64>), String> {
+        let pair = [source, target];
+        if reshiki::generic::touches(&self.tab.doc, &pair) {
+            return Err(reshiki::generic::JOIN_NOTICE.into());
+        }
+        let degree = |id| {
+            self.tab
+                .doc
+                .bonds
+                .iter()
+                .filter(|b| b.a == id || b.b == id)
+                .count()
+        };
+        let deg_source = degree(source);
+        let deg_target = degree(target);
+        if (deg_source == 1 && deg_target >= 2) || (deg_target == 1 && deg_source >= 2) {
+            return reshiki::joining::merge_atom_pair(&self.tab.doc, source, target);
+        }
+        let center =
+            self.selected_atom_label_center(&pair, "Select two distinct atoms to join.")?;
+        reshiki::joining::merge_atom_pair_at(&self.tab.doc, source, target, center)
+    }
+
+    fn selected_atom_label_center(&self, ids: &[u64], empty: &str) -> Result<Point, String> {
         let drawn = self.tab.doc.abbreviation_render_copy();
         let mut bounds: Option<(Point, Point)> = None;
-        for id in &self.tab.selected {
+        for id in ids {
             let atom = self
                 .tab
                 .doc
@@ -237,12 +275,11 @@ impl App {
                 )
             }));
         }
-        let (lo, hi) = bounds.ok_or("Select at least three distinct atoms to merge.")?;
-        let center = Point::new(
+        let (lo, hi) = bounds.ok_or(empty)?;
+        Ok(Point::new(
             ((f64::from(lo.x) + f64::from(hi.x)) / 2.) as f32,
             ((f64::from(lo.y) + f64::from(hi.y)) / 2.) as f32,
-        );
-        reshiki::joining::merge_atoms_at(&self.tab.doc, &self.tab.selected, center)
+        ))
     }
 
     pub(super) fn cancel_join(&mut self) {
@@ -277,7 +314,8 @@ impl App {
                     Connection::Connect
                 };
                 match Prepared::with_mode(&self.tab.doc, &self.tab.selected, mode) {
-                    Ok(prepared) => {
+                    Ok(mut prepared) => {
+                        prepared.dative_arrows = self.appearance.dative_arrows;
                         let selected_donor = (mode == Connection::Coordinate)
                             .then(|| {
                                 self.tab.selected.iter().copied().find(|id| {
@@ -359,7 +397,10 @@ impl App {
                             &state.prepared.moving,
                             mode,
                         ) {
-                            Ok(prepared) => state.prepared = prepared,
+                            Ok(mut prepared) => {
+                                prepared.dative_arrows = state.prepared.dative_arrows;
+                                state.prepared = prepared;
+                            }
                             Err(error) => {
                                 self.status = error;
                                 self.error = true;

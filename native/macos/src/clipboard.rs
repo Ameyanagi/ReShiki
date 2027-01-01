@@ -2,7 +2,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
-use objc2_foundation::{NSArray, NSData, NSString};
+use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -50,6 +50,8 @@ struct Representation {
 struct Request {
     operation: String,
     #[serde(default)]
+    item: usize,
+    #[serde(default)]
     representations: Vec<Representation>,
     #[serde(default)]
     formats: Vec<String>,
@@ -64,17 +66,19 @@ struct Request {
 #[derive(Serialize)]
 struct Response {
     representations: Vec<Representation>,
+    item_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     generation: Option<String>,
 }
 
 #[cfg(test)]
 fn read(board: &NSPasteboard, image_only: bool) -> Result<Vec<Representation>, String> {
-    Ok(read_requested(board, image_only, &[], &[], None)?.representations)
+    Ok(read_requested(board, 0, image_only, &[], &[], None)?.representations)
 }
 
 fn read_requested(
     board: &NSPasteboard,
+    index: usize,
     image_only: bool,
     formats: &[String],
     skip_sources: &[String],
@@ -85,7 +89,7 @@ fn read_requested(
     read_generation(
         generation,
         || board.changeCount().to_string(),
-        || read_item(board, image_only, formats, skip_sources),
+        || read_item(board, index, image_only, formats, skip_sources),
     )
 }
 
@@ -93,7 +97,7 @@ fn read_requested(
 fn read_generation(
     expected: Option<&str>,
     mut generation: impl FnMut() -> String,
-    read: impl FnOnce() -> Result<Vec<Representation>, String>,
+    read: impl FnOnce() -> Result<(usize, Vec<Representation>), String>,
 ) -> Result<Response, String> {
     priority::validate_generation(expected)?;
     let initial = generation();
@@ -104,26 +108,33 @@ fn read_generation(
     if generation() != initial {
         return Err(priority::CLIPBOARD_CHANGED.into());
     }
+    let (item_count, representations) = result?;
     Ok(Response {
-        representations: result?,
+        representations,
+        item_count,
         generation: Some(initial),
     })
 }
 
 fn read_item(
     board: &NSPasteboard,
+    index: usize,
     image_only: bool,
     formats: &[String],
     skip_sources: &[String],
-) -> Result<Vec<Representation>, String> {
-    let Some(item) = board
-        .pasteboardItems()
-        .and_then(|items| items.firstObject())
-    else {
-        return Ok(Vec::new());
+) -> Result<(usize, Vec<Representation>), String> {
+    let Some(items) = board.pasteboardItems() else {
+        return Ok((0, Vec::new()));
     };
+    // Count all items in this snapshot, including unsupported ones. Only
+    // the requested item may supply types or resolve promised data.
+    let item_count = items.len();
+    if index >= item_count {
+        return Ok((item_count, Vec::new()));
+    }
+    let item = items.objectAtIndex(index);
     let available = item.types();
-    read_next(
+    let representations = read_next(
         formats,
         skip_sources,
         image_only,
@@ -135,9 +146,25 @@ fn read_item(
             if data.len() > LIMIT {
                 return Err("Clipboard data exceeds the 64 MB limit".into());
             }
-            Ok(data.to_vec())
+            let bytes = data.to_vec();
+            // Finder can supply a file ID instead of the filename the importer
+            // needs. Foundation also recognizes IDs on remote hosts, so only
+            // resolve references with an explicitly local URL prefix.
+            if name == "public.file-url"
+                && (bytes.starts_with(b"file:///") || bytes.starts_with(b"file://localhost/"))
+            {
+                let url = NSURL::URLWithDataRepresentation_relativeToURL(&data, None);
+                if url.isFileReferenceURL() {
+                    let path = url
+                        .filePathURL()
+                        .ok_or("Could not locate the copied file")?;
+                    return Ok(path.dataRepresentation().to_vec());
+                }
+            }
+            Ok(bytes)
         },
-    )
+    )?;
+    Ok((item_count, representations))
 }
 
 fn read_next(
@@ -228,7 +255,8 @@ pub fn execute(input: &[u8]) -> Result<Vec<u8>, String> {
     priority::validate_skip_sources(&request.skip_sources)?;
     priority::validate_generation(request.generation.as_deref())?;
     if request.operation == "write"
-        && (!request.formats.is_empty()
+        && (request.item != 0
+            || !request.formats.is_empty()
             || request.skip_embedded
             || !request.skip_sources.is_empty()
             || request.generation.is_some())
@@ -242,6 +270,7 @@ pub fn execute(input: &[u8]) -> Result<Vec<u8>, String> {
     let response = match request.operation.as_str() {
         "read" | "read_picture" => read_requested(
             &board,
+            request.item,
             request.operation == "read_picture",
             &request.formats,
             &request.skip_sources,
@@ -251,6 +280,7 @@ pub fn execute(input: &[u8]) -> Result<Vec<u8>, String> {
             write(&board, &request.representations)?;
             Response {
                 representations: Vec::new(),
+                item_count: 1,
                 generation: None,
             }
         }

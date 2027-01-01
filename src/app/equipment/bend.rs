@@ -239,6 +239,16 @@ impl App {
         self.current_tube_bend().is_some()
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::app) fn tube_bend_edited(&self) -> bool {
+        // Incomplete input and a radius prepared for the next drag have no preview.
+        self.current_tube_bend().is_some_and(|state| {
+            state.candidate.is_some()
+                || state.angle != angle_text(state.model.default_angle_deg())
+                || state.radius != state.model.default_radius_mm().to_string()
+        })
+    }
+
     pub(in crate::app) fn tube_bend_preview(&self) -> Option<&Document> {
         self.current_tube_bend()?
             .candidate

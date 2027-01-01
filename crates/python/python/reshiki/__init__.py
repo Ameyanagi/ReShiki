@@ -34,6 +34,7 @@ from typing import (
 
 from . import _native
 from ._errors import ReShikiError
+from .paths import PathResult, calculate_scheme, path_orbitals, ts
 
 if TYPE_CHECKING:
     from . import excel as excel
@@ -52,6 +53,10 @@ __all__ = [
     "NmrShift",
     "NmrPrediction",
     "RenderResults",
+    "PathResult",
+    "ts",
+    "path_orbitals",
+    "calculate_scheme",
     "ReShikiError",
     "StructureWarning",
     "parse",
@@ -337,7 +342,9 @@ class Drawing:
     def from_smiles(cls: type[_D], smiles: str) -> _D:
         """Parse molecular or reaction SMILES explicitly."""
         data = _data(smiles)
-        format = "rsmi" if b">" in data else "smiles"
+        # Dative bonds (->) and CXSMILES labels can contain > inside a molecule.
+        core = data.partition(b"|")[0]
+        format = "rsmi" if b">" in core.replace(b"->", b"") else "smiles"
         return _from_constructor(cls, _native.parse(data, format))
 
     @classmethod
@@ -391,6 +398,7 @@ class Drawing:
         dpi: float | None = None,
         svg_text: _SvgText | None = None,
         text: _SvgText | None = None,
+        editable: bool = True,
         **overrides: Any,
     ) -> bytes | str:
         """Export this document; optional dimensions fit within a pixel box.
@@ -398,7 +406,8 @@ class Drawing:
         This is what the app's Export command, the MCP ``export`` tool and
         ``reshiki --cli convert`` make. SVG text is drawn as outlines;
         ``svg_text='live'`` keeps <text> elements (``text=`` is the older
-        spelling of the same option).
+        spelling of the same option). PNG, SVG and PDF include the editable
+        drawing up to 2 MB compressed. Use ``editable=False`` for publication.
         """
         name = _output_format(format)
         _size(width, height, dpi)
@@ -410,6 +419,7 @@ class Drawing:
             height,
             dpi,
             svg_text=_svg_text(svg_text, text),
+            editable=editable,
         )
         return result.decode("utf-8") if name in _TEXT_FORMATS else result
 
@@ -423,9 +433,12 @@ class Drawing:
         width: int | None = None,
         height: int | None = None,
         dpi: float | None = None,
+        editable: bool = True,
         **overrides: Any,
     ) -> bytes:
-        return self.render("png", style=style, width=width, height=height, dpi=dpi, **overrides)
+        return self.render(
+            "png", style=style, width=width, height=height, dpi=dpi, editable=editable, **overrides
+        )
 
     def svg(
         self,
@@ -436,6 +449,7 @@ class Drawing:
         dpi: float | None = None,
         svg_text: _SvgText | None = None,
         text: _SvgText | None = None,
+        editable: bool = True,
         **overrides: Any,
     ) -> str:
         """SVG text is drawn as outlines; svg_text='live' keeps <text> elements."""
@@ -447,6 +461,7 @@ class Drawing:
             dpi=dpi,
             svg_text=svg_text,
             text=text,
+            editable=editable,
             **overrides,
         )
 
@@ -457,9 +472,12 @@ class Drawing:
         width: int | None = None,
         height: int | None = None,
         dpi: float | None = None,
+        editable: bool = True,
         **overrides: Any,
     ) -> bytes:
-        return self.render("pdf", style=style, width=width, height=height, dpi=dpi, **overrides)
+        return self.render(
+            "pdf", style=style, width=width, height=height, dpi=dpi, editable=editable, **overrides
+        )
 
     def emf(self, **options: Any) -> bytes:
         return cast(bytes, self.render("emf", **options))
@@ -735,6 +753,7 @@ def render_many(
     dpi: float | None = None,
     svg_text: _SvgText | None = None,
     text: _SvgText | None = None,
+    editable: bool = True,
     **overrides: Any,
 ) -> RenderResults:
     """Render rows in parallel; bad rows are ``None`` unless ``errors='raise'``.
@@ -743,6 +762,7 @@ def render_many(
     Import warnings are collected in the result instead of emitted individually.
     Configuration errors (such as invalid dimensions or styles) always raise.
     SVG text is drawn as outlines; svg_text='live' keeps <text> elements.
+    Pass ``editable=False`` to omit drawings from PNG, SVG and PDF.
     """
     if errors not in {"none", "raise"}:
         raise ReShikiError("errors must be 'none' or 'raise'", "invalid_arguments")
@@ -767,7 +787,14 @@ def render_many(
             # Keep indexes stable without parsing invalid Python inputs natively.
             items.append((b"", "auto"))
     values, failures, messages = _native.render_many(
-        items, name, style_json, width, height, dpi, svg_text=_svg_text(svg_text, text)
+        items,
+        name,
+        style_json,
+        width,
+        height,
+        dpi,
+        svg_text=_svg_text(svg_text, text),
+        editable=editable,
     )
     merged = dict(failures)
     merged.update(early_errors)

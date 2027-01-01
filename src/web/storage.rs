@@ -56,6 +56,11 @@ thread_local! {
 /// in it. Without storage, as in some private windows, the app starts with
 /// none and its saves say that browser storage is unavailable.
 pub(super) async fn open() {
+    // The database, broadcast channel and recovery session belong to the
+    // page. A replacement editor uses the same live store and session lock.
+    if OPENED.with_borrow(Option::is_some) {
+        return;
+    }
     match load().await {
         // Added only once text needs them: a font added before the app starts
         // also becomes a fallback for the interface's own text.

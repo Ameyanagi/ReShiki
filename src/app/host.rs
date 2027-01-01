@@ -1,24 +1,68 @@
 //! Requests from the page that hosts the browser editor; see web.rs.
 use super::{App, Message};
-use crate::web::Request;
+use crate::web::{Reply, Request};
 use iced::Task;
 
 impl App {
     pub(super) fn host_request(&mut self, request: Request) -> Task<Message> {
         match request {
-            // Start the front tab over, dropping text drafts and previews
-            // that belong to the drawing it replaces.
-            Request::Load(doc, warnings) => {
-                self.reset_tab();
-                self.show_opened(*doc, None);
-                for warning in warnings {
-                    self.status.push_str(" · ");
-                    self.status.push_str(&warning);
+            // A load the page asked for answers once its drawing is in front,
+            // or refuses if a newer load, a switch, an edit or a close came first.
+            Request::Load {
+                doc,
+                warnings,
+                name,
+                ticket,
+            } => {
+                let loaded = match &ticket {
+                    None => self.host_load(*doc, warnings, name, None),
+                    Some(ticket) if !crate::web::latest_load(ticket.load) => {
+                        Err("A newer load replaced this one".into())
+                    }
+                    Some(ticket) if ticket.protect_unsaved => {
+                        self.host_load_protected(*doc, warnings, name, &ticket.front)
+                    }
+                    Some(ticket) => self.host_load(*doc, warnings, name, Some(&ticket.front)),
+                };
+                // Host requests skip the tail that starts a drawing's labels.
+                let task = if loaded.is_ok() {
+                    super::tagged(self.sync_drawing_follow_ups(false), self.tab.id)
+                } else {
+                    Task::none()
+                };
+                if let Some(ticket) = ticket {
+                    crate::web::reply(ticket.reply, loaded.map(|()| Reply::Done));
                 }
+                return task;
             }
-            // Include a text draft still being typed, as Save and Export do,
-            // without ending the edit.
-            Request::Snapshot(id) => crate::web::reply(id, self.inline_candidate()),
+            Request::Snapshot(id, tab) => {
+                let doc = self.host_snapshot(tab.as_deref());
+                crate::web::reply(id, doc.map(|doc| Reply::Doc(Box::new(doc))));
+            }
+            Request::MarkSaved {
+                reply,
+                tab,
+                revision,
+            } => {
+                let marked = self.host_mark_saved(tab.as_deref(), revision.as_deref());
+                crate::web::reply(reply, marked.map(|()| Reply::Done));
+            }
+            Request::Step { reply, .. } if self.read_only => {
+                crate::web::reply(reply, Err("The editor is read-only".into()));
+            }
+            // As the Undo and Redo buttons, through the same gates.
+            Request::Step { reply, redo } => {
+                let step = if redo { Message::Redo } else { Message::Undo };
+                let task = self.update(step);
+                crate::web::reply(reply, Ok(Reply::Done));
+                return task;
+            }
+            Request::Theme(dark) => self.host_theme(dark),
+            Request::Name(name) => self.host_name(Some(name)),
+            Request::Front(id) => crate::web::reply(id, Ok(Reply::Front(self.host_front()))),
+            Request::Documents(id) => {
+                crate::web::reply(id, Ok(Reply::Documents(self.host_documents())))
+            }
             Request::Close => return iced::exit(),
             // The canvas sees the new font when it draws after this update;
             // the interface's text is shaped again with it now.
@@ -34,10 +78,9 @@ impl App {
             // The import keeps the tab and drawing the files were dropped
             // on, whichever is in front once they are read.
             Request::Drop(files) => {
-                let (id, ticket) = (self.tab.id, self.import_ticket());
+                let (id, ticket) = (self.tab.id, self.begin_read());
                 let read = crate::web::read_files(files, self.drop_limit());
                 return Task::perform(read, move |files| {
-                    let files = files.map(super::files::browser_files);
                     let read = super::import::Action::Read(ticket, files);
                     Message::Tab(id, Box::new(Message::Imports(read)))
                 });
@@ -71,7 +114,9 @@ impl App {
         match key {
             "appearance.json" => {
                 self.appearance = crate::appearance::Settings::load();
+                self.sync_theme_preferences();
                 self.sync_ruler_unit();
+                self.reload_styles();
             }
             "abbreviations.json" => {
                 self.abbreviations.catalog_warning = super::abbreviations::load_user_catalog();
@@ -80,10 +125,24 @@ impl App {
                 let reload = super::template_library::Action::Reload;
                 return Task::done(Message::Templates(reload));
             }
-            key if key.starts_with("themes/") => self.theme_library.reload(),
+            key if key.starts_with("themes/") => {
+                self.theme_library.reload();
+                self.sync_theme_preferences();
+            }
+            key if key.starts_with("styles/") => {
+                self.reload_styles();
+            }
             _ => {}
         }
         Task::none()
+    }
+
+    /// List the saved styles again, with any that are back in appearance.json
+    /// because their files were not kept. Nothing is written, or a full
+    /// storage would refuse it again and again; the next start tries once more.
+    fn reload_styles(&mut self) {
+        self.style_library = super::style_library::State::load(&self.appearance);
+        self.list_legacy_styles();
     }
 
     /// Interface text that can hold any script: the open tabs' names and the
@@ -97,16 +156,14 @@ impl App {
 
     /// The full status message and the selection summary shown by the tools.
     pub(crate) fn accessible_status(&self) -> String {
+        if self.read_only {
+            return self.status.clone();
+        }
         let selection = self.selection_summary();
         if self.status.is_empty() {
             selection
         } else {
             format!("{} · {selection}", self.status)
         }
-    }
-
-    /// The drawing in front and its revision, which changes with every edit.
-    pub(crate) fn revision(&self) -> (u64, u64) {
-        (self.tab.id.0, self.tab.revision)
     }
 }

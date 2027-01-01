@@ -57,6 +57,7 @@ fn applied() -> (Document, Document, Vec<u64>, u64) {
 fn text_at(doc: &mut Document, at: Point, text: &str) -> u64 {
     let id = doc.next_id();
     let mut text = Annotation {
+        background: None,
         id,
         position: Point::default(),
         text: text.into(),
@@ -1406,6 +1407,7 @@ fn independent_reversible_edit_retires_plain_source_then_new_plain_child_keeps_d
     let at = parent[0].point(0.5);
     let next = fitted.next_id();
     let mut text = Annotation {
+        background: None,
         id: next,
         position: Point::default(),
         text: "Pd".into(),

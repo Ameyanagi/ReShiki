@@ -4,7 +4,7 @@ use super::{
     plan::{Plan, preview},
     run::Report,
 };
-use crate::app::{App, xtb::ts::profile};
+use crate::app::{App, selection_edits::figure_below};
 use reshiki::document::{Document, Point};
 use reshiki::graphics::{EnergyProfile, EnergyProfileKind, EnergyUnit, Graphic, GraphicStyle};
 use reshiki::qcdata::CalcResult;
@@ -247,7 +247,7 @@ impl App {
         };
         let (width, height) = fresh.natural_size(&self.tab.doc.drawing_style);
         let size = Point::new(width, height);
-        let Some(origin) = profile::profile_origin_for_ids(&self.tab.doc, &ids, size) else {
+        let Some(origin) = figure_below(&self.tab.doc, &ids, size) else {
             return;
         };
         let before = self.tab.doc.clone();

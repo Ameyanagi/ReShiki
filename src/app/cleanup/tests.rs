@@ -317,3 +317,209 @@ async fn fischer_conversion_rejections_preserve_drawing_and_history() {
     assert_eq!(app.tab.doc, document);
     assert!(!app.tab.history.can_undo());
 }
+fn lutetium_phosphine() -> (App, u64, u64, u64) {
+    let mut doc = Document::default();
+    let lu = doc.add_atom("Lu", Point::new(42., 0.));
+    let p = doc.add_atom("P", Point::default());
+    for (x, y) in [(-41., 0.), (-22., -32.), (-21., 39.)] {
+        let carbon = doc.add_atom("C", Point::new(x, y));
+        doc.add_bond(p, carbon, 1, "plain");
+    }
+    let o = doc.add_atom("O", Point::new(81., 2.));
+    doc.add_bond(lu, o, 1, "plain");
+    let c = doc.add_atom("C", Point::new(107., 35.));
+    doc.add_bond(o, c, 1, "plain");
+    doc.add_bond(lu, p, 1, "plain");
+    reshiki::atom_labels::refresh::refresh_edited(&Default::default(), &mut doc);
+    (app(doc), lu, p, o)
+}
+
+#[tokio::test]
+async fn solid_dative_checkbox_and_cleanup_leave_the_alkoxide_covalent() {
+    use reshiki::bonds::{BondPreset, DATIVE};
+    let (mut app, lu, p, o) = lutetium_phosphine();
+    assert_eq!(app.tab.doc.atom(p).unwrap().label_h, 1);
+    let _ = app.update(Message::Canvas(Edit::SelectBond(
+        lu,
+        p,
+        Point::new(21., 0.),
+    )));
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::SetBondDative(true));
+    let check = |doc: &Document| {
+        let contact = doc.bond_between(p, lu).unwrap().1;
+        assert_eq!((contact.a, contact.b, contact.order), (p, lu, DATIVE));
+        assert_eq!(BondPreset::of(contact), Some(BondPreset::SolidDative));
+        assert_eq!(doc.bond_between(o, lu).unwrap().1.order, 1);
+        for id in [p, lu, o] {
+            assert_eq!(doc.atom(id).unwrap().label_h, 0);
+        }
+    };
+    check(&app.tab.doc);
+    let coordinated = app.tab.doc.clone();
+    assert_eq!(app.tab.history.undo_frames().count(), 1);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, coordinated);
+    let _ = app.update(Message::Canvas(Edit::Select(vec![])));
+    dispatch(&mut app, Message::Cleanup(Action::Begin)).await;
+    assert!(!app.error, "{}", app.status);
+    check(&app.tab.doc);
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    check(&reopened);
+    let _ = app.update(Message::Canvas(Edit::Select(vec![p, lu])));
+    let _ = app.update(Message::SetBondDative(false));
+    assert_eq!(app.tab.doc.bond_between(lu, p).unwrap().1.order, 1);
+    assert_eq!(app.tab.doc.atom(p).unwrap().label_h, 1);
+}
+
+#[test]
+fn solid_dative_tool_and_context_menu_start_at_phosphorus_even_from_the_metal() {
+    use crate::canvas::Tool;
+    use reshiki::bonds::BondPreset;
+    for route in ["palette", "click", "drag"] {
+        let (mut app, lu, p, _) = lutetium_phosphine();
+        let before = app.tab.doc.clone();
+        app.tool = Tool::StyledBond(BondPreset::SolidDative);
+        let midpoint = Point::new(21., 0.);
+        match route {
+            "palette" => {
+                let _ = app.update(Message::Canvas(Edit::SelectBond(lu, p, midpoint)));
+                let _ = app.update(Message::ApplyBondPreset(BondPreset::SolidDative));
+            }
+            "click" => app.edit(Edit::Click(midpoint)),
+            _ => app.edit(Edit::Bond(
+                Point::new(42., 0.),
+                Point::default(),
+                Some(lu),
+                Some(p),
+            )),
+        };
+        let edge = app.tab.doc.bond_between(lu, p).unwrap().1;
+        assert_eq!(
+            BondPreset::of(edge),
+            Some(BondPreset::SolidDative),
+            "{route}"
+        );
+        assert_eq!((edge.a, edge.b), (p, lu), "{route}");
+        assert_eq!(app.tab.doc.atom(p).unwrap().label_h, 0, "{route}");
+        let after = app.tab.doc.clone();
+        app.edit(Edit::Click(midpoint));
+        assert_eq!(app.tab.doc, after, "{route}");
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, before, "{route}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check for the bond checkbox"]
+async fn solid_dative_toggle_is_visible_and_operates_on_the_picked_contact() {
+    use crate::app::drawing_polish_qa::Ui;
+    for (w, h) in [(1184., 720.), (1360., 840.)] {
+        let size = iced::Size::new(w, h);
+        let mut ui = Ui::new(size, false).await;
+        let (mut app, lu, p, o) = lutetium_phosphine();
+        let _ = app.update(Message::WindowSize(size));
+        app.inspector_open = true;
+        let _ = app.update(Message::Canvas(Edit::SelectBond(
+            lu,
+            p,
+            Point::new(21., 0.),
+        )));
+        let id = "properties-bond-dative";
+        for value in [false, true] {
+            let snapshot = ui.semantics(&app);
+            let node = snapshot
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .expect("Dative checkbox");
+            assert!(node.enabled && node.visible_bounds.is_some(), "{w}");
+            ui.activate(&mut app, id);
+            assert_eq!(
+                app.tab.doc.bond_between(p, lu).unwrap().1.is_dative(),
+                !value
+            );
+            assert_eq!(app.tab.doc.bond_between(o, lu).unwrap().1.order, 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn layout_choice_redraws_nothing_and_reaches_later_clean_ups() {
+    use reshiki::cleanup::{Layout, Orientation, Scope};
+    let mut document = Document::default();
+    let a = document.add_atom("C", Point::new(0., 0.));
+    let b = document.add_atom("O", Point::new(30., 25.));
+    document.add_bond(a, b, 1, "plain");
+    let mut app = app(document);
+    assert_eq!(app.cleanup_options.layout, Layout::Automatic, "the default");
+    app.cleanup_options.set_orientation(Orientation::Iupac);
+    app.cleanup_options.scope = Scope::SelectedAtoms;
+    app.appearance.cleanup_style_bond_length = true;
+    let drawing = app.tab.doc.clone();
+
+    for layout in [Layout::Native, Layout::CoordGen, Layout::Automatic] {
+        let _ = app.update(Message::Cleanup(Action::Layout(layout)));
+        assert_eq!(app.cleanup_options.layout, layout);
+        assert!(!app.tab.busy, "Choosing {layout:?} does not run Clean up");
+        assert_eq!(app.tab.doc, drawing);
+        assert!(!app.tab.history.can_undo());
+        // Orientation, scope and bond length stay as they were.
+        assert_eq!(app.cleanup_options.orientation(), Orientation::Iupac);
+        assert_eq!(app.cleanup_options.scope, Scope::SelectedAtoms);
+        assert!(app.appearance.cleanup_style_bond_length);
+
+        // Clean up, which Shift+Cmd/Ctrl+K also sends, takes the chosen layout.
+        let _ = app.update(Message::Cleanup(Action::Begin));
+        let Some(Job::Clean(job)) = app.tab.engine_job.as_ref().map(|job| job.kind()) else {
+            panic!("Clean up started no cleanup job");
+        };
+        assert_eq!(job.options.layout, layout);
+        assert_eq!(job.options.orientation(), Orientation::Iupac);
+        assert!(job.options.style_bond_length);
+        app.tab.engine_job = None;
+        app.tab.busy = false;
+    }
+}
+
+#[test]
+fn forced_layout_status_names_the_selection_and_keeps_undo_and_warnings() {
+    use reshiki::cleanup::Layout;
+    let mut document = Document::default();
+    let a = document.add_atom("C", Point::new(0., 0.));
+    let b = document.add_atom("O", Point::new(30., 25.));
+    document.add_bond(a, b, 1, "plain");
+    let undo = super::super::shortcuts::keys(iced::keyboard::Modifiers::COMMAND, "Z");
+    for (layout, cue) in [
+        (Layout::Automatic, ""),
+        (Layout::Native, " · Native selected"),
+        (Layout::CoordGen, " · CoordGen selected"),
+    ] {
+        let mut app = app(document.clone());
+        let _ = app.update(Message::Cleanup(Action::Layout(layout)));
+        let _ = app.update(Message::Cleanup(Action::Begin));
+        let key = app.tab.engine_job.as_ref().expect("cleanup job").key();
+        let mut cleaned = app.tab.doc.clone();
+        cleaned.atom_mut(b).unwrap().position.x += 10.;
+        let warning = "Pinned atoms kept the Native layout";
+        let _ = app.update(Message::EngineFinished {
+            key,
+            result: Box::new(Ok(reshiki::engine::Response {
+                document: Some(cleaned.clone()),
+                analysis: None,
+                output: None,
+                engine_version: "test".into(),
+                warnings: vec![warning.into()],
+            })),
+        });
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.doc, cleaned);
+        assert_eq!(
+            app.status,
+            format!("Cleaned up{cue} · {undo} undoes · {warning}"),
+            "{layout:?}"
+        );
+    }
+}

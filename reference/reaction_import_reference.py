@@ -16,6 +16,7 @@ if TYPE_CHECKING or __package__:
     from .molfile_import_reference import native_molecules
     from .molfile_restrictions_reference import generic_restriction
     from .perception_reference import snapshot
+    from .support.coordination import configuration
     from .support.cx_stereo_groups import query_renumbering, unwrapped_collision
     from .valence_reference import ORDERS
 else:
@@ -24,6 +25,7 @@ else:
     from molfile_import_reference import native_molecules
     from molfile_restrictions_reference import generic_restriction
     from perception_reference import snapshot
+    from support.coordination import configuration
     from support.cx_stereo_groups import query_renumbering, unwrapped_collision
     from valence_reference import ORDERS
 
@@ -59,7 +61,9 @@ def read(text):
             if (
                 not mol.GetNumAtoms()
                 or any(
-                    a.HasQuery() or a.GetNumRadicalElectrons() > 4 or int(a.GetChiralTag()) > 2
+                    a.HasQuery()
+                    or a.GetNumRadicalElectrons() > 4
+                    or (int(a.GetChiralTag()) > 2 and configuration(a) is None)
                     for a in mol.GetAtoms()
                 )
                 or any(

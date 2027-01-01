@@ -21,10 +21,11 @@ import zipfile
 from concurrent.futures import Future
 from pathlib import Path
 
-from build_inchi_helper import RELEASE_TARGETS
+from build_inchi_helper import INCHI_VERSION, RELEASE_TARGETS
 from check_agent_dependencies import AXTB_LICENSE, AXTB_SOURCE, axtb_fork, axtb_locked_source
 from check_agent_dependencies import verify as verify_agent_dependencies
 from check_runtime_dependencies import (
+    sanitized_environment,
     verify_agent_api,
     verify_macos_workers,
     verify_payload,
@@ -85,12 +86,28 @@ def release_platform(target):
         raise ValueError(f"Unsupported release target: {target}") from error
 
 
+def native_release_platform(target):
+    system, arch = release_platform(target)
+    if {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}.get(platform.system()) != system:
+        raise ValueError(
+            "Build and verify a release on a runner with the matching operating system"
+        )
+    return system, arch
+
+
 def host_target():
     result = run(["rustc", "-vV"], capture_output=True, text=True)
     for line in result.stdout.splitlines():
         if line.startswith("host: "):
             return line.removeprefix("host: ").strip()
     raise ValueError("rustc did not report its host target")
+
+
+def packaging_jobs(target):
+    """Limit concurrent compilers during ThinLTO packaging."""
+    if target != "x86_64-apple-darwin" and "CARGO_BUILD_JOBS" not in os.environ:
+        return ["--jobs", "2"]
+    return []
 
 
 def target_directory():
@@ -663,7 +680,7 @@ def cargo_metadata(features=(), *, target=None):
     return json.loads(run(command, cwd=ROOT, capture_output=True, text=True).stdout)
 
 
-def notices(destination, features=(), *, target=None):
+def notices(destination, features=(), *, target=None, packages=None):
     from geometry_source import verify as verify_geometry_source
 
     metadata = cargo_metadata()
@@ -673,6 +690,13 @@ def notices(destination, features=(), *, target=None):
         # The unfiltered feature graph includes dependencies outside the target's cfg.
         metadata = cargo_metadata(features, target=target or host_target())
         metadata = dependency_metadata(metadata)
+    if packages is not None:
+        # Cargo metadata merges the features of all workspace members, so a
+        # separately built edition passes the package IDs Cargo compiled.
+        compiled = [package for package in metadata["packages"] if package["id"] in packages]
+        if len(compiled) != len(packages):
+            raise ValueError("Cargo metadata does not list every compiled package")
+        metadata = {**metadata, "packages": compiled}
     # Keep the default workspace-wide notices path unchanged; feature packages
     # carry only the application's normal/build dependency closure.
     write_notices(ROOT, destination, metadata)
@@ -758,13 +782,14 @@ def mac_bundle(destination, profile, *, target=None, features=()):
     return destination
 
 
-def bundle_metadata(destination):
+def bundle_metadata(destination, *, lite=False):
     """Write ReShiki.app's Info.plist and icon; the Nix flake reuses this."""
+    name = "ReShiki Lite" if lite else "ReShiki"
     info = dict(
-        CFBundleName="ReShiki",
-        CFBundleDisplayName="ReShiki",
-        CFBundleIdentifier="dev.reshiki.editor",
-        CFBundleExecutable="reshiki",
+        CFBundleName=name,
+        CFBundleDisplayName=name,
+        CFBundleIdentifier="dev.reshiki.editor.lite" if lite else "dev.reshiki.editor",
+        CFBundleExecutable="reshiki-lite" if lite else "reshiki",
         CFBundlePackageType="APPL",
         CFBundleShortVersionString=numeric_version(version()),
         CFBundleVersion=numeric_version(version()),
@@ -777,7 +802,7 @@ def bundle_metadata(destination):
             dict(
                 CFBundleTypeName="ReShiki drawing",
                 CFBundleTypeRole="Editor",
-                LSHandlerRank="Owner",
+                LSHandlerRank="Alternate" if lite else "Owner",
                 CFBundleTypeExtensions=["rsk", "reshiki", "moruno"],
                 LSItemContentTypes=["dev.reshiki.drawing"],
                 CFBundleTypeIconFile="ReShiki.icns",
@@ -792,6 +817,9 @@ def bundle_metadata(destination):
             )
         ],
     )
+    if lite:
+        # Open the same files without claiming the full app's document type.
+        info["UTImportedTypeDeclarations"] = info.pop("UTExportedTypeDeclarations")
     resources = destination / "Contents/Resources"
     resources.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "assets/branding/reshiki.icns", resources / "ReShiki.icns")
@@ -819,7 +847,52 @@ def archive(folder, output):
     return output
 
 
-def verify_archive(archive_path, signed=False):
+def verify_lite_metadata(metadata, folder, archive_path, *, signed):
+    system, arch = native_release_platform(metadata["rust_target"])
+    package_version = version()
+    name = f"reshiki-lite-{package_version}-{system}-{arch}"
+    extension = ".tar.gz" if system == "linux" else ".zip"
+    if (
+        metadata.get("edition") != "lite"
+        or metadata["version"] != package_version
+        or metadata["platform"] != system
+        or metadata["architecture"] != arch
+        or metadata["signed"] is not signed
+        or metadata["notarized"] is not (signed and system == "macos")
+        or metadata["xtb"]["included"] is not False
+        or metadata["inchi"]["version"] != INCHI_VERSION
+        or folder.name != name
+        or archive_path.name != name + extension
+    ):
+        raise ValueError("Expected the matching ReShiki Lite archive and build metadata")
+
+
+def verify_lite_binary(binary, metadata):
+    identity = run([binary, "--version"], capture_output=True, text=True, timeout=15).stdout
+    if identity.splitlines()[:1] != [f"reshiki-lite {metadata['version']}"]:
+        raise ValueError("Expected the Lite edition and the current package version")
+    verify_inchi_worker(binary, metadata["inchi"]["version"])
+    verify_xtb_worker(binary, metadata)
+    with tempfile.TemporaryDirectory(prefix="ReShiki Lite naming ") as temporary:
+        name = run(
+            [Path(binary).resolve(), "--cli", "name", "--smiles", "CCC#N"],
+            cwd=temporary,
+            env=sanitized_environment(Path(temporary)),
+            capture_output=True,
+            text=True,
+            timeout=120,
+        ).stdout
+    if name.strip() != "propanenitrile":
+        raise ValueError("Packaged Lite naming worker did not return propanenitrile")
+    for flag, status in (("--geometry-worker", 1), ("--mcp", 2)):
+        result = subprocess.run(
+            [binary, flag], input="", capture_output=True, text=True, timeout=15
+        )
+        if result.returncode != status or result.stdout or "full ReShiki" not in result.stderr:
+            raise ValueError(f"Expected ReShiki Lite to reject {flag}")
+
+
+def verify_archive(archive_path, signed=False, *, lite=False):
     with tempfile.TemporaryDirectory(prefix="ReShiki package check ") as temporary:
         extracted = Path(temporary)
         if platform.system() == "Darwin":
@@ -835,24 +908,33 @@ def verify_archive(archive_path, signed=False):
             raise ValueError("Expected one application directory")
         folder = folders[0]
         metadata = json.loads((folder / "build.json").read_text(encoding="utf-8"))
+        if lite:
+            verify_lite_metadata(metadata, folder, archive_path, signed=signed)
+        elif metadata.get("edition", "full") != "full":
+            raise ValueError("Expected a Full release archive")
+        executable = "reshiki-lite" if lite else "reshiki"
         if platform.system() == "Darwin":
-            app = folder / "ReShiki.app"
-            binary = app / "Contents/MacOS/reshiki"
+            app = folder / ("ReShiki Lite.app" if lite else "ReShiki.app")
+            binary = app / "Contents/MacOS" / executable
             run(["codesign", "--verify", "--deep", "--strict", app])
             if signed:
                 from sign_macos import verify_app
 
                 verify_app(app)
         else:
-            binary = folder / ("reshiki.exe" if metadata["platform"] == "windows" else "reshiki")
+            binary = folder / (executable + (".exe" if metadata["platform"] == "windows" else ""))
         verify_binary(binary, metadata["platform"], metadata["architecture"])
-        verify_inchi_worker(binary, metadata["inchi"]["version"])
-        verify_xtb_worker(binary, metadata)
-        verify_xtb_cli(binary, metadata)
         verify_single_executable(binary, folder)
+        if lite:
+            verify_lite_binary(binary, metadata)
+        else:
+            verify_inchi_worker(binary, metadata["inchi"]["version"])
+            verify_xtb_worker(binary, metadata)
+            verify_xtb_cli(binary, metadata)
         verify_runtime(binary, folder)
-        verify_agent_api(binary, folder, quarantine=signed and platform.system() == "Darwin")
-        verify_geometry_worker(binary, metadata["geometry"]["version"], signed=signed)
+        if not lite:
+            verify_agent_api(binary, folder, quarantine=signed and platform.system() == "Darwin")
+            verify_geometry_worker(binary, metadata["geometry"]["version"], signed=signed)
         if platform.system() == "Darwin":
             verify_macos_workers(binary)
             run(["codesign", "--verify", "--deep", "--strict", app])
@@ -877,16 +959,18 @@ def main():
     if tag:
         check_tag(tag)
     if args.check_tag_only:
+        # Stable builds ship Lite at the inherited workspace version. Nightly
+        # preparation stamps the application separately and omits Lite.
+        if tag and tag.startswith("v"):
+            manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+            if manifest["workspace"]["package"]["version"] != manifest["package"]["version"]:
+                raise ValueError("ReShiki Lite's workspace version must match the release version")
         return
     if args.sign and platform.system() != "Darwin":
         raise ValueError("Developer ID signing requires macOS")
     target = args.target or host_target()
-    system, arch = release_platform(target)
+    system, arch = native_release_platform(target)
     features = ("xtb",) if system in XTB_SYSTEMS else ()
-    if {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}.get(platform.system()) != system:
-        raise ValueError(
-            "Build and verify a release on a runner with the matching operating system"
-        )
     package_version = version()
     name = f"reshiki-{package_version}-{system}-{arch}"
     # Keep dependency notices outside Cargo's target tree: rust-cache treats
@@ -906,7 +990,11 @@ def main():
         "reshiki",
         "--target",
         target,
+        *packaging_jobs(target),
     ]
+    if target == "x86_64-apple-darwin":
+        # Match the release workflow when packaging locally on an Intel Mac.
+        command.extend(["--config", "profile.dist.lto=false"])
     if features:
         command.extend(["--features", ",".join(features)])
     run(command, cwd=ROOT)
@@ -927,7 +1015,7 @@ def main():
         symbols = build / "reshiki.debug"
         run(["objcopy", "--only-keep-debug", build / binary_name, symbols])
         run(["objcopy", "--strip-all", f"--add-gnu-debuglink={symbols}", folder / binary_name])
-    from build_inchi_helper import INCHI_VERSION, dependency
+    from build_inchi_helper import dependency
     from geometry_source import verify as geometry_metadata
 
     metadata = dict(

@@ -126,6 +126,7 @@ async fn a_placed_esp_shows_its_controls_right_under_its_toggle_in_both_docks() 
             node("xtb-cube.panel.add"),
             node("xtb-cube.esp.range.auto"),
             node("xtb-cube.esp.range.fixed"),
+            node("xtb-cube.esp.range.value"),
         ] {
             let bounds = control.bounds;
             assert!(
@@ -365,19 +366,22 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     assert_eq!(app.tab.history.frames(), frames + 1);
     assert_eq!(app.tab.doc.version, COMPUTED_ESP);
 
+    let defaults = reshiki_io::esp_scene::Options::default();
     let model = &app.tab.doc.models[0];
     let volume = model.volume.as_ref().unwrap();
     let computed = volume.computed.as_ref().unwrap();
     assert_eq!(computed.result, key);
+    assert_eq!(computed.iso, ISO);
     assert_eq!(volume.fields[computed.density].data().kind, Kind::Density);
     assert_eq!(
         volume.fields[computed.potential].data().kind,
         Kind::Potential
     );
-    assert_eq!(
-        volume.placed.unwrap().esp.unwrap().field,
-        computed.potential
-    );
+    let placed = volume.placed.unwrap();
+    assert_eq!(placed.iso, defaults.iso);
+    let esp = placed.esp.unwrap();
+    assert_eq!(esp.field, computed.potential);
+    assert_eq!(esp.limit, Some(defaults.range_eh_per_e));
     assert_eq!(app.xtb_esp_placed(&app.xtb_shown().unwrap()), Some(0));
     assert_eq!(volume.iso_floor(computed.density), Some(ISO / 2.));
     assert_eq!(
@@ -405,6 +409,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     assert!(invalid.validate().is_err());
     let svg = reshiki::scene::svg(&reopened);
     assert!(svg.contains("kcal/mol"));
+    assert!(svg.contains("−31.4") && svg.contains("+31.4"));
 
     let _ = app.update(Message::Cube(cube::Action::Edit(
         0,
@@ -839,6 +844,13 @@ fn legends_use_the_field_units_and_cancel_stops_a_job() {
         ["−30.7", "0", "+30.7 kcal/mol"]
     );
     assert_eq!(
+        esp_labels(
+            reshiki_io::esp_scene::Options::default().range_eh_per_e,
+            EspUnits::KcalPerMol,
+        ),
+        ["−31.4", "0", "+31.4 kcal/mol"]
+    );
+    assert_eq!(
         esp_labels(0.049, EspUnits::Atomic),
         ["−0.049", "0", "+0.049 a.u."]
     );
@@ -982,12 +994,16 @@ fn caffeine_from_real_xtb_levels() {
     );
 }
 
-/// Fixed is one document edit over every computed ESP, so Undo and Redo
-/// keep each canvas legend and the inspector's mode and value in agreement;
-/// Auto returns each surface to its own range, and new surfaces join.
+/// A first computed ESP starts on the headless Fixed scale (±0.05 E_h/e =
+/// ±31.4 kcal/mol); Auto and Fixed edits apply to every computed ESP in one
+/// Undo step, Undo and Redo keep each legend and the inspector in agreement,
+/// and newly placed surfaces inherit the shared Auto or Fixed scale (or
+/// restart at the headless default when none remain).
 #[tokio::test]
 async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
     const KCAL: f32 = reshiki::qcdata::KCAL_PER_HARTREE as f32;
+    let defaults = reshiki_io::esp_scene::Options::default();
+    let default_limit = defaults.range_eh_per_e;
     let size = Size::new(1280., 820.);
     let edit = |app: &mut App, index, edit| {
         let _ = app.update(Message::Cube(cube::Action::Edit(index, edit)));
@@ -1016,10 +1032,10 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
             (own, models3d::surface::draw::esp_limit(&app.tab.doc, model))
         })
     };
-    let auto = limits(&app);
-    assert!(auto.iter().all(|(own, _)| own.is_none()));
+    let initial = [(Some(default_limit), Some(default_limit)); 2];
+    assert_eq!(limits(&app), initial);
     let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
-    let mut inspector = |app: &App| {
+    let inspector = |ui: &mut Ui, app: &App| {
         let snapshot = ui.semantics(app);
         let node = |id: &str| snapshot.nodes.iter().find(|node| node.id == id).cloned();
         let fixed = node("xtb-cube.esp.range.fixed").unwrap().checked;
@@ -1028,19 +1044,43 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
             node("xtb-cube.esp.range.value").and_then(|node| node.value),
         )
     };
-    assert_eq!(inspector(&app), (Some(false), None));
+    assert_eq!(inspector(&mut ui, &app), (Some(true), Some("31.4".into())));
 
+    // Switching to Auto edits every computed ESP in one Undo step.
+    edit(&mut app, index, cube::Edit::Scale(None));
+    let auto = limits(&app);
+    assert!(
+        auto.iter()
+            .all(|(own, shown)| own.is_none() && shown.is_some())
+    );
+    assert_eq!(inspector(&mut ui, &app), (Some(false), None));
+
+    let _ = app.update(Message::Undo);
+    assert_eq!(limits(&app), initial);
+    assert_eq!(inspector(&mut ui, &app), (Some(true), Some("31.4".into())));
+    let _ = app.update(Message::Redo);
+    assert_eq!(limits(&app), auto);
+    assert_eq!(inspector(&mut ui, &app), (Some(false), None));
+
+    // A newly computed surface joins the Auto scale the others share.
+    let _ = app.update(Action::Toggle.into());
+    assert!(app.tab.doc.models[index].volume.is_none());
+    assert_eq!(place_with_mesh(&mut app).await, index);
+    assert_eq!(limits(&app), auto);
+    assert_eq!(inspector(&mut ui, &app), (Some(false), None));
+
+    // Switching back to Fixed edits every computed ESP in one Undo step.
     edit(&mut app, index, cube::Edit::Scale(Some(50. / KCAL)));
     let fixed = [(Some(50. / KCAL), Some(50. / KCAL)); 2];
     assert_eq!(limits(&app), fixed);
-    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
+    assert_eq!(inspector(&mut ui, &app), (Some(true), Some("50".into())));
 
     let _ = app.update(Message::Undo);
     assert_eq!(limits(&app), auto);
-    assert_eq!(inspector(&app), (Some(false), None));
+    assert_eq!(inspector(&mut ui, &app), (Some(false), None));
     let _ = app.update(Message::Redo);
     assert_eq!(limits(&app), fixed);
-    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
+    assert_eq!(inspector(&mut ui, &app), (Some(true), Some("50".into())));
 
     // Typing applies to both as it goes, in one Undo step, and keeps its
     // text only while the document holds what it typed.
@@ -1048,12 +1088,12 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
         let _ = app.update(Message::Cube(cube::Action::RangeText(index, typed.into())));
     }
     assert_eq!(limits(&app), [(Some(35. / KCAL), Some(35. / KCAL)); 2]);
-    assert_eq!(inspector(&app).1.as_deref(), Some("35."));
+    assert_eq!(inspector(&mut ui, &app).1.as_deref(), Some("35."));
     let _ = app.update(Message::Undo);
     assert_eq!(limits(&app), fixed);
-    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
+    assert_eq!(inspector(&mut ui, &app), (Some(true), Some("50".into())));
 
-    // A newly computed surface joins the scale the others share.
+    // A newly computed surface joins the Fixed scale the others share.
     let _ = app.update(Action::Toggle.into());
     assert!(app.tab.doc.models[index].volume.is_none());
     assert_eq!(place_with_mesh(&mut app).await, index);
@@ -1061,7 +1101,7 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
 
     edit(&mut app, index, cube::Edit::Scale(None));
     assert_eq!(limits(&app), auto);
-    assert_eq!(inspector(&app), (Some(false), None));
+    assert_eq!(inspector(&mut ui, &app), (Some(false), None));
 
     // Fixed while Fixed keeps a typed range as it is: no edit, no Undo step.
     edit(&mut app, index, cube::Edit::Scale(Some(50. / KCAL)));
@@ -1103,6 +1143,41 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
     // the shared Fixed scale for computed_limit.
     app.tab.doc.models[index].volume.as_mut().unwrap().placed = None;
     assert_eq!(cube::computed_limit(&app.tab.doc), Some(25. / KCAL));
+
+    // Once no redrawable computed ESP remains, a newly placed surface starts
+    // on the headless default Fixed range and iso again.
+    app.tab.doc.models.truncate(index + 1);
+    app.xtb_esp_remove(index);
+    assert!(app.tab.doc.models[index].volume.is_none());
+    assert!(app.tab.xtb.esp_range_draft.is_none());
+    assert_eq!(place_with_mesh(&mut app).await, index);
+    edit(&mut app, index, cube::Edit::Hide);
+    assert!(
+        app.tab.doc.models[index]
+            .volume
+            .as_ref()
+            .unwrap()
+            .placed
+            .is_none()
+    );
+    edit(&mut app, index, cube::Edit::Field(0));
+    let placed = app.tab.doc.models[index]
+        .volume
+        .as_ref()
+        .unwrap()
+        .placed
+        .unwrap();
+    assert_eq!(placed.iso, defaults.iso);
+    assert_eq!(placed.esp.unwrap().limit, Some(default_limit));
+    assert_eq!(inspector(&mut ui, &app), (Some(true), Some("31.4".into())));
+
+    // An unfinished entry for the same Fixed range must not shadow the next map.
+    let _ = app.update(Message::Cube(cube::Action::RangeText(index, "4x".into())));
+    assert!(app.tab.xtb.esp_range_draft.is_some());
+    app.xtb_esp_remove(index);
+    assert!(app.tab.xtb.esp_range_draft.is_none());
+    assert_eq!(place_with_mesh(&mut app).await, index);
+    assert_eq!(inspector(&mut ui, &app), (Some(true), Some("31.4".into())));
 }
 
 /// The inspector's Summary keeps its numbers in one right-aligned block and

@@ -1,10 +1,10 @@
 use crate::{
-    document::{Atom, Document},
+    document::{Atom, Document, Point},
     scene::graph::Graph,
     style::HydrogenIsotopes,
 };
-use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 
 /// Display-only D/T substitutions, shared by scene layout and editable export.
 /// Auto checks each connected fragment once, including hidden group members.
@@ -14,6 +14,10 @@ pub struct HydrogenIsotopeLabels<'d> {
     doc: &'d Document,
     numeric: OnceCell<HashSet<u64>>,
     graph: Option<&'d Graph<'d>>,
+    centered: OnceCell<std::collections::HashSet<u64>>,
+    /// Automatic neighbour labels measured without nested hydrogen placement.
+    /// Like the ring index, these extents belong to this immutable view only.
+    pub(crate) nearby_ink: RefCell<HashMap<u64, Vec<(Point, Point)>>>,
 }
 
 impl<'d> HydrogenIsotopeLabels<'d> {
@@ -22,7 +26,25 @@ impl<'d> HydrogenIsotopeLabels<'d> {
             doc,
             numeric: OnceCell::new(),
             graph: None,
+            centered: OnceCell::new(),
+            nearby_ink: RefCell::default(),
         }
+    }
+
+    /// Whether the atom's charge is painted inside its ring. Rings are found
+    /// once for all labels.
+    pub(crate) fn charge_is_centered(&self, atom: &Atom) -> bool {
+        atom.charge != 0
+            && atom.display.center_charge_in_ring
+            && self
+                .centered
+                .get_or_init(|| {
+                    crate::aromatic::centered_charges(self.doc)
+                        .into_iter()
+                        .flat_map(|(ring, _)| ring.atoms)
+                        .collect()
+                })
+                .contains(&atom.id)
     }
 
     /// For laying out many labels of `doc`; `graph` must index that document.

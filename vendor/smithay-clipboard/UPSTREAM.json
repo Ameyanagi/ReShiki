@@ -18,8 +18,10 @@
     "src/mime.rs": "2d42f2c147d6ae93d53197f1eda57335f64e9af71e507415c3e89369a22cf0ce",
     "examples/clipboard.rs": "771a50a8458fc4bb74dd0895220e3b7ed8ce95dae601a342a2ae273fcbb2c09a"
   },
-  "purpose": "Bounded asynchronous multi-MIME requests through the existing Iced-owned standard Wayland data-device connection. A command-only weak registry avoids a second data device or extending foreign display lifetime.",
+  "purpose": "Share Iced's Wayland connection for bounded multi-MIME clipboard requests and activation of an existing window, without keeping the foreign display alive.",
   "local_changes": [
+    "src/state.rs and src/worker.rs bind xdg_activation_v1 once when available and release it on worker shutdown.",
+    "src/rich.rs uses the weak activation proxy and the live window's borrowed handles to forward a launcher token on the same display. Cargo.toml adds raw-window-handle for these borrows.",
     "Rich client lookup and per-request cancellation/completion",
     "Positive selection-offer generation receipt before successful Copy/Cut",
     "Immutable per-source MIME buffers and bounded nonblocking transfers",

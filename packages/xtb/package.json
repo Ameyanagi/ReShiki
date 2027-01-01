@@ -1,0 +1,38 @@
+{
+  "name": "@ameyanagi/reshiki-xtb",
+  "version": "0.0.0-development",
+  "description": "Run xTB calculations locally in a browser Web Worker with WebAssembly",
+  "homepage": "https://github.com/Ameyanagi/ReShiki/tree/main/packages/xtb#readme",
+  "bugs": "https://github.com/Ameyanagi/ReShiki/issues",
+  "license": "(MIT OR Apache-2.0) AND LGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ameyanagi/ReShiki.git",
+    "directory": "packages/xtb"
+  },
+  "files": [
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/worker.js",
+    "dist/reshiki_xtb_web.js",
+    "dist/reshiki_xtb_web_bg.wasm",
+    "dist/NOTICE.txt"
+  ],
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./NOTICE.txt": "./dist/NOTICE.txt"
+  },
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
+  },
+  "scripts": {
+    "build": "RESHIKI_BROWSER_XTB=true ../../scripts/build_wasm.sh",
+    "test": "bun test"
+  }
+}

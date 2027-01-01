@@ -76,6 +76,8 @@ pub struct NativeBond {
     pub a: u64,
     pub b: u64,
     pub order: u8,
+    #[serde(skip)]
+    pub stereo_authoritative: bool,
     pub display: String,
     pub z_order: NativeLayer,
     pub secondary_display: Option<String>,
@@ -91,7 +93,7 @@ impl NativeBond {
             highlight_style: None,
             ring_arc: false,
             projection: self.order == DATIVE && dative_projects(&self.display),
-            stereo_authoritative: false,
+            stereo_authoritative: self.stereo_authoritative,
             a: self.a,
             b: self.b,
             order: self.order,
@@ -117,6 +119,17 @@ impl NativeBond {
 
 fn named(node: Node<'_, '_>, name: &str) -> bool {
     node.is_element() && node.tag_name().namespace().is_none() && node.tag_name().name() == name
+}
+
+// Both the fragment and the combined molecule perceive stereo. Read the
+// same bond marker in both passes. The label reader checks its full shape.
+pub(super) fn unspecified_stereo(node: Node<'_, '_>) -> bool {
+    node.attribute("Order") == Some("2")
+        && node.attribute("BS").is_none()
+        && node.children().any(|tag| {
+            named(tag, "objecttag")
+                && tag.attribute("Name") == Some(crate::exchange::UNSPECIFIED_STEREO_TAG)
+        })
 }
 
 fn position(node: Node<'_, '_>) -> Result<[f64; 2]> {
@@ -375,8 +388,18 @@ pub fn read_native(
                     .map(display)
                     .transpose()?
             };
-            let display = if order == 5 {
+            let display = if order == DATIVE {
                 match primary {
+                    // Unmarked Solid dative bonds are the historical donor arrows.
+                    // The label reader validates the marker and rejects duplicates.
+                    "Solid"
+                        if node.children().any(|tag| {
+                            named(tag, "objecttag")
+                                && tag.attribute("Name") == Some(crate::exchange::SOLID_DATIVE_TAG)
+                        }) =>
+                    {
+                        "solid".into()
+                    }
                     "WedgeEnd" => "wedge_end".into(),
                     "WedgedHashEnd" => "hash_end".into(),
                     "HollowWedgeEnd" => "hollow_wedge_end".into(),
@@ -392,6 +415,7 @@ pub fn read_native(
                 other => Error::Invalid(other.to_string()),
             })?;
             result.push(NativeBond {
+                stereo_authoritative: unspecified_stereo(node),
                 a,
                 b,
                 order,

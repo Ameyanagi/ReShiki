@@ -118,6 +118,7 @@ async fn orca_water_gbw_opens_in_the_orbitals_palette() {
         }
     };
     let _ = app.update(finished);
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     let doc = &app.tab.doc;
     let [result] = doc.science.results.as_slice() else {

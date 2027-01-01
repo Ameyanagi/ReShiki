@@ -218,6 +218,16 @@ impl fmt::Display for ServeError {
 
 impl std::error::Error for ServeError {}
 
+/// The owner can drop the serving future on a forced disconnect. Wake a
+/// reader waiting for admission or replies even if rmcp sends nothing more.
+struct CloseAdmission(Arc<Tracker>);
+
+impl Drop for CloseAdmission {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// Serves `host`'s tools on one connection until its input ends or its
 /// output fails. Attached hosts supply their own principal. Other hosts use
 /// `principal`. `make_writer` runs on the writer thread, as in
@@ -232,6 +242,8 @@ impl std::error::Error for ServeError {}
 /// drops its own when its drain ends, so the writer finishes once the
 /// framing's reader has ended too. Host calls still running then keep
 /// running: the caller bounds their end with [`ToolHost::drained`].
+/// Dropping this future closes admission. The caller must also interrupt
+/// blocking I/O and drain the host to cancel its outstanding calls.
 pub async fn serve<H, R, W, F>(
     host: Arc<H>,
     principal: Principal,
@@ -313,6 +325,7 @@ where
             Duration::ZERO
         },
     );
+    let _admission = CloseAdmission(Arc::clone(&tracker));
     let transport = Stdio {
         inbound,
         outbound,

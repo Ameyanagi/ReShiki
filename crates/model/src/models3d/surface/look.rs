@@ -21,6 +21,10 @@ pub struct Look {
     pub mesh: bool,
     /// Opacity as a percentage.
     pub opacity: u8,
+    /// Optional per-figure positive/negative lobe color override.
+    /// `None` follows the document's active theme (`canvas_theme::orbital_phases`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_colors: Option<[crate::palette::Color; 2]>,
 }
 
 const DEFAULT_OPACITY: u8 = 100;
@@ -31,12 +35,22 @@ impl Default for Look {
             fill: Fill::default(),
             mesh: false,
             opacity: DEFAULT_OPACITY,
+            phase_colors: None,
         }
     }
 }
 
 impl Look {
     pub fn new(fill: Fill, mesh: bool, opacity: u8) -> Result<Self, String> {
+        Self::with_phase_colors(fill, mesh, opacity, None)
+    }
+
+    pub fn with_phase_colors(
+        fill: Fill,
+        mesh: bool,
+        opacity: u8,
+        phase_colors: Option<[crate::palette::Color; 2]>,
+    ) -> Result<Self, String> {
         if !(20..=100).contains(&opacity) {
             return Err(format!(
                 "Surface opacity {opacity} must be between 20 and 100"
@@ -49,6 +63,7 @@ impl Look {
             fill,
             mesh,
             opacity,
+            phase_colors,
         })
     }
 
@@ -63,6 +78,7 @@ struct LookFields {
     fill: Fill,
     mesh: bool,
     opacity: u8,
+    phase_colors: Option<[crate::palette::Color; 2]>,
 }
 
 impl Default for LookFields {
@@ -71,11 +87,13 @@ impl Default for LookFields {
             fill,
             mesh,
             opacity,
+            phase_colors,
         } = Look::default();
         Self {
             fill,
             mesh,
             opacity,
+            phase_colors,
         }
     }
 }
@@ -84,7 +102,12 @@ impl TryFrom<LookFields> for Look {
     type Error = String;
 
     fn try_from(fields: LookFields) -> Result<Self, Self::Error> {
-        Self::new(fields.fill, fields.mesh, fields.opacity)
+        Self::with_phase_colors(
+            fields.fill,
+            fields.mesh,
+            fields.opacity,
+            fields.phase_colors,
+        )
     }
 }
 

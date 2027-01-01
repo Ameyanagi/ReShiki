@@ -386,6 +386,7 @@ fn figure_document() -> reshiki::document::Document {
         format.style.italic = true;
         format.style.color = Color::Custom([180, 50, 55]);
         document.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 10_001 + index as u64,
             position: Point::new(0., 110. + index as f32 * 40.),
@@ -396,6 +397,7 @@ fn figure_document() -> reshiki::document::Document {
     document
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 #[ignore = "Pre-change figure bytes; set mode and baseline directory explicitly"]
 fn figure_output_matches_prechange_baseline() {

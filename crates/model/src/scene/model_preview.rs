@@ -310,6 +310,7 @@ mod tests {
         let b = doc.add_atom("O", center.offset(25., 10.));
         doc.add_bond(a, b, 2, "plain");
         doc.annotations.push(Annotation {
+            background: None,
             id: doc.next_id(),
             position: center,
             text: "Over the model".into(),

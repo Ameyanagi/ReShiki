@@ -60,7 +60,7 @@ const BONDS: [(usize, usize, u8); 25] = [
     (11, 21, 1),
 ];
 
-fn binol(display: &str) -> Document {
+pub(super) fn binol(display: &str) -> Document {
     let mut doc = Document::default();
     let ids = POSITIONS
         .iter()
@@ -411,7 +411,8 @@ M  V30 BEGIN BOND\n{bonds}M  V30 END BOND\nM  V30 END CTAB\nM  END\n"
 // geometry/824 (3D) and rings/c1ccccc1/C=C/c1ccccc1/False/34,
 // each the agent of water to water (#1037, #1064).
 #[tokio::test]
-async fn rxn_imports_keep_axes_or_refuse_ones_the_drawing_changes() -> anyhow::Result<()> {
+async fn rxn_imports_keep_visible_axes_and_warn_when_projection_changes_them() -> anyhow::Result<()>
+{
     use crate::engine::{LocalEngine, Request};
 
     let engine = LocalEngine::in_process();
@@ -488,13 +489,59 @@ M  V30 4 2 6 2 CFG=0\nM  V30 5 1 6 5 CFG=0\n",
     axial_code(&read.agents[0].molecule)?;
     // The RXN reader's drawing step itself refuses, as live comparisons expect.
     assert!(read.drawing().is_err());
-    let error = engine
+    let imported = engine
         .request(Request::import("rxn", &spatial))
         .await
-        .unwrap_err();
+        .map_err(anyhow::Error::msg)?;
+    assert!(imported.analysis.is_some());
+    assert_eq!(
+        imported.warnings,
+        [
+            "Agent 1 lost the atropisomer axis C4–C6 in the 2D drawing. Check its configuration before export."
+        ]
+    );
+    let doc = imported.document.unwrap();
+    let reaction = &doc.reactions[0];
+    assert_eq!(reaction.reactants.len(), 1);
+    assert_eq!(reaction.products.len(), 1);
+    let ids = &reaction.agents[0].atoms;
+    assert_eq!((ids.len(), doc.bonds.len()), (6, 5));
+    assert_dropped_axis_wedge(&doc, ids[5], ids[4])?;
     assert!(
-        error.contains("cannot keep this reaction's atropisomer axes"),
-        "{error}"
+        doc.bonds
+            .iter()
+            .all(|b| !matches!(b.cip_label.as_deref(), Some("M" | "P")))
+    );
+    let malformed = spatial.replace("M  V30 1 2 4 1 CFG=2", "M  V30 1 2 4 99 CFG=2");
+    let expected = super::reaction::read_rxn(&malformed).unwrap_err();
+    let error = engine
+        .request(Request::import("rxn", &malformed))
+        .await
+        .unwrap_err();
+    assert!(error.contains(&expected.to_string()), "{error}");
+    // A refreshed drawing no longer carries the original bond group, but
+    // the loss of that group still belongs in the import notice list.
+    let mut grouped = read;
+    grouped.agents[0]
+        .molecule
+        .state
+        .metadata
+        .groups
+        .push(super::ranking::StereoGroup {
+            kind: 2,
+            read_id: 7,
+            bonds: vec![1],
+            ..Default::default()
+        });
+    let drawing = grouped.drawing_for_import()?;
+    let labels = drawing.labels()?;
+    let (_, notices) = drawing.finish_with_notices(labels)?;
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| *n == super::STEREO_GROUP_BONDS_NOTICE)
+            .count(),
+        1
     );
     // A file wedge on a ring double bond lands on a single bond once the ring
     // is drawn in Kekulé form, where it would add a second axis.
@@ -545,14 +592,58 @@ M  V30 15 2 4 10 CFG=0
         1
     );
     assert!(read.drawing().is_err());
-    let error = engine
+    let imported = engine
         .request(Request::import("rxn", &ring_wedge))
         .await
-        .unwrap_err();
-    assert!(
-        error.contains("cannot keep this reaction's atropisomer axes"),
-        "{error}"
+        .map_err(anyhow::Error::msg)?;
+    assert!(imported.analysis.is_some());
+    assert_eq!(
+        imported.warnings,
+        [
+            "Removed a stereo mark in Agent 1 that would have introduced an incorrect atropisomer axis at C9–C13."
+        ]
     );
+    let doc = imported.document.unwrap();
+    let ids = &doc.reactions[0].agents[0].atoms;
+    assert_eq!((ids.len(), doc.bonds.len()), (14, 15));
+    let prepared = document::prepare(&doc)?;
+    assert_eq!(axial_endpoints(&prepared), [(ids[6], ids[2])]);
+    assert_eq!(
+        prepared
+            .state
+            .metadata
+            .bonds
+            .iter()
+            .find(|b| matches!(b.stereo, 6 | 7))
+            .unwrap()
+            .stereo,
+        7
+    );
+    assert!(
+        doc.bonds
+            .iter()
+            .any(|b| (b.a, b.b) == (ids[8], ids[4]) && b.display == "plain")
+    );
+    // Without the other ring's marks the source has no axes at all. The
+    // same C9–C5 hash would still invent an axis on C13–C9.
+    let axis_free = ring_wedge
+        .replace("8 1 3 1 CFG=3", "8 1 3 1 CFG=0")
+        .replace("13 1 7 3 CFG=3", "13 1 7 3 CFG=0");
+    let read = super::reaction::read_rxn(&axis_free)?;
+    assert!(axial_endpoints(&read.agents[0].molecule).is_empty());
+    let imported = engine
+        .request(Request::import("rxn", &axis_free))
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        imported.warnings,
+        [
+            "Removed a stereo mark in Agent 1 that would have introduced an incorrect atropisomer axis at C9–C13."
+        ]
+    );
+    let doc = imported.document.unwrap();
+    let ids = &doc.reactions[0].agents[0].atoms;
+    assert_dropped_axis_wedge(&doc, ids[8], ids[4])?;
     Ok(())
 }
 
@@ -698,7 +789,8 @@ M  V30 5 2 2 6 CFG=2\nM  V30 6 1 2 7\nM  V30 7 1 4 8\n",
             .iter()
             .all(|b| !matches!(b.stereo, 6 | 7))
     );
-    // Without a crossed double, the restored file wedge remains accepted.
+    // Without a crossed double the strict reader retains the file wedge.
+    // Import must still avoid inventing a P axis on the projected drawing.
     let plain = text.replace("2 2 6 CFG=2", "2 2 6 CFG=0");
     let read = super::reaction::read_rxn(&plain)?;
     assert!(
@@ -720,11 +812,13 @@ M  V30 5 2 2 6 CFG=2\nM  V30 6 1 2 7\nM  V30 7 1 4 8\n",
         .request(Request::import("rxn", &plain))
         .await
         .map_err(anyhow::Error::msg)?;
-    assert_no_added_axis_notice(&imported.warnings);
     assert_eq!(
-        axial_code(&document::prepare(imported.document.as_ref().unwrap())?)?,
-        "P"
+        imported.warnings,
+        [
+            "Removed a stereo mark in Agent 1 that would have introduced an incorrect atropisomer axis at C1–C2."
+        ]
     );
+    assert_dropped_axis_wedge(imported.document.as_ref().unwrap(), wedge.0, wedge.1)?;
     Ok(())
 }
 
@@ -1019,6 +1113,59 @@ async fn cxsmiles_drops_wedges_that_add_axes_beside_wavy_doubles() -> anyhow::Re
     let doc = response.document.as_ref().unwrap();
     assert!(doc.bonds.is_empty());
     assert!(document::prepare(doc).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rxn_removes_an_axis_exposed_by_clearing_the_first_wedge() -> anyhow::Result<()> {
+    use crate::engine::{LocalEngine, Request};
+
+    // The flat 3D case below adapted to RXN. Two allene ends retain the
+    // authored wedges through MOL parsing. No crossed double is needed.
+    let text = rxn(
+        "3D",
+        "M  V30 1 C 0 0 1 0\nM  V30 2 C 0 1 1 0
+M  V30 3 N 1 0 1 0\nM  V30 4 C -1 1 1 0
+M  V30 5 C 1 2 1 0\nM  V30 6 C -1 2 1 0
+M  V30 7 C 2 -1 1 0\nM  V30 8 C 2 1 1 0
+M  V30 9 C 3 0 1 0\nM  V30 10 C -2 2 1 0
+M  V30 11 C -3 1 1 0\nM  V30 12 C 4 1 1 0
+M  V30 13 C 5 0 1 0\nM  V30 14 C 1 -2 1 0\n",
+        "M  V30 1 1 1 2\nM  V30 2 1 1 3 CFG=1
+M  V30 3 2 1 4\nM  V30 4 2 2 5
+M  V30 5 1 2 6\nM  V30 6 1 3 7
+M  V30 7 1 3 8\nM  V30 8 2 7 9
+M  V30 9 2 4 10\nM  V30 10 1 10 11
+M  V30 11 2 9 12\nM  V30 12 1 12 13
+M  V30 13 1 7 14 CFG=1\n",
+    );
+    let read = super::reaction::read_rxn(&text)?;
+    let agent = &read.agents[0];
+    assert!(axial_endpoints(&agent.molecule).is_empty());
+    let drawing = document::for_import(&agent.molecule, true, &agent.annotations.dummy_labels)?;
+    let labels = drawing.labels()?;
+    let mut visible = drawing.finish(labels)?;
+    assert_eq!(axial_endpoints(&document::prepare(&visible)?), [(1, 2)]);
+    visible
+        .bonds
+        .iter_mut()
+        .find(|b| (b.a, b.b) == (1, 3))
+        .unwrap()
+        .display = "plain".into();
+    assert_eq!(axial_endpoints(&document::prepare(&visible)?), [(3, 7)]);
+
+    let response = LocalEngine::in_process()
+        .request(Request::import("rxn", &text))
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(response.warnings.len(), 2);
+    assert!(response.warnings[0].contains("C1–C2"));
+    assert!(response.warnings[1].contains("N3–C7"));
+    let doc = response.document.unwrap();
+    let ids = &doc.reactions[0].agents[0].atoms;
+    assert_dropped_axis_wedge(&doc, ids[0], ids[2])?;
+    assert_dropped_axis_wedge(&doc, ids[6], ids[13])?;
+    assert_no_allene_configuration(&doc)?;
     Ok(())
 }
 

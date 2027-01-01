@@ -85,6 +85,12 @@ pub struct MapReview {
 
 /// Read a drawing's atom correspondence regardless of its reaction shape.
 pub fn map_review(doc: &Document, arrow: u64) -> Result<MapReview, TsPlanError> {
+    let projected = super::Previews::new(doc)
+        .projection(arrow)
+        .map_err(|e| TsPlanError::Mismatch(e.into()))?;
+    let (doc, arrow) = projected
+        .as_ref()
+        .map_or((doc, arrow), |(doc, arrow)| (doc, *arrow));
     let mapped = map_dihydrogen(doc, arrow)?;
     let doc = mapped.as_ref().map_or(doc, |(copy, _)| copy);
     let reaction = reaction_mapping::reaction(doc, arrow).map_err(|_| TsPlanError::NotReaction)?;
@@ -121,6 +127,12 @@ pub fn plan_for_review(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError
 }
 
 fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<TsPlan, TsPlanError> {
+    let projected = super::Previews::new(doc)
+        .projection(arrow)
+        .map_err(|e| TsPlanError::Mismatch(e.into()))?;
+    let (doc, arrow) = projected
+        .as_ref()
+        .map_or((doc, arrow), |(doc, arrow)| (doc, *arrow));
     let reaction = reaction_mapping::reaction(doc, arrow).map_err(|_| TsPlanError::NotReaction)?;
     if !reaction.ready() {
         return Err(TsPlanError::NotReaction);

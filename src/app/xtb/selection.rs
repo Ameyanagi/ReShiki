@@ -1,9 +1,11 @@
 //! Guidance when the drawing does not identify one molecule to calculate.
+#[cfg(test)]
+use super::available;
 use super::ts::{
     card::{ArrowResult, Status},
     view,
 };
-use super::{App, available};
+use super::{App, can_calculate};
 use reshiki::molecule_names::component;
 use std::collections::HashSet;
 
@@ -45,7 +47,7 @@ impl App {
     }
 
     pub(in crate::app) fn xtb_show_selection_hint(&mut self) {
-        if !available() {
+        if !can_calculate() {
             self.status = "Select a molecule to calculate".into();
             self.error = true;
             return;

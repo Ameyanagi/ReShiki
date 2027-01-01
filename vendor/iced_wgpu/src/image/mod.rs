@@ -14,7 +14,7 @@ mod vector;
 
 use crate::Buffer;
 use crate::core::border;
-use crate::core::{Rectangle, Size, Transformation};
+use crate::core::{Point, Rectangle, Size, Transformation};
 use crate::graphics::Shell;
 
 use bytemuck::{Pod, Zeroable};
@@ -24,7 +24,8 @@ use std::sync::Arc;
 
 pub use crate::graphics::Image;
 
-pub type Batch = Vec<Image>;
+/// Image and the transformed far corner used for unsnapped raster tiles.
+pub type Batch = Vec<(Image, Point)>;
 
 #[derive(Debug, Clone)]
 pub struct Pipeline {
@@ -136,7 +137,7 @@ impl Pipeline {
                         array_stride: mem::size_of::<Instance>() as u64,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes: &wgpu::vertex_attr_array!(
-                            // Center
+                            // Rotation center or unrotated far corner
                             0 => Float32x2,
                             // Clip bounds
                             1 => Float32x4,
@@ -261,7 +262,7 @@ impl State {
 
         let mut atlas: Option<Arc<wgpu::BindGroup>> = None;
 
-        for image in images {
+        for (image, end) in images {
             match &image {
                 #[cfg(feature = "image")]
                 Image::Raster {
@@ -290,6 +291,7 @@ impl State {
 
                         add_instances(
                             *bounds,
+                            *end,
                             *clip_bounds,
                             image.border_radius,
                             f32::from(image.rotation),
@@ -345,6 +347,7 @@ impl State {
 
                         add_instances(
                             *bounds,
+                            *end,
                             *clip_bounds,
                             border::radius(0),
                             f32::from(svg.rotation),
@@ -621,7 +624,7 @@ impl Layer {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Zeroable, Pod)]
 struct Instance {
-    _center: [f32; 2],
+    _anchor: [f32; 2],
     _clip_bounds: [f32; 4],
     _border_radius: [f32; 4],
     _tile: [f32; 4],
@@ -649,6 +652,7 @@ struct Uniforms {
 
 fn add_instances(
     bounds: Rectangle,
+    end: Point,
     clip_bounds: Rectangle,
     border_radius: border::Radius,
     rotation: f32,
@@ -657,10 +661,14 @@ fn add_instances(
     entry: &atlas::Entry,
     instances: &mut Vec<Instance>,
 ) {
-    let center = [
-        bounds.x + bounds.width / 2.0,
-        bounds.y + bounds.height / 2.0,
-    ];
+    // Unsnapped, axis-aligned tiles need their exact end instead of a
+    // rotation center. Reuse that vertex attribute without growing it.
+    let use_end = !snap && rotation == 0.0;
+    let anchor = if use_end {
+        [end.x, end.y]
+    } else {
+        [bounds.center_x(), bounds.center_y()]
+    };
 
     let clip_bounds = [
         clip_bounds.x,
@@ -674,7 +682,7 @@ fn add_instances(
     match entry {
         atlas::Entry::Contiguous(allocation) => {
             add_instance(
-                center,
+                anchor,
                 clip_bounds,
                 border_radius,
                 [bounds.x, bounds.y, bounds.width, bounds.height],
@@ -705,8 +713,27 @@ fn add_instances(
                     fragment_height as f32 * scaling_y,
                 ];
 
+                let anchor = if use_end {
+                    let right = fragment_x + fragment_width;
+                    let bottom = fragment_y + fragment_height;
+                    [
+                        if right == size.width {
+                            end.x
+                        } else {
+                            bounds.x + right as f32 * scaling_x
+                        },
+                        if bottom == size.height {
+                            end.y
+                        } else {
+                            bounds.y + bottom as f32 * scaling_y
+                        },
+                    ]
+                } else {
+                    anchor
+                };
+
                 add_instance(
-                    center,
+                    anchor,
                     clip_bounds,
                     border_radius,
                     tile,
@@ -723,7 +750,7 @@ fn add_instances(
 
 #[inline]
 fn add_instance(
-    center: [f32; 2],
+    anchor: [f32; 2],
     clip_bounds: [f32; 4],
     border_radius: [f32; 4],
     tile: [f32; 4],
@@ -739,7 +766,7 @@ fn add_instance(
     let atlas_size = allocation.atlas_size();
 
     let instance = Instance {
-        _center: center,
+        _anchor: anchor,
         _clip_bounds: clip_bounds,
         _border_radius: border_radius,
         _tile: tile,

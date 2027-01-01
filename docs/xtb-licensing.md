@@ -22,14 +22,16 @@ g-xTB is on: the fork's `gxtb` feature is on by default and ReShiki keeps it.
 | Windows, macOS and Linux desktops and nightlies | yes         | `build_release.py` builds with `--features xtb` |
 | `cargo build` / `cargo run` (default features)  | no          | the `xtb` feature is off by default             |
 | Python wheel `reshiki`                          | no          | `crates/python` never enables it                |
-| npm packages and the web editor (WebAssembly)   | no          | the web crates never enable it                  |
+| Headless and editor npm packages, demo          | no          | default WebAssembly builds omit the engine      |
+| `@ameyanagi/reshiki-xtb@next`                   | yes         | separately installed browser worker             |
 | Nix flake                                       | no          | builds default features                         |
 | Python package `reshiki-xtb`                    | yes         | separate LGPL distribution, see below           |
 
 Only the root application crate has the Cargo feature `xtb`. It turns on the
 `engine` feature of `crates/xtb-worker`, the only crate that calls axtb. Library
-crates never enable either feature. The separate Python wheel builds the
-worker executable with `engine`. Without the feature `crates/xtb-worker`
+crates leave both features off by default. The separate Python wheel builds the
+worker executable with `engine`. Web previews build `reshiki-xtb-web` with
+`engine` in a separate Cargo invocation. Without the feature `crates/xtb-worker`
 still builds its protocol types and client (MIT OR Apache-2.0, no axtb code),
 and `reshiki --xtb-worker` answers that xTB is not included.
 
@@ -40,25 +42,19 @@ helper executable on the desktop.
 
 ## The pinned revision
 
-The fork revision is written in the root `Cargo.toml`: the
-`[workspace.dependencies] axtb-driver` entry and the two `gemm` patches below.
-`Cargo.lock` records it. The dependency audit checks every other copy against
-`Cargo.lock`: the two patches, `reshiki_xtb_worker::AXTB_REV` (shown by
-`--version`, About and the worker's `hello`), and `licenses/axtb/SOURCE`. To
-move the pin: change the three entries in `Cargo.toml`, run
-`cargo update -p axtb-driver`, update `AXTB_REV` and `licenses/axtb/SOURCE`,
-and copy the fork's `COPYING`, `COPYING.LESSER`, `NOTICE` and
-`CHANGES-reshiki.md` into `licenses/axtb/` (the audit compares them byte for
-byte).
+The root `Cargo.toml` pins `axtb-driver` and three registry patches to the
+same commit. Cargo only applies patches declared at the workspace root.
+The fork's `gemm-common` and `private-gemm-x86` read one CPU's cache
+description. Its `faer-traits` uses the square root implementation from
+faer-traits 0.24 to keep the eigensolver fast on Intel performance cores.
+The three MIT crates keep their own `LICENSE` files in the notices.
 
-The fork's workspace patches two `gemm` crates, `gemm-common` and
-`private-gemm-x86` (`third_party/README.md` in the fork), so they read one CPU's
-cache description instead of every CPU's. Cargo ignores a dependency's `[patch]`
-sections, so ReShiki's root `Cargo.toml` repeats them, taking the patched copies
-from the fork at the same revision, so ReShiki builds the engine and `gemm`
-sources the fork validated (other dependency versions follow ReShiki's own
-lockfile). Only the xtb graph uses `gemm`. The copies are MIT and keep their own
-`LICENSE` files, which the notices include with the fork as their source.
+To update axtb, change the four entries in `Cargo.toml` and run
+`cargo update -p axtb-driver`. Update `reshiki_xtb_worker::AXTB_REV` and
+`licenses/axtb/SOURCE`. Copy the fork's `COPYING`, `COPYING.LESSER`, `NOTICE`
+and `CHANGES-reshiki.md` into `licenses/axtb/`. The dependency audit checks
+the revisions against `Cargo.lock` and compares the files byte for byte.
+The revision appears in `--version`, About and the worker's `hello`.
 
 The fork's x86 packing buffers are allocated lazily and bounded by both the
 matrix dimensions and the existing cache-based limit. This keeps a small
@@ -99,7 +95,8 @@ historical calculation provenance.
    precedence (`WITH`, then `AND`, then `OR`, parentheses respected): an `AND`
    with a GPL-family part fails;
 2. the set of GPL-family packages in the application's `--features xtb` graph
-   for any native release target differs from the seven fork crates
+   on any native release target or the browser worker's `--features engine`
+   graph on Wasm differs from the seven fork crates
    at the pinned revision (`axtb`, `axtb-base`, `axtb-d4`, `axtb-driver`,
    `axtb-gfnff`, `axtb-gxtb`, `axtb-solvation`), or any of those declares a
    license other than LGPL-3.0-or-later;
@@ -113,13 +110,26 @@ byte.
 
 ## Corresponding source
 
-Each release that contains axtb also publishes
+Each desktop or Python release that contains axtb also publishes
 `reshiki-<version>-source.tar.gz` (and its `.sha256`) on the same GitHub
 release page. `scripts/xtb_source_archive.py` packages the tracked working-tree
 files from the release checkout. For nightlies, the source and desktop build
 jobs stamp the same version into `Cargo.toml` and `Cargo.lock` first.
 
-The archive is for building and testing the ReShiki application and the
+For each web preview, the workflow uploads a versioned archive and checksum to
+the [web-demo release](https://github.com/Ameyanagi/ReShiki/releases/tag/web-demo)
+before the npm job can publish. Keep those assets when replacing the demo.
+The `@ameyanagi/reshiki-xtb` package collects the exact archive URL, license
+texts and notices in `dist/NOTICE.txt`. Link `xtbNoticesUrl` from a site
+that distributes the worker and verify the link after bundling. The source
+archive explains how to rebuild the engine and supply a replacement via
+`createXtb({ workerUrl })`. See [deployment instructions](https://github.com/Ameyanagi/ReShiki/tree/main/packages/xtb#serve-the-worker-and-its-notices).
+
+The earlier `@ameyanagi/reshiki-headless@0.18.1-0.web.51571550207` preview
+bundled the engine. Its source link and notices remain in `dist/xtb/SOURCE.txt`
+and `dist/xtb/licenses` in that version.
+
+The archive supports rebuilding the ReShiki application, browser worker and
 `reshiki-xtb` Python wheel. It excludes
 `docs/images/` assets used by the website, so building the website requires
 the full repository.
@@ -138,7 +148,7 @@ The release workflow publishes binaries only after this archive is built,
 checked and uploaded.
 
 **Each published binary has its source available for as long as the binary
-is.** The archive is an asset of the same GitHub release as the binaries it
+is.** For desktop releases the archive is an asset of the same GitHub release as the binaries it
 corresponds to, uploaded by the same `gh release create` call (stable releases
 in `release.yml`, nightlies in `nightly.yml`). The GitHub CLI publishes the
 release only after every asset has uploaded, so a published release never has
@@ -162,11 +172,11 @@ archive and its binaries disappear together:
 - **Rebuild as shipped:**
   `cargo build --profile dist --locked --offline --features xtb --bin reshiki`.
 - **Rebuild with a modified axtb:** edit files under `axtb-source/`, then build
-  with all seven engine crates and both GEMM crates patched to those paths
+  with all seven engine crates and the three registry dependencies patched to those paths
   (`--config 'patch."https://github.com/Ameyanagi/axtb".axtb-driver.path="axtb-source/crates/driver"'`,
   plus `--config 'patch.crates-io.gemm-common.path="axtb-source/third_party/gemm-common"'`
-  and the corresponding `private-gemm-x86` override; all nine entries are
-  written out in the file) and without `--locked`. The GEMM overrides replace
+  and the corresponding `private-gemm-x86` and `faer-traits` overrides)
+  and without `--locked`. The file lists all ten entries. These overrides replace
   the root manifest's registry patches, so edits under `third_party/` take
   effect instead of compiling the untouched copies in `vendored-crates/`.
   The result is a `reshiki` executable that uses the modified library. On
@@ -188,7 +198,7 @@ sense, so no installation keys are involved.
 ## What users see
 
 - `reshiki --version` prints a second line:
-  `xTB: included (axtb 0.2.0, LGPL-3.0-or-later, source https://github.com/Ameyanagi/axtb/tree/<rev>)`
+  `xTB: included (axtb 0.3.0, LGPL-3.0-or-later, source https://github.com/Ameyanagi/axtb/tree/<rev>)`
   or `xTB: not included in this build`.
 - The About window shows the same fact in its credits line, with a link to the
   source.

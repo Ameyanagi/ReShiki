@@ -1,4 +1,4 @@
-//! Editable drawing snapshots carried by ordinary PNG, SVG, and PDF figures.
+//! Editable drawing snapshots carried by ordinary PNG, SVG, PDF and EMF figures.
 use crate::document::Document;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::{Compression, Crc, bufread::ZlibDecoder, write::ZlibEncoder};
@@ -61,6 +61,13 @@ pub fn encode(doc: &Document) -> Result<Vec<u8>, String> {
     encoder.finish().map_err(|e| e.to_string())
 }
 
+/// The drawing to put in a picture, or none when its compressed envelope
+/// exceeds the picture limit. The picture can still be written in that case.
+pub fn for_picture(doc: &Document) -> Result<Option<Vec<u8>>, String> {
+    let envelope = encode(doc)?;
+    Ok((envelope.len() <= EMBED_LIMIT).then_some(envelope))
+}
+
 /// Check all envelope limits before deserializing untrusted drawing content.
 pub fn decode(bytes: &[u8]) -> Result<Document, String> {
     if !bytes.starts_with(MAGIC) {
@@ -109,9 +116,16 @@ pub fn decode(bytes: &[u8]) -> Result<Document, String> {
 
 /// Insert an uncompressed PNG iTXt chunk just before IEND, after the pixels,
 /// so readers that stop at the image data never load it; or SVG metadata right
-/// after the root start tag. The ink does not change. [`read`] also finds a
+/// after the root start tag, or an EMF private comment before the EOF.
+/// The ink does not change. [`read`] also finds a
 /// chunk right after IHDR, where older versions put it.
 pub fn embed(format: &str, mut bytes: Vec<u8>, envelope: &[u8]) -> Result<Vec<u8>, String> {
+    if format == "emf" {
+        if envelope.len() > EMBED_LIMIT {
+            return Err("Embedded drawing is larger than 2 MB".into());
+        }
+        return reshiki_metafile::embed_drawing(bytes, envelope);
+    }
     let text = STANDARD.encode(envelope);
     match format {
         "png" => {
@@ -144,7 +158,7 @@ pub fn embed(format: &str, mut bytes: Vec<u8>, envelope: &[u8]) -> Result<Vec<u8
             let metadata = format!("<metadata>{OPEN}{text}{CLOSE}</metadata>");
             bytes.splice(end..end, metadata.into_bytes());
         }
-        _ => return Err("Embedded drawings require PNG, SVG or PDF output".into()),
+        _ => return Err("Embedded drawings require PNG, SVG, PDF or EMF output".into()),
     }
     Ok(bytes)
 }
@@ -159,7 +173,11 @@ pub fn xmp(envelope: &[u8]) -> String {
     )
 }
 
-/// Whether `bytes` are a PNG, SVG or PDF: the pictures that can carry a drawing.
+fn is_emf(bytes: &[u8]) -> bool {
+    bytes.starts_with(&1u32.to_le_bytes()) && bytes.get(40..44) == Some(b" EMF")
+}
+
+/// Whether `bytes` look like a picture that can carry a drawing.
 pub fn is_picture(bytes: &[u8]) -> bool {
     let head = bytes.get(..1024).unwrap_or(bytes);
     // A drawing's own text can hold "<svg"; an SVG file starts as markup.
@@ -168,7 +186,10 @@ pub fn is_picture(bytes: &[u8]) -> bool {
         .unwrap_or(head)
         .trim_ascii_start()
         .starts_with(b"<");
-    bytes.starts_with(PNG) || bytes.starts_with(b"%PDF-") || markup && find(head, b"<svg").is_some()
+    bytes.starts_with(PNG)
+        || bytes.starts_with(b"%PDF-")
+        || is_emf(bytes)
+        || markup && find(head, b"<svg").is_some()
 }
 
 /// What a reader says about a picture that [`read`] found no drawing in.
@@ -180,6 +201,14 @@ pub fn read(bytes: &[u8]) -> Option<Result<Document, String>> {
     if let Some(rest) = bytes.strip_prefix(PNG) {
         return read_png(rest);
     }
+    let bytes = if is_emf(bytes) {
+        match reshiki_metafile::drawing(bytes)? {
+            reshiki_metafile::Drawing::Envelope(envelope) => return Some(decode_picture(envelope)),
+            reshiki_metafile::Drawing::Pdf(pdf) => pdf,
+        }
+    } else {
+        bytes
+    };
     let head = bytes.get(..1024).unwrap_or(bytes);
     if !bytes.starts_with(b"%PDF-")
         && find(head, b"<svg").is_none()
@@ -255,11 +284,18 @@ fn base64(text: &[u8]) -> Result<Document, String> {
     if text.len() > EMBED_LIMIT.div_ceil(3) * 4 {
         return Err("Embedded drawing is larger than 2 MB".into());
     }
-    decode(
+    decode_picture(
         &STANDARD
             .decode(text)
             .map_err(|error| format!("Invalid embedded drawing encoding: {error}"))?,
     )
+}
+
+fn decode_picture(envelope: &[u8]) -> Result<Document, String> {
+    if envelope.len() > EMBED_LIMIT {
+        return Err("Embedded drawing is larger than 2 MB".into());
+    }
+    decode(envelope)
 }
 
 #[cfg(test)]

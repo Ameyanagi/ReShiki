@@ -1,5 +1,6 @@
 //! Build isosurface meshes from orbital coefficient rows.
 use reshiki::models3d::surface::orbital;
+use reshiki::path_orbitals::export::field;
 use reshiki::qcdata::{self, BasisSet};
 use std::sync::Arc;
 
@@ -35,29 +36,4 @@ pub(in crate::app::xtb) fn meshes_on(
     orbital::orbital_meshes(&field, points, iso)
         .map(|meshes| super::Meshes(Arc::new(meshes)))
         .ok_or_else(|| "The surface reaches past the grid at this isovalue; raise it".into())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(in crate::app::xtb) fn export_mesh(
-    basis: &BasisSet,
-    row: &[f64],
-    points: &[[f32; 3]],
-    iso: f32,
-    workers: usize,
-) -> Result<Arc<[reshiki::models3d::surface::mesh::Mesh; 2]>, String> {
-    let field = field(basis, row, points, workers)?;
-    // Export frames always use the full-detail slot, even on a turntable.
-    orbital::export_mesh(&field, points, iso)
-        .map(|mesh| Arc::new([mesh, Default::default()]))
-        .ok_or_else(|| "The surface reaches past the grid at this isovalue; raise it".into())
-}
-
-fn field(
-    basis: &BasisSet,
-    row: &[f64],
-    points: &[[f32; 3]],
-    workers: usize,
-) -> Result<orbital::OrbitalField, String> {
-    let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
-    Ok(orbital::OrbitalField::new(basis, row, &centres)?.with_workers(workers))
 }

@@ -129,6 +129,40 @@ fn xtb_mol_keeps_all_explicit_hydrogens_in_file_order() {
 }
 
 #[test]
+fn sd_series_matches_a_full_read_and_leaves_libraries_to_the_picker() {
+    use crate::qcread::read_conformer_series;
+    let library = fixture("reshiki/ions_3d.sdf");
+    assert!(read_conformer_series("ions.sdf", &library).is_none());
+    let water = std::str::from_utf8(&library)
+        .unwrap()
+        .split_once("$$$$")
+        .unwrap()
+        .0;
+    let first = water.replace("Water", "Water conformer 1");
+    let second = water
+        .replace("Water", "Water conformer 2")
+        .replace("0.9600", "0.9650");
+    let series = format!("\u{feff}{first}$$$$\n{second}$$$$\n").replace('\n', "\r\n");
+    let full = read("water.sdf", series.as_bytes()).unwrap();
+    assert_eq!(full.jobs[0].steps.len(), 2);
+    assert_eq!(
+        read_conformer_series("water.sdf", series.as_bytes()),
+        Some(full)
+    );
+
+    // Numbered library IDs are still different molecules, even when the
+    // element sequence and charge are the same.
+    let compounds = series.replace("Water conformer", "Compound");
+    assert!(read_conformer_series("library.sdf", compounds.as_bytes()).is_none());
+    assert_eq!(
+        read("library.sdf", compounds.as_bytes()).unwrap().jobs[0]
+            .steps
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn sdf_keeps_v2000_and_v3000_charges_isotopes_and_positions() {
     let file = open("reshiki/ions_3d.sdf");
     let steps = &file.jobs[0].steps;

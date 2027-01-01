@@ -391,22 +391,109 @@ impl Part {
     }
 }
 
-/// The median bond length; a stretched bond does not change it.
-fn median_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
-    let mut lengths: Vec<_> = state
-        .graph
-        .bonds
+/// The underlying bond length of a coordinated ring, in layout units.
+/// A projected Cp shortens every edge except the one across its axis.
+fn ring_bond(doc: &Document) -> Option<f64> {
+    let longest = |ring: [u64; 5]| {
+        let points: Vec<_> = ring
+            .iter()
+            .filter_map(|&id| Some(doc.atom(id)?.position))
+            .collect();
+        points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(a, b)| f64::from(a.distance(*b)) / molecular::WORLD_PER_DEPICT_UNIT)
+            .max_by(f64::total_cmp)
+    };
+    // A stretched atom in one ring does not enlarge a sandwich.
+    crate::attachments::cp::recognize(doc)
         .iter()
+        .filter_map(|cp| longest(cp.ring))
+        .min_by(f64::total_cmp)
+        .or_else(|| {
+            // The contact lists follow donation order. Measure real ring
+            // edges, never the diagonal between consecutive donor IDs.
+            crate::scene::pi_contacts(doc)
+                .iter()
+                .filter(|f| f.cyclic)
+                .filter_map(|f| {
+                    doc.bonds
+                        .iter()
+                        .filter(|b| f.donors.contains(&b.a) && f.donors.contains(&b.b))
+                        .filter_map(|b| {
+                            Some(
+                                f64::from(
+                                    doc.atom(b.a)?.position.distance(doc.atom(b.b)?.position),
+                                ) / molecular::WORLD_PER_DEPICT_UNIT,
+                            )
+                        })
+                        .max_by(f64::total_cmp)
+                })
+                .min_by(f64::total_cmp)
+        })
+        .or_else(|| {
+            crate::engine::expanded_ring_bond(doc)
+                .map(|length| f64::from(length) / molecular::WORLD_PER_DEPICT_UNIT)
+        })
+}
+
+/// The median bond length; a stretched bond does not change it. The longer
+/// contacts of a coordination centre count only when there are no other bonds.
+fn median_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
+    median_ligand_bond(state, points).or_else(|| median_length(state.graph.bonds.iter(), points))
+}
+
+/// Only the ligand skeleton sets the scale. Metal contacts and the
+/// deliberately elongated terminal C≡O/C≡N labels would grow on each cleanup.
+fn median_ligand_bond(state: &super::stereo::perception::State, points: &[Point3]) -> Option<f64> {
+    use crate::engine::coordination_layout::is_metal;
+    let atoms = &state.graph.atoms;
+    let metals: HashSet<_> = (0..atoms.len()).filter(|&i| is_metal(state, i)).collect();
+    let bonds = &state.graph.bonds;
+    if metals.is_empty() {
+        return median_length(bonds.iter(), points);
+    }
+    let donors: HashSet<_> = bonds
+        .iter()
+        .filter(|b| b.order == 5 && metals.contains(&b.b))
+        .filter_map(|b| {
+            atoms
+                .get(b.a)
+                .filter(|a| a.atomic_number == 6 && a.charge == -1)
+                .map(|_| b.a)
+        })
+        .collect();
+    let skeleton = bonds.iter().filter(|b| {
+        !metals.contains(&b.a)
+            && !metals.contains(&b.b)
+            && !(b.order == 3 && (donors.contains(&b.a) || donors.contains(&b.b)))
+    });
+    // A single stretched ligand bond is not a reliable scale for a metal star.
+    if skeleton.clone().take(2).count() < 2 {
+        return None;
+    }
+    median_length(skeleton, points)
+}
+
+fn median_length<'a>(
+    bonds: impl Iterator<Item = &'a super::graph::Bond>,
+    points: &[Point3],
+) -> Option<f64> {
+    let mut lengths: Vec<_> = bonds
         .filter_map(|b| {
             let (a, b) = (points.get(b.a)?, points.get(b.b)?);
             Some((b.x - a.x).hypot(b.y - a.y))
         })
         .filter(|l| *l > 0.)
         .collect();
+    median(&mut lengths)
+}
+
+pub(crate) fn median(lengths: &mut [f64]) -> Option<f64> {
     lengths.sort_by(f64::total_cmp);
     let half = lengths.len() / 2;
     let upper = *lengths.get(half)?;
-    let lower = if lengths.len() % 2 == 0 {
+    let lower = if lengths.len().is_multiple_of(2) {
         *lengths.get(half - 1)?
     } else {
         upper
@@ -455,6 +542,7 @@ impl Prepared {
             .map(|(i, b)| (pair(b.a, b.b), i))
             .collect();
         let mut cip_warning = None;
+        let mut coordination_warning = None;
         let mut crossed = 0usize;
         let mut wavy = 0usize;
         let mut work = 50_000_000usize;
@@ -490,20 +578,81 @@ impl Prepared {
                 &mut layout,
                 &part.fixed,
             );
+            // Rebuild the coordination sphere after median-length normalization.
+            // A collapsed set of contacts must not set its own label clearance.
+            let coordinated = refine
+                && part.fixed.is_empty()
+                && self.options.layout == crate::cleanup::Layout::Automatic
+                && part
+                    .base
+                    .atoms
+                    .iter()
+                    .any(crate::joining::coordination_metal)
+                && !part
+                    .base
+                    .atoms
+                    .iter()
+                    .any(|a| a.depth != 0. || !a.centroid.is_empty())
+                && !part.base.bonds.iter().any(|b| {
+                    let assigned = b.projection
+                        && [b.a, b.b].iter().any(|&id| {
+                            part.base
+                                .atom(id)
+                                .and_then(|a| a.stereo.as_ref())
+                                .and_then(|s| s.coordination())
+                                .is_some()
+                        });
+                    // The coordination solver checks ligand stereo markers
+                    // against the prepared atom tags before moving anything.
+                    b.projection && !assigned
+                })
+                && {
+                    let mut style = part.base.drawing_style.clone();
+                    // Preserve enlarged ligand skeletons without feeding the
+                    // longer metal contacts back into the next cleanup.
+                    if !self.options.style_bond_length
+                        && let Some(length) = ring_bond(&part.base).or_else(|| {
+                            median_ligand_bond(&part.molecule.state, &part.molecule.positions)
+                        })
+                    {
+                        style.bond_length_world = style
+                            .bond_length_world
+                            .max((length * molecular::WORLD_PER_DEPICT_UNIT) as f32);
+                    }
+                    // Draw every ligand at the size used around the metal.
+                    let scale = f64::from(style.bond_length_world)
+                        / (part.bond_length * molecular::WORLD_PER_DEPICT_UNIT);
+                    let mut spread = layout.clone();
+                    for point in &mut spread {
+                        point.x *= scale;
+                        point.y *= scale;
+                    }
+                    let done = crate::engine::coordination_layout::refine(
+                        &part.molecule.state,
+                        &mut spread,
+                        &style,
+                        Some((&part.base, &part.molecule.ids)),
+                    )
+                    .is_some();
+                    if done {
+                        layout = spread;
+                    }
+                    done
+                };
             numeric::orient(
                 &part.molecule.positions,
                 &mut layout,
                 &part.fixed,
                 self.options.orientation() == Orientation::Keep,
             )?;
-            let free = part.fixed.is_empty() && refine;
+            let free = part.fixed.is_empty() && refine && !coordinated;
             // Keep and Free stand six-membered rings upright, like a new
             // depiction; upright rings set the orientation, so straightening
             // the rest would only tilt them. IUPAC sets its own rotation.
             let upright = free
                 && self.options.orientation() != Orientation::Iupac
                 && super::layout_refinement::upright_rings(&part.molecule.state, &mut layout);
-            if part.fixed.len() < 2 && refine && !upright {
+            if part.fixed.len() < 2 && refine && !upright && !coordinated {
                 let pivot = part.fixed.keys().next().copied();
                 super::layout_refinement::straighten(&part.molecule.state, &mut layout, pivot);
             }
@@ -609,6 +758,34 @@ impl Prepared {
                 if part.moving.contains(&target.a) || part.moving.contains(&target.b) {
                     *target = generated;
                 }
+            }
+            if let Some(warning) = molecular::project_coordination(&mut merged) {
+                // A pre-existing ambiguity at one metal must not mask a
+                // newly unreadable projection at another in the same ligand.
+                if part.base.atoms.iter().any(|atom| {
+                    atom.stereo
+                        .as_ref()
+                        .and_then(|s| s.coordination())
+                        .is_some()
+                        && molecular::coordination_matches(&part.base, atom.id)
+                        && !molecular::coordination_matches(&merged, atom.id)
+                }) {
+                    return Err(if part.fixed.is_empty() {
+                        Error::VisibleChangedWhole
+                    } else {
+                        Error::VisibleChanged
+                    }
+                    .into());
+                }
+                coordination_warning = Some(warning);
+            }
+            // Installing only half of a new wedge pattern changes the reading.
+            if !part.fixed.is_empty()
+                && merged.bonds.iter().zip(&part.base.bonds).any(|(b, old)| {
+                    !part.moving.contains(&b.a) && !part.moving.contains(&b.b) && b != old
+                })
+            {
+                return Err(Error::VisibleChanged.into());
             }
             let checked = molecular::prepare_at(&merged, &raw).map_err(Error::from)?;
             let mut unspecified = Vec::new();
@@ -719,6 +896,7 @@ impl Prepared {
             vec![]
         };
         warnings.extend(cip_warning.map(str::to_owned));
+        warnings.extend(coordination_warning.map(str::to_owned));
         if wavy != 0 {
             warnings.push(format!(
                 "{wavy} double bond(s) use a wavy substituent bond to keep unspecified stereochemistry."

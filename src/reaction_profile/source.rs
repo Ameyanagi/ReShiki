@@ -117,17 +117,23 @@ pub fn source_reaction_prefix_from(
     let legacy = profile.steps.iter().all(|step| step.source.is_none());
     let preview = |id, key: &str| {
         let same = |reaction: &Reaction| matches(doc, reaction, key);
+        let scheme = || scheme_preview(doc, id).ok().filter(same);
+        let ordinary = || reactions::preview(doc, id).ok().filter(same);
         if profile.steps.len() > 1
             || profile.reference.is_some()
             || profile.resting_source_key.is_some()
             || arrow_has_resting_state(doc, id)
         {
-            let current = scheme_preview(doc, id).ok().filter(same);
+            let current = scheme();
             if current.is_some() || !legacy {
                 return current;
             }
+            ordinary()
+        } else {
+            // A one-step scheme and a single-arrow search have the same
+            // shape. The saved key distinguishes their inference rules.
+            ordinary().or_else(scheme)
         }
-        reactions::preview(doc, id).ok().filter(same)
     };
     let Some(first) = profile
         .source

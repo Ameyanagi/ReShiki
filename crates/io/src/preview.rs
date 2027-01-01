@@ -28,11 +28,34 @@ pub fn png(
         .min(budget);
     let width = (size.width() * scale).ceil().clamp(1., max_width as f32) as u32;
     let height = (size.height() * scale).ceil().clamp(1., max_height as f32) as u32;
+    raster(&tree, width, height, scale, true)
+}
+
+/// Render a square orbital view at the requested resolution. The scene
+/// includes its own paper rectangle when the caller chose a background.
+pub fn scene_png(svg: String, side: u32) -> Result<Vec<u8>, String> {
+    if side == 0 || u64::from(side).pow(2) > crate::formats::EXPORT_PNG_PIXELS {
+        return Err("The scene size exceeds the PNG pixel budget".into());
+    }
+    let tree = export::parse_svg(svg)?;
+    let scale = side as f32 / tree.size().width().max(tree.size().height());
+    raster(&tree, side, side, scale, false)
+}
+
+fn raster(
+    tree: &resvg::usvg::Tree,
+    width: u32,
+    height: u32,
+    scale: f32,
+    white: bool,
+) -> Result<Vec<u8>, String> {
     let mut pixels =
         resvg::tiny_skia::Pixmap::new(width, height).ok_or("Could not create canvas image")?;
-    pixels.fill(resvg::tiny_skia::Color::WHITE);
+    if white {
+        pixels.fill(resvg::tiny_skia::Color::WHITE);
+    }
     resvg::render(
-        &tree,
+        tree,
         resvg::tiny_skia::Transform::from_scale(scale, scale),
         &mut pixels.as_mut(),
     );

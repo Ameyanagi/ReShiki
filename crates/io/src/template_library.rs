@@ -15,6 +15,18 @@ use std::{
 #[cfg(target_arch = "wasm32")]
 use web_time::{SystemTime, UNIX_EPOCH};
 
+/// Both portable collections and the saved library must be readable on reload.
+pub const MAX_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_NAME_CHARS: usize = 100;
+pub const MAX_GROUP_CHARS: usize = 64;
+
+fn check_size(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_BYTES {
+        return Err("Template collection exceeds 32 MB".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Library {
     pub version: u32,
@@ -62,9 +74,9 @@ impl Library {
                 return Err("Invalid or duplicate template identifier".into());
             }
             if t.name.trim().is_empty()
-                || t.name.chars().count() > 100
+                || t.name.chars().count() > MAX_NAME_CHARS
                 || t.group.trim().is_empty()
-                || t.group.chars().count() > 64
+                || t.group.chars().count() > MAX_GROUP_CHARS
             {
                 return Err(
                     "Use a template name of 1–100 characters and a collection of 1–64 characters"
@@ -164,9 +176,7 @@ impl Library {
         Ok(added)
     }
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() > 32 * 1024 * 1024 {
-            return Err("Template collection exceeds 32 MB".into());
-        }
+        check_size(bytes)?;
         let mut library: Self = serde_json::from_slice(bytes)
             .map_err(|e| format!("Invalid template collection: {e}"))?;
         library.validate()?;
@@ -188,7 +198,9 @@ impl Library {
     /// The file [`Self::save`] writes.
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         self.validate()?;
-        serde_json::to_vec_pretty(self).map_err(|e| e.to_string())
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        check_size(&bytes)?;
+        Ok(bytes)
     }
     /// Serialize concurrent local editors and reject stale state without losing
     /// another window's templates. The OS releases the lock if an app exits.

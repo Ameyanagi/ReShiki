@@ -22,7 +22,7 @@ pub(super) fn draw_document(
     draw_document_with_minimum_stroke(frame, doc, camera, bounds, 0.);
 }
 
-pub(super) fn draw_document_with_minimum_stroke(
+pub(crate) fn draw_document_with_minimum_stroke(
     frame: &mut layered::Frame<'_>,
     doc: &Document,
     camera: Camera,
@@ -144,6 +144,11 @@ fn draw_primitives_with_opacity(
                 };
                 if *filled && let Some(c) = style.fill {
                     frame.fill(&path, alpha(rgb(c.rgb())));
+                    // A fill-only path has no outline. Tiny Skia would paint
+                    // a zero-width stroke as a hairline and blend the edge twice.
+                    if width == 0. {
+                        continue;
+                    }
                 }
                 let dashes: Vec<_> = style.dashes().iter().map(|v| v * camera.zoom).collect();
                 let stroke = Stroke::default()

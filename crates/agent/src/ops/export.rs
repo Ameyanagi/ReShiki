@@ -29,7 +29,7 @@ use std::sync::Arc;
 pub const EXPORT: ToolSpec = ToolSpec {
     name: "export",
     title: Some("Export file"),
-    description: "Export a session document as a file, exactly as the app's Export command makes it: svg, pdf or png figures on the drawing's background, or cdxml, cdx, mol, rxn, smiles, smarts, rsmi (reaction SMILES) or inchi chemistry. PNG resolution steps down from the style's dpi until the image fits export_png_pixels. The file comes back inline, at most max_output_bytes (info reports both budgets), with a receipt {format, byte_len, detail}.",
+    description: "Export inline with a receipt. PNG dpi adjusts to export_png_pixels.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: true,
@@ -121,6 +121,8 @@ impl Format {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Export {
+    #[serde(skip)]
+    pub(super) editable: bool,
     document: DocHandle,
     format: Format,
     #[serde(default)]
@@ -165,6 +167,7 @@ struct Exported {
 ///
 /// Every error is [`ErrorKind::Failed`] with the app's message, except a file
 /// over [`Budgets::max_output_bytes`], which is [`ErrorKind::Budget`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn export_bytes(
     ctx: &Context,
     engine: &LocalEngine,
@@ -172,6 +175,7 @@ pub(crate) async fn export_bytes(
     format: Format,
     pages: bool,
     svg_text: SvgText,
+    editable: bool,
     budgets: &Budgets,
 ) -> Result<(Vec<u8>, ExportReceipt, Vec<Warning>), OpError> {
     let name = format.name();
@@ -188,7 +192,7 @@ pub(crate) async fn export_bytes(
             doc,
             figure_format,
             pages,
-            false,
+            editable,
             crate::export::Background::Canvas,
             crate::style::DEFAULT.png_dpi,
             budgets.export_png_pixels,
@@ -269,6 +273,7 @@ pub(crate) async fn export(
     export: Export,
 ) -> Result<ToolResult, OpError> {
     let Export {
+        editable,
         document,
         format,
         pages,
@@ -288,6 +293,7 @@ pub(crate) async fn export(
         format,
         pages.unwrap_or(false),
         svg_text.unwrap_or_default(),
+        editable,
         &budgets,
     )
     .await?;

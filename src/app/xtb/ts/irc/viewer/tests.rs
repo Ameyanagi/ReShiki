@@ -6,6 +6,16 @@ fn ts(app: &mut App, action: TsAction) {
     let _ = app.update(Message::Xtb(XtbAction::Ts(action)));
 }
 
+impl App {
+    pub(in crate::app) fn xtb_set_path_style(&mut self, style: Style) -> View {
+        let key = self.xtb_irc_viewer_frames().unwrap().0.key;
+        let views = &mut self.tab.xtb.palette.irc_viewer.views;
+        let (_, camera) = views.iter_mut().find(|(k, _)| *k == key).unwrap();
+        camera.now.style = style;
+        camera.now
+    }
+}
+
 fn saved_path(app: &App) -> reshiki::qcdata::IrcPath {
     super::super::saved(&app.tab.doc.science.results[0].result)
         .unwrap()

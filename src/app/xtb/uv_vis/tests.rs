@@ -342,6 +342,7 @@ fn hovering_a_stick_names_its_state_energy_strength_and_main_pair() {
 #[test]
 fn clicking_a_stick_chooses_the_state_and_lists_its_pairs() {
     let mut app = opened();
+    let chart = chart_of(&app);
     uv(&mut app, Action::Select(2));
     assert_eq!(app.tab.xtb.uv_vis.selected, Some(2));
     assert_eq!(
@@ -349,15 +350,30 @@ fn clicking_a_stick_chooses_the_state_and_lists_its_pairs() {
         "S2 · 8.50 eV · 146 nm · f 0.200 · HOMO−1→LUMO 80%"
     );
     let result = Arc::clone(&app.xtb_shown().unwrap().stored.result);
-    let columns = columns(&result);
+    assert!(Arc::ptr_eq(&chart, &chart_of(&app)));
     let listed: Vec<_> = pairs(&result.excited_states[2])
         .into_iter()
-        .map(|(config, weight)| pair_text(&columns, config, weight))
+        .map(|(config, weight)| pair_text(&chart.columns, config, weight))
         .collect();
     // Pairs under 5% are left out.
     assert_eq!(listed, ["HOMO−1→LUMO 80%", "HOMO→LUMO+1 15%"]);
     // Without shapes, the pairs show as text with the file to add.
     let _ = app.view();
+}
+
+#[test]
+fn orbital_labels_follow_a_different_result_with_the_same_bands() {
+    let app = opened();
+    let first = chart_of(&app);
+    assert!(first.summaries[1].contains("HOMO−1→LUMO"));
+    let mut result = (*app.xtb_shown().unwrap().stored.result).clone();
+    result.orbitals = None;
+    let imported = Arc::new(result);
+    let second = app.xtb_uv_chart(&imported);
+    assert_eq!(first.figure.bands, second.figure.bands);
+    assert!(second.columns.is_empty());
+    assert!(second.summaries[1].contains("MO 3→MO 5"));
+    assert_eq!(chart_of(&app).summaries, first.summaries);
 }
 
 #[test]
@@ -499,7 +515,7 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     assert!(app.uv_figure_card().is_some());
     assert!(matches!(
         link(&app.tab.doc, &figure, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
     app.tab.doc.validate().unwrap();
     let saved = Document::from_json(&serde_json::to_vec(&app.tab.doc).unwrap()).unwrap();
@@ -554,7 +570,7 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     assert_eq!(updated.method, "PBE0");
     assert!(matches!(
         link(&app.tab.doc, updated, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
     assert!(
         app.status
@@ -572,6 +588,40 @@ fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     ));
 
     app.tab.doc = before;
+}
+
+#[test]
+fn placed_bands_follow_replaced_results_and_still_check_the_drawing() {
+    let mut app = opened();
+    let (_, figure) = placed(&mut app);
+    let keys = Keys::default();
+    assert!(matches!(
+        link(&app.tab.doc, &figure, &keys),
+        Link::Current(None, None)
+    ));
+    // A rerun can have the same settings and provenance but different strengths.
+    let stored = &mut app.tab.doc.science.results[0];
+    let original = stored.result.clone();
+    let mut changed = (*original).clone();
+    changed.excited_states[1].oscillator_strength = Some(0.1);
+    stored.result = Arc::new(changed);
+    assert!(matches!(
+        link(&app.tab.doc, &figure, &keys),
+        Link::Outdated("Outdated · the calculation changed", Some(_))
+    ));
+    app.tab.doc.science.results[0].result = original;
+    assert!(matches!(
+        link(&app.tab.doc, &figure, &keys),
+        Link::Current(None, None)
+    ));
+    app.tab.doc.atoms[0].element = "S".into();
+    assert!(matches!(
+        link(&app.tab.doc, &figure, &keys),
+        Link::Outdated(
+            "Outdated · the molecule changed since the calculation",
+            None
+        )
+    ));
 }
 
 #[test]
@@ -598,7 +648,7 @@ async fn manual_reference_spectrum_png() {
     let job = &file.jobs[file.default_job().unwrap()];
     let result = Arc::new(job.result.clone().unwrap());
     let state = State::default();
-    let chart = state.chart(&result, &columns(&result));
+    let chart = state.chart(&result);
     let mut figure = chart.figure.clone();
     figure.name = "formaldehyde".into();
     figure.method = method(&result);
@@ -749,7 +799,7 @@ fn update_finds_a_newer_result_of_the_same_atoms_under_another_attachment() {
     assert_eq!(updated.method, "PBE0");
     assert!(matches!(
         link(&app.tab.doc, updated, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
     assert!(app.status.contains("from axtb (PBE0)"), "{}", app.status);
 
@@ -787,14 +837,14 @@ fn a_figure_follows_its_own_molecule_among_duplicates() {
     rerun(&mut app, second, "PBE0", 0.1);
     assert!(matches!(
         link(&app.tab.doc, &figure, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
     // The same result again on its own molecule is not newer.
     let again = app.tab.doc.science.results[0].clone();
     app.tab.doc.science.results.push(again);
     assert!(matches!(
         link(&app.tab.doc, &figure, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
     rerun(&mut app, first, "PBE0", 0.1);
     rerun(&mut app, first, "PBE0", 0.1);
@@ -803,7 +853,7 @@ fn a_figure_follows_its_own_molecule_among_duplicates() {
     let (_, updated, _) = app.selected_uv_figure().unwrap();
     assert!(matches!(
         link(&app.tab.doc, updated, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
 }
 
@@ -826,7 +876,7 @@ fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
     assert!(updated.to_nm >= HC_EV_NM / 5.0, "{updated:?}");
     assert!(matches!(
         link(&app.tab.doc, updated, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
 
     // A typed range applies as it is typed, as one Undo step, with a warning
@@ -845,7 +895,7 @@ fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
     let (curve, fixed, _) = app.selected_uv_figure().unwrap();
     assert!(!fixed.auto_range);
     assert_eq!((fixed.from_nm, fixed.to_nm), (120., 200.));
-    let Link::Current(Some(warning)) = link(&app.tab.doc, fixed, &Keys::default()) else {
+    let Link::Current(Some(warning), None) = link(&app.tab.doc, fixed, &Keys::default()) else {
         panic!("the strongest state is off the plot");
     };
     assert_eq!(
@@ -866,7 +916,7 @@ fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
     assert!(fitted.auto_range);
     assert!(matches!(
         link(&app.tab.doc, fitted, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
 }
 
@@ -1071,7 +1121,7 @@ fn a_larger_complex_sharing_an_atom_is_not_offered() {
     assert!(
         matches!(
             link(&app.tab.doc, &figure, &Keys::default()),
-            Link::Current(None)
+            Link::Current(None, None)
         ),
         "a complex that shares atoms is not a newer calculation of the molecule"
     );
@@ -1188,7 +1238,7 @@ async fn update_from_file_attaches_a_rerun_of_the_same_molecule() {
     assert_eq!(updated.bands, [[7.0, 0.06], [8.5, 0.25]]);
     assert!(matches!(
         link(&app.tab.doc, updated, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
     // Attaching and redrawing are one Undo step.
     let _ = app.update(Message::Undo);
@@ -1211,6 +1261,7 @@ async fn a_rejected_companion_names_what_did_not_match_instead_of_asking_for_it(
     let (mut app, _) = App::new();
     let opened = crate::app::files::read(path).await;
     let _ = app.update(Message::FilePrepared(opened));
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     let result = Arc::clone(&app.tab.doc.science.results[0].result);
     let hint = app.xtb_uv_shape_hint(&result);
@@ -1299,7 +1350,7 @@ fn update_never_offers_a_result_for_what_the_molecule_was_in_between() {
     assert!(
         matches!(
             link(&app.tab.doc, &figure, &Keys::default()),
-            Link::Current(None)
+            Link::Current(None, None)
         ),
         "the sulfide result is not a newer calculation of water"
     );
@@ -1332,6 +1383,7 @@ async fn update_from_file_refuses_atoms_swapped_between_different_sites() {
     let (mut app, _) = App::new();
     let opened = crate::app::files::read(path).await;
     let _ = app.update(Message::FilePrepared(opened));
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     send(
         &mut app,
@@ -1488,6 +1540,7 @@ async fn update_from_file_refuses_swapped_blocks_of_a_dimer() {
     let (mut app, _) = App::new();
     let opened = crate::app::files::read(path).await;
     let _ = app.update(Message::FilePrepared(opened));
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     send(
         &mut app,
@@ -1563,6 +1616,7 @@ async fn update_from_file_compares_with_the_geometry_the_spectrum_shows() {
     let (mut app, _) = App::new();
     let opened = crate::app::files::read(path).await;
     let _ = app.update(Message::FilePrepared(opened));
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     // The calculation optimized the geometry: its result is 0.6 Å from the start.
     let mut optimized = DIMER;
@@ -1963,7 +2017,7 @@ fn every_transition_is_plotted_copied_and_placed() {
     );
     assert!(matches!(
         link(&app.tab.doc, &figure, &Keys::default()),
-        Link::Current(None)
+        Link::Current(None, None)
     ));
 }
 
@@ -2136,6 +2190,6 @@ fn a_range_edit_on_a_large_placed_figure_keeps_its_bands_and_link() {
     assert_eq!(figure.bands.len(), 1200, "every transition stays stored");
     assert!(matches!(
         link(&app.tab.doc, figure, &Keys::default()),
-        Link::Current(_)
+        Link::Current(_, None)
     ));
 }

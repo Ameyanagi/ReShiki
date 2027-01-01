@@ -383,10 +383,35 @@ where
                 false,
             )
         };
-        let (mut number_seen, mut stereo_seen) = (false, false);
+        let (mut number_seen, mut stereo_seen, mut marker_seen) = (false, false, false);
         for tag in tree.children(index, "objecttag")? {
-            let name = tree.node(tag)?.attr("Name");
+            let marker = tree.node(tag)?;
+            let name = marker.attr("Name");
             let seen = match name {
+                // CDX assigns its own object id. No label, children or other
+                // annotation data may be silently consumed as a style marker.
+                Some(
+                    crate::exchange::SOLID_DATIVE_TAG | crate::exchange::UNSPECIFIED_STEREO_TAG,
+                ) if !marker_seen
+                    && element.tag == "b"
+                    && match name {
+                        Some(crate::exchange::SOLID_DATIVE_TAG) => {
+                            element.attr("Order") == Some("dative")
+                        }
+                        _ => element.attr("Order") == Some("2") && element.attr("BS").is_none(),
+                    }
+                    && element.attr("Display") == Some("Solid")
+                    && element.attr("Display2").is_none()
+                    && marker.children.is_empty()
+                    && marker.text.trim().is_empty()
+                    && marker
+                        .attributes
+                        .iter()
+                        .all(|(k, _)| matches!(k.as_str(), "Name" | "id")) =>
+                {
+                    marker_seen = true;
+                    continue;
+                }
                 Some("number") if element.tag == "n" => &mut number_seen,
                 Some("stereo") => &mut stereo_seen,
                 _ => return Err(invalid("Unsupported or duplicate atom/bond object tag").into()),

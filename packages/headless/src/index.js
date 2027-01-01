@@ -10,6 +10,7 @@ export const {
   renderPng,
   renderEsp,
   openScene,
+  openOrbitals,
   smiles,
   inchi,
   predictNmr,

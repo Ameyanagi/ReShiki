@@ -314,6 +314,7 @@ fn both_atom_merge_commands_use_rendered_ink_and_exclude_unselected_objects() {
         });
     }
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 7,
         position: Point::new(-1000., -1500.),
@@ -540,6 +541,18 @@ fn join_routes_statuses_and_generic_admission_match_the_baseline_table() {
             generic_sites: &[3, 1],
         },
         Case {
+            name: "merge pair in same fragment",
+            elements: &["C", "C", "C"],
+            bonds: &[(1, 2), (2, 3)],
+            selected: &[1, 3],
+            route: JoinPlan::MergePair {
+                source: 1,
+                target: 3,
+            },
+            merge: false,
+            generic_sites: &[1, 3],
+        },
+        Case {
             name: "merge four atoms with shared bond endpoint",
             elements: &["C", "C", "C", "C"],
             bonds: &[(1, 2), (2, 3)],
@@ -660,6 +673,9 @@ fn join_routes_statuses_and_generic_admission_match_the_baseline_table() {
                             )
                             .unwrap()
                     }
+                    JoinPlan::MergePair { source, target } => {
+                        app.merge_selected_pair(source, target).unwrap()
+                    }
                     JoinPlan::Merge => app.merge_selected_atoms().unwrap(),
                 }
             };
@@ -712,6 +728,26 @@ fn join_routes_statuses_and_generic_admission_match_the_baseline_table() {
                 case.name
             );
             assert!(!app.tab.history.can_redo());
+        }
+    }
+}
+
+#[test]
+fn canvas_coordination_draws_the_preferred_dative_style() {
+    for (arrows, display) in [(false, "solid"), (true, "plain")] {
+        for begin in [
+            vec![Action::BeginCoordination],
+            vec![Action::Begin, Action::Mode(Connection::Coordinate)],
+        ] {
+            let (mut app, co, donor, _) = coordination();
+            app.appearance.dative_arrows = arrows;
+            for action in begin {
+                let _ = app.update(Message::Join(action));
+            }
+            let _ = app.update(Message::Join(Action::Anchor(Anchor::Atom(donor))));
+            let _ = app.update(Message::Canvas(Edit::Template(Point::default(), None)));
+            let (_, contact) = app.tab.doc.bond_between(donor, co).unwrap();
+            assert_eq!((contact.order, contact.display.as_str()), (5, display));
         }
     }
 }

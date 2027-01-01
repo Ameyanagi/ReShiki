@@ -32,7 +32,7 @@ fn model_menu_separates_xtb_from_force_field_and_uses_the_shared_actions() {
         [
             "Optimize with GFN2-xTB",
             "Opt + freq",
-            "Force-field 3D projection (MMFF94s)…",
+            "Force-field 3D model (MMFF94s)…",
             "Calculation settings…",
         ]
     );
@@ -100,7 +100,7 @@ fn folded_model_menu_lists_four_ordinary_commands_in_place() {
     if !xtb::available() {
         let entries = model_entries(&app, Page::More(1));
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].0, "Optimize 3D projection…");
+        assert_eq!(entries[0].0, "3D optimize…");
         return;
     }
     let entries = app.context_entries(Page::More(1));

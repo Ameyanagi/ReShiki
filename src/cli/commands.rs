@@ -1,6 +1,6 @@
 //! The command grammar and help text for `reshiki --cli`.
 use super::{
-    ERROR_PREFIX, FAILURE, SUCCESS, USAGE, USAGE_PREFIX, WARNING_PREFIX,
+    ERROR_PREFIX, FAILURE, SUCCESS, USAGE, USAGE_PREFIX, WARNING_PREFIX, edition_help,
     heap::{DEFAULT_HEAP_MIB, HEAP_MIB, HEAP_VARIABLE},
     input_formats, io,
     mcp_usage::{HEAP_MEANING, HEAP_UNIT, heap_environment_help},
@@ -103,6 +103,14 @@ const SVG_TEXT: OptionSpec = OptionSpec {
 const RENDER_SVG_TEXT: OptionSpec = OptionSpec {
     sets: Some("render.svg_text"),
     ..SVG_TEXT
+};
+const NO_EDITABLE_DRAWING: OptionSpec = OptionSpec {
+    flag: "--no-editable-drawing",
+    value: None,
+    help: "Leave the editable ReShiki drawing out of the picture.",
+    default: None,
+    sets: None,
+    equivalent: None,
 };
 const OUTPUT: OptionSpec = OptionSpec {
     flag: "-o",
@@ -234,7 +242,7 @@ const CONVERT: CommandSpec = CommandSpec {
     summary: "Convert a structure or drawing to another file format",
     usage: "reshiki --cli convert (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                              [-o OUTPUT|-] [--svg-text MODE] [--pages]
-                             [--force] [--receipt]
+                             [--no-editable-drawing] [--force] [--receipt]
                              [--nucleus NUCLEUS --labels FORMAT [--decimals N]]",
     options: &[
         SMILES,
@@ -242,6 +250,7 @@ const CONVERT: CommandSpec = CommandSpec {
         TO,
         OUTPUT,
         SVG_TEXT,
+        NO_EDITABLE_DRAWING,
         PAGES,
         FORCE,
         RECEIPT,
@@ -259,13 +268,14 @@ const RENDER: CommandSpec = CommandSpec {
     summary: "Render a preview image of a structure or drawing",
     usage: "reshiki --cli render (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                             [-o OUTPUT|-] [--svg-text MODE] [--width N]
-                            [--height N] [--force]",
+                            [--height N] [--no-editable-drawing] [--force]",
     options: &[
         SMILES,
         FROM,
         IMAGE_TO,
         IMAGE_OUTPUT,
         RENDER_SVG_TEXT,
+        NO_EDITABLE_DRAWING,
         WIDTH,
         HEIGHT,
         IMAGE_FORCE,
@@ -278,10 +288,16 @@ const RENDER: CommandSpec = CommandSpec {
 const RENDER_ORBITAL: CommandSpec = CommandSpec {
     name: "render-orbital",
     summary: "Render a molecular orbital surface to SVG or PNG",
+    #[cfg(not(feature = "desktop-lite"))]
     usage: "reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
     [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
     [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
     [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]",
+    // ReShiki Lite has no xTB, so it takes neither XYZ input nor its options.
+    #[cfg(feature = "desktop-lite")]
+    usage: "reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]",
     options: &[
         OptionSpec {
             flag: "-o",
@@ -346,6 +362,7 @@ const RENDER_ORBITAL: CommandSpec = CommandSpec {
             default: Some(|| json!(super::args::DEFAULT_ORBITAL_PNG_SIZE)),
             ..QC_OPTION
         },
+        #[cfg(not(feature = "desktop-lite"))]
         OptionSpec {
             flag: "--method",
             value: Some("METHOD"),
@@ -353,14 +370,20 @@ const RENDER_ORBITAL: CommandSpec = CommandSpec {
             default: Some(|| json!("gfn2")),
             ..QC_OPTION
         },
+        #[cfg(not(feature = "desktop-lite"))]
         CHARGE_OPTION,
+        #[cfg(not(feature = "desktop-lite"))]
         UHF_OPTION,
+        #[cfg(not(feature = "desktop-lite"))]
         ALPB_OPTION,
     ],
     tools: &[],
     operand: Some(Operand {
         name: "FILE",
+        #[cfg(not(feature = "desktop-lite"))]
         help: "Read a ReShiki .rsk with orbital results or the first frame of a .xyz structure.",
+        #[cfg(feature = "desktop-lite")]
+        help: "Read a ReShiki .rsk with saved orbital coefficients.",
         sets: None,
     }),
     body: render_orbital_help,
@@ -370,8 +393,16 @@ const COMPOSE: CommandSpec = CommandSpec {
     name: "compose",
     summary: "Lay out an assistant Proposal (JSON) and write it as a file",
     usage: "reshiki --cli compose (PROPOSAL | -) [--to FORMAT] [-o OUTPUT|-] [--pages]
-                             [--svg-text MODE] [--force] [--receipt]",
-    options: &[TO, OUTPUT, SVG_TEXT, PAGES, FORCE, RECEIPT],
+                             [--svg-text MODE] [--no-editable-drawing] [--force] [--receipt]",
+    options: &[
+        TO,
+        OUTPUT,
+        SVG_TEXT,
+        PAGES,
+        NO_EDITABLE_DRAWING,
+        FORCE,
+        RECEIPT,
+    ],
     tools: &["compose", "export"],
     operand: Some(Operand {
         name: "PROPOSAL",
@@ -389,6 +420,20 @@ const ANALYZE: CommandSpec = CommandSpec {
     tools: &["import", "analyze"],
     operand: Some(INPUT),
     body: analyze_help,
+};
+
+const REACTIONS: CommandSpec = CommandSpec {
+    name: "reactions",
+    summary: "Export recorded reaction steps and source references as JSON",
+    usage: "reshiki --cli reactions FILE [-o FILE.json] [--force]",
+    options: &[IMAGE_OUTPUT, IMAGE_FORCE],
+    tools: &[],
+    operand: Some(Operand {
+        name: "FILE",
+        help: "Read an editable .rsk, .cdx or .cdxml drawing.",
+        sets: None,
+    }),
+    body: reactions_help,
 };
 
 const PREDICT_NMR: CommandSpec = CommandSpec {
@@ -913,7 +958,7 @@ const CALC: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--esp",
             value: None,
-            help: "With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid, the ESP exact where density >= 0.0005 and interpolated beyond. Not for gfnff.",
+            help: "With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid. ESP is exact where density >= 0.0005 and everywhere for spacing above 0.3 bohr. Not for gfnff.",
             default: None,
             sets: None,
             equivalent: None,
@@ -1032,7 +1077,7 @@ const TS: CommandSpec = CommandSpec {
     usage: "reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
-    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--charge N] [--uhf N] [--alpb NAME | --gbsa NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]",
     options: &[
         OptionSpec {
@@ -1085,6 +1130,11 @@ const TS: CommandSpec = CommandSpec {
             "--alpb",
             Some("NAME"),
             "Run every step in this ALPB solvent, as the app's Level block does.",
+        ),
+        ts_option(
+            "--gbsa",
+            Some("NAME"),
+            "Run every step in this GBSA solvent. Use only one solvent model.",
         ),
         ts_option(
             "--etemp",
@@ -1165,16 +1215,166 @@ pub(crate) const TS_RSK: CommandSpec = CommandSpec {
     ..TS
 };
 
-const PATH_ORBITALS: CommandSpec = CommandSpec {
-    name: "path-orbitals",
-    summary: "Compute the orbitals along a ts path, as the app's Path tab shows them",
-    usage: "reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
-    [--diagram energy|symmetry|wh] [--light] [--coefficients]",
+pub(crate) const TS_MOVIE: CommandSpec = CommandSpec {
+    name: "ts --animate",
+    usage: "reshiki --cli ts --from DIR|FILE.rsk --animate FILE.mp4 [--result N]
+    [--orbital NAME]... [--localized NAME]... [--iso VALUE]
+    [--size WIDTHxHEIGHT] [--camera W,X,Y,Z|fit-reacting-atoms] [--background white]
+    [--fps N] [--duration SECONDS] [--ts-hold SECONDS] [--posters DIR]",
     options: &[
         ts_option(
             "--from",
+            Some("PATH"),
+            "Read a ts --out-dir with report.json and irc-path.json, or a full .rsk save.",
+        ),
+        ts_option(
+            "--animate",
+            Some("FILE.mp4"),
+            "Create a new H.264 video of the reaction path.",
+        ),
+        ts_option(
+            "--result",
+            Some("N"),
+            "Pick the zero-based calculation index in a drawing with several paths.",
+        ),
+        ts_option(
+            "--orbital",
+            Some("NAME"),
+            "Show a TS level such as HOMO-1 or a canonical track name. Repeat for more panels.",
+        ),
+        ts_option(
+            "--localized",
+            Some("NAME"),
+            "Show a localized track by label or one-based rank. Repeat for more panels.",
+        ),
+        ts_option(
+            "--iso",
+            Some("VALUE"),
+            "Use the same isovalue for all panels (default 0.05).",
+        ),
+        ts_option(
+            "--size",
+            Some("WIDTHxHEIGHT"),
+            "Use even pixel dimensions (default 1920x1080, up to 3840x2160).",
+        ),
+        ts_option(
+            "--camera",
+            Some("VIEW"),
+            "Use a W,X,Y,Z quaternion or fit-reacting-atoms (default).",
+        ),
+        ts_option(
+            "--background",
+            Some("white"),
+            "Use white paper. H.264 has no transparent background.",
+        ),
+        ts_option(
+            "--fps",
+            Some("N"),
+            "Set the frame rate from 1 to 60 (default 30).",
+        ),
+        ts_option(
+            "--duration",
+            Some("SECONDS"),
+            "Set the total running time, including the pause (default 6, maximum 60).",
+        ),
+        ts_option(
+            "--ts-hold",
+            Some("SECONDS"),
+            "Hold the saddle for this long (default 0.6).",
+        ),
+        ts_option(
+            "--posters",
             Some("DIR"),
-            "Read irc-path.json from a ts --out-dir and use its method, solvent and charge.",
+            "Save R.png, TS.png and P.png beside each other in this directory.",
+        ),
+    ],
+    ..TS
+};
+
+const SCHEME: CommandSpec = CommandSpec {
+    name: "scheme",
+    summary: "Calculate a reaction scheme and place its energy profile in a drawing",
+    usage: "reshiki --cli scheme INPUT.rsk -o OUT.rsk [--arrows IDS] [--force]
+    [--energies-only] [--accept-proposed] [--free-energy] [--images N] [--threads N]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]",
+    options: &[
+        ts_option(
+            "-o",
+            Some("OUT.rsk"),
+            "Write the drawing with the calculated results and profile.",
+        ),
+        ts_option("--force", None, "Replace an existing destination."),
+        ts_option(
+            "--arrows",
+            Some("IDS"),
+            "Use comma-separated arrow IDs. Defaults to every reaction arrow.",
+        ),
+        ts_option(
+            "--energies-only",
+            None,
+            "Compute endpoint energies without searching for barriers.",
+        ),
+        ts_option(
+            "--accept-proposed",
+            None,
+            "Accept proposed atom maps and endpoints marked as transition states.",
+        ),
+        ts_option(
+            "--free-energy",
+            None,
+            "Include thermal corrections and Gibbs free energies.",
+        ),
+        ts_option(
+            "--images",
+            Some("N"),
+            "Set the number of points for each barrier search.",
+        ),
+        ts_option(
+            "--threads",
+            Some("N"),
+            "Use 1 to 64 worker threads. Defaults to one.",
+        ),
+        ts_option("--method", Some("METHOD"), "Override the drawing's method."),
+        ts_option(
+            "--solvent",
+            Some("NAME"),
+            "Use an ALPB solvent or the gas phase.",
+        ),
+        ts_option(
+            "--unit",
+            Some("UNIT"),
+            "Choose the energy unit for the profile and JSON.",
+        ),
+    ],
+    tools: &["calculate_scheme"],
+    operand: Some(Operand {
+        name: "INPUT.rsk",
+        help: "An editable drawing with consecutive reaction arrows.",
+        sets: None,
+    }),
+    body: scheme_help,
+};
+
+const PATH_ORBITALS: CommandSpec = CommandSpec {
+    name: "path-orbitals",
+    summary: "Compute the orbitals along a ts path, as the app's Path tab shows them",
+    usage: "reshiki --cli path-orbitals --from DIR|FILE.rsk [--result N] [--place-arrows OUT.rsk]
+    [--json FILE] [--svg FILE] [--png FILE] [--diagram energy|symmetry|wh] [--light] [--coefficients]",
+    options: &[
+        ts_option(
+            "--from",
+            Some("PATH"),
+            "Read a saved path from a drawing or irc-path.json from a ts --out-dir.",
+        ),
+        ts_option(
+            "--result",
+            Some("N"),
+            "Select a zero-based calculation index in a drawing with several paths.",
+        ),
+        ts_option(
+            "--place-arrows",
+            Some("OUT.rsk"),
+            "Save a new drawing with editable electron-flow arrows on the reactants. Requires .rsk input.",
         ),
         ts_option(
             "--json",
@@ -1185,6 +1385,11 @@ const PATH_ORBITALS: CommandSpec = CommandSpec {
             "--svg",
             Some("FILE"),
             "Write the figure the Path tab exports for the view, as Place in drawing adds it.",
+        ),
+        ts_option(
+            "--png",
+            Some("FILE"),
+            "Write a PNG of the same orbital diagram as --svg.",
         ),
         ts_option(
             "--diagram",
@@ -1202,7 +1407,7 @@ const PATH_ORBITALS: CommandSpec = CommandSpec {
             "Add each frame's basis and the phase-aligned MO and IBO coefficients to --json.",
         ),
     ],
-    tools: &[],
+    tools: &["path_orbitals"],
     operand: None,
     body: path_orbitals_help,
 };
@@ -1264,13 +1469,13 @@ const TOOLS: CommandSpec = CommandSpec {
 
 const SCHEMA: CommandSpec = CommandSpec {
     name: "schema",
-    summary: "Print a JSON Schema: reshiki --cli schema proposal",
+    summary: "Print a JSON Schema for a proposal or mechanism drawing",
     usage: "reshiki --cli schema NAME",
     options: &[],
     tools: &[],
     operand: Some(Operand {
         name: "NAME",
-        help: "The schema name: proposal.",
+        help: "Choose proposal or mechanism.",
         sets: None,
     }),
     body: schema_help,
@@ -1350,6 +1555,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     RENDER_ORBITAL,
     COMPOSE,
     ANALYZE,
+    REACTIONS,
     PREDICT_NMR,
     CALCULATE,
     CONFORMERS,
@@ -1359,6 +1565,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     SIMULATE,
     CALC,
     TS,
+    SCHEME,
     PATH_ORBITALS,
     PIECES,
     INFO,
@@ -1377,6 +1584,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     RENDER_ORBITAL,
     COMPOSE,
     ANALYZE,
+    REACTIONS,
     PREDICT_NMR,
     READ_OUTPUT,
     EXPORT_INPUT,
@@ -1389,6 +1597,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     INFO,
     TOOLS,
     SCHEMA,
+    #[cfg(not(feature = "desktop-lite"))]
     SKILL,
     HELP,
 ];
@@ -1402,7 +1611,7 @@ stdout carries only the result: a file, a text report, one JSON line, or one rec
 const XTB_STDOUT_CONTRACT: &str = "\
 stdout carries only the result: a file, a text report, one JSON line, or one receipt
   line with --receipt. With -o FILE and no --receipt it usually stays empty.
-  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.";
+  conformers and ts --rsk print text summaries. render-orbital and scheme print one JSON line.";
 const SUCCESS_MEANING: &str = "success";
 const FAILURE_MEANING: &str =
     "the operation failed, or reading the input or writing the output failed";
@@ -1442,7 +1651,8 @@ pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
                 })
                 .collect();
             json!({
-                "name": spec.name, "summary": spec.summary, "usage": one_line(spec.usage),
+                "name": spec.name, "summary": edition_help(spec.summary),
+                "usage": one_line(&edition_help(spec.usage)),
                 "tools": spec.tools, "operand": operand, "options": options,
             })
         })
@@ -1450,7 +1660,7 @@ pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
     Map::from_iter([
         ("notice".into(), json!(NOTICE)),
         ("guide_url".into(), json!(GUIDE_URL)),
-        ("usage".into(), json!(OVERVIEW_USAGE)),
+        ("usage".into(), json!(edition_help(OVERVIEW_USAGE))),
         ("commands".into(), json!(commands)),
         ("options_rule".into(), json!(options_rule)),
         (
@@ -1580,10 +1790,11 @@ Converts a structure or drawing, making the file as the app's Export does.
 Input, exactly one of:
   INPUT          A file. Without --from, its extension picks the format:
                  .rsk, .reshiki and .moruno are ReShiki drawings; .mol, .rxn,
-                 .rsmi, .cdxml, .cdx, .cds and .inchi are read as such. Crystal files
+                 .rsmi, .smarts, .cdxml, .cdx, .cds and .inchi are read as such. Crystal files
                  (.cif, .pdb, .ent, .vasp, .poscar, .contcar, .xyz, .extxyz,
                  or POSCAR/CONTCAR names without a molecular extension)
-                 are not supported by the CLI, including with --from auto.
+                 are not supported by convert, including with --from auto.
+                 PNG, SVG and PDF pictures open the ReShiki drawing inside.
                  Other names are read as SMILES.
   -              Standard input; needs --from.
   --smiles TEXT  SMILES text; cannot be combined with --from.
@@ -1603,6 +1814,9 @@ Options:
   --svg-text MODE
                  Draw svg text as outlines (outline, the default), the same
                  in every viewer, or keep it as text (live).
+  --no-editable-drawing
+                 Omit the editable drawing from PNG, SVG and single-figure PDF.
+                 Use this for journal submissions. --pages always omits it.
   --force        Replace OUTPUT if it exists; otherwise that is an error.
   --receipt      With -o OUTPUT, print one JSON line to stdout:
                  {{\"receipt\": {{\"format\", \"byte_len\", \"detail\"}}, \"api\": {{…}}}}.
@@ -1616,8 +1830,8 @@ Options:
                  2 for 1H (7.26 ppm) and 1 for 13C (128.4 ppm).
 
 Inputs are at most {text} bytes ({cdx} for cdx), so a ReShiki drawing with
-large embedded pictures that the app opens can be too large here. rsk and
-emf files cannot be written.
+large embedded pictures that the app opens can be too large here. Use rsk
+to keep an editable native drawing. EMF output is unavailable.
 
 {EXPORT_DETAIL_HELP}",
         usage = CONVERT.usage,
@@ -1648,6 +1862,8 @@ Options:
   --svg-text MODE
                Draw svg text as outlines (outline, the default), the same
                in every viewer, or keep it as text (live).
+  --no-editable-drawing
+               Omit the editable drawing from PNG and SVG previews.
   --width N    The widest a png may be, in pixels (default {width}).
   --height N   The tallest a png may be, in pixels (default {height}).
                Each is {min} to {max}, and a png has at most {pixels} pixels.
@@ -1664,12 +1880,21 @@ Options:
 }
 
 fn render_orbital_help() -> String {
-    format!(
-        "Usage: {}\n\n\
+    let input = if cfg!(feature = "desktop-lite") {
+        "\
+Draw one orbital from the coefficients saved with a single-geometry .rsk\n\
+result. ReShiki Lite cannot calculate missing coefficients or read XYZ\n\
+files. If full ReShiki can show the orbital, select it there and choose\n\
+Appearance → Pin to model, or place it on the drawing. Then save the .rsk.\n"
+    } else {
+        "\
 Draw one orbital from a single-geometry .rsk result or calculate the first\n\
 frame of an XYZ file with xTB. The calculation options --method, --charge,\n\
 --uhf and --alpb apply only to XYZ input. When a saved xTB result has no\n\
-coefficient rows, xTB recomputes them. Stored rows render in any build.\n\n\
+coefficient rows, xTB recomputes them. Stored rows render in any build.\n"
+    };
+    format!(
+        "Usage: {}\n\n{input}\n\
 After writing the image, print one JSON line with file, orbital, spin,\n\
 energy_ev, iso and recomputed.\n\n{}",
         RENDER_ORBITAL.usage,
@@ -1700,11 +1925,13 @@ Options:
   --svg-text MODE
                Draw svg text as outlines (outline, the default), the same
                in every viewer, or keep it as text (live).
+  --no-editable-drawing
+               Omit the drawing from PNG, SVG and single-figure PDF.
   --force      Replace OUTPUT if it exists; otherwise that is an error.
   --receipt    With -o OUTPUT, print one receipt JSON line to stdout, as
                convert does.
 
-A ReShiki drawing (.rsk) cannot be written.
+Use rsk for a native drawing with editable arrows, marks and brackets.
 
 {EXPORT_DETAIL_HELP}",
         usage = COMPOSE.usage,
@@ -1736,6 +1963,13 @@ Gradient results include forces in eV/angstrom. Check converged after relaxation
     )
 }
 
+fn reactions_help() -> String {
+    format!(
+        "Usage: {}\n\nExport the reaction steps recorded in a drawing. The version 1 JSON includes\nparticipants, coefficients, conditions, source references and links between steps.\nCheck summary.incomplete for partial records or arrows with no assigned roles.\nReShiki never infers roles from positions here.\n\nWrite one JSON line to standard output or use -o FILE.json. Add --force to\nreplace an existing JSON file. The input drawing stays unchanged.\n",
+        REACTIONS.usage
+    )
+}
+
 fn calc_help() -> String {
     let mut text = format!("Usage: {}\n\n", CALC.usage);
     text.push_str(&option_help(&CALC, 28));
@@ -1754,7 +1988,7 @@ fn ts_help() -> String {
     let mut text = format!(
         "Usage: {}\n\n\
 Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas\n\
-phase or, with --alpb, in implicit solvent. The app's solvents are\n\
+phase or in implicit solvent (--alpb or --gbsa). Both models accept\n\
 {}.\n\
 g-xTB adds the GFN2-xTB solvation energy, as in the app.\n\
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.\n\
@@ -1797,13 +2031,31 @@ review errors. The drawing is saved only when there is a result to store.\n",
         TS_RSK.usage,
         option_help(&TS_RSK, 28),
     ));
+    text.push_str(&format!(
+        "\nReaction-path movie\n\nUsage: {}\n\n\
+Show the structure or up to four synchronized orbital panels in argument order.\n\
+The profile shows kcal/mol relative to the optimized reactant. Use path-orbitals\n\
+to find orbital names and localized ranks. Output files must be new.\n\n{}",
+        TS_MOVIE.usage,
+        option_help(&TS_MOVIE, 28),
+    ));
     text
+}
+
+fn scheme_help() -> String {
+    format!(
+        "Usage: {}\n\nCalculate consecutive reaction steps with xTB. Each shared species is computed once.
+Write the updated drawing to -o and one JSON summary to stdout. Progress goes to stderr.
+A missing barrier leaves a gap with a reason. A partial result exits 1 and keeps the
+available energies. Use --energies-only to skip all barrier searches.\n\n{}\nExample:\n  reshiki --cli scheme chain.rsk -o profile.rsk --energies-only\n",
+        SCHEME.usage, option_help(&SCHEME, 28)
+    )
 }
 
 fn path_orbitals_help() -> String {
     format!(
         "Usage: {}\n\n\
-Compute the canonical and localized orbitals along the IRC of a ts --out-dir,\n\
+Compute canonical and localized orbitals along a saved reaction path,\n\
 as the app's Path tab does, at the path's own level: its method, solvent and\n\
 charge. Rerun ts for another level. The bonds that form and break are the ts\n\
 --form and --break pairs, or the endpoints' bond changes.\n\
@@ -1813,8 +2065,9 @@ A summary goes to stdout and progress to stderr. Output files must be new.\n\n\
 {}\n\
 Examples:\n  \
 reshiki --cli ts --reactant diene.xyz --form 1-6 --form 4-5 --out-dir da\n  \
-reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg\n  \
-reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg\n",
+reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg --png wh.png\n  \
+reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg\n  \
+reshiki --cli path-orbitals --from search.rsk --place-arrows mechanism.rsk\n",
         PATH_ORBITALS.usage,
         option_help(&PATH_ORBITALS, 28),
     )
@@ -1975,10 +2228,11 @@ api.operation_api. Run `reshiki --cli help --json` for the commands as JSON.
 
 fn schema_help() -> String {
     let body = "\
-NAME is proposal: the Proposal JSON Schema compose reads. reshiki --mcp
-publishes a shorter form of it, without explanation and replace_ids, which
-compose fills in. It is printed as one JSON line without the experimental
-label, so it can be saved and used as a schema file.
+Use proposal for the standard Proposal schema that compose reads. Use
+mechanism to include electron arrows, atom marks and brackets in a sketch.
+Both print a single JSON line that you can save as a schema file.
+The MCP compose tool fills in explanation and replace_ids. Its schema
+tool returns the sketch fields for the names sketch and mechanism.
 ";
     format!("Usage: {}\n\n{body}", SCHEMA.usage)
 }

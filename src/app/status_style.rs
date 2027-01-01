@@ -64,11 +64,7 @@ fn compact(label: &str) -> String {
 
 impl App {
     fn status_journal(&self) -> document_styles::Choice {
-        Preset::ALL
-            .into_iter()
-            .find(|preset| preset.style() == self.tab.doc.drawing_style)
-            .map(document_styles::Choice::Journal)
-            .unwrap_or(document_styles::Choice::Custom)
+        self.style_choice(&self.tab.doc.drawing_style)
     }
 
     pub(super) fn status_style_action(&mut self, action: Action) -> Task<Message> {
@@ -96,14 +92,16 @@ impl App {
         let (themes, theme) = self.theme_choices();
         let style = &self.tab.doc.drawing_style;
         let journal = match current {
-            Choice::Journal(_) => current.to_string(),
+            Choice::Journal(_) | Choice::Saved(_) => current.to_string(),
             _ => Preset::ALL
                 .into_iter()
                 .find(|preset| preset.to_string() == style.name)
-                .map_or_else(
-                    || style.name.clone(),
-                    |preset| format!("{} (edited)", Choice::Journal(preset)),
-                ),
+                .map(Choice::Journal)
+                .or_else(|| {
+                    let saved = self.style_library.get(&style.name)?;
+                    Some(Choice::Saved(saved.name.clone()))
+                })
+                .map_or_else(|| style.name.clone(), |choice| format!("{choice} (edited)")),
         };
         let label = compact(&format!("{journal} · {theme}"));
         let name = format!("Drawing style and color theme. {journal} · {theme}");
@@ -125,10 +123,10 @@ impl App {
                 .collect();
             // These are the original independent selectors. Their leaf messages
             // still pass through the editor's ordinary modal and draft gates.
-            let presets: Vec<_> = Preset::ALL.into_iter().map(Choice::Journal).collect();
+            let presets = self.style_choices();
             let journal = reshiki::accessibility::select(
                 "journal-preset",
-                "Journal preset",
+                "Drawing style",
                 presets.clone(),
                 journal.clone(),
                 Message::QuickDrawingStyle,
@@ -177,7 +175,7 @@ impl App {
             reshiki::accessibility::focus_scope(
                 container(
                     column![
-                        text("Journal preset")
+                        text("Drawing style")
                             .size(11)
                             .style(super::workspace::muted_text),
                         journal,

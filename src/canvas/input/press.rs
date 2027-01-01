@@ -1,8 +1,8 @@
 //! Mouse presses on the paper: the context menu and the gesture a left press starts.
 
 use crate::canvas::hit::{
-    SelectionTarget, bond_text_at, cell_filter, hit_selection, indicator_allowed, nearest_atom,
-    nearest_bond, ring_at, selection_hit,
+    SelectionHit, SelectionTarget, bond_text_at, cell_filter, indicator_allowed, nearest_atom,
+    nearest_bond, ring_at, selection_hit, selection_hit_cached,
 };
 use crate::canvas::pick::{HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::{
@@ -21,6 +21,15 @@ impl MoleculeCanvas<'_> {
         }
     }
 
+    fn press_hit(&self, state: &State, p: World) -> SelectionHit {
+        let reach = self.camera.world_len(PICK_RADIUS_PX);
+        if self.doc.models.is_empty() {
+            return selection_hit(self.doc, p, reach);
+        }
+        let _frame = cache::Frame::begin(&state.scene, self.doc);
+        selection_hit_cached(self.doc, p, reach, &mut state.scene.borrow_mut())
+    }
+
     pub(super) fn right_press(
         &self,
         state: &mut State,
@@ -34,7 +43,14 @@ impl MoleculeCanvas<'_> {
         }
         let point = point?;
         let p = self.camera.world(point, bounds);
-        let mut hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+        // A right-click while an eyedropper is armed cancels the pick
+        // instead of opening the context menu.
+        if self.color_pick {
+            state.end_gesture();
+            state.last_click = None;
+            return Some(Action::publish(Edit::StopColorPick).and_capture());
+        }
+        let mut hit = self.press_hit(state, p).ids;
         if hit.is_empty() {
             hit = ring_at(self.doc, p).unwrap_or_default();
         }
@@ -47,9 +63,13 @@ impl MoleculeCanvas<'_> {
                         || selection.edge_hit(point, super::super::models3d::EDGE_PX)
                 })
             } else {
-                reshiki::scene::drawing_selection_bounds(self.doc, self.selected, None).is_some_and(
-                    |(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y,
+                let line = reshiki::scene::ring_line_atoms(self.doc, self.selected);
+                reshiki::scene::drawing_selection_bounds(
+                    self.doc,
+                    line.as_deref().unwrap_or(self.selected),
+                    None,
                 )
+                .is_some_and(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y)
             };
         // A part picked out of its group keeps that selection too.
         let selected = if inside_selection
@@ -93,6 +113,16 @@ impl MoleculeCanvas<'_> {
             state.shift_click = None;
         }
         let p = self.camera.world(point, bounds);
+        // An armed eyedropper samples instead of editing: no gesture starts
+        // and nothing is placed while the pick waits for this click.
+        if self.color_pick {
+            state.end_gesture();
+            state.last_click = None;
+            return Some(
+                Action::publish(Edit::SampleColor(p, self.camera.world_len(PICK_RADIUS_PX)))
+                    .and_capture(),
+            );
+        }
         if let Some(context) = self.equipment_authoring {
             state.end_gesture();
             state.last_click = None;
@@ -107,6 +137,13 @@ impl MoleculeCanvas<'_> {
             } else {
                 Action::request_redraw().and_capture()
             });
+        }
+        if self.tool == Tool::MsScissors {
+            state.last_click = None;
+            state
+                .scissors
+                .start(p, self.camera, state.modifiers.shift());
+            return Some(Action::request_redraw().and_capture());
         }
         if self.tool == Tool::Erase {
             state.gesture = Some(Gesture::Erase { last: p });
@@ -168,17 +205,19 @@ impl MoleculeCanvas<'_> {
 
     fn press_tilt(&self, state: &mut State, p: World, point: Point) -> Option<Action<Edit>> {
         let selected = self.drawing_selected();
-        let mut hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+        let line = reshiki::scene::ring_line_atoms(self.doc, selected);
+        let framed = line.as_deref().unwrap_or(selected);
+        let mut hit = self.press_hit(state, p).ids;
         if hit.is_empty() {
             hit = ring_at(self.doc, p).unwrap_or_default();
         }
-        let in_selection = reshiki::scene::drawing_selection_bounds(self.doc, selected, None)
+        let in_selection = reshiki::scene::drawing_selection_bounds(self.doc, framed, None)
             .is_some_and(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y);
-        let ids = if tilt::available(self.doc, selected)
+        let ids = if tilt::available(self.doc, framed)
             && ((hit.is_empty() && in_selection)
-                || (!hit.is_empty() && hit.iter().all(|id| selected.contains(id))))
+                || (!hit.is_empty() && hit.iter().all(|id| framed.contains(id))))
         {
-            selected.to_vec()
+            framed.to_vec()
         } else {
             let mut ids = self.doc.expand_groups(&hit);
             if !tilt::available(self.doc, &ids) {
@@ -193,6 +232,7 @@ impl MoleculeCanvas<'_> {
             }
             ids
         };
+        let ids = reshiki::scene::ring_line_atoms(self.doc, &ids).unwrap_or(ids);
         state.last_click = None;
         state.gesture = Some(if tilt::available(self.doc, &ids) {
             Gesture::Tilt(tilt::TiltDrag { ids, start: point })
@@ -210,7 +250,7 @@ impl MoleculeCanvas<'_> {
         moving: u64,
     ) -> Option<Action<Edit>> {
         if let Some(plan) = state.scene.get_mut().stretch(self.doc, fixed, moving) {
-            let hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+            let hit = self.press_hit(state, p).ids;
             if hit.iter().any(|id| plan.ids.contains(id)) {
                 state.gesture = Some(Gesture::StretchBond {
                     start: p,
@@ -448,7 +488,7 @@ impl MoleculeCanvas<'_> {
         let (mut hit, mut target) = if let Some(atoms) = model_frame {
             (atoms, None)
         } else {
-            let hit = selection_hit(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+            let hit = self.press_hit(state, p);
             let target = hit.drawing_target();
             (hit.ids, target)
         };
@@ -652,5 +692,46 @@ impl MoleculeCanvas<'_> {
             }
         }
         Some(self.profile_animation_gesture(Action::publish(Edit::Hover(None)).and_capture()))
+    }
+}
+
+#[cfg(test)]
+mod tilt_tests {
+    use super::*;
+    use crate::canvas::tests::chain_canvas;
+    use reshiki::document::Document;
+
+    #[test]
+    fn press_tilt_expands_cp_centre_line_before_creating_tilt_drag() {
+        let mut doc = Document::default();
+        let (fe, ring) = crate::canvas::add_cp_ring(&mut doc, World::default());
+        let line = [ring[0], fe];
+        let expected = reshiki::scene::ring_line_atoms(&doc, &line).unwrap();
+
+        for selected in [&line[..], &[]] {
+            let mut canvas = chain_canvas(&doc, ChainMode::Straight);
+            canvas.tool = Tool::Tilt;
+            canvas.selected = selected;
+            let mut state = State::default();
+            let _ = canvas.press_tilt(&mut state, World::new(0., 85.), Point::new(200., 200.));
+            let Some(Gesture::Tilt(drag)) = state.gesture else {
+                panic!("expected TiltDrag for selection {selected:?}");
+            };
+            assert_eq!(drag.ids, expected);
+        }
+
+        // Pressing blank space inside the full ring box (left of ring[0]/Fe)
+        // or another carbon of the same ring still tilts the whole ring + metal.
+        let mut canvas = chain_canvas(&doc, ChainMode::Straight);
+        canvas.tool = Tool::Tilt;
+        canvas.selected = &line;
+        for at in [World::new(-30., 70.), doc.atom(ring[2]).unwrap().position] {
+            let mut state = State::default();
+            let _ = canvas.press_tilt(&mut state, at, Point::new(200., 200.));
+            let Some(Gesture::Tilt(drag)) = state.gesture else {
+                panic!("expected TiltDrag at {at:?}");
+            };
+            assert_eq!(drag.ids, expected);
+        }
     }
 }

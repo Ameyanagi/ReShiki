@@ -412,6 +412,7 @@ mod tests {
             id: 1,
             position: Default::default(),
             text: "Styled caption".into(),
+            background: None,
             format: Default::default(),
             angle: 0.,
         };

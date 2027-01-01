@@ -43,6 +43,8 @@ The library is split into workspace crates. Each crate depends only on the crate
 6. `reshiki` library (`src/lib.rs`): a facade that re-exports the moved modules at their existing `reshiki::<module>` paths, plus the Codex assistant client and its preferences, clipboard, printing, updates, hotkeys, Office and accessibility services, [chemical names](#chemical-names) (`naming`), EMF import (`metafile`), the [worker modes](#worker-modes) (`workers`) and the experimental `reshiki --cli` commands.
 7. `reshiki` executable (`src/main.rs`, `src/launch.rs`, `src/session.rs`, `src/app/`, `src/canvas/`, and `src/desktop/` on Windows and Linux): the Iced application, and the headless `--mcp` and `--cli` modes selected by the first argument.
 
+The Studio inspector also uses `reshiki-buried-volume` (`crates/buried-volume/`). It shares one occupancy grid between the quadrant totals and the depth map. The 3D view clips the ligand surfaces against the model’s projected atoms and bonds. Native builds shade independent rows of the full image in parallel. The browser uses the same calculations on one thread.
+
 Leaf crates depend on no layer crate; only `reshiki-windows` uses another leaf, `reshiki-metafile`, and `reshiki-optimize` uses `reshiki-qcdata`. The crates above use them:
 
 - `reshiki-metafile` (`crates/metafile/`): bounded EMF framing checks and the physical picture size, plus the picture size limits for every format. `reshiki-model` and `native/windows` use it.
@@ -53,13 +55,15 @@ Leaf crates depend on no layer crate; only `reshiki-windows` uses another leaf, 
 - `reshiki-optimize` (`crates/optimize/`): the geometry optimizer for any energy-and-gradient potential (xTB, force fields) and conformer clustering and ranking, written from the published methods. It uses the leaf `reshiki-qcdata` for result types.
 - `reshiki-macos`, `reshiki-windows` and `reshiki-linux` (`native/macos/`, `native/windows/`, `native/linux/`): platform services such as the clipboard, printing, document handoff and Office integration, as each platform supports them.
 
-Three packages wrap these layers for other hosts. None is a default member:
+The following packages wrap these layers for other hosts.
 
+- `reshiki-lite` (`crates/lite/`): [ReShiki Lite](development.md#build-reshiki-lite), the 2D desktop edition. It has only a manifest and compiles the sources of layers 6 and 7 with a software renderer, without `reshiki-mcp` or the calculation engines.
 - `reshiki-web` (`crates/web/`): headless import, export and rendering for the browser, built on `reshiki-io` and `reshiki-model` as a WebAssembly library.
 - `reshiki-web-worker` (`crates/web-worker/`): the browser editor's Web Worker for heavy jobs such as naming and structure conversion, built on the `reshiki` library.
+- `reshiki-xtb-web` (`crates/xtb-web/`) runs molecular calculations in a separate browser worker.
 - `reshiki-python` (`crates/python/`): the Python package `reshiki` (see [Python](python.md)), built on `reshiki-io` and `reshiki-model` with maturin.
 
-`scripts/build_wasm.sh` builds the browser editor from the `reshiki` executable crate, `reshiki-web` and `reshiki-web-worker`. `packages/editor/` is the npm package `@ameyanagi/reshiki`, which wraps the editor and its worker, and `packages/headless/` is `@ameyanagi/reshiki-headless`, which wraps `reshiki-web`. Each package ships only its own WebAssembly modules.
+`scripts/build_wasm.sh` builds the browser editor from the `reshiki` executable crate, `reshiki-web` and `reshiki-web-worker`. `packages/editor/` is the npm package `@ameyanagi/reshiki`, which wraps the editor and its worker, and `packages/headless/` is `@ameyanagi/reshiki-headless`, which wraps `reshiki-web`. With `RESHIKI_BROWSER_XTB=true`, the script builds `@ameyanagi/reshiki-xtb` in `packages/xtb/` separately. Each package ships only its own WebAssembly modules.
 
 `reshiki::chemistry` combines the core with both adapter layers, so existing imports keep working. Crate boundaries enforce the layering: a lower crate cannot import a higher one. The layer crates are workspace default members, so `cargo test` and the pre-commit checks cover them. The leaf crates are workspace members but not default members: `cargo test --workspace`, as in [Run the checks](development.md#run-the-checks) and CI, also runs their tests. Release builds still produce exactly one executable with `cargo build --profile dist --bin reshiki`; `build.rs` stays in the root package. The agent API adds no executable: `reshiki --mcp` and `reshiki --cli` are modes of the same binary, like the chemistry workers.
 
@@ -151,7 +155,7 @@ The camera never changes stored coordinates or export size, and history and
 camera are session state.
 
 Native documents are JSON. Each drawing is saved at the lowest format version
-that holds its features. This build reads versions 1–60. When a drawing needs
+that holds its features. This build reads versions 1–65. When a drawing needs
 a newer ReShiki, the app reports which version it requires. New
 presentation fields raise the version so older editors reject documents they
 cannot keep. [Document format versions](#document-format-versions) lists what
@@ -166,10 +170,14 @@ Enhanced stereo groups are identified by `(kind, number)` across the whole drawi
 
 `VERSION` in `crates/model/src/document.rs` is the newest format this build
 reads. Its doc comment holds the table below; update both together.
-`Document::file_version` selects version 60 for double and triple bonds
-across a unit-cell boundary. A single boundary bond keeps its existing
+`Document::file_version` selects version 66 for SMARTS atom or bond predicates,
+65 for explicit coordination
+stereochemistry, 64 for custom Strong or Tint swatches in the embedded
+theme, 63 for coordination polyhedra, 62 for solid dative contacts, 61 for
+custom orbital phase colors, and 60 for double and triple bonds across a
+unit-cell boundary. A single boundary bond keeps its existing
 representation and does not raise the version. For drawings without features
-from versions 41–60, the app selects version 40 for the drawing elements and
+from versions 41–66, the app selects version 40 for the drawing elements and
 styling, or when a property caption sets its own decimal places for Mol. Wt. or
 Exact Mass. It selects version 39 when a property caption has a name
 line or a custom name, version 38 when a property caption is linked
@@ -248,6 +256,12 @@ or the whole style is absent, readers use 1.1 pt.
 | 58      | Route and calculation level for the encounter complex in a 2→2 search.                         |
 | 59      | Separated reactant reference and encounter complex barrier for a 2→2 search.                   |
 | 60      | Double and triple bonds across crystal unit-cell boundaries.                                   |
+| 61      | Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots.                  |
+| 62      | Solid-line dative contacts.                                                                    |
+| 63      | Coordination polyhedra in crystal models.                                                      |
+| 64      | Custom Strong and Tint swatches in an embedded color theme.                                    |
+| 65      | Explicit coordination stereochemistry.                                                         |
+| 66      | Editable SMARTS atom and bond predicates.                                                      |
 
 ## Chemistry requests
 
@@ -259,7 +273,7 @@ Iced tasks keep chemistry work off the UI thread. A document revision prevents l
 
 ## Rendering and interaction
 
-Both the canvas and SVG consume the same vector primitives. Vector export (`scene::vector_primitives`: SVG, PDF and EMF) differs in one place: opaque plain bonds become `Polyline` strokes with butt ends and miter joins (limit 4, as `bond_joins` limits its corners) instead of the filled joined outlines, so editors that restyle stroke widths change every bond. Lines continue through an unlabelled atom across its open side of at least a half turn (`Joins::across_open_side`) when the corner's mitre is not shortened and no other color meets there. Otherwise the outline's part behind the butt end stays filled; where another color meets, the line starts past the corner, which stays filled in its color. Centered double rails stop on the neighbour's center line with round caps. The canvas and PNG keep the filled outlines. Canvas text is emitted as glyph outlines to maintain drawing order. SVG files draw text as outlines by default (`export::outlined_svg`, the usvg tree the PNG is rasterized from), so they look the same in every viewer. Live `<text>` stays available (**Keep text editable**, `svg_text: "live"`, `--svg-text live`) and then depends on compatible fonts in the viewer. Label placement and collision handling are still approximate.
+Both the canvas and SVG consume the same vector primitives. Vector export (`scene::vector_primitives`: SVG, PDF and EMF) differs in one place: opaque plain bonds become `Polyline` strokes with butt ends and miter joins (limit 4, as `bond_joins` limits its corners) instead of the filled joined outlines, so editors that restyle stroke widths change every bond. Lines continue through an unlabelled atom across its open side of at least a half turn (`Joins::across_open_side`) when the corner's mitre is not shortened and no other color meets there. A free unlabelled chain end keeps the rounded half of the stroke as a small overlapping fill. The same mechanism fills the part of a shortened mitre beyond a butt end. Where another color meets, the line starts past the corner, which stays filled in its color. Centered double rails stop on the neighbour's center line with round caps. The canvas and PNG keep the filled outlines. Canvas text is emitted as glyph outlines to maintain drawing order. SVG files draw text as outlines by default (`export::outlined_svg`, the usvg tree the PNG is rasterized from), so they look the same in every viewer. Live `<text>` stays available (**Keep text editable**, `svg_text: "live"`, `--svg-text live`) and then depends on compatible fonts in the viewer. Label placement and collision handling are still approximate.
 
 A 3D model (`crates/model/src/models3d.rs`, #386) stores one molecule's conformer, linked by atom ID, beside or in place of its 2D drawing. The scene paints it as `Sphere`, `ShadedQuad`, `ShadedPolygon`, `Contour`, `Wire` and `Card` primitives in exact colors, back to front, in five styles; Stick miters each atom's half-bonds into one `ShadedPolygon` apiece, sorted by screen angle around the atom, with a single `Contour` stroke of them all behind the fills; a hydrogen growing in during the 2D → 3D morph is wrapped in `Opacity`. SVG writes native radial and linear gradients. Iced has no radial gradient, so the canvas (`src/canvas/models3d/tiles.rs`) rasterizes model primitives with resvg from the same SVG at twice the logical resolution, matching PNG export. It draws them as 512-pixel tiles on a grid fixed to the drawing, small enough for Iced to upload in the same frame. Each visible tile renders only the primitives that reach it and is cached by their content, so panning reuses tiles and editing one model keeps the others'; the cache holds at most 64 MB. While a molecule is shown in 3D, its 2D atoms leave the painted scene, rear-opacity paint, picking, selection regions, markers and erasing (`Document::atom_drawn`), and the model's frame selects the molecule. The frame is a square around the model's bounding sphere, so it does not change while the model turns. A chemical edit to an ordinary linked molecule retains its arranged model and marks its source chemistry as stale in `transaction::reconcile`. MOL, CDX/CDXML and SMILES export the 2D atoms and omit models. `src/canvas/models3d.rs` turns a selected model (`models3d::turn`, previewed and committed alike) and plays the 2D → 3D morph by setting the unsaved `Model3d::morph` on the canvas's drawing copy, redrawing only the canvas. "From the 3D view" flattens a model through `geometry::Prepared::flattened`, the projection 3D optimize applies.
 
@@ -347,7 +361,7 @@ MOL import runs in Rust on a blocking task. The reader in `crates/io/src/chemist
 
 Substance-group parsing checks members, crossing bonds, attachments, defaults and continued data fields. Chemistry-changing records run in native order, including charge/H overrides, aromatic H counts and conversion of unspecified/query bonds to coordinate bonds. Coordinate-bond replacement adjusts explicit H on both endpoints and clears bond stereo. Tests cover both accepted and rejected records, native numeric-field behavior, nonsequential bookmarks and bounded default expansion.
 
-Explicit SMARTS import uses the same parser to retain top-level atom and bond tokens. The editor displays atom predicates on wildcard vertices. An omitted bond predicate remains distinct from an explicit single bond. Native version 61 keeps both kinds of predicate, and the SMARTS writer traverses the edited graph. The [supported subset](agent-cli.md#smarts-queries) applies to standalone queries. The MOL substance-group reader retains its existing restrictions.
+Explicit SMARTS import uses the same parser to retain top-level atom and bond tokens. The editor displays atom predicates on wildcard vertices. An omitted bond predicate remains distinct from an explicit single bond. Native version 66 keeps both kinds of predicate, and the SMARTS writer traverses the edited graph. The [supported subset](agent-cli.md#smarts-queries) applies to standalone queries. The MOL substance-group reader retains its existing restrictions.
 
 `reference/smarts.rs` compares query acceptance and atom counts with direct RDKit parsing. Coverage includes recursive and Boolean queries, range expressions, isotope/H/charge syntax, chiral permutations, ring closures, names and UTF-8 boundaries. CX extensions validate coordinates, escaped labels, atom properties, bond references, stereo groups, link nodes, variable attachments and substance groups. Branches and negation chains are iterative; recursive queries, input size and atom counts have explicit limits. The same query corpus also runs through native MOL substance groups, without skipped parser cases. This validator does not replace query matching or the SMILES importer.
 
@@ -381,11 +395,15 @@ Runtime analysis derives InChIKeys in `crates/chemistry/src/inchi/key.rs` using 
 
 Runtime InChI reconstruction runs inside the Rust helper through the dependency's molecular API and ReShiki toolkit callbacks. The async reader returns the reconstructed state, diagnostics and unspecified-bond identities; it compares 1,848 original imports and complete reconstruction outcomes, plus 25 text boundaries. `chemistry::inchi::output` supplies the sanitization and hydrogen-removal callbacks and retains reconstruction from detached C records for independent development reference checks, including all 19 reachable cleanup rules. Those C records do not cross the runtime helper protocol. Native InChI imports then use the Rust layout and drawing pipeline.
 
-Cargo builds the app and its worker modes from one locked dependency graph. The InChI compatibility fixes are part of upstream COSMolKit 0.5.0 at the pinned Git revision; the build does not patch a private C source copy. A separate development-only executable shares the worker implementation for independent transport and fault tests; it is never copied into releases.
+Cargo builds the app and its worker modes from one locked dependency graph. The InChI compatibility fixes are part of upstream COSMolKit 0.6.6 at the pinned Git revision; the build does not patch a private C source copy. A separate development-only executable shares the worker implementation for independent transport and fault tests; it is never copied into releases.
 
 `engine::native_response` builds the default Analyze, abbreviation and ordinary molecular export responses from immutable prepared state. Blocking chemistry runs off the async executor; helper cancellation cannot publish an edit. `engine::native_import` completes imports with existing coordinates or generated Rust layouts. Differential tests compare complete original-worker responses and rejected inputs. Isolated subprocess tests forbid Python startup on native routes and check helper failures without fallback. Reference-feature tests retain the independent original backend.
 
 `chemistry::depict` performs deterministic 2D layout: ring construction, neighbor attachment, stereo seeds, templates, fragment expansion, collision correction and final placement. Complete layouts match the original public API on Linux x64, macOS ARM64 and Windows x64, with exact coordinate bits and unchanged chemical state. Each stage also has independent native fixtures. `reference/depict_numeric.md` records platform arithmetic, and `reference/depict_pipeline.md` records the complete-layout contract. Those local comparisons do not establish ARM Windows/Linux graphical acceptance. The app turns on two refinements after the RDKit result, and the comparisons turn them off: RDKit 2026.09.1's path angle expansion, and spiro ring preservation ([#1112](https://github.com/Ameyanagi/ReShiki/issues/1112)). Where RDKit's bond shortening squashes a regular ring next to a spiro centre, the second one retries without shortening and keeps that layout when it is collision-free. It changed 1 of 4,999 NCI molecules (fluorescein diacetate) and none of the 2,854 complete-layout inputs.
+
+`engine::coordgen` generates coordinates for fully movable macrocycles on import and [Clean up](selection-cleanup.md#layout). The adapter passes a detached, atom-ordered graph to COSMolKit’s Rust port of CoordGen 3.0.2. Only positions return to ReShiki. The app retains bond displays, atom IDs, stereo, scaling, orientation and drawing. Automatic routing checks perceived rings in each connected component. Porphine uses CoordGen. ReShiki rotates the molecule to align opposite nitrogens. The final bond straightening step leaves that alignment intact, even with explicit hydrogens or other molecules in the drawing. A heavy atom attached outside the inner ring and its four pyrroles marks a substituted porphyrin, which keeps the Native template. Molecules with more than 128 atoms, counting explicit hydrogens, use Native. Template scoring ignores components that already have CoordGen positions, so a stretched trial for one component cannot veto a template for another. ReShiki fits equivalent bridges in simple crown ethers symmetrically and places the carbonyl at an outer corner of an unsubstituted macrolactone. These refinements run before the requested orientation and the existing stereo checks. Internal requests for new 2D coordinates also use Automatic, including the 2D view of calculation data, transition-state schemes, Studio templates and Fischer-to-wedge conversion. A cleanup menu override applies only to subsequent interactive cleanups.
+
+Desktop and WebAssembly use the same [COSMolKit fork](https://github.com/Ameyanagi/COSMolKit/blob/c753835e5bef582bb737c7a19819633df32dff76/FORK.md) with its renderer off. Both enable `coordgen-stop-at-zero`, which ends the macrocycle search at the first shape with no penalties. This avoids enumerating equivalent shapes for large carbon rings. Browser builds enable the InChI JavaScript clock via the `browser` feature. Plain Wasm hosts without JavaScript must enforce their own time limits. Native builds use the process CPU clock. The reference comparison path continues to exercise the native implementation.
 
 Coordination seeds use the current request's bond length. Native static caches retain the first requested length; the Rust solver instead matches a fresh native call, so an earlier drawing cannot change a later drawing's style. Forward/reverse requests and failed custom-length requests check this policy.
 

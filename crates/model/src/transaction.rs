@@ -408,6 +408,32 @@ fn reconcile_inner(
     recount_radicals(&before, doc);
     crate::fischer::reconcile(doc, &before);
     crate::projection::sync_centroids(doc);
+    // Batch restyles and Reverse Bonds mutate the bond directly. Only check
+    // unchanged sites here. Layout and tilt manage their own projections.
+    for atom in &before.atoms {
+        let Some(stereo) = &atom.stereo else { continue };
+        if stereo.coordination().is_some()
+            && doc
+                .atom(atom.id)
+                .is_some_and(|a| a.position == atom.position && a.stereo == atom.stereo)
+            && stereo.neighbors.iter().any(|&id| {
+                before
+                    .bond_between(atom.id, id)
+                    .zip(doc.bond_between(atom.id, id))
+                    .is_some_and(|((_, a), (_, b))| {
+                        a.a != b.a || a.projection != b.projection || a.display != b.display
+                    })
+            })
+            && stereo.neighbors.iter().all(|&id| {
+                before
+                    .atom(id)
+                    .zip(doc.atom(id))
+                    .is_some_and(|(a, b)| a.position == b.position)
+            })
+        {
+            doc.check_coordination_style(atom.id);
+        }
+    }
     crate::ring_fills::prune(doc);
     crate::depth_appearance::prune(doc);
     doc.reconcile_abbreviations(&before);

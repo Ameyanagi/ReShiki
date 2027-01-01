@@ -14,12 +14,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// The `name` values the schema tool accepts.
-pub const NAMES: &[&str] = &["sketch"];
+pub const NAMES: &[&str] = &["sketch", "mechanism"];
 
 pub const SCHEMA: ToolSpec = ToolSpec {
     name: "schema",
     title: Some("Input schema"),
-    description: "Return an input schema that the tool list leaves out to stay small. sketch is the JSON Schema of compose's proposal.sketch, with the drawing rules in its description; fetch it once, before the first sketch.",
+    description: "Get the sketch schema for compose. Use mechanism for electron arrows.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: true,
@@ -43,6 +43,7 @@ fn schema() -> Value {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Name {
     Sketch,
+    Mechanism,
 }
 
 /// The `schema` arguments.
@@ -65,10 +66,21 @@ pub fn sketch() -> Value {
     crate::schema().pointer(SKETCH).cloned().unwrap_or_default()
 }
 
+/// Headless mechanism drawings extend the accepted sketch fields without
+/// changing the Proposal schema supplied to the in-app assistant.
+pub fn mechanism_proposal() -> Value {
+    let mut proposal = crate::schema();
+    if let Some(sketch) = proposal.pointer_mut(SKETCH) {
+        *sketch = crate::sketch::mechanism_schema();
+    }
+    proposal
+}
+
 /// `{name, schema}` in a successful envelope.
 pub(crate) fn run(args: &Schema, versions: &Versions) -> ToolResult {
     let (name, schema) = match args.name {
         Name::Sketch => ("sketch", sketch()),
+        Name::Mechanism => ("mechanism", crate::sketch::mechanism_schema()),
     };
     ToolResult::valid(
         json!({"name": name, "schema": schema}),

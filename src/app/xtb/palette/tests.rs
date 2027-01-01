@@ -698,8 +698,14 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     .expect("storage details on the control");
                 assert!(detail.contains("Saved in file:") && detail.contains("Keep full adds +"));
                 let explanation = match view {
+                    View::Vibrations if crate::branding::LITE => {
+                        Some("Normal modes show only if the file has them")
+                    }
                     View::Vibrations => Some("Normal modes are recomputed"),
                     View::Steps => Some("the file keeps the first and last steps"),
+                    View::Orbitals if crate::branding::LITE => {
+                        Some("Only orbitals saved in the file can be shown")
+                    }
                     View::Orbitals => Some("Orbitals are recomputed"),
                     View::Conformers => Some("Up to 32 ranked conformers stay in the file"),
                     _ => None,
@@ -738,7 +744,16 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                 let mut texts = TextBounds::default();
                 ui.operate(&renderer, &mut texts);
                 for note in [
-                    "Normal modes are recomputed",
+                    if crate::branding::LITE {
+                        "Normal modes show only if"
+                    } else {
+                        "Normal modes are recomputed"
+                    },
+                    if crate::branding::LITE {
+                        "Only orbitals saved in the file"
+                    } else {
+                        "Orbitals are recomputed"
+                    },
                     "Saved in file:",
                     "The file keeps the first",
                 ] {
@@ -967,6 +982,7 @@ fn the_palette_follows_the_selected_molecule() {
         !app.xtb_can_show(),
         "the selected molecule's result is shown"
     );
+    let other_size = app.xtb_sizes(&app.xtb_shown().unwrap());
     app.tab.selected = vec![water];
     let shown = app.xtb_shown().expect("water again");
     assert!(std::sync::Arc::ptr_eq(&shown.stored.result, &first));
@@ -974,6 +990,12 @@ fn the_palette_follows_the_selected_molecule() {
     assert!(app.xtb_step_preview().is_none());
     assert!(app.xtb_outcome().is_none());
 
+    let water_size = app.xtb_sizes(&shown);
+    assert_eq!(
+        app.tab.xtb.palette.sizes.borrow().as_ref().unwrap().bytes,
+        [Some(water_size), Some(other_size)],
+        "switching results keeps the previous size available"
+    );
     app.tab.selected = vec![other];
     send(&mut app, XtbAction::Run);
     event(
@@ -1030,6 +1052,39 @@ fn an_edit_greys_the_results_undo_restores_them_and_recalculate_reruns() {
         app.tab.model_job.is_some(),
         "the changed molecule gets a new model first"
     );
+}
+
+#[test]
+fn palette_reuses_molecular_freshness_across_motion_but_rechecks_edits_and_history() {
+    use crate::canvas::Edit;
+    let (mut app, o) = water(CalcTask::Optimize);
+    app.xtb.dock.inspector = false;
+    event(&mut app, optimized(&START, &MOVED));
+    app.tab.file_epoch += 1;
+    super::FRESHNESS_CHECKS.set(0);
+    for _ in 0..3 {
+        let _ = app.update(Message::Canvas(Edit::PointerHover(None)));
+        assert!(app.xtb_bottom_palette().is_some());
+        assert!(!app.xtb_shown().unwrap().stale);
+    }
+    assert_eq!(super::FRESHNESS_CHECKS.get(), 1);
+    edit(&mut app, o);
+    app.tab.selected = vec![o];
+    assert!(app.xtb_shown().unwrap().stale);
+    let count = super::FRESHNESS_CHECKS.get();
+    for _ in 0..3 {
+        drop(app.with_model_notice(iced::widget::Space::new().into()));
+        assert!(app.xtb_shown().unwrap().stale);
+    }
+    assert_eq!(super::FRESHNESS_CHECKS.get(), count);
+    let _ = app.update(Message::Undo);
+    assert!(!app.xtb_shown().unwrap().stale);
+    let _ = app.update(Message::Redo);
+    assert!(app.xtb_shown().unwrap().stale);
+    let count = super::FRESHNESS_CHECKS.get();
+    app.tab.file_epoch += 1;
+    assert!(app.xtb_shown().unwrap().stale);
+    assert_eq!(super::FRESHNESS_CHECKS.get(), count + 1);
 }
 
 #[test]
@@ -1206,6 +1261,27 @@ fn a_step_with_another_configuration_asks_first() {
     assert_eq!(model(&app.tab.doc), f32s(&start));
     palette(&mut app, Action::UseStepAnyway);
     assert_eq!(model(&app.tab.doc), f32s(&mirrored));
+}
+
+#[test]
+fn optimization_summary_reuses_only_the_same_pair_of_frames() {
+    let (mut app, _) = water(CalcTask::Optimize);
+    event(&mut app, path(&[&START, &MIDDLE, &MOVED]));
+    let shown = app.xtb_shown().unwrap();
+    assert!(shown.metrics().grid.get().is_none());
+    let expected = results::summary_grid_rows(&shown.stored.result, shown.input, shown.frame);
+    assert_eq!(shown.grid(), expected);
+    let mut next = app.xtb_shown().unwrap();
+    assert_eq!(next.metrics().grid.get(), Some(&expected));
+    let mut stretched = Arc::clone(next.input);
+    Arc::make_mut(&mut stretched).positions_angstrom[1][0] += 0.3;
+    next.input = &stretched;
+    assert!(next.metrics().grid.get().is_none());
+    assert_eq!(
+        next.grid(),
+        results::summary_grid_rows(&next.stored.result, next.input, next.frame)
+    );
+    assert_ne!(next.grid(), expected);
 }
 
 #[test]
@@ -1560,12 +1636,18 @@ fn manual_write_large_results_fixture() {
 fn wave_zero_save_skips_the_question_when_results_would_not_get_smaller() {
     let mut app = large_results();
     let stored = &mut app.tab.doc.science.results[0];
+    let xtb = stored.result.clone();
     Arc::make_mut(&mut stored.result).settings =
         reshiki::qcdata::Settings::Imported { keywords: vec![] };
     assert!(app.tab.doc.science.file_bytes() > reshiki::science::LIGHTER_BYTES);
     let _ = app.update(Message::Save);
     assert!(app.prompt.is_none());
     assert!(app.file_io.saving);
+    assert!(!app.tab.xtb.palette.size_checked);
+
+    // A later full xTB result in this tab should still get the question.
+    app.tab.doc.science.results[0].result = xtb;
+    assert!(app.xtb_size_question(Message::Save));
     assert!(app.tab.xtb.palette.size_checked);
 }
 

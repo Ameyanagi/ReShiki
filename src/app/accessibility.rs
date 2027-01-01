@@ -29,7 +29,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static EVENTS: event_slot::Slot<mpsc::Receiver<Action>> = event_slot::Slot::new();
 const EVENT_CAPACITY: usize = 64;
 
-fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
+pub(super) fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
     // Element::map wraps Studio's events, but widget operations still see
     // the button's local Action. Resolve it against the current tree first.
     if id.starts_with("studio3d-") {
@@ -39,17 +39,6 @@ fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>>
         ))
     } else {
         Box::new(Activate::<Message>::new(id))
-    }
-}
-
-fn set_value(id: String, value: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
-    if id.starts_with("studio3d-") {
-        Box::new(iced::advanced::widget::operation::map(
-            SetValue::<super::studio3d::Action>::new(id, value),
-            Message::Studio3d,
-        ))
-    } else {
-        Box::new(SetValue::<Message>::new(id, value))
     }
 }
 
@@ -90,6 +79,7 @@ struct Context {
     inline_session: Option<iced::widget::Id>,
     table_target: Option<(reshiki::graphics::table::CellRef, u64)>,
     tlc_target: Option<(u64, usize, Option<usize>)>,
+    studio_target: Option<(u64, Vec<usize>, super::studio3d::FragmentKind, Option<u64>)>,
     surface: (
         super::InspectorTab,
         crate::canvas::Tool,
@@ -215,10 +205,10 @@ impl App {
             .map(|draft| draft.session.clone());
         // The GitHub menu, and the account, change which controls exist:
         // one bit each.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let github_menu =
             u8::from(self.github.menu) | u8::from(self.github.client().is_some()) << 1;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let github_menu = 0;
         let surface = (
             self.inspector_tab,
@@ -229,6 +219,8 @@ impl App {
                 self.settings.open,
                 // Modal sheets over the workspace.
                 self.qc_export.is_some()
+                    || self.phone.sheet.is_some()
+                    || self.numbering_open()
                     || !self.cif_imports.is_empty()
                     || self.frames_import.is_some(),
                 self.commands.open,
@@ -263,6 +255,11 @@ impl App {
         let tlc_target = self
             .tlc_target()
             .map(super::tlc::Target::accessibility_identity);
+        let studio_target = self
+            .tab
+            .studio3d
+            .as_deref()
+            .map(super::studio3d::Studio::accessibility_context);
         let state = &mut self.accessibility;
         let identity_changed = state.context.as_ref().is_none_or(|context| {
             (context.document.0, context.document.1) != (document.0, document.1)
@@ -273,6 +270,7 @@ impl App {
                 || context.inline_session != inline_session
                 || context.table_target != table_target
                 || context.tlc_target != tlc_target
+                || context.studio_target != studio_target
                 || context.surface != surface
         });
         if identity_changed {
@@ -285,6 +283,7 @@ impl App {
                 inline_session,
                 table_target,
                 tlc_target,
+                studio_target,
                 surface,
             });
             state.context_version = state.context_version.wrapping_add(1);
@@ -312,6 +311,24 @@ impl App {
             .map(move |snapshot| {
                 Message::Accessibility(Action::Snapshot(generation, sequence, snapshot))
             })
+    }
+
+    fn accessibility_set_value(
+        &self,
+        id: String,
+        value: String,
+    ) -> Box<dyn iced::advanced::widget::Operation<Message>> {
+        // Widget operations see the local Action before Element::map.
+        if id.starts_with("studio3d-")
+            && let Some(studio) = &self.tab.studio3d
+        {
+            Box::new(iced::advanced::widget::operation::map(
+                SetValue::<super::studio3d::Action>::new(id, value),
+                studio.native_value_edit(),
+            ))
+        } else {
+            Box::new(SetValue::<Message>::new(id, value))
+        }
     }
 
     pub(super) fn accessibility_action(&mut self, action: Action) -> Task<Message> {
@@ -463,9 +480,10 @@ impl App {
                             Message::Accessibility(Action::Dispatch(version, Box::new(message)))
                         }),
                     Some(Request::SetValue(id, value)) => {
-                        iced::advanced::widget::operate(set_value(id, value)).map(move |message| {
-                            Message::Accessibility(Action::Dispatch(version, Box::new(message)))
-                        })
+                        iced::advanced::widget::operate(self.accessibility_set_value(id, value))
+                            .map(move |message| {
+                                Message::Accessibility(Action::Dispatch(version, Box::new(message)))
+                            })
                     }
                     Some(Request::Focus(id)) => {
                         iced::advanced::widget::operate(FocusControl::new(id))

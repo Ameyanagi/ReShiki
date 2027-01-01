@@ -73,10 +73,13 @@ pub fn wait_for_office_save(
     ole::wait_for_save(path, bytes)
 }
 
+/// Compare the last and newly saved drawings using the recorded frame in
+/// points. Return None to keep the current presentation and host extent.
+pub type OfficeRenderer =
+    fn(&[u8], &[u8], Option<[f32; 2]>) -> std::result::Result<Option<OfficePreview>, String>;
+
 /// Run the out-of-process OLE server on its main STA thread.
-pub fn run_office_server(
-    render: fn(&[u8]) -> std::result::Result<OfficePreview, String>,
-) -> std::result::Result<(), String> {
+pub fn run_office_server(render: OfficeRenderer) -> std::result::Result<(), String> {
     ole::run(render).map_err(|error| error.to_string())
 }
 
@@ -85,11 +88,17 @@ pub struct OfficePreview {
     pub metafile: Vec<u8>,
 }
 
+/// Convert a freshly rendered OfficePreview metafile to a placeable WMF
+/// for Word. Call on a fresh worker thread or STA. Never pass imported bytes.
+pub fn office_wmf(metafile: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    ole::storage::wmf(metafile).map_err(|error| error.to_string())
+}
+
 /// Record vector paths and outlined text as EMF+ dual, preserving any background
 /// supplied by the snapshot, with display-independent physical and logical
 /// resolution. Used by Office's OLE cache.
 pub fn metafile(snapshot: &[u8]) -> std::result::Result<Vec<u8>, String> {
-    printing::metafile(snapshot).map_err(|e| e.to_string())
+    printing::office_metafile(snapshot).map_err(|e| e.to_string())
 }
 
 /// Record a figure file with display-independent physical and logical resolution.

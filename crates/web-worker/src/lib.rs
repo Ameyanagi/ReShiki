@@ -19,9 +19,23 @@ static ALLOCATOR: reshiki_process_heap::BoundedHeap = reshiki_process_heap::Boun
 #[wasm_bindgen]
 pub async fn run(job: String, request: Vec<u8>) -> Result<Vec<u8>, String> {
     match job.as_str() {
+        "geometry" => reshiki::geometry::worker::browser_respond(&request),
+        "inchi" => reshiki::chemistry::inchi::worker::browser_respond(&request),
+        "chemistry" => {
+            reshiki_process_heap::begin(reshiki_process_heap::policy::MAX_HEAP_BYTES);
+            reshiki::engine::browser::respond(&request).await
+        }
+        "nmr" => {
+            reshiki_process_heap::begin(reshiki_process_heap::policy::MAX_HEAP_BYTES);
+            reshiki::nmr::browser_respond(&request)
+        }
         "naming" => {
             reshiki_process_heap::begin(reshiki::naming::worker::HEAP_BYTES);
             reshiki::naming::worker::respond(&request)
+        }
+        "drawing" => {
+            reshiki_process_heap::begin(reshiki::browser_render::HEAP_BYTES);
+            reshiki::browser_render::native::respond(&request)
         }
         "render" => {
             reshiki_process_heap::begin(reshiki::browser_render::HEAP_BYTES);

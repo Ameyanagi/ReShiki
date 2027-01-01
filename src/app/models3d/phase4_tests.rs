@@ -301,7 +301,7 @@ fn stale_topology_gates_view_layout_without_changing_the_drawing_or_history() {
 
 #[test]
 fn stale_checks_are_reused_until_the_document_revision_or_identity_changes() {
-    let (mut app, atoms) = with_model(Display::Both);
+    let (mut app, atoms) = with_saved_model(Display::Both);
     let start = app.tab.model_stale.borrow().comparisons;
     for _ in 0..3 {
         assert!(app.stale_model().is_none());

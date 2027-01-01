@@ -270,7 +270,7 @@ fn run_search(
         Ok(summary) => summary,
         Err(error) => {
             if let Some(source) = &source_report {
-                output::write_retained(source, out)?;
+                output::write_retained(source, command, out)?;
                 let _ = writeln!(
                     err,
                     "g-xTB refinement failed; the verified GFN2-xTB result is retained in the source directory"

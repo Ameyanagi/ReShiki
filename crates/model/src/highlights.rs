@@ -1,4 +1,5 @@
 //! Persistent atom and bond paint, independent of molecular ink and selection.
+use crate::scene::LabelInk;
 use crate::{
     document::{Atom, Bond, Document, Point},
     graphics::{GraphicStyle, PathCommand},
@@ -113,9 +114,9 @@ fn bond_radius(doc: &Document, bond: &Bond, joins: &crate::bond_joins::Joins<'_>
     radius(style).max(envelope + style.line_width())
 }
 
-pub(crate) fn label_bounds(doc: &Document, atom: &Atom) -> Option<(Point, Point)> {
-    let mut bounds = crate::scene::atom_label_ink_bounds(atom, doc);
-    for part in crate::scientific::document_mark_parts(atom, doc) {
+pub(crate) fn label_bounds(ink: &LabelInk<'_>, atom: &Atom) -> Option<(Point, Point)> {
+    let mut bounds = ink.ink_bounds(atom);
+    for part in crate::scientific::document_mark_parts(atom, ink.view()) {
         let pad = part.style.width() / 2.;
         for point in part.commands.iter().flat_map(PathCommand::iter_points) {
             let a = point.offset(-pad, -pad);
@@ -132,9 +133,9 @@ pub(crate) fn label_bounds(doc: &Document, atom: &Atom) -> Option<(Point, Point)
 }
 
 /// Elliptical label caps are centered on the left and right ink bounds.
-fn label_shape(doc: &Document, atom: &Atom) -> (Point, Point, f32, f32) {
-    let radius = radius(&doc.drawing_style);
-    label_shape_from(label_bounds(doc, atom), atom.position, radius)
+fn label_shape(ink: &LabelInk<'_>, atom: &Atom) -> (Point, Point, f32, f32) {
+    let radius = radius(&ink.view().drawing_style);
+    label_shape_from(label_bounds(ink, atom), atom.position, radius)
 }
 
 pub(crate) fn label_shape_from(
@@ -151,12 +152,13 @@ pub(crate) fn label_shape_from(
     }
 }
 
-pub(crate) fn atom_bounds(doc: &Document, atom: &Atom) -> Option<(Point, Point)> {
+pub(crate) fn atom_bounds(ink: &LabelInk<'_>, atom: &Atom) -> Option<(Point, Point)> {
+    let doc = ink.view();
     atom_color(doc, atom)?;
     if !doc.atom_visible(atom.id) {
         return None;
     }
-    let (a, b, rx, ry) = label_shape(doc, atom);
+    let (a, b, rx, ry) = label_shape(ink, atom);
     let style = atom_style(doc, atom);
     let reach = glow_reach(doc, style);
     if style == HighlightStyle::Disc {
@@ -356,20 +358,24 @@ pub(crate) fn primitives_with_opacity(
     }
     // Styles form separate paint families. Matching colors within one family
     // still share their outline/glow; another family's cap cannot cover them.
+    let view = crate::scene::label_view(doc);
+    let doc = view.as_ref();
+    let ink = LabelInk::new(doc);
     let joins = crate::bond_joins::Joins::new(doc);
     HighlightStyle::ALL
         .into_iter()
         .filter(|style| has_style(doc, *style))
-        .flat_map(|style| primitives_for_style(doc, opacity, &joins, style))
+        .flat_map(|style| primitives_for_style(&ink, opacity, &joins, style))
         .collect()
 }
 
 fn primitives_for_style(
-    doc: &Document,
+    ink: &LabelInk<'_>,
     opacity: &crate::rear_opacity::Paint,
     joins: &crate::bond_joins::Joins<'_>,
     style: HighlightStyle,
 ) -> Vec<Primitive> {
+    let doc = ink.view();
     let mut bonds: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut covered: HashMap<(u64, Color), f32> = HashMap::new();
     for bond in doc
@@ -401,7 +407,7 @@ fn primitives_for_style(
                 crate::scene::label_trims_bonds(atom, doc, Some(opacity))
                     && atom_color(doc, atom).is_none()
             })
-            .flat_map(|atom| crate::scene::atom_label_ink_boxes(atom, doc))
+            .flat_map(|atom| ink.ink_boxes(atom))
             .collect();
         let commands = clear_labels(
             capsule(a.position, b.position, u, Point::new(-u.y, u.x)),
@@ -453,7 +459,7 @@ fn primitives_for_style(
         let Some(color) = atom_color(doc, atom) else {
             continue;
         };
-        let (a, b, rx, ry) = label_shape(doc, atom);
+        let (a, b, rx, ry) = label_shape(ink, atom);
         // A matching bond cap covers an unlabeled atom when no other bond
         // color can overpaint it (including unrelated crossing bonds). Avoid
         // drawing that same boundary twice and darkening its antialiased edge.
@@ -662,10 +668,25 @@ fn bond_style(doc: &Document, bond: &Bond) -> HighlightStyle {
     bond.highlight_style.unwrap_or(doc.highlight_style)
 }
 
+fn paint_targets(doc: &Document, ids: &[u64]) -> (HashSet<u64>, HashSet<usize>) {
+    let line = crate::scene::ring_line_atoms(doc, ids);
+    let ids = line.as_deref().unwrap_or(ids);
+    let selected: HashSet<_> = doc.expand_abbreviation_selection(ids).into_iter().collect();
+    let mut picked: HashSet<_> = doc
+        .bonds
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| selected.contains(&b.a) && selected.contains(&b.b))
+        .map(|(index, _)| index)
+        .collect();
+    crate::scene::complete_ring_lines(doc, &mut picked);
+    (selected, picked)
+}
+
 /// Visible highlight colors for the selected objects. Hidden abbreviation
 /// members retain their own colors without making the label's swatch mixed.
 pub fn selected_colors(doc: &Document, ids: &[u64]) -> Vec<Option<Color>> {
-    let selected: HashSet<_> = doc.expand_abbreviation_selection(ids).into_iter().collect();
+    let (selected, picked) = paint_targets(doc, ids);
     doc.atoms
         .iter()
         .filter(|a| selected.contains(&a.id) && doc.atom_visible(a.id))
@@ -673,10 +694,9 @@ pub fn selected_colors(doc: &Document, ids: &[u64]) -> Vec<Option<Color>> {
         .chain(
             doc.bonds
                 .iter()
-                .filter(|b| {
-                    selected.contains(&b.a) && selected.contains(&b.b) && doc.bond_visible(b.a, b.b)
-                })
-                .map(|b| b.highlight),
+                .enumerate()
+                .filter(|(i, b)| picked.contains(i) && doc.bond_visible(b.a, b.b))
+                .map(|(_, b)| b.highlight),
         )
         .collect()
 }
@@ -686,7 +706,7 @@ pub fn selected_colors(doc: &Document, ids: &[u64]) -> Vec<Option<Color>> {
 /// their existing colors; the visible label has independent highlight paint.
 /// Clearing a selected group removes all its highlights, including its members.
 pub fn apply(doc: &mut Document, ids: &[u64], color: Option<Color>) -> usize {
-    let selected: HashSet<_> = doc.expand_abbreviation_selection(ids).into_iter().collect();
+    let (selected, picked) = paint_targets(doc, ids);
     let mut contracted = HashMap::new();
     for group in &mut doc.abbreviations {
         if group.members.iter().any(|id| selected.contains(id)) {
@@ -708,13 +728,14 @@ pub fn apply(doc: &mut Document, ids: &[u64], color: Option<Color>) -> usize {
         .filter(|a| selected.contains(&a.id) && doc.atom_visible(a.id))
         .map(|a| a.id)
         .collect();
-    let visible_bonds: HashSet<_> = doc
-        .bonds
+    let visible_bonds: HashSet<_> = picked
         .iter()
-        .filter(|b| {
-            selected.contains(&b.a) && selected.contains(&b.b) && doc.bond_visible(b.a, b.b)
+        .copied()
+        .filter(|&index| {
+            doc.bonds
+                .get(index)
+                .is_some_and(|b| doc.bond_visible(b.a, b.b))
         })
-        .map(|b| (b.a, b.b))
         .collect();
     for atom in &mut doc.atoms {
         if selected.contains(&atom.id)
@@ -732,12 +753,9 @@ pub fn apply(doc: &mut Document, ids: &[u64], color: Option<Color>) -> usize {
             }
         }
     }
-    for bond in &mut doc.bonds {
-        if selected.contains(&bond.a)
-            && selected.contains(&bond.b)
-            && (color.is_none()
-                || bond.highlight.is_none()
-                || visible_bonds.contains(&(bond.a, bond.b)))
+    for (index, bond) in doc.bonds.iter_mut().enumerate() {
+        if picked.contains(&index)
+            && (color.is_none() || bond.highlight.is_none() || visible_bonds.contains(&index))
         {
             if bond.highlight.is_none() {
                 bond.highlight_style = contracted.get(&bond.a).and_then(|(anchor, style)| {
@@ -892,9 +910,9 @@ mod tests {
             .map(|p| p.distance(Point::default()))
             .fold(0., f32::max);
         assert!(reach > DISC * 0.99 * r);
-        let (disc_lo, _) = atom_bounds(&doc, doc.atom(a).unwrap()).unwrap();
+        let (disc_lo, _) = atom_bounds(&LabelInk::new(&doc), doc.atom(a).unwrap()).unwrap();
         assert!((disc_lo.x + DISC * r).abs() < 0.001);
-        let (glow_lo, _) = atom_bounds(&doc, doc.atom(b).unwrap()).unwrap();
+        let (glow_lo, _) = atom_bounds(&LabelInk::new(&doc), doc.atom(b).unwrap()).unwrap();
         assert!((glow_lo.x - (42. - r - glow_reach(&doc, HighlightStyle::Glow))).abs() < 0.001);
         let joins = crate::bond_joins::Joins::new(&doc);
         let (flat_lo, _) = bond_bounds(&doc, &doc.bonds[0], &joins).unwrap();

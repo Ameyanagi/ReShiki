@@ -360,6 +360,63 @@ fn editable_chemistry_precedes_text_and_picture_fallbacks() {
 }
 
 #[test]
+fn office_selections_and_vectors_take_priority_over_a_flat_preview() {
+    let ordered = read_formats(&[], false).unwrap();
+    for (kind, source) in [
+        ("com.microsoft.Art--GVML-ClipFormat", "Art::GVML ClipFormat"),
+        ("com.microsoft.image-svg-xml", "com.microsoft.image-svg-xml"),
+        ("image/emf", "image/x-emf"),
+    ] {
+        assert_eq!(
+            choose_type(|mime| mime == source || mime == "image/png", &ordered),
+            Some((kind, source))
+        );
+    }
+}
+
+#[test]
+fn libreoffice_impress_drawing_maps_aliases_before_png_and_not_picture_paste() {
+    const KIND: &str = "application/x-openoffice-drawing";
+    const ALIAS: &str = "application/x-openoffice-drawing;windows_formatname=\"Drawing Format\"";
+
+    let ordered = read_formats(&[], false).unwrap();
+    for source in [ALIAS, KIND] {
+        assert_eq!(
+            choose_type(|mime| mime == source || mime == "image/png", &ordered),
+            Some((KIND, source))
+        );
+    }
+    assert_eq!(
+        choose_type(|mime| matches!(mime, ALIAS | KIND | "image/png"), &ordered),
+        Some((KIND, ALIAS))
+    );
+    let mimes = requested_mime_types(&ordered, &[]);
+    let alias_pos = mimes.iter().position(|mime| mime == ALIAS).unwrap();
+    let bare_pos = mimes.iter().position(|mime| mime == KIND).unwrap();
+    let png_pos = mimes.iter().position(|mime| mime == "image/png").unwrap();
+    assert!(alias_pos < bare_pos && bare_pos < png_pos);
+
+    let after_skip = requested_mime_types(&ordered, &[ALIAS.into()]);
+    assert!(!after_skip.iter().any(|mime| mime == ALIAS));
+    assert_eq!(
+        choose_type(
+            |mime| matches!(mime, ALIAS | KIND | "image/png")
+                && after_skip.iter().any(|requested| requested == mime),
+            &ordered
+        ),
+        Some((KIND, KIND))
+    );
+
+    let pictures = read_formats(&[], true).unwrap();
+    assert!(!pictures.contains(&KIND));
+    assert_eq!(
+        choose_type(|mime| matches!(mime, ALIAS | KIND | "image/png"), &pictures),
+        Some(("public.png", "image/png"))
+    );
+    assert!(choose_type(|mime| matches!(mime, ALIAS | KIND), &pictures).is_none());
+}
+
+#[test]
 fn requested_order_is_preserved_and_all_portable_formats_have_mime_mappings() {
     let requested = vec!["public.png".into(), "public.utf8-plain-text".into()];
     let formats = read_formats(&requested, false).unwrap();

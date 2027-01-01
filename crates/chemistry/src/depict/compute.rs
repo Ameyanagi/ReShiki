@@ -29,8 +29,8 @@ pub struct Options {
     /// Try a second 5-degree batch before rejecting a temporary increase in
     /// clashes (#632). ReShiki only; disable for RDKit 2026.09.1 parity.
     pub path_angle_expansion_extra_trials: bool,
-    /// Keep regular rings next to a spiro centre when RDKit's collision
-    /// shortening would squash them (#1112). ReShiki only; off for parity.
+    /// Retry collision shortening of regular spiro rings and terminal
+    /// substituents (#1112, #1122). ReShiki only; off for parity.
     pub preserve_spiro_rings: bool,
     /// With ring templates, still draw a lone ring of nine or more atoms as a
     /// regular polygon. ReShiki only; off for parity.

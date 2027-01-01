@@ -7,6 +7,39 @@ use crate::{
 };
 use std::collections::HashSet;
 
+/// The caption band's occupancy, shared so the band stays one arithmetic
+/// across `graphics()` (which reserves it below the foreground graphics),
+/// `textbox_backgrounds()` (which writes each box) and the caption lift in
+/// `write_impl`. Annotations walk in document order as the scene paints
+/// them: a caption whose background paints something takes two slots — its
+/// box, then its text; a plain caption AFTER the first painted one takes a
+/// text slot too, because the canvas paints its glyphs over the earlier
+/// box. Plain captions before every painted background take nothing and
+/// keep `middle`, already below the band. Each entry is an annotation's
+/// index with its box slot (None for a trailing plain caption) and text
+/// slot, counting from `middle`: the box sits at `middle + 1 + box`, the
+/// text at `middle + 1 + text`, and the band ends after its last text.
+pub(super) fn caption_band(doc: &Document) -> Vec<(usize, Option<usize>, usize)> {
+    let mut band = Vec::new();
+    let mut slot = 0;
+    let mut opened = false;
+    for (index, annotation) in doc.annotations.iter().enumerate() {
+        if annotation
+            .background
+            .as_ref()
+            .is_some_and(|background| !background.is_plain())
+        {
+            band.push((index, Some(slot), slot + 1));
+            slot += 2;
+            opened = true;
+        } else if opened {
+            band.push((index, None, slot));
+            slot += 1;
+        }
+    }
+    band
+}
+
 pub(super) fn native_plus(graphic: &Graphic) -> bool {
     let (x, y) = (graphic.axis_x, graphic.axis_y);
     graphic.kind == GraphicKind::Symbol(SymbolKind::Plus)
@@ -570,11 +603,16 @@ impl Writer<'_> {
         ordered.sort_by_key(|g| g.layer);
         let fill_layer = usize::from(!doc.ring_fills.is_empty());
         let middle = ordered.iter().filter(|g| g.layer < 0).count() + 1 + fill_layer;
+        // The canvas paints foreground graphics over every caption, so the
+        // caption band sits between the middle layer and them: each boxed
+        // caption reserves a box slot and a text slot, and plain captions
+        // the scene paints over an earlier box reserve their text slot.
+        let band = caption_band(doc).last().map_or(0, |(_, _, text)| text + 1);
         for (index, g) in ordered.into_iter().enumerate() {
             let z = if g.layer < 0 {
                 index + 1
             } else {
-                index + 2 + fill_layer
+                index + 2 + fill_layer + band
             };
             if g.table.is_some() {
                 let n = self.native_table(g, z)?;
@@ -594,7 +632,12 @@ impl Writer<'_> {
                 self.objects.push((g.id, n));
                 continue;
             }
-            if let Some(n) = self.native_shape(g, z)? {
+            let outline = self
+                .options
+                .graphic_paths
+                .and_then(|p| p.get(&g.id))
+                .cloned();
+            if let Some(n) = self.native_shape(g, z, outline)? {
                 self.objects.push((g.id, n));
                 continue;
             }
@@ -967,8 +1010,15 @@ impl Writer<'_> {
     /// outline in another color follows as a curve in the same group. Rotated
     /// rectangles and wavy or dotted outlines stay curves; a line without
     /// heads becomes ChemDraw's line, which reads back as a line and is the
-    /// one shape ChemDraw draws wavy.
-    fn native_shape(&mut self, g: &crate::graphics::Graphic, z: usize) -> Result<Option<Key>> {
+    /// one shape ChemDraw draws wavy. `curves` carries the shape's own
+    /// outline: a drawn graphic's stored path, or the synthetic rectangle a
+    /// textbox background builds; `None` reads the graphic's stored path.
+    fn native_shape(
+        &mut self,
+        g: &crate::graphics::Graphic,
+        z: usize,
+        curves: Option<Vec<PathCommand>>,
+    ) -> Result<Option<Key>> {
         let style = &self.chemdraw_style(&g.style, g.kind != GraphicKind::Line);
         let (o, x, y) = (P::from(g.origin), P::from(g.axis_x), P::from(g.axis_y));
         let ellipse = g.kind == GraphicKind::Ellipse;
@@ -1099,12 +1149,7 @@ impl Writer<'_> {
         if !outline {
             return Ok(Some(shape));
         }
-        let commands = self
-            .options
-            .graphic_paths
-            .and_then(|p| p.get(&g.id))
-            .ok_or_else(|| invalid("Graphic export requires vector geometry"))?
-            .clone();
+        let commands = curves.ok_or_else(|| invalid("Graphic export requires vector geometry"))?;
         for (points, closed) in curve_points(&commands)? {
             self.curve(
                 parent,
@@ -1118,6 +1163,187 @@ impl Writer<'_> {
             )?;
         }
         Ok(Some(parent))
+    }
+    /// Every painted annotation background as a rectangle directly beneath
+    /// its own caption, as the scene paints it: the scene draws each
+    /// annotation's box and then its glyphs, in document order, over the
+    /// whole middle layer but below the foreground graphics. Each boxed
+    /// annotation takes its `caption_band` box slot, and `write_impl`
+    /// lifts its caption to the matching text slot, so overlapping captions
+    /// — including plain ones the scene paints over an earlier box — keep
+    /// their painted order. CDXML import keeps no link between the two:
+    /// the box returns as its own rectangle.
+    pub(super) fn textbox_backgrounds(
+        &mut self,
+        middle: usize,
+        cell_sizes: &HashMap<u64, (f32, f32)>,
+    ) -> Result<()> {
+        let doc = self.doc;
+        for (index, box_slot, _) in caption_band(doc) {
+            // A trailing plain caption owns no box; `write_impl` lifts only
+            // its text. A transparent box with plain effects and no line of
+            // its own never enters the band, as the scene paints it.
+            let Some(box_offset) = box_slot else {
+                continue;
+            };
+            let Some(a) = doc.annotations.get(index) else {
+                continue;
+            };
+            let Some(background) = a.background.as_ref() else {
+                continue;
+            };
+            let z = middle + 1 + box_offset;
+            // The box is the text's minimal bounding box grown by the
+            // padding on every side, turned about the centre the runs turn
+            // about, exactly as the scene draws it.
+            let (width, height) = cell_sizes.get(&a.id).copied().unwrap_or_else(|| a.size());
+            let pad = crate::style::DEFAULT.world(background.padding_pt);
+            let (w, h) = (width + 2. * pad, height + 2. * pad);
+            if !(w.is_finite() && h.is_finite()) || w <= 0. || h <= 0. {
+                continue;
+            }
+            let pivot = a.position.offset(width / 2., height / 2.);
+            let origin = a.position.offset(-pad, -pad).turned(pivot, a.angle);
+            let axis_x = Point::new(w, 0.).turned(Point::default(), a.angle);
+            let axis_y = Point::new(0., h).turned(Point::default(), a.angle);
+            // ChemDraw can keep an effects-bearing or rounded box as its own
+            // shape; the box's own closed outline is synthetic, not a stored
+            // graphic path.
+            let shape = crate::graphics::Graphic {
+                depth: [0.; 3],
+                arc: None,
+                picture: None,
+                piece: None,
+                icon: None,
+                tlc: None,
+                mo: None,
+                energy_profile: None,
+                ir: None,
+                uv: None,
+                orbital_path: None,
+                path_animation: None,
+                id: a.id,
+                // A stored corner radius rounds the box like a rounded
+                // rectangle; a plain rectangle keeps its square corners.
+                kind: if background.style.corner_pt.is_some() {
+                    GraphicKind::RoundedRectangle
+                } else {
+                    GraphicKind::Rectangle
+                },
+                origin,
+                axis_x,
+                axis_y,
+                style: background.style.clone(),
+                sides: Default::default(),
+                superscript: None,
+                phase: Default::default(),
+                phase_flipped: false,
+                layer: -1,
+                path: vec![],
+                node_types: vec![],
+                heads: None,
+                panel: None,
+                leader: None,
+                cycle: None,
+                table: None,
+                text: None,
+            };
+            // The box's own closed outline: its stored commands, rounded
+            // like a drawn rounded rectangle's.
+            let outline = shape.commands();
+            if let Some(root) = self.native_shape(&shape, z, Some(outline.clone()))? {
+                self.objects.push((a.id, root));
+                continue;
+            }
+            // A rotated, dotted-free or plain box travels as curves, like a
+            // drawn rectangle of the same style.
+            let paint = self.chemdraw_style(&background.style, true);
+            if paint.pattern == LinePattern::Dotted {
+                return Err(invalid("Dotted graphics require native or image export"));
+            }
+            let paths = curve_points(&outline)?;
+            // As the scene draws it: a closed shape fades its fill. The
+            // chemdraw style keeps opacity only on a filled, stroked box in
+            // its own color, which one curve draws.
+            let fade = paint.effects.opacity;
+            // ChemDraw draws no shadow on curves: the box's shadow goes
+            // first as a grey shape, the same part a drawn rectangle of the
+            // style exports, and only one closed outline can be it.
+            let shadow = shape.shadow_commands().filter(|commands| {
+                curve_points(commands).is_ok_and(|paths| matches!(paths.as_slice(), [(_, true)]))
+            });
+            // The curves share one group when more than one draws, as a
+            // drawn rectangle's shadow, fill and outline share theirs.
+            let drawn = usize::from(shadow.is_some())
+                + if fade.is_some() {
+                    1
+                } else {
+                    usize::from(paint.fill.is_some()) + usize::from(paint.width_pt > 0.)
+                };
+            let parent = if drawn > 1 {
+                let id = self.id()?;
+                self.tree
+                    .add(Some(self.page), "group", [("id", id), ("Z", z.to_string())])?
+            } else {
+                self.page
+            };
+            // Move the entire box with its caption. A single curve is its
+            // own root, while a composite box moves as one group.
+            let mut root = (parent != self.page).then_some(parent);
+            if let Some(commands) = &shadow {
+                let grey = crate::palette::Color::Custom(
+                    self.doc.canvas_theme.color(crate::graphics::SHADOW_RGB),
+                );
+                for (points, closed) in curve_points(commands)? {
+                    let n = self.curve(parent, &points, closed, grey, true, 0., false, z)?;
+                    root.get_or_insert(n);
+                }
+            }
+            for (points, closed) in &paths {
+                if let Some(alpha) = fade {
+                    let n = self.curve(
+                        parent,
+                        points,
+                        *closed,
+                        paint.stroke,
+                        false,
+                        real(paint.width_pt),
+                        false,
+                        z,
+                    )?;
+                    root.get_or_insert(n);
+                    self.tree.set(n, "FadePercent", fade_percent(alpha))?;
+                    continue;
+                }
+                if let Some(fill) = paint.fill {
+                    let n = self.curve(parent, points, *closed, fill, true, 0., false, z)?;
+                    root.get_or_insert(n);
+                    // A shaded box shades like a drawn rectangle's shaded
+                    // fill: ChemDraw grades it from the fill's own color.
+                    if paint.effects.shaded && *closed {
+                        self.tree.set(n, "CurveType", "257")?;
+                        self.tree.set(n, "FillType", "Shaded")?;
+                    }
+                }
+                if paint.width_pt > 0. {
+                    let n = self.curve(
+                        parent,
+                        points,
+                        *closed,
+                        paint.stroke,
+                        false,
+                        real(paint.width_pt),
+                        paint.pattern == LinePattern::Dashed,
+                        z,
+                    )?;
+                    root.get_or_insert(n);
+                }
+            }
+            if let Some(root) = root {
+                self.objects.push((a.id, root));
+            }
+        }
+        Ok(())
     }
     /// The nearest style ChemDraw draws, which has neither gradients nor
     /// see-through color: a gradient becomes the flat color halfway along it,

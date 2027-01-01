@@ -21,19 +21,39 @@ impl SeparateFiles {
         labels: impl Iterator<Item = &'a str>,
         extension: &str,
     ) -> Result<Self, String> {
+        Self::numbered(
+            base,
+            labels.enumerate().map(|(i, label)| {
+                format!(
+                    "-mo-{}_{}",
+                    i + 1,
+                    encode::orbital_file_name(label, extension)
+                )
+            }),
+        )
+    }
+
+    pub(super) fn frames(base: &Path, count: usize) -> Result<Self, String> {
+        if count == 0 {
+            return Err("There are no frames to export.".into());
+        }
+        Self::numbered(base, (1..=count).map(|i| format!("-{i:04}.png")))
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.files.len()
+    }
+
+    fn numbered(base: &Path, suffixes: impl Iterator<Item = String>) -> Result<Self, String> {
         let stem = base
             .file_stem()
-            .ok_or("Choose a base filename for the orbitals.")?;
+            .ok_or("Choose a base filename for the export.")?;
         let mut files = Vec::new();
         let mut first_name = None;
         let mut targets = std::collections::HashSet::new();
-        for (i, label) in labels.enumerate() {
+        for suffix in suffixes {
             let mut name = stem.to_os_string();
-            name.push(format!(
-                "-mo-{}_{}",
-                i + 1,
-                encode::orbital_file_name(label, extension)
-            ));
+            name.push(suffix);
             let numbered = base.with_file_name(name);
             let path = reshiki::storage::save_destination(&numbered)?;
             first_name.get_or_insert(numbered);

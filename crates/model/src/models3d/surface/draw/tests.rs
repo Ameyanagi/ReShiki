@@ -210,7 +210,7 @@ fn cached_surface_matches_fresh_surface_translated_to_a_new_origin() {
     assert!(Rc::ptr_eq(&warm, &same));
 
     let inputs = SurfacePaint {
-        colors: vec![phase_colors(model, paint.dark)],
+        colors: vec![phase_colors(&doc, model, doc.canvas_theme)],
         backdrop: float(paint.backdrop),
         page: float(paint.backdrop),
         fade: paint.fade(view.reach, 0.),
@@ -222,6 +222,7 @@ fn cached_surface_matches_fresh_surface_translated_to_a_new_origin() {
     let look = switch().unwrap().2;
     let (fresh, primitive) = prepare(&meshes, model, &view, look, &inputs);
     let origin = view.origin;
+    let primitive = placed(primitive, origin);
     doc.translate(&doc.all_ids(), 24., -16.);
     let model = &doc.models[0];
     let view = View::new(&doc, model).unwrap();
@@ -272,10 +273,11 @@ fn cached_surface_matches_fresh_surface_translated_to_a_new_origin() {
             .any(|g| g.fills.iter().any(|f| !f.tones.is_empty()))
     );
     assert!(groups.iter().any(|g| !g.strokes.is_empty()));
-    for (&[x, y, z], &point) in fresh.positions.iter().zip(&moved.positions) {
-        assert_eq!(point, [x + dx, y + dy, z]);
-    }
-    let (fresh_moved, _) = prepare(&meshes, model, &view, look, &inputs);
+    assert!(Rc::ptr_eq(&warm, &moved));
+    assert_eq!(fresh.positions, moved.positions);
+    let (fresh_moved, refit) = prepare(&meshes, model, &view, look, &inputs);
+    assert_eq!(fresh_moved.positions, moved.positions);
+    assert!(placed(refit, view.origin) == Some(Primitive::Surface { groups }));
     for (&q, &symbol) in view.rotated.iter().zip(&view.symbols) {
         let radius = model.style.atom_radius(symbol);
         assert_eq!(
@@ -789,7 +791,7 @@ fn finishing_a_turn_restores_the_same_surface_primitives() {
         assert!(Arc::ptr_eq(view.orbital_meshes.as_ref().unwrap(), &meshes));
         let paint = ModelPaint::new(&doc, model);
         let inputs = SurfacePaint {
-            colors: vec![phase_colors(model, paint.dark)],
+            colors: vec![phase_colors(&doc, model, doc.canvas_theme)],
             backdrop: float(paint.backdrop),
             page: float(paint.backdrop),
             fade: paint.fade(view.reach, 0.),
@@ -799,7 +801,7 @@ fn finishing_a_turn_restores_the_same_surface_primitives() {
         };
         // Build the resting baseline directly, without populating LIVE.
         let (_, baseline) = prepare(&meshes, model, &view, look, &inputs);
-        let baseline = surface_groups(baseline);
+        let baseline = surface_groups(placed(baseline, view.origin));
         // A diagram turns multiple distinct orbital meshes at the same angle.
         // Its first moving frame must not evict already finished pictures.
         if total == 31 {

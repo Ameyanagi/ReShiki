@@ -65,6 +65,10 @@ impl Worker {
                 crate::naming::worker::run();
                 0
             }
+            // Recognize the private flag in Lite so it never opens a window.
+            #[cfg(feature = "desktop-lite")]
+            Self::Geometry => report(Err("3D generation requires full ReShiki.".into()), ""),
+            #[cfg(not(feature = "desktop-lite"))]
             Self::Geometry => {
                 crate::geometry::worker::run();
                 0

@@ -1,7 +1,8 @@
 //! Admit a previous, verified GFN2 result without guessing legacy provenance.
 
 use super::{bohr, geometry};
-use crate::cli::{args::Ts, calc::Geometry, io};
+use crate::cli::{args::Ts, calc::Geometry, io, ts_solvent};
+use crate::qcdata::SolventModel;
 use serde_json::Value;
 use std::{fs, path::Path};
 
@@ -110,19 +111,9 @@ pub(super) fn load(command: &mut Ts) -> Result<Option<Loaded>, String> {
             })
             == Some(1)
     };
-    // A GFN2 source ran in the gas phase or in one of the app's ALPB solvents.
     let solvent = match report.pointer("/settings/solvent") {
         Some(Value::Null) => Some(None),
-        Some(value) => crate::science::SOLVENTS
-            .into_iter()
-            .find(|&name| {
-                serde_json::to_value(reshiki_xtb_jobs::method::alpb(
-                    crate::qcdata::XtbMethod::Gfn2Xtb,
-                    name,
-                ))
-                .is_ok_and(|expected| expected == *value)
-            })
-            .map(Some),
+        Some(value) => ts_solvent::source(value).map(Some),
         None => None,
     };
     let Some(solvent) = solvent.filter(|_| {
@@ -197,10 +188,19 @@ pub(super) fn load(command: &mut Ts) -> Result<Option<Loaded>, String> {
     {
         return Err("--charge or --uhf disagrees with the verified source report".into());
     }
-    if command.solvent.is_some_and(|name| Some(name) != solvent) {
+    if let Some(requested) = command.solvent
+        && Some(requested) != solvent
+    {
+        let flag = ts_solvent::key(requested.0);
+        let actual = match solvent {
+            None => "the gas phase".to_owned(),
+            Some((SolventModel::Alpb, name)) if requested.0 == SolventModel::Gbsa => {
+                format!("ALPB {name}")
+            }
+            Some(solvent) => ts_solvent::label(solvent),
+        };
         return Err(format!(
-            "--alpb disagrees with the verified source report, which ran in {}",
-            solvent.unwrap_or("the gas phase")
+            "--{flag} disagrees with the verified source report, which ran in {actual}"
         ));
     }
     command.charge = charge;

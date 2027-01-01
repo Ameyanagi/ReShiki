@@ -404,6 +404,14 @@ async fn the_schema_tool_returns_the_sketch_schema_compose_leaves_out() {
         crate::schema()["properties"]["sketch"]["anyOf"][1]
     );
     assert!(value["schema"]["properties"]["atoms"].is_object());
+    let mechanism = ok(&host, "schema", json!({"name": "mechanism"})).await;
+    let value = &mechanism.value["value"];
+    assert_eq!(value["name"], "mechanism");
+    assert_eq!(
+        value["schema"],
+        crate::ops::schema::mechanism_proposal()["properties"]["sketch"]["anyOf"][1]
+    );
+    assert!(value["schema"]["properties"]["brackets"].is_object());
     let unknown = host
         .call(call("schema", json!({"name": "proposal"})))
         .await

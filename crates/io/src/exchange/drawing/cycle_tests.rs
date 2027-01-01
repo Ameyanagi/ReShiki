@@ -12,6 +12,7 @@ fn cycle_document() -> Document {
     ] {
         let id = document.next_id();
         document.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id,
             position: Point::new(x, y),
@@ -39,6 +40,7 @@ fn cycle_document() -> Document {
     ] {
         let id = document.next_id();
         document.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id,
             position: Point::new(x, y),
@@ -326,6 +328,7 @@ fn structure_cycle() -> (Document, u64) {
     c.steps[1].reversible = true;
     let text = document.next_id();
     document.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: text,
         position: Point::new(240., -220.),

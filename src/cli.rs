@@ -12,7 +12,7 @@
 //! - stdout carries only the primary output: the converted, rendered or
 //!   composed file, a JSON result, or exactly one receipt
 //!   JSON line when `--receipt` is given with `-o FILE`. With `-o FILE` and
-//!   no `--receipt`, stdout stays empty except for `conformers`, `render-orbital` and `ts --rsk`. Every JSON line carries
+//!   no `--receipt`, stdout stays empty except for `conformers`, `render-orbital`, `scheme` and `ts --rsk`. Every JSON line carries
 //!   `"experimental": true` except `schema proposal`, which prints the raw
 //!   JSON Schema, `calc`, which prints the worker calculation result, and
 //!   `render-orbital`, which prints the rendered orbital's details.
@@ -46,21 +46,31 @@ mod export_input;
 mod host;
 mod io;
 mod mcp_usage;
+#[cfg(feature = "xtb")]
+mod movie;
+#[cfg(feature = "xtb")]
+mod movie_input;
 mod name;
 #[cfg(feature = "xtb")]
 mod path_orbitals;
 mod pieces;
 mod predict_nmr;
+mod reactions;
 mod read_output;
 mod reference;
 mod render;
 mod render_orbital;
+#[cfg(feature = "xtb")]
+mod scheme;
 mod simulate;
+#[cfg(not(feature = "desktop-lite"))]
 mod skill;
 #[cfg(any(feature = "xtb", feature = "mlip", test))]
 mod ts;
 #[cfg(feature = "xtb")]
 mod ts_rsk;
+#[path = "cli/ts/solvent.rs"]
+mod ts_solvent;
 
 pub use mcp_usage::{MCP_USAGE, heap};
 pub use reference::{agent_reference, canonical_agent_reference};
@@ -80,6 +90,12 @@ use std::{
 pub const SUCCESS: i32 = 0;
 pub const FAILURE: i32 = 1;
 pub const USAGE: i32 = 2;
+
+const PROGRAM: &str = if cfg!(feature = "desktop-lite") {
+    "reshiki-lite"
+} else {
+    "reshiki"
+};
 
 const WARNING_PREFIX: &str = "reshiki: warning: ";
 const ERROR_PREFIX: &str = "reshiki: error: ";
@@ -175,6 +191,11 @@ async fn run_command(
         Command::Schema(args::Schema::Proposal) => {
             writeln!(out, "{}", reshiki_agent::schema()).map_err(CliError::Stdout)
         }
+        Command::Schema(args::Schema::Mechanism) => {
+            writeln!(out, "{}", reshiki_agent::ops::schema::mechanism_proposal())
+                .map_err(CliError::Stdout)
+        }
+        #[cfg(not(feature = "desktop-lite"))]
         Command::Skill(skill) => skill::run(skill, out),
         Command::Info => info(out, err).await,
         Command::Version => version(out).map_err(CliError::Stdout),
@@ -221,11 +242,33 @@ async fn run_command(
                 return Ok(FAILURE);
             }
         }
+        #[cfg(feature = "xtb")]
+        Command::TsMovie(command) => movie::run(command, err).map_err(CliError::Failed),
+        #[cfg(not(feature = "xtb"))]
+        Command::TsMovie(_) => {
+            let _ = writeln!(err, "reshiki: xTB is not included in this build");
+            return Ok(FAILURE);
+        }
         Command::TsRsk(command) => {
             #[cfg(feature = "xtb")]
             {
                 match ts_rsk::run(command, out, err).await {
                     Ok(verified) => return Ok(if verified { SUCCESS } else { FAILURE }),
+                    Err(error) => Err(error),
+                }
+            }
+            #[cfg(not(feature = "xtb"))]
+            {
+                let _ = command;
+                let _ = writeln!(err, "reshiki: xTB is not included in this build");
+                return Ok(FAILURE);
+            }
+        }
+        Command::Scheme(command) => {
+            #[cfg(feature = "xtb")]
+            {
+                match scheme::run(command, out, err).await {
+                    Ok(complete) => return Ok(if complete { SUCCESS } else { FAILURE }),
                     Err(error) => Err(error),
                 }
             }
@@ -261,6 +304,12 @@ async fn run_command(
             }
         }
         Command::ReadOutput(command) => read_output::run(command, out, err).await,
+        Command::Reactions {
+            file,
+            format,
+            output,
+            force,
+        } => reactions::run(&file, format, output.as_deref(), force, out),
         Command::Convert(convert) => convert::run(convert, out, err, terminal).await,
         Command::Render(render) => render::run(render, out, err, terminal).await,
         Command::RenderOrbital(command) => render_orbital::run(command, out, err),
@@ -291,7 +340,7 @@ async fn run_command(
 }
 
 fn version(out: &mut dyn Write) -> std::io::Result<()> {
-    writeln!(out, "reshiki {}", crate::updates::CURRENT_VERSION)?;
+    writeln!(out, "{PROGRAM} {}", crate::updates::CURRENT_VERSION)?;
     #[cfg(feature = "xtb")]
     {
         use reshiki_xtb_worker::{AXTB_LICENSE, AXTB_REV, AXTB_SOURCE, AXTB_VERSION};
@@ -310,17 +359,38 @@ fn help(topic: Option<&'static commands::CommandSpec>) -> String {
         None => commands::overview(),
         Some(spec) => (spec.body)(),
     };
-    format!("{NOTICE}\n{body}")
+    format!("{NOTICE}\n{}", edition_help(&body))
+}
+
+/// The shared help examples use Full's executable. Adapt only help text,
+/// never command arguments, filenames or other user input.
+fn edition_help(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(feature = "desktop-lite") {
+        text.replace("reshiki --cli", "reshiki-lite --cli")
+            .replace("reshiki --mcp", "full ReShiki's --mcp")
+            .into()
+    } else {
+        text.into()
+    }
 }
 
 /// `{info value, cli: {input_formats, output_formats}, experimental, api}`.
 async fn info(out: &mut dyn Write, err: &mut dyn Write) -> Result<(), CliError> {
     let mut session = Session::new();
     let mut value = session.call("info", json!({}), err).await?.value;
-    value.insert(
-        "cli".into(),
-        json!({"input_formats": input_formats(), "output_formats": output_formats()}),
-    );
+    let mut formats = Map::new();
+    formats.insert("input_formats".into(), json!(input_formats()));
+    formats.insert("output_formats".into(), json!(output_formats()));
+    if cfg!(all(
+        feature = "xtb",
+        any(target_os = "macos", windows, target_os = "linux")
+    )) {
+        formats.insert(
+            "path_animation".into(),
+            json!({"video": "mp4", "codec": "H.264", "posters": "png"}),
+        );
+    }
+    value.insert("cli".into(), formats.into());
     writeln!(out, "{}", labelled(value)).map_err(CliError::Stdout)
 }
 
@@ -336,9 +406,9 @@ pub(crate) fn input_formats() -> &'static [&'static str] {
     IMPORT_FORMATS
 }
 
-/// The `--to` values: the export tool's `format` enum.
-pub(crate) fn output_formats() -> &'static [&'static str] {
-    EXPORT_FORMATS
+/// The CLI also writes the native drawing that MCP saves through file_save.
+pub(crate) fn output_formats() -> Vec<&'static str> {
+    [EXPORT_FORMATS, &["rsk"]].concat()
 }
 
 /// The render `--to` values: the render tool's `format` enum.

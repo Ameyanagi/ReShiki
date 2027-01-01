@@ -701,6 +701,39 @@ async fn touch_uses_finger_position_for_submenu_clicks_and_outside_dismissal() {
 
 #[tokio::test]
 #[ignore = "Opt-in real renderer/menu input regression"]
+async fn save_molecule_is_visible_without_scrolling_on_a_standard_canvas() {
+    let mut ui = Ui::new(Size::new(1280., 820.)).await;
+    let mut app = selected_ring(Point::new(400., 400.));
+    let original = app.tab.selected.clone();
+    let bond = original[..2].to_vec();
+    app.edit(crate::canvas::Edit::ContextMenu {
+        at: Default::default(),
+        position: Point::new(400., 400.),
+        selected: bond.clone(),
+        hit: bond,
+    });
+    let i = index(&app, Page::Main, "Save molecule as template…");
+    let (row, viewport, _) = ui.inspect(&app, 0, i);
+    assert!(viewport.contains(row.center()));
+    ui.click(&mut app, row.center());
+    assert_eq!(app.templates.preview().unwrap().all_ids(), original);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in real renderer/menu input regression"]
+async fn compact_menu_can_scroll_to_and_save_the_selection_as_a_template() {
+    let mut ui = Ui::new(Size::new(360., 280.)).await;
+    let mut app = selected_ring(Point::new(345., 265.));
+    let selection = app.tab.selected.clone();
+    let save = ui.row(&mut app, 0, "Save selection as template…");
+    ui.click(&mut app, save);
+    assert!(app.context_menu.is_none());
+    assert_eq!(app.tab.selected, selection);
+    assert_eq!(app.templates.preview().unwrap().all_ids(), selection);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in real renderer/menu input regression"]
 async fn compact_menu_pins_delete_with_keyboard_and_accessibility_order() {
     let mut ui = Ui::new(Size::new(600., 1000.)).await;
     let mut app = selected_ring(Point::new(15., 15.));

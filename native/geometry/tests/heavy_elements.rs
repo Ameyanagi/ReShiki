@@ -27,6 +27,7 @@ fn single_bond(a: usize, b: usize) -> BondInput {
 fn atom(atomic_number: u32) -> AtomInput {
     AtomInput {
         atomic_number,
+        uff_coordination: None,
         isotope: 0,
         charge: 0,
         explicit_h: 0,

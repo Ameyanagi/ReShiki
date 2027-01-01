@@ -30,6 +30,40 @@ use run::{StepOptions, TsInput};
 static NEXT_REVIEW: AtomicU64 = AtomicU64::new(0);
 const BARRIER_SKIPPED: &str = "Barrier skipped:";
 
+/// Qualifying reaction arrows in `selected`, using the model's reaction-arrow predicate.
+fn selected_reaction_arrows<'a>(
+    doc: &'a reshiki::document::Document,
+    selected: &'a [u64],
+) -> impl Iterator<Item = u64> + Clone + 'a {
+    doc.arrows
+        .iter()
+        .filter(move |arrow| {
+            selected.contains(&arrow.id) && super::review::reaction_arrow(doc, arrow.id)
+        })
+        .map(|arrow| arrow.id)
+}
+
+/// Selected qualifying reaction arrows as canonical steps. Either or both
+/// arrows of a drawn A → [TS]‡ → B name the step by its incoming arrow;
+/// non-reaction overlays are ignored.
+fn logical_arrows(doc: &reshiki::document::Document, selected: &[u64]) -> Vec<u64> {
+    let selected_arrows = selected_reaction_arrows(doc, selected);
+    if !super::review::has_transition_state_bracket(doc) {
+        return selected_arrows.collect();
+    }
+    let previews = reshiki::reactions::Previews::new(doc);
+    let mut arrows = Vec::new();
+    for arrow in selected_arrows {
+        let id = previews
+            .resolve(arrow)
+            .map_or(arrow, |step| step.reaction.arrow);
+        if !arrows.contains(&id) {
+            arrows.push(id);
+        }
+    }
+    arrows
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Quantity {
     Energy,
@@ -308,6 +342,7 @@ impl App {
     }
 
     pub(super) fn xtb_referenced_arrow_profile(&self, arrow: u64) -> bool {
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         self.tab
             .xtb
             .scheme
@@ -342,18 +377,7 @@ impl App {
 
     pub(in crate::app) fn xtb_scheme_selection(&self) -> bool {
         self.selected_cycle().is_some()
-            || self
-                .tab
-                .doc
-                .arrows
-                .iter()
-                .filter(|arrow| {
-                    self.tab.selected.contains(&arrow.id)
-                        && arrow.purpose.is_chemistry()
-                        && reshiki::arrows::Preset::from_kind(&arrow.kind)
-                            .reaction_role_refusal()
-                            .is_none()
-                })
+            || selected_reaction_arrows(&self.tab.doc, &self.tab.selected)
                 .take(2)
                 .count()
                 == 2
@@ -375,21 +399,23 @@ impl App {
         if state.epoch != self.tab.file_epoch {
             return false;
         }
-        let mut selected_arrows = self
-            .tab
-            .doc
-            .arrows
-            .iter()
-            .filter(|arrow| self.tab.selected.contains(&arrow.id));
-        let selected_source = if let Some(cycle) = state.plan.cycle {
-            self.selected_cycle().is_some_and(|(id, _)| id == cycle)
-        } else {
-            selected_arrows.clone().count() == state.plan.arrows.len()
-                && selected_arrows.all(|arrow| state.plan.arrows.contains(&arrow.id))
+        let selected_source = || {
+            if let Some(cycle) = state.plan.cycle {
+                self.selected_cycle().is_some_and(|(id, _)| id == cycle)
+            } else if !super::review::has_transition_state_bracket(&self.tab.doc) {
+                let mut selected_arrows =
+                    selected_reaction_arrows(&self.tab.doc, &self.tab.selected);
+                selected_arrows.clone().count() == state.plan.arrows.len()
+                    && selected_arrows.all(|id| state.plan.arrows.contains(&id))
+            } else {
+                let arrows = logical_arrows(&self.tab.doc, &self.tab.selected);
+                arrows.len() == state.plan.arrows.len()
+                    && arrows.iter().all(|id| state.plan.arrows.contains(id))
+            }
         };
         state.busy()
             || state.sheet
-            || selected_source
+            || selected_source()
             || self.selected_energy_profile().is_some_and(|graphic| {
                 graphic.energy_profile.as_deref().is_some_and(|profile| {
                     state.plan.can_follow(profile)
@@ -675,8 +701,23 @@ impl App {
                 |arrow| state.plan.cycle.is_none() && state.plan.arrows == [arrow],
             )
         });
+        let has_scheme_arrows = requested.is_none()
+            && cycle.is_none()
+            && selected_reaction_arrows(&self.tab.doc, &self.tab.selected)
+                .take(2)
+                .count()
+                == 2;
+        let logical = has_scheme_arrows.then(|| logical_arrows(&self.tab.doc, &self.tab.selected));
+        // Both arrows of a drawn A → [TS]‡ → B are one step: review it with
+        // the single-arrow atom map, like either arrow alone.
+        if selected.is_none()
+            && let Some([arrow]) = logical.as_deref()
+        {
+            return self.xtb_review_show(super::review::Mode::TransitionState, Some(*arrow));
+        }
         let current = selected.is_some() && self.xtb_scheme_current();
         let cycle = cycle.or_else(|| selected.and_then(|state| state.plan.cycle));
+        let selection_arrows = logical.as_deref().unwrap_or(&self.tab.selected);
         let warning_arrows = if let Some(arrow) = requested.as_ref() {
             std::slice::from_ref(arrow)
         } else if let Some(state) = selected
@@ -684,7 +725,7 @@ impl App {
         {
             &state.plan.arrows
         } else {
-            &self.tab.selected
+            selection_arrows
         };
         let endpoint_warning = plan::has_endpoint_warning(&self.tab.doc, warning_arrows, cycle);
         let plan = match (selected, requested, cycle) {
@@ -699,7 +740,7 @@ impl App {
             (Some(state), _, _) if self.selected_energy_profile().is_some() => {
                 Plan::read(&self.tab.doc, &state.plan.arrows)
             }
-            _ => Plan::read(&self.tab.doc, &self.tab.selected),
+            _ => Plan::read(&self.tab.doc, selection_arrows),
         };
         let mut plan = match plan {
             Ok(plan) => plan,
@@ -1111,7 +1152,10 @@ impl App {
                 {
                     "no bond change"
                 } else if added_hydrogen
-                    && !matches!(reason.as_str(), CATALYST_NOTE | ELEMENTARY_STEPS_NOTE)
+                    && !matches!(
+                        reason.as_str(),
+                        CATALYST_NOTE | ELEMENTARY_STEPS_NOTE | super::review::SHAPE_NOTE
+                    )
                 {
                     "the map could not include the added H₂"
                 } else {

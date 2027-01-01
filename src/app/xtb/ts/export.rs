@@ -211,7 +211,9 @@ impl App {
 
     /// Export this card's result without changing which result the palette shows.
     pub(in crate::app::xtb) fn xtb_ts_export_arrow(&mut self, arrow: u64) -> Task<Message> {
-        let super::card::ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) else {
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
+        let super::card::ArrowResult::Found(result) = self.xtb_ts_answer(&self.tab.doc, arrow).0
+        else {
             return Task::none();
         };
         let Some(source) = self.xtb_ts_export_source(result, Some(arrow)) else {

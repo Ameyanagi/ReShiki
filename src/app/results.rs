@@ -31,6 +31,12 @@ enum Completion {
     CubeMesh,
     /// Exported.
     Export,
+    /// File picks, previews, destinations and saves belong to the shared batch dialog.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "File batches are desktop only")
+    )]
+    CompoundBatch,
     /// FigureExported.
     FigureExport,
     /// Encoder availability, file picking and worker completion for the export dialog.
@@ -46,7 +52,9 @@ enum Completion {
     Labels,
     /// Mapping(Ready).
     Mapping,
-    /// InspectorAction(PropertiesCalculated).
+    /// Reaction(NotebookRead) only reads a snapshot and updates the preview.
+    Notebook,
+    /// InspectorAction(PropertiesCalculated | DrawnPropertiesCalculated).
     Properties,
     /// Imports(Loaded).
     Imports,
@@ -61,8 +69,8 @@ enum Completion {
     Pictures,
     /// Assistant(Connected | PreferencesSaved | ImageRead | TextPasted | SetupHelpOpened).
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser has no assistant connection")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        expect(dead_code, reason = "This edition has no assistant connection")
     )]
     AssistantApp,
     /// Templates(Finished | Imported | WarningAcknowledged).
@@ -89,8 +97,8 @@ enum Completion {
     Accessibility,
     /// Recovery(Finished), delivered before tab routing and modal gates.
     Recovery,
-    /// Settings(Preview), delivered before tab routing and modal gates.
-    PngPreview,
+    /// Settings previews and imports, delivered before tab routing and modal gates.
+    Settings,
     /// Desktop(Ready | Finished | Office).
     #[cfg(any(windows, target_os = "linux"))]
     Desktop,
@@ -98,8 +106,11 @@ enum Completion {
     #[cfg(target_os = "macos")]
     MacFiles,
     /// Agent(Request), answered before tab routing and modal gates.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     Agent,
+    /// FileFeedback(FullOpened), delivered before the modal gates.
+    #[cfg(feature = "desktop-lite")]
+    FullOpened,
 }
 
 impl Completion {
@@ -118,6 +129,7 @@ impl Completion {
             | Self::AssistantDocument
             | Self::Labels
             | Self::Mapping
+            | Self::Notebook
             | Self::Properties
             | Self::Imports
             | Self::Naming
@@ -134,20 +146,23 @@ impl Completion {
             | Self::ThemeFile
             | Self::PieceLibrary
             | Self::Opened
+            | Self::CompoundBatch
             | Self::OfficePrepared
             | Self::Updates
             | Self::Accessibility
             | Self::Recovery
             | Self::CubeMesh
-            | Self::PngPreview => Owner::App,
+            | Self::Settings => Owner::App,
             #[cfg(not(target_arch = "wasm32"))]
             Self::GifExport => Owner::App,
             #[cfg(any(windows, target_os = "linux"))]
             Self::Desktop => Owner::App,
             #[cfg(target_os = "macos")]
             Self::MacFiles => Owner::App,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Self::Agent => Owner::App,
+            #[cfg(feature = "desktop-lite")]
+            Self::FullOpened => Owner::App,
         }
     }
 }
@@ -190,7 +205,9 @@ fn admission(completion: Completion) -> Admission {
         | Completion::Nmr
         | Completion::Xtb
         | Completion::Export
+        | Completion::CompoundBatch
         | Completion::FigureExport
+        | Completion::Notebook
         | Completion::Naming
         | Completion::Clipboard
         | Completion::Opened => Admission {
@@ -257,15 +274,17 @@ fn admission(completion: Completion) -> Admission {
         | Completion::Accessibility
         | Completion::Recovery
         | Completion::CubeMesh
-        | Completion::PngPreview => NOWHERE,
+        | Completion::Settings => NOWHERE,
         #[cfg(not(target_arch = "wasm32"))]
         Completion::GifExport => NOWHERE,
         #[cfg(any(windows, target_os = "linux"))]
         Completion::Desktop => NOWHERE,
         #[cfg(target_os = "macos")]
         Completion::MacFiles => NOWHERE,
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         Completion::Agent => NOWHERE,
+        #[cfg(feature = "desktop-lite")]
+        Completion::FullOpened => NOWHERE,
     }
 }
 
@@ -313,7 +332,10 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Settings(action) => {
             use super::settings_page::Action;
             match action {
-                Action::Preview(..) | Action::CloseUps(..) => Some(Completion::PngPreview),
+                Action::Preview(..)
+                | Action::CloseUps(..)
+                | Action::JournalStyleLoaded(..)
+                | Action::ColorThemeLoaded(..) => Some(Completion::Settings),
                 Action::Open(..)
                 | Action::Close
                 | Action::Section(..)
@@ -321,6 +343,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ClearQuery
                 | Action::NewCanvas(..)
                 | Action::DrawingFocus(..)
+                | Action::KeyboardDrawing(..)
+                | Action::DativeArrows(..)
+                | Action::ApplyDativeStyle
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)
                 | Action::UpdateProfileUnits
@@ -337,7 +362,11 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ExportDpi(..)
                 | Action::ChemDrawFormat(..)
                 | Action::Restore(..)
-                | Action::Mlip(..) => None,
+                | Action::Mlip(..)
+                | Action::DefaultJournalPreset(..)
+                | Action::DefaultColorTheme(..)
+                | Action::ImportJournalStyle
+                | Action::ImportColorTheme => None,
             }
         }
         Message::Accessibility(action) => {
@@ -357,12 +386,15 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::InspectorAction(action) => {
             use super::inspector::Action;
             match action {
-                Action::PropertiesCalculated(..) => Some(Completion::Properties),
+                Action::PropertiesCalculated(..) | Action::DrawnPropertiesCalculated(..) => {
+                    Some(Completion::Properties)
+                }
                 Action::IdentityCopied(..) => Some(Completion::Clipboard),
                 Action::Section(..)
                 | Action::BackPage
                 | Action::DismissMolecule
                 | Action::CopyIdentity(_)
+                | Action::Isotope(_)
                 | Action::NameIdentity
                 | Action::AddIdentityName
                 | Action::ModelControls(_)
@@ -404,6 +436,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ToggleLabels
                 | Action::LabelMode(..)
                 | Action::LabelMenu(..)
+                | Action::Moving(..)
+                | Action::Resizing(..)
                 | Action::Move(..)
                 | Action::Resize(..)
                 | Action::ResetPosition
@@ -435,6 +469,27 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::OpenAboutLink(_)
                 | Action::OpenDataFolder
                 | Action::Poll => None,
+            }
+        }
+        Message::Reaction(action) => {
+            use super::reactions::Action;
+            match action {
+                Action::NotebookRead(..) => Some(Completion::Notebook),
+                Action::Open
+                | Action::Choose(..)
+                | Action::Assign(..)
+                | Action::ClearSelected
+                | Action::Unlink
+                | Action::SelectAll
+                | Action::SelectParticipant(..)
+                | Action::Export(..)
+                | Action::Preview
+                | Action::ColorByOrigin
+                | Action::ColorSetting(..)
+                | Action::ClearColors
+                | Action::ReadNotebook
+                | Action::SelectStep(..)
+                | Action::SaveNotebook => None,
             }
         }
         Message::Mapping(action) => {
@@ -499,6 +554,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Scale(..)
                 | Action::Load
                 | Action::Save(..)
+                | Action::SavedStyle(..)
+                | Action::SaveStyle
+                | Action::RenameStyle
+                | Action::DeleteStyle
                 | Action::ExportMenu(..) => None,
             }
         }
@@ -512,6 +571,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 super::models3d::Action::Generated(..)
                 | super::models3d::Action::ParentNamed(..) => Some(Completion::Models3d),
                 super::models3d::Action::Show(..)
+                | super::models3d::Action::ShowAndFocus(..)
                 | super::models3d::Action::Update
                 | super::models3d::Action::Regenerate
                 | super::models3d::Action::Set(..)
@@ -525,19 +585,34 @@ fn completion(message: &Message) -> Option<Completion> {
             use super::studio3d::Action;
             match action {
                 Action::ImportedFile(..)
+                | Action::ImportedReferenceOverlay(..)
+                | Action::ExportFinished(..)
+                | Action::ImportedNebProduct(..)
+                | Action::EnsembleFinished(..)
+                | Action::HpcSubmitted(..)
+                | Action::HpcQueuePolled(..)
                 | Action::CleanFinished(..)
-                | Action::MdProgress(..)
                 | Action::ComputeFinished(..)
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
-                #[cfg(not(target_arch = "wasm32"))]
-                Action::StudioSaveConflict(..) => Some(Completion::Studio3dSave),
                 Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
                 #[cfg(not(target_arch = "wasm32"))]
+                Action::OrbitalFinished(..) | Action::MdProgress(..) => Some(Completion::Studio3d),
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::RunOrbitals
+                | Action::SelectOrbital(..)
+                | Action::SetOrbitalIsovalue(..)
+                | Action::ToggleOrbital
+                | Action::CancelOrbitals => None,
+                #[cfg(not(target_arch = "wasm32"))]
                 Action::RunScan(..) | Action::DownloadMlip(..) => None,
-                Action::OpenNewTab
+                #[cfg(test)]
+                Action::NudgeSelected(..) => None,
+                Action::ToggleStudio
+                | Action::OpenNewTab
                 | Action::OpenLinkedFromSelection
                 | Action::OpenLinkedModel(_)
                 | Action::SendTo2d
+                | Action::SendWithPhosphines { .. }
                 | Action::OpenHelp
                 | Action::Undo
                 | Action::Redo
@@ -545,12 +620,29 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetTool(..)
                 | Action::SetActiveElement(..)
                 | Action::SetElementGeometry(..)
-                | Action::TogglePeriodicPicker
+                | Action::SetPeriodicPicker(..)
                 | Action::PickPeriodicElement(..)
                 | Action::SetBuildPalette(..)
                 | Action::SelectFragmentCategory(..)
                 | Action::SelectFragmentKind(..)
+                | Action::SetFragmentAttachSite(..)
                 | Action::AttachActiveFragmentToSelected
+                | Action::CopyCluster
+                | Action::PasteCluster
+                | Action::SetClusterHeight(..)
+                | Action::SetClusterTilt(..)
+                | Action::SetClusterAzimuth(..)
+                | Action::SetClusterSite(..)
+                | Action::ApplyCluster
+                | Action::CancelCluster
+                | Action::SetTransformAxis(..)
+                | Action::SetTransformAngle(..)
+                | Action::SetTransformStep(..)
+                | Action::RotateSelection(..)
+                | Action::MoveSelection(..)
+                | Action::CopyGroup
+                | Action::ClearCopiedGroup
+                | Action::AttachCopiedGroup { .. }
                 | Action::QuickCleanGeometry
                 | Action::CancelClean
                 | Action::ToggleRelaxAfterEdit
@@ -558,7 +650,6 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SmartSelect(..)
                 | Action::ReverseSelection
                 | Action::DuplicateSelected
-                | Action::RotateSelected(..)
                 | Action::InvertStereocenter
                 | Action::SymmetrizeStructure
                 | Action::SetAtomCharge(..)
@@ -574,6 +665,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetRenderStyle(..)
                 | Action::CycleLabelMode
                 | Action::ToggleHydrogens
+                | Action::ToggleBondOrders
                 | Action::TogglePolyhedra
                 | Action::ToggleLook
                 | Action::ToggleShowCell
@@ -584,14 +676,15 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::LookAlong(..)
                 | Action::FitCamera
                 | Action::ViewportSize(..)
+                | Action::ViewportInput(..)
                 | Action::Viewport(..)
                 | Action::SelectAtomFromList(..)
                 | Action::SetAtomFilter(..)
+                | Action::SetMeasurementAtom(..)
                 | Action::SetAtomTableFractional(..)
                 | Action::SetAtomTablePage(..)
                 | Action::SetAtomCoord(..)
                 | Action::ApplyAtomCoords
-                | Action::SetNudgeStep(..)
                 | Action::ClearSelection
                 | Action::SelectAllAtoms
                 | Action::CloseContextMenu
@@ -600,7 +693,6 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ResetView
                 | Action::SubstituteSelected(..)
                 | Action::ToggleFreezeSelected
-                | Action::NudgeSelected(..)
                 | Action::BondLengthInput(..)
                 | Action::ApplyBondLength
                 | Action::BondAngleInput(..)
@@ -621,6 +713,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::DetectBonds
                 | Action::CenterStructure
                 | Action::LoadPreset(..)
+                | Action::EditParticle(..)
+                | Action::CreateNanoparticle
                 | Action::ImportFile
                 | Action::SetPeriodic(..)
                 | Action::CellField(..)
@@ -655,15 +749,22 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetSolventKind(..)
                 | Action::SetSolventCount(..)
                 | Action::PackSolvent
+                | Action::SetSlabBottomInput(..)
+                | Action::PositionSlab(..)
                 | Action::SetVacuumInput(..)
                 | Action::AddVacuumSlab
                 | Action::WrapToCell
                 | Action::SetBackendFamily(..)
+                | Action::CellInput(..)
+                | Action::MlipInput(..)
+                | Action::ToggleMlipModels
                 | Action::SetMlipModel(..)
+                | Action::SetupMlipWorker(..)
                 | Action::SetForceField(..)
                 | Action::SetXtbMethod(..)
                 | Action::SetComputeTask(..)
                 | Action::SetDevice(..)
+                | Action::SetNativeDevice(..)
                 | Action::SetNativeTight(..)
                 | Action::SetFmaxInput(..)
                 | Action::SetStepsInput(..)
@@ -676,8 +777,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::CopyWorkerCmd
                 | Action::ToggleProtocolPreview
                 | Action::ToggleForceVectors
+                | Action::ResultInput(..)
                 | Action::ScrubTrajectory(..)
                 | Action::ApplyTrajectoryFrame
+                | Action::ReturnToWorkingStructure
                 | Action::RevertTrajectory
                 | Action::RunCompute
                 | Action::SelectMode(..)
@@ -687,16 +790,106 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::RunLocalPreview
                 | Action::CancelCompute
                 | Action::SetInputFormat(..)
+                | Action::ApplyQcTemplate(..)
                 | Action::SetQcJob(..)
                 | Action::InputField(..)
                 | Action::SetDirectCoords(..)
                 | Action::SelectInputFile(..)
+                | Action::SelectInputPage(..)
                 | Action::CopyActiveInput
-                | Action::SaveActiveInput
-                | Action::SetMeasurementAtom(..)
-                | Action::ReturnToWorkingStructure
                 | Action::ExportTrajectory
-                | Action::SaveInputBundle => None,
+                | Action::SaveActiveInput
+                | Action::SaveInputBundle
+                | Action::SetSterimolFromSelection
+                | Action::UnpinSterimolAxis
+                | Action::SwapSterimolAxis
+                | Action::ToggleSterimolAxes
+                | Action::SetBuriedCenterAtom(..)
+                | Action::UnpinBuriedCenter
+                | Action::ToggleBuriedVolume
+                | Action::AlignBuriedVolume
+                | Action::SetBuriedRadius(..)
+                | Action::SlideBuriedRadius(..)
+                | Action::ToggleBuriedIncludeH
+                | Action::PickBuried(..)
+                | Action::UseBuriedSelection
+                | Action::ExcludeBuriedPicks(..)
+                | Action::ResetBuriedPicks
+                | Action::SetSolidAngleMode(..)
+                | Action::ToggleSolidShadow
+                | Action::AlignSolidAngle { .. }
+                | Action::ToggleTolmanCone
+                | Action::AlignTolmanCone
+                | Action::SetTolmanObserved(..)
+                | Action::SetTolmanMode(..)
+                | Action::SnapshotReferenceOverlay
+                | Action::ImportReferenceOverlay
+                | Action::SetReferenceFromFrame0
+                | Action::ClearReferenceOverlay
+                | Action::ToggleShowReferenceOverlay
+                | Action::ToggleOverlayHeavyOnly
+                | Action::ApplyOverlayAlignment
+                | Action::SetTrajectoryPlotMode(..)
+                | Action::SetRdfPair(..)
+                | Action::ExportAnimationGif
+                | Action::ExportAnimationPngs
+                | Action::SetConformerStarts(..)
+                | Action::SetConformerWindow(..)
+                | Action::CompareConformerToBest
+                | Action::ExportConformersXyz
+                | Action::ToggleNebSources
+                | Action::CaptureNebTab(..)
+                | Action::CreateNebProductTab
+                | Action::OpenNebPair
+                | Action::SetNebReactant
+                | Action::SetNebProduct
+                | Action::ImportNebProduct
+                | Action::Import2dTsResult(..)
+                | Action::SwapNebEndpoints
+                | Action::ClearNebEndpoints
+                | Action::SetNebImages(..)
+                | Action::PreviewNebIdpp
+                | Action::JumpToNebTs
+                | Action::OpenNebInInput
+                | Action::SetNebInputMode(..)
+                | Action::ConvertToPrimitiveCell
+                | Action::ConvertToConventionalCell
+                | Action::HexagonalToOrthorhombic
+                | Action::SetStrainField(..)
+                | Action::ApplyCellStrain
+                | Action::SetDedupeTol(..)
+                | Action::RemoveDuplicateAtoms
+                | Action::SetShellRadius(..)
+                | Action::ToggleShellWholeMolecules
+                | Action::ExtractSphericalShell
+                | Action::SetPolymerMonomerA(..)
+                | Action::SetPolymerMonomerB(..)
+                | Action::SetPolymerArch(..)
+                | Action::SetPolymerTacticity(..)
+                | Action::SetPolymerDegree(..)
+                | Action::BuildPolymerChain
+                | Action::SetSelectedLayer(..)
+                | Action::ClearAllLayers
+                | Action::SetSpinInput(..)
+                | Action::ApplySelectedSpin
+                | Action::SyncZMatrixFromStructure
+                | Action::SetZMatrixInput(..)
+                | Action::ApplyZMatrix
+                | Action::CopyZMatrix
+                | Action::BatchAddCurrent
+                | Action::BatchAddTrajectory
+                | Action::BatchLoadEntry(..)
+                | Action::BatchRemoveEntry(..)
+                | Action::BatchClear
+                | Action::ExportBatchProject
+                | Action::SetHpcScheduler(..)
+                | Action::SetHpcHost(..)
+                | Action::SetHpcRemoteDir(..)
+                | Action::SetHpcPartition(..)
+                | Action::SetHpcWalltime(..)
+                | Action::CopyHpcScript
+                | Action::SubmitHpcRemote
+                | Action::PollHpcQueue => None,
             }
         }
         Message::Optimization(action) => {
@@ -706,6 +899,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Begin
                 | Action::Mode(..)
                 | Action::Field(..)
+                | Action::Coordination(..)
                 | Action::Start
                 | Action::Stop
                 | Action::Apply
@@ -723,7 +917,9 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Printing(action) => {
             use super::printing::Action;
             match action {
-                Action::Prepared(..) | Action::Finished(..) => Some(Completion::Printing),
+                Action::InvalidSnapshot(..) | Action::Prepared(..) | Action::Finished(..) => {
+                    Some(Completion::Printing)
+                }
                 Action::Start(..) => None,
             }
         }
@@ -739,14 +935,15 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::RestoreAspect => None,
             }
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         Message::Assistant(action) => matches!(action, super::assistant::Action::Poll)
             .then_some(Completion::AssistantDocument),
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         Message::Assistant(action) => {
             use super::assistant::Action;
             match action {
                 Action::Connected(..)
+                | Action::LocalConnected(..)
                 | Action::SetupHelpOpened(..)
                 | Action::ImageRead { .. }
                 | Action::TextPasted { .. }
@@ -754,6 +951,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Poll | Action::Done { .. } => Some(Completion::AssistantDocument),
                 Action::Open
                 | Action::Connect
+                | Action::Local(..)
+                | Action::LocalUrl(..)
                 | Action::SetupHelp(..)
                 | Action::CopySignInCommand
                 | Action::ImageExample
@@ -762,7 +961,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::OpenImage
                 | Action::ClearImage
                 | Action::ViewImage(..)
-                | Action::Example(..)
+                | Action::SetPrompt(..)
                 | Action::Model(..)
                 | Action::Menu(..)
                 | Action::Search(..)
@@ -961,7 +1160,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Open(..) => Some(Completion::MacFiles),
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(target_os = "macos", test))]
+        Message::MacMenu(_) => None,
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         Message::Agent(action) => match action {
             super::agent::Action::Request(..) => Some(Completion::Agent),
             super::agent::Action::Answer { .. }
@@ -974,6 +1175,8 @@ fn completion(message: &Message) -> Option<Completion> {
             | super::agent::Action::Armed
             | super::agent::Action::Revoke(..)
             | super::agent::Action::Disconnect(..) => None,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            super::agent::Action::AllowConnections(..) => None,
         },
         Message::Saved(..) => Some(Completion::Save),
         #[cfg(not(target_arch = "wasm32"))]
@@ -981,13 +1184,38 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Exported(..) | Message::QcExport(super::qc_export::Action::Saved(..)) => {
             Some(Completion::Export)
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::CompoundBatch(action) => {
+            use super::compound_numbers::batch::Action;
+            match action {
+                Action::Picked(..)
+                | Action::Previewed(..)
+                | Action::Parent(..)
+                | Action::Saved(..) => Some(Completion::CompoundBatch),
+                Action::Open(..)
+                | Action::Source(..)
+                | Action::Start(..)
+                | Action::Close
+                | Action::Drop(..)
+                | Action::Add(_)
+                | Action::Remove(..)
+                | Action::Clear
+                | Action::IncludeUnlabeled(..)
+                | Action::Page(..)
+                | Action::Preview
+                | Action::Back
+                | Action::ChooseParent
+                | Action::OpenFolder
+                | Action::Save => None,
+            }
+        }
         Message::QcExport(_)
         | Message::CifImport(_)
         | Message::FramesImport(_)
         | Message::ProfileAnimation(_) => None,
         #[cfg(not(target_arch = "wasm32"))]
         Message::GifExport(action) => {
-            use super::gif_export::Action;
+            use super::gif_export::{Action, model_panel};
             match action {
                 #[cfg(any(
                     windows,
@@ -995,12 +1223,21 @@ fn completion(message: &Message) -> Option<Completion> {
                     all(test, feature = "xtb", target_os = "macos")
                 ))]
                 Action::Mp4Available(..) => Some(Completion::GifExport),
-                Action::Picked(..) | Action::Finished(..) | Action::CloseTimeout(..) => {
-                    Some(Completion::GifExport)
-                }
+                Action::Picked(..)
+                | Action::Finished(..)
+                | Action::CloseTimeout(..)
+                | Action::Model(model_panel::Action::Frame(..)) => Some(Completion::GifExport),
                 Action::OpenIrc
                 | Action::OpenMode
                 | Action::OpenProfile
+                | Action::OpenModel
+                | Action::Model(
+                    model_panel::Action::Movement(..)
+                    | model_panel::Action::Seconds(..)
+                    | model_panel::Action::Looped(..)
+                    | model_panel::Action::Play
+                    | model_panel::Action::Tick(..),
+                )
                 | Action::Replace
                 | Action::OpenOrbitals
                 | Action::Separate(_)
@@ -1023,8 +1260,9 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Xtb(action) => {
             use super::xtb::Action;
             match action {
+                Action::Event(..) => Some(Completion::Xtb),
                 #[cfg(not(target_arch = "wasm32"))]
-                Action::Event(..) | Action::Search(..) => Some(Completion::Xtb),
+                Action::Search(..) => Some(Completion::Xtb),
                 Action::Esp(super::xtb::esp::Action::Done(..)) => Some(Completion::Xtb),
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::Esp(super::xtb::esp::Action::Progress(..)) => Some(Completion::Xtb),
@@ -1128,6 +1366,10 @@ fn completion(message: &Message) -> Option<Completion> {
                 },
             )
         }
+        #[cfg(feature = "desktop-lite")]
+        Message::FileFeedback(super::files::feedback::Action::FullOpened(..)) => {
+            Some(Completion::FullOpened)
+        }
         Message::ExportReady(export) | Message::SaveExport(_, export) => Some(match export.kind {
             super::figure_export::Kind::Figure => Completion::FigureExport,
             super::figure_export::Kind::Structure => Completion::Export,
@@ -1140,8 +1382,10 @@ fn completion(message: &Message) -> Option<Completion> {
         // Tab wraps a routed message; its inner message is classified where it is delivered.
         Message::Tab(..) => None,
         // Handled in App::update before tab routing and every gate.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         Message::GitHub(..) => None,
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Disk(..) => None,
         #[cfg(target_os = "linux")]
         Message::LinuxClipboardWindow(_) => None,
         // Controls, view/window lifecycle and sub-enums without completion variants.
@@ -1149,11 +1393,12 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ModifiersChanged(..)
         | Message::WindowSize(..)
         | Message::Star(..)
+        | Message::Phone(..)
         | Message::CopyFrame(..)
         | Message::StyleMenu(..)
+        | Message::ColorStudio(..)
         | Message::ObjectToolbar(..)
         | Message::NumericTransform(..)
-        | Message::Reaction(..)
         | Message::DepthAppearance(..)
         | Message::InlineText(..)
         | Message::AtomText(..)
@@ -1181,6 +1426,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ChainAtoms(..)
         | Message::ChainAngle(..)
         | Message::ApplyBondPreset(..)
+        | Message::SetBondDative(_)
         | Message::BondPosition(..)
         | Message::BondColor(..)
         | Message::ApplyBondColor
@@ -1206,8 +1452,10 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::OpenScanExample(_)
         | Message::Viewport(..)
         | Message::ResizeInspector(..)
+        | Message::CanvasInput(..)
         | Message::Canvas(..)
         | Message::Tool(..)
+        | Message::MsLabelThreshold(..)
         | Message::Element(..)
         | Message::CaptionAction(..)
         | Message::TextStyle(..)
@@ -1216,6 +1464,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ToggleProperty(..)
         | Message::ShowMasses(..)
         | Message::NumberCompound(..)
+        | Message::CompoundLabels(..)
         | Message::RenumberCompounds
         | Message::PropertyPlaces(..)
         | Message::FontSize(..)
@@ -1232,6 +1481,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::TextSpacing(..)
         | Message::TextWidth(..)
         | Message::ApplyTextWidth
+        | Message::TextBackground(..)
         | Message::Import
         | Message::Example(..)
         | Message::Cleanup(..)

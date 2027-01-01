@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +29,7 @@ def evaluate(expression: str, **context):
     """Evaluate the checked-in gates' boolean/string subset with supplied events."""
     expression = expression.strip().removeprefix("${{").removesuffix("}}").strip()
     expression = expression.replace("\n", " ").replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"!(?!=)", " not ", expression).strip()
     return eval(expression, {"__builtins__": {}, "always": lambda: True}, context)
 
 
@@ -67,11 +69,73 @@ class NightlyMatrixWorkflowTests(unittest.TestCase):
                     [row["artifact"] for row in rows if row.get("native_only")],
                     [] if nightly else ["macos-x64"],
                 )
-                # Sign every macOS package that was built, and nothing else.
-                self.assertEqual(
-                    [(row["os"], row["artifact"]) for row in matrix("sign", nightly)],
-                    [row[:2] for row in expected if row[1].startswith("macos")],
-                )
+
+    def test_stable_builds_both_editions_and_nightlies_only_build_full(self):
+        self.assertIn("matrix: &desktop_targets", job(RELEASE, "build"))
+        lite = job(RELEASE, "build_lite")
+        self.assertIn("matrix: *desktop_targets", lite)
+        self.assertIn("build_lite.py --target ${{ matrix.target }}", lite)
+        self.assertIn("name: unsigned-${{ matrix.artifact }}-lite", lite)
+        for nightly in (None, False, True):
+            inputs = SimpleNamespace(nightly=nightly)
+            self.assertEqual(
+                evaluate(condition(RELEASE, "build_lite"), inputs=inputs, true=True), not nightly
+            )
+            for system, signer in (("macos", "sign"), ("windows", "sign_windows")):
+                with self.subTest(nightly=nightly, system=system):
+                    expected = [
+                        (row["os"], row["artifact"] + suffix, bool(suffix))
+                        for suffix in ([""] if nightly else ["", "-lite"])
+                        for row in matrix("build", nightly)
+                        if row["artifact"].startswith(system)
+                    ]
+                    signed = matrix(signer, nightly)
+                    self.assertEqual(
+                        [(row["os"], row["artifact"], row.get("lite", False)) for row in signed],
+                        expected,
+                    )
+                    if system == "windows":
+                        for row in signed:
+                            self.assertEqual(row["architecture"], row["artifact"].split("-")[1])
+
+    def test_skipping_lite_allows_nightly_signing_only(self):
+        needs = SimpleNamespace(
+            validate=SimpleNamespace(outputs=SimpleNamespace(windows_signing_enabled="true")),
+            build=SimpleNamespace(result="success"),
+            build_lite=SimpleNamespace(result="skipped"),
+        )
+        for signer in ("sign", "sign_windows"):
+            for nightly in (None, False, True):
+                for result in ("success", "failure", "skipped"):
+                    with self.subTest(signer=signer, nightly=nightly, lite=result):
+                        needs.build_lite.result = result
+                        self.assertEqual(
+                            evaluate(
+                                condition(RELEASE, signer),
+                                inputs=SimpleNamespace(nightly=nightly, sign_macos=True),
+                                github=SimpleNamespace(event_name="workflow_dispatch"),
+                                needs=needs,
+                                cancelled=lambda: False,
+                            ),
+                            bool(nightly) or result == "success",
+                        )
+
+    def test_lite_signs_only_the_application(self):
+        windows = job(RELEASE, "sign_windows")
+        self.assertIn("matrix.lite && 'windows-lite-app' || 'windows-app'", windows)
+        for stage in ("prepare", "package"):
+            self.assertIn(
+                f"sign_windows_release.py {stage} " + "${{ matrix.lite && '--lite' || '' }}",
+                windows,
+            )
+        for step in (
+            "Install pinned Windows installer compiler",
+            "Upload the installer signing input",
+            "Sign the installer with SignPath",
+            "Verify both signatures, smoke test the installer, and checksum final packages",
+        ):
+            self.assertIn(f"- name: {step}\n        if: matrix.lite != true", windows)
+        self.assertIn("sign_release.py ${{ matrix.lite && '--lite' || '' }}", job(RELEASE, "sign"))
 
 
 class NightlyApplicationWorkflowTests(unittest.TestCase):
@@ -115,6 +179,57 @@ class NightlyApplicationWorkflowTests(unittest.TestCase):
                     self.assertEqual(resolved, expected)
 
 
+class WebPreviewWorkflowTests(unittest.TestCase):
+    def test_preview_only_publishes_from_main_and_after_a_demo_upload(self):
+        inputs = SimpleNamespace(web_preview=True, npm_only=False, pypi_only=False)
+        github = SimpleNamespace(event_name="workflow_dispatch", ref="refs/heads/main")
+        demo = SimpleNamespace(result="success", outputs=SimpleNamespace(digest="sha256:a"))
+        needs = SimpleNamespace(publish=SimpleNamespace(result="skipped"), web_demo=demo)
+
+        def enabled(name):
+            return evaluate(
+                condition(RELEASE, name),
+                github=github,
+                inputs=inputs,
+                needs=needs,
+                cancelled=lambda: False,
+            )
+
+        self.assertFalse(enabled("validate"))
+        self.assertFalse(enabled("python_wheels"))
+        self.assertTrue(enabled("web_demo"))
+        self.assertTrue(enabled("npm"))
+        demo.outputs.digest = ""
+        self.assertFalse(enabled("npm"))
+        github.ref = "refs/heads/topic"
+        self.assertFalse(enabled("web_demo"))
+        github.ref = "refs/heads/main"
+        inputs.web_preview = False
+        self.assertFalse(enabled("web_demo"))
+        self.assertFalse(enabled("npm"))
+        inputs.npm_only = True
+        self.assertTrue(enabled("npm"))
+        self.assertFalse(enabled("web_demo"))
+
+    def test_retry_publishes_only_if_its_preview_is_still_current(self):
+        publish = job(RELEASE, "npm").split("      - name: Publish the app's version")[1]
+        gate = publish.split("        if: ", 1)[1].split("        env:", 1)[0].removeprefix(">-")
+        inputs = SimpleNamespace(web_preview=True)
+        needs = SimpleNamespace(
+            web_demo=SimpleNamespace(outputs=SimpleNamespace(digest="sha256:a"))
+        )
+        steps = SimpleNamespace(
+            auth=SimpleNamespace(outputs=SimpleNamespace(mode="oidc")),
+            token=SimpleNamespace(outputs=SimpleNamespace(valid="")),
+            current_demo=SimpleNamespace(outputs=SimpleNamespace(digest="sha256:a")),
+        )
+        self.assertTrue(evaluate(gate, inputs=inputs, steps=steps, needs=needs))
+        steps.current_demo.outputs.digest = "sha256:b"
+        self.assertFalse(evaluate(gate, inputs=inputs, steps=steps, needs=needs))
+        inputs.web_preview = False
+        self.assertTrue(evaluate(gate, inputs=inputs, steps=steps, needs=needs))
+
+
 class ReleaseSymbolsWorkflowTests(unittest.TestCase):
     def test_symbols_are_uploaded_before_tests_rebuild_the_binary(self):
         # `cargo test --test ...` rebuilds the app with dev-dependency features
@@ -126,6 +241,24 @@ class ReleaseSymbolsWorkflowTests(unittest.TestCase):
 
 
 class WindowsSigningWorkflowTests(unittest.TestCase):
+    def test_check_archives_do_not_match_publication_downloads(self):
+        def artifacts(workflow, action):
+            return [
+                re.search(r"^          (?:name|pattern): (.+)$", step, re.M)[1]
+                for step in workflow.split("\n      - ")
+                if f"uses: actions/{action}-artifact@" in step
+            ]
+
+        checks = (ROOT / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        uploads = artifacts(checks, "upload")
+        self.assertTrue(uploads)
+        for workflow in (RELEASE, NIGHTLY):
+            downloads = artifacts(job(workflow, "publish"), "download")
+            self.assertTrue(downloads)
+            for pattern in downloads:
+                for name in uploads:
+                    self.assertFalse(fnmatchcase(name, pattern), (name, pattern))
+
     def test_stable_tags_force_release_policy_and_callers_select_their_policy(self):
         enabled = re.search(r"^          SIGN_WINDOWS: (.*)$", RELEASE, re.M)[1]
         policy = re.search(r"^          SIGNING_POLICY: (.*)$", RELEASE, re.M)[1]
@@ -234,6 +367,7 @@ class WindowsSigningWorkflowTests(unittest.TestCase):
                     result="success", outputs=SimpleNamespace(windows_signing_enabled=enabled)
                 ),
                 build=SimpleNamespace(result="success"),
+                build_lite=SimpleNamespace(result="success"),
                 source=SimpleNamespace(result="success"),
                 sign=SimpleNamespace(result="success"),
                 sign_windows=SimpleNamespace(result=signing_result),
@@ -244,7 +378,7 @@ class WindowsSigningWorkflowTests(unittest.TestCase):
                     evaluate(gate, github=SimpleNamespace(event_name="push"), needs=needs), expected
                 )
             if expected:
-                for required in ("validate", "build", "source", "sign", "reference"):
+                for required in ("validate", "build", "build_lite", "source", "sign", "reference"):
                     getattr(needs, required).result = "failure"
                     self.assertFalse(
                         evaluate(gate, github=SimpleNamespace(event_name="push"), needs=needs)

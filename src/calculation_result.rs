@@ -9,10 +9,8 @@ use crate::transaction;
 use crate::xtb_data::{arrow, ts::DiscoveredSegment, xtb68};
 
 mod drawn;
-#[cfg(not(target_arch = "wasm32"))]
 mod ordinary;
 pub use drawn::{attach_drawn_result, same_drawn_atoms};
-#[cfg(not(target_arch = "wasm32"))]
 pub use ordinary::{ConvertedReport, ReportMetadata, from_report, job, job_for_frame};
 
 /// A calculation task selected by an xTB caller.

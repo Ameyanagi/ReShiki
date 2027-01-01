@@ -431,6 +431,7 @@ fn a_caption_added_after_arranging_moves_with_its_molecule() {
     let group = arrange(&mut doc, &ids, Flow::Row, GUTTER).unwrap();
     let caption = doc.next_id();
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(20., 40.),
@@ -521,6 +522,7 @@ fn a_layout_reselected_with_its_caption_can_change_flow() {
     let group = arrange(&mut doc, &ids, Flow::Row, GUTTER).unwrap();
     let caption = doc.next_id();
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(20., 40.),

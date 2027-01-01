@@ -36,14 +36,18 @@ pub(super) fn hit_selection(doc: &Document, p: World, r: f32) -> Vec<u64> {
 }
 
 pub(super) fn selection_hit(doc: &Document, p: World, r: f32) -> SelectionHit {
-    hit_selection_with_object(doc, p, r, |clips| {
+    selection_with_orbital(doc, p, r, foreground_orbital(doc))
+}
+
+fn selection_with_orbital(doc: &Document, p: World, r: f32, foreground: bool) -> SelectionHit {
+    let indicators = reshiki::atom_labels::indicators(doc);
+    hit_selection_with_object(doc, p, r, None, &indicators, |clips| {
         hit_object_with_cycles(
             doc,
             (p, r),
-            foreground_orbital(doc),
+            foreground,
             clips,
-            None,
-            None,
+            HitGeometry::default(),
             |g| reshiki::cycles::hit(doc, g, p, r),
         )
     })
@@ -71,12 +75,7 @@ pub(super) fn hit_selection_with_orbital(
     r: f32,
     foreground_orbital: bool,
 ) -> Vec<u64> {
-    hit_selection_with_object(doc, p, r, |clips| {
-        hit_object_with_cycles(doc, (p, r), foreground_orbital, clips, None, None, |g| {
-            reshiki::cycles::hit(doc, g, p, r)
-        })
-    })
-    .ids
+    selection_with_orbital(doc, p, r, foreground_orbital).ids
 }
 
 /// Retained hover geometry uses the same drawing snapshot as the canvas scene.
@@ -96,19 +95,84 @@ pub(super) fn selection_hit_cached(
     cache: &mut super::cache::SceneCache,
 ) -> SelectionHit {
     let foreground_orbital = cache.foreground_orbital(doc);
+    // Moving, turning and drawing a hover all ask about the same point.
+    // Compare after synchronizing the document, mesh and font generations.
+    if let Some((point, radius, hit)) = &cache.model_hit
+        && *point == p
+        && *radius == r
+    {
+        return hit.clone();
+    }
     let captions = cache.caption_sizes(doc);
     let spectra = cache.spectrum_frames(doc);
-    hit_selection_with_object(doc, p, r, |clips| {
+    let frames = (!doc.models.is_empty()).then(|| cache.model_frames(doc));
+    let indicators = cache
+        .hit_indicators
+        .get_or_insert_with(|| reshiki::atom_labels::indicators(doc).into())
+        .clone();
+    let hit = hit_selection_with_object(doc, p, r, frames.as_deref(), &indicators, |clips| {
         hit_object_with_cycles(
             doc,
             (p, r),
             foreground_orbital,
             clips,
-            captions.as_deref(),
-            Some(&spectra),
+            HitGeometry {
+                captions: captions.as_deref(),
+                spectra: Some(&spectra),
+                models: frames.as_deref(),
+            },
             |graphic| cache.cycle_hit(doc, graphic, p, r),
         )
-    })
+    });
+    if frames.is_some() {
+        cache.model_hit = Some((p, r, hit.clone()));
+    }
+    hit
+}
+
+/// What the eyedropper found under a click: the kind of object whose own
+/// color answers for the sampled stroke or fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Probe {
+    /// A graphic shape; its style's line or inside answers.
+    Graphic(u64),
+    /// A bond between two atoms; the bond's ink answers.
+    Bond(u64, u64),
+    /// A caption (text annotation); its text color, or the stroke or fill of
+    /// a background it paints, answers.
+    Caption(u64),
+    /// An arrow; its style's color answers.
+    Arrow(u64),
+    /// Use the displayed color of an atom label.
+    Atom(u64),
+    /// A model or spectrum uses the document ink.
+    Object,
+    /// Bare canvas: the document background answers.
+    Canvas,
+}
+
+/// The object an armed eyedropper clicked, resolved through the ordinary
+/// selection hit test at `at` within `radius` world units. Pixel blending
+/// and transparency are approximated: the object's resolved color is the
+/// sample, which is exact for solid fills.
+pub(crate) fn probe_at(doc: &Document, at: World, radius: f32) -> Probe {
+    let hit = selection_hit(doc, at, radius);
+    match hit.drawing_target() {
+        Some(SelectionTarget::Bond(a, b)) => Probe::Bond(a, b),
+        Some(SelectionTarget::Item(id)) if doc.graphics.iter().any(|g| g.id == id) => {
+            Probe::Graphic(id)
+        }
+        Some(SelectionTarget::Item(id)) if doc.annotations.iter().any(|a| a.id == id) => {
+            Probe::Caption(id)
+        }
+        Some(SelectionTarget::Item(id)) if doc.arrows.iter().any(|a| a.id == id) => {
+            Probe::Arrow(id)
+        }
+        // The remaining individual drawing items are atoms.
+        Some(SelectionTarget::Item(id)) => Probe::Atom(id),
+        _ if hit.ids.is_empty() => Probe::Canvas,
+        _ => Probe::Object,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,7 +202,7 @@ impl SelectionTarget {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct SelectionHit {
     pub(super) ids: Vec<u64>,
     target: Option<SelectionTarget>,
@@ -167,28 +231,23 @@ impl SelectionHit {
 #[derive(Clone, Copy)]
 enum ObjectHit {
     Ink(u64),
+    Bond(u64, u64),
     Spectrum { curve: u64, group: u64 },
-}
-
-impl ObjectHit {
-    fn id(self) -> u64 {
-        match self {
-            Self::Ink(id) | Self::Spectrum { curve: id, .. } => id,
-        }
-    }
 }
 
 fn hit_selection_with_object(
     doc: &Document,
     p: World,
     r: f32,
+    frames: Option<&ModelFrames>,
+    indicators: &[reshiki::atom_labels::Indicator],
     object: impl FnOnce(&CellClips<'_>) -> Option<ObjectHit>,
 ) -> SelectionHit {
     let clips = CellClips::new(doc);
-    if let Some(i) = reshiki::atom_labels::indicators(doc).into_iter().find(|i| {
-        i.owner.drawn(doc)
-            && (p.x - i.center.x).abs() < i.width / 2. + r
+    if let Some(i) = indicators.iter().find(|i| {
+        (p.x - i.center.x).abs() < i.width / 2. + r
             && (p.y - i.center.y).abs() < i.height / 2. + r
+            && i.owner.drawn(doc)
             && indicator_allowed(i.owner, |id| {
                 clips.is_empty()
                     || reshiki::scene::label_ink_boxes(&i.primitives())
@@ -210,7 +269,7 @@ fn hit_selection_with_object(
     let object = object(&clips);
     // A 3D model selects its whole molecule. It is painted above molecules and
     // background graphics, below arrows, text and foreground graphics.
-    if let Some(atoms) = model_frame_hit(doc, p, &clips)
+    if let Some(atoms) = model_frame_hit(doc, p, &clips, frames)
         && !object.is_some_and(|hit| matches!(hit, ObjectHit::Ink(id) if above_models(doc, id)))
     {
         return SelectionHit {
@@ -218,24 +277,21 @@ fn hit_selection_with_object(
             ids: atoms,
         };
     }
-    if let Some(hit) = object {
-        return SelectionHit {
-            ids: vec![hit.id()],
-            target: match hit {
-                ObjectHit::Ink(_) => None,
-                ObjectHit::Spectrum { curve, group } => {
-                    Some(SelectionTarget::Spectrum { curve, group })
-                }
-            },
-        };
+    match object {
+        Some(ObjectHit::Ink(id)) => SelectionHit {
+            ids: vec![id],
+            target: None,
+        },
+        Some(ObjectHit::Bond(a, b)) => SelectionHit {
+            ids: vec![a, b],
+            target: Some(SelectionTarget::Bond(a, b)),
+        },
+        Some(ObjectHit::Spectrum { curve, group }) => SelectionHit {
+            ids: vec![curve],
+            target: Some(SelectionTarget::Spectrum { curve, group }),
+        },
+        None => SelectionHit::default(),
     }
-    nearest_bond_in_cells(doc, p, r * 0.7, &clips)
-        .and_then(|i| doc.bonds.get(i))
-        .map(|b| SelectionHit {
-            ids: vec![b.a, b.b],
-            target: Some(SelectionTarget::Bond(b.a, b.b)),
-        })
-        .unwrap_or_default()
 }
 pub(super) fn above_models(doc: &Document, id: u64) -> bool {
     doc.arrows.iter().any(|a| a.id == id)
@@ -426,11 +482,25 @@ fn hit_object_in_cells(
         (p, r),
         foreground_orbital,
         clips,
-        captions,
-        Some(&[]),
+        HitGeometry {
+            captions,
+            spectra: Some(&[]),
+            models: None,
+        },
         |g| reshiki::cycles::hit(doc, g, p, r),
     )
-    .map(ObjectHit::id)
+    .and_then(|hit| match hit {
+        ObjectHit::Ink(id) | ObjectHit::Spectrum { curve: id, .. } => Some(id),
+        // Object-only callers must not pick a graphic behind a bond.
+        ObjectHit::Bond(..) => None,
+    })
+}
+
+#[derive(Default)]
+struct HitGeometry<'a> {
+    captions: Option<&'a CaptionSizes>,
+    spectra: Option<&'a [SpectrumFrame]>,
+    models: Option<&'a ModelFrames>,
 }
 
 fn hit_object_with_cycles(
@@ -438,8 +508,11 @@ fn hit_object_with_cycles(
     (p, r): (World, f32),
     foreground_orbital: bool,
     clips: &CellClips<'_>,
-    captions: Option<&CaptionSizes>,
-    spectra: Option<&[SpectrumFrame]>,
+    HitGeometry {
+        captions,
+        spectra,
+        models,
+    }: HitGeometry<'_>,
     mut cycle_hit: impl FnMut(&reshiki::graphics::Graphic) -> bool,
 ) -> Option<ObjectHit> {
     let frames;
@@ -570,14 +643,14 @@ fn hit_object_with_cycles(
                 })
                 .map(|a| a.id)
         })
-        .or_else(|| {
-            if nearest_bond_in_cells(doc, p, r * 0.7, clips).is_none() {
-                graphic(false)
-            } else {
-                None
-            }
-        })
         .map(ObjectHit::Ink)
+        .or_else(|| {
+            let bond = doc
+                .bonds
+                .get(nearest_bond_in_cells(doc, p, r * 0.7, clips)?)?;
+            Some(ObjectHit::Bond(bond.a, bond.b))
+        })
+        .or_else(|| graphic(false).map(ObjectHit::Ink))
         .or_else(|| {
             // Transparent plot interiors and empty table cells are lower
             // priority than actual ink, including bonds and model frames.
@@ -599,9 +672,7 @@ fn hit_object_with_cycles(
                 (_, Some((_, table))) => ObjectHit::Ink(table.id),
                 _ => return None,
             };
-            if nearest_bond_in_cells(doc, p, r * 0.7, clips).is_some()
-                || model_frame_hit(doc, p, clips).is_some()
-            {
+            if model_frame_hit(doc, p, clips, models).is_some() {
                 return None;
             }
             Some(surface)
@@ -684,21 +755,98 @@ pub(super) fn indicator_allowed(
     }
 }
 
-fn model_frame_hit(doc: &Document, p: World, clips: &CellClips<'_>) -> Option<Vec<u64>> {
+/// Hit rectangles in paint order, with each orbital panel owned by its
+/// parent model. Keep gaps between panels out of the hit area.
+pub(super) struct ModelFrames {
+    ordered: Vec<(usize, World, World)>,
+    main: Vec<Option<(World, World)>>,
+    links: Vec<std::cell::OnceCell<Vec<u64>>>,
+}
+
+impl ModelFrames {
+    pub(super) fn new(doc: &Document) -> Self {
+        use reshiki::models3d::{Display, frame_lookup, panels};
+        let mut bounds_for = frame_lookup(doc);
+        let mut frames = Vec::new();
+        let mut main = Vec::with_capacity(doc.models.len());
+        for (index, model) in doc.models.iter().enumerate() {
+            if model.display == Display::TwoD {
+                main.push(None);
+                continue;
+            }
+            let bounds = bounds_for(model);
+            main.push(bounds);
+            if let Some((lo, hi)) = bounds {
+                frames.push((index, lo, hi));
+            }
+            for (panel, _) in panels(doc, model) {
+                if let Some((lo, hi)) = bounds_for(&panel) {
+                    frames.push((index, lo, hi));
+                }
+            }
+        }
+        Self {
+            ordered: frames,
+            main,
+            links: vec![Default::default(); doc.models.len()],
+        }
+    }
+
+    pub(super) fn main(&self, index: usize) -> Option<(World, World)> {
+        self.main.get(index).copied().flatten()
+    }
+
+    fn linked_ids(&self, doc: &Document, index: usize) -> Option<&[u64]> {
+        let model = doc.models.get(index)?;
+        Some(self.links.get(index)?.get_or_init(|| model.linked_ids(doc)))
+    }
+
+    pub(super) fn near(&self, p: World, pad: f32) -> bool {
+        self.ordered.iter().any(|&(_, lo, hi)| {
+            (lo.x - pad..=hi.x + pad).contains(&p.x) && (lo.y - pad..=hi.y + pad).contains(&p.y)
+        })
+    }
+
+    pub(super) fn at(&self, p: World) -> Option<usize> {
+        self.ordered.iter().rev().find_map(|&(i, lo, hi)| {
+            ((lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y)).then_some(i)
+        })
+    }
+}
+
+fn model_frame_hit(
+    doc: &Document,
+    p: World,
+    clips: &CellClips<'_>,
+    frames: Option<&ModelFrames>,
+) -> Option<Vec<u64>> {
     if clips.is_empty() {
+        if let Some(frames) = frames {
+            return Some(frames.linked_ids(doc, frames.at(p)?)?.to_vec());
+        }
         return reshiki::models3d::frame_hit(doc, p);
     }
-    doc.models.iter().rev().find_map(|model| {
-        if model.display == reshiki::models3d::Display::TwoD
-            || !reshiki::models3d::frame(doc, model).is_some_and(|(lo, hi)| {
-                (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y)
-            })
-        {
-            return None;
-        }
-        let ids = model.linked_ids(doc);
-        ids.iter().all(|id| clips.allows(*id, p)).then_some(ids)
-    })
+    let mut bounds_for = reshiki::models3d::frame_lookup(doc);
+    doc.models
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, model)| {
+            if model.display == reshiki::models3d::Display::TwoD
+                || !frames
+                    .map_or_else(|| bounds_for(model), |frames| frames.main(index))
+                    .is_some_and(|(lo, hi)| {
+                        (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y)
+                    })
+            {
+                return None;
+            }
+            let ids = match frames {
+                Some(frames) => frames.linked_ids(doc, index)?.to_vec(),
+                None => model.linked_ids(doc),
+            };
+            ids.iter().all(|id| clips.allows(*id, p)).then_some(ids)
+        })
 }
 pub fn distance_to_segment(p: World, a: World, b: World) -> f32 {
     let v = Vector::new(b.x - a.x, b.y - a.y);

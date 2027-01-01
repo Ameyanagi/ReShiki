@@ -75,9 +75,9 @@ fn bridged_template_retry_separates_artemisinin_and_preserves_cleanup_identity()
     assert!(bridged(state));
     // #9208's normalized ring traversal changes the native layout: independently
     // checked with RDKit 2026.09.1 legacy ring finding (11 in 2026.03.6).
-    assert_eq!(collisions(state, &native.positions, 4096, 1.5), 9);
+    assert_eq!(collisions(state, &native.positions, 4096, 1.5, &[]), 9);
     let positions = super::super::coordinates(state, &input.reaction_properties)?.positions;
-    assert_eq!(collisions(state, &positions, 4096, 1.5), 0);
+    assert_eq!(collisions(state, &positions, 4096, 1.5, &[]), 0);
     assert_eq!(
         positions,
         super::super::coordinates(state, &input.reaction_properties)?.positions
@@ -147,7 +147,7 @@ fn old_overlapping_whole_molecule_keeps_the_visible_stereo_guard() -> anyhow::Re
     .map(|(x, y)| Point3 { x, y, z: 0. })
     .to_vec();
     assert_eq!(
-        collisions(&molecule.state, &molecule.positions, 4096, 1.5),
+        collisions(&molecule.state, &molecule.positions, 4096, 1.5, &[]),
         11
     );
     let drawing = molecular::for_import(&molecule, false, &input.prepared.dummy_labels)?;
@@ -224,9 +224,9 @@ fn a_template_that_increases_collisions_is_not_published() -> anyhow::Result<()>
     // 8 and 9 (same rings, different native layout), and the macOS x64 libm
     // gives that layout as well. Either way the untemplated layout beats the
     // unchanged template's nine, so the template is not published.
-    let overlaps = collisions(state, &original, 4096, 1.5);
+    let overlaps = collisions(state, &original, 4096, 1.5, &[]);
     assert!(matches!(overlaps, 2 | 4), "{overlaps} overlaps");
-    assert_eq!(collisions(state, &candidate, 4096, 1.5), 9);
+    assert_eq!(collisions(state, &candidate, 4096, 1.5, &[]), 9);
     let positions = super::super::coordinates(state, &input.reaction_properties)?.positions;
     super::super::tests::assert_rigid_rotation(&original, &positions);
     Ok(())
@@ -429,11 +429,24 @@ fn atom_bond_clearance(state: &State, positions: &[Point3]) -> f64 {
 }
 
 #[test]
+fn discarded_macrocycle_trials_leave_room_for_codeines_bridge_repair() -> anyhow::Result<()> {
+    // Including these rings in the pairwise crossing checks used to exhaust
+    // the bridge budget before Native could clear codeine's overlap.
+    let ring = format!("C1{}1", "C".repeat(119));
+    let input = smiles::read(&format!("{CODEINE}.{ring}.{ring}"))?;
+    let positions =
+        super::super::coordinates(&input.prepared.state, &input.reaction_properties)?.positions;
+    let codeine = smiles::read(CODEINE)?.prepared.state;
+    assert!(atom_bond_clearance(&codeine, &positions[..codeine.graph.atoms.len()]) >= 0.3);
+    Ok(())
+}
+
+#[test]
 fn codeine_import_keeps_every_atom_clear_of_bonds_it_does_not_belong_to() -> anyhow::Result<()> {
     let input = smiles::read(CODEINE)?;
     let state = &input.prepared.state;
     let positions = super::super::coordinates(state, &input.reaction_properties)?.positions;
-    assert_eq!(collisions(state, &positions, 4096, 1.5), 0);
+    assert_eq!(collisions(state, &positions, 4096, 1.5, &[]), 0);
     let clearance = atom_bond_clearance(state, &positions);
     assert!(
         clearance >= 0.3,
@@ -489,7 +502,7 @@ fn codeine_import_keeps_every_atom_clear_of_bonds_it_does_not_belong_to() -> any
 const PORPHINE: &str = "C1=Cc2cc3ccc(cc4ccc(cc5nc(cc1n2)C=C5)[nH]4)[nH]3";
 const TETRAPHENYLPORPHINE: &str =
     "c1ccc(cc1)c2c3ccc(n3)c(c4ccccc4)c5ccc([nH]5)c(c6ccccc6)c7ccc(n7)c(c8ccccc8)c9ccc2[nH]9";
-/// RDKit has no template for the phthalocyanine core, so its default layout stays.
+/// RDKit has no template for the phthalocyanine core.
 const PHTHALOCYANINE: &str =
     "c1ccc2c(c1)c3nc2nc4[nH]c(nc5nc(nc6[nH]c(n3)c7ccccc67)c8ccccc58)c9ccccc49";
 
@@ -511,7 +524,7 @@ fn assert_uniform_bonds(document: &crate::document::Document) {
 }
 
 /// The four nitrogens of a regular porphyrin core form a square.
-fn assert_square_core(document: &crate::document::Document) {
+fn assert_square_core(document: &crate::document::Document) -> Vec<crate::document::Point> {
     let nitrogens: Vec<_> = (document.atoms.iter())
         .filter(|atom| atom.element == "N")
         .map(|atom| atom.position)
@@ -532,6 +545,7 @@ fn assert_square_core(document: &crate::document::Document) {
             "diagonals {distances:?}"
         );
     }
+    nitrogens
 }
 
 fn pairwise_distances(document: &crate::document::Document) -> Vec<f32> {
@@ -547,7 +561,7 @@ fn pairwise_distances(document: &crate::document::Document) -> Vec<f32> {
 }
 
 #[test]
-fn stretched_porphine_import_takes_its_regular_template() -> anyhow::Result<()> {
+fn native_retry_repairs_a_stretched_porphine() -> anyhow::Result<()> {
     let input = smiles::read(PORPHINE)?;
     let state = &input.prepared.state;
     let native = depict::compute(
@@ -558,37 +572,81 @@ fn stretched_porphine_import_takes_its_regular_template() -> anyhow::Result<()> 
     )?
     .positions;
     assert!(bridged(state));
-    assert_eq!(collisions(state, &native, 4096, 1.5), 0);
+    assert_eq!(collisions(state, &native, 4096, 1.5, &[]), 0);
     assert!(
-        spread(state, &native, 1.5) > 0.25,
+        spread(state, &native, 1.5, &[]) > 0.25,
         "RDKit's default layout stretches 1.50 to 1.95"
     );
-    let positions = super::super::coordinates(state, &input.reaction_properties)?.positions;
-    assert!(spread(state, &positions, 1.5) <= 0.01);
-    assert_eq!(collisions(state, &positions, 4096, 1.5), 0);
-    assert_eq!(
-        positions,
-        super::super::coordinates(state, &input.reaction_properties)?.positions
-    );
+    let ranks = vec![depict::ranks::AtomProperties::default(); state.graph.atoms.len()];
+    let positions = improve(state, &ranks, native.clone(), 1.5, &[]);
+    assert!(spread(state, &positions, 1.5, &[]) <= 0.01);
+    assert_eq!(collisions(state, &positions, 4096, 1.5, &[]), 0);
+    assert_eq!(positions, improve(state, &ranks, native, 1.5, &[]));
     Ok(())
 }
 
 #[test]
-fn porphyrin_imports_and_cleanups_draw_the_same_regular_macrocycle() -> anyhow::Result<()> {
-    for text in [PORPHINE, TETRAPHENYLPORPHINE] {
+fn substituted_porphyrin_keeps_its_template_alongside_coordgen_molecules() -> anyhow::Result<()> {
+    // A stretched Native trial for a component CoordGen replaces must not
+    // disqualify the template for tetraphenylporphine, in either order.
+    let template = imported(TETRAPHENYLPORPHINE, true)?;
+    for other in [PORPHINE, PHTHALOCYANINE] {
+        let coordgen = imported(other, true)?;
+        for (first, second, text) in [
+            (
+                &template,
+                &coordgen,
+                format!("{TETRAPHENYLPORPHINE}.{other}"),
+            ),
+            (
+                &coordgen,
+                &template,
+                format!("{other}.{TETRAPHENYLPORPHINE}"),
+            ),
+        ] {
+            let mixed = imported(&text, true)?;
+            let mut atoms = mixed.atoms.as_slice();
+            for molecule in [first, second] {
+                let (part, rest) = atoms.split_at(molecule.atoms.len());
+                for (i, atom) in part.iter().enumerate() {
+                    for (j, neighbor) in part[..i].iter().enumerate() {
+                        let observed = atom.position.distance(neighbor.position);
+                        let expected = molecule.atoms[i]
+                            .position
+                            .distance(molecule.atoms[j].position);
+                        assert!((observed - expected).abs() < 0.001, "{text}: {i}, {j}");
+                    }
+                }
+                atoms = rest;
+            }
+            assert!(atoms.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn automatic_preserves_the_imported_porphyrin_shape_and_chemistry() -> anyhow::Result<()> {
+    use crate::cleanup::Layout;
+    for (text, layout) in [
+        (PORPHINE, Layout::CoordGen),
+        (TETRAPHENYLPORPHINE, Layout::Native),
+    ] {
         let expected =
             smiles::write::write(&smiles::read(text)?.prepared.state, Default::default())?.text;
         let document = imported(text, true)?;
-        assert_uniform_bonds(&document);
-        assert_square_core(&document);
         let mut request = crate::engine::Request::molecule("clean", document.clone());
-        request.cleanup = Some(crate::cleanup::Options {
+        let options = crate::cleanup::Options {
             keep_orientation: true,
             ..Default::default()
-        });
+        };
+        request.cleanup = Some(options);
         let cleaned = crate::engine::native_cleanup::prepare(&request)?.document;
-        assert_uniform_bonds(&cleaned);
-        assert_square_core(&cleaned);
+        request.cleanup = Some(crate::cleanup::Options { layout, ..options });
+        assert_eq!(
+            cleaned,
+            crate::engine::native_cleanup::prepare(&request)?.document
+        );
         for (a, b) in pairwise_distances(&document)
             .iter()
             .zip(pairwise_distances(&cleaned))
@@ -599,6 +657,16 @@ fn porphyrin_imports_and_cleanups_draw_the_same_regular_macrocycle() -> anyhow::
             );
         }
         for document in [&document, &cleaned] {
+            assert_square_core(document);
+            if layout == Layout::Native {
+                assert_uniform_bonds(document);
+            } else {
+                // CoordGen varies the edges slightly around the median bond length.
+                let mut lengths = bond_lengths(document);
+                lengths.sort_by(f32::total_cmp);
+                let median = lengths[lengths.len() / 2];
+                assert!(lengths.iter().all(|&l| (l - median).abs() < 0.01 * median));
+            }
             assert_eq!(
                 smiles::write::write(&molecular::prepare(document)?.state, Default::default())?
                     .text,
@@ -610,18 +678,106 @@ fn porphyrin_imports_and_cleanups_draw_the_same_regular_macrocycle() -> anyhow::
 }
 
 #[test]
-fn a_stretched_macrocycle_without_a_template_keeps_its_native_layout() -> anyhow::Result<()> {
+fn porphine_substitution_ignores_hydrogen_and_disconnected_atoms() -> anyhow::Result<()> {
+    use crate::engine::coordgen::use_automatically;
+    for (prefix, coordgen) in [("[Cl-].", true), ("[2H]", true), ("C", false)] {
+        let state = smiles::read(&format!("{prefix}{PORPHINE}"))?.prepared.state;
+        assert_eq!(use_automatically(&state), coordgen, "{prefix}");
+    }
+    let n_methyl = PORPHINE.replace("[nH]3", "n3C");
+    assert!(!use_automatically(&smiles::read(&n_methyl)?.prepared.state));
+    // Replacing a pyrrole carbon with nitrogen removes the template match.
+    let aza = n_methyl.replacen('C', "N", 1);
+    assert!(use_automatically(&smiles::read(&aza)?.prepared.state));
+    Ok(())
+}
+
+#[test]
+fn a_single_shared_n_c_bond_does_not_make_a_porphyrin() -> anyhow::Result<()> {
+    // Each nitrogen belongs to a five-ring, but only one of its two
+    // neighbors on the macrocycle belongs to that same five-ring.
+    let text = "N12C(CCC2)C(C)CN2C(CCC2)CCN2C(CCC2)CCN2C(CCC2)CC1";
+    let state = smiles::read(text)?.prepared.state;
+    assert!(crate::engine::coordgen::use_automatically(&state));
+    Ok(())
+}
+
+fn assert_aligned_core(doc: &crate::document::Document) {
+    let core = assert_square_core(doc);
+    let x = core.iter().map(|p| p.x).sum::<f32>() / 4.;
+    let y = core.iter().map(|p| p.y).sum::<f32>() / 4.;
+    for p in &core {
+        assert!((p.x - x).abs().min((p.y - y).abs()) < 0.001, "{core:?}");
+    }
+}
+
+#[test]
+fn deuterium_and_unrelated_molecules_do_not_tilt_porphine() -> anyhow::Result<()> {
+    use crate::{
+        cleanup::{Options, Orientation},
+        engine::{Request, native_cleanup},
+    };
+    for text in [
+        format!("[2H]{PORPHINE}"),
+        format!("{PORPHINE}.CC(O)CCCCC"),
+        format!("CC(O)CCCCC.{PORPHINE}"),
+    ] {
+        let document = imported(&text, true)?;
+        assert_aligned_core(&document);
+        let mut request = Request::molecule("clean", document);
+        let mut options = Options::default();
+        options.set_orientation(Orientation::Free);
+        request.cleanup = Some(options);
+        assert_aligned_core(&native_cleanup::prepare(&request)?.document);
+    }
+    Ok(())
+}
+
+#[test]
+fn automatic_uses_aligned_coordgen_for_porphine_in_either_traversal() -> anyhow::Result<()> {
+    use crate::{
+        cleanup::{Layout, Options, Orientation},
+        engine::{Request, coordgen, native_cleanup},
+    };
+    let nitrogen_first = "n1c2cc3ccc(cc4ccc(cc5nc(cc1C=C2)C=C5)[nH]4)[nH]3";
+    for text in [PORPHINE, nitrogen_first] {
+        let state = smiles::read(text)?.prepared.state;
+        coordgen::on_import(&state, |_| panic!("porphine needs no Native layout"))?;
+        let document = imported(text, true)?;
+        let clean = |layout| {
+            let mut request = Request::molecule("clean", document.clone());
+            let mut options = Options {
+                layout,
+                ..Default::default()
+            };
+            options.set_orientation(Orientation::Free);
+            request.cleanup = Some(options);
+            native_cleanup::prepare(&request).map(|result| result.document)
+        };
+        let automatic = clean(Layout::Automatic)?;
+        assert_eq!(automatic, clean(Layout::CoordGen)?);
+        let native = clean(Layout::Native)?;
+        assert_uniform_bonds(&native);
+        assert_square_core(&native);
+        assert_aligned_core(&document);
+        assert_aligned_core(&automatic);
+    }
+    Ok(())
+}
+
+#[test]
+fn coordgen_repairs_the_phthalocyanine_core_without_a_native_template() -> anyhow::Result<()> {
     let input = smiles::read(PHTHALOCYANINE)?;
     let state = &input.prepared.state;
     let ranks = vec![None; state.graph.atoms.len()];
     let original = depict::compute(state, &ranks, None, Default::default())?.positions;
     assert!(bridged(state));
-    assert_eq!(collisions(state, &original, 4096, 1.5), 0);
-    assert!(spread(state, &original, 1.5) > 0.25);
+    assert_eq!(collisions(state, &original, 4096, 1.5, &[]), 0);
+    assert!(spread(state, &original, 1.5, &[]) > 0.25);
+    let ranks = vec![depict::ranks::AtomProperties::default(); state.graph.atoms.len()];
+    assert_eq!(improve(state, &ranks, original.clone(), 1.5, &[]), original);
     let positions = super::super::coordinates(state, &input.reaction_properties)?.positions;
-    let mut expected = original.clone();
-    crate::chemistry::layout_refinement::straighten(state, &mut expected, None);
-    crate::chemistry::layout_refinement::conventional_orientation(state, &mut expected);
-    assert_eq!(positions, expected);
+    assert!(spread(state, &positions, 1.5, &[]) < 0.01);
+    assert_eq!(collisions(state, &positions, 4096, 1.5, &[]), 0);
     Ok(())
 }

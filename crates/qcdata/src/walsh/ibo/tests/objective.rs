@@ -1,6 +1,44 @@
 //! Compare the analytic pair update with the original atomic population objective.
 use super::super::dense::Matrix;
-use super::{Harmonics, jacobi};
+use super::{Harmonics, jacobi, objective, rotate};
+
+/// The three coupled π orbitals of g-xTB tropylium (#1729), in Löwdin
+/// coordinates after 20 unaccelerated sweeps. Atom order relative to the
+/// CLI fixture: 10,13,2,7,9,5,6,8,0,1,11,3,4,12. Each AO row holds its
+/// atom index and amplitudes from columns 5, 9 and 14 (all zero-based).
+#[test]
+fn slow_collective_rotation_converges_in_the_occupied_space() {
+    let rows: Vec<(usize, [f64; 3])> =
+        serde_json::from_str(include_str!("tropylium-pi.json")).unwrap();
+    let atoms: Vec<_> = rows.iter().map(|r| r.0).collect();
+    let mut x = Matrix::from_fn(rows.len(), 3, |i, j| rows[i].1[j]);
+    let projector = x.mul(&x.transpose());
+    jacobi(&mut x, &atoms, 14, &|| false).unwrap();
+    // Compare with a long unaccelerated run. The projector includes all
+    // AO populations on its diagonal, regardless of which orbital holds them.
+    assert!(objective(&x, &atoms, 14) > 0.11960031);
+    for (before, after) in projector
+        .values()
+        .iter()
+        .zip(x.mul(&x.transpose()).values())
+    {
+        assert!((before - after).abs() < 1e-11);
+    }
+    let gram = x.transpose().mul(&x);
+    for i in 0..3 {
+        assert!((gram[(i, i)] - 1.).abs() < 1e-11);
+        for j in 0..i {
+            assert!(gram[(i, j)].abs() < 1e-11);
+            let score = |angle| {
+                let mut trial = x.clone();
+                rotate(&mut trial, i, j, angle);
+                objective(&trial, &atoms, 14)
+            };
+            let slope = (score(1e-5) - score(-1e-5)) / 2e-5;
+            assert!(slope.abs() < 1e-6, "{i},{j}: {slope}");
+        }
+    }
+}
 
 struct Random(u64);
 impl Random {

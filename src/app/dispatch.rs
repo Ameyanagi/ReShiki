@@ -1,5 +1,6 @@
 //! The message dispatch table: one handler per Message variant after the modal gates.
 use super::{App, InspectorTab, Message, files};
+use crate::branding::LITE;
 use crate::canvas::{Edit, Tool};
 use iced::Task;
 
@@ -31,7 +32,12 @@ impl App {
                 | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_))
         ) && !self.show_tilt()
         {
-            self.status = "Click 2D in the toolbar to show all tools before tilting".into();
+            self.status = if LITE {
+                "Tilt works on drawings with a 3D model"
+            } else {
+                "Click 2D in the toolbar to show all tools before tilting"
+            }
+            .into();
             self.error = false;
             return Some(Task::none());
         }
@@ -44,9 +50,27 @@ impl App {
                 Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::Rerun))
             ) && !self.xtb_has_work_or_results()))
         {
-            self.status = "Click 2D in the toolbar to enable calculations".into();
+            self.status = if LITE {
+                "This calculation is not available in ReShiki Lite"
+            } else {
+                "Click 2D in the toolbar to enable calculations"
+            }
+            .into();
             self.error = false;
             return Some(Task::none());
+        }
+        // ReShiki Lite shows saved models. Editing them in Studio needs the full app.
+        #[cfg(feature = "desktop-lite")]
+        {
+            use super::studio3d::Action::{OpenLinkedFromSelection, OpenLinkedModel, ToggleStudio};
+            if matches!(
+                message,
+                Message::Studio3d(OpenLinkedFromSelection | OpenLinkedModel(_))
+            ) || (matches!(message, Message::Studio3d(ToggleStudio))
+                && !self.active_is_studio3d())
+            {
+                return Some(self.file_feedback_action(files::feedback::Action::OpenInFull));
+            }
         }
         match message {
             // Routed by the gates or update_front before dispatch.
@@ -56,10 +80,12 @@ impl App {
             | Message::ReactionBondHover(..)
             | Message::WindowSize(_)
             | Message::ResizeInspector(_)
+            | Message::CanvasInput(..)
             | Message::CopyFrame(_)
             | Message::Assistant(_)
             | Message::Updates(_)
             | Message::Star(_)
+            | Message::Phone(_)
             | Message::Palette(_)
             | Message::InlineText(_)
             | Message::AtomText(_)
@@ -76,8 +102,10 @@ impl App {
             | Message::DownloadName(_) => {}
             #[cfg(any(windows, target_os = "linux"))]
             Message::Desktop(_) => {}
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             Message::GitHub(_) | Message::Agent(_) => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::Disk(_) => {}
             #[cfg(target_arch = "wasm32")]
             Message::Host(_) | Message::SaveDownload(_) | Message::Opening => {}
             #[cfg(not(target_arch = "wasm32"))]
@@ -96,6 +124,7 @@ impl App {
             Message::Pictures(action) => return Some(self.picture_action(action)),
             Message::ContextKey(key) => return Some(self.context_key(&key)),
             Message::StyleMenu(action) => return Some(self.style_menu_action(action)),
+            Message::ColorStudio(action) => return Some(self.color_studio_action(action)),
             Message::Shortcut(action) => return Some(self.shortcut_action(action)),
             Message::AromaticDisplay => return Some(self.request_aromatic_display()),
             Message::CancelEngine(key) => self.cancel_engine_request(key),
@@ -119,6 +148,7 @@ impl App {
             Message::ChainAtoms(value) => self.set_chain_atoms(value),
             Message::ChainAngle(value) => self.set_chain_angle(value),
             Message::ApplyBondPreset(preset) => self.apply_bond_preset(preset),
+            Message::SetBondDative(enabled) => self.set_bond_dative(enabled),
             Message::BondPosition(position) => self.set_double_position(position),
             Message::BondColor(value) => self.tab.bond_color_input = value,
             Message::ApplyBondColor => self.apply_bond_color(),
@@ -174,14 +204,32 @@ impl App {
             Message::OpenScanExample(example) => return Some(self.open_scan_example(example)),
             Message::Viewport(size) => self.set_viewport(size),
             Message::Tool(tool) => self.select_tool(tool),
+            Message::MsLabelThreshold(percent) => self.toolbar.ms_label_threshold = percent,
             Message::Element(e) => self.choose_element(e),
-            Message::CaptionAction(action) => self.caption_action(action),
+            Message::CaptionAction(action) => {
+                // Selection and formatting stay in Properties. A text edit
+                // must keep the live number separate from its surrounding text.
+                if action.is_edit()
+                    && self.tab.inline_text.is_none()
+                    && let Some(id) = self
+                        .tab
+                        .caption_target
+                        .filter(|id| self.tab.selected.contains(id))
+                    && let Some(editor) = self.compound_caption_editor(id)
+                {
+                    return Some(self.edit_compound_caption(editor, action));
+                }
+                self.caption_action(action);
+            }
             Message::TextStyle(change) => self.apply_text_style(change),
             Message::FormatChemicalName => self.format_chemical_name(),
             Message::AddCallout => return Some(self.add_callout()),
             Message::ToggleProperty(atoms, property) => self.toggle_property(&atoms, property),
             Message::ShowMasses(atoms) => self.show_masses(&atoms),
             Message::NumberCompound(atoms) => self.number_compound(&atoms),
+            Message::CompoundLabels(action) => return Some(self.compound_labels_action(action)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::CompoundBatch(action) => return Some(self.compound_batch_action(action)),
             Message::RenumberCompounds => self.renumber_compounds(),
             Message::PropertyPlaces(atoms, property, places) => {
                 self.set_property_places(&atoms, property, places)
@@ -200,6 +248,7 @@ impl App {
             Message::TextSpacing(spacing) => self.apply_paragraph(None, Some(spacing), None),
             Message::TextWidth(value) => self.tab.text_width_input = value,
             Message::ApplyTextWidth => self.apply_text_width_input(),
+            Message::TextBackground(action) => self.text_background_action(action),
             Message::Isotope(s) => self.tab.isotope = s,
             Message::RingSize(n) => self.set_ring_size(n),
             Message::AromaticRing(value) => self.set_aromatic_ring(value),
@@ -233,7 +282,7 @@ impl App {
             Message::PastePicture => return Some(self.paste_native(true)),
             Message::Paste => {
                 // A github.com link on the clipboard opens instead.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if let Some(task) = self.github_paste() {
                     return Some(task);
                 }
@@ -336,13 +385,15 @@ impl App {
             Message::Prompt(_) => {}
             #[cfg(target_os = "macos")]
             Message::MacFiles(_) => {}
+            #[cfg(any(target_os = "macos", test))]
+            Message::MacMenu(_) => {}
             Message::Opened(file) => return Some(files::open_contents(file)),
             Message::Save => {
                 // The tab a close question named comes to the front first.
                 self.front_pending();
                 // An old version from GitHub is saved as a copy, and a close
                 // that asked waits for the user instead.
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if self.github.old(self.tab.path.as_deref()).is_some() {
                     self.pending = None;
                     return Some(self.github_action(super::github::Action::SaveCopy));
@@ -393,6 +444,9 @@ impl App {
             Message::IrFigure(action) => return self.ir_figure_action(action),
             Message::LabelsReady(key, result) => self.labels_ready(key, result),
             Message::Mapping(action) => return self.mapping_action(action),
+            Message::Reaction(action @ super::reactions::Action::NotebookRead(..)) => {
+                return self.reaction_action(action);
+            }
             Message::FigureExported(result) => self.figure_exported(result),
             Message::FileFeedback(action) => return self.file_feedback_action(action),
             Message::ExportReady(export) => {
@@ -404,7 +458,11 @@ impl App {
             Message::Assistant(action) => return self.assistant_action(action),
             Message::InspectorAction(action) => return self.inspector_action(action),
             Message::Pictures(action) => return self.picture_action(action),
-            Message::Imports(action) => return self.import_action(action),
+            // Only background tabs reach this arm. The front tab ends the read in the gate.
+            Message::Imports(action) => {
+                self.end_read(&action);
+                return self.import_action(action);
+            }
             Message::Naming(action) => return self.naming_action(action),
             Message::Shortcut(action) => return self.shortcut_action(action),
             Message::CopyAsPrepared(key, result) => return self.copy_as_prepared(key, *result),

@@ -75,7 +75,17 @@ impl App {
         reshiki::depth_appearance::covalent_component_ids(document, &seeds)
     }
 
-    pub(super) fn rear_opacity_section(&self, ids: Vec<u64>) -> Option<Element<'_, Message>> {
+    pub(super) fn rear_opacity_section(&self) -> Option<Element<'_, Message>> {
+        // Ordinary flat drawings have no depth controls. Avoid building a
+        // covalent graph for them on every Properties redraw.
+        let doc = &self.tab.doc;
+        if doc.depth_appearance.is_empty()
+            && doc.atoms.iter().all(|a| a.depth.abs() <= 0.001)
+            && !doc.bonds.iter().any(|b| b.projection)
+        {
+            return None;
+        }
+        let ids = self.depth_ids();
         if !self.rear_opacity_visible(&ids) {
             return None;
         }

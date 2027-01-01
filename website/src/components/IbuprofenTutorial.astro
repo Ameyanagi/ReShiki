@@ -1,0 +1,247 @@
+---
+// Pages adds these files after the docs build. Local docs use the same public URLs.
+const media = "https://reshiki.com/media/ibuprofen/";
+const movie = media + "reshiki-ibuprofen-en.mp4";
+const steps = [
+  {
+    title: "Insert benzene", start: 10.125, keys: ["⌘ K", "benzene", "Return"],
+    instruction: "On a blank canvas, choose Select. Look for the green Keyboard label (Keys in a narrow window). If it’s off, press F8. Open Commands & keys, search for benzene and press Return.",
+    result: "A six-membered ring with three alternating double bonds.",
+    file: "01-ring",
+  },
+  {
+    title: "Extend the chain", start: 21.083, keys: ["1", "1"],
+    instruction: "Click the lower left carbon of the ring. Keep the pointer still and press 1 twice. The orange marker follows the new atoms.",
+    result: "Two new bonds extend to the left of the ring.",
+    file: "02-chain",
+  },
+  {
+    title: "Make a branch", start: 31.667, keys: [",", "1"],
+    instruction: "At the end of the chain, press comma. It adds a bond but leaves the marker at the branch point. Press 1 to add the second arm.",
+    result: "The isobutyl group has two short arms attached to the same carbon.",
+    file: "04-isobutyl",
+  },
+  {
+    title: "Cross the ring", start: 41.917, keys: ["1", ","],
+    instruction: "Click the upper right carbon of the ring, opposite the first chain. Press 1 and then comma. The marker stays at the new branch point.",
+    result: "Two side chains now sit opposite each other on the ring.",
+    file: "05-para",
+  },
+  {
+    title: "Add OH", start: 51.792, keys: ["1", "1", "o"],
+    instruction: "From the branch point, press 1 twice and type lowercase o to replace the last carbon with oxygen. ReShiki adds the hydrogen.",
+    result: "The new OH group reads HO because it sits to the left of its bond.",
+    file: "06-oh",
+  },
+  {
+    title: "Add a carbonyl", start: 63.208, keys: ["2"],
+    instruction: "Click the carbon at the bend next to the OH group. Press 2 to add a double bond to oxygen.",
+    result: "The same carbon now carries a double-bonded oxygen and an OH group.",
+    file: "07-acid",
+  },
+  {
+    title: "Set the wedge", start: 74.208, keys: ["w"],
+    instruction: "Click the middle of the bond to the lower right methyl group. Press lowercase w for a solid wedge. If an N appears, undo and aim at the bond again.",
+    result: "The narrow end of the wedge meets the branch point.",
+    file: "08-wedge",
+  },
+  {
+    title: "Move one atom", start: 85.792, keys: ["Drag", "⌘ Z"],
+    instruction: "Click empty space to clear the selection. Drag the upper tip of the left branch. Only that atom should move. Undo to restore the original drawing.",
+    result: "Only the upper tip of the left branch moves.",
+    file: "10-move",
+  },
+  {
+    title: "Check (2S)", start: 98, keys: ["Double-click", "Generate"],
+    instruction: "Double-click an atom to select the whole molecule. In Properties → Identity, click Generate beside Name. Look for (2S) at the start of the name.",
+    result: "The whole molecule is selected. Its formula is C₁₃H₁₈O₂.",
+    file: "08-wedge",
+  },
+  {
+    title: "Pin and save", start: 112.958, keys: ["Pin", "⌘ S"],
+    instruction: "Pin Formula under Identity. Expand Descriptors and pin Exact mass (Da). Save an editable .rsk file.",
+    result: "The caption below the structure shows C₁₃H₁₈O₂ and an exact mass of 206.1307 Da.",
+    file: "09-properties",
+  },
+];
+---
+
+<figure class="release-video not-content">
+  <video id="ibuprofen-video" controls playsinline preload="none" crossorigin="anonymous"
+    poster={media + "poster.jpg"} width="1920" height="1080" aria-label="Draw (S)-ibuprofen in ReShiki">
+    <source src={movie} type="video/mp4" />
+    <track kind="captions" srclang="en" label="English" src={media + "captions.vtt"} default />
+    <track kind="chapters" srclang="en" label="Steps" src={media + "chapters.vtt"} />
+    <a href={movie}>Download the tutorial video</a>
+  </video>
+  <figcaption>
+    <span>2:06 · ReShiki 0.18.0 · macOS</span>
+    <a href={movie} download>Download MP4</a>
+    <a href={media + "09-properties.rsk"} download>Finished drawing (.rsk)</a>
+  </figcaption>
+</figure>
+
+<h2 id="practice">Follow along</h2>
+<p>On Windows and Linux use <kbd>Ctrl</kbd> for <kbd>⌘</kbd> and <kbd>Enter</kbd> for <kbd>Return</kbd>. Open any step’s .rsk file in ReShiki to pick up there.</p>
+<section class="practice not-content" aria-label="Practice drawing ibuprofen" id="ibuprofen-practice">
+  <div class="controls" hidden>
+    <button type="button" data-previous aria-label="Previous step">←</button>
+    <select aria-label="Choose a step">
+      {steps.map(({title}, i) => <option value={i}>{i + 1}. {title}</option>)}
+    </select>
+    <button type="button" data-next aria-label="Next step">→</button>
+  </div>
+  <div aria-live="polite">
+    {steps.map(({title, start, instruction, result, keys, file}, i) => {
+      const number = String(i + 1).padStart(2, "0");
+      const time = Math.round(start);
+      const target = i > 0 && i < 9;
+      return (
+        <article>
+          <div class="instructions">
+            <h3>{i + 1}. {title}</h3>
+            <div class="keys">
+              {keys.map((key, k) => <>{k > 0 && <span aria-hidden="true">→</span>}<kbd>{key}</kbd></>)}
+            </div>
+            <p>{instruction}</p>
+            <div class="resources">
+              <a href={movie + "#t=" + start} data-start={start}>Watch at {Math.floor(time / 60)}:{String(time % 60).padStart(2, "0")}</a>
+              <a href={media + file + ".rsk"} download>Step {i + 1} (.rsk)</a>
+            </div>
+          </div>
+          <figure>
+            <img src={media + number + "-result.svg"} alt={result} width="330" height="260" loading="lazy" />
+            {target && <img hidden src={media + number + "-target.svg"} alt={"Starting position for step " + (i + 1) + " marked in orange."} width="330" height="260" loading="lazy" />}
+            {target && <button type="button" class="compare" hidden>Show starting point</button>}
+          </figure>
+        </article>
+      );
+    })}
+  </div>
+</section>
+
+<script>
+  const video = document.querySelector<HTMLVideoElement>("#ibuprofen-video")!;
+  const practice = document.querySelector<HTMLElement>("#ibuprofen-practice")!;
+  const controls = practice.querySelector<HTMLElement>(".controls")!;
+  const select = controls.querySelector("select")!;
+  const previous = controls.querySelector<HTMLButtonElement>("[data-previous]")!;
+  const next = controls.querySelector<HTMLButtonElement>("[data-next]")!;
+  const articles = [...practice.querySelectorAll("article")];
+
+  function showStep(index: number) {
+    select.selectedIndex = index;
+    previous.disabled = index === 0;
+    next.disabled = index === articles.length - 1;
+    articles.forEach((article, i) => { article.hidden = i !== index; });
+  }
+
+  previous.onclick = () => showStep(select.selectedIndex - 1);
+  next.onclick = () => showStep(select.selectedIndex + 1);
+  select.onchange = () => showStep(select.selectedIndex);
+  for (const article of articles) {
+    const watch = article.querySelector<HTMLAnchorElement>("[data-start]")!;
+    watch.onclick = (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      video.currentTime = Number(watch.dataset.start);
+      video.focus({preventScroll: true});
+      video.scrollIntoView({block: "center"});
+      void video.play().catch((error) => {
+        // A pause or a second seek can interrupt playback before it starts.
+        if (error.name === "NotSupportedError") window.location.href = watch.href;
+      });
+    };
+    const compare = article.querySelector<HTMLButtonElement>(".compare");
+    if (compare) {
+      const [result, target] = article.querySelectorAll("img");
+      compare.hidden = false;
+      compare.onclick = () => {
+        result.hidden = !result.hidden;
+        target.hidden = !result.hidden;
+        compare.textContent = result.hidden ? "Show result" : "Show starting point";
+      };
+    }
+  }
+  showStep(0);
+  controls.hidden = false;
+</script>
+
+<style>
+  video { scroll-margin-top: var(--sl-nav-height); }
+  figcaption, .resources, .controls, .keys {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+  }
+  figcaption span { margin-inline-end: auto; }
+  a { color: var(--sl-color-text-accent); text-underline-offset: 0.2em; }
+  .practice {
+    margin-block: 1.25rem;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 0.75rem;
+    background: var(--reshiki-surface);
+  }
+  .practice [hidden] { display: none; }
+  .controls {
+    gap: 0.5rem;
+    flex-wrap: nowrap;
+    padding: 0.75rem;
+    background: var(--sl-color-bg-sidebar);
+    border-radius: 0.75rem 0.75rem 0 0;
+  }
+  button, select {
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.45rem;
+    background: var(--reshiki-surface);
+    color: var(--sl-color-white);
+    font: inherit;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    min-height: 2.75rem;
+    padding-inline: 0.65rem;
+    cursor: pointer;
+  }
+  select { flex: 1; min-width: 0; }
+  .controls button { font-size: 1.2rem; min-width: 2.75rem; }
+  button:disabled { opacity: 0.4; cursor: default; }
+  button:enabled:hover, select:hover { border-color: var(--sl-color-text-accent); }
+  article {
+    display: grid;
+    grid-template-columns: 1.12fr 1fr;
+    align-items: center;
+    gap: 1.25rem;
+    padding: clamp(1rem, 3vw, 1.5rem);
+    border-top: 1px solid var(--sl-color-hairline);
+  }
+  h3 { font-size: 1.2rem; color: var(--sl-color-white); }
+  .controls:not([hidden]) + div h3 { display: none; }
+  .keys { gap: 0.6rem; margin-bottom: 1rem; flex-wrap: wrap; }
+  kbd {
+    display: inline-block;
+    font-family: var(--sl-font);
+    font-weight: 600;
+    padding: 0.15rem 0.5rem;
+    border-radius: 0.35rem;
+    border: 1px solid var(--sl-color-gray-5);
+    border-bottom-width: 3px;
+  }
+  .resources { margin-top: 1rem; font-size: 0.92rem; }
+  article figure { text-align: center; margin: 0; }
+  article img {
+    display: block;
+    width: 100%;
+    height: auto;
+    object-fit: contain;
+    border-radius: 0.65rem;
+    background: #fff;
+  }
+  .compare { margin-top: 0.5rem; font-size: 0.875rem; }
+  @media (max-width: 42rem) {
+    article { grid-template-columns: 1fr; }
+    article img { max-height: 13rem; }
+    .controls { padding: 0.5rem; }
+    select { font-size: 0.875rem; padding-inline: 0.25rem; }
+  }
+</style>

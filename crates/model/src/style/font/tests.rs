@@ -1,6 +1,24 @@
 const VARIABLE: &[u8] =
     include_bytes!("../../../../../tests/fixtures/font-export-103/variable-default-100.subset.ttf");
 
+#[cfg(feature = "compressed-assets")]
+#[test]
+fn packed_fallback_faces_match_the_original_fonts() {
+    let mut db = resvg::usvg::fontdb::Database::new();
+    super::load_bundled(&mut db);
+    assert_eq!(db.faces().count(), 4);
+    for style in ["Regular", "Bold", "Italic", "BoldItalic"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("fonts/LiberationSans-{style}.ttf"));
+        let bytes = std::fs::read(path).unwrap();
+        assert!(
+            db.faces()
+                .any(|face| { db.with_face_data(face.id, |data, _| data == bytes).unwrap() }),
+            "{style}"
+        );
+    }
+}
+
 #[test]
 fn an_existing_helvetica_face_is_not_aliased_to_the_bundle() {
     use resvg::usvg::fontdb::{Database, Family, Language, Query};

@@ -136,6 +136,7 @@ fn partial_ring_curves_survive_projected_wedge_styles() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn cp_star_dimer_wedges_keep_both_ellipses_ligands_and_contacts() -> anyhow::Result<()> {
     // Visual fixture: the metal/halide charge assignments are not validated here.

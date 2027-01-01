@@ -34,10 +34,16 @@ pub fn status<'a, Message: 'a>(
     name: impl Into<String>,
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
+    // A cleared status has no announcement. An unnamed node would invalidate
+    // the entire native accessibility tree, including the focused input.
+    let name = name.into();
+    if name.trim().is_empty() {
+        return content.into();
+    }
     Element::new(Description {
         role: Role::Status,
         id: id.into(),
-        name: name.into(),
+        name,
         content: content.into(),
     })
 }

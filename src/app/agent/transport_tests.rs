@@ -1,15 +1,14 @@
-//! Live attach end to end on macOS and Linux: a real socket, the key proof
+//! Live attach end to end with a real desktop connection, the key proof
 //! and MCP on the wire, answered by `App`.
 use super::*;
 use crate::{
-    attach::{ANOTHER_AGENT, endpoint::Window, serve},
-    launch::attach::connect,
+    attach::{ANOTHER_AGENT, Service, Stream, endpoint::Window, serve},
+    launch::attach::{connect, finish_input, input},
 };
 use reshiki::document::Point;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
     sync::mpsc as std_mpsc,
     thread,
 };
@@ -31,7 +30,7 @@ struct Client {
     requests: std_mpsc::Sender<Value>,
     replies: std_mpsc::Receiver<Option<Value>>,
     next: i64,
-    stream: UnixStream,
+    stream: Stream,
 }
 
 impl Drop for Client {
@@ -46,22 +45,22 @@ impl Drop for Client {
 const LAST: &str = "last request before the input ends";
 
 impl Client {
-    fn new(stream: UnixStream) -> Self {
+    fn new(stream: Stream) -> Self {
         let (requests, inbox) = std_mpsc::channel::<Value>();
         let (outbox, replies) = std_mpsc::channel();
         let kept = stream.try_clone().unwrap();
         thread::spawn(move || {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut writer = stream;
+            let writer = stream;
             for mut request in inbox {
                 let last = request.as_object_mut().unwrap().remove(LAST).is_some();
                 // The window closed the connection: no reply comes.
-                if writeln!(writer, "{request}").is_err() {
+                if writeln!(input(&writer), "{request}").is_err() {
                     let _ = outbox.send(None);
                     return;
                 }
                 if last {
-                    writer.shutdown(std::net::Shutdown::Write).unwrap();
+                    finish_input(&writer).unwrap();
                 }
                 let Some(id) = request.get("id").cloned() else {
                     continue;
@@ -116,8 +115,13 @@ impl Client {
 
 struct Attached {
     app: App,
+    sender: mpsc::Sender<Envelope>,
     receiver: mpsc::Receiver<Envelope>,
+    service: Option<Service>,
+    #[cfg(unix)]
     folder: tempfile::TempDir,
+    #[cfg(windows)]
+    folder: crate::attach::tests::Folder,
 }
 
 impl Attached {
@@ -128,10 +132,12 @@ impl Attached {
         let folder = crate::attach::tests::private_folder();
         let window = Window::open(folder.path(), "ReShiki").unwrap();
         let (sender, receiver) = mpsc::channel(QUEUE);
-        thread::spawn(move || serve(window, sender));
+        let service = Some(serve(window, sender.clone()).unwrap());
         Self {
             app,
+            sender,
             receiver,
+            service,
             folder,
         }
     }
@@ -287,12 +293,7 @@ fn is_commit(envelope: &Envelope) -> bool {
     )
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_user_disconnect_refuses_an_edit_still_queued() {
-    let mut attached = Attached::new();
-    let mut client = attached.client().await;
-    let shared = attached.share(&mut client).await;
-    let who = attached.app.agent.connections[0].store.principal().clone();
+async fn queued_edit(attached: &mut Attached, client: &mut Client, shared: &str) -> Envelope {
     client.send(
         "tools/call",
         json!({"name": "apply", "arguments": {
@@ -302,7 +303,7 @@ async fn a_user_disconnect_refuses_an_edit_still_queued() {
         }}),
     );
     // The edit waits in the app's queue, not yet answered.
-    let commit = loop {
+    loop {
         match attached.receiver.try_recv() {
             Ok(envelope) if is_commit(&envelope) => break envelope,
             Ok(envelope) => {
@@ -312,7 +313,59 @@ async fn a_user_disconnect_refuses_an_edit_still_queued() {
             }
             Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
         }
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_rejects_a_connection_queued_before_the_app_saw_it() {
+    let mut attached = Attached::new();
+    let _stream = connect(attached.folder.path(), None).unwrap();
+    let connected = tokio::time::timeout(Duration::from_secs(5), attached.receiver.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(attached.service.take());
+    let _ = attached
+        .app
+        .update(Message::Agent(Action::Request(connected)));
+    assert!(attached.app.agent.connections.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_revokes_a_queued_edit_and_restart_requires_new_consent() {
+    let mut attached = Attached::new();
+    let mut client = attached.client().await;
+    let shared = attached.share(&mut client).await;
+    let store = attached.app.agent.connections[0].store.clone();
+    let commit = queued_edit(&mut attached, &mut client, &shared).await;
+    drop(attached.service.take());
+    assert!(store.is_disconnected());
+    let window = Window::open(attached.folder.path(), "ReShiki").unwrap();
+    attached.service = Some(serve(window, attached.sender.clone()).unwrap());
+    let _ = attached.app.update(Message::Agent(Action::Request(commit)));
+    assert!(attached.app.tab.doc.atom(3).is_some());
+    assert_eq!(attached.app.tab.history.undo_frames().len(), 0);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        attached.until(|app| app.agent.connections.is_empty()),
+    )
+    .await
+    .unwrap();
+    let mut next = attached.client().await;
+    assert_eq!(
+        attached.app.agent.connections[0].store.consent(),
+        Consent::Unrequested
+    );
+    assert_ne!(attached.share(&mut next).await, shared);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_user_disconnect_refuses_an_edit_still_queued() {
+    let mut attached = Attached::new();
+    let mut client = attached.client().await;
+    let shared = attached.share(&mut client).await;
+    let who = attached.app.agent.connections[0].store.principal().clone();
+    let commit = queued_edit(&mut attached, &mut client, &shared).await;
     let _ = attached.app.update(Message::Agent(Action::Disconnect(who)));
     let _ = attached.app.update(Message::Agent(Action::Request(commit)));
     assert!(attached.app.tab.doc.atom(3).is_some(), "the edit landed");
@@ -415,9 +468,9 @@ async fn an_edit_the_app_holds_past_every_end_of_input_grace_still_lands_with_it
 
 /// An agent that sends a burst of requests with large replies and never
 /// reads them, so the window's writer stalls.
-fn stalled(folder: &std::path::Path) -> UnixStream {
-    let mut stream = connect(folder, None).unwrap();
-    let mut send = |message: Value| writeln!(stream, "{message}").unwrap();
+fn stalled(folder: &std::path::Path) -> Stream {
+    let stream = connect(folder, None).unwrap();
+    let send = |message: Value| writeln!(input(&stream), "{message}").unwrap();
     send(
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-11-25", "capabilities": {},
@@ -450,7 +503,7 @@ async fn an_agent_that_stops_reading_frees_the_window_soon_after_its_last_call()
     let stream = stalled(attached.folder.path());
     // Its calls finish at once; it ends its input and never reads a reply.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    stream.shutdown(std::net::Shutdown::Write).unwrap();
+    finish_input(&stream).unwrap();
     assert!(
         slot_freed_within(&mut attached, Duration::from_secs(4)).await,
         "the stalled agent still holds the window"

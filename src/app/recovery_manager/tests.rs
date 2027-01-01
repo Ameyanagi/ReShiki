@@ -427,10 +427,7 @@ fn a_recovery_dialog_keeps_background_update_receipts_and_save_questions_working
             version: "999.0.0".into(),
         }),
     )));
-    assert!(
-        app.updates.available(),
-        "The already-started update receipt is applied while draft review is open"
-    );
+    assert_eq!(app.updates.available(), !crate::branding::LITE);
     app.prompt = Some(crate::app::prompt::Prompt::Save("Untitled".into()));
     let _ = app.update(Message::Prompt(crate::app::prompt::Answer::Cancel));
     assert!(app.prompt.is_none());
@@ -509,6 +506,57 @@ async fn dismiss_during_discovery_or_restore_ignores_delayed_receipts() {
     finish_test_task(&mut app, task).await;
     assert!(app.tab.doc.atoms.is_empty());
     assert_eq!(store.candidates().len(), 2);
+}
+
+#[tokio::test]
+async fn unreadable_studio_drafts_stay_in_review_instead_of_opening_empty_drawings() {
+    let (directory, store, mut app) = seeded();
+    let bad = write_draft(
+        directory.path(),
+        "studio",
+        &untitled(Document::default(), Some("not json")),
+    );
+    let original = std::fs::read(&bad).unwrap();
+    app.recovered = store.discover().drafts;
+    let _ = act(&mut app, Action::Show);
+    let _ = act(&mut app, Action::Toggle(bad.clone()));
+    let task = act(&mut app, Action::RestoreSelected);
+    finish_test_task(&mut app, task).await;
+    assert!(app.error && app.status.contains("Studio"), "{}", app.status);
+    assert!(app.recovery_manager.open());
+    assert_eq!(app.recovered.len(), 3);
+    assert_eq!(app.strip().count(), 1);
+    assert!(app.tab.untitled_name.is_none());
+    assert_eq!(std::fs::read(&bad).unwrap(), original);
+
+    // Restore one drawing alongside the unreadable draft. Only the latter
+    // should still be checked for a retry.
+    let drawing = app
+        .recovered
+        .iter()
+        .find(|d| d.path != bad)
+        .unwrap()
+        .path
+        .clone();
+    let _ = act(&mut app, Action::Toggle(drawing));
+    let task = act(&mut app, Action::RestoreSelected);
+    finish_test_task(&mut app, task).await;
+    assert_eq!(app.recovered.len(), 2);
+    assert_eq!(app.recovery_manager.selected, BTreeSet::from([bad.clone()]));
+    assert!(
+        app.error && app.status.contains("Recovered 1 draft"),
+        "{}",
+        app.status
+    );
+    let _ = act(&mut app, Action::Toggle(bad.clone()));
+    assert!(app.recovery_manager.selected.is_empty());
+
+    let task = act(&mut app, Action::RestoreAll);
+    finish_test_task(&mut app, task).await;
+    assert_eq!(app.recovered.len(), 1);
+    assert_eq!(app.recovered[0].path, bad);
+    assert_eq!(app.strip().count(), 2);
+    assert_eq!(std::fs::read(bad).unwrap(), original);
 }
 
 #[tokio::test]
@@ -664,7 +712,12 @@ async fn dismiss_keeps_a_delayed_preserved_source_receipt_from_reviving_the_bann
     let mut changed = candidate.snapshot.clone();
     changed.document.add_atom("S", Point::default());
     let bytes = serde_json::to_vec(&changed).unwrap();
-    app.restore_candidate(candidate);
+    let original = candidate.source();
+    app.restore_drawing_candidate(
+        candidate.snapshot.document,
+        candidate.snapshot.source.as_deref(),
+        original,
+    );
     let autosaves = app.start_autosave();
     std::fs::write(&path, &bytes).unwrap();
     let _ = app.update(Message::DismissRecovery);
@@ -692,6 +745,7 @@ fn untitled(document: Document, studio3d_json: Option<&str>) -> Snapshot {
 #[test]
 fn blank_drafts_are_only_those_with_nothing_drawn() {
     use reshiki::document::Annotation;
+    let is_blank = |snapshot: &Snapshot| test_draft(snapshot.clone()).1.blank;
     assert!(is_blank(&untitled(Document::default(), None)));
     assert!(is_blank(&untitled(
         Document::default(),
@@ -717,6 +771,7 @@ fn blank_drafts_are_only_those_with_nothing_drawn() {
     );
     let mut note = Document::default();
     note.annotations.push(Annotation {
+        background: None,
         id: 1,
         position: Point::default(),
         text: "Yield 82%".into(),
@@ -735,6 +790,27 @@ fn blank_drafts_are_only_those_with_nothing_drawn() {
         !is_blank(&untitled(Document::default(), Some("not json"))),
         "An unreadable 3D draft is kept for review"
     );
+}
+
+#[tokio::test]
+async fn discovery_counts_studio_sites_and_rechecks_studio_only_edits_before_discard() {
+    let mut snapshot = untitled(
+        Document::default(),
+        Some(
+            r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[{"element":"H"},{"element":"O"}]}}"#,
+        ),
+    );
+    let (_directory, draft) = test_draft(snapshot.clone());
+    assert_eq!(draft.atoms, 2);
+    assert!(!draft.blank);
+    let path = draft.path.clone();
+    snapshot.studio3d_json = Some(snapshot.studio3d_json.unwrap().replace("O", "N"));
+    let changed = serde_json::to_vec(&snapshot).unwrap();
+    std::fs::write(&path, &changed).unwrap();
+    let outcome = discard(vec![draft]).await;
+    assert!(outcome.removed.is_empty());
+    assert!(outcome.errors[0].contains("changed"));
+    assert_eq!(std::fs::read(path).unwrap(), changed);
 }
 
 #[tokio::test]
@@ -801,4 +877,29 @@ async fn startup_prunes_blank_untitled_drafts_and_keeps_every_drawing() {
     assert!(crystal.exists() && cleared_file.exists());
     assert!(app.recovered.iter().all(|draft| draft.path.exists()));
     assert!(!app.error, "{}", app.status);
+}
+
+#[cfg(feature = "desktop-lite")]
+#[tokio::test]
+async fn desktop_lite_restores_drawings_and_keeps_studio_drafts_for_full_reshiki() {
+    let (directory, store, mut app) = seeded();
+    let studio = directory.path().join("4294967294-cell.json");
+    let snapshot = untitled(
+        Document::default(),
+        Some(r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[{}]}}"#),
+    );
+    std::fs::write(&studio, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+    app.recovered = store.discover().drafts;
+    assert_eq!(app.recovered.len(), 3);
+    let _ = act(&mut app, Action::Show);
+    let task = act(&mut app, Action::RestoreAll);
+    finish_test_task(&mut app, task).await;
+    assert_eq!(app.strip().count(), 2);
+    assert_eq!(app.recovered.len(), 1);
+    assert_eq!(app.recovered[0].path, studio);
+    assert!(
+        app.status
+            .contains("Full ReShiki restores 3D Studio drafts")
+    );
+    assert!(studio.exists());
 }

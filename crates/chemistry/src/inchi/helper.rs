@@ -35,7 +35,7 @@ pub fn filename() -> &'static str {
 /// Development builds can explicitly select an audited, already built helper.
 /// An invalid override is an error; it never silently falls back to another file.
 pub fn discover() -> Result<PathBuf, Error> {
-    // The browser runs the kernel in-process (generator::exchange).
+    // Browser exchange selects the worker without an executable path.
     if cfg!(target_arch = "wasm32") {
         return Ok(PathBuf::new());
     }

@@ -200,15 +200,31 @@ pub(super) fn objective(amps: &Matrix, ao_atom: &[usize], atoms: usize) -> f64 {
         .sum()
 }
 
+fn rotate(amps: &mut Matrix, i: usize, j: usize, angle: f64) {
+    let (s, c) = angle.sin_cos();
+    for k in 0..amps.nrows() {
+        let (u, v) = (amps[(k, i)], amps[(k, j)]);
+        amps[(k, i)] = c * u + s * v;
+        amps[(k, j)] = c * v - s * u;
+    }
+}
+
 pub(super) fn jacobi(
     amps: &mut Matrix,
     ao_atom: &[usize],
     atoms: usize,
     canceled: &impl Fn() -> bool,
 ) -> Result<(), Error> {
+    const MAX_SWEEPS: usize = 200;
     let mut populations = vec![[0.; 3]; atoms];
-    for _ in 0..200 {
+    let mut rotations = Vec::new();
+    for sweep in 1..=MAX_SWEEPS {
+        // Allow ordinary Jacobi to settle first. Leave several sweeps between
+        // extrapolations to relax the directions with high curvature.
+        let extrapolate = (20..MAX_SWEEPS).contains(&sweep) && sweep.is_multiple_of(5);
+        rotations.clear();
         let mut gain = 0.;
+        let mut max_slope = 0_f64;
         for j in 1..amps.ncols() {
             super::super::tracking::stopped(canceled)?;
             for i in 0..j {
@@ -223,26 +239,48 @@ pub(super) fn jacobi(
                 for &[u, v, w] in &populations {
                     terms.add(u, v, w);
                 }
+                // dF/dθ at zero for this pair, before taking its step.
+                max_slope = max_slope.max(4. * (terms.b + 2. * terms.d).abs());
                 let (angle, delta) = terms.best();
                 if delta < 1e-14 {
                     continue;
                 }
-                let (s, c) = angle.sin_cos();
-                for k in 0..amps.nrows() {
-                    let (u, v) = (amps[(k, i)], amps[(k, j)]);
-                    amps[(k, i)] = c * u + s * v;
-                    amps[(k, j)] = c * v - s * u;
+                rotate(amps, i, j, angle);
+                if extrapolate {
+                    rotations.push((i, j, angle));
                 }
                 gain += delta;
             }
         }
-        if gain < 1e-10 {
+        // A small gain alone can hide a flat direction. Keep the slope
+        // threshold above the residual from skipping gains below 1e-14.
+        if gain < 1e-10 && max_slope < 1e-6 {
             return Ok(());
         }
+        // Nearly equivalent localizations can leave a slow collective rotation
+        // even after each pair optimum changes very little. Replay this sweep's
+        // angles at increasing scale, staying in the same orthonormal space.
+        // Only accept uphill steps. The next ordinary sweep checks convergence.
+        if extrapolate {
+            let mut score = objective(amps, ao_atom, atoms);
+            for power in 0..10 {
+                super::super::tracking::stopped(canceled)?;
+                let mut trial = amps.clone();
+                for &(i, j, angle) in &rotations {
+                    rotate(&mut trial, i, j, angle * f64::from(1 << power));
+                }
+                let next = objective(&trial, ao_atom, atoms);
+                if next <= score {
+                    break;
+                }
+                *amps = trial;
+                score = next;
+            }
+        }
     }
-    Err(Error::Invalid(
-        "IBO localization did not converge in 200 sweeps".into(),
-    ))
+    Err(Error::Invalid(format!(
+        "IBO localization did not converge in {MAX_SWEEPS} sweeps"
+    )))
 }
 
 #[cfg(test)]

@@ -252,3 +252,113 @@ async fn recovering_a_light_draft_preserves_it_without_replacing_dark_preference
     assert_eq!(app.tab.doc.canvas_theme, Dark);
     assert!(!app.dirty());
 }
+
+fn with_blue(app: &App, degrees: u16) -> reshiki::palette::Hues {
+    let mut hues = reshiki::palette::Hues::of(&app.tab.doc);
+    hues.set(reshiki::palette::Hue::Blue, degrees);
+    hues
+}
+
+#[test]
+fn edited_hues_become_one_library_theme_that_keeps_its_other_colors() {
+    use reshiki::canvas_theme::CanvasTheme::{Dark, Light};
+    use reshiki::palette::{Hue, Row};
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let original = app.tab.doc.clone();
+    assert!(app.save_edited_hues(with_blue(&app, 255)), "nothing edited");
+    assert_eq!(app.tab.doc, original);
+    assert!(app.theme_library.themes().is_empty());
+
+    assert!(app.save_edited_hues(with_blue(&app, 270)));
+    let first = app.theme_library.themes()[0].clone();
+    assert_eq!(first.name, "Publication · custom hues");
+    assert_eq!(app.tab.doc.custom_theme.as_ref().unwrap().id, first.id);
+    assert_eq!(
+        app.appearance.default_color_theme,
+        Some(ColorThemeDefault::Library {
+            id: first.id.clone(),
+            name: first.name.clone(),
+        })
+    );
+
+    // Colors saved since this drawing took its copy stay, and only the pair of
+    // the changed hue is generated again.
+    let mut newer = first.clone();
+    for mode in [Light, Dark] {
+        newer.set_swatch(mode, Hue::Red, Row::Strong, Some([150, 40, 60]));
+        newer.set_swatch(mode, Hue::Blue, Row::Strong, Some([20, 60, 150]));
+    }
+    app.theme_library.persist(newer).unwrap();
+    assert!(app.save_edited_hues(with_blue(&app, 240)));
+    assert_eq!(app.theme_library.themes().len(), 1);
+    let second = app.theme_library.themes()[0].clone();
+    assert_eq!((&second.id, &second.name), (&first.id, &first.name));
+    assert_eq!(second.hues.get(Hue::Blue), 240);
+    for mode in [Light, Dark] {
+        let swatch = |hue| second.swatch_override(mode, hue, Row::Strong);
+        assert_eq!(swatch(Hue::Red), Some([150, 40, 60]));
+        assert_eq!(swatch(Hue::Blue), None);
+    }
+
+    // After Undo, the hue the user went back to is the one that is saved.
+    let _ = app.update(Message::Undo);
+    let mut hues = with_blue(&app, 270);
+    hues.set(Hue::Red, 10);
+    assert!(app.save_edited_hues(hues));
+    assert_eq!(app.theme_library.themes()[0].hues, hues);
+    let _ = app.update(Message::Undo);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, original);
+}
+
+#[test]
+fn edited_hues_of_an_embedded_theme_do_not_touch_the_library() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let embedded = theme_files::bundled().unwrap().remove(0);
+    let mut other = embedded.clone();
+    other.id = "other".into();
+    app.theme_library.persist(other.clone()).unwrap();
+    embedded.clone().apply(&mut app.tab.doc).unwrap();
+    assert!(app.save_edited_hues(with_blue(&app, 270)));
+    assert_eq!(app.theme_library.themes().len(), 2);
+    assert!(app.theme_library.themes().contains(&other));
+    let saved = app.tab.doc.custom_theme.as_ref().unwrap();
+    assert_ne!(saved.id, embedded.id);
+    assert_eq!(saved.name, format!("{} 2", embedded.name));
+}
+
+#[test]
+fn a_failed_hue_save_changes_nothing() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let original = app.tab.doc.clone();
+    app.theme_library.fail_writes = true;
+    assert!(!app.save_edited_hues(with_blue(&app, 270)));
+    assert!(app.error);
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+    assert!(app.theme_library.themes().is_empty());
+    assert!(app.appearance.default_color_theme.is_none());
+    assert!(app.appearance.last_color_theme.is_none());
+}
+
+#[test]
+fn an_unsaved_draft_follows_hues_saved_from_the_drawing() {
+    use super::super::theme_generator::Action as Theme;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    assert!(app.save_edited_hues(with_blue(&app, 270)));
+    let _ = app.theme_generator_action(Theme::Open);
+    let _ = app.theme_generator_action(Theme::Name("Renamed".into()));
+    let _ = app.theme_generator_action(Theme::Back);
+    let hues = with_blue(&app, 240);
+    assert!(app.save_edited_hues(hues));
+    let _ = app.theme_generator_action(Theme::Open);
+    let _ = app.theme_generator_action(Theme::Apply);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.theme_library.themes().len(), 1);
+    let saved = &app.theme_library.themes()[0];
+    assert_eq!((saved.name.as_str(), saved.hues), ("Renamed", hues));
+}

@@ -5,7 +5,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use cosmolkit::{EmbedParams, ForceFieldMinimizeParams, MmffForceFieldParams, Molecule};
+use cosmolkit::{
+    EmbedParams, ForceFieldMinimizeParams, MmffForceFieldParams, MmffVariant, Molecule,
+};
 use reshiki_optimize::{
     KCAL_PER_HARTREE,
     conformers::{self, Candidate, Diversity, PerCluster, Settings, Start, Topology},
@@ -47,7 +49,7 @@ fn minimized_starts(molecule: &Molecule) -> Result<(Vec<Start>, usize), Box<dyn 
             // Select this batch member and keep all intramolecular nonbonded terms.
             let params = MmffForceFieldParams::new(
                 Some(conformer.id()),
-                "MMFF94s".into(),
+                MmffVariant::Mmff94s,
                 f64::INFINITY,
                 true,
             );
@@ -67,7 +69,7 @@ fn write_molecule(report: &mut String, name: &str, smiles: &str) -> Result<(), B
     let molecule = Molecule::from_smiles(smiles)?
         .with_hydrogens()?
         .sanitize()?;
-    let numbers = molecule.atoms().iter().map(|a| a.atomic_number()).collect();
+    let numbers = molecule.atomic_numbers();
     let bonds = molecule
         .bonds()
         .iter()

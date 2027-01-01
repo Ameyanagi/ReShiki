@@ -362,7 +362,7 @@ Readers in `crates/io/src/qcread/`.
 - **XtbProgram**: xtb, <https://github.com/grimme-lab/xtb>, and **Tblite**: tblite,
   <https://github.com/tblite/tblite>. Reference programs that axtb reproduces.
 - **RDKit**: <https://www.rdkit.org>, doi:10.5281/zenodo.591637 (Zenodo concept DOI).
-- **COSMolKit**: <https://github.com/Ameyanagi/COSMolKit> (0.5.0, fork of
+- **COSMolKit**: <https://github.com/Ameyanagi/COSMolKit> (0.6.6, fork of
   <https://github.com/cosmol-studio/COSMolKit>). ETKDGv3, MMFF94/MMFF94s and UFF in the
   geometry worker.
 

@@ -24,7 +24,7 @@ mod x11;
 
 use std::io::{Read, Write};
 
-pub use gui::{gui_clipboard_request, initialize_clipboard};
+pub use gui::{activate_wayland_window, gui_clipboard_request, initialize_clipboard};
 pub use protocol::{JSON_LIMIT, LIMIT, TRANSFER_TOTAL_TIMEOUT};
 
 /// Prefer the observed GUI backend, including inherited Wayland socket handles.

@@ -60,6 +60,11 @@ impl App {
             self.path_click = None;
         }
         match edit {
+            Edit::MsFragments(pieces) => return self.record_ms_fragments(pieces),
+            // The armed eyedropper owns these edits: sample or cancel, then
+            // nothing else about the click reaches the tools.
+            Edit::SampleColor(at, radius) => return self.sample_color_pick(at, radius),
+            Edit::StopColorPick => return self.cancel_color_pick(),
             Edit::SelectModelView(atom) => {
                 self.select_model_view(atom);
                 return;
@@ -147,12 +152,13 @@ impl App {
                 hit,
             } => {
                 self.tab.arrows.cancel_source();
+                let kept_selection = selected == self.tab.selected;
                 let closed_inspector = (!self.inspector_open).then_some(self.inspector_tab);
                 self.tool = Tool::Select;
                 let model_hit =
                     crate::canvas::selected_model_at(&self.tab.doc, at, 10. / self.tab.camera.zoom)
                         .or_else(|| {
-                            (hit.is_empty() && selected == self.tab.selected)
+                            (hit.is_empty() && kept_selection)
                                 .then(|| self.selected_model_view())
                                 .flatten()
                         });
@@ -166,7 +172,7 @@ impl App {
                     )
                     .filter(|(x, y)| (*x == *a && *y == *b) || (*x == *b && *y == *a))
                     .or_else(|| {
-                        (hit.is_empty() && selected == self.tab.selected)
+                        (hit.is_empty() && kept_selection)
                             .then(|| self.selected_bond())
                             .flatten()
                     }),
@@ -177,6 +183,7 @@ impl App {
                 if let Some((atom, atoms)) = model_view {
                     self.set_selection(atoms);
                     self.tab.selected_model_view = Some((atom, self.tab.file_epoch));
+                    self.sync_color_input();
                     self.tab.keyboard_drawing.suspend();
                     self.tab.hover = None;
                 } else {
@@ -190,10 +197,16 @@ impl App {
                     self.inspector_tab = tab;
                 }
                 let mut menu = context_menu::State::new(position, Default::default());
+                menu.picked_fragment = !kept_selection
+                    && self.tab.selected_model_view.is_none()
+                    && self.tab.doc.bonds.iter().any(|bond| {
+                        self.tab.selected.contains(&bond.a) != self.tab.selected.contains(&bond.b)
+                    });
                 menu.model_hit = model_hit;
                 menu.hit = Some(hit);
                 menu.at = Some(at);
-                self.context_menu = Some(menu);
+                // A phone acts on the selection from its options row instead.
+                self.context_menu = (!self.phone_layout()).then_some(menu);
                 return;
             }
             _ => {}
@@ -269,6 +282,9 @@ impl App {
         match edit {
             // These edits are handled by the leading match, before preview gates.
             Edit::ContextMenu { .. }
+            | Edit::MsFragments(_)
+            | Edit::SampleColor(..)
+            | Edit::StopColorPick
             | Edit::ArrowTarget(..)
             | Edit::CancelArrowSource
             | Edit::MoLevelClick(..)
@@ -289,7 +305,8 @@ impl App {
             | Edit::EraseEnd
             | Edit::Pan(..)
             | Edit::Navigate(..)
-            | Edit::Zoom(..) => return,
+            | Edit::Zoom(..)
+            | Edit::Fit => return,
             Edit::ArrowClick(id) => self.apply_arrow_tool(id),
             Edit::Chain {
                 points,
@@ -470,6 +487,10 @@ impl App {
                 self.select_from_canvas(ids, None);
                 return;
             }
+            Edit::DesignateKeyObject(ids) => {
+                self.designate_key_object(ids);
+                return;
+            }
             Edit::SelectAt(ids, point) => {
                 self.select_from_canvas(ids, Some(point));
                 return;
@@ -593,6 +614,11 @@ impl App {
                 return self.set_tube_end(id, &param, &end, value, before);
             }
         }
+        // Canvas edits assign the selection directly; a key they left is
+        // cleared here so Select All cannot bring it back.
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         if prepared_cycle {
             let candidate = std::mem::replace(&mut self.tab.doc, before);
             self.commit_prepared_cycle(candidate);
@@ -626,6 +652,9 @@ impl App {
         }
         self.tab.doc.arrows.push(arrow);
         self.tab.selected = vec![id];
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
     }
     pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>, point: Option<Point>) {
         let reveal = self.compact_inspector() && !self.inspector_open;
@@ -641,7 +670,7 @@ impl App {
     }
 
     fn reveal_canvas_selection(&mut self, point: Option<Point>) {
-        if self.tab.selected.is_empty() {
+        if self.tab.selected.is_empty() || self.phone_layout() {
             return;
         }
         if !self.inspector_open {
@@ -660,6 +689,9 @@ impl App {
         reshiki::erasing::stroke(&mut self.tab.doc, from, to, 7. / self.tab.camera.zoom);
         if self.tab.doc != before {
             self.tab.selected.clear();
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             let revision = self.tab.revision;
             self.changed_continuing(before, self.tab.erase_committed);
             self.tab.erase_committed |= self.tab.revision != revision;

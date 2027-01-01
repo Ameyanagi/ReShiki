@@ -1,7 +1,7 @@
 use super::{
     args::{
         Calc, CalcTask, Calculate, Compose, Convert, CubeRequest, Export, Input, Labels, Name,
-        Output, PredictNmr, Preview, ReadOutput, Render, Schema, Skill, Source, SvgText, Ts, parse,
+        Output, PredictNmr, Preview, ReadOutput, Render, Schema, Source, SvgText, Ts, parse,
     },
     *,
 };
@@ -50,6 +50,7 @@ fn export(to: &str, output: Output) -> Export {
 
 fn convert(source: Source, from: &str, to: &str, output: Output) -> Command {
     Command::Convert(Convert {
+        editable: true,
         input: Input {
             source,
             format: from.into(),
@@ -67,7 +68,7 @@ async fn help_prints_the_experimental_usage_to_stdout() {
         assert!(out.starts_with("Experimental:"), "{name}: {out}");
         assert_eq!(
             out.lines().nth(1),
-            Some("Usage: reshiki --cli <command> [options]")
+            Some(format!("Usage: {PROGRAM} --cli <command> [options]").as_str())
         );
         assert!(err.is_empty(), "{name}: {err}");
     }
@@ -75,30 +76,23 @@ async fn help_prints_the_experimental_usage_to_stdout() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn help_describes_one_command() {
-    for (topic, usage) in [
-        ("convert", "Usage: reshiki --cli convert "),
-        ("render", "Usage: reshiki --cli render "),
-        ("render-orbital", "Usage: reshiki --cli render-orbital "),
-        ("compose", "Usage: reshiki --cli compose "),
-        ("analyze", "Usage: reshiki --cli analyze "),
-        ("predict-nmr", "Usage: reshiki --cli predict-nmr "),
-        #[cfg(feature = "xtb")]
-        ("calculate", "Usage: reshiki --cli calculate "),
-        ("read-output", "Usage: reshiki --cli read-output "),
-        ("export-input", "Usage: reshiki --cli export-input "),
-        ("name", "Usage: reshiki --cli name "),
-        #[cfg(feature = "xtb")]
-        ("calc", "Usage: reshiki --cli calc "),
-        ("info", "Usage: reshiki --cli info"),
-        ("tools", "Usage: reshiki --cli tools"),
-        ("schema", "Usage: reshiki --cli schema NAME"),
-        ("skill", "Usage: reshiki --cli skill -o FOLDER"),
-        ("help", "Usage: reshiki --cli <command> [options]"),
-    ] {
+    for spec in commands::COMMANDS {
+        let topic = spec.name;
+        let usage = match topic {
+            "help" => "<command> [options]",
+            "schema" => "schema NAME",
+            "skill" => "skill -o FOLDER",
+            _ => topic,
+        };
         let (code, out, err) = call(&["help", topic]).await;
         assert_eq!(code, SUCCESS, "{topic}");
         assert!(out.starts_with("Experimental:"), "{topic}: {out}");
-        assert!(out.lines().nth(1).unwrap().starts_with(usage), "{out}");
+        let prefix = format!("Usage: {PROGRAM} --cli {usage}");
+        let line = out.lines().nth(1).unwrap();
+        assert!(
+            line == prefix || line.starts_with(&format!("{prefix} ")),
+            "{out}"
+        );
         assert!(err.is_empty(), "{topic}: {err}");
     }
     let (_, out, _) = call(&["help", "convert"]).await;
@@ -114,21 +108,20 @@ async fn help_describes_one_command() {
 async fn help_shows_the_examples() {
     let (_, out, _) = call(&["help"]).await;
     for example in [
-        "reshiki --cli convert --smiles 'CCO' -o ethanol.mol",
-        "reshiki --cli convert scheme.rsk -o figure.pdf",
-        "reshiki --cli render scheme.rsk -o preview.png",
-        "reshiki --cli analyze --smiles 'c1ccccc1O'",
-        "reshiki --cli name --smiles 'CC(=O)O'",
-        "reshiki --cli compose proposal.json -o scheme.svg",
+        "convert --smiles 'CCO' -o ethanol.mol",
+        "convert scheme.rsk -o figure.pdf",
+        "render scheme.rsk -o preview.png",
+        "analyze --smiles 'c1ccccc1O'",
+        "name --smiles 'CC(=O)O'",
+        "compose proposal.json -o scheme.svg",
     ] {
         assert!(
-            out.contains(&format!("\n  {example}\n")),
+            out.contains(&format!("\n  {PROGRAM} --cli {example}\n")),
             "{example}: {out}"
         );
         // Every example parses.
         let tokens: Vec<&str> = example
             .split(' ')
-            .skip(2)
             .map(|token| token.trim_matches('\''))
             .collect();
         assert!(parsed(&tokens).is_ok(), "{example}");
@@ -146,7 +139,7 @@ async fn help_takes_at_most_one_known_command() {
     assert!(out.is_empty());
     assert_eq!(
         err,
-        "reshiki: unknown command `x`; run `reshiki --cli help`\n"
+        format!("reshiki: unknown command `x`; run `{PROGRAM} --cli help`\n")
     );
 }
 
@@ -169,7 +162,7 @@ async fn info_prints_one_json_object_line() {
     );
     assert_eq!(info["value"]["formats"]["import"], json!(IMPORT_FORMATS));
     assert_eq!(info["cli"]["input_formats"], json!(IMPORT_FORMATS));
-    assert_eq!(info["cli"]["output_formats"], json!(EXPORT_FORMATS));
+    assert_eq!(info["cli"]["output_formats"], json!(output_formats()));
     assert_eq!(info["api"]["stability"], "experimental");
     assert_eq!(
         info["api"]["operation_api"],
@@ -191,6 +184,10 @@ fn discovery_command_lines_parse() {
     for tokens in [&["schema", "proposal"][..], &["schema", "--", "proposal"]] {
         assert_eq!(parsed(tokens), Ok(Command::Schema(Schema::Proposal)));
     }
+    assert_eq!(
+        parsed(&["schema", "mechanism"]),
+        Ok(Command::Schema(Schema::Mechanism))
+    );
     for alias in ["help", "--help", "-h"] {
         for (tokens, topic, json) in [
             (vec![alias], None, false),
@@ -220,9 +217,41 @@ fn discovery_command_lines_parse() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn mechanism_schema_extends_only_the_sketch_of_a_proposal() {
+    let (code, out, err) = call(&["schema", "mechanism"]).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    let mut extended: Value = serde_json::from_str(&out).unwrap();
+    let proposal = reshiki_agent::schema();
+    let sketch = &mut extended["properties"]["sketch"]["anyOf"][1];
+    assert!(sketch["properties"]["brackets"].is_object());
+    *sketch = proposal["properties"]["sketch"]["anyOf"][1].clone();
+    assert_eq!(extended, proposal);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn discovery_outputs_match_the_contract_goldens() {
     let tools_golden = include_str!("../../tests/fixtures/agent-contract/cli-tools.json");
     let help_golden = JSON_HELP_GOLDEN;
+    #[cfg(feature = "desktop-lite")]
+    let help_golden: &str = &{
+        let mut help: Value = serde_json::from_str(help_golden).unwrap();
+        let commands = help["commands"].as_array_mut().unwrap();
+        commands.retain(|command| command["name"] != "skill");
+        let orbital = commands
+            .iter_mut()
+            .find(|command| command["name"] == "render-orbital")
+            .unwrap();
+        orbital["usage"] = json!(
+            "reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force] \
+             [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N] \
+             [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]"
+        );
+        orbital["operand"]["help"] = json!("Read a ReShiki .rsk with saved orbital coefficients.");
+        orbital["options"].as_array_mut().unwrap().retain(|option| {
+            !["--method", "--charge", "--uhf", "--alpb"].contains(&option["flag"].as_str().unwrap())
+        });
+        format!("{help}\n")
+    };
     let schema_golden = include_str!("../../tests/fixtures/agent-contract/proposal-schema.json");
     for (tokens, golden) in [
         (&["tools"][..], tools_golden),
@@ -260,6 +289,8 @@ async fn json_help_lists_every_command_and_option_in_order() {
         "each command appears exactly once"
     );
     for (command, spec) in commands.iter().zip(commands::COMMANDS) {
+        let prefix = format!("{PROGRAM} --cli {}", spec.name);
+        assert!(command["usage"].as_str().unwrap().starts_with(&prefix));
         let options = command["options"].as_array().unwrap();
         assert_eq!(options.len(), spec.options.len(), "{}", spec.name);
         for (option, spec) in options.iter().zip(spec.options) {
@@ -288,6 +319,7 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
         "calculate",
         "conformers",
         "ts",
+        "scheme",
         "path-orbitals",
         "simulate",
     ] {
@@ -306,7 +338,7 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
                 .iter()
                 .all(|command| command["name"] != name)
         );
-        assert!(!reference.contains(&format!("### reshiki --cli {name}\n")));
+        assert!(!reference.contains(&format!("### {PROGRAM} --cli {name}\n")));
         for query in [vec!["help", name], vec!["help", "--json", name]] {
             let (code, out, _) = call(&query).await;
             assert_eq!(code, USAGE);
@@ -324,13 +356,15 @@ async fn conformers_without_xtb_reports_unavailability() {
     assert_eq!(err, "reshiki: xTB is not included in this build\n");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "desktop-lite")))]
 const SKILL_EXECUTABLE: &str = "/opt/reshiki/reshiki";
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "desktop-lite")))]
 const SKILL_EXECUTABLE: &str = r"C:\ReShiki\reshiki.exe";
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn skill_command_lines_parse_without_resolving_the_executable() {
+    use super::args::Skill;
     assert_eq!(
         parsed(&["skill", "-o", "FOLDER"]),
         Ok(Command::Skill(Skill {
@@ -367,6 +401,7 @@ fn skill_command_lines_parse_without_resolving_the_executable() {
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_usage_errors_exit_2_before_writing() {
     for (tokens, message) in [
@@ -467,7 +502,7 @@ async fn skill_usage_errors_exit_2_before_writing() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "desktop-lite")))]
 #[tokio::test(flavor = "multi_thread")]
 async fn skill_name_and_executable_require_utf8() {
     use std::os::unix::ffi::OsStrExt;
@@ -486,6 +521,48 @@ async fn skill_name_and_executable_require_utf8() {
         assert_eq!(code, USAGE);
         assert!(out.is_empty());
         assert_eq!(err, format!("reshiki: {message}\n"));
+    }
+}
+
+/// ReShiki Lite has no MCP server, so it neither lists nor writes the skill
+/// and names full ReShiki where help mentions the server.
+#[cfg(feature = "desktop-lite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_lite_refuses_the_agent_skill_without_writing() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap();
+    for tokens in [
+        &["skill", "-o", path][..],
+        &["skill", "-o", path, "--force", "--receipt"],
+        &["skill"],
+        &["help", "skill"],
+        &["help", "--json", "skill"],
+    ] {
+        let (code, out, err) = call(tokens).await;
+        assert_eq!(code, USAGE, "{tokens:?}");
+        assert!(out.is_empty(), "{tokens:?}: {out}");
+        assert!(
+            err.contains("skill needs full ReShiki"),
+            "{tokens:?}: {err}"
+        );
+    }
+    assert_eq!(folder.path().read_dir().unwrap().count(), 0);
+    for tokens in [&["help"][..], &["help", "info"], &["help", "tools"]] {
+        let (_, out, _) = call(tokens).await;
+        assert!(!out.contains("Agent Skill"), "{out}");
+        assert!(!out.contains("reshiki --mcp"), "{out}");
+    }
+}
+
+#[cfg(feature = "desktop-lite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_lite_render_orbital_help_offers_only_saved_coefficients() {
+    let (_, out, _) = call(&["help", "render-orbital"]).await;
+    assert!(out.contains("from the coefficients saved"), "{out}");
+    assert!(out.contains("Appearance → Pin to model"), "{out}");
+    assert!(!out.contains("Keep full results"), "{out}");
+    for absent in ["--method", "--charge", "--uhf", "--alpb", "xTB"] {
+        assert!(!out.contains(absent), "{absent}: {out}");
     }
 }
 
@@ -556,13 +633,15 @@ async fn no_command_prints_usage_to_stderr() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn unknown_commands_point_to_help() {
-    let (code, out, err) = call(&["bogus"]).await;
-    assert_eq!(code, USAGE);
-    assert!(out.is_empty());
-    assert_eq!(
-        err,
-        "reshiki: unknown command `bogus`; run `reshiki --cli help`\n"
-    );
+    for token in ["bogus", "reshiki --cli"] {
+        let (code, out, err) = call(&[token]).await;
+        assert_eq!(code, USAGE);
+        assert!(out.is_empty());
+        assert_eq!(
+            err,
+            format!("reshiki: unknown command `{token}`; run `{PROGRAM} --cli help`\n")
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -570,9 +649,14 @@ async fn version_prints_the_app_version_and_exits() {
     let (code, out, err) = call(&["--version"]).await;
     assert_eq!(code, SUCCESS);
     let mut lines = out.lines();
+    let command = if cfg!(feature = "desktop-lite") {
+        "reshiki-lite"
+    } else {
+        "reshiki"
+    };
     assert_eq!(
         lines.next(),
-        Some(format!("reshiki {}", crate::updates::CURRENT_VERSION).as_str())
+        Some(format!("{command} {}", crate::updates::CURRENT_VERSION).as_str())
     );
     #[cfg(feature = "xtb")]
     {
@@ -641,6 +725,7 @@ fn render_orbital_parses_defaults_and_frontier_names() {
     }
 }
 
+#[cfg(not(feature = "desktop-lite"))]
 #[test]
 fn render_orbital_reuses_calc_options_for_xyz() {
     let settings = [
@@ -697,6 +782,7 @@ fn render_orbital_refuses_bad_options_at_parse_time() {
         .concat();
         assert!(parsed(&tokens).is_err(), "{tokens:?}");
     }
+    #[cfg(not(feature = "desktop-lite"))]
     for (flag, value) in [
         ("--method", "gfn2"),
         ("--charge", "0"),
@@ -932,7 +1018,7 @@ async fn render_orbital_reports_when_xtb_is_needed() {
     std::fs::write(&light, doc.file_json().unwrap()).unwrap();
     let output = dir.path().join("orbital.svg");
     for (file, expected) in [
-        (light.to_str().unwrap(), "save it with Keep full results"),
+        (light.to_str().unwrap(), "Appearance → Pin to model"),
         ("unread.xyz", "requires xTB"),
     ] {
         let (code, out, err) =
@@ -1550,6 +1636,7 @@ fn ts_orbmol_selects_one_worker_and_rejects_electronic_settings() {
     assert_eq!(ts.workers, 1);
     for extra in [
         ["--alpb", "water"],
+        ["--gbsa", "water"],
         ["--etemp", "300"],
         ["--scf-retry", "400"],
         ["--max-iter", "10"],
@@ -1872,7 +1959,9 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
         &["--alpb", "seawater"],
         &["--alpb", ""],
         &["--alpb", "water", "--alpb", "water"],
-        &["--gbsa", "water"],
+        &["--gbsa", "water", "--alpb", "water"],
+        &["--gbsa", "water", "--gbsa", "water"],
+        &["--gbsa", "seawater"],
         &["--conventions", "xtb-6.8"],
     ] {
         let tokens = [
@@ -1885,7 +1974,8 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
 }
 
 #[test]
-fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
+fn ts_preserves_the_solvent_model_and_checks_its_name() {
+    use crate::qcdata::SolventModel::{Alpb, Gbsa};
     let solvent = |name: &str| {
         parsed(&[
             "ts",
@@ -1902,10 +1992,10 @@ fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
         })
     };
     // The Level block's spelling, whatever case the caller used.
-    assert_eq!(solvent("WATER"), Ok(Some("water")));
-    assert_eq!(solvent("dmso"), Ok(Some("DMSO")));
+    assert_eq!(solvent("WATER"), Ok(Some((Alpb, "water"))));
+    assert_eq!(solvent("dmso"), Ok(Some((Alpb, "DMSO"))));
     for name in crate::science::SOLVENTS {
-        assert_eq!(solvent(name), Ok(Some(name)));
+        assert_eq!(solvent(name), Ok(Some((Alpb, name))));
     }
     assert_eq!(
         solvent("octanol"),
@@ -1923,8 +2013,13 @@ fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
         "--gbsa",
         "water",
     ])
-    .unwrap_err();
-    assert!(gbsa.contains("use --alpb NAME"), "{gbsa}");
+    .unwrap();
+    let Command::Ts(ts) = gbsa else {
+        panic!("ts command")
+    };
+    assert_eq!(ts.solvent, Some((Gbsa, "water")));
+    let error = parsed(&["ts", "--rsk", "a.rsk", "--force", "--gbsa", "water"]).unwrap_err();
+    assert!(error.contains("XYZ input"), "{error}");
 }
 
 #[cfg(feature = "xtb")]
@@ -2051,6 +2146,77 @@ async fn ts_without_xtb_reports_unavailability() {
             "reshiki: TS calculations are not included in this build\n"
         );
     }
+}
+
+#[test]
+fn scheme_uses_the_drawing_level_and_requires_explicit_map_consent() {
+    let base = ["scheme", "a.rsk", "-o", "profile.rsk"];
+    let Command::Scheme(defaults) = parsed(&base).unwrap() else {
+        panic!()
+    };
+    assert!(defaults.arrows.is_empty());
+    assert!(!defaults.accept_proposed && !defaults.force && !defaults.energies_only);
+    assert_eq!(
+        (defaults.level.method, defaults.level.solvent),
+        (None, None)
+    );
+    assert_eq!((defaults.threads, defaults.images), (1, 15));
+    let Command::Scheme(selected) = parsed(&[
+        "scheme",
+        "--arrows",
+        "19, 20",
+        "a.rsk",
+        "-o",
+        "profile.rsk",
+        "--force",
+        "--method",
+        "gxtb",
+        "--solvent",
+        "gas",
+        "--unit",
+        "kJ/mol",
+        "--free-energy",
+        "--images",
+        "17",
+        "--threads",
+        "3",
+        "--accept-proposed",
+    ])
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(selected.arrows, [19, 20]);
+    assert!(selected.accept_proposed && selected.force && selected.free_energy);
+    assert_eq!(selected.level.method, Some(crate::qcdata::XtbMethod::GXtb));
+    assert_eq!(selected.level.solvent, Some(None));
+    assert_eq!(selected.level.unit.label(), "kJ/mol");
+    assert_eq!((selected.threads, selected.images), (3, 17));
+    for extra in [
+        &["--arrows", "19,0"][..],
+        &["--arrows", "1,"],
+        &["--arrows", "a"],
+        &["--arrows", "1", "--arrows", "2"],
+        &["--images", "9"],
+        &["--threads", "0"],
+        &["--threads", "65"],
+        &["--unit", "J"],
+        &["--energies-only", "--images", "17"],
+        &["--arrows", "19,19"],
+    ] {
+        assert!(parsed(&[&base[..], extra].concat()).is_err(), "{extra:?}");
+    }
+    assert!(parsed(&["scheme", "a.rsk", "--force"]).is_err());
+    assert!(parsed(&["scheme", "a.sdf", "-o", "b.rsk"]).is_err());
+    assert!(parsed(&["scheme", "a.rsk", "-o", "b.json"]).is_err());
+}
+
+#[cfg(not(feature = "xtb"))]
+#[tokio::test]
+async fn scheme_without_xtb_reports_unavailability() {
+    let (code, out, err) = call(&["scheme", "unread.rsk", "-o", "result.rsk"]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert_eq!(err, "reshiki: xTB is not included in this build\n");
 }
 
 #[cfg(feature = "xtb")]
@@ -2286,6 +2452,20 @@ async fn read_output_prints_the_labelled_tool_value_and_selected_job_errors() {
 }
 
 #[tokio::test]
+async fn read_output_returns_turbomole_geometry_and_reports_the_assumed_charge() {
+    let (code, out, err) = call(&["read-output", "tests/fixtures/qc/reshiki/water.coord"]).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    assert!(
+        err.contains("neutral charge and the lowest spin state"),
+        "{err}"
+    );
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["value"]["format"], "Turbomole coord");
+    assert_eq!(result["value"]["jobs"][0]["atoms"], 3);
+    assert_eq!(result["value"]["job"]["kind"], "geometry");
+}
+
+#[tokio::test]
 async fn read_output_bounds_file_bytes() {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("large.out");
@@ -2318,9 +2498,9 @@ async fn read_output_accepts_a_gaussian_log_with_a_non_utf8_byte() {
 }
 
 #[test]
-fn the_format_sets_are_the_ops_enums() {
+fn the_cli_adds_native_output_to_the_ops_export_formats() {
     assert_eq!(input_formats(), IMPORT_FORMATS);
-    assert_eq!(output_formats(), EXPORT_FORMATS);
+    assert_eq!(output_formats(), [EXPORT_FORMATS, &["rsk"]].concat());
     assert_eq!(render_formats(), ["png", "svg"]);
 }
 
@@ -3128,6 +3308,7 @@ async fn name_boughton_option_controls_the_generated_name_and_status() {
 #[test]
 fn render_command_lines_parse() {
     let render = |source: Source, from: &str, to: &str, output: Output| Render {
+        editable: true,
         input: Input {
             source,
             format: from.into(),
@@ -3407,6 +3588,7 @@ fn compose_command_lines_parse() {
     assert_eq!(
         parsed(&["compose", "p.json", "-o", "s.svg"]),
         Ok(Command::Compose(Compose {
+            editable: true,
             proposal: Some("p.json".into()),
             export: export("svg", Output::File("s.svg".into())),
         }))
@@ -3422,6 +3604,7 @@ fn compose_command_lines_parse() {
             "--receipt"
         ]),
         Ok(Command::Compose(Compose {
+            editable: true,
             proposal: None,
             export: Export {
                 pages: true,
@@ -3432,10 +3615,11 @@ fn compose_command_lines_parse() {
         }))
     );
     assert_eq!(
-        parsed(&["compose", "p.json", "--to", "smiles"]),
+        parsed(&["compose", "p.json", "--to", "svg", "--no-editable-drawing"]),
         Ok(Command::Compose(Compose {
+            editable: false,
             proposal: Some("p.json".into()),
-            export: export("smiles", Output::Stdout),
+            export: export("svg", Output::Stdout),
         }))
     );
 }
@@ -3445,7 +3629,7 @@ async fn usage_errors_exit_2_before_any_work() {
     let unsupported = |format: &str| {
         format!(
             "unsupported output format `{format}`; supported: {}",
-            EXPORT_FORMATS.join(", ")
+            output_formats().join(", ")
         )
     };
     let unsupported_render =
@@ -3458,10 +3642,13 @@ async fn usage_errors_exit_2_before_any_work() {
         (&["tools", "x"], "tools takes no arguments".into()),
         (&["tools", "--json"], "tools takes no arguments".into()),
         (&["tools", "tools"], "tools takes no arguments".into()),
-        (&["schema"], "schema needs a name: proposal".into()),
+        (
+            &["schema"],
+            "schema needs a name: proposal or mechanism".into(),
+        ),
         (
             &["schema", "x"],
-            "unknown schema `x`; supported: proposal".into(),
+            "unknown schema `x`; supported: proposal, mechanism".into(),
         ),
         (
             &["schema", "proposal", "x"],
@@ -3486,11 +3673,11 @@ async fn usage_errors_exit_2_before_any_work() {
         ),
         (
             &["help", "--json", "x"],
-            "unknown command `x`; run `reshiki --cli help`".into(),
+            format!("unknown command `x`; run `{PROGRAM} --cli help`"),
         ),
         (
             &["help", "--to"],
-            "unknown command `--to`; run `reshiki --cli help`".into(),
+            format!("unknown command `--to`; run `{PROGRAM} --cli help`"),
         ),
         (
             &["help", "--", "convert"],
@@ -3561,7 +3748,7 @@ async fn usage_errors_exit_2_before_any_work() {
             "-o needs a file name".into(),
         ),
         (&["convert", "a.mol", "--to", "xyz"], unsupported("xyz")),
-        (&["convert", "a.mol", "-o", "b.rsk"], unsupported("rsk")),
+        (&["convert", "a.mol", "-o", "b.zip"], unsupported("zip")),
         (&["convert", "a.mol", "-o", "b.emf"], unsupported("emf")),
         (&["convert", "a.mol", "--to", "name"], unsupported("name")),
         (
@@ -3824,7 +4011,7 @@ async fn usage_errors_exit_2_before_any_work() {
             &["compose", "p.json"],
             "writing to standard output needs --to FORMAT".into(),
         ),
-        (&["compose", "p.json", "-o", "s.rsk"], unsupported("rsk")),
+        (&["compose", "p.json", "-o", "s.zip"], unsupported("zip")),
         (
             &["compose", "p.json", "--pages", "--to", "svg"],
             "--pages is valid only with pdf output".into(),
@@ -4066,6 +4253,7 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         "render",
         include_str!("../../tests/fixtures/cli-help/render.txt"),
     ),
+    #[cfg(not(feature = "desktop-lite"))]
     (
         "render-orbital",
         include_str!("../../tests/fixtures/cli-help/render-orbital.txt"),
@@ -4077,6 +4265,10 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     (
         "analyze",
         include_str!("../../tests/fixtures/cli-help/analyze.txt"),
+    ),
+    (
+        "reactions",
+        include_str!("../../tests/fixtures/cli-help/reactions.txt"),
     ),
     (
         "predict-nmr",
@@ -4109,6 +4301,11 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),
     #[cfg(feature = "xtb")]
     (
+        "scheme",
+        include_str!("../../tests/fixtures/cli-help/scheme.txt"),
+    ),
+    #[cfg(feature = "xtb")]
+    (
         "path-orbitals",
         include_str!("../../tests/fixtures/cli-help/path-orbitals.txt"),
     ),
@@ -4128,6 +4325,7 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         "schema",
         include_str!("../../tests/fixtures/cli-help/schema.txt"),
     ),
+    #[cfg(not(feature = "desktop-lite"))]
     (
         "skill",
         include_str!("../../tests/fixtures/cli-help/skill.txt"),
@@ -4136,7 +4334,16 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
 
 fn assert_help_golden(actual: &str, golden: &str, case: &str) {
     // The goldens use LF; normalize a CRLF checkout without changing CLI output.
-    assert_eq!(actual, golden.replace("\r\n", "\n"), "{case}");
+    let mut golden = golden.replace("\r\n", "\n");
+    if cfg!(feature = "desktop-lite") {
+        golden = golden
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("  skill "))
+            .collect::<String>()
+            .replace("reshiki --mcp", "full ReShiki's --mcp")
+            .replace("reshiki --cli", "reshiki-lite --cli");
+    }
+    assert_eq!(actual, golden, "{case}");
 }
 
 #[test]
@@ -4566,7 +4773,7 @@ fn export_input_rejects_invalid_options_before_reading() {
         ),
         (
             &["--job", "invalid"],
-            "Unknown --job. See reshiki --cli help export-input.",
+            &format!("Unknown --job. See {PROGRAM} --cli help export-input."),
         ),
         (&["--template", "0"], "--template must be from 1 to 3"),
         (&["--template", "4"], "--template must be from 1 to 3"),
@@ -5544,8 +5751,11 @@ fn path_orbitals_parses_its_outputs_and_views() {
         parsed(&["path-orbitals", "--from", "da"]),
         Ok(Command::PathOrbitals(PathOrbitals {
             from: "da".into(),
+            result: None,
+            place_arrows: None,
             json: None,
             svg: None,
+            png: None,
             view: None,
             light: false,
             coefficients: false,
@@ -5555,20 +5765,29 @@ fn path_orbitals_parses_its_outputs_and_views() {
         parsed(&[
             "path-orbitals",
             "--from",
-            "da",
+            "da.rsk",
+            "--result",
+            "0",
+            "--place-arrows",
+            "arrows.rsk",
             "--json",
             "o.json",
             "--svg",
             "o.svg",
+            "--png",
+            "o.png",
             "--diagram",
             "symmetry",
             "--light",
             "--coefficients",
         ]),
         Ok(Command::PathOrbitals(PathOrbitals {
-            from: "da".into(),
+            from: "da.rsk".into(),
+            result: Some(0),
+            place_arrows: Some("arrows.rsk".into()),
             json: Some("o.json".into()),
             svg: Some("o.svg".into()),
+            png: Some("o.png".into()),
             view: Some(View::Symmetry),
             light: true,
             coefficients: true,
@@ -5577,7 +5796,11 @@ fn path_orbitals_parses_its_outputs_and_views() {
     for (tokens, error) in [
         (
             &["path-orbitals"][..],
-            "path-orbitals needs --from DIR, a ts --out-dir",
+            "path-orbitals needs --from DIR or FILE.rsk",
+        ),
+        (
+            &["path-orbitals", "--from", "da", "--png", "-"],
+            "--png needs a file or directory path",
         ),
         (
             &["path-orbitals", "--from", "da", "--diagram", "mo"],
@@ -5589,7 +5812,7 @@ fn path_orbitals_parses_its_outputs_and_views() {
         ),
         (
             &["path-orbitals", "da"],
-            "path-orbitals takes no positional input; use --from DIR",
+            "path-orbitals takes no positional input; use --from DIR or FILE.rsk",
         ),
     ] {
         assert_eq!(parsed(tokens), Err(error.into()), "{tokens:?}");
@@ -5697,3 +5920,6 @@ async fn smarts_conversion_preserves_query_text_and_refuses_molecular_output() {
     assert_eq!(code, SUCCESS, "{err}");
     assert_eq!(crate::smarts::read(&out).unwrap().atoms.len(), 4);
 }
+
+mod pictures;
+mod reactions;

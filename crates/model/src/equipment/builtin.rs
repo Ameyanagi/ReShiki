@@ -4,7 +4,7 @@ use super::format::{Category, Clip, Definition, Gender, Joint, PlugFamily, parse
 use serde::Deserialize;
 use std::{
     collections::HashMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 struct Source {
@@ -82,7 +82,7 @@ pub(super) fn adapter_paths(
     INDEX
         .get_or_init(|| {
             let mut index = Index::new();
-            for source in FILES {
+            for source in FILES.iter() {
                 let Some(header) = source.header() else {
                     continue;
                 };
@@ -121,314 +121,31 @@ pub(super) fn clip(size: &str) -> Option<Arc<Definition>> {
     })
 }
 
-macro_rules! piece_files {
-    ($($name:literal),* $(,)?) => {{
-        // OnceLock needs explicit static storage: an interior-mutable array
-        // cannot be borrowed through const temporary promotion.
-        static SOURCES: [Source; [$($name),*].len()] = [$(Source {
-            id: concat!("reshiki/", $name),
-            text: include_str!(concat!("../../../../assets/pieces/", $name, ".reshiki-piece")),
-            definition: OnceLock::new(), header: OnceLock::new(),
-        }),*];
-        &SOURCES
-    }};
-}
+// The manifest fixes catalogue and adapter precedence. Share the text, but
+// keep header and full definition parsing lazy for each individual piece.
+static FILES: LazyLock<Vec<Source>> = LazyLock::new(|| {
+    #[cfg(feature = "compressed-assets")]
+    static TEXT: LazyLock<Box<str>> = LazyLock::new(|| {
+        let packed = include_bytes!(concat!(env!("OUT_DIR"), "/pieces.deflate"));
+        let bytes = miniz_oxide::inflate::decompress_to_vec(packed).unwrap_or_default();
+        String::from_utf8(bytes)
+            .unwrap_or_default()
+            .into_boxed_str()
+    });
+    #[cfg(not(feature = "compressed-assets"))]
+    static TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/pieces"));
 
-static FILES: &[Source] = piece_files![
-    "rbf-50-15",
-    "rbf-100-15",
-    "rbf-100-29",
-    "rbf-300-29",
-    "rbf-500-29",
-    "schlenk-flask-100-15",
-    "schlenk-tube-15",
-    "jy-storage-flask-100",
-    "jy-schlenk-tube",
-    "liebig-15",
-    "liebig-29",
-    "stopper-15",
-    "stopper-29",
-    "septum-15",
-    "septum-29",
-    "septum-hose-7",
-    "balloon",
-    "red-29-15",
-    "exp-15-29",
-    "thermometer-adapter-15",
-    "thermometer",
-    "komagome-pipette-1",
-    "komagome-pipette-2",
-    "komagome-pipette-3",
-    "komagome-pipette-5",
-    "komagome-pipette-10",
-    "pasteur-pipette-short",
-    "pasteur-pipette-long",
-    "volumetric-pipette-1",
-    "volumetric-pipette-2",
-    "volumetric-pipette-5",
-    "volumetric-pipette-10",
-    "volumetric-pipette-25",
-    "electric-pipette-controller",
-    "safety-pipette-filler",
-    "graduated-pipette-intermediate-1",
-    "graduated-pipette-intermediate-2",
-    "graduated-pipette-intermediate-5",
-    "graduated-pipette-intermediate-10",
-    "graduated-pipette-tip-1",
-    "graduated-pipette-tip-2",
-    "graduated-pipette-tip-5",
-    "graduated-pipette-tip-10",
-    "cow-15",
-    "hose-7",
-    "hose-9",
-    "hose-1-4",
-    "hose-1-2",
-    "stand",
-    "clamp-3finger",
-    "ring",
-    "keck-clip-15",
-    "keck-clip-29",
-    "rbf-300-15",
-    "rbf2-300-29",
-    "rbf2-300-15",
-    "rbf3-300-29",
-    "rbf3-300-15",
-    "pear-29",
-    "pear-15",
-    "schlenk-flask-100-29",
-    "schlenk-tube-29",
-    "schlenk-tube-29-left",
-    "schlenk-tube-15-left",
-    "schlenk-tube-straight-15",
-    "schlenk-tube-straight-15-left",
-    "schlenk-tube-straight-29",
-    "schlenk-tube-straight-29-left",
-    "stopcock-three-way-hose",
-    "stopcock-three-way-15",
-    "stopcock-three-way-29",
-    "jy-storage-flask-25",
-    "jy-storage-flask-25-rising",
-    "jy-storage-flask-25-cone",
-    "jy-storage-flask-25-cone-rising",
-    "jy-storage-flask-50",
-    "jy-storage-flask-50-rising",
-    "jy-storage-flask-50-cone",
-    "jy-storage-flask-50-cone-rising",
-    "jy-storage-flask-100-rising",
-    "jy-storage-flask-100-cone",
-    "jy-storage-flask-100-cone-rising",
-    "jy-storage-flask-250",
-    "jy-storage-flask-250-rising",
-    "jy-storage-flask-250-cone",
-    "jy-storage-flask-250-cone-rising",
-    "jy-schlenk-tube-rising",
-    "jy-schlenk-tube-cone",
-    "jy-schlenk-tube-cone-rising",
-    "jy-schlenk-tube-small",
-    "jy-schlenk-tube-small-rising",
-    "jy-schlenk-tube-small-cone",
-    "jy-schlenk-tube-small-cone-rising",
-    "filter-flask",
-    "erlenmeyer",
-    "beaker",
-    "graduated-cylinder-10",
-    "graduated-cylinder-25",
-    "graduated-cylinder-50",
-    "graduated-cylinder-100",
-    "graduated-cylinder-250",
-    "volumetric-flask-25",
-    "volumetric-flask-50",
-    "volumetric-flask-100",
-    "volumetric-flask-250",
-    "volumetric-flask-500",
-    "volumetric-flask-1000",
-    "test-tube",
-    "allihn-29",
-    "allihn-15",
-    "dimroth-29",
-    "dimroth-15",
-    "still-head-29",
-    "still-head-29-socket-arm",
-    "still-head-15",
-    "still-head-15-socket-arm",
-    "bend-120-15",
-    "bend-120-29",
-    "drip-adapter-15",
-    "drip-adapter-29",
-    "claisen-adapter-29",
-    "claisen-adapter-15",
-    "claisen-head-29",
-    "claisen-head-15",
-    "short-path-15",
-    "vigreux-29",
-    "vigreux-15",
-    "fractionating-29",
-    "fractionating-15",
-    "thermometer-adapter-29",
-    "vacuum-adapter-29",
-    "vacuum-adapter-15",
-    "kugelrohr-bulb-10",
-    "kugelrohr-bulb-15",
-    "kugelrohr-flask-10",
-    "kugelrohr-flask-15",
-    "kugelrohr-oven",
-    "kugelrohr-drive-10",
-    "kugelrohr-drive-15",
-    "red-29-10",
-    "red-15-10",
-    "exp-10-29",
-    "exp-10-15",
-    "dropping-funnel-15",
-    "dropping-funnel-29",
-    "burette-10-glass",
-    "burette-10-ptfe",
-    "burette-25-glass",
-    "burette-25-ptfe",
-    "burette-50-glass",
-    "burette-50-ptfe",
-    "stopper-10",
-    "drying-tube-15",
-    "gas-inlet-15",
-    "gas-inlet-29",
-    "bubbler",
-    "cold-trap",
-    "kiriyama-21-stem",
-    "kiriyama-21-joint",
-    "kiriyama-40-stem",
-    "kiriyama-40-joint",
-    "kiriyama-60-stem",
-    "kiriyama-60-joint",
-    "kiriyama-95-stem",
-    "kiriyama-95-joint",
-    "kiriyama-flask-100",
-    "kiriyama-flask-250",
-    "kiriyama-flask-500",
-    "rubber-stopper",
-    "buchner",
-    "rubber-adapter",
-    "sep-funnel-15",
-    "sep-funnel-29",
-    "nmr-tube",
-    "jy-nmr-tube",
-    "jy-nmr-evacuation-manifold",
-    "chrom-column",
-    "stir-bar",
-    "oil-bath",
-    "heating-mantle",
-    "hotplate",
-    "dewar",
-    "weighing-bottle-squat-20",
-    "weighing-bottle-tall-40",
-    "glass-sample-vial-4",
-    "glass-sample-vial-20",
-    "pycnometer-25",
-    "pycnometer-50",
-    "mass-flow-controller",
-    "tube-furnace-32",
-    "tube-furnace-vertical-32",
-    "tube-furnace-body-32",
-    "quartz-work-tube-600-32",
-    "quartz-work-tube-500-15",
-    "quartz-work-tube-500-20",
-    "work-tube-end-seal-32",
-    "work-tube-end-seal-compression-15-1-4",
-    "work-tube-end-seal-compression-15-1-8",
-    "work-tube-end-seal-compression-20-1-4",
-    "work-tube-end-seal-compression-20-1-8",
-    "work-tube-end-seal-compression-32-1-4",
-    "work-tube-end-seal-compression-32-1-8",
-    "work-tube-gas-port-adapter-1-4",
-    "compression-tube-60-1-4",
-    "compression-tube-120-1-4",
-    "compression-tube-bend-90-1-4",
-    "compression-union-1-4",
-    "compression-elbow-1-4",
-    "compression-tee-1-4",
-    "compression-cap-1-4",
-    "compression-bulkhead-union-1-4",
-    "compression-bulkhead-union-bored-through-1-4",
-    "compression-tube-60-1-16",
-    "compression-tube-120-1-16",
-    "compression-tube-bend-90-1-16",
-    "compression-union-1-16",
-    "compression-elbow-1-16",
-    "compression-tee-1-16",
-    "compression-cap-1-16",
-    "compression-bulkhead-union-1-16",
-    "compression-bulkhead-union-bored-through-1-16",
-    "compression-tube-60-1-8",
-    "compression-tube-120-1-8",
-    "compression-tube-bend-90-1-8",
-    "compression-union-1-8",
-    "compression-elbow-1-8",
-    "compression-tee-1-8",
-    "compression-cap-1-8",
-    "compression-bulkhead-union-1-8",
-    "compression-bulkhead-union-bored-through-1-8",
-    "compression-tube-60-3-8",
-    "compression-tube-120-3-8",
-    "compression-tube-120-1-2",
-    "compression-tube-bend-90-3-8",
-    "compression-union-3-8",
-    "compression-elbow-3-8",
-    "compression-tee-3-8",
-    "compression-cap-3-8",
-    "compression-bulkhead-union-3-8",
-    "compression-bulkhead-union-bored-through-3-8",
-    "compression-tube-60-6-mm",
-    "compression-tube-120-6-mm",
-    "compression-tube-bend-90-6-mm",
-    "compression-union-6-mm",
-    "compression-elbow-6-mm",
-    "compression-tee-6-mm",
-    "compression-union-cross-1-8",
-    "compression-union-cross-1-4",
-    "compression-union-cross-3-8",
-    "compression-union-cross-6-mm",
-    "compression-union-cross-1-2",
-    "compression-cap-6-mm",
-    "compression-bulkhead-union-6-mm",
-    "compression-bulkhead-union-bored-through-6-mm",
-    "compression-reducing-union-1-8-1-16",
-    "compression-reducing-union-1-4-1-8",
-    "compression-reducing-union-3-8-1-4",
-    "compression-reducing-union-6-mm-1-4",
-    "compression-reducer-1-16-1-8",
-    "compression-reducer-1-8-1-16",
-    "compression-reducer-1-8-1-4",
-    "compression-reducer-1-4-1-8",
-    "compression-reducer-1-4-3-8",
-    "compression-reducer-3-8-1-4",
-    "compression-reducer-1-4-1-2",
-    "compression-reducer-3-8-1-2",
-    "gas-ball-valve-1-8",
-    "gas-ball-valve-1-4",
-    "gas-needle-valve-1-8",
-    "gas-needle-valve-1-4",
-    "gas-bellows-shutoff-valve-1-4",
-    "gas-bellows-shutoff-valve-3-8",
-    "gas-bellows-shutoff-valve-1-2",
-    "gas-check-valve-1-8",
-    "gas-check-valve-1-4",
-    "gas-safety-relief-1-4-npt",
-    "gas-pressure-reducing-regulator-1-4-npt",
-    "gas-back-pressure-regulator-1-4-npt",
-    "flexible-metal-hose-fm-1-4",
-    "gas-pressure-gauge-1-4-npt",
-    "gas-pressure-transducer-1-4-npt",
-    "gas-sample-cylinder-150-1-4-npt",
-    "gas-sample-cylinder-300-1-4-npt",
-    "gas-sample-cylinder-150-single-end-1-4-npt",
-    "gas-sample-cylinder-300-single-end-1-4-npt",
-    "gas-gauge-tee-1-4",
-    "gas-compression-npt-adapter-1-8",
-    "gas-compression-npt-adapter-1-4",
-    "gas-compression-npt-adapter-1-4-to-1-8",
-    "gas-hose-connector-1-4",
-    "gas-hose-connector-1-2",
-    "keck-clip-10",
-    "boss-head",
-];
+    include_str!("builtin.txt")
+        .lines()
+        .zip(TEXT.split_terminator('\0'))
+        .map(|(id, text)| Source {
+            id,
+            text,
+            definition: OnceLock::new(),
+            header: OnceLock::new(),
+        })
+        .collect()
+});
 
 /// Every built-in piece, in catalogue order. A file that fails its own check
 /// is a build error caught by the tests, so it is left out here.
@@ -542,7 +259,7 @@ mod tests {
 
     #[test]
     fn lightweight_headers_match_checked_catalogue_interfaces() {
-        for source in super::FILES {
+        for source in super::FILES.iter() {
             let definition = source.definition().unwrap();
             let header = source.header().unwrap();
             assert_eq!(header.category, definition.category);
@@ -578,6 +295,10 @@ mod tests {
 
     #[test]
     fn every_built_in_piece_passes_its_check() {
+        assert_eq!(
+            super::FILES.len(),
+            include_str!("builtin.txt").lines().count()
+        );
         let mut ids = std::collections::HashSet::new();
         for (i, source) in super::FILES.iter().enumerate() {
             let definition =
@@ -590,6 +311,21 @@ mod tests {
             );
         }
         assert_eq!(super::catalogue().len(), super::FILES.len());
+    }
+
+    #[cfg(feature = "compressed-assets")]
+    #[test]
+    fn packed_catalogue_preserves_every_source_byte() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/pieces");
+        let mut size = 0;
+        for source in super::FILES.iter() {
+            let name = source.id.strip_prefix("reshiki/").unwrap();
+            let path = root.join(format!("{name}.reshiki-piece"));
+            let bytes = std::fs::read(path).unwrap();
+            assert!(source.text.as_bytes() == bytes, "{name}");
+            size += bytes.len();
+        }
+        assert!(include_bytes!(concat!(env!("OUT_DIR"), "/pieces.deflate")).len() * 4 < size);
     }
 
     #[test]

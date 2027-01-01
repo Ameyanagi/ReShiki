@@ -1,11 +1,33 @@
-# Set up Codex for the assistant
+# Set up the assistant
 
 > **Which one do I need?**
 >
-> - [Draw with the assistant](assistant.md): ReShiki asks Codex for drawings inside the app.
-> - [Connect AI agents](https://reshiki.com/guide/agents/): an agent you already use (Claude Code, Claude Desktop, Codex) drives ReShiki without opening it.
+> - [Draw with the assistant](assistant.md) to request editable drawings inside ReShiki.
+> - [Connect AI agents](https://reshiki.com/guide/agents/) to drive ReShiki from Claude Code, Claude Desktop or Codex without opening it.
 
-**Codex is optional.** Drawing, chemistry checks, imports, and exports work without it. Install Codex only if you want ReShiki's assistant to turn instructions or reference images into editable drawings, or help improve a layout.
+The desktop assistant offers two providers under **Settings → Assistant**. [Codex](#why-reshiki-uses-codex) is the default and supports text, reference images and layout review. [Local server](#use-a-local-server) lets a model you run on this computer propose new molecules and reactions from text. Ordinary drawing, chemistry checks, imports and exports work without either provider.
+
+## Use a local server
+
+1. Start an OpenAI-compatible server on this computer and load a model. The server needs to accept requests without an API key and support Chat Completions with structured JSON output. You can skip the Codex installation and sign-in steps below.
+2. In **Settings → Assistant → Provider**, choose **Local server**. Enter the HTTP base URL in **Server address**, such as `http://127.0.0.1:1234/v1` or `http://[::1]:1234/v1`. Match the port to your server. Use a numeric loopback address. Hostnames including `localhost`, LAN addresses, HTTPS, credentials, query strings and fragments are rejected.
+3. Click **Test connection**. ReShiki reads `GET /v1/models` without sending a prompt. Wait for **Connected to local server**. You need a successful test before **Send** becomes available, including after restarting ReShiki or changing the address.
+4. Choose a **Model** or leave **Server default** to use the first model listed by the server. ReShiki saves the provider, address and model choice. Your Codex model choice is separate.
+5. Open **Assistant**, type “Draw ethanol” and click **Send**. Check for three heavy atoms joined by two single bonds in the order C–C–O. Choose **Insert** to add the editable draft below existing content, or **Discard**. You can undo an insertion in one step.
+
+Local drafts always wait for **Insert**. The model cannot inspect the canvas, replace a selection, read images or run a visual review. ReShiki checks and renders the proposed structures using your drawing settings. Check the chemistry yourself before inserting.
+
+### What the local server receives
+
+ReShiki refreshes the model list on each request, then sends your prompt to `POST /v1/chat/completions` with the model ID, drawing instructions and a JSON schema. Follow-ups include recent text from this conversation. The canvas, selection, images and structured draft stay in ReShiki. Changing providers or editing the active server address clears the chat, unsent text and pending draft.
+
+ReShiki connects directly to the loopback address without a proxy or redirects. It never retries a local request through Codex. Check your server’s own logging and forwarding settings before sending sensitive text.
+
+### Troubleshoot a local server
+
+- **Connection failed or no models listed.** Check that the server is running, the port is correct and a model is loaded. Enter the base URL ending in `/v1`, omitting `/models` and `/chat/completions`. Click **Test connection** again.
+- **The selected model disappeared.** Click **● Local** in the Assistant footer to refresh the list. Select an available model or **Server default**.
+- **The connection works but generation fails.** The test checks the model list only. Check that the server and model support `response_format` with `type: "json_schema"` and return a JSON proposal in the message content. ReShiki allows 15 seconds for the model list and five minutes for a completion. Each response is limited to 2 MiB.
 
 ## Why ReShiki uses Codex
 
@@ -83,7 +105,7 @@ Codex supports account sign-in through ChatGPT and API-key authentication. Avail
 
 ## 3. Connect in ReShiki
 
-1. Open or restart ReShiki after installing Codex.
+1. Open or restart ReShiki after installing Codex. Check that **Settings → Assistant → Provider** is set to **Codex**.
 2. Click **Assistant** (the sparkles beside **Settings**). It attempts to connect automatically.
 3. If **Connect Codex** remains in the footer, click it after signing in.
 4. A connected footer shows a filled dot and **Codex**, and the model menu shows the catalog returned by Codex. A listed model does not guarantee account access; sending a request checks access for that model. Clicking **Codex** refreshes the connection and model list.
@@ -95,6 +117,8 @@ This example uses a simulated connection to show the controls. **GPT-6.2 Sol** i
 
 ## What happens when you send a request
 
+With **Codex** selected, each drawing request follows these steps.
+
 1. ReShiki sends your request, conversation context, relevant drawing data, and any attached source image through Codex to the model. This needs internet access.
 2. The model requests ReShiki's drawing operations. The local engine creates editable atoms, bonds, labels, and other objects, and checks and renders the proposal.
 3. A separate model review receives the rendered drawing and source image to inspect the result and request bounded corrections.
@@ -103,6 +127,8 @@ This example uses a simulated connection to show the controls. **GPT-6.2 Sol** i
 ReShiki starts this Codex session with a read-only sandbox and disables shell execution, web search, external apps, and additional agents. Its tools are limited to the drawing workflow. This does **not** make the assistant offline: prompts and images are still sent for model processing. Ordinary drawing and chemistry checks remain local. Review can make additional model requests, so a request's usage includes more than its final reply. Conversation history and unapplied drafts are session-local; save applied drawings as `.rsk` files.
 
 ## If it does not connect
+
+For **Local server**, see [Troubleshoot a local server](#troubleshoot-a-local-server). The checks below apply to **Codex**.
 
 | Symptom                            | What to check                                                                                                                                                                             |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -121,7 +147,7 @@ On macOS, the app executable is normally `/Applications/ReShiki.app/Contents/Mac
 
 ## Guided first-use image exercise
 
-The Assistant panel identifies **Install Codex**, **Sign in to Codex**,
+With **Codex** selected, the Assistant panel identifies **Install Codex**, **Sign in to Codex**,
 **Connection needs attention**, **Checking Codex…**, and **Ready to try an image**.
 The check starts the local app server and reads its saved sign-in and model
 catalog; it does not send an inference request. A listed model is not proof of

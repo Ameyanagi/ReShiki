@@ -138,6 +138,88 @@ const AMMONIUM_HYDROGENS: &str = "\
     H 10.59 -0.59 -0.59\n";
 
 #[test]
+fn adding_a_crown_drawing_to_an_xyz_frame_keeps_the_original_geometry() {
+    // 12-crown-4 embedded with RDKit (seed 370) and relaxed with MMFF.
+    // XYZ needs all 16 hydrogens to infer single C–C bonds.
+    let xyz = b"28
+12-crown-4
+C -1.25567 -1.64793 -0.26708
+C -0.26976 -2.53091  0.50652
+O  0.73205 -1.74698  1.16628
+C  1.81463 -1.36987  0.31137
+C  2.39250 -0.02664  0.77141
+O  1.47112  1.05260  0.57914
+C  1.43035  1.54315 -0.76139
+C  0.16021  2.37042 -0.97112
+O -0.98475  1.51162 -1.06491
+C -1.69352  1.41065  0.17842
+C -2.67731  0.23707  0.12769
+O -2.09703 -0.95820  0.66070
+H -0.71640 -0.94561 -0.90559
+H -1.89773 -2.27342 -0.89587
+H  0.20859 -3.26251 -0.15447
+H -0.80482 -3.07786  1.28984
+H  2.58258 -2.14657  0.39006
+H  1.49112 -1.31596 -0.73179
+H  2.59662 -0.07077  1.84635
+H  3.33346  0.19358  0.25493
+H  2.31331  2.17117 -0.91944
+H  1.44652  0.71716 -1.47881
+H  0.23539  2.89303 -1.93009
+H  0.02622  3.11963 -0.18217
+H -2.25027  2.34544  0.30578
+H -1.00031  1.28594  1.01608
+H -3.06187  0.05453 -0.88209
+H -3.52523  0.46727  0.78092
+";
+    let mut file = reshiki::qcread::read("crown.xyz", xyz).unwrap();
+    let original: Vec<_> = file.jobs[0].steps[0]
+        .frame
+        .positions_angstrom
+        .iter()
+        .map(|p| p.map(|v| v as f32))
+        .collect();
+    let Prepared::Records(batch) = prepare_qc_drawing(file.clone(), 0, None, true).unwrap() else {
+        panic!("expected XYZ coordinates");
+    };
+    let drawing = &batch.drawings[0];
+    assert_eq!(drawing.models[0].display, reshiki::models3d::Display::Both);
+    assert_eq!(drawing.models[0].frame_positions(), original);
+    assert_eq!(drawing.bonds.len(), 28);
+    assert!(drawing.bonds.iter().all(|bond| bond.order == 1));
+    // Keeping the explicit hydrogens uses the CoordGen contour. The
+    // regular Native dodecagon would have six equal diameters.
+    let diameter = |i: usize| {
+        drawing.atoms[i]
+            .position
+            .distance(drawing.atoms[i + 6].position)
+    };
+    assert!((1..6).any(|i| (diameter(i) - diameter(0)).abs() > 1.));
+
+    // When a calculation output folds the H atoms into its model, the
+    // bare crown can be made symmetric without changing the saved frame.
+    file.format = reshiki::qcread::Format::OrcaOutput;
+    let Prepared::Calculation(batch) = prepare_qc_drawing(file, 0, None, true).unwrap() else {
+        panic!("expected a calculation output");
+    };
+    let drawing = &batch.drawings[0];
+    assert_eq!(drawing.models[0].frame_positions(), original);
+    assert_eq!(drawing.models[0].hydrogens.len(), 16);
+    assert_eq!(drawing.bonds.len(), 12);
+    // The new 2D layout has four equal bridges, each outside the oxygen square.
+    let p = |i: usize| drawing.atoms[i].position;
+    let center = p(2).lerp(p(8), 0.5);
+    let radius = center.distance(p(2));
+    for i in 0..12 {
+        if drawing.atoms[i].element == "O" {
+            assert!((center.distance(p(i)) - radius).abs() < 0.001);
+        } else {
+            assert!(center.distance(p(i)) > radius + 1.);
+        }
+    }
+}
+
+#[test]
 fn calculation_output_draws_the_wedge_from_2_butanol_geometry() {
     use reshiki::chemistry::document::{for_drawing, prepare};
     use reshiki::qcread::{self, Format};
@@ -488,9 +570,7 @@ fn native_open_names_results_and_counts_outdated_results_and_models() {
     outdated.atom_mut(atoms[1]).unwrap().charge = -1;
     assert_eq!(
         opened_results_status(path, &outdated).as_deref(),
-        Some(
-            "Opened water.rsk · 1 calculation result · 1 outdated 3D model · the drawing changed since"
-        )
+        Some("Opened water.rsk · 1 calculation result · 1 outdated 3D model · drawing changed")
     );
     attach(&mut doc, atoms[0]);
     assert_eq!(
@@ -507,13 +587,13 @@ fn native_open_names_results_and_counts_outdated_results_and_models() {
     )));
     assert_eq!(
         app.status,
-        "Opened water.rsk · 3 calculation results (2 outdated) · 1 outdated 3D model · the drawing changed since"
+        "Opened water.rsk · 3 calculation results (2 outdated) · 1 outdated 3D model · drawing changed"
     );
     doc.atom_mut(atoms[1]).unwrap().charge = -1;
     assert_eq!(
         opened_results_status(path, &doc).as_deref(),
         Some(
-            "Opened water.rsk · 3 calculation results (3 outdated) · 2 outdated 3D models · the drawing changed since"
+            "Opened water.rsk · 3 calculation results (3 outdated) · 2 outdated 3D models · drawing changed"
         )
     );
 }
@@ -540,7 +620,7 @@ fn native_open_reports_outdated_models_without_calculation_results() {
     )));
     assert_eq!(
         app.status,
-        "Opened x.rsk · 1 outdated 3D model · the drawing changed since"
+        "Opened x.rsk · 1 outdated 3D model · drawing changed"
     );
 }
 
@@ -1134,6 +1214,7 @@ fn an_sd_file_with_a_record_that_does_not_fit_opens_the_rest_and_says_so() {
         "Opened 2 of 3 structures · The rest don't fit · Charge ignored"
     );
     assert!(!app.error);
+    #[cfg(not(feature = "desktop-lite"))]
     assert_eq!(app.github.amber.as_deref(), Some(app.status.as_str()));
 }
 
@@ -1200,6 +1281,7 @@ fn the_first_save_of_a_chemdraw_file_names_what_keeping_the_format_loses() {
     ));
     let annotation = doc.next_id();
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: annotation,
         position: Point::new(40., -40.),
@@ -1473,15 +1555,12 @@ fn program_inputs_and_charge_notices_open_without_a_chooser() {
     let error = open("notes.log", "README.md").err().unwrap_or_default();
     assert!(error.contains("not a format ReShiki reads"), "{error}");
 
-    // Open the water Molden fixture under ORCA's double suffix in memory.
-    let Ok(Prepared::Calculation(batch)) =
-        open("water.molden.input", "cclib/molden5.7_water_mp2.molden")
+    // A result file asks first, under ORCA's double suffix too; see
+    // `molden_results_open_only_when_chosen`.
+    let Ok(Prepared::Frames(_)) = open("water.molden.input", "cclib/molden5.7_water_mp2.molden")
     else {
-        panic!("a .molden.input file opens as a drawing");
+        panic!("a .molden.input file with results asks first");
     };
-    assert_eq!(batch.drawings[0].atoms.len(), 1);
-    assert_eq!(batch.drawings[0].models[0].hydrogens.len(), 2);
-    assert!(batch.warnings[0].contains("results available"));
 
     // The anion radical's "-1 2" line: the drawing cannot say which atom carries them.
     let Ok(Prepared::Records(batch)) = open(
@@ -1492,8 +1571,9 @@ fn program_inputs_and_charge_notices_open_without_a_chooser() {
     };
     assert_eq!(
         batch.warnings[0],
-        "Geometry from the Gaussian input file · Not drawn: total charge -1, spin multiplicity 2"
+        "Geometry from the Gaussian input file · Kept, not drawn: total charge -1, spin multiplicity 2"
     );
+    assert_keeps_frame(&batch.drawings[0], -1, 2);
     // Charge only, spin only, and a single ion whose charge is drawn on its atom (in memory).
     let input = |charge_spin: &str, atoms: &str| {
         let text = format!("#p hf/sto-3g\n\nion\n\n{charge_spin}\n{atoms}\n\n");
@@ -1506,52 +1586,125 @@ fn program_inputs_and_charge_notices_open_without_a_chooser() {
         batch
     };
     let hydroxide = input("-1 1", "O 0 0 0\nH 0 0 0.96");
-    assert!(hydroxide.warnings[0].ends_with(" · Not drawn: total charge -1"));
+    assert!(hydroxide.warnings[0].ends_with(" · Kept, not drawn: total charge -1"));
+    assert_keeps_frame(&hydroxide.drawings[0], -1, 1);
     let oxygen = input("0 3", "O 0 0 0\nO 0 0 1.21");
-    assert!(oxygen.warnings[0].ends_with(" · Not drawn: spin multiplicity 3"));
+    assert!(oxygen.warnings[0].ends_with(" · Kept, not drawn: spin multiplicity 3"));
+    assert_keeps_frame(&oxygen.drawings[0], 0, 3);
     let chloride = input("-1 1", "Cl 0 0 0");
     assert_eq!(chloride.drawings[0].atoms[0].charge, -1);
     assert_eq!(
         chloride.warnings[0],
         "Geometry from the Gaussian input file"
     );
-    // A Molden file that records its charge says so too (water as H3O+ in memory).
+    assert_keeps_frame(&chloride.drawings[0], -1, 1);
+}
+
+/// One frame with this charge and spin, linked to the model with no result,
+/// before and after a save and reopen.
+fn assert_keeps_frame(doc: &Document, charge: i32, multiplicity: u32) {
+    let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    for doc in [doc, &reopened] {
+        let science = &doc.science;
+        assert!(science.results.is_empty(), "{science:?}");
+        let ([frame], [attachment]) = (science.frames.as_slice(), science.attachments.as_slice())
+        else {
+            panic!("one frame and one link: {science:?}");
+        };
+        assert_eq!(attachment.frame, frame.hash());
+        assert_eq!((frame.charge, frame.multiplicity), (charge, multiplicity));
+        assert_eq!(attachment.atoms, doc.models[0].frame_sources());
+    }
+}
+
+/// Answer the open file's import sheet: with or without its results.
+pub(in crate::app) async fn import_chosen(app: &mut App, results: bool) {
+    use crate::app::frames_import::Action;
+    use iced::futures::StreamExt;
+    assert!(
+        app.frames_import.is_some(),
+        "the file asks first: {}",
+        app.status
+    );
+    let _ = app.update(Message::FramesImport(Action::IncludeResults(results)));
+    let task = app.update(Message::FramesImport(Action::Import));
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action
+            && matches!(&message, Message::Tab(_, inner) if matches!(inner.as_ref(), Message::FilePrepared(_)))
+        {
+            let _ = app.update(message);
+            assert!(app.frames_import.is_none());
+            return;
+        }
+    }
+    panic!("the chosen file did not open");
+}
+
+#[tokio::test]
+async fn molden_results_open_only_when_chosen() {
     let water = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/qc/cclib/molden5.7_water_mp2.molden"
     ))
-    .unwrap()
-    .replacen("[Atoms]", "[Charge]\n1\n[Atoms]", 1);
-    let (_, opened) = runtime
-        .block_on(prepare_contents(
-            "ion.molden".into(),
-            Ok(water.into_bytes()),
-        ))
-        .unwrap();
-    let Ok(Prepared::Calculation(batch)) = opened else {
-        panic!("a Molden file opens as a drawing");
-    };
+    .unwrap();
+    let (mut app, _) = App::new();
+    // The water Molden fixture under ORCA's double suffix, in memory.
+    let opened =
+        prepare_contents("water.molden.input".into(), Ok(water.clone().into_bytes())).await;
+    let _ = app.update(Message::FilePrepared(opened));
+    import_chosen(&mut app, true).await;
+    assert!(!app.error, "{}", app.status);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.atoms.len(), 1);
+    assert_eq!(doc.models[0].hydrogens.len(), 2);
+    assert_eq!(doc.science.results.len(), 1);
     assert!(
-        batch.warnings[0].contains(" · Not drawn: total charge +1"),
-        "{:?}",
-        batch.warnings
+        app.status.contains("results below") || app.status.contains("results at the right"),
+        "{}",
+        app.status
     );
-    let science = &batch.drawings[0].science;
-    let frame = science.frame(&science.results[0].result.frame).unwrap();
-    assert_eq!((frame.charge, frame.multiplicity), (1, 2));
+
+    // A Molden file that records its charge keeps it either way (H3O+ in memory).
+    let ion = water.replacen("[Atoms]", "[Charge]\n1\n[Atoms]", 1);
+    for results in [false, true] {
+        let opened = prepare_contents("ion.molden".into(), Ok(ion.clone().into_bytes())).await;
+        let _ = app.update(Message::FilePrepared(opened));
+        import_chosen(&mut app, results).await;
+        assert!(!app.error, "{}", app.status);
+        assert!(
+            app.status.contains(" · Kept, not drawn: total charge +1"),
+            "{}",
+            app.status
+        );
+        let doc = &app.tab.doc;
+        assert_eq!(doc.science.results.len(), usize::from(results));
+        if results {
+            let science = &doc.science;
+            let frame = science.frame(&science.results[0].result.frame).unwrap();
+            assert_eq!((frame.charge, frame.multiplicity), (1, 2));
+        } else {
+            assert_keeps_frame(doc, 1, 2);
+        }
+    }
 }
 
 #[test]
 fn mismatched_calculation_opens_the_geometry_with_a_warning() {
     let molden = b"[Molden Format]\n[Atoms] Angs\nH 1 1 0 0 0\nH 2 1 0 0 0\n\
                    [MO]\nEne= -0.5\nSpin= Alpha\nOccup= 2\n";
-    let Prepared::Calculation(batch) = prepare_qc("overlap.molden".as_ref(), molden).unwrap()
-    else {
+    // Results open when chosen in the import sheet.
+    assert!(matches!(
+        prepare_qc("overlap.molden".as_ref(), molden),
+        Ok(Prepared::Frames(_))
+    ));
+    let file = reshiki::qcread::read("overlap.molden", molden).unwrap();
+    let Prepared::Calculation(batch) = prepare_qc_drawing(file, 0, None, true).unwrap() else {
         panic!("the geometry should still open");
     };
     let doc = &batch.drawings[0];
     assert_eq!(doc.models[0].atoms.len(), 1);
-    assert!(doc.science.is_empty());
+    assert!(doc.science.results.is_empty());
     assert!(batch.warnings[0].contains("Results could not be attached"));
     assert!(batch.warnings[0].contains("Check the source geometry"));
 }
@@ -1564,7 +1717,8 @@ async fn molden_atoms_only_reports_no_calculated_results() {
     let _ = app.update(Message::FilePrepared(opened));
     assert!(!app.error, "{}", app.status);
     assert_eq!(app.tab.doc.models[0].atoms.len(), 2);
-    assert!(app.tab.doc.science.is_empty());
+    // With nothing to choose it opens at once, keeping its geometry.
+    assert_keeps_frame(&app.tab.doc, 0, 1);
     assert!(app.xtb_inspector_palette().is_none());
     assert!(
         app.status.contains("The file has no calculated results."),
@@ -1579,7 +1733,7 @@ async fn molden_atoms_only_reports_no_calculated_results() {
 }
 
 #[tokio::test]
-async fn orca_molden_and_fchk_open_directly_with_their_results() {
+async fn orca_molden_and_fchk_open_their_results_when_chosen() {
     let (mut app, _) = App::new();
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/qc/cclib/");
     for (name, modes, has_shapes) in [
@@ -1593,6 +1747,7 @@ async fn orca_molden_and_fchk_open_directly_with_their_results() {
         let source = crate::app::frames_import::job_step(job).unwrap();
         let opened = read(path).await;
         let _ = app.update(Message::FilePrepared(opened));
+        import_chosen(&mut app, true).await;
         assert!(!app.error, "{name}: {}", app.status);
         let doc = &app.tab.doc;
         let [stored] = doc.science.results.as_slice() else {
@@ -1745,12 +1900,20 @@ async fn orca_output_opens_its_result_in_the_palette() {
     );
     let (mut app, _) = App::new();
     let _ = app.update(Message::FilePrepared(read(path.into()).await));
+    import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     let [stored] = app.tab.doc.science.results.as_slice() else {
         panic!("{}", app.status);
     };
     assert_eq!(stored.result.provenance.program, "ORCA");
     assert!(app.xtb_inspector_palette().is_some());
+
+    // Without its results the single point keeps just its geometry.
+    let _ = app.update(Message::FilePrepared(read(path.into()).await));
+    import_chosen(&mut app, false).await;
+    assert!(!app.error, "{}", app.status);
+    assert_keeps_frame(&app.tab.doc, 0, 1);
+    assert!(app.xtb_inspector_palette().is_none());
 }
 
 #[tokio::test]
@@ -1772,6 +1935,555 @@ async fn xyz_opens_without_calculation_results() {
     assert_eq!(app.tab.doc.models[0].atoms.len(), 2);
     assert!(app.tab.doc.science.is_empty());
     assert!(app.xtb_inspector_palette().is_none());
+}
+
+#[tokio::test]
+async fn importing_skips_failed_reads_in_place_while_open_still_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.mol");
+    let missing = dir.path().join("missing.mol");
+    let last = dir.path().join("last.rsk");
+    std::fs::write(&first, b"abcdef").unwrap();
+    std::fs::write(&last, b"zyx").unwrap();
+    let paths = vec![first.clone(), missing, last.clone()];
+    let error = read_paths(paths.clone(), |_| 3).await.unwrap_err();
+    assert!(error.contains("missing.mol"), "{error}");
+    let (files, skipped) = read_import_paths(paths, |_| 3).await.unwrap();
+    assert_eq!(skipped, vec![error]);
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].path, first);
+    assert_eq!(files[0].contents, b"abcd");
+    assert_eq!(files[1].path, last);
+    assert_eq!(files[1].contents, b"zyx");
+}
+
+#[test]
+fn emf_open_recovers_the_drawing_even_without_a_metafile_renderer() -> Result<(), String> {
+    let original = include_bytes!("../../../tests/fixtures/emf-import/controlled-spectrum.emf");
+    let mut drawing = Document::default();
+    drawing.add_atom("O", Point::default());
+    let drawing = drawing.current();
+    let bytes = reshiki::payload::embed(
+        "emf",
+        original.to_vec(),
+        &reshiki::payload::encode(&drawing)?,
+    )?;
+    let Prepared::Picture(doc, None) = prepare(std::path::Path::new("test.EMF"), bytes)? else {
+        panic!("expected the embedded drawing")
+    };
+    assert_eq!(*doc, drawing);
+    Ok(())
+}
+
+#[tokio::test]
+async fn turbomole_coord_opens_as_a_model_with_the_original_frame() {
+    let water = include_bytes!("../../../tests/fixtures/qc/reshiki/water.coord");
+    for name in ["coord", "water.coord", "water.TMOL"] {
+        let bytes = [b"\xef\xbb\xbf".as_slice(), water].concat();
+        let (_, opened) = prepare_contents(name.into(), Ok(bytes)).await.unwrap();
+        let Ok(Prepared::Records(batch)) = opened else {
+            panic!("expected a Turbomole geometry for {name}");
+        };
+        assert!(batch.warnings[0].contains("Turbomole coord"));
+        assert!(batch.warnings.iter().any(|w| w.contains("neutral charge")));
+        let doc = &batch.drawings[0];
+        assert_keeps_frame(doc, 0, 1);
+        let frame = &doc.science.frames[0];
+        assert_eq!(frame.numbers, [8, 1, 1]);
+        assert!((frame.positions_angstrom[1][0] - 0.757).abs() < 0.001);
+    }
+}
+
+#[test]
+fn shared_calculation_names_open_only_when_the_text_is_recognized() {
+    use std::path::Path;
+    for name in [
+        "job.in",
+        "scf.pw",
+        "scf.pwi",
+        "scf.PWO",
+        "OUTCAR",
+        "OUTCAR.1",
+        "vasprun.xml",
+        "vasprun_relax.xml",
+    ] {
+        let path = Path::new(name);
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        assert!(is_qc_file(path, &extension), "{name}");
+    }
+    // Names another reader owns keep it.
+    for (name, extension) in [
+        ("coord.xyz", "xyz"),
+        ("OUTCAR.xyz", "xyz"),
+        ("OUTCAR.sdf", "sdf"),
+        ("OUTCAR.smi", "smi"),
+        ("OUTCAR.smiles", "smiles"),
+        ("POSCAR", ""),
+        ("notes.xml", "xml"),
+    ] {
+        assert!(!is_qc_file(Path::new(name), extension), "{name}");
+    }
+    // An unrelated .in is refused as before, not read as a broken calculation.
+    let Err(error) = prepare(Path::new("Makefile.in"), b"all:\n\tcc main.c\n".to_vec()) else {
+        panic!("a Makefile.in is not a calculation");
+    };
+    assert_eq!(error, "Can't import .in");
+    let Err(error) = prepare(Path::new("map.coord"), b"10,20".to_vec()) else {
+        panic!("a coordinate pair is not a calculation");
+    };
+    assert_eq!(error, "Can't import .coord");
+}
+
+#[test]
+fn geometry_files_open_the_last_geometry_and_say_how_many_there_were() {
+    let frame = "3\n\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
+    let file = reshiki::qcread::read("path.xyz", format!("{frame}{frame}").as_bytes()).unwrap();
+    let Ok(Prepared::Records(batch)) = prepare_qc_file("path.xyz".into(), file) else {
+        panic!("a geometry file opens as a drawing");
+    };
+    assert_eq!(batch.warnings[0], "Last of 2 geometries from the XYZ file");
+
+    // A periodic reader keeps only the last geometry and counts the rest.
+    let mut file = reshiki::qcread::read("one.xyz", frame.as_bytes()).unwrap();
+    file.warnings
+        .push("Read the last of 5 complete geometries".into());
+    let Ok(Prepared::Records(batch)) = prepare_qc_file("one.xyz".into(), file) else {
+        panic!("a geometry file opens as a drawing");
+    };
+    assert_eq!(batch.warnings[0], "Last of 5 geometries from the XYZ file");
+    assert!(
+        !batch
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("Read the last")),
+        "{:?}",
+        batch.warnings
+    );
+}
+
+#[test]
+fn an_orca_input_opened_with_the_xyz_file_it_names_reads_that_geometry() {
+    let picked = |name: &str, text: &str| Picked {
+        path: name.into(),
+        contents: text.as_bytes().to_vec(),
+    };
+    let water = "3\n\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
+    let files = vec![
+        picked("opt.inp", "! HF\n* xyzfile 0 1 water.xyz\n"),
+        picked("other.xyz", water),
+        picked("water.xyz", water),
+        picked("inline.inp", "! HF\n* xyz 0 1\nO 0 0 0\n*\n"),
+        picked(
+            "spaced.inp",
+            "! HF\n*xyzfile 0 1 \"my water.xyz\" # quoted\n",
+        ),
+        picked("my water.xyz", water),
+        // A second input naming the same file shares it.
+        picked("sp.inp", "! HF\n* xyzfile 0 1 water.xyz\n"),
+    ];
+    let pairs = orca_pairs(files);
+    let (Some(Ok(first)), Some(Ok(second))) = (&pairs[0].1, &pairs[4].1) else {
+        panic!("both inputs read water.xyz");
+    };
+    assert!(std::sync::Arc::ptr_eq(first, second));
+    let names: Vec<_> = pairs
+        .iter()
+        .map(|(file, xyz)| {
+            (
+                file.path.to_string_lossy().into_owned(),
+                xyz.as_ref()
+                    .map(|xyz| xyz.as_ref().unwrap().path.to_string_lossy().into_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("opt.inp".into(), Some("water.xyz".into())),
+            ("other.xyz".into(), None),
+            ("inline.inp".into(), None),
+            ("spaced.inp".into(), Some("my water.xyz".into())),
+            ("sp.inp".into(), Some("water.xyz".into())),
+        ]
+    );
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for (input, xyz) in pairs
+        .into_iter()
+        .filter(|(file, _)| file.path.ends_with("opt.inp") || file.path.ends_with("sp.inp"))
+    {
+        let name = input.path.clone();
+        let (path, opened) = runtime
+            .block_on(prepare_orca_pair(input, xyz.unwrap().unwrap()))
+            .unwrap();
+        assert_eq!(path, name);
+        let Ok(Prepared::Records(batch)) = opened else {
+            panic!("the paired input opens as a drawing");
+        };
+        assert_eq!(batch.warnings[0], "Geometry from the ORCA input file");
+        assert_eq!(batch.drawings[0].models[0].atoms.len(), 3);
+    }
+}
+
+fn dvb_optimization(charge: i32, multiplicity: u32) -> reshiki::qcread::QcFile {
+    let text = include_str!("../../../tests/fixtures/qc/cclib/g16_dvb_gopt.out");
+    let mut file = reshiki::qcread::read("g16_dvb_gopt.out", text.as_bytes()).unwrap();
+    for step in &mut file.jobs[0].steps {
+        step.frame.charge = charge;
+        step.frame.multiplicity = multiplicity;
+    }
+    file
+}
+
+#[test]
+fn an_optimization_opened_as_geometry_keeps_the_last_step_charge_and_spin_only() {
+    let file = dvb_optimization(1, 2);
+    assert_eq!(file.jobs[0].steps.len(), 6);
+    let last = file.jobs[0].steps[5].frame.clone();
+    let Ok(Prepared::Calculation(batch)) = prepare_qc_geometry(file, 0, None, false) else {
+        panic!("the optimization opens as a drawing");
+    };
+    let notice = &batch.warnings[0];
+    assert!(
+        notice.starts_with("Last of 6 geometries opened · "),
+        "{notice}"
+    );
+    assert!(notice.contains(" · without calculated results"), "{notice}");
+    assert!(
+        notice.ends_with(" · Kept, not drawn: total charge +1, spin multiplicity 2"),
+        "{notice}"
+    );
+    let doc = &batch.drawings[0];
+    let check = |doc: &Document| {
+        let science = &doc.science;
+        assert!(science.results.is_empty());
+        let ([frame], [attachment]) = (science.frames.as_slice(), science.attachments.as_slice())
+        else {
+            panic!("one frame and one link: {science:?}");
+        };
+        assert_eq!(attachment.frame, last.hash());
+        assert_eq!(**frame, last);
+        assert_eq!((frame.charge, frame.multiplicity), (1, 2));
+        let model = &doc.models[0];
+        let shown = model.frame_positions();
+        assert_eq!(shown.len(), last.positions_angstrom.len());
+        for (shown, exact) in shown.iter().zip(&last.positions_angstrom) {
+            for (a, b) in shown.iter().zip(exact) {
+                assert!((f64::from(*a) - b).abs() < 1e-3, "{shown:?} {exact:?}");
+            }
+        }
+    };
+    check(doc);
+
+    // Saved and reopened, the drawing still holds just that frame.
+    let saved = doc.file_json().unwrap();
+    check(&Document::from_native_file(&saved).unwrap());
+
+    // Opening it keeps the link after the editor tidies calculation data.
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(Some((
+        "g16_dvb_gopt.out".into(),
+        Ok(Prepared::Calculation(batch)),
+    ))));
+    check(&app.tab.doc);
+    assert!(
+        app.status.starts_with("Last of 6 geometries opened"),
+        "{}",
+        app.status
+    );
+}
+
+#[test]
+fn an_optimization_geometry_can_be_any_step_while_results_stay_a_choice() {
+    let file = dvb_optimization(0, 1);
+    let first = file.jobs[0].steps[0].frame.clone();
+    let Ok(Prepared::Calculation(batch)) = prepare_qc_geometry(file, 0, Some(0), false) else {
+        panic!("the first step opens as a drawing");
+    };
+    assert!(
+        batch.warnings[0].starts_with("Step 1 of 6 opened · "),
+        "{:?}",
+        batch.warnings
+    );
+    assert!(
+        !batch.warnings[0].contains("not drawn"),
+        "{:?}",
+        batch.warnings
+    );
+    let science = &batch.drawings[0].science;
+    assert!(science.results.is_empty());
+    assert_eq!(science.frames.len(), 1);
+    assert_eq!(*science.frames[0], first);
+    assert!(prepare_qc_geometry(dvb_optimization(0, 1), 1, None, false).is_err());
+    assert!(prepare_qc_geometry(dvb_optimization(0, 1), 0, Some(6), false).is_err());
+
+    // The results command still attaches the optimization's result.
+    let Ok(Prepared::Calculation(batch)) =
+        prepare_qc_drawing(dvb_optimization(0, 1), 0, None, false)
+    else {
+        panic!("the optimization opens with its results");
+    };
+    assert_eq!(batch.drawings[0].science.results.len(), 1);
+}
+
+#[test]
+fn a_geometry_open_skips_a_molden_reference_and_says_an_unfinished_job_did_not_finish() {
+    let mut file = dvb_optimization(0, 1);
+    let job = &mut file.jobs[0];
+    let last = job.steps[5].frame.clone();
+    let mut reference = job.steps[0].clone();
+    reference.frame.positions_angstrom[0][0] += 0.5;
+    job.steps.push(reference);
+    job.separate_reference = true;
+    job.completion = Some(reshiki::qcread::Completion::Truncated);
+    assert!(prepare_qc_geometry(file.clone(), 0, Some(6), false).is_err());
+    let Ok(Prepared::Calculation(batch)) = prepare_qc_geometry(file, 0, None, false) else {
+        panic!("the optimization opens as a drawing");
+    };
+    let notice = &batch.warnings[0];
+    assert!(
+        notice.starts_with("Last of 6 geometries opened · "),
+        "{notice}"
+    );
+    assert!(
+        notice.contains(" · Truncated: the job did not finish normally"),
+        "{notice}"
+    );
+    assert_eq!(*batch.drawings[0].science.frames[0], last);
+}
+
+#[test]
+fn a_periodic_geometry_keeps_its_cell_charge_and_spin_without_allowing_a_calculation() {
+    let mut file = dvb_optimization(1, 2);
+    for step in &mut file.jobs[0].steps {
+        step.cell = Some([[30., 0., 0.], [0., 30., 0.], [0., 0., 30.]]);
+    }
+    let last = file.jobs[0].steps[5].frame.clone();
+    let Ok(Prepared::Calculation(batch)) = prepare_qc_geometry(file, 0, None, false) else {
+        panic!("the periodic optimization opens as a drawing");
+    };
+    let notice = &batch.warnings[0];
+    assert!(
+        notice.ends_with(" · Kept, not drawn: total charge +1, spin multiplicity 2"),
+        "{notice}"
+    );
+    let check = |doc: &Document| {
+        assert!(doc.models[0].cell.is_some());
+        let science = &doc.science;
+        assert!(science.results.is_empty());
+        let ([frame], [attachment]) = (science.frames.as_slice(), science.attachments.as_slice())
+        else {
+            panic!("one frame and one link: {science:?}");
+        };
+        assert_eq!(attachment.frame, last.hash());
+        assert_eq!(**frame, last);
+        let atom = doc.models[0]
+            .frame_sources()
+            .into_iter()
+            .flatten()
+            .next()
+            .unwrap();
+        assert!(matches!(
+            reshiki::science::launch_model(doc, atom, 1, 2),
+            Err(reshiki::science::ScienceError::Periodic)
+        ));
+    };
+    check(&batch.drawings[0]);
+    let saved = batch.drawings[0].file_json().unwrap();
+    check(&Document::from_native_file(&saved).unwrap());
+
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(Some((
+        "g16_dvb_gopt.out".into(),
+        Ok(Prepared::Calculation(batch)),
+    ))));
+    check(&app.tab.doc);
+}
+
+#[test]
+fn orca_inputs_read_the_xyz_file_in_their_own_folder() {
+    let picked = |name: &str, text: &str| Picked {
+        path: name.into(),
+        contents: text.as_bytes().to_vec(),
+    };
+    let water = "3\n\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n";
+    let ammonia = "4\n\nN 0 0 0\nH 1.01 0 0\nH -0.34 0.95 0\nH -0.34 -0.48 0.83\n";
+    let input = "! HF\n* xyzfile 0 1 mol.xyz\n";
+    let files = vec![
+        picked("A/opt.inp", input),
+        picked("B/opt.inp", input),
+        picked("A/mol.xyz", water),
+        picked("B/mol.xyz", ammonia),
+        // A second input beside A/mol.xyz shares it.
+        picked("A/sp.inp", input),
+        // Two of that name and neither beside it: refused, not guessed.
+        picked("C/opt.inp", input),
+        // A later job's xyzfile line is not the first job's geometry.
+        picked(
+            "link.inp",
+            "! HF\n* xyz 0 1\nO 0 0 0\n*\n$new_job\n! HF\n* xyzfile 0 1 water.xyz\n",
+        ),
+        picked("water.xyz", water),
+    ];
+    let pairs = orca_pairs(files);
+    let names: Vec<_> = pairs
+        .iter()
+        .map(|(file, xyz)| {
+            (
+                file.path.to_string_lossy().into_owned(),
+                xyz.as_ref().map(|xyz| {
+                    xyz.as_ref()
+                        .map(|xyz| xyz.path.to_string_lossy().into_owned())
+                        .map_err(Clone::clone)
+                }),
+            )
+        })
+        .collect();
+    let error = "Several files are named mol.xyz. Open opt.inp with the matching XYZ file.";
+    assert_eq!(
+        names,
+        [
+            ("A/opt.inp".into(), Some(Ok("A/mol.xyz".into()))),
+            ("B/opt.inp".into(), Some(Ok("B/mol.xyz".into()))),
+            ("A/sp.inp".into(), Some(Ok("A/mol.xyz".into()))),
+            ("C/opt.inp".into(), Some(Err(error.into()))),
+            ("link.inp".into(), None),
+            ("water.xyz".into(), None),
+        ]
+    );
+    let (Some(Ok(first)), Some(Ok(shared))) = (&pairs[0].1, &pairs[2].1) else {
+        panic!("both inputs in A read A/mol.xyz");
+    };
+    assert!(std::sync::Arc::ptr_eq(first, shared));
+
+    // Each input opens the geometry beside it.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for ((input, xyz), atoms) in pairs.into_iter().take(2).zip([3, 4]) {
+        let (_, opened) = runtime
+            .block_on(prepare_orca_pair(input, xyz.unwrap().unwrap()))
+            .unwrap();
+        let Ok(Prepared::Records(batch)) = opened else {
+            panic!("the paired input opens as a drawing");
+        };
+        assert_eq!(batch.drawings[0].models[0].atoms.len(), atoms);
+    }
+
+    // An ambiguous input leaves both XYZ files to open on their own.
+    let pairs = orca_pairs(vec![
+        picked("C/opt.inp", input),
+        picked("A/mol.xyz", water),
+        picked("B/mol.xyz", ammonia),
+    ]);
+    assert!(matches!(&pairs[0].1, Some(Err(e)) if e == error));
+    assert!(pairs[1..].iter().all(|(_, xyz)| xyz.is_none()));
+    assert_eq!(pairs.len(), 3);
+}
+
+#[tokio::test]
+async fn unreadable_orca_geometry_never_selects_the_wrong_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("A");
+    let b = root.path().join("B");
+    for folder in [&a, &b] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("opt.inp"), "! HF\n* xyzfile 0 1 mol.xyz\n").unwrap();
+    }
+    let xyz = b.join("mol.xyz");
+    std::fs::write(&xyz, "2\nhydrogen\nH 0 0 0\nH 0 0 0.74\n").unwrap();
+    for folder in [&a, &b] {
+        let paths = vec![folder.join("opt.inp"), a.join("mol.xyz"), xyz.clone()];
+        let (files, skipped) = read_import_paths(paths, super::super::import::open_limit)
+            .await
+            .unwrap();
+        let pairs = orca_pairs(files);
+        assert_eq!(pairs.len(), 1);
+        if folder == &a {
+            assert_eq!(pairs[0].0.path, xyz);
+            assert!(pairs[0].1.is_none());
+            assert!(skipped.iter().any(|s| s.contains("opt.inp")));
+        } else {
+            assert_eq!(pairs[0].1.as_ref().unwrap().as_ref().unwrap().path, xyz);
+            assert_eq!(skipped.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn an_orca_xyzfile_ion_keeps_its_charge_and_spin_through_save() {
+    let input = Picked {
+        path: "cation.inp".into(),
+        contents: b"! UHF\n* xyzfile 1 2 water.xyz\n".to_vec(),
+    };
+    let xyz = Picked {
+        path: "water.xyz".into(),
+        contents: b"3\n\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n".to_vec(),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (_, opened) = runtime
+        .block_on(prepare_orca_pair(input, std::sync::Arc::new(xyz)))
+        .unwrap();
+    let Ok(Prepared::Records(batch)) = opened else {
+        panic!("the paired input opens as a drawing");
+    };
+    assert_eq!(
+        batch.warnings[0],
+        "Geometry from the ORCA input file · Kept, not drawn: total charge +1, spin multiplicity 2"
+    );
+    assert_keeps_frame(&batch.drawings[0], 1, 2);
+}
+
+#[test]
+fn a_periodic_output_keeps_its_last_geometry_and_cell_through_save() {
+    let text = "vasp.6.4.2\n POTCAR: PAW_PBE Fe_pv 06Sep2000\n POTCAR: PAW_PBE O 08Apr2002\n\
+        ions per type = 1 1\n direct lattice vectors reciprocal lattice vectors\n\
+        4 0 0 0.25 0 0\n0 4 0 0 0.25 0\n0 0 4 0 0 0.25\n\
+        POSITION TOTAL-FORCE (eV/Angst)\n-----\n0 0 0 0 0 0\n1 1 1 0 0 0\n-----\n\
+        direct lattice vectors\n5 0 0\n1 5 0\n0 0 5\n\
+        POSITION TOTAL-FORCE (eV/Angst)\n-----\n1 2 3 0 0 0\n4 3 2 0 0 0\n-----\n\
+        direct lattice vectors\n6 0 0\n0 6 0\n0 0 6\nPOSITION TOTAL-FORCE (eV/Angst)\n-----\n0 0 0";
+    let Ok(Prepared::Records(batch)) = prepare(std::path::Path::new("OUTCAR"), text.into()) else {
+        panic!("an OUTCAR opens as a drawing");
+    };
+    assert!(
+        batch.warnings[0].starts_with("Last of 2 geometries from the "),
+        "{:?}",
+        batch.warnings
+    );
+    let doc = &batch.drawings[0];
+    assert_keeps_frame(doc, 0, 1);
+    let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    for doc in [doc, &reopened] {
+        assert_eq!(
+            doc.models[0].cell.as_ref().unwrap().vectors[1],
+            [1., 5., 0.]
+        );
+        assert_eq!(
+            doc.science.frames[0].positions_angstrom,
+            [[1., 2., 3.], [4., 3., 2.]]
+        );
+    }
+
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(Some((
+        "OUTCAR".into(),
+        Ok(Prepared::Records(batch)),
+    ))));
+    assert!(
+        app.status.contains("Last of 2 geometries from the "),
+        "{}",
+        app.status
+    );
+    assert_keeps_frame(&app.tab.doc, 0, 1);
 }
 
 #[test]
@@ -1815,6 +2527,7 @@ async fn browser_ownership_uses_entry_identity_and_propagates_comparison_failure
 #[tokio::test]
 async fn save_as_refuses_an_owned_file_and_offers_to_switch_without_writing() {
     use crate::app::prompt::{Answer, Prompt};
+    use iced::futures::StreamExt;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("owner.rsk");
@@ -1834,7 +2547,18 @@ async fn save_as_refuses_an_owned_file_and_offers_to_switch_without_writing() {
         (path.clone(), Answer::Cancel),
         (sub.join("../owner.rsk"), Answer::Save),
     ] {
-        pick_save_destination(&mut app, destination).await;
+        let _ = app.update(Message::SaveAs);
+        let task = app.update(Message::SaveAsPicked(
+            source,
+            app.tab.file_epoch,
+            Ok(Some(destination)),
+        ));
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
         assert_eq!(std::fs::read(&path).unwrap(), b"original bytes");
         assert_eq!(app.tab.id, source);
         assert!(app.dirty() && app.tab.path.is_none());

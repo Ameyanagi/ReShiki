@@ -1,5 +1,13 @@
 # ReShiki videos
 
+## Drawing tutorial
+
+The English ibuprofen lesson lives at [Draw (S)-ibuprofen](https://reshiki.com/guide/ibuprofen/). Its movie, captions, editable drawings and production project live in `reshiki-promo`. The Pages workflow verifies a versioned playback bundle on the `web-demo` release and expands it into `dist/media/ibuprofen/` after the site build. Local documentation uses the same public media URLs.
+
+To update the tutorial, render it in `reshiki-promo/tutorials/ibuprofen`, upload the new bundle as a separate release asset and update its SHA-256 in `.github/workflows/docs.yml`. Check chapter times, links and captions before publishing. Keep tutorial files out of this directory.
+
+## Earlier promotional videos
+
 These videos and posters are unchanged copies from the sibling `reshiki-promo` project. The release highlights were imported on 2026-09-28 and the full tour on 2026-10-29.
 
 - **Full tour:** `reshiki-promo.mp4`, from `out/reshiki-0.13.1.mp4`, is 237.40 seconds (displayed as 3:57). It shows ReShiki 0.13.1.
@@ -13,10 +21,4 @@ These videos and posters are unchanged copies from the sibling `reshiki-promo` p
 | `reshiki-0.9.1.mp4`        | `out/reshiki-0.9.1.mp4`    | `c26a65ae1c88d544217485bd590b267f4413ef05235bfb97fd74c358f2b9cb88` |
 | `reshiki-0.9.1-poster.png` | `out/thumbnail-0.9.1.png`  | `78505bef819e38582370d544bea54af98445558d57cb69cb1d1815ab5a207804` |
 
-The homepage features the full tour and links to the release-highlights player in the 0.9.1 changelog. The README uses the full-tour poster as a link to the homepage player.
-
-Both players display their posters until playback starts. Native controls, inline playback, direct download links, and `preload="none"` let visitors choose when to load the videos. The full tour keeps its existing `/media/reshiki-promo.mp4` URL so older links continue to work. These static files are included in the existing GitHub Pages build.
-
-The homepage and download links include `?v=0.13.1` on the full tour and poster to avoid stale CDN or browser copies after replacing the files. Update this cache version when replacing those assets again.
-
-To refresh a video, copy the rendered MP4 and matching poster from the promo project, update its duration and checksum here and in the page captions, and run `bun run docs:check` and `bun run docs:build` from the ReShiki repository root. Verify playback and mobile layout before publishing.
+The full tour remains available at its existing [video URL](https://reshiki.com/media/reshiki-promo.mp4) for older links. The [0.9.1 release notes](https://reshiki.com/developer/changes-0.9.1/) include the release highlights player. Both files are included in the static GitHub Pages build.

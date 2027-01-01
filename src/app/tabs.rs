@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    /// Open a new blank 2D tab in the strip.
+    New,
     Select(TabId),
     /// ⌃Tab or ⌃⇧Tab: the next or previous tab, wrapping around.
     Cycle(bool),
@@ -39,8 +41,11 @@ pub(super) struct State {
     /// front, then `background[active..]`.
     pub(super) background: Vec<DocumentTab>,
     pub(super) active: usize,
-    /// Changes whenever a different drawing comes to the front.
-    pub(super) front_generation: u64,
+    /// Changes when a tab switch, file replacement or history step ends a gesture.
+    pub(super) canvas_generation: u64,
+    /// Changes whenever another tab comes to the front, even one that was
+    /// in front before.
+    pub(super) switches: u64,
     next: u64,
     epochs: u64,
     pub(super) menu: bool,
@@ -58,6 +63,9 @@ pub(super) struct State {
     pub(super) temporary_depth: usize,
     /// Tabs added to hold a file that is still opening, with their file epoch.
     pub(super) opening: Vec<(TabId, u64)>,
+    /// Last active 2D drawing tab and 3D Studio tab for toggling via the header button.
+    pub(super) last_2d_tab: Option<TabId>,
+    pub(super) last_3d_tab: Option<TabId>,
     /// The budget of a [`App::trim_histories`] asked for during that routing.
     pending_trim: Option<usize>,
 }
@@ -93,6 +101,8 @@ const BADGE: f32 = 16.;
 const SPACING: f32 = 6.;
 /// The width of the ▾ button.
 const BUTTON: f32 = 24.;
+/// The size of the + new-tab button.
+const NEW_BUTTON: f32 = 26.;
 
 /// Which tabs show when the strip is `room` wide, and the width limit for
 /// tabs of natural widths `widths`. Wide tabs shrink first. Below the minimum
@@ -137,7 +147,7 @@ fn cap(widths: &[f32], room: f32) -> f32 {
 }
 
 /// `name` shortened with an ellipsis to fit `width` at the tab text size.
-fn elide(name: &str, width: f32) -> String {
+pub(super) fn elide(name: &str, width: f32) -> String {
     let width = width + 0.5;
     if text_width(name, 12.) <= width {
         return name.to_owned();
@@ -182,13 +192,17 @@ impl App {
             .collect()
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn open_browser_duplicate(&mut self, duplicate: Option<TabId>) -> bool {
         let Some(index) = duplicate.and_then(|id| self.tab_index(id)) else {
             return false;
         };
-        self.select_tab(index);
-        self.status = format!("{} is already open", self.document_name());
+        if self.tabs.temporary_depth == 0 {
+            self.select_tab(index);
+            self.status = format!("{} is already open", self.document_name());
+        } else {
+            self.status = "File is already open".into();
+        }
         true
     }
 
@@ -203,9 +217,9 @@ impl App {
 
     /// What an attached agent may do with this tab, for its accessible name.
     fn agent_access(&self, id: TabId) -> Option<String> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.agent_tab_access(id);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         {
             let _ = id;
             None
@@ -214,9 +228,9 @@ impl App {
 
     /// Whether an attached agent may use this tab.
     fn shared_with_agent(&self, id: TabId) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.agent_shared(id).is_some();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         {
             let _ = id;
             false
@@ -287,6 +301,46 @@ impl App {
         }
     }
 
+    /// Initialize only a newly created blank drawing. Switching tabs and
+    /// opening files must preserve the drawing and its tool settings.
+    pub(super) fn initialize_blank_drawing(&mut self) {
+        use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
+        let prefs = &self.appearance;
+        let doc = &mut self.tab.doc;
+        doc.drawing_style = match &prefs.default_journal_preset {
+            Some(JournalPresetDefault::Builtin(preset)) => preset.style(),
+            Some(JournalPresetDefault::Custom(_)) => self
+                .style_library
+                .default_style(prefs)
+                .or(prefs.last_drawing_style.as_ref())
+                .cloned()
+                .unwrap_or_default(),
+            None => prefs.last_drawing_style.clone().unwrap_or_default(),
+        };
+        match prefs
+            .default_color_theme
+            .as_ref()
+            .or(prefs.last_color_theme.as_ref())
+        {
+            Some(ColorThemeDefault::Builtin(theme)) => theme.apply(doc),
+            Some(ColorThemeDefault::Library { id, .. }) => {
+                if let Some(theme) = self
+                    .theme_library
+                    .themes()
+                    .iter()
+                    .find(|theme| theme.id == *id)
+                    && let Err(error) = theme.clone().apply(doc)
+                {
+                    self.status = error;
+                    self.error = true;
+                }
+            }
+            None => {}
+        }
+        self.tab.saved = doc.clone();
+        self.sync_drawing_defaults();
+    }
+
     /// A new empty tab with its own draft file, not yet in the strip.
     pub(super) fn fresh_tab(&mut self) -> DocumentTab {
         let recovery = self
@@ -298,6 +352,9 @@ impl App {
         self.tabs.next += 1;
         tab.id = TabId(self.tabs.next);
         tab.file_epoch = self.next_epoch();
+        // Every tab in the window holds the same choice.
+        tab.keyboard_drawing
+            .set_enabled(self.tab.keyboard_drawing.enabled());
         tab.inspector_ui
             .seed_molecular(self.tabs.molecular_expanded);
         tab
@@ -308,6 +365,7 @@ impl App {
         let tab = self.fresh_tab();
         self.tabs.background.push(tab);
         self.select_tab(self.tabs.background.len());
+        self.initialize_blank_drawing();
     }
 
     /// Opening a drawing takes over the front tab if it is an unchanged empty
@@ -321,6 +379,7 @@ impl App {
     /// Starts the front tab over as a new drawing. Late results for its old
     /// drawing meet a new epoch and revision.
     pub(super) fn reset_tab(&mut self) {
+        self.cancel_canvas_gesture();
         if self.tabs.temporary_depth == 0 {
             self.view_open = false;
             self.status_style_open = false;
@@ -335,12 +394,16 @@ impl App {
         self.nmr_leave_tab();
         self.xtb_clear_palette_status(None);
         self.retire_assistant(self.tab.id);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         self.agent_forget_tab(self.tab.id);
         let old = std::mem::replace(
             &mut self.tab,
             DocumentTab::new(None, self.appearance.canvas_theme),
         );
+        self.initialize_blank_drawing();
+        self.tab
+            .keyboard_drawing
+            .set_enabled(old.keyboard_drawing.enabled());
         self.tab.id = old.id;
         self.tab.recovery = old.recovery;
         self.tab.autosave = old.autosave;
@@ -360,6 +423,13 @@ impl App {
         if index == active || index > self.tabs.background.len() {
             return;
         }
+        if self.tabs.temporary_depth == 0 {
+            if self.tab.studio3d.is_some() {
+                self.tabs.last_3d_tab = Some(self.tab.id);
+            } else {
+                self.tabs.last_2d_tab = Some(self.tab.id);
+            }
+        }
         self.sync_drawing_panel_context();
         self.leave_tab();
         let next = self
@@ -377,16 +447,19 @@ impl App {
     }
 
     fn leave_tab(&mut self) {
+        self.end_studio_gesture();
         self.clear_recovery_receipt();
         self.profile_animation = None;
         self.end_path_animation();
-        // The export dialog names atoms of this tab's drawing.
+        // These dialogs refer to this tab's atoms.
         self.qc_export = None;
+        self.compound_labels.close();
         // Check drawing findings stay with their tab until its drawing changes.
         self.tab.pulse = None;
         self.check_results = false;
         self.clear_bond_text_hint();
         self.tab.arrows.cancel_source();
+        self.cancel_canvas_gesture();
         self.cancel_reference_stretch();
         self.nmr_leave_tab();
         self.xtb_vibrations_leave();
@@ -404,7 +477,7 @@ impl App {
         self.tab.inspector_ui.close_menu();
         self.imports.menu = false;
         self.tabs.menu = false;
-        self.theme_library.editor = None;
+        self.theme_library.leave_editor();
         self.assistant.menu = None;
         // A question about the save format is about the tab it was asked on:
         // a file opened from Finder meanwhile cancels it, and its close.
@@ -435,6 +508,7 @@ impl App {
         self.sync_drawing_panel_context();
         self.leave_tab();
         let active = self.tabs.active;
+        let last = self.tabs.background.is_empty();
         let next = if active < self.tabs.background.len() {
             self.tabs.background.remove(active)
         } else if active > 0 {
@@ -444,6 +518,9 @@ impl App {
             self.fresh_tab()
         };
         let closed = self.replace_front(next);
+        if last {
+            self.initialize_blank_drawing();
+        }
         self.enter_tab();
         closed
     }
@@ -451,7 +528,7 @@ impl App {
     /// Closes the front tab without asking and removes its draft.
     pub(super) fn close_active_tab(&mut self) -> Task<Message> {
         // A drawing saved here but not on GitHub asks Send or Later first.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if let Some(ask) = self.github_before_close(self.tab.id) {
             return ask;
         }
@@ -461,10 +538,10 @@ impl App {
 
     fn replace_front(&mut self, next: DocumentTab) -> DocumentTab {
         if self.tabs.temporary_depth == 0 {
-            self.tabs.front_generation = self.tabs.front_generation.wrapping_add(1);
             self.view_open = false;
             self.status_style_open = false;
         }
+        self.tabs.switches = self.tabs.switches.wrapping_add(1);
         let mut previous = std::mem::replace(&mut self.tab, next);
         previous.status = std::mem::replace(&mut self.status, std::mem::take(&mut self.tab.status));
         previous.error = std::mem::replace(&mut self.error, self.tab.error);
@@ -517,6 +594,12 @@ impl App {
             Action::ColorMenu(tab) => self.tabs.color_menu = tab,
             // The save dialog is about the tab in front.
             _ if self.pending.is_some() => {}
+            Action::New => {
+                self.add_tab();
+                self.tool = super::Tool::Select;
+                self.sync_typography();
+                self.error = false;
+            }
             Action::Select(id) => {
                 if let Some(index) = self.tab_index(id) {
                     self.select_tab(index);
@@ -556,7 +639,7 @@ impl App {
                         .get(index)
                         .is_some_and(|tab| tab.edited)
                 {
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     if let Some(ask) = self.github_before_close(id) {
                         return ask;
                     }
@@ -571,6 +654,9 @@ impl App {
                 let Some(index) = self.tab_index(id) else {
                     return Task::none();
                 };
+                if id == self.tab.id {
+                    self.end_studio_gesture();
+                }
                 self.select_tab(index);
                 if self.dirty() {
                     return self.ask(Pending::CloseTab(id));
@@ -588,11 +674,12 @@ impl App {
         window: iced::window::Id,
         discarded: Vec<TabId>,
     ) -> Task<Message> {
+        self.end_studio_gesture();
         let unsaved = self
             .strip()
             .position(|tab| !discarded.contains(&tab.id) && self.edited(tab));
         let Some(index) = unsaved else {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             if let Some(ask) = self.github_before_quit(window, &discarded) {
                 return ask;
             }
@@ -608,6 +695,9 @@ impl App {
     pub(super) fn background_result(&mut self, id: TabId, message: Message) -> Task<Message> {
         if self.tab_index(id).is_none() {
             return match message {
+                Message::Studio3d(action @ super::studio3d::Action::HpcSubmitted(..)) => {
+                    self.studio3d_action(action)
+                }
                 Message::Autosaved(key, result) => self.retired(id, key, result),
                 Message::Saved(_, _, result) => {
                     self.file_io.saving = false;
@@ -616,9 +706,9 @@ impl App {
                         self.error = true;
                     }
                     // A Send waiting for the save slot goes on.
-                    #[cfg(not(target_arch = "wasm32"))]
+                    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                     return Task::done(Message::GitHub(super::github::Action::SaveNext));
-                    #[cfg(target_arch = "wasm32")]
+                    #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
                     Task::none()
                 }
                 Message::EngineDone {
@@ -744,10 +834,10 @@ impl App {
         if let Some(index) = untouched.filter(|_| !self.tab.reusable()) {
             self.select_tab(index);
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let tabs = self.strip().count();
         self.target_tab();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         if let Some(path) = path
             && self.strip().count() > tabs
         {
@@ -758,9 +848,9 @@ impl App {
 
     /// A GitHub tab's repository, on the desktop.
     fn repo_badge(&self, tab: &DocumentTab) -> Option<RepoBadge<'_>> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         return self.github_tab(tab, self.tabs.color_menu == Some(tab.id));
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         {
             let _ = tab;
             None
@@ -793,17 +883,38 @@ impl App {
                     .clamp(TAB_MIN, TAB_MAX)
             })
             .collect();
-        let (visible, limit) = fit(&widths, self.tabs.active, width);
+        let (visible, limit) = fit(
+            &widths,
+            self.tabs.active,
+            (width - NEW_BUTTON - SPACING).max(0.),
+        );
         let mut strip = row![].spacing(TAB_GAP).align_y(Alignment::Center);
         for (index, (tab, natural)) in tabs.iter().zip(&widths).enumerate() {
             if visible.contains(&index) {
                 strip = strip.push(self.tab_button(tab, natural.min(limit)));
             }
         }
+        let add_btn = hover_hint(
+            reshiki::accessibility::button(
+                "document-tabs-new",
+                "New tab",
+                text("+").size(16).center(),
+            )
+            .width(NEW_BUTTON)
+            .height(NEW_BUTTON)
+            .padding(0)
+            .style(control(false))
+            .on_press(Message::Tabs(Action::New)),
+            "New tab",
+            tooltip::Position::Bottom,
+        );
         if visible.len() == tabs.len() {
-            strip.into()
+            row![strip, add_btn]
+                .spacing(SPACING)
+                .align_y(Alignment::Center)
+                .into()
         } else {
-            row![strip, self.tab_list(&tabs)]
+            row![strip, add_btn, self.tab_list(&tabs)]
                 .spacing(SPACING)
                 .align_y(Alignment::Center)
                 .into()
@@ -822,9 +933,9 @@ impl App {
         } else {
             0.
         };
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let shared = self.agent_tab_mark(tab.id);
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let shared: Option<(Element<'a, Message>, String)> = None;
         let room = width
             - 2. * TAB_PADDING
@@ -861,7 +972,7 @@ impl App {
         let close = || {
             reshiki::accessibility::button(
                 format!("document-tab-close-{}", tab.id.0),
-                format!("Close {}", tab.name()),
+                format!("Close {}", spoken_tab_name(tab)),
                 text("×").size(15).center(),
             )
             .width(CLOSE)
@@ -919,6 +1030,9 @@ impl App {
             Some(path) => path.display().to_string(),
             None => format!("{} · Not saved to a file", tab.name()),
         });
+        if is_3d {
+            hint.push_str(" · 3D Studio");
+        }
         if edited {
             hint.push_str(" · Edited");
         }
@@ -955,7 +1069,7 @@ impl App {
     fn tab_label(&self, tab: &DocumentTab, repo: Option<&str>) -> String {
         format!(
             "{} tab{}{}{}{}",
-            tab.name(),
+            spoken_tab_name(tab),
             repo.map(|repo| format!(", {repo}")).unwrap_or_default(),
             if self.shown_edited(tab) {
                 ", edited"
@@ -987,7 +1101,9 @@ impl App {
             let mut items = column![].spacing(1);
             for tab in tabs {
                 let active = tab.id == self.tab.id;
-                let mut label = row![text(tab.label()).size(12).width(Length::Fill)]
+                let mut label = row![]
+                    .push(tab.studio3d.is_some().then(studio3d_tab_badge))
+                    .push(text(tab.label()).size(12).width(Length::Fill))
                     .spacing(SPACING)
                     .align_y(Alignment::Center);
                 if self.shown_edited(tab) {
@@ -1108,6 +1224,15 @@ fn close_style(theme: &Theme, status: button::Status) -> button::Style {
         },
         ..Default::default()
     }
+}
+
+// A Studio structure and its 2D drawing can share a file name.
+fn spoken_tab_name(tab: &DocumentTab) -> String {
+    let mut name = tab.name();
+    if tab.studio3d.is_some() {
+        name.push_str(" (3D Studio)");
+    }
+    name
 }
 
 fn studio3d_tab_badge() -> Element<'static, Message> {

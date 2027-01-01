@@ -104,6 +104,7 @@ fn routing_document() -> Document {
     doc.add_bond(a, b, 1, "bold");
     doc.bonds[0].highlight = Some(reshiki::palette::Color::Custom([190, 230, 240]));
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: doc.next_id(),
         position: World::new(125., 240.),
@@ -170,6 +171,7 @@ fn paper_document() -> (Document, Vec<u64>, [u64; 4]) {
         purpose: Default::default(),
     });
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: doc.next_id(),
         position: World::new(430., 250.),
@@ -791,6 +793,7 @@ async fn retained_paper_scene_matches_live_layers_and_invalidates_draw_inputs() 
     let mut reviewing_pair = false;
     // A pan within the margin the first pan retained shifts that geometry.
     let shifted = 5;
+    let mut previous = Vec::new();
     for case in 0..13 {
         match case {
             0 => {}
@@ -814,7 +817,7 @@ async fn retained_paper_scene_matches_live_layers_and_invalidates_draw_inputs() 
             12 => selected = &[],
             _ => unreachable!(),
         }
-        let (markers, scene) = scene_cache.render(&doc, selected);
+        let (markers, scene) = scene_cache.render(&doc, selected, &[]);
         let mut render = |cache: Option<&mut paper::SceneGeometryCache>| {
             render::DRAWN_PRIMITIVES.with(|n| n.set(0));
             renderer.reset(Rectangle::with_size(iced::Size::new(760., 480.)));
@@ -880,19 +883,32 @@ async fn retained_paper_scene_matches_live_layers_and_invalidates_draw_inputs() 
         };
         let (live, _) = render(None);
         let (cold, drawn) = render(Some(&mut geometry));
+        // Selection, NMR halos and hiding markers for pair review must each
+        // change the image, even when no document primitive is redrawn.
+        if matches!(case, 1..=3) {
+            assert!(
+                cold != previous,
+                "case {case} did not update the highlights"
+            );
+        }
         // Shifted geometry was tessellated at other, algebraically equivalent
         // coordinates, so antialiased edges may differ by floating-point ulps.
         let same: fn(&str, &[u8], &[u8]) = if case == shifted {
             assert_eq!(drawn, 0, "case {case} must shift the retained scene");
             assert_close_pixels
         } else {
-            assert!(drawn > 0, "case {case} must invalidate the retained scene");
+            if matches!(case, 1 | 2 | 12) {
+                assert_eq!(drawn, 0, "case {case} must retain the drawing geometry");
+            } else {
+                assert!(drawn > 0, "case {case} must invalidate the retained scene");
+            }
             assert_same_pixels
         };
         same(&format!("case {case}: live/cold retained"), &live, &cold);
         let (warm, drawn) = render(Some(&mut geometry));
         assert_eq!(drawn, 0, "case {case} must reuse the retained scene");
         same(&format!("case {case}: live/warm retained"), &live, &warm);
+        previous = warm;
     }
 }
 
@@ -1318,6 +1334,106 @@ async fn windows_half_pixel_bond_edges_keep_their_contrast() {
             "half-covered bond at x={x}: {red}"
         );
     }
+}
+
+#[tokio::test]
+async fn extending_a_bond_keeps_the_free_tip_round_on_the_canvas() {
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+            .await
+            .expect("Software renderer");
+    let bounds = Rectangle::with_size(iced::Size::new(96., 96.));
+    let camera = Camera {
+        center: World::default(),
+        zoom: 24.,
+    };
+    let mut render = |doc: &Document| {
+        renderer.reset(bounds);
+        let mut frame = layered::Frame::new(&renderer, bounds.size());
+        draw_primitives(
+            &mut frame,
+            &reshiki::scene::primitives(doc),
+            camera,
+            bounds,
+            0.,
+        );
+        for geometry in frame.finish() {
+            renderer.draw_geometry(geometry);
+        }
+        Headless::screenshot(&mut renderer, iced::Size::new(96, 96), 1., Color::WHITE)
+    };
+    for color in [
+        reshiki::palette::Color::Ink,
+        reshiki::palette::Color::Custom([26, 85, 185]),
+    ] {
+        let mut doc = Document::default();
+        let tip = doc.add_atom("C", World::default());
+        let joint = doc.add_atom("C", World::new(42., 0.));
+        doc.add_bond(tip, joint, 1, "plain");
+        doc.bonds[0].color = color;
+        let isolated = render(&doc);
+        let next = doc.add_atom("C", World::new(63., 36.373));
+        doc.add_bond(joint, next, 1, "plain");
+        let chain = render(&doc);
+        let r = doc.drawing_style.line_width() * camera.zoom * 0.5;
+        let ink = |pixels: &[u8], dx: f32, dy: f32| {
+            let x = (48. + dx * r) as usize;
+            let y = (48. + dy * r) as usize;
+            pixels[(y * 96 + x) * 4] < 100
+        };
+        for pixels in [&isolated, &chain] {
+            assert!(ink(pixels, -0.75, 0.), "the tip reaches past the atom");
+            assert!(
+                !ink(pixels, -0.85, 0.85),
+                "the corner of a square cap stays clear"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn fill_only_paths_keep_their_edges_clear_with_a_minimum_preview_stroke() {
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+            .await
+            .expect("Software renderer");
+    let bounds = Rectangle::with_size(iced::Size::new(32., 16.));
+    renderer.reset(bounds);
+    let camera = Camera {
+        center: World::new(16., 8.),
+        zoom: 1.,
+    };
+    let square = |x: f32, width_pt| Primitive::Path {
+        commands: vec![
+            PathCommand::Move(World::new(x, 4.)),
+            PathCommand::Line(World::new(x + 8., 4.)),
+            PathCommand::Line(World::new(x + 8., 12.)),
+            PathCommand::Line(World::new(x, 12.)),
+            PathCommand::Close,
+        ],
+        style: GraphicStyle {
+            fill: Some(reshiki::palette::Color::Ink),
+            width_pt,
+            ..Default::default()
+        },
+        filled: true,
+    };
+    let mut frame = layered::Frame::new(&renderer, bounds.size());
+    draw_primitives(
+        &mut frame,
+        &[square(4., 0.), square(20., 0.1)],
+        camera,
+        bounds,
+        2.,
+    );
+    for geometry in frame.finish() {
+        renderer.draw_geometry(geometry);
+    }
+    let pixels = Headless::screenshot(&mut renderer, iced::Size::new(32, 16), 1., Color::WHITE);
+    let red = |x: usize| pixels[(8 * 32 + x) * 4];
+    assert_eq!(red(8), 0, "The fill is visible");
+    assert_eq!(red(3), 255, "The fill has no outline");
+    assert_eq!(red(19), 0, "A narrow outline uses the preview minimum");
 }
 
 #[tokio::test]

@@ -156,8 +156,10 @@ impl App {
                 || self.help_open
                 || self.settings.open
                 || self.qc_export.is_some()
+                || self.numbering_open()
                 || !self.cif_imports.is_empty()
                 || self.frames_import.is_some()
+                || self.phone.sheet.is_some()
                 || self.commands.open
                 || self.updates.open
                 || self.github_dialog()

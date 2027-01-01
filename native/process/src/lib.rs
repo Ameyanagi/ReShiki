@@ -43,7 +43,9 @@ impl Child {
 
 /// Spawn a trusted direct executable with limits applied before it executes.
 /// Always supplies three pipes; pipe operations return WouldBlock rather than
-/// waiting. Daemonizing launchers are outside this narrow naming contract.
+/// waiting. After observing this worker's exit on Windows, reads return EOF
+/// once its buffered bytes are drained, even if a separate launch inherited
+/// a pipe handle. Daemonizing launchers are unsupported.
 pub fn spawn(command: &mut Command, limits: Limits) -> io::Result<Child> {
     spawn_worker(command, limits, false)
 }
@@ -62,7 +64,7 @@ fn spawn_worker(command: &mut Command, limits: Limits, _persistent: bool) -> io:
     }
     #[cfg(windows)]
     {
-        windows::spawn(command, limits)
+        windows::spawn(command, limits, _persistent)
     }
     #[cfg(not(any(unix, windows)))]
     {

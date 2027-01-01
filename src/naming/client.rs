@@ -83,7 +83,7 @@ fn run_child(command: &mut Command, request: &[u8], cancel: &Cancel) -> Result<V
     let mut written = 0;
     let mut write_error = None;
     let mut status = None;
-    let mut exited = None;
+    let mut drain_since = None;
     loop {
         if cancel.stopped() {
             return Err(Error::Cancelled("Local name parsing was canceled".into()));
@@ -93,11 +93,14 @@ fn run_child(command: &mut Command, request: &[u8], cancel: &Cancel) -> Result<V
                 "Local name parsing reached its 15-second time limit".into(),
             ));
         }
-        if exited.is_some_and(|time: Instant| time.elapsed() > Duration::from_secs(1)) {
+        if !cfg!(windows)
+            && drain_since.is_some_and(|time: Instant| time.elapsed() > Duration::from_secs(1))
+        {
             let error = "Local worker exited without closing its response pipes; daemonizing launchers are unsupported";
             return Err(Error::Worker(error.into()));
         }
-        if written < request.len() && write_error.is_none() {
+        if (!cfg!(windows) || status.is_none()) && written < request.len() && write_error.is_none()
+        {
             match child.write_input(
                 request
                     .get(written..)
@@ -112,6 +115,7 @@ fn run_child(command: &mut Command, request: &[u8], cancel: &Cancel) -> Result<V
         if written == request.len() || write_error.is_some() {
             child.close_input();
         }
+        let before = output.len() + errors.len();
         if !output_closed {
             output_closed = read_available(|bytes| child.read_output(bytes), &mut output)
                 .map_err(Error::Worker)?;
@@ -126,7 +130,7 @@ fn run_child(command: &mut Command, request: &[u8], cancel: &Cancel) -> Result<V
                 // Clean up the dedicated Unix group/Windows job even if the
                 // leader exited. Pipe completion is still polled and bounded.
                 child.terminate();
-                exited = Some(Instant::now());
+                drain_since = Some(Instant::now());
             } else {
                 // Task info disappears during exec and exit before the PID
                 // is waitable; Linux also omits VmRSS once the address space
@@ -164,8 +168,40 @@ fn run_child(command: &mut Command, request: &[u8], cancel: &Cancel) -> Result<V
             }
             return Ok(output);
         }
+        if cfg!(windows)
+            && let Some(since) = &mut drain_since
+            && drain_immediately(since, Instant::now(), output.len() + errors.len() > before)?
+        {
+            continue;
+        }
         std::thread::sleep(POLL);
     }
+}
+
+// Check for a stall after polling both Windows pipes. A delayed poll can
+// still deliver buffered bytes, and a zero-byte write can require a retry.
+fn drain_immediately(since: &mut Instant, now: Instant, received: bool) -> Result<bool, Error> {
+    if received {
+        *since = now;
+        return Ok(true);
+    }
+    if now.duration_since(*since) > Duration::from_secs(1) {
+        return Err(Error::Worker(
+            "Local worker response pipes stalled after exit".into(),
+        ));
+    }
+    Ok(false)
+}
+
+#[test]
+fn windows_drain_yields_on_stalls_and_keeps_delayed_bytes() {
+    let start = Instant::now();
+    let mut since = start;
+    assert!(!drain_immediately(&mut since, start + POLL, false).unwrap());
+    let delayed = start + Duration::from_secs(2);
+    assert!(drain_immediately(&mut since, delayed, true).unwrap());
+    assert!(!drain_immediately(&mut since, delayed + POLL, false).unwrap());
+    assert!(drain_immediately(&mut since, delayed + Duration::from_secs(2), false).is_err());
 }
 
 pub(super) fn transient_measurement_error(error: &std::io::Error) -> bool {

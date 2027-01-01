@@ -1,7 +1,8 @@
 //! Canvas-local derived data, invalidated by document contents rather than edit hooks.
 //! Keeping one snapshot covers imports, undo/redo, styles and in-place edits alike.
 use super::paper::{
-    CellPlan, ContactPlan, EditPlan, FigurePlan, SceneGeometryCache, ScenePart, Translation,
+    CellPlan, ContactPlan, EditPlan, FigurePlan, Remainder, SceneGeometryCache, ScenePart,
+    Translation,
 };
 use super::{Camera, Document, Rectangle, SelectionBox, nmr};
 use reshiki::rear_opacity::Paint;
@@ -24,24 +25,37 @@ pub(super) struct SceneCache {
     stretch_key: Option<(u64, u64)>,
     opacity: Option<Rc<Paint>>,
     ids: Vec<u64>,
+    /// The key-object ids the cached [`SceneCache::markers`] were built with.
+    markers_key: Vec<u64>,
+    /// The key-object ids the cached [`SceneCache::object_outlines`] were built with.
+    object_outlines_key: Vec<u64>,
     selection: Option<Option<SelectionBox>>,
     markers: Option<Rc<super::markers::Markers>>,
+    hover: Option<(Vec<u64>, Rc<super::markers::Markers>)>,
     object_outlines: Option<Rc<super::markers::Markers>>,
     spectrum_frames: Option<Rc<[super::hit::SpectrumFrame]>>,
+    model_frames: Option<Rc<super::hit::ModelFrames>>,
+    pub(super) hit_indicators: Option<Rc<[reshiki::atom_labels::Indicator]>>,
+    pub(super) model_hit: Option<(super::World, f32, super::hit::SelectionHit)>,
+    turn_model: Option<Option<usize>>,
+    model_outline: Option<(u64, SelectionBox)>,
+    model_fonts: usize,
     whole: bool,
     copy: Option<Rc<Document>>,
     /// Keyed by the dragged IDs alone: hovering reads the selection box of
     /// another selection during a drag.
     guides: Option<(Vec<u64>, Option<Rc<super::smart_guides::Layout>>)>,
     nmr: NmrCache,
+    pub(super) scissors: Option<Box<super::ms_scissors::Analysis>>,
     foreground_orbital: Option<bool>,
     ring_interiors: Option<Rc<reshiki::editing::RingInteriors>>,
     resting_state_ink: Option<Vec<super::smart_guides::Bounds>>,
     cycle_hits: HashMap<u64, reshiki::cycles::HitLayout>,
     caption_sizes: Option<(usize, Option<Rc<super::hit::CaptionSizes>>)>,
     bond_target: super::hit::BondTargetCache,
-    /// Keyed by the objects a preview redraws itself.
-    remainder: Option<(Vec<u64>, Option<Rc<ScenePart>>)>,
+    /// A linked edit and a rigid drag can exclude the very same molecule
+    /// but need different paint bands around its model.
+    remainder: Option<(Vec<u64>, bool, Option<Remainder>)>,
     /// The base scene of the objects that move together.
     moved_part: Option<(Vec<u64>, Rc<ScenePart>)>,
     figure: Option<(scene::FigureTarget<'static>, Option<Rc<FigurePlan>>)>,
@@ -99,11 +113,15 @@ impl Drop for Frame<'_> {
 
 #[derive(Default)]
 struct NmrCache {
+    ink: Option<nmr::Ink>,
+    #[cfg(test)]
+    ink_builds: usize,
     entry: Option<(NmrKey, Rc<[nmr::Assignment]>)>,
     widths: nmr::WidthMemo,
 }
 
 struct NmrKey {
+    nucleus: reshiki::nmr::Nucleus,
     rows: Vec<(u64, Option<u64>)>,
     mode: nmr::LabelMode,
     camera: [u32; 3],
@@ -138,6 +156,7 @@ impl NmrKey {
 
     fn matches(&self, context: nmr::Context<'_>, camera: Camera, bounds: Rectangle) -> bool {
         self.mode == context.mode
+            && self.nucleus == context.report.nucleus
             && self.camera == Self::camera(camera)
             && self.bounds == Self::bounds(bounds)
             && self.rows.iter().copied().eq(Self::rows(context))
@@ -155,7 +174,25 @@ impl SceneCache {
             self.comparisons += 1;
         }
         let meshes = reshiki::models3d::surface::draw::generation();
-        if self.document.as_ref() != Some(doc) || self.meshes != meshes {
+        // Mesh registration is process-wide. A cube arriving in another tab
+        // cannot change the scene, hit regions or bond targets of a flat drawing.
+        let changed = self.document.as_ref() != Some(doc)
+            || (!doc.models.is_empty() && self.meshes != meshes);
+        // Orbital captions affect panel positions and the selection outline.
+        let fonts = reshiki::style::font_generation();
+        if changed || self.model_fonts != fonts {
+            self.nmr.ink = None;
+            self.nmr.entry = None;
+            if self.model_fonts != fonts {
+                self.nmr.widths = nmr::WidthMemo::default();
+            }
+            self.model_fonts = fonts;
+            self.model_frames = None;
+            self.model_hit = None;
+            self.hit_indicators = None;
+            self.model_outline = None;
+        }
+        if changed {
             let model_update = (self.meshes == meshes)
                 .then(|| {
                     self.model_scene
@@ -179,13 +216,15 @@ impl SceneCache {
             self.stretch_key = None;
             self.ids.clear();
             self.selection = None;
+            self.turn_model = None;
             self.markers = None;
             self.object_outlines = None;
+            self.hover = None;
             self.spectrum_frames = None;
             self.whole = false;
             self.copy = None;
             self.guides = None;
-            self.nmr.entry = None;
+            self.scissors = None;
             self.foreground_orbital = None;
             self.ring_interiors = None;
             self.resting_state_ink = None;
@@ -294,6 +333,7 @@ impl SceneCache {
         if self.ids != ids {
             self.ids = ids.to_vec();
             self.selection = None;
+            self.turn_model = None;
             self.markers = None;
             self.object_outlines = None;
             self.copy = None;
@@ -358,6 +398,11 @@ impl SceneCache {
         matches!(self.figure, Some((_, Some(_))))
     }
 
+    #[cfg(test)]
+    pub(super) fn retains_edit(&self) -> bool {
+        matches!(self.edit, Some((_, Some(_))))
+    }
+
     pub(super) fn release_move(&mut self) {
         self.figure = None;
         self.edit = None;
@@ -379,10 +424,26 @@ impl SceneCache {
             .clone()
     }
 
-    pub fn object_outlines(&mut self, doc: &Document, ids: &[u64]) -> Rc<super::markers::Markers> {
+    /// The standalone artwork outlines, with the designated key object's own
+    /// artwork skipped. A designation never changes the document, so the
+    /// cached outlines are rebuilt when the key ids differ.
+    pub fn object_outlines(
+        &mut self,
+        doc: &Document,
+        ids: &[u64],
+        key: &[u64],
+    ) -> Rc<super::markers::Markers> {
         self.selected(doc, ids);
+        if self.object_outlines_key != key {
+            self.object_outlines = None;
+            self.object_outlines_key = key.to_vec();
+        }
         self.object_outlines
-            .get_or_insert_with(|| Rc::new(super::markers::Markers::object_outlines(doc, ids)))
+            .get_or_insert_with(|| {
+                Rc::new(super::markers::Markers::object_outlines_with_key(
+                    doc, ids, key,
+                ))
+            })
             .clone()
     }
 
@@ -393,6 +454,19 @@ impl SceneCache {
             .clone()
     }
 
+    // The hover can change independently of the active selection and key.
+    pub fn hover_markers(&mut self, doc: &Document, ids: Vec<u64>) -> Rc<super::markers::Markers> {
+        self.document(doc);
+        if let Some((last, markers)) = &self.hover
+            && last == &ids
+        {
+            return markers.clone();
+        }
+        let markers = Rc::new(super::markers::Markers::hover(doc, &ids));
+        self.hover = Some((ids, markers.clone()));
+        markers
+    }
+
     pub fn markers(&mut self, doc: &Document, ids: &[u64]) -> Rc<super::markers::Markers> {
         self.selected(doc, ids);
         self.markers
@@ -400,12 +474,34 @@ impl SceneCache {
             .clone()
     }
 
+    /// [`SceneCache::markers`], with the designated key object's ids drawn in
+    /// the key color. A designation never changes the document, so the cached
+    /// markers are rebuilt when the key ids differ.
+    fn keyed_markers(
+        &mut self,
+        doc: &Document,
+        ids: &[u64],
+        key: &[u64],
+    ) -> Rc<super::markers::Markers> {
+        self.selected(doc, ids);
+        if self.markers_key != key {
+            self.markers = None;
+            self.markers_key = key.to_vec();
+        }
+        self.markers
+            .get_or_insert_with(|| Rc::new(super::markers::Markers::with_key(doc, ids, key)))
+            .clone()
+    }
+
+    /// The retained markers and scene; `key` is the designated key object's
+    /// ids, drawn in the key color, or empty without a designation.
     pub fn render(
         &mut self,
         doc: &Document,
         ids: &[u64],
+        key: &[u64],
     ) -> (Rc<super::markers::Markers>, Rc<[Primitive]>) {
-        let markers = self.markers(doc, ids);
+        let markers = self.keyed_markers(doc, ids, key);
         (markers, self.scene(doc))
     }
 
@@ -414,8 +510,9 @@ impl SceneCache {
         doc: &Document,
         ids: &[u64],
         hidden: (u64, usize),
+        key: &[u64],
     ) -> (Rc<super::markers::Markers>, Rc<[Primitive]>) {
-        let markers = self.markers(doc, ids);
+        let markers = self.keyed_markers(doc, ids, key);
         if let Some(scene) = &self.profile_scene
             && scene.hidden == hidden
         {
@@ -453,13 +550,19 @@ impl SceneCache {
 
     /// The drawing without the sorted `excluded` objects, which a preview
     /// redraws itself; `None` when they cannot be drawn apart.
-    pub fn remainder(&mut self, doc: &Document, excluded: &[u64]) -> Option<Rc<ScenePart>> {
+    pub fn remainder(
+        &mut self,
+        doc: &Document,
+        excluded: &[u64],
+        split_model: bool,
+    ) -> Option<Remainder> {
         self.document(doc);
-        if !matches!(&self.remainder, Some((key, _)) if key == excluded) {
-            let part = ScenePart::remainder(doc, excluded, || self.scene(doc)).map(Rc::new);
-            self.remainder = Some((excluded.to_vec(), part));
+        if !matches!(&self.remainder, Some((key, split, _)) if key == excluded && *split == split_model)
+        {
+            let part = ScenePart::remainder(doc, excluded, split_model, || self.scene(doc));
+            self.remainder = Some((excluded.to_vec(), split_model, part));
         }
-        self.remainder.as_ref().and_then(|(_, part)| part.clone())
+        self.remainder.as_ref()?.2.clone()
     }
 
     pub fn figure_plan(
@@ -486,7 +589,8 @@ impl SceneCache {
     pub fn edit_plan(&mut self, doc: &Document, id: u64) -> Option<&EditPlan> {
         self.document(doc);
         if !matches!(&self.edit, Some((key, _)) if *key == id) {
-            self.edit = Some((id, EditPlan::new(doc, id)));
+            let plan = EditPlan::with_resting(doc, id, || self.scene(doc));
+            self.edit = Some((id, plan));
         }
         self.edit.as_ref()?.1.as_ref()
     }
@@ -584,15 +688,36 @@ impl SceneCache {
             return assignments.clone();
         }
         let key = NmrKey {
+            nucleus: context.report.nucleus,
             rows: NmrKey::rows(context).collect(),
             mode: context.mode,
             camera: NmrKey::camera(camera),
             bounds: NmrKey::bounds(bounds),
         };
-        let assignments: Rc<[nmr::Assignment]> =
-            nmr::memoized_placements(doc, context, camera, bounds, &mut self.nmr.widths).into();
+        let scene = self.scene(doc);
+        let ink = self.nmr.ink.get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.nmr.ink_builds += 1;
+            }
+            nmr::Ink::new(doc, &scene)
+        });
+        let assignments: Rc<[nmr::Assignment]> = ink
+            .placements(context, camera, bounds, &mut self.nmr.widths)
+            .into();
         self.nmr.entry = Some((key, assignments.clone()));
         assignments
+    }
+
+    // A transient drawing owns its geometry, but can share text measurements.
+    pub fn nmr_preview(
+        &mut self,
+        ink: &nmr::Ink,
+        context: nmr::Context<'_>,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Vec<nmr::Assignment> {
+        ink.placements(context, camera, bounds, &mut self.nmr.widths)
     }
 
     pub fn foreground_orbital(&mut self, doc: &Document) -> bool {
@@ -600,6 +725,45 @@ impl SceneCache {
         *self
             .foreground_orbital
             .get_or_insert_with(|| super::hit::foreground_orbital(doc))
+    }
+
+    pub fn model_frames(&mut self, doc: &Document) -> Rc<super::hit::ModelFrames> {
+        self.document(doc);
+        self.model_frames
+            .get_or_insert_with(|| Rc::new(super::hit::ModelFrames::new(doc)))
+            .clone()
+    }
+
+    // The whole-molecule and live-link checks depend on selection, not
+    // on the pointer position, modifiers or which frame has focus.
+    pub fn turn_model(&mut self, doc: &Document, ids: &[u64]) -> Option<usize> {
+        self.selected(doc, ids);
+        *self.turn_model.get_or_insert_with(|| {
+            let selected = reshiki::models3d::whole_molecule(doc, ids)?;
+            let first = *selected.first()?;
+            let index = doc.models.iter().position(|model| model.contains(first))?;
+            let model = doc.models.get(index)?;
+            // Both lists follow drawing order, including after a source edit.
+            (model.linked_ids(doc) == selected).then_some(index)
+        })
+    }
+
+    pub fn model_outline(
+        &mut self,
+        doc: &Document,
+        id: u64,
+        camera: Camera,
+        bounds: Rectangle,
+    ) -> Option<SelectionBox> {
+        self.document(doc);
+        if let Some((atom, outline)) = self.model_outline
+            && atom == id
+        {
+            return Some(outline.with_view(camera, bounds));
+        }
+        let outline = SelectionBox::model_view(doc, id, camera, bounds)?;
+        self.model_outline = Some((id, outline));
+        Some(outline)
     }
 
     pub fn selection(

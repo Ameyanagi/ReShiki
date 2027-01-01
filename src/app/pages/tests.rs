@@ -9,6 +9,46 @@ fn ready() -> App {
     app
 }
 #[test]
+fn page_overflow_tracks_the_applied_sheet_drawing_and_computed_labels() {
+    let mut app = ready();
+    let layout = Layout::around(&app.tab.doc);
+    app.tab.doc.page_layout = Some(layout.clone());
+    assert_eq!(app.page_overflow(&layout), 0);
+    let _ = app.page_action(Action::Open);
+    let _ = app.page_action(Action::Input(Field::Width, "50".into()));
+    drop(app.pages_panel());
+    assert_eq!(app.page_overflow(&layout), 0);
+
+    let before = app.tab.doc.clone();
+    app.tab.doc.add_atom("O", Point::new(4000., 200.));
+    app.changed(before);
+    let outside = layout.overflow(&app.tab.doc);
+    assert!(outside > 0);
+    assert_eq!(app.page_overflow(&layout), outside);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.page_overflow(&layout), 0);
+
+    let shifted = Layout {
+        origin: Point::new(8000., 0.),
+        ..layout.clone()
+    };
+    assert!(app.page_overflow(&shifted) > 0);
+    app.tab.label_generation += 1;
+    drop(app.pages_overview());
+    let cached = app.tab.pages.overflow.borrow();
+    let entry = cached.as_ref().unwrap();
+    assert_eq!(entry.labels, app.tab.label_generation);
+    assert_eq!(entry.layout, layout);
+    assert_eq!(entry.count, 0);
+    drop(cached);
+    app.tab.file_epoch += 1;
+    app.tab.doc.add_atom("O", Point::new(4000., 200.));
+    let fresh = layout.overflow(&app.tab.doc);
+    assert!(fresh > 0);
+    assert_eq!(app.page_overflow(&layout), fresh);
+}
+
+#[test]
 fn page_setup_is_an_explicit_atomic_edit_and_does_not_scale_objects() {
     let mut app = ready();
     let before = app.tab.doc.clone();
@@ -101,6 +141,7 @@ fn selecting_page_artwork_keeps_page_controls_and_centers_only_the_selection() {
     let mut app = ready();
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(10., 35.),
@@ -329,9 +370,10 @@ fn landscape_with_a_mistyped_width_turns_the_applied_size() {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-#[test]
-fn printing_uses_the_applied_pages_and_keeps_typed_page_settings() {
+#[tokio::test]
+async fn printing_uses_the_applied_pages_and_keeps_typed_page_settings() {
     use crate::app::{InspectorTab, printing::Action as Print};
+    use iced::futures::StreamExt;
     use reshiki::printing::Scope;
     let mut app = ready();
     let _ = app.update(Message::Pages(Action::Open));
@@ -352,7 +394,15 @@ fn printing_uses_the_applied_pages_and_keeps_typed_page_settings() {
     app.printing.active = None;
     app.tab.doc.add_atom("N", Point::new(5000., 0.));
     app.inspector_tab = InspectorTab::Properties;
-    let _ = app.print_action(Print::Start(Scope::Document));
+    let task = app.print_action(Print::Start(Scope::Document));
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(Message::Printing(result)) = action {
+            assert!(matches!(result, Print::InvalidSnapshot(..)));
+            let _ = app.print_action(result);
+        }
+    }
     assert!(app.printing.active.is_none());
     assert!(app.error, "{}", app.status);
     assert!(app.inspector_open);

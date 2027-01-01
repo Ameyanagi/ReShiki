@@ -45,11 +45,7 @@ fn controls_count_molecules_and_groups_and_require_supported_layers() {
     assert!(
         !Command::Align(Arrange::DistributeHorizontal).enabled(&grouped, grouped.alignment_count())
     );
-    grouped
-        .tab
-        .doc
-        .group_selection(&grouped.tab.selected)
-        .unwrap();
+    let _ = grouped.update(Message::Group);
     assert_eq!(grouped.alignment_count(), 1);
     assert!(!Command::Align(Arrange::AlignLeft).enabled(&grouped, grouped.alignment_count()));
 }

@@ -139,7 +139,7 @@ async fn selected_fragment_keeps_its_analysis_but_cannot_name_or_caption_the_who
         .unwrap();
     let formula = app.shown_formula(&result.display_formula);
     let inchi = result.inchi.clone();
-    app.tab.inspector_ui.properties = Some((key, Ok(result)));
+    app.tab.inspector_ui.properties = Some((key, Ok(result), None));
     assert_ne!(formula, "C₂H₆O");
     assert_eq!(app.identity_text(IdentityField::Formula), Some(formula));
     assert_eq!(app.identity_text(IdentityField::Inchi), Some(inchi));

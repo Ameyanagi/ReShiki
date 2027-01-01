@@ -3,6 +3,7 @@ use super::{
     icons::{Glyph, Icon},
     shortcuts::keys,
 };
+use crate::branding::LITE;
 use crate::canvas::layered::canvas;
 use crate::canvas::{ArrowOptions, Edit, GraphicOptions, MoleculeCanvas, Tool};
 use iced::widget::{
@@ -12,7 +13,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Theme, keyboard::Modifiers};
 use reshiki::bonds::BondPreset;
 use reshiki::typography::{Script, StyleChange};
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashSet};
 mod inspector_divider;
 
 #[cfg(test)]
@@ -66,11 +67,22 @@ impl App {
         })
     }
 
-    fn selection_has_atoms(&self) -> bool {
-        (self.tab.selected.iter()).any(|id| self.tab.doc.atom(*id).is_some())
+    pub(super) fn selection_has_atoms(&self) -> bool {
+        let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
+        self.tab.doc.atoms.iter().any(|a| selected.contains(&a.id))
     }
 
     pub(super) fn selection_summary(&self) -> String {
+        match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => view
+                .summary
+                .get_or_init(|| self.describe_selection())
+                .clone(),
+            None => self.describe_selection(),
+        }
+    }
+
+    fn describe_selection(&self) -> String {
         if self.selected_model_view().is_some() {
             return "3D view".into();
         }
@@ -235,7 +247,7 @@ impl App {
             )
             .into()
         };
-        let mut tools = row![
+        row![
             reshiki::accessibility::select(
                 "text-style-font",
                 "Font",
@@ -313,13 +325,10 @@ impl App {
                     Script::Superscript
                 })
             ),
-            divider(),
         ]
         .spacing(4)
-        .align_y(Alignment::Center);
-        tools = tools.push(self.alignment_menu());
-        tools = tools.push(self.color_button());
-        tools.into()
+        .align_y(Alignment::Center)
+        .into()
     }
 
     // The 3D inspector needs space for all three coordinate columns.
@@ -332,6 +341,9 @@ impl App {
     }
 
     pub(super) fn workspace(&self) -> Element<'_, Message> {
+        if self.phone_layout() {
+            return self.phone_workspace();
+        }
         if let Some(studio_body) = self.studio3d_body() {
             // Keep file results above Studio's own bottom status bar.
             let studio = iced::widget::Stack::with_children([studio_body])
@@ -352,6 +364,29 @@ impl App {
         {
             return self.theme_generator_workspace();
         }
+        self.drawing_workspace()
+    }
+
+    /// The drawing with what floats over it, reporting its size.
+    pub(super) fn drawing_paper(&self) -> Element<'_, Message> {
+        let scope = self.canvas_scope();
+        let drawing = self
+            .drawing_canvas()
+            .map(move |edit| Message::CanvasInput(scope, edit));
+        let canvas = self.with_star_prompt(self.with_model_notice(drawing));
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+        let canvas = self.with_agent_banner(canvas);
+        self.with_drop_overlay(
+            sensor(super::atom_text::canvas_anchor(
+                self.with_context_menu(self.with_inline_text(canvas)),
+            ))
+            .on_show(Message::Viewport)
+            .on_resize(Message::Viewport)
+            .into(),
+        )
+    }
+
+    fn drawing_workspace(&self) -> Element<'_, Message> {
         let background = |element| {
             if self.label_click_through() {
                 // Only the drawing stays live; a click anywhere else commits.
@@ -365,24 +400,7 @@ impl App {
             }
         };
         let mut content = column![background(self.command_bar())];
-        let drawing: Element<'_, Edit> = self.drawing_canvas();
-        // Keyed by tab, so that switching tabs ends a drag or other gesture.
-        let drawing: Element<'_, Edit> = iced::widget::keyed_column([(self.tab.id, drawing)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-        let canvas = self.with_star_prompt(self.with_model_notice(drawing.map(Message::Canvas)));
-        #[cfg(not(target_arch = "wasm32"))]
-        let canvas = self.with_agent_banner(canvas);
-        let paper = self.with_drop_overlay(
-            sensor(super::atom_text::canvas_anchor(
-                self.with_context_menu(self.with_inline_text(canvas)),
-            ))
-            .on_show(Message::Viewport)
-            .on_resize(Message::Viewport)
-            .into(),
-        );
-        let paper = iced::widget::Stack::with_children([paper])
+        let paper = iced::widget::Stack::with_children([self.drawing_paper()])
             .extend(self.file_feedback_view().map(background));
         let overlay = self.inspector_overlay_width() > 0.;
         // Cover only the paper, leaving the context bar and bottom dock interactive.
@@ -420,12 +438,27 @@ impl App {
     }
 
     fn drawing_canvas(&self) -> Element<'_, Edit> {
+        canvas(self.molecule_canvas())
+            .sync_state(MoleculeCanvas::sync_pointer)
+            .shifted(crate::canvas::State::shifts)
+            .describe(MoleculeCanvas::describe_figures)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    pub(super) fn molecule_canvas(&self) -> MoleculeCanvas<'_> {
         let tube_bend = self.tube_bend_canvas();
         let show_keyboard_target = tube_bend.is_none() && self.keyboard_drawing_active();
-        canvas(MoleculeCanvas {
+        MoleculeCanvas {
             pointer: Some(&self.canvas_pointer),
-            selection_scope: (self.tabs.front_generation, self.tab.file_epoch),
-            selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
+            selection_scope: self.canvas_scope(),
+            inspector_overlay_width: self.inspector_overlay_width(),
+            phone: self.phone_layout(),
+            selection_inspector_inset: if self.compact_inspector()
+                && !self.inspector_open
+                && !self.phone_layout()
+            {
                 self.inspector_preferred_width
                     .min(self.max_inspector_width())
                     + INSPECTOR_REVEAL_MARGIN
@@ -451,7 +484,7 @@ impl App {
             } else {
                 None
             },
-            keyboard_marker: show_keyboard_target && self.tab.keyboard_drawing.shown(),
+            keyboard_marker: show_keyboard_target && self.keyboard_marker_visible(),
             morph: self.model_morph(),
             model_generation: self.model_generation(),
             result_label: self.xtb_label(),
@@ -463,9 +496,12 @@ impl App {
             atom_label: (self.element == super::palettes::R_GROUP)
                 .then_some(super::palettes::R_GROUP),
             joining: self.tab.joining.as_ref().map(|s| (&s.prepared, s.anchor)),
+            color_pick: self.tab.color_pick.is_some(),
             hidden_annotation: self.inline_label_id(),
             bond_drawing: self.tab.bond_drawing,
             chain_drawing: self.tab.chain_drawing,
+            ms_label_threshold: self.toolbar.ms_label_threshold,
+            ms_ion: self.tab.inspector_ui.isotope_ion,
             graphics: GraphicOptions {
                 table_grid: self.tab.table_inputs.grid,
                 table_cell: self.active_table_cell(),
@@ -504,6 +540,11 @@ impl App {
             } else {
                 &self.tab.selected
             },
+            key_object: self
+                .tab
+                .key_object
+                .active(self.display_document(), &self.tab.selected)
+                .unwrap_or(&[]),
             tool: self.tool,
             camera: self.tab.camera,
             grid: self.grid,
@@ -533,24 +574,25 @@ impl App {
                 let (s, m) = c.shown()?;
                 Some((c.ids.as_slice(), s, m))
             }),
-        })
-        .shifted(crate::canvas::State::shifts)
-        .describe(MoleculeCanvas::describe_energy_profiles)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        }
     }
 
     /// Clean up runs at once with the current options, which its ▾ menu sets.
     fn cleanup_button(&self) -> Element<'_, Message> {
         use super::cleanup::Action;
-        use reshiki::cleanup::{Orientation, Scope};
+        use reshiki::cleanup::{Layout, Orientation, Scope};
         use reshiki::style::units::{self, Unit};
         let open = self.cleanup_menu;
         let run = Message::Cleanup(Action::Begin);
+        // A forced engine shows in the button's hint and accessible name.
+        let title = match self.cleanup_options.layout {
+            Layout::Automatic => "Clean up",
+            Layout::Native => "Clean up (Native)",
+            Layout::CoordGen => "Clean up (CoordGen)",
+        };
         let main = icon_button(
             Icon::Cleanup,
-            keyed("Clean up", &run),
+            keyed(title, &run),
             (!self.tab.busy).then_some(run.clone()),
             false,
         );
@@ -595,6 +637,14 @@ impl App {
                     Action::Orientation(mode),
                 )
             };
+            let layout = |id, label: &str, layout| {
+                item(
+                    id,
+                    label.into(),
+                    chosen.layout == layout,
+                    Action::Layout(layout),
+                )
+            };
             let scope = |id, label: &str, scope| {
                 item(
                     id,
@@ -607,47 +657,62 @@ impl App {
             let points = self.tab.doc.drawing_style.bond_length_pt;
             let length = units::format((points * 100.).round() / 100., Unit::Points);
             container(
-                column![
-                    container(section("Orientation")).padding([4, 8]),
-                    orientation("cleanup-keep", "Keep", Orientation::Keep),
-                    orientation("cleanup-free", "Free", Orientation::Free),
-                    orientation("cleanup-iupac", "IUPAC fused rings", Orientation::Iupac),
-                    container(section("With a selection")).padding([4, 8]),
-                    scope("cleanup-atoms", "Selected atoms", Scope::SelectedAtoms),
-                    scope(
-                        "cleanup-molecules",
-                        "Whole molecules",
-                        Scope::SelectedMolecules
-                    ),
-                    container(section("Bond length")).padding([4, 8]),
-                    item(
-                        "cleanup-style-length",
-                        format!("Also set bond length to the style ({length} pt)"),
-                        on,
-                        Action::StyleBondLength(!on),
-                    ),
-                    container(section("Schemes")).padding([4, 8]),
-                    item(
-                        "cleanup-reaction",
-                        keyed("Clean up reaction", &Message::Cleanup(Action::Scheme)),
-                        false,
-                        Action::Scheme,
-                    ),
-                    reshiki::accessibility::button(
-                        "cleanup-cycle",
-                        "Clean up cycle",
-                        row![text("").size(12).width(14), text("Clean up cycle").size(12)]
-                            .align_y(Alignment::Center),
-                    )
-                    .padding([6, 8])
-                    .width(Length::Fill)
-                    .style(control(false))
-                    .on_press_maybe(
-                        self.can_tidy_cycle()
-                            .then_some(Message::Cycle(super::cycles::Action::Tidy)),
-                    ),
-                ]
-                .spacing(1),
+                // Short windows scroll the menu rather than clip its last rows.
+                scrollable(
+                    column![
+                        // The engine of later Clean ups; picking one redraws
+                        // nothing. Pinned atoms keep their fixed-atom solver.
+                        container(section("Layout")).padding([4, 8]),
+                        layout("cleanup-layout-auto", "Automatic", Layout::Automatic),
+                        layout("cleanup-layout-native", "Native", Layout::Native),
+                        layout("cleanup-layout-coordgen", "CoordGen", Layout::CoordGen),
+                        container(section("Orientation")).padding([4, 8]),
+                        orientation("cleanup-keep", "Keep", Orientation::Keep),
+                        orientation("cleanup-free", "Free", Orientation::Free),
+                        orientation("cleanup-iupac", "IUPAC fused rings", Orientation::Iupac),
+                        container(section("With a selection")).padding([4, 8]),
+                        scope("cleanup-atoms", "Selected atoms", Scope::SelectedAtoms),
+                        scope(
+                            "cleanup-molecules",
+                            "Whole molecules",
+                            Scope::SelectedMolecules
+                        ),
+                        container(section("Bond length")).padding([4, 8]),
+                        item(
+                            "cleanup-style-length",
+                            format!("Also set bond length to the style ({length} pt)"),
+                            on,
+                            Action::StyleBondLength(!on),
+                        ),
+                        container(section("Schemes")).padding([4, 8]),
+                        item(
+                            "cleanup-reaction",
+                            keyed("Clean up reaction", &Message::Cleanup(Action::Scheme)),
+                            false,
+                            Action::Scheme,
+                        ),
+                        reshiki::accessibility::button(
+                            "cleanup-cycle",
+                            "Clean up cycle",
+                            row![text("").size(12).width(14), text("Clean up cycle").size(12)]
+                                .align_y(Alignment::Center),
+                        )
+                        .padding([6, 8])
+                        .width(Length::Fill)
+                        .style(control(false))
+                        .on_press_maybe(
+                            self.can_tidy_cycle()
+                                .then_some(Message::Cycle(super::cycles::Action::Tidy)),
+                        ),
+                    ]
+                    .spacing(1),
+                )
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new()
+                        .width(3)
+                        .scroller_width(3)
+                        .spacing(3),
+                )),
             )
             .width(300)
             .padding(5)
@@ -771,10 +836,13 @@ impl App {
     }
 
     fn command_bar_at(&self, width: f32, search_keys: &str) -> Element<'_, Message> {
-        // The browser build updates with its page and has no local assistant.
+        // The browser build updates with its page, and neither it nor ReShiki
+        // Lite has an assistant.
         let browser = cfg!(target_arch = "wasm32");
+        let updates = !browser && !LITE;
         let drawing = !self.active_is_studio3d();
         let focus = self.drawing_focus();
+        let name = crate::branding::NAME;
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
         let search_label = if drawing {
@@ -782,31 +850,24 @@ impl App {
         } else {
             "Search 3D Studio commands"
         };
-        let studio_choices =
-            drawing && (!self.tab.selected.is_empty() || self.selected_model_view().is_some());
-        let studio_label = if studio_choices {
-            "Edit selection in 3D or open a new blank Studio"
-        } else {
-            "New blank Studio"
-        };
         let bar = row![
             hover_hint(
                 reshiki::accessibility::button(
                     "header-about",
-                    if browser {
-                        "About ReShiki"
+                    if updates {
+                        format!("About {name}; check for updates")
                     } else {
-                        "About ReShiki; check for updates"
+                        format!("About {name}")
                     },
                     crate::branding::wordmark(21.0)
                 )
                 .padding(0)
                 .style(button::text)
                 .on_press(Message::Updates(super::updates::Action::Show(true))),
-                if browser {
-                    "About ReShiki"
+                if updates {
+                    format!("About {name} · Check for updates")
                 } else {
-                    "About ReShiki · Check for updates"
+                    format!("About {name}")
                 },
                 tooltip::Position::Bottom
             ),
@@ -825,27 +886,13 @@ impl App {
             ),
             icon_button(
                 Icon::Save,
-                keyed(
-                    if drawing {
-                        "Save"
-                    } else {
-                        "Save structure and input setup"
-                    },
-                    &Message::Save
-                ),
+                keyed(if drawing { "Save" } else { "Save structure and input setup" }, &Message::Save),
                 Some(Message::Save),
                 false
             ),
             icon_button(
                 Icon::SaveAs,
-                keyed(
-                    if drawing {
-                        super::files::SAVE_AS
-                    } else {
-                        "Save structure and input setup as…"
-                    },
-                    &Message::SaveAs
-                ),
+                keyed(if drawing { super::files::SAVE_AS } else { "Save structure and input setup as…" }, &Message::SaveAs),
                 Some(Message::SaveAs),
                 false
             ),
@@ -857,7 +904,7 @@ impl App {
                     studio.can_undo().then_some(Message::Undo)
                 } else {
                     self.text_history_available(false)
-                        .unwrap_or_else(|| self.tab.history.can_undo())
+                        .unwrap_or_else(|| self.tool != Tool::MsScissors && self.tab.history.can_undo())
                         .then_some(Message::Undo)
                 },
                 false
@@ -869,7 +916,7 @@ impl App {
                     studio.can_redo().then_some(Message::Redo)
                 } else {
                     self.text_history_available(true)
-                        .unwrap_or_else(|| self.tab.history.can_redo())
+                        .unwrap_or_else(|| self.tool != Tool::MsScissors && self.tab.history.can_redo())
                         .then_some(Message::Redo)
                 },
                 false
@@ -894,8 +941,10 @@ impl App {
             ),
             drawing.then(|| self.check_button()),
             drawing.then(|| self.cleanup_button()),
-            if focus {
-                hover_hint(
+            if LITE {
+                None
+            } else if focus {
+                Some(hover_hint(
                     reshiki::accessibility::button(
                         "header-full-workspace",
                         "Leave 2D drawing mode and show all tools",
@@ -905,20 +954,30 @@ impl App {
                     .height(36)
                     .padding(0)
                     .style(control(true))
-                    .on_press(Message::Settings(
-                        super::settings_page::Action::DrawingFocus(false),
-                    )),
+                    .on_press(Message::Settings(super::settings_page::Action::DrawingFocus(false))),
                     "2D drawing mode · Show all tools",
                     tooltip::Position::Bottom,
-                )
+                ))
             } else {
-                hover_hint(
+                let in_3d = self.active_is_studio3d();
+                let has_3d = self.strip().any(|tab| tab.studio3d.is_some());
+                let (label, tip) = if in_3d {
+                    ("Return to 2D drawing", "Return to 2D drawing")
+                } else if has_3d {
+                    ("Switch to 3D Studio", "Switch to 3D Studio")
+                } else {
+                    (
+                        "Open 3D Studio",
+                        "Open 3D Studio (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
+                    )
+                };
+                Some(hover_hint(
                     reshiki::accessibility::button(
                         "header-studio-3d",
-                        studio_label,
+                        label,
                         canvas(super::studio3d::icons::StudioGlyph {
                             icon: super::studio3d::icons::StudioIcon::Cube3d,
-                            active: self.active_is_studio3d(),
+                            active: in_3d,
                         })
                         .width(22)
                         .height(22),
@@ -926,18 +985,14 @@ impl App {
                     .width(36)
                     .height(36)
                     .padding(7)
-                    .style(control(self.active_is_studio3d()))
-                    .on_press(if studio_choices {
-                        Message::Commands(super::command_palette::Action::StudioChoices)
-                    } else {
-                        Message::Studio3d(super::studio3d::Action::OpenNewTab)
-                    }),
-                    studio_label,
+                    .style(control(in_3d))
+                    .on_press(Message::Studio3d(super::studio3d::Action::ToggleStudio)),
+                    tip,
                     tooltip::Position::Bottom,
-                )
+                ))
             },
             divider(),
-            (drawing && !browser).then(|| icon_button(
+            (drawing && !browser && !LITE).then(|| icon_button(
                 Icon::Assistant(self.assistant.busy),
                 if self.assistant.busy {
                     "Assistant · Working"
@@ -1008,8 +1063,8 @@ impl App {
         let symbols = graphic_hint(self.toolbar.symbol, "Chemical symbols");
         let orbitals = graphic_hint(self.toolbar.orbital, "Orbitals");
         let keyboard = self.keyboard_drawing_active();
-        let tools = [
-            (
+        let selection = row![
+            self.tool_palette_button(
                 Tool::Select,
                 if keyboard {
                     "Select / move · Esc or toolbar"
@@ -1017,7 +1072,7 @@ impl App {
                     "Select / move · v"
                 },
             ),
-            (
+            self.tool_palette_button(
                 Tool::Lasso,
                 if keyboard {
                     "Lasso select · Toolbar"
@@ -1025,8 +1080,20 @@ impl App {
                     "Lasso select · l"
                 },
             ),
-            (Tool::Erase, "Eraser"),
-            (Tool::Tilt, "3D tilt"),
+        ]
+        .spacing(4);
+        let eraser = self.tool_palette_button(Tool::Erase, "Eraser");
+        let cut = (Tool::MsScissors, "MS Scissors · Drag across bonds");
+        let scissors = (!LITE).then(|| self.tool_palette_button(cut.0, cut.1));
+        let mut grid = column![selection].spacing(TOOL_GAP);
+        if self.show_tilt() {
+            grid = grid
+                .push(row![eraser, self.tool_palette_button(Tool::Tilt, "3D tilt")].spacing(4))
+                .push(scissors);
+        } else {
+            grid = grid.push(row![eraser, scissors].spacing(4));
+        }
+        let tools = [
             (Tool::Bond(1), single.as_str()),
             (Tool::Bond(2), double.as_str()),
             (Tool::Bond(3), triple.as_str()),
@@ -1056,10 +1123,17 @@ impl App {
             (Tool::Equipment, super::equipment::INSERT),
             (Tool::Icons, "Icons"),
         ];
-        let mut grid = column![].spacing(TOOL_GAP);
+        let listed = |tool| !LITE || super::palettes::core(tool);
+        // ReShiki Lite lists the core tools, then the tool in hand if it is
+        // another one. It takes the free place in the last row, so choosing it
+        // by key or Search moves neither the tools nor the atoms.
+        let in_hand = std::iter::once(cut)
+            .chain(tools)
+            .find(|&(tool, _)| tool == self.tool && !listed(tool));
         let mut tools = tools
             .into_iter()
-            .filter(|(tool, _)| *tool != Tool::Tilt || self.show_tilt());
+            .filter(|&(tool, _)| listed(tool))
+            .chain(in_hand);
         while let Some((tool, hint)) = tools.next() {
             let mut line = row![self.tool_palette_button(tool, hint)].spacing(4);
             if let Some((tool, hint)) = tools.next() {
@@ -1116,15 +1190,45 @@ impl App {
         container(palette)
             .width(PALETTE_WIDTH)
             .height(Length::Fill)
-            .padding([14, 0])
+            .padding([if self.compact_tool_palette() { 10 } else { 14 }, 0])
             .style(panel)
             .into()
     }
 
+    pub(super) fn isotope_label_cutoff(&self, scope: &'static str) -> Element<'_, Message> {
+        #[derive(Clone, Copy, PartialEq)]
+        struct Percent(u8);
+        impl std::fmt::Display for Percent {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}%", self.0)
+            }
+        }
+        tool_choice(
+            scope,
+            "threshold",
+            "Minimum relative abundance for peak labels",
+            vec![
+                Percent(0),
+                Percent(10),
+                Percent(25),
+                Percent(50),
+                Percent(75),
+                Percent(100),
+            ],
+            Some(Percent(self.toolbar.ms_label_threshold)),
+            |p| Message::MsLabelThreshold(p.0),
+        )
+    }
+
+    // Leave the last atom row above the fade even when 3D tilt adds a row.
+    fn compact_tool_palette(&self) -> bool {
+        self.window_size.height < 760.
+    }
+
     fn tool_palette_button(&self, tool: Tool, hint: &str) -> Element<'_, Message> {
         let family = super::palettes::family(tool);
-        let height = if self.window_size.height < 760. {
-            25.
+        let height = if self.compact_tool_palette() {
+            24.
         } else {
             TOOL_BUTTON_HEIGHT
         };
@@ -1366,7 +1470,8 @@ impl App {
     /// Context row commands, most important first: a short row folds them
     /// into ⋯ from the end. Selection commands come before global ones.
     pub(super) fn context_commands(&self) -> Vec<RowCommand> {
-        let xtb = !self.drawing_focus() && super::xtb::available();
+        let xtb = !self.drawing_focus() && super::xtb::can_calculate();
+        let reactions = xtb && super::xtb::available();
         let keyboard = self.keyboard_drawing_active();
         let mut commands = if keyboard {
             self.keyboard_drawing_commands()
@@ -1388,7 +1493,8 @@ impl App {
             return commands;
         }
         if !self.tab.selected.is_empty() && self.selected_model_view().is_none() {
-            if self.can_define_equipment() {
+            // ReShiki Lite leaves this and Keyboard drawing to Search.
+            if !LITE && self.can_define_equipment() {
                 commands.push(RowCommand {
                     label: super::equipment_authoring::DEFINE,
                     menu: super::equipment_authoring::DEFINE,
@@ -1422,6 +1528,14 @@ impl App {
                 });
             }
         }
+        if !self.tab.doc.atoms.is_empty() {
+            commands.push(RowCommand {
+                label: "Labels…",
+                menu: "Compound labels…",
+                message: Message::CompoundLabels(super::compound_numbers::Action::Open(Vec::new())),
+                enabled: !self.tab.busy,
+            });
+        }
         if !self.tab.doc.compound_numbers.is_empty() {
             commands.push(RowCommand {
                 label: "Renumber",
@@ -1433,7 +1547,7 @@ impl App {
         if self.selected_model_view().is_none() {
             commands.extend(self.depth_commands());
         }
-        if xtb && self.xtb_scheme_selection() {
+        if reactions && self.xtb_scheme_selection() {
             let label = if self.selected_cycle().is_some() {
                 "Calculate cycle…"
             } else {
@@ -1445,7 +1559,7 @@ impl App {
                 message: super::xtb::ts::scheme::open_message(),
                 enabled: self.xtb_can_open_scheme(),
             });
-        } else if xtb
+        } else if reactions
             && let Some(arrow) = self
                 .selected_reaction_arrow()
                 .filter(|arrow| super::xtb::ts::review::reaction_arrow(&self.tab.doc, arrow.id))
@@ -1458,7 +1572,7 @@ impl App {
                 enabled: self.xtb_can_calculate_reaction(arrow.id),
             });
         }
-        if !keyboard {
+        if !keyboard && !LITE {
             commands.push(RowCommand {
                 label: "Keyboard drawing",
                 menu: "Keyboard drawing",
@@ -1473,12 +1587,12 @@ impl App {
             label: if xtb {
                 "3D model ▾"
             } else {
-                "Optimize 3D projection…"
+                "3D optimize…"
             },
             menu: if xtb {
                 "3D model menu"
             } else {
-                "Optimize 3D projection…"
+                "3D optimize…"
             },
             message: if xtb {
                 Message::ContextMenu(super::context_menu::Action::Open(
@@ -1583,12 +1697,18 @@ impl App {
     /// Depth appearance of a tilted drawing.
     fn depth_commands(&self) -> Vec<RowCommand> {
         use super::depth_appearance::Action;
+        let doc = &self.tab.doc;
+        // A flat drawing has no depth commands, regardless of selection.
+        if doc.depth_appearance.is_empty() && doc.atoms.iter().all(|a| a.depth == 0.) {
+            return vec![];
+        }
         let ids = self.depth_ids();
-        let shown = reshiki::depth_appearance::has(&self.tab.doc, &ids);
+        let shown = reshiki::depth_appearance::has(doc, &ids);
         if !shown
-            && !ids
+            && !doc
+                .atoms
                 .iter()
-                .any(|id| self.tab.doc.atom(*id).is_some_and(|a| a.depth != 0.))
+                .any(|a| a.depth != 0. && ids.binary_search(&a.id).is_ok())
         {
             return vec![];
         }
@@ -1663,6 +1783,54 @@ impl App {
         if self.tab.joining.is_some() {
             return context_frame(self.join_bar());
         }
+        if self.tool == Tool::MsScissors {
+            let width = self.canvas_column_width();
+            return context_frame(
+                row![
+                    hover_hint(
+                        text(tool_name(self.tool).0).size(12),
+                        self.tool.hint(),
+                        tooltip::Position::Bottom,
+                    ),
+                    text(if width < 500. {
+                        ""
+                    } else if width < 640. {
+                        "Shift-drag to add"
+                    } else if width < 865. {
+                        "Drag to cut · Shift-drag to add"
+                    } else {
+                        "Drag across bonds · Shift-drag to add · Click blank space to clear"
+                    })
+                    .size(11)
+                    .style(muted_text),
+                    Space::new().width(Length::Fill),
+                    (width >= 550.).then(|| {
+                        text(if width >= 700. {
+                            "Ion / adduct"
+                        } else {
+                            "Adduct"
+                        })
+                        .size(12)
+                    }),
+                    self.isotope_ion_choice("ms-scissors"),
+                    hover_hint(
+                        text(if width < 550. {
+                            "Label ≥"
+                        } else {
+                            "Label peaks ≥"
+                        })
+                        .size(12),
+                        "Minimum relative abundance for peak labels. All peaks remain visible.",
+                        tooltip::Position::Bottom,
+                    ),
+                    self.isotope_label_cutoff("ms-scissors"),
+                    accessible_command("ms-scissors-done", "Exit MS Scissors", "Done")
+                        .on_press(Message::Tool(Tool::Select)),
+                ]
+                .spacing(CONTEXT_GAP)
+                .align_y(Alignment::Center),
+            );
+        }
         if !self.text_style_active() {
             let commands =
                 responsive(move |size| self.context_row(size.width)).height(Length::Shrink);
@@ -1680,7 +1848,7 @@ impl App {
             responsive(move |size| {
                 let context_width = if self.tool.selects() && self.appearance.arrange_controls {
                     // Keep Arrange accessible alongside the font and size controls.
-                    (size.width * 0.62).clamp(280., 640.)
+                    (size.width * 0.5).clamp(280., 640.)
                 } else {
                     165.
                 };
@@ -1690,18 +1858,26 @@ impl App {
                     context_width
                 };
                 let style_width = (size.width - context_width).clamp(0., 590.);
-                // Scrolls sideways when narrow, without a bar under the fields.
-                let typography = scrollable(self.style_bar())
+                // Scrolls sideways when narrow, with a thin bar under the fields.
+                // Equal padding holds the bar and keeps the fields centered
+                // whether or not it shows.
+                let typography = scrollable(container(self.style_bar()).padding([3.5, 0.]))
                     .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::hidden(),
+                        scrollable::Scrollbar::new().width(3).scroller_width(3),
                     ))
                     .width(Length::Fill);
                 row![
                     container(self.context_row(size.width - style_width)).width(Length::Fill),
-                    row![typography, self.symbol_button()]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .width(style_width),
+                    // The menus stay outside the scrolling part, which would clip them.
+                    row![
+                        typography,
+                        self.alignment_menu(),
+                        self.color_button(),
+                        self.symbol_button()
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .width(style_width),
                 ]
                 .align_y(Alignment::Center)
                 .into()
@@ -2343,7 +2519,7 @@ impl App {
                 hover_hint(
                     text(self.selection_summary()).size(11).style(muted_text),
                     format!(
-                        "Click a bond's middle to select it; Shift-click adds. {} selects the whole drawing.\nRotate: drag the round handle (Shift: 15° steps) · {}",
+                        "Click a bond’s middle to select it. Shift-click toggles it. {} selects the whole drawing.\nRotate: drag the round handle (Shift: 15° steps) · {}",
                         keys(Modifiers::COMMAND, "A"),
                         super::shortcuts::rotation_keys()
                     ),
@@ -2520,7 +2696,7 @@ impl App {
         );
         // A GitHub drawing's History: a clock just after the track, next in
         // focus order.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let history = self
             .github
             .locate(self.tab.path.as_deref())
@@ -2543,11 +2719,12 @@ impl App {
                     tooltip::Position::Bottom,
                 )
             });
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let history: Option<Element<'_, Message>> = None;
         let header = row![tabs, history]
             .spacing(HISTORY_GAP)
             .align_y(iced::Alignment::Center);
+        let mut header = column![container(header).padding([6., SEGMENT_MARGIN])];
         let mut pinned = None;
         let body = match self.inspector_tab {
             _ if self.tube_bend_active() => self.tube_bend_panel(),
@@ -2558,7 +2735,13 @@ impl App {
             InspectorTab::DrawingStyle => self.drawing_style_panel(),
             InspectorTab::ThemeGenerator => self.theme_generator_panel(),
             InspectorTab::Properties if self.tab.joining.is_some() => self.join_panel(),
-            InspectorTab::Properties => self.properties_panel(),
+            InspectorTab::Properties => {
+                if let Some(actions) = self.inspector_structure_actions() {
+                    header = header.push(container(actions).padding([2, 16]));
+                }
+                self.properties_panel()
+            }
+            InspectorTab::IsotopeEnvelope => self.isotope_envelope_panel(),
             InspectorTab::Predict => {
                 let (body, transport) = self.predict_inspector_parts();
                 pinned = transport;
@@ -2577,13 +2760,13 @@ impl App {
             .into(),
             InspectorTab::Names => self.naming_inspector(),
             InspectorTab::Export => self.export_panel(),
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             InspectorTab::Versions => self.versions_panel(),
-            // The browser has no GitHub drawings.
-            #[cfg(target_arch = "wasm32")]
+            // The browser and ReShiki Lite have no GitHub drawings.
+            #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
             InspectorTab::Versions => Space::new().into(),
         };
-        let mut content = column![container(header).padding([6., SEGMENT_MARGIN])];
+        let mut content = column![header];
         // Keep each page's original header, scrolling body and composer below
         // the shared tabs; ordinary panels use the inspector scroll area.
         content = if matches!(
@@ -2622,42 +2805,13 @@ impl App {
         let action = Message::Templates;
         let state = &self.templates;
         let mut body = column![].spacing(8);
-        body = self.template_browse_controls(body);
         if let Some(error) = &state.notice {
-            body = body.push(
-                text(error)
-                    .size(11)
-                    .style(crate::appearance::text_color(Color::from_rgb8(182, 66, 61))),
-            );
+            body = body.push(text(error).size(12).style(error_text));
         }
-        if state.editing {
-            body = body
-                .push(section(if state.draft.is_some() {
-                    "New template"
-                } else {
-                    "Edit template"
-                }))
-                .push(
-                    crate::appearance::text_input("Template name", &state.name)
-                        .on_input(|s| Message::Templates(A::Name(s)))
-                        .size(12)
-                        .padding(7),
-                )
-                .push(
-                    crate::appearance::text_input("Collection", &state.category)
-                        .on_input(|s| Message::Templates(A::Category(s)))
-                        .size(12)
-                        .padding(7),
-                )
-                .push(
-                    row![
-                        panel_action("Save", action(A::SaveDetails))
-                            .style(crate::appearance::primary),
-                        panel_action("Cancel", action(A::CancelDetails))
-                    ]
-                    .spacing(6),
-                );
+        if let Some(editor) = &state.editor {
+            return body.push(self.template_editor(editor)).into();
         }
+        body = self.template_browse_controls(body);
         if state.active
             && let Some(t) = state.library.get(self.template_index)
         {
@@ -2666,7 +2820,7 @@ impl App {
         if state.undo.is_some() {
             body = body.push(panel_action("Undo library change", action(A::Restore)));
         }
-        if !state.active && !state.editing {
+        if !state.active {
             body = self.template_library_browser(body);
         }
         body.into()
@@ -2695,34 +2849,62 @@ impl App {
                     .align_y(Alignment::Center),
                 );
             }
-            body = body
-                .push(
-                    search.extend(self.add_from_calculations()).push(
-                        crate::appearance::pick_list(
-                            [Filter::All, Filter::Mine, Filter::Favorites],
-                            Some(state.filter),
-                            |f| Message::Templates(A::Filter(f)),
-                        )
-                        .text_size(12)
-                        .padding(6)
-                        .width(Length::Fill),
-                    ),
-                )
-                .push(
-                    row![
-                        command("← Categories", action(A::Browse)).on_press_maybe(
-                            (state.collection != "All collections"
-                                || !state.query.is_empty()
-                                || state.filter != Filter::All)
-                                .then(|| action(A::Browse)),
-                        ),
-                        command("Forward →", action(A::Forward))
-                            .on_press_maybe(state.can_forward().then(|| action(A::Forward))),
+            let empty = self.tab.doc.object_ids().next().is_none();
+            let source = if empty {
+                "Draw a structure or import a file to get started."
+            } else if self.tab.selected.is_empty() {
+                "Create a template from the whole drawing"
+            } else {
+                "Create a template from the selection"
+            };
+            let create =
+                accessible_panel_action("add-save-template", "New template", "+ New template")
+                    .style(crate::appearance::primary)
+                    .on_press_maybe((!empty && !state.pending()).then(|| action(A::BeginSave)));
+            let import = accessible_panel_action(
+                "add-import-library",
+                "Import templates",
+                "Import templates…",
+            )
+            .on_press_maybe((!state.pending()).then(|| action(A::Import)));
+            let tools = column![
+                row![
+                    hover_hint(create, source, tooltip::Position::Bottom),
+                    hover_hint(
+                        import,
+                        "Choose ReShiki drawings, ChemDraw files or template libraries",
+                        tooltip::Position::Bottom
+                    )
+                ]
+                .spacing(6),
+                empty.then(|| text(source).size(11).style(muted_text)),
+                inspector_tabs(
+                    [
+                        (Filter::All, "All"),
+                        (Filter::Mine, "My templates"),
+                        (Filter::Favorites, "Favorites"),
                     ]
-                    .spacing(3),
-                );
+                    .map(|(filter, label)| (
+                        format!("template-filter-{filter:?}"),
+                        label,
+                        state.filter == filter,
+                        action(A::Filter(filter)),
+                    ))
+                ),
+            ]
+            .spacing(8);
+            body = body
+                .push(search.extend(self.add_from_calculations()))
+                .push(tools);
         } else {
-            body = body.push(command("← Browse templates", action(A::Browse)));
+            let label = match state.filter {
+                Filter::Mine => "← My templates",
+                Filter::Favorites => "← Favorites",
+                Filter::All => "← Browse templates",
+            };
+            body = body.push(
+                accessible_command("template-browse", label, label).on_press(action(A::Browse)),
+            );
         }
         body
     }
@@ -2745,6 +2927,9 @@ impl App {
             .height(145)
             .into();
         body = body.push(horizontal_line()).push(text(&t.name).size(14));
+        if self.template_index >= reshiki::templates::LIBRARY.len() {
+            body = body.push(text(&t.group).size(12).style(muted_text));
+        }
         if t.is_layout() {
             // A whole figure: no atom to attach, placed once.
             return body
@@ -2861,10 +3046,26 @@ impl App {
         use super::template_library::{Action as A, Filter};
         let action = Message::Templates;
         let state = &self.templates;
-        if state.collection == "All collections"
+        let categories = state.collection == "All collections"
             && state.query.trim().is_empty()
-            && state.filter == Filter::All
-        {
+            && state.filter == Filter::All;
+        let mut navigation = row![].spacing(5).align_y(Alignment::Center);
+        if categories {
+            navigation = navigation.push(section("Categories"));
+        } else if state.collection != "All collections" || !state.query.trim().is_empty() {
+            navigation = navigation.push(
+                accessible_command("template-back", "Back to previous templates", "← Back")
+                    .on_press(action(A::Browse)),
+            );
+        }
+        navigation = navigation.push(Space::new().width(Length::Fill));
+        if state.can_forward() {
+            navigation = navigation.push(
+                accessible_command("template-forward", "Forward in templates", "Forward →")
+                    .on_press(action(A::Forward)),
+            );
+        }
+        if categories {
             let mut categories =
                 std::collections::BTreeMap::<&str, &reshiki::templates::Template>::new();
             for template in state.library.iter() {
@@ -2872,7 +3073,7 @@ impl App {
                     categories.entry(name).or_insert(template);
                 }
             }
-            body = body.push(horizontal_line()).push(section("Categories"));
+            body = body.push(navigation);
             let entries: Vec<_> = categories.into_iter().collect();
             for tiles in entries.chunks(3) {
                 let mut line = row![].spacing(6);
@@ -2894,63 +3095,83 @@ impl App {
             .enumerate()
             .filter(|(i, t)| state.matches(*i, t))
             .collect();
-        matches.sort_by_key(|(_, t)| state.search_rank(t));
-        let empty = matches.is_empty();
-        body = body.push(horizontal_line()).push(
-            text(format!(
-                "{} · {} {}",
-                if state.collection == "All collections" {
-                    "Results"
-                } else {
-                    &state.collection
-                },
-                matches.len(),
-                if matches.len() == 1 {
-                    "template"
-                } else {
-                    "templates"
-                }
-            ))
-            .size(11)
-            .style(muted_text),
-        );
-        // Layouts look alike at tile size: list them with their names, before
-        // any other match.
-        let (layouts, matches): (Vec<_>, Vec<_>) =
-            matches.into_iter().partition(|(_, t)| t.is_layout());
-        for (index, template) in &layouts {
-            body = body.push(
-                button(
-                    row![
-                        canvas(crate::canvas::TemplateThumbnail(&template.document, None))
-                            .width(64)
-                            .height(44),
-                        text(template.name.as_str()).size(12).width(Length::Fill),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .padding(4)
-                .width(Length::Fill)
-                .style(control(state.active && self.template_index == *index))
-                .on_press(Message::InsertTemplate(*index)),
-            );
+        // Longer custom names and collection labels need more room than a tile.
+        let full_width = |&(index, t): &(usize, &reshiki::templates::Template)| {
+            index >= reshiki::templates::LIBRARY.len() || t.is_layout()
+        };
+        if !state.query.trim().is_empty() {
+            matches.sort_by_cached_key(|(_, t)| state.search_rank(t));
+        } else if state.filter == Filter::Mine {
+            // Show additions immediately, even in a long personal library.
+            matches.reverse();
+        } else {
+            matches.sort_by_key(|entry| !full_width(entry));
         }
-        for tiles in matches.chunks(3) {
-            let mut line = row![].spacing(6);
-            for (index, template) in tiles {
-                line = line.push(template_tile(
-                    format!("template-tile-{}", template.id),
-                    &template.name,
-                    &template.document,
-                    Message::InsertTemplate(*index),
-                ));
+        let empty = matches.is_empty();
+        body = body.push(
+            navigation.push(
+                text(format!(
+                    "{} · {} {}",
+                    if state.collection == "All collections" {
+                        match state.filter {
+                            Filter::All => "Results",
+                            Filter::Mine => "My templates",
+                            Filter::Favorites => "Favorites",
+                        }
+                    } else {
+                        &state.collection
+                    },
+                    matches.len(),
+                    if matches.len() == 1 {
+                        "template"
+                    } else {
+                        "templates"
+                    }
+                ))
+                .size(11)
+                .style(muted_text),
+            ),
+        );
+        // Group only adjacent results so the layout preserves search order.
+        for group in matches.chunk_by(|a, b| full_width(a) == full_width(b)) {
+            if group.first().is_some_and(full_width) {
+                for &(index, template) in group {
+                    body = body.push(
+                        reshiki::accessibility::button(
+                            format!("template-tile-{}", template.id),
+                            format!("{} · {}", template.name, template.group),
+                            template_row(&template.document, &template.name, &template.group),
+                        )
+                        .padding(4)
+                        .width(Length::Fill)
+                        .style(control(false))
+                        .on_press(Message::InsertTemplate(index)),
+                    );
+                }
+            } else {
+                for tiles in group.chunks(3) {
+                    let mut line = row![].spacing(6);
+                    for &(index, template) in tiles {
+                        line = line.push(template_tile(
+                            format!("template-tile-{}", template.id),
+                            &template.name,
+                            &template.document,
+                            Message::InsertTemplate(index),
+                        ));
+                    }
+                    body = body.push(line);
+                }
             }
-            body = body.push(line);
         }
         if empty {
             body = body.push(
-                text("No matching templates. Try another search or save a selection.")
+                text(if !state.query.trim().is_empty() || state.collection != "All collections" {
+                    "No matching templates. Try a different name or search all categories."
+                } else if state.filter == Filter::Mine {
+                    "Save a selection or a whole drawing with New template. You can also import .rsk, .cdx, .cdxml and .reshiki-templates files."
+                } else {
+                    "Open a template and choose ☆ Favorite to keep it here."
+                })
                     .size(12)
                     .style(muted_text),
             );
@@ -3515,9 +3736,9 @@ impl App {
         let summary = self.status.lines().next().unwrap_or(&self.status);
         let error = self.error;
         // A GitHub question, such as a drawing changed there, is amber.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let amber = self.github.amber.as_deref() == Some(self.status.as_str());
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let amber = false;
         let style = move |theme: &Theme| {
             if error {
@@ -3582,7 +3803,7 @@ impl App {
         let mut status = row![].spacing(8).align_y(Alignment::Center);
         // GitHub first: its button (outside, so the controls never squeeze
         // it out), then the chip of the drawing in front.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         {
             status = status.push(self.github_chip());
         }
@@ -3668,32 +3889,17 @@ impl App {
             .height(32)
             .push(divider())
             .push(self.view_menu())
-            .push(
-                accessible_command("status-zoom-out", "Zoom out", "−").on_press(Message::Zoom(0.8)),
-            )
-            .push(
-                text(format!("{:.0}%", self.tab.camera.zoom * 100.0))
-                    .size(11)
-                    .width(38)
-                    .center(),
-            )
-            .push(
-                accessible_command("status-zoom-in", "Zoom in", "+").on_press(Message::Zoom(1.25)),
-            )
-            .push(
-                accessible_command("status-fit", "Fit drawing in view", "Fit")
-                    .on_press(Message::Fit),
-            );
-        #[cfg(not(target_arch = "wasm32"))]
+            .extend(self.zoom_controls());
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let controls = match self.agent_pill() {
             Some(pill) => controls.push(pill),
             None => controls,
         };
         // One row at every width: the message shortens, its full text stays
         // in the tooltip, and the controls keep their place.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let content = row![self.github_button()];
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
         let content = row![];
         let content = content
             .push(status.width(Length::Fill).height(32))
@@ -3705,6 +3911,25 @@ impl App {
             .padding([6, 14])
             .style(panel)
             .into()
+    }
+
+    pub(super) fn zoom_controls(&self) -> [Element<'_, Message>; 4] {
+        [
+            accessible_command("status-zoom-out", "Zoom out", "−")
+                .on_press(Message::Zoom(0.8))
+                .into(),
+            text(format!("{:.0}%", self.tab.camera.zoom * 100.0))
+                .size(11)
+                .width(38)
+                .center()
+                .into(),
+            accessible_command("status-zoom-in", "Zoom in", "+")
+                .on_press(Message::Zoom(1.25))
+                .into(),
+            accessible_command("status-fit", "Fit drawing in view", "Fit")
+                .on_press(Message::Fit)
+                .into(),
+        ]
     }
 
     /// The combined style chooser and the canvas light/dark control.
@@ -3734,6 +3959,23 @@ impl App {
             .into(),
         ]
     }
+}
+
+pub(super) fn template_row<'a>(
+    drawing: &'a reshiki::document::Document,
+    name: &'a str,
+    group: &'a str,
+) -> iced::widget::Row<'a, Message> {
+    row![
+        canvas(crate::canvas::TemplateThumbnail(drawing, None))
+            .width(64)
+            .height(44),
+        column![text(name).size(12), text(group).size(11).style(muted_text)]
+            .spacing(3)
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
 }
 
 fn template_tile<'a>(
@@ -3791,8 +4033,8 @@ const TRACK_INSET: f32 = 2.;
 /// A GitHub drawing's History clock after the track: a 14 px glyph in a
 /// 20 px button, 4 px from the track.
 #[cfg_attr(
-    target_arch = "wasm32",
-    expect(dead_code, reason = "The browser editor has no GitHub drawings")
+    any(target_arch = "wasm32", feature = "desktop-lite"),
+    allow(dead_code, reason = "This edition has no GitHub drawings")
 )]
 const HISTORY_BUTTON: f32 = 20.;
 const HISTORY_GAP: f32 = 4.;
@@ -4131,7 +4373,7 @@ pub(super) fn accessible_unit_field<'a>(
 
 /// The context row and Properties share values/actions, but each visible
 /// instance needs its own native identity and keyboard focus target.
-fn tool_choice<'a, T: ToString + PartialEq + Clone + 'a>(
+pub(super) fn tool_choice<'a, T: ToString + PartialEq + Clone + 'a>(
     scope: &'static str,
     key: &'static str,
     name: &'static str,
@@ -4195,6 +4437,17 @@ pub(super) fn panel_action(label: &str, message: Message) -> button::Button<'_, 
         .padding([6, 8])
         .width(Length::Fill)
         .on_press(message)
+        .style(crate::appearance::secondary)
+}
+
+pub(super) fn accessible_panel_action<'a>(
+    id: &'static str,
+    name: &'static str,
+    label: &'a str,
+) -> reshiki::accessibility::Button<'a, Message> {
+    reshiki::accessibility::button(id, name, text(label).size(12).width(Length::Fill).center())
+        .padding([6, 8])
+        .width(Length::Fill)
         .style(crate::appearance::secondary)
 }
 
@@ -4340,7 +4593,7 @@ pub(super) fn icon_button(
     icon_button_at(icon, hint, message, active, tooltip::Position::Bottom, 36.)
 }
 /// An `icon_button` for the status bar: as high as its row, the hint above.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub(super) fn status_icon_button(
     icon: Icon,
     hint: impl Into<std::borrow::Cow<'static, str>>,
@@ -4423,7 +4676,7 @@ pub(super) fn muted_text(theme: &Theme) -> iced::widget::text::Style {
 }
 
 /// Explicitly styled counts and details inside a segment keep their contrast on every state.
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(any(not(any(target_arch = "wasm32", feature = "desktop-lite")), test))]
 pub(super) fn segment_detail(theme: &Theme) -> iced::widget::text::Style {
     iced::widget::text::Style {
         color: Some(crate::appearance::panel_colors(theme).segment_muted_text),
@@ -4480,6 +4733,15 @@ pub(super) fn element_control<'a>(
     doc: &'a reshiki::document::Document,
     symbol: &'a str,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + 'a {
+    element_swatch_control(active, move |mode| {
+        reshiki::canvas_theme::element_swatch(doc, symbol, mode)
+    })
+}
+
+pub(super) fn element_swatch_control(
+    active: bool,
+    swatch: impl Fn(reshiki::canvas_theme::CanvasTheme) -> Option<[u8; 3]>,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         use reshiki::canvas_theme::CanvasTheme;
         let mut style = control(active)(theme, status);
@@ -4491,9 +4753,7 @@ pub(super) fn element_control<'a>(
         } else {
             CanvasTheme::Light
         };
-        if let Some(rgb) = reshiki::canvas_theme::element_swatch(doc, symbol, mode)
-            .filter(|_| status != button::Status::Disabled)
-        {
+        if let Some(rgb) = swatch(mode).filter(|_| status != button::Status::Disabled) {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let background = crate::appearance::from_rgb(reshiki::color_contrast::tile(
                 rgb,
@@ -4638,7 +4898,7 @@ fn tip(theme: &Theme) -> container::Style {
     }
 }
 /// The context row's tool name and the short form a short row uses.
-fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
+pub(super) fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     let name = match tool {
         Tool::Select => return ("Select / move".into(), "Select".into()),
         Tool::Lasso => return ("Lasso select".into(), "Lasso".into()),
@@ -4648,6 +4908,7 @@ fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
         // "Max atoms" beside it still marks the snaking mode.
         Tool::Chain(_) => return ("Snaking chain".into(), "Chain".into()),
         Tool::Tilt => "3D tilt",
+        Tool::MsScissors => "MS Scissors",
         Tool::StretchBond { .. } => "Stretch bond",
         Tool::Atom => "Atom label",
         // The bond pick list beside it names the preset.
@@ -4668,6 +4929,8 @@ fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
     (name.into(), name.into())
 }
 
+#[cfg(test)]
+mod drawing_mode_tests;
 #[cfg(test)]
 mod inspector_motion_qa;
 #[cfg(test)]

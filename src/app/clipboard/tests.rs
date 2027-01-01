@@ -515,6 +515,53 @@ fn native_paste_preserves_authoritative_radicals_while_refreshing_labels() {
 }
 
 #[tokio::test]
+async fn pasted_iron_chelate_keeps_its_charges_when_labels_are_toggled() {
+    use crate::app::atom_labels::Action;
+    use iced::futures::StreamExt;
+
+    for arrows in [false, true] {
+        let (mut app, _) = App::new();
+        app.appearance.dative_arrows = arrows;
+        app.engine = reshiki::engine::LocalEngine::in_process();
+        app.tab.busy = false;
+        app.tab.doc = Document::default();
+        let smiles = "[Fe+3]123(<-O=C(C)C=C(C)[O-]->1)(<-O=C(C)C=C(C)[O-]->2)<-O=C(C)C=C(C)[O-]->3";
+        let mut stream = iced_runtime::task::into_stream(app.pasted(Some(smiles.into()))).unwrap();
+        let Some(iced_runtime::Action::Output(message @ Message::EngineFinished { .. })) =
+            stream.next().await
+        else {
+            panic!("Missing SMILES paste result");
+        };
+        let _ = app.update(message);
+        assert!(!app.error, "{}", app.status);
+        let pasted = app.tab.doc.clone();
+        let mut charges: Vec<_> = pasted
+            .atoms
+            .iter()
+            .filter(|a| a.charge != 0)
+            .map(|a| {
+                assert!(a.display.hide_charge);
+                (a.element.as_str(), a.charge)
+            })
+            .collect();
+        charges.sort_unstable();
+        assert_eq!(charges, [("Fe", 3), ("O", -1), ("O", -1), ("O", -1)]);
+        let contacts: Vec<_> = pasted.bonds.iter().filter(|b| b.is_dative()).collect();
+        assert_eq!(contacts.len(), 6);
+        for contact in contacts {
+            assert_eq!(contact.display, if arrows { "plain" } else { "solid" });
+            assert_eq!(pasted.atom(contact.a).unwrap().element, "O");
+            assert_eq!(pasted.atom(contact.b).unwrap().element, "Fe");
+        }
+        let _ = app.update(Message::Labels(Action::Charges(true)));
+        assert!(app.tab.doc.atoms.iter().all(|a| !a.display.hide_charge));
+        assert!(!crate::app::chemistry_changed(&pasted, &app.tab.doc));
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, pasted);
+    }
+}
+
+#[tokio::test]
 async fn smiles_paste_and_import_keep_unspecified_alkenes_after_insertion() {
     use iced::futures::StreamExt;
 
@@ -1045,6 +1092,111 @@ fn successful_picture_fallback_has_a_concise_status_and_retains_details() {
 }
 
 #[test]
+fn cut_warns_only_when_it_removes_results_and_undo_recovers_them() {
+    use reshiki::{
+        models3d::{ForceField, Model3d, Placed},
+        science,
+    };
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let id = doc.add_atom("O", Point::default());
+    let other = doc.add_atom("N", Point::new(120., 0.));
+    doc.models.push(Model3d::new(
+        doc,
+        vec![Placed { id, xyz: [0.; 3] }],
+        vec![],
+        ForceField::Mmff94s,
+    ));
+    let launch = science::launch(doc, id, 0, 1).unwrap();
+    let result = serde_json::from_value(serde_json::json!({
+        "frame": launch.frame.hash(), "task": "energy", "settings": {"imported": {}},
+        "provenance": {"program": "test", "source": {"imported": {
+            "format": "test", "file_name": "water.out", "job": 0
+        }}}, "status": "converged", "energy_hartree": -75.0,
+    }))
+    .unwrap();
+    science::attach(doc, &launch, vec![], result).unwrap();
+    let epoch = app.tab.file_epoch;
+    app.clipboard_written(epoch, app.tab.revision, vec![other], success());
+    assert!(!app.status.contains("Calculation results"));
+    let before = app.tab.doc.clone();
+    app.set_selection(vec![id]);
+    assert!(app.native_copy_snapshot().science.results.is_empty());
+    app.clipboard_written(epoch, app.tab.revision, vec![id], success());
+    assert!(app.tab.doc.science.results.is_empty());
+    assert!(
+        app.status.contains("Calculation results removed"),
+        "{}",
+        app.status
+    );
+    assert!(app.status.contains("Undo to restore"));
+    app.step_history(false);
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.doc.science.results.len(), 1);
+}
+
+#[tokio::test]
+#[cfg(not(target_arch = "wasm32"))]
+async fn both_cuts_of_a_cp_line_remove_the_ligand_and_metal_they_copy() {
+    use iced::futures::StreamExt;
+
+    let mut doc = Document::default();
+    let (fe, ring) = crate::canvas::add_cp_ring(&mut doc, Point::default());
+    let methyl = doc.add_atom("C", Point::new(120., 0.));
+    doc.add_bond(ring[0], methyl, 1, "plain");
+    let complex = doc.all_ids();
+    let chloride = doc.add_atom("Cl", Point::new(0., 200.));
+    doc.add_bond(chloride, fe, 5, "plain");
+
+    for native in [true, false] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = doc.clone();
+        app.set_selection(vec![ring[2], fe]);
+        let copied = if native {
+            let copied = app.native_copy_snapshot();
+            let ids = app.cut_ids();
+            app.clipboard_written(app.tab.file_epoch, app.tab.revision, ids, success());
+            copied
+        } else {
+            let mut stream = iced_runtime::task::into_stream(app.copy_native_text(true)).unwrap();
+            let Some(iced_runtime::Action::Clipboard(iced_runtime::clipboard::Action::Write {
+                contents,
+                ..
+            })) = stream.next().await
+            else {
+                panic!("Cut writes its drawing as text");
+            };
+            let json = editing::clipboard_json(&contents).unwrap();
+            let outcome = PasteOutcome::from_native_json(json.as_bytes()).unwrap();
+            outcome.document
+        };
+        assert_eq!(copied.all_ids(), complex, "native {native}");
+        assert_eq!(app.tab.doc.all_ids(), [chloride], "native {native}");
+        assert!(app.status.starts_with("Selection cut"), "{}", app.status);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, doc);
+        assert!(!app.tab.history.can_undo());
+    }
+}
+
+#[test]
+fn cutting_an_attachment_point_keeps_the_atoms_copied_with_it() {
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::default();
+    let doc = &mut app.tab.doc;
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("C", Point::new(42., 0.));
+    doc.add_bond(a, b, 2, "plain");
+    let kind = reshiki::attachments::Kind::MultiCenter;
+    let point = reshiki::attachments::add(doc, &[a, b], kind).unwrap();
+    app.set_selection(vec![point]);
+    assert_eq!(app.native_copy_snapshot().atoms.len(), 3);
+    assert_eq!(app.cut_ids(), [point]);
+}
+
+#[test]
 fn cut_waits_for_success_and_refuses_stale_completion() {
     let (mut app, _) = App::new();
     let a = app.tab.doc.add_atom("C", Point::default());
@@ -1399,6 +1551,42 @@ fn foreign_paste_follows_the_drawings_label_settings_in_one_undo_step() {
         Ok(PasteOutcome::native(part())),
     );
     assert_eq!(overrides(&app), [Some(false), Some(false)]);
+}
+
+#[test]
+fn one_office_selection_keeps_three_placements_through_undo_and_redo() {
+    // PowerPoint can place the same image several times in one selection.
+    // The reader hands the editor one drawing in slide coordinates.
+    let mut drawing = Document::default();
+    for (x, y) in [(24., 24.), (640.75, 59.), (1257.5, -192.625)] {
+        let a = drawing.add_atom("C", Point::new(x, y));
+        let b = drawing.add_atom("C", Point::new(x + 24., y));
+        drawing.add_bond(a, b, 1, "plain");
+    }
+    let original = drawing_points(&drawing);
+    let notice = "Restored 3 editable drawings from Office";
+    let mut outcome = PasteOutcome::native(drawing);
+    outcome.warnings.push(notice.into());
+    let (mut app, _) = App::new();
+    app.tab.doc.add_atom("Cl", Point::default());
+    let before = app.tab.doc.clone();
+    app.clipboard_read(app.tab.file_epoch, app.tab.revision, Ok(outcome));
+
+    assert!(app.status.contains(notice));
+    assert_eq!(app.tab.selected.len(), 6);
+    let pasted = app.tab.doc.clone();
+    assert_eq!(pasted.atoms.len(), 7);
+    assert_eq!(pasted.bonds.len(), 3);
+    let first = pasted.atoms[1].position;
+    for (atom, point) in pasted.atoms[1..].iter().zip(&original) {
+        let expected = first.offset(point.x - original[0].x, point.y - original[0].y);
+        assert!((atom.position.x - expected.x).abs() < 0.001);
+        assert!((atom.position.y - expected.y).abs() < 0.001);
+    }
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, pasted);
 }
 
 #[test]

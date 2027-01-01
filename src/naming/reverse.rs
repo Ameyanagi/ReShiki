@@ -1,6 +1,9 @@
+#[cfg(target_arch = "wasm32")]
+use super::browser::resolve_generated;
 #[cfg(not(target_arch = "wasm32"))]
-use super::{Cancel, client, client::CancelOnDrop};
+use super::{Cancel, client, client::CancelOnDrop, local::resolve_generated};
 use super::{Error, Identity, IsotopeStyle, NameStatus, Provenance, Record, openclatura, worker};
+use crate::molecule_names::GROUP_SCOPE;
 
 #[cfg(not(target_arch = "wasm32"))]
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
@@ -105,6 +108,47 @@ pub(super) fn parse_response(bytes: &[u8], smiles: &str) -> Result<openclatura::
     Ok(name)
 }
 
+/// The generator names one connected representative. Import may also
+/// carry a counterion alongside the named pair.
+pub(super) fn drawing_smiles(
+    state: &crate::chemistry::stereo::perception::State,
+) -> Result<String, String> {
+    let expected = super::import_identity(state)?;
+    if !state.metadata.groups.is_empty() && expected.contains('.') {
+        return Err("Generating names for stereo groups requires a single molecule".into());
+    }
+    Ok(expected)
+}
+
+pub(super) fn generation_identity(identity: &Identity) -> Result<String, Error> {
+    let Some((member, _)) = identity.smiles.split_once(" |") else {
+        return super::canonical_smiles(&identity.smiles).map_err(Error::Rejected);
+    };
+    // Only the canonical group extension supplied by drawing_smiles is an
+    // identity. Other CX annotations must not disappear during generation.
+    super::canonical_smiles(member).map_err(Error::Rejected)?;
+    let input = crate::chemistry::smiles::read(&identity.smiles)
+        .map_err(|e| Error::Rejected(e.to_string()))?;
+    let expected = drawing_smiles(&input.prepared.state).map_err(Error::Rejected)?;
+    if expected != identity.smiles {
+        return Err(Error::Rejected(GROUP_SCOPE.into()));
+    }
+    Ok(expected)
+}
+
+pub(super) fn generation_inputs<'a>(
+    identity: &'a Identity,
+    expected: &'a str,
+) -> (&'a str, &'a str) {
+    if let Some((member, _)) = expected.split_once(" |") {
+        return (member, member);
+    }
+    (
+        identity.generation_smiles(expected),
+        identity.naming_smiles.as_deref().unwrap_or(expected),
+    )
+}
+
 /// A name is returned only after the pinned local decoder exactly reconstructs
 /// the native graph. Decoder equivalence is separate from the rule tests.
 #[cfg(not(target_arch = "wasm32"))]
@@ -118,10 +162,9 @@ pub async fn generate_name_with_options(
     style: IsotopeStyle,
     cancel: Cancel,
 ) -> Result<Record, Error> {
-    let expected = super::canonical_smiles(&identity.smiles).map_err(Error::Rejected)?;
+    let expected = generation_identity(identity)?;
     let stop = CancelOnDrop(cancel.clone());
-    let input = identity.generation_smiles(&expected);
-    let ordinary = identity.naming_smiles.as_deref().unwrap_or(&expected);
+    let (input, ordinary) = generation_inputs(identity, &expected);
     // Ξ/ξ for undefined units is best effort: the generator cannot yet carry
     // them through salts or isotope descriptors, so fall back to the plain name.
     let record = match generate_from(identity, input, &expected, style, &cancel).await {
@@ -168,10 +211,13 @@ pub(super) async fn finish_generation(
         Err(error @ Error::Rejected(_)) => error,
         Err(error) => return Err(error),
     };
+    if expected.contains('|') {
+        return Err(rejection);
+    }
     let Some(alias) = super::catalog::retained_fallback(expected).map_err(Error::Worker)? else {
         return Err(rejection);
     };
-    let mut record = reconstruct_name(&alias.name, cancel).await?;
+    let mut record = reconstruct_name(&alias.name, cancel, false).await?;
     super::verify_identity(expected, &record.smiles)
         .map_err(|error| Error::Rejected(format!("Name reconstruction failed: {error}")))?;
     record.title = alias.name.clone();
@@ -193,14 +239,30 @@ pub(super) async fn reconstruct(
     mut candidate: openclatura::Name,
     cancel: &super::Cancel,
 ) -> Result<Record, Error> {
+    if let Some((_, group)) = expected.split_once(" |") {
+        let prefix = match group.as_bytes().first() {
+            Some(b'&') => "rac",
+            Some(b'o') => "rel",
+            _ => return Err(Error::Rejected(GROUP_SCOPE.into())),
+        };
+        if candidate.verification.is_some() || candidate.omitted_units != 0 {
+            return Err(Error::Rejected(GROUP_SCOPE.into()));
+        }
+        candidate.text = format!("{prefix}-{}", candidate.text);
+        // The preference assessment and alternate names describe only one
+        // enantiomer. Verify the complete prefixed name as a normal import.
+        candidate.status = NameStatus::Unverified(super::NameReason::UnauditedPath);
+        let parsed = reconstruct_name(&candidate.text, cancel, true).await?;
+        return generated_record(identity, expected, candidate, &parsed);
+    }
     let parser_name = candidate
         .verification
         .as_ref()
         .map_or(&candidate.text, |v| &v.name);
-    let primary = reconstruct_name(parser_name, cancel).await?;
+    let primary = reconstruct_name(parser_name, cancel, false).await?;
     let mut alternatives = vec![];
     for alternative in std::mem::take(&mut candidate.alternatives) {
-        match reconstruct_name(&alternative.name, cancel).await {
+        match reconstruct_name(&alternative.name, cancel, false).await {
             Ok(parsed) => {
                 if verify_alternative_identity(&expected, &parsed.smiles, alternative.status)
                     .is_ok()
@@ -249,12 +311,23 @@ pub(super) fn verify_alternative_identity(
     nazuchem_s2n::verify_alternative_identity(expected, actual, status, &super::kernel_budget())
 }
 
-async fn reconstruct_name(name: &str, cancel: &super::Cancel) -> Result<Record, Error> {
+async fn reconstruct_name(
+    name: &str,
+    cancel: &super::Cancel,
+    strict: bool,
+) -> Result<Record, Error> {
     if cancel.stopped() {
         return Err(Error::Cancelled(
             "Local name generation was canceled".into(),
         ));
     }
+    let parse = |token| async move {
+        if strict {
+            super::resolve_name(name, token).await
+        } else {
+            resolve_generated(name, token).await
+        }
+    };
     // Use a separate token: the resolver's drop guard stops its own operation,
     // while this guard continues to cover cancellation of the whole pipeline.
     #[cfg(not(target_arch = "wasm32"))]
@@ -262,7 +335,7 @@ async fn reconstruct_name(name: &str, cancel: &super::Cancel) -> Result<Record, 
     #[cfg(not(target_arch = "wasm32"))]
     {
         tokio::select! {
-            result = super::local::resolve_generated(name, decoder.clone()) => result,
+            result = parse(decoder.clone()) => result,
             () = cancel.cancelled() => {
                 decoder.stop();
                 Err(Error::Cancelled("Local name generation was canceled".into()))
@@ -271,7 +344,7 @@ async fn reconstruct_name(name: &str, cancel: &super::Cancel) -> Result<Record, 
     }
     #[cfg(target_arch = "wasm32")]
     {
-        super::browser::resolve_generated(name, cancel.clone()).await
+        parse(cancel.clone()).await
     }
 }
 
@@ -299,7 +372,7 @@ pub(super) fn generated_record(
     } else {
         reconstructed.locants.clone()
     };
-    let synonyms = if expected.contains('.') {
+    let synonyms = if expected.contains(['.', '|']) {
         vec![]
     } else {
         super::aliases_for_smiles(&expected).map_err(Error::Worker)?

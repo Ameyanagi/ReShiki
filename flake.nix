@@ -68,12 +68,34 @@
                 ]
               );
             };
-            # Git dependencies are fetched at the rev pinned in Cargo.lock, so
-            # bumping COSMolKit needs no hash update here.
-            cargoLock = {
-              lockFile = ./Cargo.lock;
-              allowBuiltinFetchGit = true;
-            };
+            # COSMolKit marks its parity-only submodules update=none. Match
+            # Cargo here because importCargoLock fetches Git links recursively.
+            # All COSMolKit crates share one locked commit and source hash.
+            cargoDeps =
+              (rustPlatform.importCargoLock.override {
+                fetchgit =
+                  args:
+                  pkgs.fetchgit (
+                    args
+                    // lib.optionalAttrs (args.url == "https://github.com/Ameyanagi/COSMolKit.git") {
+                      fetchSubmodules = false;
+                    }
+                  );
+              })
+                {
+                  lockFile = ./Cargo.lock;
+                  allowBuiltinFetchGit = true;
+                  outputHashes."cosmolkit-0.6.6" = "sha256-YirTp82lESNJcAAeNvY/mdGv9v/YuFpov99FsQyiC8c=";
+                };
+            # The Cargo hook passes NIX_BUILD_CORES as -j. Keep a smaller
+            # user limit and cap parallel compilation during ThinLTO builds.
+            buildType = "dist";
+            preBuild = ''
+              if (( NIX_BUILD_CORES > 2 )); then
+                NIX_BUILD_CORES=2
+              fi
+            '';
+
             # The app relaunches itself for InChI, naming and geometry work;
             # the retired reshiki-inchi-helper must not ship.
             cargoBuildFlags = [

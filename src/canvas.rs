@@ -10,6 +10,7 @@
 //! - `input`: pointer and keyboard events, split into presses, motion and releases.
 //! - `layered`: keeps geometry order across vector and raster layers.
 //! - `markers`: selection decorations retained with the current scene.
+//! - `ms_scissors`: temporary fragment measurements and their isotope envelopes.
 //! - `movement`: the move constraint shared by the drag preview and the committed edit.
 //! - `optimization`: pointer interaction for a detached optimization preview.
 //! - `pages`: page sheets behind the drawing.
@@ -22,6 +23,7 @@
 //! - `text_cache`: bounded, position-independent text outlines.
 //! - `tilt`: screen-space tilt gestures.
 //! - `tool`: drawing tools and their status-bar hints.
+//! - `viewer`: the drawing in a read-only editor, panned and zoomed only.
 
 mod cache;
 mod dashes;
@@ -31,6 +33,7 @@ mod grid;
 pub mod guides;
 mod hit;
 mod input;
+pub(crate) mod isotope_envelope;
 pub mod layered;
 mod markers;
 mod models3d;
@@ -38,6 +41,7 @@ mod models3d;
 pub(crate) use models3d::model_images_of;
 pub(crate) use models3d::{ModelImage, forget_model_images};
 mod movement;
+pub(crate) mod ms_scissors;
 pub(crate) mod nmr;
 pub(crate) mod optimization;
 pub(crate) mod overlay;
@@ -56,6 +60,7 @@ mod text_cache;
 pub(crate) mod tilt;
 pub(crate) mod tlc;
 mod tool;
+pub(crate) mod viewer;
 
 #[cfg(test)]
 mod bond_text_render_tests;
@@ -89,20 +94,21 @@ mod transform_shortcut_tests;
 
 use grid::GridCache;
 pub(crate) use hit::{
-    atom_label_at, nearest_atom, nearest_bond, selected_bond_at, selected_model_at,
+    Probe, atom_label_at, nearest_atom, nearest_bond, probe_at, selected_bond_at, selected_model_at,
 };
 pub use hit::{bond_text_at, hit_object};
 use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, Vector, mouse};
 pub(crate) use paper::HINT_STRIP_HEIGHT_PX;
 pub(crate) use paper::{BondChangeKind, BondChangeMark, draw_bond_changes};
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(any(not(any(target_arch = "wasm32", feature = "desktop-lite")), test))]
 pub use previews::DrawingPreview;
 pub use previews::{
     ArrowPreview, DrawingThumbnail, EquipmentThumbnail, OwnedDrawingPreview, PalettePreview,
     ScientificPreview, TemplateAnchorPreview, TemplateThumbnail,
 };
 pub(crate) use previews::{HydrogenChip, HydrogenTone, MapChip, Picks, PinPicker};
+pub(crate) use render::draw_document_with_minimum_stroke;
 use reshiki::{
     arrow_anchors::Pick,
     arrows::{ArrowStyle, Preset},
@@ -126,7 +132,7 @@ use hit::{bond_target, bond_target_with, hit_selection, region_selection};
 pub(crate) use previews::PREVIEWS_BUILT;
 #[cfg(test)]
 use previews::PreviewState;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
 pub use previews::{
     CompareFrame, CompareMark, ComparePaint, ComparePlace, ComparePreview, CompareSwatch,
     compare_zoom,
@@ -153,6 +159,8 @@ pub enum TransformField {
 
 #[derive(Debug, Clone)]
 pub enum Edit {
+    /// Retain a completed measurement without editing the drawing. Empty clears it.
+    MsFragments(Vec<ms_scissors::FragmentReadout>),
     /// A disposable tube-bend handle updates the app-owned preview only.
     TubeBendDrag {
         token: (u64, u64),
@@ -257,6 +265,9 @@ pub enum Edit {
     ArrowTarget(World, bool),
     CancelArrowSource,
     Select(Vec<u64>),
+    /// A plain click inside a 2+ selection makes the clicked piece of it the
+    /// key object Align and Distribute reference; the selection is untouched.
+    DesignateKeyObject(Vec<u64>),
     /// Preserve the exact mouse position for a keyboard hotspot handoff.
     SelectAt(Vec<u64>, World),
     /// A direct bond pick keeps its identity distinct from two selected atoms.
@@ -269,6 +280,11 @@ pub enum Edit {
     },
     /// The pending click remained a single click, so Properties can open.
     RevealSelection(World),
+    /// An armed eyedropper sampled this point; the app resolves the color
+    /// under it and applies it to the pane that armed the pick.
+    SampleColor(World, f32),
+    /// A right-click ended color picking without changing anything.
+    StopColorPick,
     /// Select the shown model independently of its linked 2D drawing.
     SelectModelView(u64),
     /// Move the shown model in drawing units, leaving its atoms in place.
@@ -374,6 +390,8 @@ pub enum Edit {
     /// Wheel packets retain screen pixels across an Iced event batch. The
     /// pointer is an offset from the canvas center, independent of its camera.
     Navigate(Navigation, Vector),
+    /// Double-tapping empty paper on a phone fits the drawing.
+    Fit,
 }
 
 impl Edit {
@@ -478,7 +496,9 @@ pub struct State {
     /// The runtime font count the caches were laid out with.
     fonts: std::cell::Cell<usize>,
     orbit_guide: std::cell::RefCell<paper::OrbitGuideCache>,
+    pointer_scope: (u64, u64),
     gesture: Option<Gesture>,
+    scissors: ms_scissors::Session,
     relaxation: Option<optimization::Drag>,
     cursor: Option<Point>,
     /// The application holds a hover point from this canvas. A context menu
@@ -491,6 +511,7 @@ pub struct State {
     /// Only caption transitions during a bond drag need an application hint.
     bond_text_hover: Option<u64>,
     last_click: Option<(iced::time::Instant, u64)>,
+    blank_tap: Option<(Point, iced::time::Instant)>,
     selection_reveal: Option<SelectionReveal>,
     /// The raw hit and pointer position that started the current selection move.
     selection_press: Option<(hit::SelectionTarget, Point)>,
@@ -511,18 +532,37 @@ impl State {
     /// A gesture the canvas started at a press and has not yet ended, or a
     /// finger still on the drawing.
     fn pressed(&self) -> bool {
+        self.dragging() || self.touch.down()
+    }
+
+    fn dragging(&self) -> bool {
         self.gesture.is_some()
+            || self.scissors.dragging()
             || self.relaxation.is_some()
             || self.tube_bend_capture.is_some()
             || self.equipment_trial.is_some()
-            || self.touch.down()
     }
 
     /// Ends a gesture without its release: Escape or a lost focus. The press
     /// that started it goes too, so nothing of it is left held.
     fn cancel_gesture(&mut self) -> Option<Gesture> {
+        self.scissors.cancel();
         self.selection_press = None;
         self.end_gesture()
+    }
+
+    fn reset_pointer(&mut self) {
+        self.cancel_gesture();
+        self.touch = Default::default();
+        self.equipment_trial = None;
+        self.tube_bend_capture = None;
+        self.cursor = None;
+        self.last_click = None;
+        self.blank_tap = None;
+        self.selection_reveal = None;
+        self.shift_click = None;
+        self.last_transform_click = None;
+        self.relaxation = None;
     }
 }
 
@@ -533,17 +573,7 @@ pub(crate) fn reset_menu_pointer(tree: &mut iced::advanced::widget::Tree) {
     if let iced::advanced::widget::tree::State::Some(state) = &mut tree.state
         && let Some(state) = state.downcast_mut::<State>()
     {
-        state.end_gesture();
-        state.touch = Default::default();
-        state.equipment_trial = None;
-        state.tube_bend_capture = None;
-        state.cursor = None;
-        state.last_click = None;
-        state.selection_reveal = None;
-        state.selection_press = None;
-        state.shift_click = None;
-        state.last_transform_click = None;
-        state.relaxation = None;
+        state.reset_pointer();
     }
     for child in &mut tree.children {
         reset_menu_pointer(child);
@@ -564,7 +594,7 @@ impl State {
         doc: &Document,
         selected: &[u64],
     ) -> std::rc::Rc<[Primitive]> {
-        self.scene.borrow_mut().render(doc, selected).1
+        self.scene.borrow_mut().render(doc, selected, &[]).1
     }
 }
 
@@ -901,16 +931,11 @@ impl Pointer {
         self.0.set(Held::Down);
     }
 
-    #[cfg(test)]
     pub(crate) fn forget(&self) {
         self.0.set(Held::Up);
     }
 
     /// Down, or let go so recently that the release's edit may be queued.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no agent attach")
-    )]
     pub(crate) fn held(&self) -> bool {
         match self.0.get() {
             Held::Up => false,
@@ -933,13 +958,19 @@ impl Pointer {
 pub struct MoleculeCanvas<'a> {
     /// Where the app learns that a pointer gesture is in progress.
     pub(crate) pointer: Option<&'a Pointer>,
-    /// Foreground generation and file epoch for a delayed selection reveal.
+    /// Canvas generation and file epoch for gestures and delayed selection reveals.
     pub(crate) selection_scope: (u64, u64),
     /// Width to keep clear when opening a compact inspector, including its reveal margin.
     pub(crate) selection_inspector_inset: f32,
+    /// The phone editor: taps reach further and a finger drag never erases.
+    pub(crate) phone: bool,
+    /// Paper currently hidden under the compact inspector on the right.
+    pub(crate) inspector_overlay_width: f32,
     pub(crate) nmr: Option<nmr::Context<'a>>,
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
+    pub(crate) ms_label_threshold: u8,
+    pub(crate) ms_ion: reshiki_chemistry::isotopes::Ion,
     /// Drawing points ringed the same way: a hovered localized orbital's
     /// atoms on its 3D model.
     pub(crate) point_highlight: Vec<reshiki::document::Point>,
@@ -964,6 +995,9 @@ pub struct MoleculeCanvas<'a> {
     /// Frames of placed orbital diagrams whose path result no longer matches.
     pub(crate) outdated_figures: Vec<u64>,
     pub joining: Option<(&'a reshiki::joining::Prepared, reshiki::templates::Anchor)>,
+    /// An armed style-panel eyedropper: presses sample colors instead of
+    /// editing, so no tool gesture starts while it waits.
+    pub color_pick: bool,
     pub hidden_annotation: Option<u64>,
     pub bond_drawing: BondDrawing,
     pub chain_drawing: ChainDrawing,
@@ -972,6 +1006,9 @@ pub struct MoleculeCanvas<'a> {
     /// The label the Atom tool gives each new atom: `R` on an R group's `*`.
     pub atom_label: Option<&'a str>,
     pub selected: &'a [u64],
+    /// The designated key object's ids for Align, inside `selected`: their
+    /// selection markers are drawn in the key color, not the teal accent.
+    pub(crate) key_object: &'a [u64],
     pub(crate) selected_model_view: Option<u64>,
     pub(crate) reviewing_pair: bool,
     pub tool: Tool,
@@ -999,6 +1036,21 @@ pub struct MoleculeCanvas<'a> {
 }
 
 impl<'a> MoleculeCanvas<'a> {
+    pub(crate) fn sync_pointer(&self, state: &mut State) {
+        if self.tool != Tool::MsScissors || state.pointer_scope != self.selection_scope {
+            state.scissors = Default::default();
+        }
+        if self.tool != Tool::Select {
+            state.blank_tap = None;
+        }
+        if state.pointer_scope != self.selection_scope {
+            state.reset_pointer();
+            state.hovering = false;
+            state.pull_out = false;
+            state.pointer_scope = self.selection_scope;
+        }
+    }
+
     fn arrow_attach_mode(&self) -> bool {
         self.tool == Tool::Arrow
             && self.arrows.attach_targets
@@ -1020,8 +1072,12 @@ impl<'a> MoleculeCanvas<'a> {
             pointer: None,
             selection_scope: (0, 0),
             selection_inspector_inset: 0.,
+            phone: false,
+            inspector_overlay_width: 0.,
             nmr: None,
             locant_highlight: &[],
+            ms_label_threshold: 50,
+            ms_ion: Default::default(),
             point_highlight: vec![],
             problem_atom: None,
             reaction_preview: None,
@@ -1037,6 +1093,7 @@ impl<'a> MoleculeCanvas<'a> {
             outdated_models: vec![],
             outdated_figures: vec![],
             joining: None,
+            color_pick: false,
             hidden_annotation: None,
             bond_drawing: styles.bond_drawing,
             chain_drawing: styles.chain_drawing,
@@ -1044,6 +1101,7 @@ impl<'a> MoleculeCanvas<'a> {
             element: "C",
             atom_label: None,
             selected,
+            key_object: &[],
             selected_model_view: None,
             reviewing_pair: false,
             tool: Tool::Select,
@@ -1111,26 +1169,23 @@ fn rgb(c: [u8; 3]) -> Color {
 }
 
 impl MoleculeCanvas<'_> {
-    pub(crate) fn describe_energy_profiles(
+    pub(crate) fn describe_figures(
         &self,
+        state: &State,
         bounds: Rectangle,
         operation: &mut dyn iced::advanced::widget::Operation,
     ) {
         use reshiki::accessibility::{Node, Role};
         let paper = self.guides.paper(bounds);
-        for (id, (lo, hi), name) in reshiki::scene::irc_profile_descriptions(self.doc) {
-            let lo = self.camera.screen(lo, paper);
-            let hi = self.camera.screen(hi, paper);
-            let at = iced::Point::new(lo.x + paper.x, lo.y + paper.y);
-            let area = Rectangle::new(at, iced::Size::new(hi.x - lo.x, hi.y - lo.y));
+        let mut describe = |id, name, area: Rectangle| {
             let Some(bounds) = area.intersection(&paper) else {
-                continue;
+                return;
             };
             operation.custom(
                 None,
                 bounds,
                 &mut Node {
-                    id: format!("energy-profile-{id}"),
+                    id,
                     name,
                     role: Role::Image,
                     enabled: true,
@@ -1142,6 +1197,18 @@ impl MoleculeCanvas<'_> {
                     visible_bounds: Some(bounds),
                 },
             );
+        };
+        for (id, (lo, hi), name) in reshiki::scene::irc_profile_descriptions(self.doc) {
+            let lo = self.camera.screen(lo, paper);
+            let hi = self.camera.screen(hi, paper);
+            let at = iced::Point::new(lo.x + paper.x, lo.y + paper.y);
+            let area = Rectangle::new(at, iced::Size::new(hi.x - lo.x, hi.y - lo.y));
+            describe(format!("energy-profile-{id}"), name, area);
+        }
+        if self.tool == Tool::MsScissors {
+            state
+                .scissors
+                .describe(&state.scene.borrow(), paper, describe);
         }
     }
 
@@ -1359,6 +1426,9 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
             }
         }
         self.draw_irc_tip(&mut frame, state, theme, paper, cursor);
+        if self.tool == Tool::MsScissors {
+            self.draw_scissors(state, &mut frame, paper, cursor);
+        }
         let (mut layers, shifts) = frame.finish_shifted();
         *state.shifts.borrow_mut() = shifts;
         let mut frame = layered::Frame::new(renderer, bounds.size()).with_theme(theme);
@@ -1399,7 +1469,7 @@ pub(crate) fn select_drag(
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::profile_animation_gesture;
+pub(crate) use tests::{add_cp_ring, profile_animation_gesture};
 
 #[cfg(test)]
 pub(crate) fn measure_referenced_profile_drag(doc: &Document, id: u64) -> bool {

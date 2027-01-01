@@ -13,10 +13,12 @@ use crate::appearance::ChemDrawFormat;
 use crate::canvas::Tool;
 use iced::widget::{Space, button, checkbox, column, container, row, text, tooltip};
 use iced::{Alignment, Border, Color, Element, Length, Subscription, Task};
+#[cfg(test)]
+use reshiki::engine::{ChemistryEngine, Request};
 use reshiki::{
     bonds::{BondPreset, DoublePosition},
     document::Document,
-    engine::{Analysis, ChemistryEngine, Request},
+    engine::{Analysis, DrawnProperties, PropertyAnalysis},
 };
 use std::{
     cell::RefCell,
@@ -50,11 +52,18 @@ struct CompositionCache {
     calculations: usize,
 }
 
+type PropertyReceipt = (
+    PropertyKey,
+    Result<Analysis, String>,
+    Option<DrawnProperties>,
+);
+
 /// The pin beside a property row.
 const PIN: f32 = 20.;
 
 mod context;
 mod identity;
+pub(super) mod isotope_envelope;
 pub use identity::{IdentityCopyKey, IdentityField};
 
 /// Decimal places, shown as the pattern they write, such as 0.0000.
@@ -69,7 +78,7 @@ impl std::fmt::Display for Places {
     }
 }
 
-fn molecular_weight(mass: f64, two_decimal_weight: bool) -> String {
+pub(super) fn molecular_weight(mass: f64, two_decimal_weight: bool) -> String {
     let precision = if two_decimal_weight { 2 } else { 3 };
     format!("{mass:.precision$}")
 }
@@ -300,6 +309,7 @@ impl std::fmt::Display for ChemicalFormat {
 #[derive(Debug, Clone)]
 pub enum Action {
     CopyIdentity(IdentityField),
+    Isotope(isotope_envelope::IsotopeAction),
     IdentityCopied(IdentityCopyKey, Result<(), String>),
     NameIdentity,
     AddIdentityName,
@@ -333,6 +343,9 @@ pub enum Action {
     StereoGroup(GroupChoice),
     RenumberStereoGroups,
     PropertiesCalculated(PropertyKey, Box<Result<Analysis, String>>),
+    /// Descriptor or valence preparation failed: only the drawn atoms' formula
+    /// and masses are known, never a validated analysis.
+    DrawnPropertiesCalculated(PropertyKey, Box<DrawnProperties>),
 }
 
 /// A stereo group menu entry for the selected stereocentres.
@@ -362,7 +375,7 @@ impl std::fmt::Display for GroupChoice {
 pub struct PropertyKey {
     revision: u64,
     epoch: u64,
-    atoms: Vec<u64>,
+    pub(super) atoms: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -423,16 +436,23 @@ pub(super) struct State {
     chemical_menu: bool,
     pending: Option<PropertyKey>,
     pending_revision: u64,
-    properties: Option<(PropertyKey, Result<Analysis, String>)>,
-    whole_properties: Option<(PropertyKey, Result<Analysis, String>)>,
+    /// A drawn-only receipt stores its reason as the error and the drawn
+    /// formula and masses beside it.
+    properties: Option<PropertyReceipt>,
+    whole_properties: Option<PropertyReceipt>,
     classes: RefCell<ClassCache>,
+    alignment: RefCell<Option<(PropertyKey, usize)>>,
     composition: RefCell<CompositionCache>,
     identity_scope: RefCell<identity::ScopeCache>,
+    isotope_envelope: RefCell<Option<isotope_envelope::Cache>>,
+    ms_measurement: Option<isotope_envelope::Measurement>,
+    isotope_format: isotope_envelope::InsertKind,
+    pub(super) isotope_ion: reshiki_chemistry::isotopes::Ion,
     arrow_hints: Option<(u64, u64, Vec<reshiki::reactions::ArrowSemanticsHint>)>,
 }
 impl State {
     pub(super) fn advance_revision(&mut self, epoch: u64, before: u64, after: u64) {
-        for (key, _) in [&mut self.properties, &mut self.whole_properties]
+        for (key, ..) in [&mut self.properties, &mut self.whole_properties]
             .into_iter()
             .flatten()
         {
@@ -446,12 +466,22 @@ impl State {
         {
             key.revision = after;
         }
+        if let Some(cut) = &mut self.ms_measurement
+            && cut.epoch == epoch
+            && cut.revision == before
+        {
+            cut.revision = after;
+        }
         // Keep the original receipt key while carrying its chemistry forward.
         if self.pending.as_ref().is_some_and(|key| key.epoch == epoch)
             && self.pending_revision == before
         {
             self.pending_revision = after;
         }
+    }
+
+    pub(super) fn clear_ms_measurement(&mut self) {
+        self.ms_measurement = None;
     }
 
     pub(super) fn clear_requested_molecule(&mut self) {
@@ -526,6 +556,7 @@ impl State {
             | Action::RefreshProperties
             | Action::RefreshPropertiesFor(..)
             | Action::PropertiesCalculated(..)
+            | Action::DrawnPropertiesCalculated(..)
             | Action::Centroid
             | Action::Attachment(_)
             | Action::RingArc
@@ -536,6 +567,7 @@ impl State {
             | Action::ExportEditable(_)
             | Action::PublicationCopy
             | Action::CopyIdentity(_)
+            | Action::Isotope(_)
             | Action::IdentityCopied(..)
             | Action::NameIdentity
             | Action::AddIdentityName => {}
@@ -547,7 +579,7 @@ const GENERIC_PROPERTIES: &str =
 
 /// This is the engine's specific deferred-analysis result, not a generic
 /// presence check: unrelated errors must retain their warning presentation.
-fn deferred_generic_properties(error: &str) -> Option<&'static str> {
+pub(super) fn deferred_generic_properties(error: &str) -> Option<&'static str> {
     (error.strip_prefix("Invalid drawing: ") == Some(reshiki::generic::NOTICE))
         .then_some(GENERIC_PROPERTIES)
 }
@@ -588,11 +620,16 @@ impl App {
             self.molecular_composition(&key.atoms, &self.tab.selected)
         };
         match properties {
-            Ok(properties) => {
+            Ok((properties, drawn_only)) => {
                 self.status = format!(
-                    "Molecular properties · {} · {} g/mol",
+                    "Molecular properties · {} · {} g/mol{}",
                     self.shown_formula(&properties.display_formula),
-                    molecular_weight(properties.mass, self.appearance.two_decimal_weight)
+                    molecular_weight(properties.mass, self.appearance.two_decimal_weight),
+                    if drawn_only {
+                        " · Drawn atoms only"
+                    } else {
+                        ""
+                    }
                 );
                 self.error = false;
             }
@@ -611,17 +648,46 @@ impl App {
         &self,
         atoms: &[u64],
         selected: &[u64],
-    ) -> Result<reshiki::chemistry::Properties, String> {
+    ) -> Result<(reshiki::chemistry::Properties, bool), String> {
         let doc = &self.tab.doc;
         if reshiki::models3d::crystal::touches(doc, atoms) {
-            reshiki::models3d::crystal::composition(doc, atoms)
-        } else if reshiki::attachments::present(doc) {
-            let part = (!selected.is_empty()).then(|| reshiki::editing::selection(doc, selected));
-            reshiki::attachments::composition(part.as_ref().unwrap_or(doc))
+            reshiki::models3d::crystal::composition(doc, atoms).map(|p| (p, false))
+        } else if self.attachments_in_scope(selected) {
+            reshiki::attachments::composition(&self.attachment_scope(selected)).map(|p| (p, false))
         } else {
-            let molecule = reshiki::chemistry::document::prepare(&self.property_fragment(atoms))
-                .map_err(|error| error.to_string())?;
-            reshiki::chemistry::properties(&molecule.state.graph.atom_facts()?)
+            reshiki::engine::property_composition(&self.property_fragment(atoms))
+        }
+    }
+
+    /// Whether attachment points decide how `selected` is analyzed. An
+    /// unrelated attachment elsewhere in the drawing does not, and one in an
+    /// illustration does not when nothing is selected.
+    pub(super) fn attachments_in_scope(&self, selected: &[u64]) -> bool {
+        let doc = &self.tab.doc;
+        if !reshiki::attachments::present(doc) {
+            return false;
+        }
+        if selected.is_empty() {
+            return doc
+                .atoms
+                .iter()
+                .any(|atom| atom.attachment.is_some() && atom.purpose.is_chemical());
+        }
+        let ids: HashSet<_> = reshiki::editing::selection_ids(doc, selected)
+            .into_iter()
+            .collect();
+        doc.atoms
+            .iter()
+            .any(|atom| atom.attachment.is_some() && ids.contains(&atom.id))
+    }
+
+    /// What a composition with attachment points counts: the selection, or the
+    /// whole drawing without its illustrations, as [`Self::whole_property_key`].
+    fn attachment_scope(&self, selected: &[u64]) -> std::borrow::Cow<'_, Document> {
+        if selected.is_empty() {
+            reshiki::purpose::only(&self.tab.doc, reshiki::purpose::Purpose::is_chemical)
+        } else {
+            std::borrow::Cow::Owned(reshiki::editing::selection(&self.tab.doc, selected))
         }
     }
 
@@ -658,25 +724,30 @@ impl App {
         if self.tab.selected.is_empty() {
             return None;
         }
+        let selected = || reshiki::editing::analysis_atoms(&self.tab.doc, &self.tab.selected);
+        let atoms = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => view.selected_atoms.get_or_init(selected).clone(),
+            None => selected(),
+        };
         Some(PropertyKey {
             revision: self.tab.revision,
             epoch: self.tab.file_epoch,
-            atoms: reshiki::editing::analysis_atoms(&self.tab.doc, &self.tab.selected),
+            atoms,
         })
     }
 
     /// The molecule Properties describes. Atom maps belong to a reaction, so
     /// its SMILES (shown and copied there) leaves them out.
     pub(super) fn property_document(&self, key: &PropertyKey) -> Document {
-        self.property_fragment(&key.atoms)
+        self.property_fragment(&key.atoms).document
     }
 
-    fn property_fragment(&self, atoms: &[u64]) -> Document {
-        let mut doc = reshiki::editing::analysis_document(&self.tab.doc, atoms);
-        for atom in &mut doc.atoms {
+    fn property_fragment(&self, atoms: &[u64]) -> reshiki::editing::AnalysisFragment {
+        let mut fragment = reshiki::editing::analysis_fragment(&self.tab.doc, atoms);
+        for atom in &mut fragment.document.atoms {
             atom.map_num = 0;
         }
-        doc
+        fragment
     }
 
     pub(super) fn property_request_key(&self) -> PropertyKey {
@@ -685,18 +756,24 @@ impl App {
     }
 
     fn whole_property_key(&self) -> PropertyKey {
-        PropertyKey {
-            revision: self.tab.revision,
-            epoch: self.tab.file_epoch,
-            // Illustration molecules are pictures, not part of the chemistry.
-            atoms: self
-                .tab
+        // Illustration molecules are pictures, not part of the chemistry.
+        let chemical = || {
+            self.tab
                 .doc
                 .atoms
                 .iter()
                 .filter(|a| a.purpose.is_chemical())
                 .map(|a| a.id)
-                .collect(),
+                .collect()
+        };
+        let atoms = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => view.chemical_atoms.get_or_init(chemical).clone(),
+            None => chemical(),
+        };
+        PropertyKey {
+            revision: self.tab.revision,
+            epoch: self.tab.file_epoch,
+            atoms,
         }
     }
 
@@ -707,8 +784,24 @@ impl App {
         ]
         .into_iter()
         .flatten()
-        .find(|(saved, _)| saved == key)
-        .map(|(_, result)| result)
+        .find(|(saved, ..)| saved == key)
+        .map(|(_, result, _)| result)
+    }
+
+    /// Formula and masses of the drawn atoms when the validated analysis
+    /// failed; `None` once a full analysis exists.
+    fn drawn_properties(&self, key: &PropertyKey) -> Option<&DrawnProperties> {
+        if *key == self.whole_property_key() && self.tab.analysis.is_some() {
+            return None;
+        }
+        [
+            &self.tab.inspector_ui.whole_properties,
+            &self.tab.inspector_ui.properties,
+        ]
+        .into_iter()
+        .flatten()
+        .find(|(saved, ..)| saved == key)
+        .and_then(|(.., drawn)| drawn.as_ref())
     }
 
     fn whole_property_analysis(&self) -> Option<&Analysis> {
@@ -795,11 +888,11 @@ impl App {
                 return None;
             }
         }
-        if reshiki::attachments::present(&self.tab.doc) {
+        if self.attachments_in_scope(&self.tab.selected) {
             return None;
         }
         let whole = self.whole_property_key();
-        (!focused)
+        (!focused && !self.attachments_in_scope(&[]))
             .then(|| whole.clone())
             .into_iter()
             .chain(std::iter::once_with(|| self.property_request_key()))
@@ -839,6 +932,7 @@ impl App {
             Action::BackPage => self.close_inspector_page(),
             Action::DismissMolecule => self.dismiss_molecular_properties(),
             Action::CopyIdentity(field) => self.copy_identity(field),
+            Action::Isotope(action) => self.isotope_action(action),
             Action::IdentityCopied(key, result) => {
                 self.identity_copied(key, result);
                 Task::none()
@@ -895,6 +989,9 @@ impl App {
                     Ok(id) => {
                         self.tab.selected = vec![id];
                         self.changed(before);
+                        self.tab
+                            .key_object
+                            .refresh(&self.tab.doc, &self.tab.selected);
                         self.status =
                             "Centroid added · Draw a dashed contact from this point".into();
                     }
@@ -911,6 +1008,9 @@ impl App {
                     Ok(id) => {
                         self.tab.selected = vec![id];
                         self.changed(before);
+                        self.tab
+                            .key_object
+                            .refresh(&self.tab.doc, &self.tab.selected);
                         self.status =
                             "Attachment point added · Bond * to the metal or substituent".into();
                         self.error = false;
@@ -986,7 +1086,7 @@ impl App {
                 {
                     return Task::none();
                 }
-                let request = Request::molecule("analyze", self.property_document(&key));
+                let fragment = self.property_fragment(&key.atoms);
                 self.tab.inspector_ui.pending_revision = key.revision;
                 self.tab.inspector_ui.pending = Some(key.clone());
                 if key == self.whole_property_key() {
@@ -997,36 +1097,27 @@ impl App {
                 }
                 let engine = self.engine.clone();
                 Task::perform(
-                    async move {
-                        engine
-                            .execute(request)
-                            .await?
-                            .analysis
-                            .ok_or_else(|| "No molecular properties were returned.".into())
-                    },
+                    async move { engine.analyze_properties(fragment).await },
                     move |result| {
-                        Message::InspectorAction(Action::PropertiesCalculated(
-                            key.clone(),
-                            Box::new(result),
-                        ))
+                        let key = key.clone();
+                        Message::InspectorAction(match result {
+                            Ok(PropertyAnalysis::Complete(analysis)) => {
+                                Action::PropertiesCalculated(key, Box::new(Ok(analysis)))
+                            }
+                            Ok(PropertyAnalysis::Drawn(drawn)) => {
+                                Action::DrawnPropertiesCalculated(key, Box::new(drawn))
+                            }
+                            Err(error) => Action::PropertiesCalculated(key, Box::new(Err(error))),
+                        })
                     },
                 )
             }
-            Action::PropertiesCalculated(mut key, result) => {
-                if self.tab.inspector_ui.pending.as_ref() == Some(&key) {
-                    self.tab.inspector_ui.pending = None;
-                    key.revision = self.tab.inspector_ui.pending_revision;
-                    // Never apply fragment labels or hydrogen counts to the original drawing.
-                    // A selection change may keep a whole-drawing receipt useful, but a new
-                    // chemistry revision or file epoch makes both kinds of receipt stale.
-                    if self.whole_property_key() == key {
-                        self.tab.inspector_ui.whole_properties =
-                            Some((key.clone(), (*result).clone()));
-                    }
-                    if self.property_request_key() == key {
-                        self.tab.inspector_ui.properties = Some((key, *result));
-                    }
-                }
+            Action::PropertiesCalculated(key, result) => {
+                self.store_properties(key, *result, None);
+                Task::none()
+            }
+            Action::DrawnPropertiesCalculated(key, drawn) => {
+                self.store_properties(key, Err(drawn.reason.clone()), Some(*drawn));
                 Task::none()
             }
             Action::ExportBackground(background) => {
@@ -1052,34 +1143,69 @@ impl App {
         }
     }
 
+    fn store_properties(
+        &mut self,
+        mut key: PropertyKey,
+        result: Result<Analysis, String>,
+        drawn: Option<DrawnProperties>,
+    ) {
+        if self.tab.inspector_ui.pending.as_ref() != Some(&key) {
+            return;
+        }
+        self.tab.inspector_ui.pending = None;
+        key.revision = self.tab.inspector_ui.pending_revision;
+        // Never apply fragment labels or hydrogen counts to the original drawing.
+        // A selection change may keep a whole-drawing receipt useful, but a new
+        // chemistry revision or file epoch makes both kinds of receipt stale.
+        if self.whole_property_key() == key {
+            self.tab.inspector_ui.whole_properties =
+                Some((key.clone(), result.clone(), drawn.clone()));
+        }
+        if self.property_request_key() == key {
+            self.tab.inspector_ui.properties = Some((key, result, drawn));
+        }
+    }
+
     fn property_summary(&self) -> String {
-        let summary = |scope: &str, atoms: &[u64], analysis: Option<&Analysis>| {
-            let properties = if reshiki::models3d::crystal::touches(&self.tab.doc, atoms) {
-                reshiki::models3d::crystal::composition(&self.tab.doc, atoms)
+        let summary = |scope: &str, key: &PropertyKey, analysis: Option<&Analysis>| {
+            let properties = if !key.atoms.is_empty()
+                && reshiki::models3d::crystal::touches(&self.tab.doc, &key.atoms)
+            {
+                reshiki::models3d::crystal::composition(&self.tab.doc, &key.atoms)
                     .ok()
-                    .map(|p| (self.shown_formula(&p.display_formula), p.mass))
+                    .map(|p| (self.shown_formula(&p.display_formula), p.mass, ""))
+            } else if let Some(a) = analysis {
+                Some((self.shown_formula(&a.display_formula), a.mass, ""))
             } else {
-                analysis.map(|a| (self.shown_formula(&a.display_formula), a.mass))
+                self.drawn_properties(key).map(|d| {
+                    (
+                        self.shown_formula(&d.display_formula),
+                        d.mass,
+                        " · Drawn atoms only",
+                    )
+                })
             };
             properties.map_or_else(
                 || scope.into(),
-                |(formula, mass)| {
+                |(formula, mass, note)| {
                     format!(
-                        "{scope} · {formula} · {}\u{a0}g/\u{2060}mol",
+                        "{scope} · {formula} · {}\u{a0}g/\u{2060}mol{note}",
                         molecular_weight(mass, self.appearance.two_decimal_weight)
                     )
                 },
             )
         };
-        let whole = if !reshiki::models3d::crystal::touches(&self.tab.doc, &[])
+        let whole_key = self.whole_property_key();
+        let whole = if !reshiki::models3d::crystal::touches(&self.tab.doc, &whole_key.atoms)
             && self.whole_property_analysis().is_none()
+            && self.drawn_properties(&whole_key).is_none()
             && self
                 .property_result(&self.whole_property_key())
                 .is_some_and(Result::is_err)
         {
             "Whole drawing · Unavailable".into()
         } else {
-            summary("Whole drawing", &[], self.whole_property_analysis())
+            summary("Whole drawing", &whole_key, self.whole_property_analysis())
         };
         let Some(key) = self.property_key() else {
             return whole;
@@ -1087,7 +1213,7 @@ impl App {
         let selection = if key.atoms.is_empty() {
             "No atoms selected".into()
         } else {
-            summary("Selection", &key.atoms, self.property_analysis())
+            summary("Selection", &key, self.property_analysis())
         };
         format!("{whole}\n{selection}")
     }
@@ -1208,7 +1334,10 @@ impl App {
                 body = body.push(self.molecular_section(opened));
             }
             return body
-                .push(panel_action("Hide 3D view", Message::Delete).width(Length::Fill))
+                .push(
+                    (self.tool != Tool::MsScissors)
+                        .then(|| panel_action("Hide 3D view", Message::Delete)),
+                )
                 .into();
         }
         let mut body = column![text(self.properties_selection_summary()).size(14)].spacing(10);
@@ -1227,6 +1356,11 @@ impl App {
             .iter()
             .filter(|atom| selected.contains(&atom.id))
             .count();
+        if (self.tool == Tool::MsScissors || (self.tool.selects() && selected_atoms > 0))
+            && let Some(controls) = self.ms_fragment_controls()
+        {
+            body = body.push(controls);
+        }
         let mixed_selection = !show_cycle && selected_atoms > 0 && selected_atoms < selected.len();
         let selection_cards =
             || {
@@ -1319,18 +1453,6 @@ impl App {
         if crystal_first && let Some(section) = self.structure_section() {
             body = body.push(section);
         }
-        if model.is_some_and(|model| model.display == reshiki::models3d::Display::ThreeD) {
-            body = body.push(
-                super::workspace::accessible_command(
-                    "model-controls-open",
-                    "Open the selected 3D model's controls",
-                    "3D model controls…",
-                )
-                .width(Length::Fill)
-                .style(crate::appearance::secondary)
-                .on_press(Message::InspectorAction(Action::ModelControls(true))),
-            );
-        }
         if let Some(piece) = self.piece_card() {
             body = body.push(piece);
         }
@@ -1384,10 +1506,22 @@ impl App {
         {
             body = body.push(section);
         }
+        if model.is_some_and(|model| model.display == reshiki::models3d::Display::ThreeD) {
+            body = body.push(
+                super::workspace::accessible_command(
+                    "model-controls-open",
+                    "Open the selected 3D model's controls",
+                    "3D model controls…",
+                )
+                .width(Length::Fill)
+                .style(crate::appearance::secondary)
+                .on_press(Message::InspectorAction(Action::ModelControls(true))),
+            );
+        }
         if let Some(section) = self.model_section() {
             body = body.push(section);
         }
-        if let Some(section) = self.rear_opacity_section(self.depth_ids()) {
+        if let Some(section) = self.rear_opacity_section() {
             body = body.push(section);
         }
         if let Some(notice) = self.properties_contrast_notice(Some(&selected)) {
@@ -1408,7 +1542,7 @@ impl App {
             .padding([6, 8])
             .width(Length::Fill)
             .style(crate::appearance::secondary)
-            .on_press(Message::Delete),
+            .on_press_maybe((self.tool != Tool::MsScissors).then_some(Message::Delete)),
         )
         .into()
     }
@@ -1624,39 +1758,46 @@ impl App {
     fn molecular_properties(&self) -> Element<'_, Message> {
         // Let the crystal subsystem decide which drawings need a constrained
         // analysis scope, including distance provenance retained without a cell.
+        let whole = self.tab.selected.is_empty();
         let crystal_ids = reshiki::models3d::crystal::touches(&self.tab.doc, &[]).then(|| {
+            if whole {
+                return self.whole_property_key().atoms;
+            }
+            let selected: HashSet<_> = self.tab.selected.iter().copied().collect();
             self.tab
-                .selected
+                .doc
+                .atoms
                 .iter()
-                .copied()
-                .filter(|id| self.tab.doc.atom(*id).is_some())
+                .filter(|a| selected.contains(&a.id))
+                .map(|a| a.id)
                 .collect::<Vec<_>>()
         });
-        // Ordinary molecules beside a crystal keep their chemistry analysis.
-        if let Some(ids) =
-            crystal_ids.filter(|ids| reshiki::models3d::crystal::touches(&self.tab.doc, ids))
-        {
+        // Ordinary molecules beside a crystal keep their chemistry analysis, and
+        // so does a whole drawing whose only crystal is an illustration.
+        if let Some(ids) = crystal_ids.filter(|ids| {
+            !(whole && ids.is_empty()) && reshiki::models3d::crystal::touches(&self.tab.doc, ids)
+        }) {
             let mut body = column![
                 text(reshiki::models3d::crystal::analysis_notice(&self.tab.doc))
                     .size(11)
                     .style(muted_text)
             ]
             .spacing(8);
-            for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &ids) {
+            for note in reshiki::models3d::crystal::import_notes_with(&self.tab.doc, &ids, |i| {
+                self.model_stale(i)
+            }) {
                 body = body.push(text(note).size(11).style(muted_text));
             }
             return container(body).padding(10).into();
         }
-        if reshiki::attachments::present(&self.tab.doc) {
+        if self.attachments_in_scope(&self.tab.selected) {
             let (revision, epoch) = (self.tab.revision, self.tab.file_epoch);
             let mut cache = self.tab.inspector_ui.composition.borrow_mut();
             if !cache.key.as_ref().is_some_and(|(cached, file, ids)| {
                 (*cached, *file) == (revision, epoch) && *ids == self.tab.selected
             }) {
-                let selected = (!self.tab.selected.is_empty())
-                    .then(|| reshiki::editing::selection(&self.tab.doc, &self.tab.selected));
-                let doc = selected.as_ref().unwrap_or(&self.tab.doc);
-                cache.shown = reshiki::attachments::composition(doc)
+                let doc = self.attachment_scope(&self.tab.selected);
+                cache.shown = reshiki::attachments::composition(&doc)
                     .ok()
                     .map(|composition| {
                         (
@@ -1729,11 +1870,17 @@ impl App {
         {
             body = body.push(text(hint.kind.message()).size(11).style(muted_text));
         }
-        let selected: Vec<_> = ids.iter().copied().collect();
-        for note in reshiki::models3d::crystal::import_notes(&self.tab.doc, &selected) {
-            body = body.push(text(note).size(11).style(muted_text));
+        let scope = self.property_request_key().atoms;
+        if !(whole && scope.is_empty()) {
+            for note in reshiki::models3d::crystal::import_notes_with(&self.tab.doc, &scope, |i| {
+                self.model_stale(i)
+            }) {
+                body = body.push(text(note).size(11).style(muted_text));
+            }
         }
-        if key.is_some()
+        if key
+            .as_ref()
+            .is_some_and(|key| self.drawn_properties(key).is_none())
             && self
                 .tab
                 .doc
@@ -1770,6 +1917,8 @@ impl App {
                         .style(muted_text),
                 )
                 .into();
+        } else if let Some(drawn) = self.drawn_properties(&self.property_request_key()) {
+            body = body.push(self.drawn_properties_panel(drawn));
         } else if let Some(Err(error)) = self.property_result(&self.property_request_key()) {
             body = body.push(if let Some(notice) = deferred_generic_properties(error) {
                 text(notice).size(12).style(muted_text)
@@ -1797,9 +1946,53 @@ impl App {
             .into()
     }
 
+    /// Drawn formula and masses with why descriptors are missing, so a
+    /// failed validation never reads as zeros.
+    fn drawn_properties_panel(&self, drawn: &DrawnProperties) -> Element<'_, Message> {
+        let line = |label: &'static str, value: String| {
+            row![
+                text(label).size(11).style(muted_text).width(Length::Fill),
+                text(value).size(12)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        };
+        column![
+            text(self.shown_formula(&drawn.display_formula)).size(14).wrapping(text::Wrapping::WordOrGlyph),
+            line(
+                "Weight (g/mol)",
+                molecular_weight(drawn.mass, self.appearance.two_decimal_weight)
+            ),
+            line("Exact mass (Da)", format!("{:.5}", drawn.exact_mass)),
+            text(format!("Drawn atoms only · {}", drawn.reason))
+                .size(11)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .style(muted_text),
+            text("Descriptors unavailable: cLogP, TPSA, H-bond donors and acceptors, rings, unpaired electrons, SMILES and InChI")
+                .size(11)
+                .style(muted_text),
+        ]
+        .spacing(6)
+        .into()
+    }
+
     fn molecular_actions(&self) -> Element<'_, Message> {
         let key = self.property_key();
         column![]
+            .push(
+                reshiki::accessibility::button(
+                    "identity-isotope-envelope",
+                    "Isotope envelope of the intact molecule",
+                    text("Isotope envelope")
+                        .size(12)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .on_press(Message::Inspector(InspectorTab::IsotopeEnvelope))
+                .style(crate::appearance::secondary),
+            )
             .push((!self.drawing_focus()).then(|| {
                 reshiki::accessibility::button(
                     "nmr.open",
@@ -1836,7 +2029,26 @@ impl App {
         if self.tab.selected.len() <= 1 {
             return self.tab.selected.len();
         }
-        reshiki::editing::groups(&self.tab.doc, &self.tab.selected).len()
+        // Hover and zoom rebuild the toolbar without changing which selected
+        // objects move together. Include non-atom IDs in the selection key.
+        let mut cache = self.tab.inspector_ui.alignment.borrow_mut();
+        if let Some((key, count)) = cache.as_ref()
+            && key.epoch == self.tab.file_epoch
+            && key.revision == self.tab.revision
+            && key.atoms == self.tab.selected
+        {
+            return *count;
+        }
+        let count = reshiki::editing::groups(&self.tab.doc, &self.tab.selected).len();
+        *cache = Some((
+            PropertyKey {
+                epoch: self.tab.file_epoch,
+                revision: self.tab.revision,
+                atoms: self.tab.selected.clone(),
+            },
+            count,
+        ));
+        count
     }
 
     fn has_selected_ring(&self) -> bool {
@@ -1905,15 +2117,10 @@ impl App {
 
     /// Centroids, dummy atoms and semantic attachment points for the
     /// selected atoms; the rules match the right-click menu.
-    fn attachment_points(&self) -> Element<'_, Message> {
-        let atoms = self
-            .tab
-            .doc
-            .atoms
+    fn attachment_points(&self, selected: &[&reshiki::document::Atom]) -> Element<'_, Message> {
+        let atoms = selected
             .iter()
-            .filter(|a| {
-                self.tab.selected.contains(&a.id) && a.element != "*" && a.centroid.is_empty()
-            })
+            .filter(|a| a.element != "*" && a.centroid.is_empty())
             .count();
         let centroid = (2..=300).contains(&atoms);
         let attachment = centroid && atoms == self.tab.selected.len();
@@ -2065,6 +2272,35 @@ impl App {
         let atom_and_bond_details = || {
             let mut details = column![].spacing(8);
             if let Some(first) = bonds.first() {
+                if selected.len() == 2 && first.can_set_dative() {
+                    let checked = first.is_dative();
+                    let (donor, acceptor) = if checked {
+                        (first.a, first.b)
+                    } else {
+                        self.tab.doc.donor_first(first.a, first.b)
+                    };
+                    let element = |id| self.tab.doc.atom(id).map_or("?", |a| a.element.as_str());
+                    let label = format!("Dative · {} → {}", element(donor), element(acceptor));
+                    details =
+                        details.push(
+                            reshiki::accessibility::button(
+                                "properties-bond-dative",
+                                label.clone(),
+                                checkbox(checked)
+                                    .label(label)
+                                    .size(15)
+                                    .text_size(12)
+                                    .on_toggle(Message::SetBondDative),
+                            )
+                            .checked(checked)
+                            .on_press(Message::SetBondDative(!checked))
+                            .padding([4, 2])
+                            .style(|theme: &iced::Theme, _| iced::widget::button::Style {
+                                text_color: theme.palette().text,
+                                ..Default::default()
+                            }),
+                        );
+                }
                 details = details.push(self.inspector_section_lazy(
                     Section::Bonds,
                     "Bond appearance",
@@ -2109,7 +2345,7 @@ impl App {
                 ));
             }
             if !atoms.is_empty() {
-                details = details.push(card(container(self.attachment_points()).padding(12)));
+                details = details.push(card(container(self.attachment_points(&atoms)).padding(12)));
             }
             details
         };
@@ -2293,8 +2529,10 @@ impl App {
                         .size(12)
                         .padding(7),
                     panel_action("Apply", Message::ApplyBondColor),
+                    self.color_well(super::color_popover::Entry::Bond),
                 ]
-                .spacing(6),
+                .spacing(6)
+                .align_y(Alignment::Center),
             );
         if atoms.len() >= 3 {
             controls = controls.push(
@@ -2596,9 +2834,7 @@ impl App {
         use crate::appearance::Dpi;
         let open = self.tab.inspector_ui.resolution_menu;
         let preview = self
-            .settings
-            .preview
-            .as_ref()
+            .current_preview()
             .and_then(|(_, preview)| preview.as_ref().ok());
         let label =
             |dpi: Dpi| preview.map_or_else(|| format!("{} dpi", dpi.get()), |p| p.describe(dpi));
@@ -2722,9 +2958,7 @@ impl App {
     /// What Export writes: the picture on its background, with its size.
     fn export_picture(&self, figure: FigureFormat) -> Element<'_, Message> {
         let preview = self
-            .settings
-            .preview
-            .as_ref()
+            .current_preview()
             .and_then(|(_, preview)| preview.as_ref().ok());
         let size = preview.map(|p| match figure {
             FigureFormat::Png => format!(
@@ -2976,11 +3210,9 @@ impl App {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            text(format!(
-                "Copy {scope} · Editable drawing in pictures {state}"
-            ))
-            .size(11)
-            .style(muted_text),
+            text(format!("Copy {scope} · Embed drawing {state}"))
+                .size(11)
+                .style(muted_text),
             row![
                 reshiki::accessibility::button(
                     "export-publication-copy",
@@ -3304,7 +3536,7 @@ impl App {
                 link,
                 text("3D models").size(11),
                 models,
-                self.profile_animation_controls(figure),
+                self.profile_animation_controls(id, figure),
                 profile::zero_controls(figure, "placed-energy-profile", |index| {
                     profile::edit_message(id, profile::Edit::SetZero(index))
                 })
@@ -3319,14 +3551,8 @@ impl App {
             return None;
         };
         let id = *id;
-        let mo = self
-            .tab
-            .doc
-            .graphics
-            .iter()
-            .find(|g| g.id == id)?
-            .mo
-            .as_deref()?;
+        let graphic = self.tab.doc.graphics.iter().find(|g| g.id == id)?;
+        let mo = graphic.mo.as_deref()?;
         let send = move |edit| {
             Message::Xtb(xtb::Action::Orbitals(orbitals::Action::EditDiagram(
                 id, edit,
@@ -3372,6 +3598,34 @@ impl App {
                 mo.above,
                 DiagramEdit::Above
             ),
+            {
+                use reshiki::palette::{Color as Paint, Hues, Palette, Row};
+                let palette = Palette::of(&self.tab.doc);
+                let hues = Hues::of(&self.tab.doc);
+                let current = mo.label_color.unwrap_or(graphic.style.stroke);
+                column![
+                    text("Label color").size(11).style(muted_text),
+                    super::color_popover::paper(
+                        super::color_popover::palette_row(
+                            &palette,
+                            Row::Strong,
+                            hues,
+                            20.,
+                            (
+                                current == Paint::Ink,
+                                Some(send(DiagramEdit::LabelColor(Paint::Ink)))
+                            ),
+                            |hue| {
+                                let color = Paint::Palette(hue, Row::Strong);
+                                (current == color, Some(send(DiagramEdit::LabelColor(color))))
+                            },
+                        ),
+                        self.tab.doc.canvas_theme,
+                    )
+                    .padding([6, 6]),
+                ]
+                .spacing(4)
+            },
             link,
             accessible_command(
                 "mo-diagram-remove-pictures",
@@ -3435,6 +3689,12 @@ impl App {
     /// Returns the Import tab's focus task. `None` lets update_inner's
     /// inspector reveal apply.
     pub(super) fn show_inspector_tab(&mut self, tab: InspectorTab) -> Option<Task<Message>> {
+        if tab == InspectorTab::IsotopeEnvelope {
+            self.inspect_intact_molecule();
+            if !self.tool.selects() && self.tool != Tool::MsScissors {
+                self.select_tool(Tool::Select);
+            }
+        }
         let opening_names =
             tab == InspectorTab::Names && (!self.inspector_open || self.inspector_tab != tab);
         self.enter_inspector_page(tab);

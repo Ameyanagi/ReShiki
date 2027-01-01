@@ -184,6 +184,7 @@ fn rotation_commands_keep_mixed_groups_and_upright_caption_anchors() {
     };
     let mut app = fixture(17., Point::new(250., -130.));
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: app.tab.doc.next_id(),
         position: Point::new(350., 20.),
@@ -259,6 +260,7 @@ fn rotation_commands_keep_mixed_groups_and_upright_caption_anchors() {
     let mut caption = fixture(0., Point::default());
     caption.tab.doc = Document::default();
     caption.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Point::new(20., -40.),
@@ -343,6 +345,7 @@ fn rotation_pointer_events_cancel_without_history_and_commit_once_per_gesture() 
         source.atom_mut(a).unwrap().depth = 7.;
         let pivot = if mixed {
             source.annotations.push(Annotation {
+                background: None,
                 angle: 0.,
                 id: source.next_id(),
                 position: Point::new(120., 60.),

@@ -388,3 +388,62 @@ async fn a_written_orbital_cube_opens_as_an_orbital_surface() {
             .any(|p| matches!(p, Primitive::Surface { .. }))
     );
 }
+
+/// A first computed ESP starts at the headless ±0.05 E_h/e; later ones join
+/// the shared Auto or Fixed scale. Imported cubes and saved pictures that
+/// can't be redrawn never set it.
+#[test]
+fn a_new_computed_esp_starts_at_the_headless_range_unless_one_is_shared() {
+    use reshiki::models3d::surface::volume::ComputedEsp;
+
+    let default = Some(reshiki_io::esp_scene::Options::default().range_eh_per_e);
+    let mut doc = prepare(
+        Path::new("sample.scfp.cube"),
+        &synthetic(|x, y, z| 1. - (x * x + y * y + z * z)),
+    )
+    .unwrap()
+    .drawing;
+    assert_eq!(initial_computed_limit(&doc), default);
+
+    // An imported density + ESP pair keeps its own range.
+    let mut esp = prepare(
+        Path::new("sample.scfp.esp.cube"),
+        &synthetic(|x, y, _| 0.06 * (x - y)),
+    )
+    .unwrap()
+    .drawing;
+    let volume = doc.models[0].volume.as_mut().unwrap();
+    volume.attach(esp.models[0].volume.take().unwrap()).unwrap();
+    let mut placed = volume.placement(0).unwrap();
+    placed.esp = Some(Esp {
+        field: 1,
+        limit: Some(0.2),
+    });
+    volume.placed = Some(placed);
+    assert_eq!(initial_computed_limit(&doc), default);
+
+    // A redrawable computed ESP shares its scale, Auto included.
+    doc.models[0].volume.as_mut().unwrap().computed = Some(ComputedEsp {
+        result: "xtb".into(),
+        iso: 0.002,
+        step: 0.4,
+        density: 0,
+        potential: 1,
+    });
+    assert_eq!(initial_computed_limit(&doc), Some(0.2));
+    set_computed_limit(doc.models[0].volume.as_mut().unwrap(), None);
+    assert_eq!(initial_computed_limit(&doc), None);
+    assert_eq!(computed_limit(&doc), None);
+
+    // Only in a panel still counts.
+    let volume = doc.models[0].volume.as_mut().unwrap();
+    volume.panels.push(volume::Panel {
+        placement: volume.placed.take().unwrap(),
+        snapshot: None,
+    });
+    assert_eq!(initial_computed_limit(&doc), None);
+
+    // A saved panel whose calculation is gone can't be rescaled.
+    doc.models[0].volume.as_mut().unwrap().fields.clear();
+    assert_eq!(initial_computed_limit(&doc), default);
+}

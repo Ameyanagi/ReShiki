@@ -287,10 +287,11 @@ fn cases() -> Vec<Case> {
             assert!(app.templates.can_forward());
         }),
         templates("new", |app| {
-            app.templates.editing = true;
-            app.templates.draft = Some(benzene());
+            app.templates.begin_draft(benzene(), false);
         }),
-        templates("edit", |app| app.templates.editing = true),
+        templates("edit", |app| {
+            let _ = app.template_action(T::EditDetails);
+        }),
         templates("notice", |app| {
             app.templates.notice = Some("The template library could not be saved".into());
         }),
@@ -405,6 +406,7 @@ fn cases() -> Vec<Case> {
                 app.tab.doc = Document::default();
                 app.tab.doc.annotations = vec![
                     Annotation {
+                        background: None,
                         angle: 0.,
                         id: 1,
                         position: World::new(20., 30.),
@@ -416,6 +418,7 @@ fn cases() -> Vec<Case> {
                         },
                     },
                     Annotation {
+                        background: None,
                         angle: 0.,
                         id: 2,
                         position: World::new(200., 30.),
@@ -447,7 +450,7 @@ fn cases() -> Vec<Case> {
 fn feature_cases() -> Vec<Case> {
     let naming_available = std::env::var_os("RESHIKI_NAMING_HELPER").is_some();
     let mut cases = Vec::new();
-    for (name, scene) in features::STATES {
+    for &(name, scene) in features::STATES {
         if features::needs_naming(name) && !naming_available {
             continue;
         }

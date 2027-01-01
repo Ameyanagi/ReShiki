@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 mod rings;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub(super) enum Quality {
+pub(in crate::engine::native_import) enum Quality {
     Clear,
     Crowded,
     Unchecked,
@@ -174,7 +174,7 @@ fn geometry_items(state: &State, positions: &[Point3]) -> Option<Vec<Item>> {
     }
     Some(items)
 }
-pub(super) fn geometry(state: &State, positions: &[Point3]) -> Quality {
+pub(in crate::engine::native_import) fn geometry(state: &State, positions: &[Point3]) -> Quality {
     let quality =
         geometry_items(state, positions).map_or(Quality::Unchecked, |items| check(state, items));
     if quality == Quality::Clear {
@@ -183,7 +183,11 @@ pub(super) fn geometry(state: &State, positions: &[Point3]) -> Quality {
         quality
     }
 }
-pub(super) fn labels(state: &State, positions: &[Point3], doc: &Document) -> Quality {
+pub(in crate::engine::native_import) fn labels(
+    state: &State,
+    positions: &[Point3],
+    doc: &Document,
+) -> Quality {
     let Some(mut items) = geometry_items(state, positions) else {
         return Quality::Unchecked;
     };
@@ -195,8 +199,10 @@ pub(super) fn labels(state: &State, positions: &[Point3], doc: &Document) -> Qua
         .enumerate()
         .map(|(i, a)| (a.id, i))
         .collect();
+    let view = crate::scene::label_view(doc);
+    let labels = crate::scene::LabelInk::new(&view);
     for atom in &doc.atoms {
-        if let Some((lo, hi)) = crate::scene::atom_label_ink_bounds(atom, doc) {
+        if let Some((lo, hi)) = labels.ink_bounds(atom) {
             let Some(&id) = ids.get(&atom.id) else {
                 return Quality::Unchecked;
             };

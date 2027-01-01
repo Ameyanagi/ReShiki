@@ -195,11 +195,19 @@ fn converged_cli_optimization_warns_when_metal_hydride_bridging_changes() {
     assert!(calculated.warnings[0].contains("2 hydrogens lost a bridging metal contact"));
 }
 
-#[test]
-fn dropping_the_future_signals_worker_cancellation() {
-    let cancel = Cancel::default();
-    let (_tx, rx) = oneshot::channel();
-    drop(CancelOnDrop(cancel.clone()).receive(rx));
+#[tokio::test]
+async fn dropping_the_future_signals_worker_cancellation() {
+    let (started, observer) = oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let job = tokio::spawn(spawn(move |cancel| {
+        started.send(cancel.clone()).ok();
+        wait.recv().map_err(|e| e.to_string())
+    }));
+    let cancel = observer.await.unwrap();
+    assert!(!cancel.is_cancelled());
+    job.abort();
+    assert!(job.await.unwrap_err().is_cancelled());
+    release.send(()).unwrap();
 
     // Cancellation is checked before path validation. A relative path can never spawn a worker.
     assert!(matches!(

@@ -159,12 +159,51 @@ pub(in super::super) fn split_command_args(cmd: &str) -> Vec<String> {
 /// Resolve a worker command to `(executable, args)` when present on `PATH` or as an explicit file.
 #[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn resolve_worker_exe(cmd: &str) -> Option<(String, Vec<String>)> {
-    let parts = split_command_args(cmd);
-    let exe = parts.first()?.clone();
-    let exists = std::path::Path::new(&exe).is_file()
-        || std::env::var_os("PATH")
-            .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(&exe).is_file()));
-    exists.then(|| (exe, parts.get(1..).unwrap_or(&[]).to_vec()))
+    use std::path::{Path, PathBuf};
+
+    let mut parts = split_command_args(cmd).into_iter();
+    let program = PathBuf::from(parts.next()?);
+
+    let runnable = |path: &Path| {
+        let Ok(metadata) = path.metadata() else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return false;
+            }
+        }
+        metadata.is_file()
+    };
+    let resolve = |path: PathBuf| {
+        #[cfg(windows)]
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
+        {
+            // Append, so a dotted basename such as worker.v2 stays intact.
+            return ["exe", "com"]
+                .into_iter()
+                .map(|ext| path.with_added_extension(ext))
+                .find(|candidate| runnable(candidate));
+        }
+        runnable(&path).then_some(path)
+    };
+    let path = if program.components().count() > 1 {
+        resolve(program)?
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .find_map(|dir| resolve(dir.join(&program)))?
+    };
+    // Launch the checked file instead of repeating the platform's command search.
+    let exe = std::path::absolute(path)
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()?;
+    Some((exe, parts.collect()))
 }
 
 /// Execute a configured `reshiki.mlip.v1` JSONL stdio worker subprocess with cooperative
@@ -184,6 +223,9 @@ pub(in super::super) fn try_run_stdio_worker_cancellable(
     if config.task != ComputeTask::SinglePoint && has_frozen_internal(original) {
         return Err(WORKER_CONSTRAINT_ERROR.into());
     }
+    if matches!(config.task, ComputeTask::Conformers | ComputeTask::Neb) {
+        return Err(super::WORKER_ENSEMBLE_ERROR.into());
+    }
     if config.is_isotope_md(original) {
         return Err(WORKER_ISOTOPE_MD_ERROR.into());
     }
@@ -196,7 +238,7 @@ pub(in super::super) fn try_run_stdio_worker_cancellable(
         return Err(if head.is_empty() {
             "Empty worker command".into()
         } else {
-            format!("`{head}` not found on PATH or as file")
+            format!("`{head}` not found or not executable")
         });
     };
 
@@ -304,9 +346,9 @@ fn parse_worker_output(
         None
     };
 
-    for (frame_idx, wf) in parsed_frames.into_iter().enumerate() {
+    for (frame_number, wf) in (1..).zip(parsed_frames) {
         if !wf.energy_ev.is_finite() {
-            return Err(format!("Frame {frame_idx}: non-finite energy_ev"));
+            return Err(format!("Frame {frame_number}: non-finite energy_ev"));
         }
         let coords = if wf.positions_angstrom.len() == n_atoms {
             if !wf
@@ -314,21 +356,23 @@ fn parse_worker_output(
                 .iter()
                 .all(|p| p.iter().all(|v| v.is_finite()))
             {
-                return Err(format!("Frame {frame_idx}: non-finite positions_angstrom"));
+                return Err(format!(
+                    "Frame {frame_number}: non-finite positions_angstrom"
+                ));
             }
             wf.positions_angstrom
         } else if config.task == ComputeTask::SinglePoint && wf.positions_angstrom.is_empty() {
             original.atoms.iter().map(|a| a.xyz).collect()
         } else {
             return Err(format!(
-                "Frame {frame_idx}: expected {n_atoms} positions, got {}",
+                "Frame {frame_number}: expected {n_atoms} positions, got {}",
                 wf.positions_angstrom.len()
             ));
         };
 
         if wf.forces_ev_per_angstrom.len() != n_atoms {
             return Err(format!(
-                "Frame {frame_idx}: expected {n_atoms} force vectors, got {}",
+                "Frame {frame_number}: expected {n_atoms} force vectors, got {}",
                 wf.forces_ev_per_angstrom.len()
             ));
         }
@@ -337,20 +381,20 @@ fn parse_worker_output(
             .iter()
             .all(|f| f.iter().all(|v| v.is_finite()))
         {
-            return Err(format!("Frame {frame_idx}: non-finite force vector"));
+            return Err(format!("Frame {frame_number}: non-finite force vector"));
         }
 
         let cell = if let Some(vectors) = wf.cell_angstrom {
             let input = original.cell.ok_or_else(|| {
-                format!("Frame {frame_idx}: unexpected cell_angstrom for a molecule")
+                format!("Frame {frame_number}: unexpected cell_angstrom for a molecule")
             })?;
             if !vectors.iter().all(|v| v.iter().all(|c| c.is_finite())) {
-                return Err(format!("Frame {frame_idx}: non-finite cell_angstrom"));
+                return Err(format!("Frame {frame_number}: non-finite cell_angstrom"));
             }
             let lat = Lattice { vectors };
             if !lat.volume().is_finite() || lat.volume() < 1.0 {
                 return Err(format!(
-                    "Frame {frame_idx}: degenerate cell_angstrom (volume {:.3} Å³)",
+                    "Frame {frame_number}: degenerate cell_angstrom (volume {:.3} Å³)",
                     lat.volume()
                 ));
             }
@@ -361,7 +405,7 @@ fn parse_worker_output(
                         || [a, b].iter().any(|&v| dot3(v, normal).abs() > 1e-6);
                     if changed {
                         return Err(format!(
-                            "Frame {frame_idx}: worker changed the fixed slab vector or tilted the surface plane"
+                            "Frame {frame_number}: worker changed the fixed slab vector or tilted the surface plane"
                         ));
                     }
                 }
@@ -375,14 +419,14 @@ fn parse_worker_output(
                     .any(|(a, b)| (a - b).abs() > 1e-6)
                 {
                     return Err(format!(
-                        "Frame {frame_idx}: worker changed the fixed cell_angstrom"
+                        "Frame {frame_number}: worker changed the fixed cell_angstrom"
                     ));
                 }
                 Some(input)
             }
         } else if config.task == ComputeTask::CellOpt {
             return Err(format!(
-                "Frame {frame_idx}: missing cell_angstrom for cell relaxation"
+                "Frame {frame_number}: missing cell_angstrom for cell relaxation"
             ));
         } else {
             original.cell
@@ -410,14 +454,14 @@ fn parse_worker_output(
                     && input != current
                 {
                     let frac = input.fractional(atom.xyz).ok_or_else(|| {
-                        format!("Frame {frame_idx}: degenerate input cell_angstrom")
+                        format!("Frame {frame_number}: degenerate input cell_angstrom")
                     })?;
                     current.cartesian(frac)
                 } else {
                     atom.xyz
                 };
                 check_frozen_position(expected, position)
-                    .map_err(|message| format!("Frame {frame_idx}: {message}"))?;
+                    .map_err(|message| format!("Frame {frame_number}: {message}"))?;
             }
             let active_f = if atom.frozen { [0.0; 3] } else { f };
             fmax = fmax.max(len3(active_f));
@@ -444,9 +488,11 @@ fn parse_worker_output(
         // Only the worker can confirm stress convergence for a variable cell.
         ComputeTask::CellOpt => last_converged == Some(true) && final_fmax <= fmax_target,
         ComputeTask::GeometryOpt => last_converged.unwrap_or(true) && final_fmax <= fmax_target,
-        ComputeTask::SinglePoint | ComputeTask::MolecularDynamics | ComputeTask::Frequencies => {
-            last_converged.unwrap_or(true)
-        }
+        ComputeTask::SinglePoint
+        | ComputeTask::MolecularDynamics
+        | ComputeTask::Frequencies
+        | ComputeTask::Conformers
+        | ComputeTask::Neb => last_converged.unwrap_or(true),
     };
     let active_frame = frames.len().saturating_sub(1);
     let target_engine = config.target_engine_label(original);

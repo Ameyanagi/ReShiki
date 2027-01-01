@@ -1225,6 +1225,21 @@ fn ring_modifier_draws_a_circle_and_does_not_change_chairs_or_haworth() -> Resul
     Ok(())
 }
 
+/// A flat Cp ring whose five contacts to Fe are drawn as one centre line.
+pub(crate) fn add_cp_ring(doc: &mut Document, center: World) -> (u64, [u64; 5]) {
+    let fe = doc.add_atom("Fe", center.offset(0., 120.));
+    let ring = std::array::from_fn(|i| {
+        let (s, c) = (std::f32::consts::TAU * i as f32 / 5.).sin_cos();
+        doc.add_atom("C", center.offset(60. * c, 40. * s))
+    });
+    doc.atom_mut(ring[0]).unwrap().charge = -1;
+    for i in 0..5 {
+        doc.add_bond(ring[i], ring[(i + 1) % 5], 4, "plain");
+        doc.add_bond(ring[i], fe, 5, "plain");
+    }
+    (fe, ring)
+}
+
 pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_> {
     static STYLE: std::sync::LazyLock<GraphicStyle> =
         std::sync::LazyLock::new(GraphicStyle::default);
@@ -1232,8 +1247,13 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         pointer: None,
         selection_scope: (0, 0),
         selection_inspector_inset: 0.,
+        phone: false,
+        inspector_overlay_width: 0.,
         nmr: None,
+        color_pick: false,
         locant_highlight: &[],
+        ms_label_threshold: 50,
+        ms_ion: Default::default(),
         point_highlight: vec![],
         problem_atom: None,
         reaction_preview: None,
@@ -1255,6 +1275,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         hidden_annotation: None,
         doc,
         selected: &[],
+        key_object: &[],
         selected_model_view: None,
         tool: Tool::Chain(mode),
         camera: Camera {
@@ -2498,7 +2519,7 @@ fn group_clicks_move_all_members_and_alt_selects_a_member() {
 }
 
 #[test]
-fn a_second_click_in_a_selected_group_picks_the_member_and_a_drag_moves_it_alone() {
+fn a_second_click_in_a_selected_group_designates_its_member_and_a_drag_moves_it_alone() {
     let mut doc = Document::default();
     doc.add_atom("C", World::new(-50., 0.));
     doc.add_atom("O", World::new(50., 0.));
@@ -2537,8 +2558,9 @@ fn a_second_click_in_a_selected_group_picks_the_member_and_a_drag_moves_it_alone
         selected: &ids,
         ..canvas
     };
-    let Edit::Select(member) = click(&canvas, Point::new(150., 150.)) else {
-        panic!("expected member selection")
+    // The second plain click designates the member as the key object.
+    let Edit::DesignateKeyObject(member) = click(&canvas, Point::new(150., 150.)) else {
+        panic!("expected member designation")
     };
     assert_eq!(member, vec![1]);
     let canvas = MoleculeCanvas {
@@ -2761,6 +2783,7 @@ fn double_click_edits_grouped_labels_but_drag_moves_the_group() {
     let atom = doc.add_atom("C", World::new(-100., -80.));
     let label = doc.next_id();
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: label,
         position: World::default(),
@@ -3059,12 +3082,52 @@ fn bond_midpoints_select_and_drag_both_atoms_without_losing_atom_targets() {
         selected: &selected,
         ..canvas
     };
+    // A plain click on a piece of the 2+ selection designates its key object.
     assert!(
-        matches!(pointer_gesture(&canvas, Point::new(179.0, 150.0), Point::new(179.0, 150.0)), Edit::Select(ids) if ids == vec![a])
+        matches!(pointer_gesture(&canvas, Point::new(179.0, 150.0), Point::new(179.0, 150.0)), Edit::DesignateKeyObject(ids) if ids == vec![a])
     );
     assert!(
         matches!(pointer_gesture(&canvas, Point::new(179.0, 150.0), Point::new(209.0, 170.0)), Edit::Move(ids, 30.0, 20.0) if ids == vec![a, b])
     );
+}
+
+#[test]
+fn a_plain_click_inside_a_two_selection_designates_the_key_on_clicks_only() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-42., 0.));
+    let b = doc.add_atom("C", World::new(0., 0.));
+    let c = doc.add_atom("C", World::new(42., 0.));
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let selected = [a, b];
+    let canvas = MoleculeCanvas {
+        selected: &selected,
+        ..canvas
+    };
+    // A plain click on a selected piece designates it as the key object.
+    assert!(
+        matches!(pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)), Edit::DesignateKeyObject(ids) if ids == vec![a])
+    );
+    // The same gesture dragged past the slop moves the selection instead.
+    assert!(
+        matches!(pointer_gesture(&canvas, Point::new(158., 150.), Point::new(188., 170.)), Edit::Move(ids, 30., 20.) if ids == vec![a, b])
+    );
+    // Clicking an unselected object selects it normally, never a key.
+    assert!(
+        matches!(pointer_gesture(&canvas, Point::new(242., 150.), Point::new(242., 150.)), Edit::Select(ids) if ids == vec![c])
+    );
+    // An Alt click keeps its ordinary select behaviour.
+    assert!(matches!(
+        pointer_gesture_with(
+            &canvas,
+            Point::new(158., 150.),
+            Point::new(158., 150.),
+            iced::keyboard::Modifiers::ALT,
+        ),
+        Edit::Select(ids) if ids == vec![a]
+    ));
 }
 
 #[test]
@@ -3101,6 +3164,55 @@ fn bond_picks_are_distinct_from_two_atoms_selected_with_shift_or_a_region() {
             iced::keyboard::Modifiers::SHIFT,
         ),
         Edit::Select(ids) if ids == vec![a, b]
+    ));
+}
+
+#[test]
+fn a_bond_click_inside_a_multi_molecule_selection_designates_the_key_not_a_bond_pick() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-63., 0.));
+    let b = doc.add_atom("C", World::new(-21., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    let c = doc.add_atom("C", World::new(21., 0.));
+    let d = doc.add_atom("C", World::new(63., 0.));
+    doc.add_bond(c, d, 1, "plain");
+    // All four atoms are selected: the bond at screen x 158 is a piece of the
+    // 2+ selection, so the click designates instead of picking the bond.
+    let selected = [a, b, c, d];
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &selected,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::DesignateKeyObject(ids) if ids.len() == 2 && ids.contains(&a) && ids.contains(&b)
+    ));
+    // The other molecule's bond designates the same way.
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(242., 150.), Point::new(242., 150.)),
+        Edit::DesignateKeyObject(ids) if ids.len() == 2 && ids.contains(&c) && ids.contains(&d)
+    ));
+
+    // Bond-pick still works when not designating: no selection at all, and a
+    // selection the clicked bond covers completely.
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::SelectBond(x, y, _) if (x, y) == (a, b) || (x, y) == (b, a)
+    ));
+    let pair = [a, b];
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &pair,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::SelectBond(x, y, _) if (x, y) == (a, b) || (x, y) == (b, a)
     ));
 }
 
@@ -3984,6 +4096,7 @@ fn arrow_end_drag_preview_keeps_condition_labels_like_the_commit() {
     ));
     let before = doc.clone();
     let mut text = reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: 2,
         position: World::default(),
@@ -4266,11 +4379,18 @@ async fn pointer_hover_redraw_reuses_scene_geometry_at_fit() {
     }
     let selected = doc.all_ids();
     canvas.selected = &selected;
-    assert!(
-        tessellated(&canvas, &state, moved) > 0,
-        "changing the selection must rebuild its scene layer"
+    assert_eq!(
+        tessellated(&canvas, &state, moved),
+        0,
+        "selecting after a pan must reuse the drawing geometry"
     );
     assert_eq!(tessellated(&canvas, &state, moved), 0);
+    canvas.selected = &[];
+    assert_eq!(
+        tessellated(&canvas, &state, moved),
+        0,
+        "clearing the selection must reuse the drawing geometry"
+    );
 }
 
 mod hover_performance;
@@ -4570,6 +4690,7 @@ fn text_in_a_front_shape_picks_its_own_shape_over_a_filled_one_below() {
     doc.graphics
         .push(shape(2, World::new(-40., -20.), World::new(40., 20.)));
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: 3,
         position: World::default(),
@@ -4730,6 +4851,7 @@ fn borderless_table_fixture(degrees: f32, reflected: bool, zero_width: bool) -> 
         .point(World::new(0.5, 0.5))
         .offset(-10., -17.5);
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         id: 2,
         position,
         text: "H".into(),

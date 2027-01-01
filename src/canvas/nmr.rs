@@ -1,12 +1,13 @@
 //! Session-only NMR assignments. These labels never enter the chemical graph,
 //! persistent atom labels, the retained document scene or figure exports.
-use super::overlay::ACCENT;
-use super::{Camera, MoleculeCanvas, layered, rgb};
+use super::overlay::{ACCENT, nearest_point, padded, segment_crosses};
+use super::{Camera, World, layered, rgb};
 use iced::widget::canvas::{Path, Stroke, Text};
 use iced::{Point, Rectangle, Size, Vector};
 use reshiki::document::Document;
 use reshiki::nmr::Report;
-use std::{collections::HashMap, rc::Rc};
+use reshiki::scene::Primitive;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LabelMode {
@@ -84,289 +85,274 @@ impl WidthMemo {
     }
 }
 
-fn padded(rect: Rectangle, amount: f32) -> Rectangle {
-    Rectangle {
-        x: rect.x - amount,
-        y: rect.y - amount,
-        width: rect.width + amount * 2.,
-        height: rect.height + amount * 2.,
-    }
-}
-
-fn nearest_point(rect: Rectangle, anchor: Point) -> Point {
-    Point::new(
-        anchor.x.clamp(rect.x, rect.x + rect.width),
-        anchor.y.clamp(rect.y, rect.y + rect.height),
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn placements(
     doc: &Document,
     context: Context<'_>,
     camera: Camera,
     bounds: Rectangle,
 ) -> Vec<Assignment> {
-    placements_with_width(doc, context, camera, bounds, |text| {
-        crate::app::text_width(text, TEXT_SIZE)
-    })
+    Ink::new(doc, &reshiki::scene::primitives(doc)).placements(
+        context,
+        camera,
+        bounds,
+        &mut WidthMemo::default(),
+    )
 }
 
-pub(super) fn memoized_placements(
-    doc: &Document,
-    context: Context<'_>,
-    camera: Camera,
-    bounds: Rectangle,
-    widths: &mut WidthMemo,
-) -> Vec<Assignment> {
-    placements_with_width(doc, context, camera, bounds, |text| widths.width(text))
+/// World coordinates stay valid through camera and label-mode changes. Only
+/// the collision search and the fixed-size labels depend on screen space.
+pub(super) struct Ink {
+    anchors: HashMap<u64, World>,
+    sites: Vec<(World, Option<(World, World)>)>,
+    segments: Vec<(World, World, f32)>,
 }
 
-/// Bond centre lines plus every drawn stroke as world-space segments with
-/// their widths, so labels also avoid inset ring-double rails and styled
-/// bonds. The centre lines keep labels out of filled bold and wedge bonds.
-fn ink_segments(doc: &Document) -> Vec<(reshiki::document::Point, reshiki::document::Point, f32)> {
-    use reshiki::scene::Primitive;
-    let mut ink = reshiki::scene::primitives(doc);
-    let mut segments: Vec<_> = doc
-        .bonds
-        .iter()
-        .filter(|b| doc.bond_visible(b.a, b.b))
-        .filter_map(|b| {
-            Some((
-                doc.atom(doc.abbreviation_endpoint(b.a, b.b))?.position,
-                doc.atom(doc.abbreviation_endpoint(b.b, b.a))?.position,
-                doc.drawing_style.line_width(),
-            ))
-        })
-        .collect();
-    while let Some(primitive) = ink.pop() {
-        let (paths, width) = match primitive {
-            Primitive::Line(a, b, width) => (vec![vec![a, b]], width),
-            Primitive::Path {
-                commands, style, ..
-            } => (reshiki::graphics::flattened(&commands), style.width()),
-            Primitive::Polygon(mut points) => {
-                points.extend(points.first().copied());
-                (vec![points], 0.)
-            }
-            Primitive::Opacity { alpha, primitive } if alpha > 0. => {
-                ink.push(*primitive);
+impl Ink {
+    pub(super) fn new(doc: &Document, scene: &[Primitive]) -> Self {
+        let hidden = reshiki::models3d::hidden_atom_ids(doc);
+        let drawn = doc.abbreviation_render_copy();
+        let drawn = reshiki::scene::label_view(&drawn);
+        let doc = drawn.as_ref();
+        let labels = reshiki::scene::LabelInk::new(doc);
+        let mut anchors = HashMap::new();
+        let mut sites = Vec::new();
+        for atom in &doc.atoms {
+            if hidden.contains(&atom.id) {
                 continue;
             }
-            _ => continue,
+            if doc.atom_visible(atom.id) {
+                anchors.insert(atom.id, atom.position);
+                // A ring centre holds a line end, not an atom to avoid.
+                if atom.attachment.is_none() || !reshiki::attachments::hidden(atom, doc) {
+                    sites.push((atom.position, labels.bounds(atom)));
+                }
+            } else if let Some(group) = doc.abbreviation_containing(atom.id)
+                && !hidden.contains(&group.anchor)
+                && let Some(anchor) = doc.atom(group.anchor)
+            {
+                anchors.insert(atom.id, anchor.position);
+            }
+        }
+        // Bond centre lines keep labels out of filled bold and wedge bonds.
+        let segments = doc
+            .bonds
+            .iter()
+            .filter(|b| {
+                !hidden.contains(&b.a) && !hidden.contains(&b.b) && doc.bond_visible(b.a, b.b)
+            })
+            .filter_map(|b| {
+                Some((
+                    *anchors.get(&doc.abbreviation_endpoint(b.a, b.b))?,
+                    *anchors.get(&doc.abbreviation_endpoint(b.b, b.a))?,
+                    doc.drawing_style.line_width(),
+                ))
+            })
+            .collect();
+        let mut ink = Self {
+            anchors,
+            sites,
+            segments,
         };
-        for path in paths {
-            segments.extend(
-                path.iter()
-                    .zip(path.iter().skip(1))
-                    .map(|(&a, &b)| (a, b, width)),
-            );
+        ink.add_strokes(scene, World::default());
+        ink
+    }
+
+    /// Include the painted rails and outlines of styled bonds. A moving
+    /// selection can reuse its source strokes with a world-space translation.
+    pub(super) fn add_strokes(&mut self, scene: &[Primitive], shift: World) {
+        let mut line = |a: World, b: World, width| {
+            self.segments.push((
+                a.offset(shift.x, shift.y),
+                b.offset(shift.x, shift.y),
+                width,
+            ));
+        };
+        'stroke: for mut primitive in scene {
+            while let Primitive::Opacity {
+                alpha,
+                primitive: inner,
+            } = primitive
+            {
+                if *alpha <= 0. {
+                    continue 'stroke;
+                }
+                primitive = inner;
+            }
+            match primitive {
+                Primitive::Line(a, b, w) => line(*a, *b, *w),
+                Primitive::Path {
+                    commands, style, ..
+                } => {
+                    for path in reshiki::graphics::flattened(commands) {
+                        for (&a, &b) in path.iter().zip(path.iter().skip(1)) {
+                            line(a, b, style.width());
+                        }
+                    }
+                }
+                Primitive::Polygon(points) => {
+                    for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+                        line(a, b, 0.);
+                    }
+                }
+                _ => {}
+            }
         }
     }
-    segments
-}
 
-fn placements_with_width(
-    doc: &Document,
-    context: Context<'_>,
-    camera: Camera,
-    bounds: Rectangle,
-    mut width: impl FnMut(&str) -> f32,
-) -> Vec<Assignment> {
-    let drawn = doc.abbreviation_render_copy();
-    let doc = drawn.as_ref();
-    let mut occupied: Vec<_> = doc
-        .atoms
-        .iter()
-        .filter(|a| doc.atom_visible(a.id))
-        .map(|a| {
-            if let Some((lo, hi)) = reshiki::scene::atom_label_bounds(a, doc) {
-                let lo = camera.screen(lo, bounds);
-                let hi = camera.screen(hi, bounds);
-                Rectangle {
-                    x: lo.x - 5.,
-                    y: lo.y - 5.,
-                    width: hi.x - lo.x + 10.,
-                    height: hi.y - lo.y + 10.,
+    pub(super) fn placements(
+        &self,
+        context: Context<'_>,
+        camera: Camera,
+        bounds: Rectangle,
+        widths: &mut WidthMemo,
+    ) -> Vec<Assignment> {
+        let mut occupied: Vec<_> = self
+            .sites
+            .iter()
+            .map(|&(point, label)| {
+                if let Some((lo, hi)) = label {
+                    let lo = camera.screen(lo, bounds);
+                    let hi = camera.screen(hi, bounds);
+                    Rectangle {
+                        x: lo.x - 5.,
+                        y: lo.y - 5.,
+                        width: hi.x - lo.x + 10.,
+                        height: hi.y - lo.y + 10.,
+                    }
+                } else {
+                    let point = camera.screen(point, bounds);
+                    Rectangle {
+                        x: point.x - 7.,
+                        y: point.y - 7.,
+                        width: 14.,
+                        height: 14.,
+                    }
                 }
-            } else {
-                let point = camera.screen(a.position, bounds);
-                Rectangle {
-                    x: point.x - 7.,
-                    y: point.y - 7.,
-                    width: 14.,
-                    height: 14.,
-                }
-            }
-        })
-        .collect();
-    let bonds: Vec<_> = ink_segments(doc)
-        .into_iter()
-        .map(|(a, b, width)| {
-            (
-                camera.screen(a, bounds),
-                camera.screen(b, bounds),
-                width * camera.zoom / 2.,
-            )
-        })
-        .collect();
-    let mut result = Vec::new();
-    for row in &context.report.rows {
-        let Some(shift) = row.shift() else {
-            continue;
-        };
-        let Some(atom) = doc.atom(row.atom_id) else {
-            continue;
-        };
-        let collapsed = (!doc.atom_visible(atom.id))
-            .then(|| doc.abbreviation_containing(atom.id))
-            .flatten();
-        let anchor = if let Some(group) = collapsed {
-            let Some(anchor) = doc.atom(group.anchor) else {
+            })
+            .collect();
+        let bonds: Vec<_> = self
+            .segments
+            .iter()
+            .copied()
+            .map(|(a, b, width)| {
+                (
+                    camera.screen(a, bounds),
+                    camera.screen(b, bounds),
+                    width * camera.zoom / 2.,
+                )
+            })
+            .collect();
+        let mut result = Vec::new();
+        for row in &context.report.rows {
+            let Some(shift) = row.shift() else {
                 continue;
             };
-            camera.screen(anchor.position, bounds)
-        } else {
-            camera.screen(atom.position, bounds)
-        };
-        if !anchor.x.is_finite()
-            || !anchor.y.is_finite()
-            || !Rectangle::with_size(bounds.size()).contains(anchor)
-        {
-            continue;
-        }
-        // The overlay keeps its three decimals.
-        let text = reshiki::nmr::label_text(
-            context.mode.format(),
-            row.atom_id,
-            shift,
-            context.report.nucleus.decimals(),
-        );
-        // The nucleus and unresolved-H/abbreviation ownership remain in the
-        // report and accessible site descriptions, rather than every label.
-        let size = Size::new(width(&text).min((bounds.width - 8.).max(1.)), TEXT_HEIGHT);
-        let mut best = None;
-        for distance in [8., 18., 32., 48., 64.] {
-            for offset in [
-                Vector::new(distance, -size.height - distance),
-                Vector::new(distance, distance),
-                Vector::new(-size.width - distance, -size.height - distance),
-                Vector::new(-size.width - distance, distance),
-                Vector::new(-size.width / 2., -size.height - distance),
-                Vector::new(-size.width / 2., distance),
-                Vector::new(distance, -size.height / 2.),
-                Vector::new(-size.width - distance, -size.height / 2.),
-            ] {
-                let point = anchor + offset;
-                let rect = Rectangle {
-                    x: point.x.clamp(4., (bounds.width - size.width - 4.).max(4.)),
-                    y: point
-                        .y
-                        .clamp(4., (bounds.height - size.height - 4.).max(4.)),
-                    ..Rectangle::with_size(size)
-                };
-                let collisions = occupied
-                    .iter()
-                    .filter(|other| padded(rect, 2.).intersects(other))
-                    .count();
-                let crossings = bonds
-                    .iter()
-                    .filter(|&&(a, b, half_width)| {
-                        segment_crosses(padded(rect, half_width + 1.), a, b)
-                    })
-                    .count();
-                let score = collisions as f32 * 10_000.
-                    + crossings as f32 * 1_000.
-                    + anchor.distance(rect.center());
-                if best.is_none_or(|(_, previous)| score < previous) {
-                    best = Some((rect, score));
+            let Some(&anchor) = self.anchors.get(&row.atom_id) else {
+                continue;
+            };
+            let anchor = camera.screen(anchor, bounds);
+            if !anchor.x.is_finite()
+                || !anchor.y.is_finite()
+                || !Rectangle::with_size(bounds.size()).contains(anchor)
+            {
+                continue;
+            }
+            let text = reshiki::nmr::label_text(
+                context.mode.format(),
+                row.atom_id,
+                shift,
+                context.report.nucleus.decimals(),
+            );
+            // The nucleus and unresolved-H/abbreviation ownership remain in the
+            // report and accessible site descriptions, rather than every label.
+            let size = Size::new(
+                widths.width(&text).min((bounds.width - 8.).max(1.)),
+                TEXT_HEIGHT,
+            );
+            let mut best = None;
+            for distance in [8., 18., 32., 48., 64.] {
+                for offset in [
+                    Vector::new(distance, -size.height - distance),
+                    Vector::new(distance, distance),
+                    Vector::new(-size.width - distance, -size.height - distance),
+                    Vector::new(-size.width - distance, distance),
+                    Vector::new(-size.width / 2., -size.height - distance),
+                    Vector::new(-size.width / 2., distance),
+                    Vector::new(distance, -size.height / 2.),
+                    Vector::new(-size.width - distance, -size.height / 2.),
+                ] {
+                    let point = anchor + offset;
+                    let rect = Rectangle {
+                        x: point.x.clamp(4., (bounds.width - size.width - 4.).max(4.)),
+                        y: point
+                            .y
+                            .clamp(4., (bounds.height - size.height - 4.).max(4.)),
+                        ..Rectangle::with_size(size)
+                    };
+                    let collisions = occupied
+                        .iter()
+                        .filter(|other| padded(rect, 2.).intersects(other))
+                        .count();
+                    let crossings = bonds
+                        .iter()
+                        .filter(|&&(a, b, half_width)| {
+                            segment_crosses(padded(rect, half_width + 1.), a, b)
+                        })
+                        .count();
+                    let score = collisions as f32 * 10_000.
+                        + crossings as f32 * 1_000.
+                        + anchor.distance(rect.center());
+                    if best.is_none_or(|(_, previous)| score < previous) {
+                        best = Some((rect, score));
+                    }
                 }
             }
+            if let Some((rect, _)) = best {
+                occupied.push(rect);
+                result.push(Assignment {
+                    atom_id: row.atom_id,
+                    anchor,
+                    bounds: rect,
+                    text,
+                    leader: anchor.distance(nearest_point(rect, anchor)) > 22.,
+                });
+            }
         }
-        if let Some((rect, _)) = best {
-            occupied.push(rect);
-            result.push(Assignment {
-                atom_id: row.atom_id,
-                anchor,
-                bounds: rect,
-                text,
-                leader: anchor.distance(nearest_point(rect, anchor)) > 22.,
-            });
-        }
+        result
     }
-    result
 }
 
-fn segment_crosses(rect: Rectangle, a: Point, b: Point) -> bool {
-    let mut low = 0_f32;
-    let mut high = 1_f32;
-    let delta = b - a;
-    for (start, direction, min, max) in [
-        (a.x, delta.x, rect.x, rect.x + rect.width),
-        (a.y, delta.y, rect.y, rect.y + rect.height),
-    ] {
-        if direction.abs() < f32::EPSILON {
-            if start < min || start > max {
-                return false;
-            }
-        } else {
-            let first = (min - start) / direction;
-            let last = (max - start) / direction;
-            low = low.max(first.min(last));
-            high = high.min(first.max(last));
-            if low > high {
-                return false;
-            }
+pub(super) fn draw_assignments(
+    frame: &mut layered::Frame<'_>,
+    selected: &[u64],
+    assignments: &[Assignment],
+) {
+    for assignment in assignments {
+        frame.reserve_overlay(assignment.bounds);
+        let selected = selected.contains(&assignment.atom_id);
+        let color = if selected { rgb([19, 105, 89]) } else { ACCENT };
+        // Close labels need no callout. A displaced crowded label still
+        // indicates its real atom or visible abbreviation anchor.
+        if assignment.leader {
+            frame.stroke(
+                &Path::line(
+                    assignment.anchor,
+                    nearest_point(assignment.bounds, assignment.anchor),
+                ),
+                Stroke::default()
+                    .with_width(0.7)
+                    .with_color(color.scale_alpha(0.45)),
+            );
         }
-    }
-    true
-}
-
-impl MoleculeCanvas<'_> {
-    pub(super) fn draw_nmr_assignments(
-        &self,
-        frame: &mut layered::Frame<'_>,
-        preview: &Document,
-        selected: &[u64],
-        bounds: Rectangle,
-        cache: Option<&std::cell::RefCell<super::cache::SceneCache>>,
-    ) {
-        let Some(context) = self.nmr else {
-            return;
-        };
-        let assignments: Rc<[Assignment]> = if let Some(cache) = cache {
-            cache
-                .borrow_mut()
-                .nmr_assignments(preview, context, self.camera, bounds)
-        } else {
-            placements(preview, context, self.camera, bounds).into()
-        };
-        for assignment in assignments.iter() {
-            frame.reserve_overlay(assignment.bounds);
-            let selected = selected.contains(&assignment.atom_id);
-            let color = if selected { rgb([19, 105, 89]) } else { ACCENT };
-            // Close labels need no callout. A displaced crowded label still
-            // indicates its real atom or visible abbreviation anchor.
-            if assignment.leader {
-                frame.stroke(
-                    &Path::line(
-                        assignment.anchor,
-                        nearest_point(assignment.bounds, assignment.anchor),
-                    ),
-                    Stroke::default()
-                        .with_width(0.7)
-                        .with_color(color.scale_alpha(0.45)),
-                );
-            }
-            frame.fill_text(Text {
-                content: assignment.text.clone(),
-                position: assignment.bounds.position(),
-                size: TEXT_SIZE.into(),
-                color,
-                font: iced::Font::with_name(reshiki::style::ui_font_family()),
-                ..Default::default()
-            });
-        }
+        frame.fill_text(Text {
+            content: assignment.text.clone(),
+            position: assignment.bounds.position(),
+            size: TEXT_SIZE.into(),
+            color,
+            font: iced::Font::with_name(reshiki::style::ui_font_family()),
+            ..Default::default()
+        });
     }
 }
 

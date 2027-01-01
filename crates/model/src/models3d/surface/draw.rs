@@ -166,7 +166,10 @@ pub fn volume_build(doc: &Document, model: &Model3d) -> Option<volume::Build> {
     cube_volume(doc, model)?.build()
 }
 
-fn cube_volume<'a>(doc: &Document, model: &'a Model3d) -> Option<&'a volume::Volume> {
+pub(in crate::models3d) fn cube_volume<'a>(
+    doc: &Document,
+    model: &'a Model3d,
+) -> Option<&'a volume::Volume> {
     if !supported(model) || model.display == crate::models3d::Display::TwoD {
         return None;
     }
@@ -328,6 +331,17 @@ pub(in crate::models3d) fn view_signature_on(
     model: &Model3d,
     canvas: CanvasTheme,
 ) -> String {
+    let uses_orbital_phases = match cube_volume(doc, model) {
+        Some(volume) => volume.placed.is_none_or(|p| p.esp.is_none()),
+        None => model.surface.is_some(),
+    };
+    let phases = uses_orbital_phases.then(|| phase_colors_u8(doc, model, canvas));
+    view_signature_with_phases(&view_digest(doc, model, canvas), canvas, phases)
+}
+
+// Phase colors are a suffix of the saved view's wire format. When looking
+// for an older palette, serialize the model and its sites once per canvas.
+fn view_digest(doc: &Document, model: &Model3d, canvas: CanvasTheme) -> Sha256 {
     use crate::models3d as m;
 
     // Keep the original wire representation so existing snapshots still match.
@@ -412,7 +426,13 @@ pub(in crate::models3d) fn view_signature_on(
             .map(|figure| SignatureFigure {
                 orbital: &figure.orbital,
                 iso: figure.iso,
-                look: figure.look,
+                // Keep Look's wire format free of phase_colors; resolved phase
+                // RGBs are mixed into the hash only when they differ from the
+                // legacy default, so existing snapshots still match.
+                look: Look {
+                    phase_colors: None,
+                    ..figure.look
+                },
             })
             .serialize(serializer)
     }
@@ -436,7 +456,19 @@ pub(in crate::models3d) fn view_signature_on(
             bytes.extend(serde_json::to_vec(&(placement, build.identity())).unwrap_or_default());
         }
     }
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::new_with_prefix(bytes)
+}
+
+fn view_signature_with_phases(
+    base: &Sha256,
+    canvas: CanvasTheme,
+    phases: Option<[[u8; 3]; 2]>,
+) -> String {
+    let mut digest = base.clone();
+    if let Some(phases) = phases.filter(|&colors| colors != figure_colors(canvas.is_dark())) {
+        digest.update(serde_json::to_vec(&phases).unwrap_or_default());
+    }
+    format!("{:x}", digest.finalize())
 }
 
 pub(crate) fn supports_style(style: Style) -> bool {
@@ -526,7 +558,7 @@ pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Mes
 pub(in crate::models3d) fn matching_snapshot<'a>(
     doc: &Document,
     model: &'a Model3d,
-) -> Option<(&'a super::Snapshot, CanvasTheme)> {
+) -> Option<(&'a super::Snapshot, CanvasTheme, [[u8; 3]; 2])> {
     let cube = cube_volume(doc, model);
     let saved = if let Some(volume) = cube {
         volume.snapshot.as_ref()
@@ -540,13 +572,40 @@ pub(in crate::models3d) fn matching_snapshot<'a>(
         return None;
     }
     let canvas = doc.canvas_theme;
-    if saved.view == view_signature(doc, model) {
-        return Some((saved, canvas));
+    let current = phase_colors_u8(doc, model, canvas);
+    let esp = cube.is_some_and(|v| v.placed.is_some_and(|p| p.esp.is_some()));
+    let base = view_digest(doc, model, canvas);
+    if saved.view == view_signature_with_phases(&base, canvas, (!esp).then_some(current)) {
+        return Some((saved, canvas, current));
+    }
+    if esp {
+        return None;
     }
     // A saved orbital's signature identifies its original paint as well as
-    // its geometry. Reuse that geometry when only its canvas changed.
+    // its geometry. Reuse that geometry when only its canvas or phase palette changed.
     let other = canvas.toggled();
-    (cube.is_none() && saved.view == view_signature_on(doc, model, other)).then_some((saved, other))
+    let other_base = view_digest(doc, model, other);
+    let canvases = [(canvas, &base), (other, &other_base)];
+    if let Some(saved_phases) = saved.phase_colors {
+        for (source, digest) in canvases {
+            if saved.view == view_signature_with_phases(digest, source, Some(saved_phases)) {
+                return Some((saved, source, saved_phases));
+            }
+        }
+    }
+    let other_phases = phase_colors_u8(doc, model, other);
+    if saved.view == view_signature_with_phases(&other_base, other, Some(other_phases)) {
+        return Some((saved, other, other_phases));
+    }
+    for (source, digest) in canvases {
+        for builtin in crate::canvas_theme::ColorTheme::ALL {
+            let source_phases = builtin.orbital_phases(source);
+            if saved.view == view_signature_with_phases(digest, source, Some(source_phases)) {
+                return Some((saved, source, source_phases));
+            }
+        }
+    }
+    None
 }
 
 /// The manual range, or the range measured on the cached isosurface.
@@ -766,7 +825,11 @@ fn mesh_lines(
 }
 
 /// The phase colours of each orbital the model's meshes hold.
-pub(in crate::models3d) fn orbital_colors(model: &Model3d, dark: bool) -> Vec<[[f32; 3]; 2]> {
+pub(in crate::models3d) fn orbital_colors(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+) -> Vec<[[f32; 3]; 2]> {
     let scene = model
         .surface
         .as_ref()
@@ -780,26 +843,55 @@ pub(in crate::models3d) fn orbital_colors(model: &Model3d, dark: bool) -> Vec<[[
     if scene && !colors.is_empty() {
         colors
     } else {
-        vec![phase_colors(model, dark)]
+        vec![phase_colors(doc, model, canvas)]
     }
 }
 
-pub(in crate::models3d) fn phase_colors(model: &Model3d, dark: bool) -> [[f32; 3]; 2] {
+/// Positive and negative lobe colours for a placed orbital on `canvas`,
+/// using `look.phase_colors` if overridden or the document's active theme.
+pub fn resolved_figure_colors(doc: &Document, look: Look, canvas: CanvasTheme) -> [[u8; 3]; 2] {
+    if let Some([pos, neg]) = look.phase_colors {
+        let palette = crate::palette::Palette::in_mode(doc, canvas);
+        [palette.rgb(pos), palette.rgb(neg)]
+    } else {
+        crate::canvas_theme::orbital_phases_on(doc, canvas)
+    }
+}
+
+pub(in crate::models3d) fn phase_colors_u8(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+) -> [[u8; 3]; 2] {
+    if let Some(figure) = &model.surface {
+        resolved_figure_colors(doc, figure.look, canvas)
+    } else if model.volume.as_ref().and_then(|v| v.placed).is_some() {
+        crate::canvas_theme::orbital_phases_on(doc, canvas)
+    } else {
+        demo_colors(canvas.is_dark()).map(rgb)
+    }
+}
+
+pub(in crate::models3d) fn phase_colors(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+) -> [[f32; 3]; 2] {
     if model.surface.is_none() && model.volume.as_ref().and_then(|v| v.placed).is_none() {
-        demo_colors(dark)
+        demo_colors(canvas.is_dark())
     } else {
-        figure_colors(dark).map(|c| c.map(f32::from))
+        phase_colors_u8(doc, model, canvas).map(|c| c.map(f32::from))
     }
 }
 
-/// A placed orbital's positive and negative lobe colours on a light or dark
-/// canvas.
+/// A placed orbital's default (`Publication`) positive and negative lobe
+/// colours on a light or dark canvas.
 pub fn figure_colors(dark: bool) -> [[u8; 3]; 2] {
-    if dark {
-        [[112, 169, 230], [245, 160, 89]]
+    crate::canvas_theme::ColorTheme::Publication.orbital_phases(if dark {
+        CanvasTheme::Dark
     } else {
-        [[58, 120, 189], [218, 122, 48]]
-    }
+        CanvasTheme::Light
+    })
 }
 
 fn demo_colors(dark: bool) -> [[f32; 3]; 2] {
@@ -824,34 +916,49 @@ fn mesh_color(base: [f32; 3], backdrop: [f32; 3], fade: f32) -> [u8; 3] {
 }
 
 /// Translate the saved phase and tone colors without changing the saved paths.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::models3d) fn repaint_snapshot(
     groups: &mut [SurfaceGroup],
     model: &Model3d,
     look: Look,
     source: CanvasTheme,
     target: CanvasTheme,
+    source_phases: [[u8; 3]; 2],
+    target_phases: [[u8; 3]; 2],
 ) {
     let [source, target] = [source, target].map(|canvas| ModelPaint::on(canvas, model));
     let [old, new] = [&source, &target].map(|paint| float(paint.backdrop));
-    let [old_colors, new_colors] = [&source, &target].map(|paint| phase_colors(model, paint.dark));
+    let old_colors = source_phases.map(float);
+    let new_colors = target_phases.map(float);
     let fade = model.depth_fade * 0.5; // Surface paint uses the fade at the model centre.
     let counts = phase_tone_counts(look, &old_colors, old, fade);
-    // Snapshots store RGB colors. Rebuild the original palette to recover
-    // the phase and lightness used for each contour.
-    let mut fills = HashMap::from([(source.backdrop, target.backdrop)]);
-    for (from, to) in old_colors.into_iter().zip(new_colors) {
+    // Build separate per-phase color tables so shapes tagged with their phase
+    // (RSF3) stay distinct even when both saved phases share the same RGB, plus
+    // a combined fallback for legacy RSF2 snapshots.
+    let mut phase_fills = [
+        HashMap::from([(source.backdrop, target.backdrop)]),
+        HashMap::from([(source.backdrop, target.backdrop)]),
+    ];
+    let mut combined_fills = HashMap::from([(source.backdrop, target.backdrop)]);
+    for (index, (from, to)) in old_colors.into_iter().zip(new_colors).enumerate() {
+        let map = &mut phase_fills[index];
         match look.fill {
             Fill::Shaded => {
                 let ramp = Ramp::new(from, old, fade);
                 for &count in &counts {
                     for tone in 0..count {
                         let light = ramp.lightness((tone as f32 + 0.5) / count as f32);
-                        fills.insert(shaded(from, light, old, fade), shaded(to, light, new, fade));
+                        let (src, dst) =
+                            (shaded(from, light, old, fade), shaded(to, light, new, fade));
+                        map.insert(src, dst);
+                        combined_fills.insert(src, dst);
                     }
                 }
             }
             Fill::Solid => {
-                fills.insert(rgb(mix(from, old, fade)), rgb(mix(to, new, fade)));
+                let (src, dst) = (rgb(mix(from, old, fade)), rgb(mix(to, new, fade)));
+                map.insert(src, dst);
+                combined_fills.insert(src, dst);
             }
             Fill::Outline | Fill::None => {}
         }
@@ -863,28 +970,38 @@ pub(in crate::models3d) fn repaint_snapshot(
         )
     });
     let rims = source.outline(1.).zip(target.outline(1.));
-    let repaint = |color: &mut [u8; 3]| {
-        if let Some(&paint) = fills.get(color) {
-            *color = paint;
-        }
-    };
     for group in groups {
         for fill in &mut group.fills {
-            repaint(&mut fill.color);
+            let map = match fill.phase {
+                Some(true) => &phase_fills[0],
+                Some(false) => &phase_fills[1],
+                None => &combined_fills,
+            };
+            if let Some(&paint) = map.get(&fill.color) {
+                fill.color = paint;
+            }
             for (_, color) in &mut fill.tones {
-                repaint(color);
+                if let Some(&paint) = map.get(color) {
+                    *color = paint;
+                }
             }
         }
         for stroke in &mut group.strokes {
-            if let Some((from, to)) = rims
-                && stroke.outline.color == from.color
-            {
-                stroke.outline.color = to.color;
-                stroke.outline.alpha = to.alpha;
-            } else if let Some((_, to)) =
-                mesh.iter().find(|(from, _)| stroke.outline.color == *from)
-            {
-                stroke.outline.color = *to;
+            match stroke.phase {
+                Some(true) => stroke.outline.color = mesh[0].1,
+                Some(false) => stroke.outline.color = mesh[1].1,
+                None => {
+                    if let Some((from, to)) = rims
+                        && stroke.outline.color == from.color
+                    {
+                        stroke.outline.color = to.color;
+                        stroke.outline.alpha = to.alpha;
+                    } else if let Some((_, to)) =
+                        mesh.iter().find(|(from, _)| stroke.outline.color == *from)
+                    {
+                        stroke.outline.color = *to;
+                    }
+                }
             }
         }
     }
@@ -999,7 +1116,6 @@ struct LiveKey {
 struct LiveEntry {
     meshes: Meshes,
     key: LiveKey,
-    origin: Point,
     prepared: Rc<Prepared>,
     primitive: Option<Primitive>,
 }
@@ -1049,7 +1165,7 @@ pub(in crate::models3d) fn live(
         })
     {
         let (prepared, primitive) = prepare(meshes, model, view, look, &paint);
-        return Some((Rc::new(prepared), primitive));
+        return Some((Rc::new(prepared), placed(primitive, view.origin)));
     }
     // Only an outline or empty fill paints the page colour: other looks
     // share their picture across page colours.
@@ -1068,27 +1184,15 @@ pub(in crate::models3d) fn live(
         shown: view.shown.clone(),
         bonds: view.bonds.clone(),
     };
-    LIVE.with_borrow_mut(|entries| {
+    let (prepared, primitive) = LIVE.with_borrow_mut(|entries| {
         if let Some(index) = entries
             .iter()
             .position(|entry| Arc::ptr_eq(&entry.meshes, meshes) && entry.key == key)
         {
             let entry = entries.remove(index);
-            let origin = entry.origin;
-            let result = if origin == view.origin {
-                (entry.prepared.clone(), entry.primitive.clone())
-            } else {
-                let (dx, dy) = (view.origin.x - origin.x, view.origin.y - origin.y);
-                let mut prepared = (*entry.prepared).clone();
-                for [x, y, _] in &mut prepared.positions {
-                    *x += dx;
-                    *y += dy;
-                }
-                let primitive = entry.primitive.as_ref().map(|p| translated(p, dx, dy));
-                (Rc::new(prepared), primitive)
-            };
+            let result = (entry.prepared.clone(), entry.primitive.clone());
             entries.push(entry);
-            return Some(result);
+            return result;
         }
         let (prepared, primitive) = prepare(meshes, model, view, look, &key.paint);
         let prepared = Rc::new(prepared);
@@ -1098,12 +1202,12 @@ pub(in crate::models3d) fn live(
         entries.push(LiveEntry {
             meshes: meshes.clone(),
             key,
-            origin: view.origin,
             prepared: prepared.clone(),
             primitive: primitive.clone(),
         });
-        Some((prepared, primitive))
-    })
+        (prepared, primitive)
+    });
+    Some((prepared, placed(primitive, view.origin)))
 }
 
 fn prepare(
@@ -1114,35 +1218,34 @@ fn prepare(
     paint: &SurfacePaint,
 ) -> (Prepared, Option<Primitive>) {
     let prepared = Prepared::new(meshes, model, view, look, paint);
-    let primitive = prepared.paint(paint, view.scale);
+    let mut primitive = prepared.paint(paint, view.scale);
+    if !model.turning
+        && let Some(Primitive::Surface { groups }) = &mut primitive
+    {
+        // Quantize fitted paths before caching. Mesh coordinates stay exact.
+        for group in groups {
+            group.align_to_grid(Point::default());
+        }
+    }
     (prepared, primitive)
 }
 
-fn translated(primitive: &Primitive, dx: f32, dy: f32) -> Primitive {
-    let mut moved = primitive.clone();
-    if let Primitive::Surface { groups } = &mut moved {
-        let move_path = |path: &mut [crate::graphics::PathCommand]| {
-            for command in path {
-                *command = command.map(|p| p.offset(dx, dy));
-            }
-        };
+// Fit and cache contours around the model centre. Moving the frame or
+// rebuilding a mesh must not change visibility or curve fitting.
+fn placed(mut primitive: Option<Primitive>, origin: Point) -> Option<Primitive> {
+    if let Some(Primitive::Surface { groups }) = &mut primitive {
+        // Frame and panel centres sum several offsets. Round the anchor
+        // once to two contour-grid steps, before adding any path points.
+        let snap = |v: f32| (v * 4096.).round_ties_even() / 4096.;
+        let origin = Point::new(snap(origin.x), snap(origin.y));
         for group in groups {
-            for fill in &mut group.fills {
-                move_path(&mut fill.region);
-                for (path, _) in &mut fill.tones {
-                    move_path(path);
-                }
-            }
-            for stroke in &mut group.strokes {
-                move_path(&mut stroke.paths);
-            }
+            group.map_points(|p| origin.offset(p.x, p.y));
         }
     }
-    moved
+    primitive
 }
 
-/// The surface cut and merged for `view`, ready to draw after the molecule.
-#[derive(Clone)]
+/// Model-relative surface geometry shared by all placements of this view.
 pub(in crate::models3d) struct Prepared {
     positions: Vec<[f32; 3]>,
     triangles: Rc<[[u32; 3]]>,
@@ -1383,6 +1486,7 @@ impl Prepared {
                         region: region.clone(),
                         color: color(first.tone),
                         tones,
+                        phase: (!self.mapped).then_some(positive),
                     });
                 }
                 if self.look.mesh {
@@ -1397,6 +1501,7 @@ impl Prepared {
                                 width: outline
                                     .map_or(0.45 * line_width, |o| (0.45 * o.width).max(0.35)),
                             },
+                            phase: (!self.mapped).then_some(positive),
                         });
                     }
                 }
@@ -1413,7 +1518,11 @@ impl Prepared {
                     fit::runs(&self.visible.rims[depth], FIT_ERROR, MIN_RUN)
                 };
                 if !paths.is_empty() {
-                    strokes.push(SurfaceStroke { paths, outline });
+                    strokes.push(SurfaceStroke {
+                        paths,
+                        outline,
+                        phase: None,
+                    });
                 }
             }
             if !fills.is_empty() || !strokes.is_empty() {
@@ -1452,7 +1561,7 @@ fn polygon_path(contours: &[Vec<[f32; 2]>]) -> Vec<PathCommand> {
 /// A rotated point in screen-depth space: drawing units across, and a depth
 /// that keeps planes flat under perspective (design §0).
 fn screen(view: &View, q: [f32; 3]) -> [f32; 3] {
-    let (p, f) = view.project(q);
+    let (p, f) = view.project_offset(q);
     [p.x, p.y, view.scale * f * q[2]]
 }
 
@@ -1462,11 +1571,11 @@ fn occluders(view: &View, model: &Model3d, rim: f32) -> Vec<Occluder> {
     let depth = |q: [f32; 3], r: f32| screen(view, [q[0], q[1], q[2] + r])[2] - screen(view, q)[2];
     let mut out: Vec<Occluder> = view
         .balls()
-        .filter_map(|(i, q, radius)| {
+        .filter_map(|(i, _, radius)| {
             let p = *view.rotated.get(i)?;
             let r = model.style.atom_radius(view.symbols.get(i)?);
             Some(Occluder::Ball {
-                center: [q.x, q.y, screen(view, p)[2]],
+                center: screen(view, p),
                 radius: radius + rim,
                 depth: depth(p, r),
             })
@@ -1480,7 +1589,7 @@ fn occluders(view: &View, model: &Model3d, rim: f32) -> Vec<Occluder> {
         let middle = [0, 1, 2].map(|k| (pa[k] + pb[k]) / 2.);
         for start in [pa, pb] {
             let [s, m] = [start, middle].map(|q| screen(view, q));
-            let width = |q: [f32; 3]| r * view.scale * view.project(q).1;
+            let width = |q: [f32; 3]| r * view.scale * view.project_offset(q).1;
             // A half seen nearly end-on is not painted (`View::joints`, the
             // BallStick length check); its atom's ball covers it.
             if (m[0] - s[0]).hypot(m[1] - s[1]) < crate::models3d::END_ON * width(start) {

@@ -10,7 +10,7 @@ use std::thread;
 mod frame_cache;
 #[path = "../../../src/app/gif_export/nv12.rs"]
 mod nv12;
-pub use nv12::Settings;
+pub use nv12::{Settings, VideoSettings};
 
 mod ffmpeg;
 mod process;
@@ -65,13 +65,13 @@ pub fn cached_available() -> Option<bool> {
     FFMPEG.last_available()
 }
 
-/// Encode square straight-alpha RGBA frames into a previously nonexistent MP4.
+/// Encode straight-alpha RGBA frames into a previously nonexistent MP4.
 /// The caller replaces its final destination only after `Ok(true)`. A watchdog
 /// independently polls cancellation and kills FFmpeg even while rendering,
 /// writing, or MP4 finalization is blocked. Failed/canceled files are removed.
 pub fn encode(
     path: &Path,
-    settings: Settings,
+    settings: impl Into<VideoSettings>,
     sequence: &[usize],
     canceled: impl Fn() -> bool + Sync,
     progress: impl FnMut(usize),
@@ -91,7 +91,7 @@ pub fn encode(
 fn encode_with(
     ffmpeg: &Ffmpeg,
     path: &Path,
-    settings: Settings,
+    settings: impl Into<VideoSettings>,
     sequence: &[usize],
     canceled: impl Fn() -> bool + Sync,
     mut progress: impl FnMut(usize),
@@ -100,12 +100,11 @@ fn encode_with(
     if canceled() {
         return Ok(false);
     }
-    if sequence.is_empty()
-        || settings.size == 0
-        || !settings.size.is_multiple_of(2)
-        || settings.fps == 0
-    {
-        return Err("MP4 requires frames, a positive even size and a positive frame rate.".into());
+    let settings = settings.into();
+    if sequence.is_empty() || !settings.valid() {
+        return Err(
+            "MP4 requires frames, positive even dimensions and a positive frame rate.".into(),
+        );
     }
     if path.try_exists().map_err(|e| e.to_string())? {
         return Err("The temporary MP4 path already exists.".into());
@@ -184,9 +183,9 @@ fn encode_with(
 }
 
 /// Composite straight alpha and match the other native encoders' BT.709 NV12.
-fn pixels(settings: Settings, rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let side = usize::from(settings.size);
-    let area = side.checked_mul(side).ok_or("MP4 frame is too large.")?;
+fn pixels(settings: VideoSettings, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let [width, height] = settings.dimensions();
+    let area = width.checked_mul(height).ok_or("MP4 frame is too large.")?;
     if Some(rgba.len()) != area.checked_mul(4) {
         return Err("The renderer returned an incomplete frame.".into());
     }
@@ -195,7 +194,15 @@ fn pixels(settings: Settings, rgba: &[u8]) -> Result<Vec<u8>, String> {
         .ok_or("MP4 frame is too large.")?;
     let mut pixels = vec![0; length];
     let (y, uv) = pixels.split_at_mut(area);
-    nv12::fill_yuv(rgba, settings.background, side, y, side, uv, side);
+    nv12::fill_yuv(
+        rgba,
+        settings.background,
+        [width, height],
+        y,
+        width,
+        uv,
+        width,
+    );
     Ok(pixels)
 }
 

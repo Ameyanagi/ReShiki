@@ -171,3 +171,24 @@ fn tab_keys_reach_their_commands() {
         );
     }
 }
+
+#[test]
+fn command_p_starts_document_printing_without_intercepting_shift_or_alt_chords() {
+    use keyboard::{Key, Modifiers};
+    for c in ["p", "P"] {
+        let key = Key::Character(c.into());
+        assert!(matches!(
+            file_message(&key, Modifiers::COMMAND),
+            Some(Message::Printing(super::super::printing::Action::Start(
+                reshiki::printing::Scope::Document
+            )))
+        ));
+        assert!(matches!(
+            file_message(&key, Modifiers::COMMAND | Modifiers::SHIFT),
+            Some(Message::Commands(
+                super::super::command_palette::Action::Open
+            ))
+        ));
+        assert!(file_message(&key, Modifiers::COMMAND | Modifiers::ALT).is_none());
+    }
+}

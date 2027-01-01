@@ -16,6 +16,7 @@ if TYPE_CHECKING or __package__:
     from .degenerate_cx_coordinates import CoordinateInput
     from .smiles_prepare_reference import all_cases as molecular_cases
     from .smiles_read_reference import prepared_snapshot
+    from .support.coordination import configuration, unsupported_input
     from .support.cx_stereo_groups import renumber
     from .valence_reference import ORDERS
 else:
@@ -24,6 +25,7 @@ else:
     from degenerate_cx_coordinates import CoordinateInput
     from smiles_prepare_reference import all_cases as molecular_cases
     from smiles_read_reference import prepared_snapshot
+    from support.coordination import configuration, unsupported_input
     from support.cx_stereo_groups import renumber
     from valence_reference import ORDERS
 
@@ -74,12 +76,16 @@ def read(text):
                     if atom.DescribeQuery().strip() != f"AtomAtomicNum {atom.GetAtomicNum()} = val":
                         raise ValueError("Query reaction atom")
                     mol.ReplaceAtom(atom.GetIdx(), Chem.Atom(atom), preserveProps=True)
+                if unsupported_input(atom):
+                    raise ValueError("Unsupported coordination ligand count or bracket hydrogen")
             Chem.SanitizeMol(mol)
             # Enhanced stereo groups are editable since #766.
             if (
                 not mol.GetNumAtoms()
                 or any(
-                    a.HasQuery() or a.GetNumRadicalElectrons() > 4 or int(a.GetChiralTag()) > 2
+                    a.HasQuery()
+                    or a.GetNumRadicalElectrons() > 4
+                    or (int(a.GetChiralTag()) > 2 and configuration(a) is None)
                     for a in mol.GetAtoms()
                 )
                 or any(

@@ -368,7 +368,7 @@ pub(crate) fn appendage_position(
 /// The atoms at the other end of the visible bonds leaving an atom, in bond
 /// order. A pass over every label lends its `graph`; without one this scans
 /// every bond.
-fn visible_neighbors<'d>(
+pub(crate) fn visible_neighbors<'d>(
     atom: &Atom,
     doc: &'d Document,
     graph: Option<&Graph<'d>>,
@@ -1169,27 +1169,48 @@ fn indicator_style(style: &TextStyle, text: &str) -> TextStyle {
 /// atom-number text is justified away from the atom. Manual offsets remain
 /// exact. The same positions are used by canvas and all exports.
 pub fn indicators(doc: &Document) -> Vec<Indicator> {
+    if !has_indicator_candidates(doc) {
+        return Vec::new();
+    }
     let drawn = doc.abbreviation_render_copy();
-    indicators_with_geometry(doc, &drawn)
+    layout_indicators(doc, &drawn)
+}
+
+/// A cheap check before laying out labels against the full source drawing.
+/// Collapsed abbreviations may still hide some candidates.
+pub fn has_indicator_candidates(doc: &Document) -> bool {
+    indicator_atoms(doc).next().is_some()
 }
 
 pub(crate) fn indicators_with_geometry(doc: &Document, drawn: &Document) -> Vec<Indicator> {
-    // Most drawings have no indicators. Check their inexpensive display rules
-    // before resolving collapsed-group visibility across the whole graph.
-    let atom_candidate = doc.atoms.iter().any(|a| {
-        a.display.number.is_some()
-            || map_indicator_shown(a, doc)
-            || (stereo_indicator_shown(a, doc) && atom_stereo_code(a, doc).is_some())
-            || a.stereo_group.is_some()
-    });
-    let bond_candidate = doc.bonds.iter().any(|b| {
-        bond_indicator_shown(b, doc)
-            && stereo_code(b.cip_label.as_deref(), b.undefined_stereo, doc).is_some()
-    });
-    if !atom_candidate && !bond_candidate {
+    if !has_indicator_candidates(doc) {
         return Vec::new();
     }
     layout_indicators(doc, drawn)
+}
+
+// Cheap display candidates, before resolving collapsed-group visibility.
+// Both ends of a bond belong to the same molecule, so its first atom suffices.
+pub(crate) fn indicator_atoms(doc: &Document) -> impl Iterator<Item = u64> + '_ {
+    let atoms = doc
+        .atoms
+        .iter()
+        .filter(|a| {
+            a.display.number.is_some()
+                || map_indicator_shown(a, doc)
+                || (stereo_indicator_shown(a, doc) && atom_stereo_code(a, doc).is_some())
+                || a.stereo_group.is_some()
+        })
+        .map(|a| a.id);
+    let bonds = doc
+        .bonds
+        .iter()
+        .filter(|b| {
+            bond_indicator_shown(b, doc)
+                && stereo_code(b.cip_label.as_deref(), b.undefined_stereo, doc).is_some()
+        })
+        .map(|b| b.a);
+    atoms.chain(bonds)
 }
 
 fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
@@ -1258,6 +1279,11 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
     if labels.is_empty() {
         return vec![];
     }
+    let drawn_view = (!std::ptr::eq(doc, drawn)).then(|| crate::scene::label_view(drawn));
+    let view = crate::scene::label_view(doc);
+    let doc = view.as_ref();
+    let drawn = drawn_view.as_deref().unwrap_or(doc);
+    let ink = crate::scene::LabelInk::new(drawn);
     // Shift labels go last, around the centre of their molecule in turn, so
     // each takes the next free spot beside its neighbour's. Other indicators
     // keep their order and so their layout.
@@ -1297,11 +1323,14 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
             },
         );
     }
+    // The view's own ring centres hold a line end, not an atom or its text.
+    let ring_centre = |a: &Atom| a.attachment.is_some() && crate::attachments::hidden(a, doc);
     let mut occupied: Vec<_> = doc
         .atoms
         .iter()
+        .filter(|a| !ring_centre(a))
         .map(|a| {
-            crate::scene::atom_label_bounds(a, drawn)
+            ink.bounds(a)
                 .unwrap_or((a.position.offset(-3., -3.), a.position.offset(3., 3.)))
         })
         .collect();
@@ -1342,7 +1371,7 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
     let visible: Vec<_> = doc
         .atoms
         .iter()
-        .filter(|a| doc.atom_visible(a.id))
+        .filter(|a| doc.atom_visible(a.id) && !ring_centre(a))
         .map(|a| a.position)
         .collect();
     let mut result = Vec::new();
@@ -1364,7 +1393,7 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
                 size: (width, height),
                 // The box this atom reserves, as `occupied` holds it.
                 own: doc.atom(id).map(|a| {
-                    crate::scene::atom_label_bounds(a, drawn)
+                    ink.bounds(a)
                         .unwrap_or((a.position.offset(-3., -3.), a.position.offset(3., 3.)))
                 }),
                 bond_length: doc.drawing_style.bond_length_world,
@@ -1442,10 +1471,7 @@ fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {
             // Any map number nearer another atom reads as that atom's, which is
             // worse, so ownership outranks stacking.
             let mapping = match owner {
-                Owner::Mapping(id) => Some(
-                    doc.atom(id)
-                        .and_then(|a| crate::scene::atom_label_ink_bounds(a, drawn)),
-                ),
+                Owner::Mapping(id) => Some(doc.atom(id).and_then(|a| ink.ink_bounds(a))),
                 _ => None,
             };
             let preferred = crate::editing::open_angle(anchor, &neighbors);
@@ -1690,9 +1716,14 @@ fn molecule_hulls(
         return hulls;
     }
     let mut bonded: std::collections::HashMap<u64, Vec<u64>> = std::collections::HashMap::new();
-    for b in &doc.bonds {
-        bonded.entry(b.a).or_default().push(b.b);
-        bonded.entry(b.b).or_default().push(b.a);
+    let ring_links = doc
+        .atoms
+        .iter()
+        .filter(|a| a.attachment.is_some())
+        .flat_map(|a| a.centroid.iter().map(|&id| (a.id, id)));
+    for (a, b) in doc.bonds.iter().map(|b| (b.a, b.b)).chain(ring_links) {
+        bonded.entry(a).or_default().push(b);
+        bonded.entry(b).or_default().push(a);
     }
     for &id in ids {
         if hulls.contains_key(&id) {
@@ -1760,7 +1791,7 @@ pub fn copy_computed(doc: &mut Document, checked: &Document) {
 }
 
 /// Slab clipping catches a bond crossing a label between sample points.
-pub(crate) fn segment_hits_rect(a: Point, b: Point, lo: Point, hi: Point) -> bool {
+pub fn segment_hits_rect(a: Point, b: Point, lo: Point, hi: Point) -> bool {
     let (mut enter, mut exit) = (0_f32, 1_f32);
     for (start, end, low, high) in [(a.x, b.x, lo.x, hi.x), (a.y, b.y, lo.y, hi.y)] {
         let delta = end - start;

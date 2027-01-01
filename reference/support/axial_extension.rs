@@ -5,15 +5,17 @@
 //! (`Checked::MolDocument`) may instead lose an axis, but never add, invert or
 //! relabel one. `reference/atropisomer_axes.py` reads the input as the
 //! original worker does.
+use anyhow::{Context, ensure};
 use reshiki::{
     chemistry::{
-        document,
+        document, molfile, reaction,
         stereo::{
             cip::{configuration::Target, digraph::Descriptor, label},
             perception::State,
         },
     },
     document::Document,
+    engine::Response,
 };
 use serde_json::{Value, json};
 use std::{
@@ -188,10 +190,12 @@ fn axes(state: &Value) -> Option<BTreeSet<Axis>> {
     )
 }
 
-/// RDKit's axes per molecule, from a persistent helper process.
-fn rdkit(format: &str, text: &str) -> Option<Vec<BTreeSet<Axis>>> {
-    static HELPER: Mutex<Option<(Child, ChildStdin, BufReader<ChildStdout>)>> = Mutex::new(None);
-    let mut helper = HELPER.lock().ok()?;
+type Helper = Mutex<Option<(Child, ChildStdin, BufReader<ChildStdout>)>>;
+
+fn query(helper: &Helper, script: &str, request: Value) -> anyhow::Result<String> {
+    let mut helper = helper
+        .lock()
+        .map_err(|_| anyhow::anyhow!("RDKit helper failed"))?;
     if helper.is_none() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut child = Command::new(root.join(if cfg!(windows) {
@@ -199,20 +203,100 @@ fn rdkit(format: &str, text: &str) -> Option<Vec<BTreeSet<Axis>>> {
         } else {
             ".venv/bin/python"
         }))
-        .arg(root.join("reference/atropisomer_axes.py"))
+        .arg(root.join(script))
         .env("PYTHONUTF8", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
-        let stdin = child.stdin.take()?;
-        let stdout = BufReader::new(child.stdout.take()?);
+        .spawn()?;
+        let stdin = child.stdin.take().context("Missing RDKit input")?;
+        let stdout = BufReader::new(child.stdout.take().context("Missing RDKit output")?);
         *helper = Some((child, stdin, stdout));
     }
-    let (_, stdin, stdout) = helper.as_mut()?;
-    writeln!(stdin, "{}", json!({"format": format, "text": text})).ok()?;
+    let (_, stdin, stdout) = helper.as_mut().context("Missing RDKit helper")?;
+    writeln!(stdin, "{request}")?;
     let mut line = String::new();
-    stdout.read_line(&mut line).ok()?;
+    ensure!(stdout.read_line(&mut line)? > 0, "{script} stopped");
+    Ok(line)
+}
+
+fn extension(kind: &str, text: &str) -> anyhow::Result<Option<Value>> {
+    static HELPER: Helper = Mutex::new(None);
+    let line = query(
+        &HELPER,
+        "reference/support/drawing_extensions.py",
+        json!({"kind": kind, "text": text}),
+    )?;
+    Ok(serde_json::from_str(&line)?)
+}
+
+/// The strict drawing API can retain a complete coordination configuration.
+/// It still refuses an RXN projection that loses an axis.
+#[allow(dead_code)]
+pub fn coordination_drawing(failure: Option<&str>, text: &str) -> anyhow::Result<Option<Value>> {
+    if failure == Some("This stereochemistry class is not supported yet.") && text.contains("3D") {
+        extension("drawing", text)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Only the engine has a warning channel for lost RXN axes and MOL query
+/// assumptions. Predict the full response from the input, never from a native
+/// drawing or its warnings. Keep the corresponding strict refusals covered.
+#[allow(dead_code)]
+pub fn import_expectation(
+    format: &str,
+    failure: Option<&str>,
+    text: &str,
+) -> anyhow::Result<Option<Response>> {
+    let kind = match (format, failure) {
+        ("rxn", Some("This bond stereochemistry is not supported yet.")) if text.contains("3D") => {
+            "axes"
+        }
+        ("rxn", Some("This stereochemistry class is not supported yet."))
+            if text.contains("3D") =>
+        {
+            "coordination"
+        }
+        ("mol", Some("This bond type is not supported yet."))
+            if text.contains("V2000") || text.contains(" FIELDNAME=HYD FIELDDATA=0\n") =>
+        {
+            "query"
+        }
+        _ => return Ok(None),
+    };
+    let Some(value) = extension(kind, text)? else {
+        return Ok(None);
+    };
+    if kind == "axes" {
+        let read = reaction::read_rxn(text)?;
+        ensure!(
+            matches!(read.drawing(), Err(reaction::Error::Invalid(reason)) if reason == "The drawing cannot keep this reaction's atropisomer axes"),
+            "Expected the strict drawing to refuse lost RXN axes"
+        );
+    } else if kind == "query" {
+        ensure!(
+            matches!(
+                molfile::read(text),
+                Err(molfile::ReadError::Unsupported(
+                    "query or unspecified bond order"
+                ))
+            ),
+            "Expected the strict reader to refuse a MOL query bond"
+        );
+    }
+    Ok(Some(serde_json::from_value(value)?))
+}
+
+/// RDKit's axes per molecule, from a persistent helper process.
+fn rdkit(format: &str, text: &str) -> Option<Vec<BTreeSet<Axis>>> {
+    static HELPER: Helper = Mutex::new(None);
+    let line = query(
+        &HELPER,
+        "reference/atropisomer_axes.py",
+        json!({"format": format, "text": text}),
+    )
+    .ok()?;
     let molecules: Vec<Vec<Value>> = serde_json::from_str(&line).ok()?;
     molecules
         .iter()

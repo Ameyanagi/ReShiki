@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub(super) mod orca;
 
 pub(super) mod feedback;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod watch;
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Shows a file in the system's file manager.
@@ -289,8 +291,11 @@ async fn save_path_in(
 ) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let original = {
-        let extensions = if extension == reshiki::compatibility::NATIVE_EXTENSION {
+        let extensions: &[&str] = if extension == reshiki::compatibility::NATIVE_EXTENSION {
             reshiki::compatibility::NATIVE_EXTENSIONS
+        } else if extension == "rsk3d" {
+            // AppKit matches only the final suffix of an explicit .rsk3d.json.
+            &["rsk3d", "json"]
         } else {
             &[extension]
         };
@@ -307,6 +312,8 @@ async fn save_path_in(
         };
         let dialog = if extension == reshiki::compatibility::NATIVE_EXTENSION {
             dialog.add_filter("ReShiki drawing", reshiki::compatibility::NATIVE_EXTENSIONS)
+        } else if extension == "rsk3d" {
+            dialog.add_filter("ReShiki 3D Studio", &["rsk3d", "rsk3d.json"])
         } else {
             dialog.add_filter(extension, &[extension])
         };
@@ -578,11 +585,6 @@ pub(crate) fn read_length(size: u64, limit: u64) -> u64 {
     size.min(limit.saturating_add(1))
 }
 
-/// No limit, for loaders that take a file of any size.
-pub(super) fn unlimited(_: &std::path::Path) -> u64 {
-    u64::MAX
-}
-
 /// Files the user chooses, read up to `limit`. An empty list when they
 /// cancel. `filter` names a kind of file and its extensions; the dialog then
 /// offers just those.
@@ -593,6 +595,11 @@ pub(super) async fn pick(
     multiple: bool,
     limit: Limit,
 ) -> Result<Vec<Picked>, String> {
+    read_paths(pick_paths(title, filter, multiple).await, limit).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn pick_paths(title: &str, filter: Option<(&str, &[&str])>, multiple: bool) -> Vec<PathBuf> {
     let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
     if let Some((name, extensions)) = filter {
         dialog = dialog.add_filter(name, extensions);
@@ -602,12 +609,32 @@ pub(super) async fn pick(
     } else {
         dialog.pick_file().await.map(|file| vec![file])
     };
-    let paths = files
+    files
         .unwrap_or_default()
         .iter()
         .map(|file| file.path().to_path_buf())
-        .collect();
-    read_paths(paths, limit).await
+        .collect()
+}
+
+/// Import into the drawing can still use the files that were read successfully.
+pub(super) async fn pick_import(
+    title: &str,
+    filter: Option<(&str, &[&str])>,
+    multiple: bool,
+    limit: Limit,
+) -> Result<(Vec<Picked>, Vec<String>), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        read_import_paths(pick_paths(title, filter, multiple).await, limit).await
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = title;
+        let mut skipped = Vec::new();
+        let extensions = filter.map_or(&[][..], |(_, extensions)| extensions);
+        let files = crate::web::pick(extensions, multiple, limit, Some(&mut skipped)).await?;
+        Ok((files, skipped))
+    }
 }
 
 /// The browser's own file chooser, with no dialog of its own; see
@@ -620,20 +647,7 @@ pub(super) async fn pick(
     limit: Limit,
 ) -> Result<Vec<Picked>, String> {
     let extensions = filter.map_or(&[][..], |(_, extensions)| extensions);
-    crate::web::pick(extensions, multiple, limit).await
-}
-
-/// Browser files, by name with their contents.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn browser_files(files: Vec<(String, Vec<u8>)>) -> Vec<Picked> {
-    files
-        .into_iter()
-        .map(|(name, contents)| Picked {
-            path: name.into(),
-            contents,
-            handle: None,
-        })
-        .collect()
+    crate::web::pick(extensions, multiple, limit, None).await
 }
 
 /// Opens `path` for reading. Anything but a regular file is refused before it
@@ -645,34 +659,62 @@ fn open(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
-/// Read files up to `limit` on a blocking worker.
-pub(super) async fn read_paths(paths: Vec<PathBuf>, limit: Limit) -> Result<Vec<Picked>, String> {
+fn read_picked(path: PathBuf, limit: Limit) -> Result<Picked, String> {
     use std::io::Read;
+    let mut contents = Vec::new();
+    open(&path)
+        .and_then(|file| {
+            file.take(limit(&path).saturating_add(1))
+                .read_to_end(&mut contents)
+        })
+        .map_err(|e| {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            format!("Could not read {}: {e}", name.to_string_lossy())
+        })?;
+    Ok(Picked {
+        path,
+        contents,
+        #[cfg(target_arch = "wasm32")]
+        handle: None,
+    })
+}
+
+/// Read files up to `limit` on a blocking worker.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(super) async fn read_paths(paths: Vec<PathBuf>, limit: Limit) -> Result<Vec<Picked>, String> {
     reshiki::task::spawn_blocking(move || {
         paths
             .into_iter()
-            .map(|path| {
-                let mut contents = Vec::new();
-                open(&path)
-                    .and_then(|file| {
-                        file.take(limit(&path).saturating_add(1))
-                            .read_to_end(&mut contents)
-                    })
-                    .map_err(|e| {
-                        let name = path.file_name().unwrap_or(path.as_os_str());
-                        format!("Could not read {}: {e}", name.to_string_lossy())
-                    })?;
-                Ok(Picked {
-                    path,
-                    contents,
-                    #[cfg(target_arch = "wasm32")]
-                    handle: None,
-                })
-            })
+            .map(|path| read_picked(path, limit))
             .collect()
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Report each failed read while keeping the remaining files in drop order.
+pub(super) async fn read_import_paths(
+    paths: Vec<PathBuf>,
+    limit: Limit,
+) -> Result<(Vec<Picked>, Vec<String>), String> {
+    reshiki::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        let mut skipped = Vec::new();
+        let mut unread = Vec::new();
+        for path in paths {
+            match read_picked(path.clone(), limit) {
+                Ok(file) => files.push(file),
+                Err(error) => {
+                    skipped.push(error);
+                    unread.push(path);
+                }
+            }
+        }
+        check_unread_companions(&mut files, &unread, &mut skipped);
+        (files, skipped)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Save bytes through the native dialog, preserving cancellation and write errors.
@@ -697,13 +739,18 @@ pub(super) struct State {
     pub(super) saving_tab: Option<super::document_tab::TabId>,
 }
 
+/// Metadata from the same bytes as the drawing, before a concurrent save
+/// can replace the file at the chosen path.
+#[derive(Debug, Clone)]
+pub struct NativeSource {
+    view: Option<reshiki::document::View>,
+    #[cfg(not(target_arch = "wasm32"))]
+    fingerprint: watch::Fingerprint,
+}
+
 #[derive(Debug, Clone)]
 pub enum Prepared {
-    /// A native drawing and the view it was saved in.
-    Native(
-        Box<reshiki::document::Document>,
-        Option<reshiki::document::View>,
-    ),
+    Native(Box<reshiki::document::Document>, Option<NativeSource>),
     /// A picture's embedded drawing, or the picture itself with the reason
     /// its drawing could not be read.
     Picture(Box<reshiki::document::Document>, Option<String>),
@@ -729,37 +776,81 @@ pub enum Prepared {
     Studio3d(String),
     #[cfg(target_arch = "wasm32")]
     Browser {
-        handle: wasm_bindgen::JsValue,
-        duplicate: Option<super::document_tab::TabId>,
+        file: BrowserFile,
         prepared: Box<Prepared>,
     },
+}
+
+/// The ownership check is asynchronous. Only apply it while the same tabs
+/// still hold the same handles, otherwise a concurrent open can claim the file.
+#[cfg(target_arch = "wasm32")]
+#[derive(Debug, Clone)]
+pub(crate) struct BrowserFile {
+    handle: wasm_bindgen::JsValue,
+    checked: Vec<(TabId, wasm_bindgen::JsValue)>,
+    duplicate: Option<TabId>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BrowserFile {
+    pub(super) async fn check(
+        handle: wasm_bindgen::JsValue,
+        checked: Vec<(TabId, wasm_bindgen::JsValue)>,
+    ) -> Result<Self, String> {
+        let duplicate = browser_owner(&handle, checked.clone(), crate::web::same_entry).await?;
+        Ok(Self {
+            handle,
+            checked,
+            duplicate,
+        })
+    }
+
+    pub(super) fn recheck(
+        &self,
+        current: Vec<(TabId, wasm_bindgen::JsValue)>,
+    ) -> Option<impl std::future::Future<Output = Result<Self, String>> + use<>> {
+        (self.checked != current).then(|| Self::check(self.handle.clone(), current))
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum Saved {
     #[cfg(not(target_arch = "wasm32"))]
     StructureCopy(PathBuf),
-    Written {
-        path: PathBuf,
-        #[cfg(not(target_arch = "wasm32"))]
-        history: Option<Result<Vec<u8>, String>>,
-        #[cfg(not(target_arch = "wasm32"))]
-        warnings: Vec<String>,
-        /// None means a download handoff, which does not establish a saved file.
-        #[cfg(target_arch = "wasm32")]
-        handle: Option<wasm_bindgen::JsValue>,
-    },
+    Written(Written),
     Conflict(TabId),
+}
+
+#[derive(Debug, Clone)]
+pub struct Written {
+    pub path: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
+    fingerprint: Option<watch::Fingerprint>,
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        feature = "desktop-lite",
+        expect(dead_code, reason = "ReShiki Lite has no GitHub versions")
+    )]
+    history: Option<Result<Vec<u8>, String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    warnings: Vec<String>,
+    /// None means a download handoff, which does not establish a saved file.
+    #[cfg(target_arch = "wasm32")]
+    pub handle: Option<wasm_bindgen::JsValue>,
+    /// The page's `onSave` kept it; see web.rs.
+    #[cfg(target_arch = "wasm32")]
+    pub hosted: bool,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 impl<T: Into<PathBuf>> From<T> for Saved {
     fn from(path: T) -> Self {
-        Self::Written {
+        Self::Written(Written {
             path: path.into(),
             history: None,
+            fingerprint: None,
             warnings: Vec::new(),
-        }
+        })
     }
 }
 
@@ -791,7 +882,7 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if matches!(extension.as_str(), "png" | "svg" | "pdf")
+    if matches!(extension.as_str(), "png" | "svg" | "pdf" | "emf")
         && let Some(payload) = reshiki::payload::read(&contents)
     {
         Ok(match payload {
@@ -800,7 +891,7 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
                 Box::new(reshiki::pictures::clipboard_document(&contents)?),
                 Some(format!("its editable drawing could not be read ({error})")),
             ),
-            // ReShiki has no SVG or PDF picture to fall back to.
+            // Vector previews cannot substitute for a damaged drawing.
             Err(error) => {
                 return Err(format!(
                     "This {} carries a ReShiki drawing that could not be read: {error}",
@@ -811,9 +902,15 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
     } else if reshiki::compatibility::is_native_extension(&extension) {
         let doc = reshiki::document::Document::from_native_file(&contents)
             .map_err(|e| format!("Could not open document: {e}"))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let fingerprint = watch::Fingerprint::written(&contents);
         Ok(Prepared::Native(
             Box::new(doc),
-            reshiki::document::View::read(&contents),
+            Some(NativeSource {
+                view: reshiki::document::View::read(&contents),
+                #[cfg(not(target_arch = "wasm32"))]
+                fingerprint,
+            }),
         ))
     } else if super::studio3d::is_studio3d_path(path) {
         let text = String::from_utf8(contents)
@@ -867,6 +964,10 @@ const QC_EXTENSIONS: &[&str] = &[
     "log", "out", "fchk", "fch", "molden", "mold", "gjf", "com", "gau", "inp", "gbw", "cub", "cube",
 ];
 
+/// Q-Chem, Quantum ESPRESSO and other inputs share these with unrelated
+/// tools: they open as calculations only when the text is one.
+const SNIFFED_QC_EXTENSIONS: &[&str] = &["in", "pw", "pwi", "pwo", "coord", "tmol"];
+
 /// Whether Open reads this name as a quantum chemistry program output or input.
 pub(super) fn is_qc_file(path: &std::path::Path, extension: &str) -> bool {
     QC_EXTENSIONS.contains(&extension)
@@ -874,11 +975,36 @@ pub(super) fn is_qc_file(path: &std::path::Path, extension: &str) -> bool {
             && super::import::name(path)
                 .to_ascii_lowercase()
                 .ends_with(".molden.input")
+        || sniffed_qc_file(path, extension)
+}
+
+/// Confirm shared extensions and program names such as Turbomole's `coord`
+/// by content. Existing structure formats such as `OUTCAR.xyz` keep priority.
+fn sniffed_qc_file(path: &std::path::Path, extension: &str) -> bool {
+    let name = super::import::name(path).to_ascii_lowercase();
+    SNIFFED_QC_EXTENSIONS.contains(&extension)
+        || name == "coord"
+        || name.starts_with("vasprun") && extension == "xml"
+        || name.starts_with("outcar")
+            && !matches!(extension, "sdf" | "smi" | "smiles")
+            && reshiki::compatibility::file_format(path).is_none()
 }
 
 /// Read a calculation once, then choose a job or step when there is a choice.
 fn prepare_qc(path: &std::path::Path, contents: &[u8]) -> Result<Prepared, String> {
     let name = super::import::name(path);
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if sniffed_qc_file(path, &extension) {
+        // The readers look at the first megabyte.
+        let head = String::from_utf8_lossy(contents.get(..1 << 20).unwrap_or(contents));
+        if reshiki::qcread::detect(&name, &head).is_none() {
+            return Err(super::import::unsupported_file(path));
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let file = reshiki::qcread::read_with_companions(path, contents).map_err(|e| e.to_string())?;
     #[cfg(target_arch = "wasm32")]
@@ -886,12 +1012,20 @@ fn prepare_qc(path: &std::path::Path, contents: &[u8]) -> Result<Prepared, Strin
     prepare_qc_file(name, file)
 }
 
-fn prepare_qc_file(name: String, file: reshiki::qcread::QcFile) -> Result<Prepared, String> {
+fn prepare_qc_file(name: String, mut file: reshiki::qcread::QcFile) -> Result<Prepared, String> {
     let index = file.default_job().ok_or("The file has no geometry")?;
     let output = file.format.has_results();
-    if output
-        && (file.jobs.len() > 1 || file.jobs.get(index).is_some_and(|job| job.steps.len() > 1))
+    // An output with results or several geometries asks first: results open
+    // only when chosen, else just the final geometry opens.
+    if super::frames_import::offers_geometries(file.format)
+        && (file.jobs.len() > 1
+            || file.jobs.get(index).is_some_and(|job| {
+                job.steps.len() > 1 || job.result.as_ref().is_some_and(has_calculated_results)
+            }))
     {
+        // The sheet offers every geometry, not only the last.
+        file.warnings
+            .retain(|warning| !warning.starts_with("Read the last of "));
         return Ok(Prepared::Frames(Box::new(
             super::frames_import::File::calculation(name, file),
         )));
@@ -908,6 +1042,7 @@ pub(super) fn has_calculated_results(result: &reshiki::qcdata::CalcResult) -> bo
 }
 
 /// Open a job at its result's geometry, or open an explicitly picked step.
+/// Without results attached, the drawing keeps the step's frame.
 pub(super) fn prepare_qc_drawing(
     file: reshiki::qcread::QcFile,
     index: usize,
@@ -927,7 +1062,8 @@ pub(super) fn prepare_qc_drawing(
     }
     .ok_or("The file has no geometry")?;
     let frame = step.frame.clone();
-    let (mut drawing, mut warnings) = super::frames_import::drawing(&frame)?;
+    let (mut drawing, mut warnings, omitted) = qc_step_drawing(step, output, add_2d)?;
+    let mut file_warnings = file.warnings;
     let mut notice = if output {
         let formula = super::frames_import::molecule(&frame);
         let kind = job.kind.name();
@@ -936,7 +1072,7 @@ pub(super) fn prepare_qc_drawing(
                 "Job {} of {jobs} opened · {formula} · {kind}",
                 job.index + 1
             )
-        } else if let Some(i) = step_index {
+        } else if let Some(i) = step_index.filter(|_| job.steps.len() > 1) {
             format!(
                 "Step {} of {} opened · {formula} · {kind}",
                 i + 1,
@@ -952,25 +1088,29 @@ pub(super) fn prepare_qc_drawing(
         }
         notice
     } else {
-        format!("Geometry from the {} file", file.format.name())
+        // Periodic readers keep only the last complete geometry and say how
+        // many there were; the notice says it once.
+        let kept = file_warnings.iter().enumerate().find_map(|(i, warning)| {
+            let count = warning
+                .strip_prefix("Read the last of ")?
+                .strip_suffix(" complete geometries")?;
+            Some((i, count.parse::<usize>().ok()?))
+        });
+        let count = match kept {
+            Some((i, count)) => {
+                file_warnings.remove(i);
+                count
+            }
+            None => job.steps.len(),
+        };
+        let format = file.format.name();
+        if step_index.is_none() && count > 1 {
+            format!("Last of {count} geometries from the {format} file")
+        } else {
+            format!("Geometry from the {format} file")
+        }
     };
-    // Files give the total charge and spin, not which atoms carry them, unless there is one
-    // atom. Where a file records neither, the reader's warning says what it assumed.
-    let mut omitted = Vec::new();
-    match drawing.atoms.as_mut_slice() {
-        [atom] if frame.numbers.len() == 1 => atom.charge = frame.charge,
-        _ if frame.charge != 0 => omitted.push(format!("total charge {:+}", frame.charge)),
-        _ => {}
-    }
-    if frame.multiplicity != 1 {
-        omitted.push(format!("spin multiplicity {}", frame.multiplicity));
-    }
-    if output {
-        super::frames_import::fold_calculation_hydrogens(&mut drawing, &frame);
-    }
-    if add_2d {
-        add_qc_structure(&mut drawing);
-    }
+    let mut attached = false;
     if let Some(result) = job.result.filter(has_calculated_results) {
         if frame.hash() == result.frame {
             let frames = result
@@ -980,8 +1120,11 @@ pub(super) fn prepare_qc_drawing(
                 .map(|step| step.frame.clone())
                 .into_iter()
                 .collect();
-            match reshiki::science::import(&mut drawing, 0, frame, frames, result) {
-                Ok(_) => notice.push_str(" · results available"),
+            match reshiki::science::import(&mut drawing, 0, frame.clone(), frames, result) {
+                Ok(_) => {
+                    attached = true;
+                    notice.push_str(" · results available");
+                }
                 Err(error) => notice.push_str(&format!(
                     " · Results could not be attached ({error}). Check the source geometry and open the file again."
                 )),
@@ -995,8 +1138,79 @@ pub(super) fn prepare_qc_drawing(
     } else if output {
         notice.push_str(" · The file has no calculated results.");
     }
+    // Without results the drawing still keeps the exact geometry, charge,
+    // spin and cell, as an opened geometry does.
+    let kept = attached || keep_frame(&mut drawing, frame);
     if !omitted.is_empty() {
-        notice.push_str(&format!(" · Not drawn: {}", omitted.join(", ")));
+        let label = if kept { "Kept, not drawn" } else { "Not drawn" };
+        notice.push_str(&format!(" · {label}: {}", omitted.join(", ")));
+    }
+    warnings.insert(0, notice);
+    warnings.extend(file_warnings);
+    let batch = Box::new(super::import::Batch::one(drawing, warnings));
+    Ok(if output {
+        Prepared::Calculation(batch)
+    } else {
+        Prepared::Records(batch)
+    })
+}
+
+/// Open one geometry of a calculation and nothing else, for an optimization
+/// opened without its results: the job's last geometry unless `step_index`
+/// picks another, both counted in `Job::geometries`, so a Molden [Atoms]
+/// reference after the path is never taken for its last step. The drawing keeps the step's atoms, its cell, and its total charge
+/// and spin multiplicity; it keeps no other step, no result, no trajectory and
+/// none of the file's text, so a saved file holds one frame at most.
+///
+/// Charge and multiplicity live in the step's exact frame, linked to the 3D
+/// model by an attachment with no result: the way `science` already keeps a
+/// geometry, saved and checked on reading with no new file field. A periodic
+/// model keeps its cell and the frame too: attachments carry no cell, and
+/// launching, importing results and moving the model still refuse periodic
+/// models.
+pub(super) fn prepare_qc_geometry(
+    file: reshiki::qcread::QcFile,
+    index: usize,
+    step_index: Option<usize>,
+    add_2d: bool,
+) -> Result<Prepared, String> {
+    let jobs = file.jobs.len();
+    let output = file.format.has_results();
+    let job = file
+        .jobs
+        .into_iter()
+        .nth(index)
+        .ok_or("The file has no such job")?;
+    let geometries = job.geometries();
+    let count = geometries.len();
+    let i = step_index.unwrap_or(count.saturating_sub(1));
+    let step = geometries.get(i).ok_or("The file has no geometry")?;
+    let (mut drawing, mut warnings, omitted) = qc_step_drawing(step, output, add_2d)?;
+    let mut notice = match step_index {
+        None if count > 1 => format!("Last of {count} geometries opened"),
+        _ if count > 1 => format!("Step {} of {count} opened", i + 1),
+        _ => "Geometry opened".to_string(),
+    };
+    if jobs > 1 {
+        notice = format!("Job {} of {jobs} · {notice}", job.index + 1);
+    }
+    notice.push_str(&format!(
+        " · {} · {} · without calculated results",
+        super::frames_import::molecule(&step.frame),
+        job.kind.name()
+    ));
+    if let Some(completion) = &job.completion
+        && !matches!(completion, reshiki::qcread::Completion::Normal)
+    {
+        notice.push_str(&format!(
+            " · {}: the job did not finish normally",
+            completion.name()
+        ));
+    }
+    let kept = keep_frame(&mut drawing, step.frame.clone());
+    if !omitted.is_empty() {
+        let label = if kept { "Kept, not drawn" } else { "Not drawn" };
+        notice.push_str(&format!(" · {label}: {}", omitted.join(", ")));
     }
     warnings.insert(0, notice);
     warnings.extend(file.warnings);
@@ -1006,6 +1220,63 @@ pub(super) fn prepare_qc_drawing(
     } else {
         Prepared::Records(batch)
     })
+}
+
+/// A step's drawing and its warnings, with the charge and spin it cannot
+/// show. Files give the total charge and spin, not which atoms carry them,
+/// unless there is one atom. Where a file records neither, the reader's
+/// warning says what it assumed.
+fn qc_step_drawing(
+    step: &reshiki::qcread::Step,
+    output: bool,
+    add_2d: bool,
+) -> Result<(reshiki::document::Document, Vec<String>, Vec<String>), String> {
+    let frame = &step.frame;
+    // The step's validated cell, when it has one, stays with the drawing.
+    let (mut drawing, warnings) = reshiki::calculation_stereo::step_drawing(step)?;
+    let mut omitted = Vec::new();
+    match drawing.atoms.as_mut_slice() {
+        [atom] if frame.numbers.len() == 1 => atom.charge = frame.charge,
+        _ if frame.charge != 0 => omitted.push(format!("total charge {:+}", frame.charge)),
+        _ => {}
+    }
+    if frame.multiplicity != 1 {
+        omitted.push(format!("spin multiplicity {}", frame.multiplicity));
+    }
+    if output {
+        super::frames_import::fold_calculation_hydrogens(&mut drawing, frame);
+    }
+    if add_2d {
+        add_qc_structure(&mut drawing);
+    }
+    Ok((drawing, warnings, omitted))
+}
+
+/// Link `frame` to the new drawing's 3D model with no result, so its exact
+/// geometry, charge and multiplicity are saved and a calculation launched at
+/// that charge and spin starts from it. A periodic model keeps it too, while
+/// calculations still refuse the model. False when it does not match the frame.
+fn keep_frame(drawing: &mut reshiki::document::Document, frame: reshiki::qcdata::Frame) -> bool {
+    let Some(model) = drawing.models.first() else {
+        return false;
+    };
+    let atoms = model.frame_sources();
+    let ids: Vec<u64> = atoms.iter().flatten().copied().collect();
+    if atoms.len() != frame.numbers.len() || ids.is_empty() || frame.validate().is_err() {
+        return false;
+    }
+    let baseline = reshiki::science::baseline(drawing, &ids);
+    let hash = frame.hash();
+    // A new drawing has no calculation data yet, so ID 1 is free.
+    let science = &mut drawing.science;
+    science.frames.push(std::sync::Arc::new(frame));
+    science.attachments.push(reshiki::science::Attachment {
+        id: 1,
+        frame: hash,
+        atoms,
+        baseline,
+    });
+    true
 }
 
 fn add_qc_structure(drawing: &mut reshiki::document::Document) {
@@ -1107,6 +1378,21 @@ pub(super) fn open_dialog(
         wasm_bindgen::JsValue,
     )>,
 ) -> Task<Message> {
+    // The page that opted in chooses the drawing; it opens as a chosen file.
+    #[cfg(target_arch = "wasm32")]
+    if let Some(callback) = crate::web::open_hook() {
+        let open = crate::web::host_open(callback);
+        return Task::future(open).then(move |opened| {
+            let files = opened.map(|opened| {
+                Vec::from_iter(opened.map(|(contents, format, name)| Picked {
+                    path: super::host_tabs::opened_path(name.as_deref(), &format, &contents),
+                    contents,
+                    handle: None,
+                }))
+            });
+            open_picked(files, handles.clone())
+        });
+    }
     // Accept supported extensions without relying on macOS type
     // registration; the worker validates the content.
     Task::future(pick(OPEN_TITLE, None, true, super::import::open_limit)).then(move |files| {
@@ -1119,7 +1405,7 @@ pub(super) fn open_dialog(
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
-async fn browser_owner<H>(
+pub(super) async fn browser_owner<H>(
     handle: &H,
     handles: Vec<(TabId, H)>,
     same_entry: impl AsyncFn(&H, &H) -> Result<bool, String>,
@@ -1140,8 +1426,23 @@ pub(super) fn open_picked(
         wasm_bindgen::JsValue,
     )>,
 ) -> Task<Message> {
-    match files {
-        Ok(files) => files.into_iter().fold(Task::none(), |task, file| {
+    match files.map(orca_pairs) {
+        Ok(files) => files.into_iter().fold(Task::none(), |task, (file, xyz)| {
+            match xyz {
+                Some(Ok(xyz)) => {
+                    return task.chain(Task::perform(
+                        prepare_orca_pair(file, xyz),
+                        Message::FilePrepared,
+                    ));
+                }
+                Some(Err(error)) => {
+                    return task.chain(Task::done(Message::FilePrepared(Some((
+                        file.path,
+                        Err(error),
+                    )))));
+                }
+                None => {}
+            }
             #[cfg(target_arch = "wasm32")]
             let handles = handles.clone();
             // The browser prepares each file on the page's thread, which holds the page.
@@ -1164,9 +1465,8 @@ pub(super) fn open_picked(
                                     | Prepared::Cube(..)
                             ) =>
                         {
-                            browser_owner(&handle, handles, crate::web::same_entry).await.map(|duplicate| Prepared::Browser {
-                                handle,
-                                duplicate,
+                            BrowserFile::check(handle, handles).await.map(|file| Prepared::Browser {
+                                file,
                                 prepared: Box::new(prepared),
                             })
                         }
@@ -1181,8 +1481,192 @@ pub(super) fn open_picked(
     }
 }
 
+/// The XYZ file an ORCA input reads, or why it cannot be told.
+pub(super) type OrcaXyz = Option<Result<std::sync::Arc<Picked>, String>>;
+
+/// A read failure must never turn a different folder's XYZ into the only
+/// candidate for an ORCA input. Keep a readable same-folder match, and let
+/// any other readable XYZ open separately.
+pub(crate) fn check_unread_companions(
+    files: &mut Vec<Picked>,
+    unread: &[PathBuf],
+    skipped: &mut Vec<String>,
+) {
+    if !unread.iter().any(|path| {
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("xyz"))
+    }) {
+        return;
+    }
+    let readable: std::collections::HashSet<_> =
+        files.iter().map(|file| file.path.clone()).collect();
+    files.retain(|file| {
+        if !file
+            .path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("inp"))
+        {
+            return true;
+        }
+        let Some(name) = xyz_reference(&String::from_utf8_lossy(&file.contents)) else {
+            return true;
+        };
+        let beside = file.path.with_file_name(&name);
+        if !unread.iter().any(|p| super::import::name(p) == name)
+            || readable.contains(&beside) && !unread.contains(&beside)
+        {
+            return true;
+        }
+        skipped.push(format!(
+            "Could not open {} because its geometry file {name} could not be read",
+            super::import::name(&file.path)
+        ));
+        false
+    });
+}
+
+/// Each file opened together, with the XYZ file it reads its geometry from
+/// when it is an ORCA input whose first job's `* xyzfile` line names one of
+/// the others by its exact file name: the one in the input's folder, else the
+/// only one of that name. Several of that name, none beside the input, is
+/// refused for that input. Only the files given are read, never a sibling on
+/// disk. Inputs naming the same XYZ file share one copy of it, and a paired
+/// XYZ file opens as the inputs' geometry, not in a tab of its own.
+pub(super) fn orca_pairs(files: Vec<Picked>) -> Vec<(Picked, OrcaXyz)> {
+    use std::sync::Arc;
+    let is = |file: &Picked, extension: &str| {
+        file.path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+    };
+    let (xyz, rest): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .enumerate()
+        .partition(|(_, file)| is(file, "xyz"));
+    let xyz: Vec<_> = xyz
+        .into_iter()
+        .map(|(i, file)| (i, Arc::new(file)))
+        .collect();
+    let mut opened: Vec<_> = rest
+        .into_iter()
+        .map(|(i, file)| {
+            let name = is(&file, "inp")
+                .then(|| xyz_reference(&String::from_utf8_lossy(&file.contents)))
+                .flatten();
+            let pair = name.and_then(|name| {
+                let mut named = xyz
+                    .iter()
+                    .map(|(_, file)| file)
+                    .filter(|xyz| super::import::name(&xyz.path) == name);
+                let mut beside = named
+                    .clone()
+                    .filter(|xyz| xyz.path.parent() == file.path.parent());
+                let candidates = if let Some(first) = beside.next() {
+                    (first, beside.next())
+                } else {
+                    (named.next()?, named.next())
+                };
+                match candidates {
+                    (file, None) => Some(Ok(Arc::clone(file))),
+                    _ => Some(Err(format!(
+                        "Several files are named {name}. Open {} with the matching XYZ file.",
+                        super::import::name(&file.path)
+                    ))),
+                }
+            });
+            (i, file, pair)
+        })
+        .collect();
+    // Only unpaired XYZ files have no other owner. Each matched file is
+    // still held by its input(s) in `opened`.
+    opened.extend(
+        xyz.into_iter()
+            .filter_map(|(i, file)| Arc::try_unwrap(file).ok().map(|file| (i, file, None))),
+    );
+    opened.sort_by_key(|(i, ..)| *i);
+    opened
+        .into_iter()
+        .map(|(_, file, pair)| (file, pair))
+        .collect()
+}
+
+/// The file named by an ORCA input's `* xyzfile charge multiplicity name`
+/// line, read as qcread reads it: in the first job only, before `$new_job`.
+fn xyz_reference(input: &str) -> Option<String> {
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+    }
+    for row in input.lines() {
+        let row = row.split('#').next().unwrap_or_default().trim();
+        if row.eq_ignore_ascii_case("$new_job") {
+            break;
+        }
+        let Some(star) = row.strip_prefix('*') else {
+            continue;
+        };
+        let mut fields = words(star);
+        if !fields
+            .next()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("xyzfile"))
+        {
+            continue;
+        }
+        let name = match star.split_once('"') {
+            Some((head, tail)) => (words(head).count() == 3)
+                .then(|| tail.strip_suffix('"'))
+                .flatten(),
+            None => fields.nth(2).filter(|_| fields.next().is_none()),
+        };
+        return name
+            .filter(|s| !s.trim().is_empty() && !s.contains('"'))
+            .map(str::to_owned);
+    }
+    None
+}
+
+/// An ORCA input with the XYZ file it names, both opened by the user.
+async fn prepare_orca_pair(input: Picked, xyz: std::sync::Arc<Picked>) -> Opened {
+    let path = input.path.clone();
+    let result = reshiki::task::spawn_blocking(move || {
+        let file = reshiki::qcread::read_orca_with_xyz(
+            &input.contents,
+            &super::import::name(&xyz.path),
+            &xyz.contents,
+        )
+        .map_err(|e| e.to_string())?;
+        prepare_qc_file(super::import::name(&input.path), file)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    Some((path, result))
+}
+
 /// Reads files one after another, so they open as tabs in this order.
 pub(super) fn open_paths(paths: Vec<PathBuf>) -> Task<Message> {
+    // An ORCA input may read its geometry from another of these files.
+    #[cfg(not(target_arch = "wasm32"))]
+    if ["inp", "xyz"].iter().all(|extension| {
+        paths.iter().any(|path| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+        })
+    }) {
+        let read = read_import_paths(paths, super::import::open_limit);
+        return Task::future(read).then(|read| match read {
+            Ok((files, skipped)) => skipped
+                .into_iter()
+                .fold(Task::none(), |task, error| {
+                    task.chain(Task::done(Message::FilePrepared(Some((
+                        PathBuf::new(),
+                        Err(error),
+                    )))))
+                })
+                .chain(open_picked(Ok(files))),
+            Err(error) => open_picked(Err(error)),
+        });
+    }
     paths.into_iter().fold(Task::none(), |task, path| {
         task.chain(Task::perform(read(path), Message::FilePrepared))
     })
@@ -1195,6 +1679,24 @@ pub(super) async fn prepare_contents(path: PathBuf, contents: Result<Vec<u8>, St
     #[cfg(target_arch = "wasm32")]
     for _ in 0..2 {
         crate::web::after_paint().await;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(reshiki::compatibility::is_native_extension)
+    {
+        let opened = match contents {
+            Ok(data) => {
+                let cancel = reshiki::browser_worker::Cancel::default();
+                reshiki::browser_render::native::read(data, &cancel)
+                    .await
+                    .map(|(doc, view)| Prepared::Native(Box::new(doc), Some(NativeSource { view })))
+                    .map_err(|error| format!("Could not open document: {error}"))
+            }
+            Err(error) => Err(error),
+        };
+        return Some((path, opened));
     }
     let result = reshiki::task::spawn_blocking(move || prepare(&source, contents?))
         .await
@@ -1261,22 +1763,24 @@ impl super::App {
         snapshot: Box<reshiki::document::Document>,
         result: Result<Option<Saved>, String>,
     ) -> iced::Task<super::Message> {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let mut result = result;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let written = match &mut result {
-            Ok(Some(Saved::Written { path, history, .. })) if epoch == self.tab.file_epoch => {
+            Ok(Some(Saved::Written(saved))) if epoch == self.tab.file_epoch => {
                 // Before a close, count the write as unsent so it asks whether to send it.
-                self.github_unread(path);
-                history.take().map(|history| (path.clone(), history))
+                self.github_unread(&saved.path);
+                saved
+                    .history
+                    .take()
+                    .map(|history| (saved.path.clone(), history))
             }
             _ => None,
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        let saved =
-            matches!(&result, Ok(Some(Saved::Written { .. }))) && epoch == self.tab.file_epoch;
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
+        let saved = matches!(&result, Ok(Some(Saved::Written(_)))) && epoch == self.tab.file_epoch;
         let task = self.drawing_saved(epoch, snapshot, result);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let task = iced::Task::batch([task, self.github_saved(saved, written)]);
         task
     }
@@ -1295,7 +1799,7 @@ impl super::App {
         if epoch != self.tab.file_epoch {
             return iced::Task::none();
         }
-        if !matches!(&result, Ok(Some(Saved::Written { .. }))) {
+        if !matches!(&result, Ok(Some(Saved::Written(_)))) {
             self.office.closing.retain(|id| *id != self.tab.id);
         }
         if result.is_err() {
@@ -1321,26 +1825,29 @@ impl super::App {
                 self.error = true;
                 self.save_conflict(owner);
             }
-            Ok(Some(Saved::Written {
-                path,
+            Ok(Some(Saved::Written(saved))) => {
                 #[cfg(target_arch = "wasm32")]
-                handle,
-                #[cfg(not(target_arch = "wasm32"))]
-                warnings,
-                ..
-            })) => {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let Some(handle) = handle else {
+                let path = {
+                    // The page keeps the drawing; the tab keeps its name.
+                    if saved.hosted {
+                        self.tab.mark_saved(snapshot);
+                        self.status = "Document saved".into();
+                        self.error = false;
+                        return self.after_save();
+                    }
+                    let Some(handle) = saved.handle else {
                         self.pending = None;
                         self.status = download_status(
-                            &path.file_name().unwrap_or_default().to_string_lossy(),
+                            &saved.path.file_name().unwrap_or_default().to_string_lossy(),
                         );
                         self.error = false;
                         return Task::none();
                     };
                     self.tab.file_handle = Some(handle);
-                }
+                    saved.path
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                let path = saved.path;
                 // Save As in ChemDraw format writes figures as plain lines and text.
                 let lost: Vec<_> = kept_format(&path)
                     .map(|format| figure_settings_lost(format, &snapshot).collect())
@@ -1357,6 +1864,8 @@ impl super::App {
                 }
                 let rebound_export = self.rebind_recent_export(&path);
                 self.tab.path = Some(path);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.follow_disk(saved.fingerprint);
                 // A file saved in a format keeps it without asking.
                 self.tab.keep_format = true;
                 self.tab.untitled_name = None;
@@ -1380,38 +1889,49 @@ impl super::App {
                         .push_str(&format!(" · ChemDraw keeps no {}", lost.join(" or ")));
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                if !warnings.is_empty() {
+                if !saved.warnings.is_empty() {
                     self.status.push_str(" · Check format details\n");
-                    self.status.push_str(&warnings.join("\n"));
+                    self.status.push_str(&saved.warnings.join("\n"));
                 }
                 self.error = false;
                 if rebound_export.is_err() {
                     self.status
                         .push_str(" · Could not remember export settings");
                 }
-                if !self.dirty() {
-                    self.clear_recovery();
-                    if let Some(action) = self.pending.take() {
-                        return self.perform(action);
-                    }
-                } else if self.pending.is_some() {
-                    // Edits made during the write need another answer before
-                    // New, Open or Close can continue.
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        self.prompt = Some(super::prompt::Prompt::Save(self.document_name()));
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    return ask_to_save(self.document_name());
-                }
+                return self.after_save();
             }
             // A cancelled Save As or a failed save also cancels the dialog's action.
             Ok(None) => self.pending = None,
             Err(e) => {
                 self.pending = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                if e == watch::CONFLICT {
+                    self.disk_save_conflict();
+                }
                 self.status = e;
                 self.error = true;
             }
+        }
+        iced::Task::none()
+    }
+
+    /// After a save kept the drawing: go on with the save dialog's action when
+    /// nothing is left unsaved, or ask again about edits made meanwhile.
+    fn after_save(&mut self) -> iced::Task<super::Message> {
+        if !self.dirty() {
+            self.clear_recovery();
+            if let Some(action) = self.pending.take() {
+                return self.perform(action);
+            }
+        } else if self.pending.is_some() {
+            // Edits made during the write need another answer before
+            // New, Open or Close can continue.
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.prompt = Some(super::prompt::Prompt::Save(self.document_name()));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            return ask_to_save(self.document_name());
         }
         iced::Task::none()
     }
@@ -1434,12 +1954,29 @@ impl super::App {
         let calculation = matches!(&result, Ok(Prepared::Calculation(_)));
         match result {
             #[cfg(target_arch = "wasm32")]
-            Ok(Prepared::Browser {
-                handle,
-                duplicate,
-                prepared,
-            }) => {
+            Ok(Prepared::Browser { file, prepared }) => {
+                if let Some(check) = file.recheck(self.browser_file_handles()) {
+                    return Task::perform(
+                        async move {
+                            let result =
+                                check.await.map(|file| Prepared::Browser { file, prepared });
+                            Some((path, result))
+                        },
+                        Message::FilePrepared,
+                    );
+                }
+                let BrowserFile {
+                    handle, duplicate, ..
+                } = file;
                 if self.open_browser_duplicate(duplicate) {
+                    return Task::none();
+                }
+                // An import may complete in the background. Only the new
+                // tab owns the handle, and only after a successful parse.
+                if let Prepared::Studio3d(text) = *prepared {
+                    if let Some(tab) = self.open_studio3d_from_file(path, text) {
+                        tab.file_handle = Some(handle);
+                    }
                     return Task::none();
                 }
                 let task = self.file_prepared(Some((path, Ok(*prepared))));
@@ -1516,7 +2053,7 @@ impl super::App {
                         self.status.push_str(&warning);
                     }
                 }
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 if placed < total {
                     self.github.amber = Some(self.status.clone());
                 }
@@ -1530,11 +2067,17 @@ impl super::App {
                 if self.frames_import.is_some() || !self.frames_queue.is_empty() {
                     self.frames_queue.push_back((path, *file));
                 } else {
-                    self.ask_frames_import(path, *file);
+                    return self.ask_frames_import(path, *file);
                 }
             }
             Ok(Prepared::Studio3d(text)) => {
+                #[cfg(not(feature = "desktop-lite"))]
                 self.open_studio3d_from_file(path, text);
+                #[cfg(feature = "desktop-lite")]
+                {
+                    drop(text);
+                    self.studio_file_needs_full(path);
+                }
                 return Task::none();
             }
             Ok(Prepared::Import {
@@ -1561,20 +2104,18 @@ impl super::App {
                 self.desktop_import_started();
                 return task;
             }
-            Ok(Prepared::Native(doc, view)) => {
-                #[cfg(not(target_arch = "wasm32"))]
+            Ok(Prepared::Native(doc, source)) => {
+                #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
                 let kept = self.github_opened(&path);
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(any(target_arch = "wasm32", feature = "desktop-lite"))]
                 let kept = iced::Task::none();
                 if self.open_target(Some(&path)) {
-                    let result_status = opened_results_status(&path, &doc);
                     self.file_opened(&path);
                     self.show_opened(*doc, Some(path));
-                    if let Some(view) = view {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.follow_disk(source.as_ref().map(|s| s.fingerprint));
+                    if let Some(view) = source.and_then(|s| s.view) {
                         self.restore_view(view);
-                    }
-                    if let Some(status) = result_status {
-                        self.status = status;
                     }
                 }
                 return kept;
@@ -1607,7 +2148,7 @@ impl super::App {
         self.tab.doc = doc;
         self.sync_drawing_defaults();
         self.tab.styles.editor = None;
-        self.theme_library.editor = None;
+        self.theme_library.leave_editor();
         self.tab.mark_saved(self.tab.doc.clone());
         self.tab.path = path;
         self.tab.keep_format = false;
@@ -1627,7 +2168,12 @@ impl super::App {
         } else {
             self.fit();
         }
-        self.status = "Document opened".into();
+        self.status = self
+            .tab
+            .path
+            .as_deref()
+            .and_then(|path| opened_results_status(path, &self.tab.doc))
+            .unwrap_or_else(|| "Document opened".into());
         let incompatible = self
             .tab
             .doc
@@ -1661,6 +2207,10 @@ impl super::App {
     /// Show the opened drawing as it was saved, unless that view shows none
     /// of it (or of its pages): then it stays fitted.
     fn restore_view(&mut self, view: reshiki::document::View) {
+        // A view saved in a larger window shows only part of it on a phone.
+        if self.phone_layout() {
+            return;
+        }
         let camera = crate::canvas::Camera {
             center: view.center,
             // The range the camera itself keeps; reveals go down to 0.001.
@@ -1837,8 +2387,30 @@ impl super::App {
         )
     }
 
+    // showSaveFilePicker can truncate its selection before returning the
+    // handle. We cannot check isSameEntry first, so offer a download when
+    // another open document could be overwritten by the picker itself.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn can_pick_save_target(&self) -> bool {
+        crate::web::can_save_file()
+            && !self
+                .tabs
+                .background
+                .iter()
+                .any(|tab| tab.file_handle.is_some())
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(super) fn save_download(&mut self, name: String) -> Task<Message> {
+        if self.active_is_studio3d() {
+            let name = name.trim();
+            let name = if super::studio3d::is_studio3d_path(std::path::Path::new(name)) {
+                name.to_owned()
+            } else {
+                format!("{name}.rsk3d.json")
+            };
+            return self.save_studio3d_document(true, Some(name));
+        }
         self.save_drawing_to(
             true,
             None,
@@ -1868,6 +2440,8 @@ impl super::App {
         };
         #[cfg(not(target_arch = "wasm32"))]
         let path = destination.or(path);
+        #[cfg(not(target_arch = "wasm32"))]
+        let baseline = if save_as { None } else { self.save_baseline() };
         // Save as from "caffeine.cdxml", or in another format, renames the suggestion.
         #[cfg(not(target_arch = "wasm32"))]
         let suggested_name = if path.is_none()
@@ -1891,13 +2465,44 @@ impl super::App {
             self.status = "A document save is already in progress".into();
             return Task::none();
         }
+        // The page that opted in keeps the drawing in place of a download.
         #[cfg(target_arch = "wasm32")]
-        if download_name.is_none() && !crate::web::can_save_file() && (save_as || path.is_none()) {
+        let hosted = crate::web::save_hook().map(|callback| {
+            let details = crate::web::SaveDetails {
+                // The user's command, even when a drawing with no name yet
+                // makes Save ask where, as Save As does.
+                save_as,
+                // The page gets a native drawing, whatever the tab's file.
+                name: if std::path::Path::new(&suggested_name)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(reshiki::compatibility::is_native_extension)
+                {
+                    suggested_name.clone()
+                } else {
+                    std::path::Path::new(&suggested_name)
+                        .with_extension(reshiki::compatibility::NATIVE_EXTENSION)
+                        .to_string_lossy()
+                        .into_owned()
+                },
+                document: self.tab.id.0.to_string(),
+                revision: super::host_tabs::revision(&self.tab),
+            };
+            (callback, details)
+        });
+        #[cfg(target_arch = "wasm32")]
+        let can_pick = self.can_pick_save_target();
+        #[cfg(target_arch = "wasm32")]
+        if hosted.is_none()
+            && download_name.is_none()
+            && !can_pick
+            && (save_as || path.is_none() || self.tab.file_handle.is_none())
+        {
             self.prompt = Some(super::prompt::Prompt::Download {
                 name: suggested_name,
                 action: super::prompt::Download::Drawing,
             });
-            return iced::widget::operation::focus("download-name");
+            return self.focus_download_name();
         }
         self.file_io.saving = true;
         self.file_io.saving_tab = Some(self.tab.id);
@@ -1910,7 +2515,7 @@ impl super::App {
         let save_snapshot = self.tab.xtb.orbitals.save_snapshot((*snapshot).clone());
         #[cfg(not(target_arch = "wasm32"))]
         let export_snapshot = std::sync::Arc::clone(&snapshot);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
         let github_root = self.github.root.clone();
         let view = Some(reshiki::document::View {
             center: self.tab.camera.center,
@@ -1934,12 +2539,28 @@ impl super::App {
             async move {
                 #[cfg(target_arch = "wasm32")]
                 {
+                    let cancel = reshiki::browser_worker::Cancel::default();
+                    let bytes =
+                        reshiki::browser_render::native::save(&save_snapshot, view, &cancel);
+                    if let Some((callback, details)) = hosted {
+                        let path = PathBuf::from(&details.name);
+                        let bytes = bytes.await?;
+                        let kept = crate::web::host_save(&callback, &bytes, details).await?;
+                        return Ok(kept.then_some(Saved::Written(Written {
+                            path,
+                            handle: None,
+                            hosted: true,
+                        })));
+                    }
                     let handle = if let Some(handle) = handle {
                         Some(handle)
-                    } else if download_name.is_none() && crate::web::can_save_file() {
-                        let Some(handle) =
-                            crate::web::save_file_picker(&native_drawing_name(&suggested_name))
-                                .await?
+                    } else if download_name.is_none() && can_pick {
+                        let Some(handle) = crate::web::save_file_picker(
+                            &native_drawing_name(&suggested_name),
+                            "ReShiki drawing",
+                            reshiki::compatibility::NATIVE_EXTENSIONS,
+                        )
+                        .await?
                         else {
                             return Ok(None);
                         };
@@ -1947,6 +2568,9 @@ impl super::App {
                     } else {
                         None
                     };
+                    if let Some(handle) = &handle {
+                        crate::web::request_write_permission(handle).await?;
+                    }
                     let path = if let Some(handle) = &handle {
                         use wasm_bindgen::JsValue;
                         if let Some(owner) =
@@ -1969,13 +2593,17 @@ impl super::App {
                             download_name.as_deref().unwrap_or(&suggested_name).trim(),
                         ))
                     };
-                    let bytes = save_snapshot.file_json_with_view(view)?;
+                    let bytes = bytes.await?;
                     if let Some(handle) = &handle {
                         crate::web::write_file(handle, &bytes).await?;
                     } else {
                         write(&path, &bytes)?;
                     }
-                    Ok(Some(Saved::Written { path, handle }))
+                    Ok(Some(Saved::Written(Written {
+                        path,
+                        handle,
+                        hosted: false,
+                    })))
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -2009,9 +2637,12 @@ impl super::App {
                     }
                     // A drawing kept in a GitHub repository is shared: each
                     // person's view stays out of its commits and versions.
+                    #[cfg(not(feature = "desktop-lite"))]
                     let github = github_root.as_deref().is_some_and(|root| {
                         reshiki::github::workcopy::locate(root, &path).is_some()
                     });
+                    #[cfg(feature = "desktop-lite")]
+                    let github = false;
                     let view = view.filter(|_| !github);
                     // A ChemDraw or MOL file is written by the chemistry engine.
                     let (exported, export_history, warnings) = match exchange {
@@ -2030,6 +2661,7 @@ impl super::App {
                         _ => (None, None, Vec::new()),
                     };
                     let saved = reshiki::task::spawn_blocking(move || {
+                        let native = exchange.is_none();
                         let bytes = match (copy, exported) {
                             (Some(format), _) => {
                                 reshiki::structure_files::write(&save_snapshot, format)?
@@ -2055,6 +2687,13 @@ impl super::App {
                         } else {
                             None
                         };
+                        let fingerprint = if native && !github && office_host.is_none() {
+                            let fingerprint = watch::Fingerprint::written(&bytes);
+                            watch::before_save(&path, baseline)?;
+                            Some(fingerprint)
+                        } else {
+                            None
+                        };
                         if save_backend(office_host) == SaveBackend::Addin {
                             reshiki::office_addin::save(&path, &bytes)?;
                         } else {
@@ -2070,11 +2709,12 @@ impl super::App {
                             Some(doc) => doc.file_json(),
                             None => Ok(bytes),
                         });
-                        Ok(Saved::Written {
+                        Ok(Saved::Written(Written {
                             path,
+                            fingerprint,
                             history,
                             warnings,
-                        })
+                        }))
                     })
                     .await
                     .map_err(|error| error.to_string())??;
@@ -2167,7 +2807,7 @@ pub(super) fn finish_dispatched_open(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod performance;
@@ -2185,10 +2825,9 @@ pub(in crate::app) fn opened_results_status(
     let plural = |n: usize| if n == 1 { "" } else { "s" };
     let damaged = reshiki::graphics::path_animation::repaired_warning(doc);
     let results = doc.science.results.len();
-    let outdated_models = doc
-        .models
-        .iter()
-        .filter(|model| model.is_stale(doc))
+    let outdated_models = reshiki::models3d::check_staleness(doc, 0..doc.models.len())
+        .into_iter()
+        .filter(|&(_, stale)| stale)
         .count();
     if results == 0 && outdated_models == 0 && damaged.is_none() {
         return None;
@@ -2222,7 +2861,7 @@ pub(in crate::app) fn opened_results_status(
         ));
     }
     if outdated_results + outdated_models > 0 {
-        parts.push("the drawing changed since".into());
+        parts.push("drawing changed".into());
     }
     parts.extend(damaged);
     Some(parts.join(" · "))

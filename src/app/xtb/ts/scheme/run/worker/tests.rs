@@ -4,7 +4,7 @@ use crate::app::xtb::level::Level;
 use reshiki::document::{Arrow, Point};
 use reshiki::models3d::{self, Hydrogen, Model3d, Placed};
 use reshiki::qcdata::XtbMethod;
-use reshiki::reactions::{Participant, Reaction, ts_plan::Side};
+use reshiki::reactions::{Participant, Reaction};
 
 fn drawing() -> (Document, Vec<u64>) {
     let mut doc = Document::default();
@@ -202,12 +202,15 @@ struct Fake {
     cancel_species: Option<usize>,
     cancel_hessian: Option<usize>,
     optimized_starts: usize,
+    encounter_starts: Vec<Result<Vec<Vec<Option<u64>>>, String>>,
+    instance: Option<ReactantFrame>,
     order: Vec<Job>,
     thermo: bool,
     mock_optimization: Option<(usize, MockOptimization)>,
     discovered: Option<DiscoveredPath>,
     cancel_after_ts: bool,
     energies: Vec<f64>,
+    ts_energy: Option<f64>,
 }
 
 impl Backend for Fake {
@@ -289,7 +292,8 @@ impl Backend for Fake {
         progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String> {
         let TransitionJob {
-            optimized,
+            input,
+            start,
             arrow,
             level,
             free,
@@ -297,19 +301,154 @@ impl Backend for Fake {
         } = job;
         self.transitions.push(arrow);
         self.order.push(Job::Transition(arrow));
-        self.optimized_starts += usize::from(optimized.is_some());
+        let encounter_start_launch = match start {
+            TransitionStart::Single(optimized) => {
+                self.optimized_starts += usize::from(optimized.is_some());
+                None
+            }
+            TransitionStart::Encounter(reactants) => {
+                let reactants = reactants.map(|items| {
+                    items
+                        .into_iter()
+                        .map(|item| match item {
+                            Reactant::Optimized(frame) => frame,
+                            Reactant::Instance {
+                                atoms,
+                                charge,
+                                multiplicity,
+                            } => {
+                                let (frame, order) =
+                                    self.instance.take().expect("unexpected instance");
+                                assert!(reshiki::calculation_result::same_drawn_atoms(
+                                    &order, &atoms
+                                ));
+                                assert_eq!(
+                                    (charge, multiplicity),
+                                    (frame.charge, frame.multiplicity)
+                                );
+                                (frame, order)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                });
+                match &reactants {
+                    Ok(frames) => self
+                        .encounter_starts
+                        .push(Ok(frames.iter().map(|(_, atoms)| atoms.clone()).collect())),
+                    Err(reason) => self.encounter_starts.push(Err(reason.clone())),
+                }
+                let reactants = reactants?;
+                let unpaired = input
+                    .multiplicity
+                    .checked_sub(1)
+                    .ok_or("Multiplicity must be positive")?;
+                let (built, _) = encounter_start(
+                    &input.document,
+                    &input.plan,
+                    level.effective(),
+                    free,
+                    (input.charge, unpaired),
+                    || Ok(reactants),
+                )?;
+                Some(built.launch)
+            }
+        };
         progress(job::Progress::Stage(Stage::Saddle));
         if self.fail_ts.contains(&arrow) {
             return Err("Fake TS worker failure".into());
         }
+        let saddle_energy = self.ts_energy.unwrap_or(-0.9);
+        if let Some(launch) = encounter_start_launch {
+            let frame = Arc::clone(&launch.frame);
+            let mut computed = xtb::run::example_computed(saddle_energy, 1.);
+            computed.method = driver::worker_method(level.method);
+            computed.settings.charge = frame.charge;
+            computed.settings.uhf = frame.multiplicity.saturating_sub(1);
+            let mut result = computed
+                .to_calc_result(
+                    &frame,
+                    qcdata::Task::Energy,
+                    &xtb::run::example_engine(),
+                    None,
+                )
+                .unwrap();
+            result.task = qcdata::Task::TransitionState;
+            result.status = qcdata::Status::Converged;
+            result.energy_hartree = Some(saddle_energy);
+            result.input_frame = Some(frame.hash());
+            result.endpoints = Some(qcdata::Endpoints {
+                reactant: frame.hash(),
+                product: frame.hash(),
+            });
+            result.trajectory = Some(qcdata::Trajectory {
+                numbers: frame.numbers.clone(),
+                isotopes: frame.isotopes.clone(),
+                masses_amu: frame.masses_amu.clone(),
+                charge: frame.charge,
+                multiplicity: frame.multiplicity,
+                positions_angstrom: Vec::new(),
+                energies_hartree: vec![saddle_energy - 0.1, saddle_energy, saddle_energy - 0.12],
+                labels: Vec::new(),
+                minimizer_energies_hartree: Vec::new(),
+                cluster_sizes: Vec::new(),
+                rmsd_to_best_angstrom: Vec::new(),
+            });
+            let reaction = reshiki::reaction_mapping::reaction(&input.document, arrow).unwrap();
+            let context = arrow_data::context(
+                &input.document,
+                reaction,
+                &input.plan,
+                "Reaction scheme step".into(),
+                Some("Reactant"),
+            );
+            let mut mapping = arrow_data::mapping(&input.document, &input.plan);
+            mapping.automatic = input.automatic;
+            result.run = Some(qcdata::RunSummary {
+                seconds: 1.,
+                scf_iterations: Vec::new(),
+                finished: None,
+                search: None,
+                transition_state: Some(Box::new(qcdata::TransitionStateRun {
+                    method: level.method,
+                    refined_from: None,
+                    irc: None,
+                    arrow: Some(arrow),
+                    context: Some(context),
+                    free_energy: free,
+                    endpoint_energies_hartree: Some([saddle_energy - 0.1, saddle_energy - 0.12]),
+                    independent_endpoints: None,
+                    separated_reactants_hartree: None,
+                    endpoint_thermo: None,
+                    reached_positions_angstrom: Vec::new(),
+                    saddle_converged: true,
+                    imaginary: 1,
+                    imaginary_cm1: Some(-420.),
+                    climbing_image: 1,
+                    forming_bonds: Vec::new(),
+                    breaking_bonds: Vec::new(),
+                    mapping,
+                    diagnostics: Vec::new(),
+                })),
+            });
+            result.validate(&frame).unwrap();
+            if self.cancel_after_ts {
+                cancel.cancel();
+            }
+            return Ok(TransitionComputed {
+                result: Arc::new(result),
+                frames: vec![frame],
+                discovered: self.discovered.take(),
+                launch,
+            });
+        }
         let value = if self.thermo && free {
-            thermo_value(0, -0.9, 0.05)
+            thermo_value(0, saddle_energy, 0.05)
         } else {
             species_value(0, level)
         };
         let mut result = (*value.result).clone();
         result.task = qcdata::Task::TransitionState;
-        result.energy_hartree = Some(-0.9);
+        result.energy_hartree = Some(saddle_energy);
         if self.cancel_after_ts {
             cancel.cancel();
         }
@@ -1716,4 +1855,611 @@ fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle()
     assert!(!app.xtb_scheme_current());
     assert!(!profile::source_current(&app.tab.doc, placed));
     assert!(app.xtb_path_profile(PathSource::Scheme).is_none());
+}
+
+fn frame_with_state(numbers: Vec<u8>, positions: Vec<[f64; 3]>, charge: i32) -> Arc<Frame> {
+    Arc::new(Frame {
+        numbers,
+        positions_angstrom: positions,
+        isotopes: Vec::new(),
+        masses_amu: Vec::new(),
+        charge,
+        multiplicity: 1,
+        drawing_atoms: Vec::new(),
+    })
+}
+
+fn cached_species(
+    doc: &Document,
+    key: String,
+    level: Level,
+    frame: Arc<Frame>,
+    atoms: Vec<Option<u64>>,
+    energy: f64,
+) -> Cached {
+    let mut computed = xtb::run::example_computed(energy, 1.);
+    computed.method = driver::worker_method(level.method);
+    computed.settings.charge = frame.charge;
+    computed.settings.uhf = frame.multiplicity.saturating_sub(1);
+    let mut result = computed
+        .to_calc_result(
+            &frame,
+            qcdata::Task::Optimize,
+            &xtb::run::example_engine(),
+            None,
+        )
+        .unwrap();
+    result.status = qcdata::Status::Converged;
+    result.energy_hartree = Some(energy);
+    if let qcdata::Settings::Xtb(settings) = &mut result.settings {
+        settings.convergence = Some(qcdata::Convergence::Tight);
+    }
+    let ids: Vec<_> = atoms.iter().flatten().copied().collect();
+    let launch = Launch {
+        frame: Arc::clone(&frame),
+        atoms,
+        baseline: science::baseline(doc, &ids),
+    };
+    Cached {
+        key,
+        level,
+        mlip: None,
+        frame,
+        result: Arc::new(result),
+        launch: Some(launch),
+    }
+}
+
+/// Authored two-step scheme whose first step is SN2 (Cl⁻ + CH₃Br → CH₃Cl + Br⁻)
+/// followed by CH₃Cl → CH₃Cl (endpoint-only second step).
+fn sn2_multistep_scheme() -> (Document, Plan, [u64; 2], [u64; 7]) {
+    let mut doc = Document::default();
+    let cl_r = doc.add_atom("Cl", Point::new(0., 0.));
+    doc.atom_mut(cl_r).unwrap().charge = -1;
+    doc.atom_mut(cl_r).unwrap().no_implicit = true;
+    doc.atom_mut(cl_r).unwrap().map_num = 1;
+
+    let c_r = doc.add_atom("C", Point::new(80., 0.));
+    let br_r = doc.add_atom("Br", Point::new(112., 0.));
+    doc.add_bond(c_r, br_r, 1, "plain");
+    doc.atom_mut(c_r).unwrap().map_num = 2;
+    doc.atom_mut(br_r).unwrap().map_num = 3;
+
+    let c_m = doc.add_atom("C", Point::new(320., 0.));
+    let cl_m = doc.add_atom("Cl", Point::new(352., 0.));
+    doc.add_bond(c_m, cl_m, 1, "plain");
+    doc.atom_mut(c_m).unwrap().map_num = 2;
+    doc.atom_mut(cl_m).unwrap().map_num = 1;
+
+    let br_m = doc.add_atom("Br", Point::new(420., 0.));
+    doc.atom_mut(br_m).unwrap().charge = -1;
+    doc.atom_mut(br_m).unwrap().no_implicit = true;
+    doc.atom_mut(br_m).unwrap().map_num = 3;
+
+    let c_p = doc.add_atom("C", Point::new(620., 0.));
+    let cl_p = doc.add_atom("Cl", Point::new(652., 0.));
+    doc.add_bond(c_p, cl_p, 1, "plain");
+
+    let first = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        first,
+        Point::new(160., 0.),
+        Point::new(260., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut r1 = Reaction::new(first);
+    r1.reactants = vec![
+        Participant {
+            atoms: vec![cl_r],
+            coefficient: 1,
+        },
+        Participant {
+            atoms: vec![c_r, br_r],
+            coefficient: 1,
+        },
+    ];
+    r1.products = vec![
+        Participant {
+            atoms: vec![c_m, cl_m],
+            coefficient: 1,
+        },
+        Participant {
+            atoms: vec![br_m],
+            coefficient: 1,
+        },
+    ];
+    doc.reactions.push(r1);
+
+    let second = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        second,
+        Point::new(470., 0.),
+        Point::new(560., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut r2 = Reaction::new(second);
+    r2.reactants = vec![Participant {
+        atoms: vec![c_m, cl_m],
+        coefficient: 1,
+    }];
+    r2.products = vec![Participant {
+        atoms: vec![c_p, cl_p],
+        coefficient: 1,
+    }];
+    doc.reactions.push(r2);
+
+    let plan = Plan::read(&doc, &[first, second]).unwrap();
+    (
+        doc,
+        plan,
+        [first, second],
+        [cl_r, c_r, br_r, c_m, cl_m, br_m, c_p],
+    )
+}
+
+#[test]
+fn native_two_to_two_transition_start_builds_and_reuses_encounter_complex() {
+    let mut doc = Document::default();
+    let o = doc.add_atom("O", Point::new(0., 0.));
+    let n = doc.add_atom("N", Point::new(80., 0.));
+    let water = (
+        frame_with_state(
+            vec![8, 1, 1],
+            vec![[0., 0., 0.], [0.96, 0., 0.], [-0.24, 0.93, 0.]],
+            0,
+        ),
+        vec![Some(o), None, None],
+    );
+    let ammonia = (
+        frame_with_state(
+            vec![7, 1, 1, 1],
+            vec![
+                [0., 0., 0.],
+                [0., -0.38, 0.95],
+                [0.82, -0.38, -0.48],
+                [-0.82, -0.38, -0.48],
+            ],
+            0,
+        ),
+        vec![Some(n), None, None, None],
+    );
+    let ts_plan = TsPlan {
+        start: Side::Reactant,
+        start_atoms: vec![o, n],
+        mapped: vec![1, 2],
+        mapped_hydrogens: vec![],
+        dihydrogen: None,
+        form: vec![],
+        break_: vec![],
+        hydrogen_moves: vec![(o, n)],
+        shape: (2, 2),
+        drawn_charges: (0, 0),
+        atoms: 7,
+    };
+    let mut ts_input = TsInput {
+        document: doc.clone(),
+        plan: ts_plan.clone(),
+        images: 10,
+        charge: 0,
+        multiplicity: 1,
+        automatic: false,
+    };
+    let native = Native {
+        executable: PathBuf::from("/this/path/must/not/be/executed"),
+        threads: 1,
+        mlip: None,
+    };
+    let level = Level::gas(XtbMethod::Gfn2Xtb);
+    let (launch, placed_hydrogens) = native
+        .transition_start(
+            &ts_input,
+            TransitionStart::Encounter(Ok(vec![
+                Reactant::Optimized(water.clone()),
+                Reactant::Optimized(ammonia.clone()),
+            ])),
+            level,
+            false,
+            &Cancel::default(),
+        )
+        .unwrap();
+    assert!(launch.atoms.contains(&Some(o)));
+    assert!(launch.atoms.contains(&Some(n)));
+    assert_eq!(launch.atoms.len(), 7);
+    assert_eq!(placed_hydrogens.len(), 1);
+    let [donor, hydrogen, acceptor] = placed_hydrogens[0];
+    assert_eq!(launch.atoms[donor], Some(o));
+    assert_eq!(launch.frame.numbers[hydrogen], 1);
+    assert_eq!(launch.atoms[acceptor], Some(n));
+
+    // When a fitting encounter complex already lives in the reviewed document,
+    // transition_start reuses it directly without rebuilding from reactant frames.
+    let existing =
+        reshiki::ts_search::encounter::model(&doc, &[water, ammonia], &ts_plan, level, false)
+            .unwrap();
+    ts_input.document.models.push(existing);
+    let (reused, reused_hydrogens) = native
+        .transition_start(
+            &ts_input,
+            TransitionStart::Encounter(Err("missing reactant".into())),
+            level,
+            false,
+            &Cancel::default(),
+        )
+        .unwrap();
+    assert_eq!(reused.frame.hash(), launch.frame.hash());
+    assert_eq!(reused_hydrogens, placed_hydrogens);
+
+    // Changing free_energy invalidates the existing complex; without exact
+    // reactant frames, transition_start surfaces the diagnostic rather than
+    // falling back to single-molecule launch.
+    let error = native
+        .transition_start(
+            &ts_input,
+            TransitionStart::Encounter(Err("missing reactant".into())),
+            level,
+            true,
+            &Cancel::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error, "missing reactant");
+}
+
+#[test]
+fn multistep_two_to_two_step_uses_separated_reactants_and_retains_after_save() {
+    sn2_encounter(false);
+}
+
+#[test]
+fn a_shared_minimum_uses_the_current_reactant_drawing_for_the_barrier() {
+    sn2_encounter(true);
+}
+
+fn sn2_encounter(repeated: bool) {
+    use crate::app::xtb::ts::scheme::Action;
+
+    let (mut doc, plan, [first, _], [cl_r, c_r, br_r, c_m, cl_m, br_m, _]) = sn2_multistep_scheme();
+    // A different drawing supplied the cached methyl bromide energy. Its
+    // bromine comes first and one hydrogen is explicit.
+    let copy = repeated.then(|| {
+        let br = doc.add_atom("Br", Point::new(700., 80.));
+        let c = doc.add_atom("C", Point::new(732., 80.));
+        let h = doc.add_atom("H", Point::new(764., 80.));
+        doc.add_bond(br, c, 1, "plain");
+        doc.add_bond(c, h, 1, "plain");
+        (br, c, h)
+    });
+    let review_doc = plan::review_document(&plan, 0, &doc).unwrap();
+    let ts_plan = reshiki::reactions::ts_plan::plan(&review_doc, first).unwrap();
+    assert_eq!(ts_plan.shape, (2, 2));
+    let ts_input = TsInput {
+        document: review_doc,
+        plan: ts_plan,
+        images: 10,
+        charge: -1,
+        multiplicity: 1,
+        automatic: false,
+    };
+
+    let level = Level::gas(XtbMethod::Gfn2Xtb);
+    let find_species = |atom: u64| {
+        plan.species
+            .iter()
+            .position(|species| species.instances.iter().any(|ids| ids.contains(&atom)))
+            .unwrap()
+    };
+    let s_cl = find_species(cl_r);
+    let s_ch3br = find_species(c_r);
+    let s_ch3cl = find_species(c_m);
+    let s_br = find_species(br_m);
+
+    let cl_energy = -1.19;
+    let ch3br_energy = -2.30;
+    let ch3cl_energy = -2.40;
+    let br_energy = -1.15;
+    let ts_energy = -3.40;
+    let mut cache = vec![
+        cached_species(
+            &doc,
+            plan.species[s_cl].key.clone(),
+            level,
+            frame_with_state(vec![17], vec![[0., 0., 0.]], -1),
+            vec![Some(cl_r)],
+            cl_energy,
+        ),
+        cached_species(
+            &doc,
+            plan.species[s_ch3br].key.clone(),
+            level,
+            frame_with_state(
+                vec![6, 35, 1, 1, 1],
+                vec![
+                    [0., 0., 0.],
+                    [1.95, 0., 0.],
+                    [-0.36, 1.03, 0.],
+                    [-0.36, -0.52, 0.89],
+                    [-0.36, -0.52, -0.89],
+                ],
+                0,
+            ),
+            vec![Some(c_r), Some(br_r), None, None, None],
+            ch3br_energy,
+        ),
+        cached_species(
+            &doc,
+            plan.species[s_ch3cl].key.clone(),
+            level,
+            frame_with_state(
+                vec![6, 17, 1, 1, 1],
+                vec![
+                    [0., 0., 0.],
+                    [1.78, 0., 0.],
+                    [-0.36, 1.03, 0.],
+                    [-0.36, -0.52, 0.89],
+                    [-0.36, -0.52, -0.89],
+                ],
+                0,
+            ),
+            vec![Some(c_m), Some(cl_m), None, None, None],
+            ch3cl_energy,
+        ),
+        cached_species(
+            &doc,
+            plan.species[s_br].key.clone(),
+            level,
+            frame_with_state(vec![35], vec![[0., 0., 0.]], -1),
+            vec![Some(br_m)],
+            br_energy,
+        ),
+    ];
+
+    let instance = copy.map(|(br, c, h)| {
+        let frame = Arc::clone(&cache[1].frame);
+        let atoms = cache[1].launch.as_ref().unwrap().atoms.clone();
+        let mut other = (*frame).clone();
+        other.numbers.swap(0, 1);
+        other.positions_angstrom.swap(0, 1);
+        cache[1] = cached_species(
+            &doc,
+            plan.species[s_ch3br].key.clone(),
+            level,
+            Arc::new(other),
+            vec![Some(br), Some(c), Some(h), None, None],
+            ch3br_energy,
+        );
+        (frame, atoms)
+    });
+    let mut options = vec![StepOptions::default(); 2];
+    options[1].barrier = false;
+    let req = Request {
+        drawings: Drawings::new(&doc),
+        plan: plan.clone(),
+        options,
+        level,
+        inputs: vec![Ok(Some(ts_input)), Ok(None)],
+        threads: 1,
+        retry: None,
+        cache,
+        serial: 7,
+        mlip: None,
+    };
+    let mut fake = Fake {
+        instance,
+        ts_energy: Some(ts_energy),
+        ..Default::default()
+    };
+    let mut events = Vec::new();
+    calculate(&req, &mut fake, &Cancel::default(), |event| {
+        events.push(event);
+    })
+    .unwrap();
+
+    assert!(fake.instance.is_none());
+    assert!(fake.species.is_empty());
+    assert_eq!(fake.transitions, [first]);
+    assert_eq!(
+        fake.encounter_starts,
+        [Ok(vec![
+            vec![Some(cl_r)],
+            vec![Some(c_r), Some(br_r), None, None, None],
+        ])]
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EventKind::Progress(Progress { step: 0, label, .. }) if label == "Building encounter complex"
+    )));
+
+    let expected_barrier = (ts_energy - (cl_energy + ch3br_energy)) * qcdata::KCAL_PER_HARTREE;
+    let expected_energy =
+        ((ch3cl_energy + br_energy) - (cl_energy + ch3br_energy)) * qcdata::KCAL_PER_HARTREE;
+    let step0 = step_values(&events)
+        .into_iter()
+        .find_map(|(index, value)| (index == 0).then_some(value))
+        .unwrap();
+    assert!(step0.error.is_none(), "{:?}", step0.error);
+    assert!((step0.barrier.unwrap() - expected_barrier).abs() < 1e-8);
+    assert!((step0.energy.unwrap() - expected_energy).abs() < 1e-8);
+
+    // Feed the completed events into App, save to the document, serialize and
+    // reopen to verify retention of the 2→2 saddle and separated reference.
+    let (mut app, _) = crate::app::App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    app.tab.selected = plan.arrows.clone();
+    let _ = app.update(Action::Open.into());
+    let state = app.tab.xtb.scheme.as_mut().unwrap();
+    state.sheet = false;
+    state.work.serial = 7;
+    state.work.running = true;
+    state.work.steps = vec![StepStatus::Pending; 2];
+    state.work.report.steps = vec![None; 2];
+    for kind in events {
+        assert!(state.work.accept(Event { serial: 7, kind }));
+    }
+    assert!(state.work.accept(Event {
+        serial: 7,
+        kind: EventKind::Finished(Ok(())),
+    }));
+    app.xtb_store_scheme(false);
+    assert!(!app.error, "{}", app.status);
+
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let (saved, stale) = reshiki::reaction_profile::saved_arrow_search(&reopened, first).unwrap();
+    assert!(
+        !stale,
+        "saved 2→2 scheme saddle must remain current after reopen"
+    );
+    let link = reopened
+        .science
+        .results
+        .iter()
+        .find(|stored| Arc::ptr_eq(&stored.result, saved))
+        .and_then(|stored| reopened.science.attachment(stored.attachment))
+        .unwrap();
+    assert!(reshiki::calculation_result::same_drawn_atoms(
+        &link.atoms,
+        &[cl_r, c_r, br_r]
+    ));
+    let (saved_barrier, saved_free) =
+        reshiki::reaction_energy::saved_separated_barrier(saved).unwrap();
+    assert!((saved_barrier - expected_barrier).abs() < 1e-6);
+    assert!(saved_free.is_none());
+    let saved_endpoints =
+        reshiki::reaction_energy::EndpointResult::saved_separated(&reopened, saved).unwrap();
+    assert!((saved_endpoints.totals.energy - expected_energy).abs() < 1e-6);
+    assert_eq!(
+        [
+            saved_endpoints.frames[0].len(),
+            saved_endpoints.frames[1].len()
+        ],
+        [2, 2]
+    );
+}
+
+#[test]
+fn two_to_two_without_exact_drawing_reactant_reports_diagnostic_and_keeps_endpoints() {
+    let (doc, plan, [first, _], [cl_r, c_r, br_r, c_m, cl_m, br_m, _]) = sn2_multistep_scheme();
+    let review_doc = plan::review_document(&plan, 0, &doc).unwrap();
+    let ts_plan = reshiki::reactions::ts_plan::plan(&review_doc, first).unwrap();
+    let ts_input = TsInput {
+        document: review_doc,
+        plan: ts_plan,
+        images: 10,
+        charge: -1,
+        multiplicity: 1,
+        automatic: false,
+    };
+    let level = Level::gas(XtbMethod::Gfn2Xtb);
+    let find_species = |atom: u64| {
+        plan.species
+            .iter()
+            .position(|species| species.instances.iter().any(|ids| ids.contains(&atom)))
+            .unwrap()
+    };
+    // Omit a launch for Cl⁻ so no exact drawing-atom correspondence exists for
+    // the first reactant, while all species energies are still available.
+    let s_cl = find_species(cl_r);
+    let s_ch3br = find_species(c_r);
+    let s_ch3cl = find_species(c_m);
+    let s_br = find_species(br_m);
+    let mut cl_without_launch = cached_species(
+        &doc,
+        plan.species[s_cl].key.clone(),
+        level,
+        frame_with_state(vec![17], vec![[0., 0., 0.]], -1),
+        vec![Some(cl_r)],
+        -1.20,
+    );
+    cl_without_launch.launch = None;
+    let cache = vec![
+        cl_without_launch,
+        cached_species(
+            &doc,
+            plan.species[s_ch3br].key.clone(),
+            level,
+            frame_with_state(
+                vec![6, 35, 1, 1, 1],
+                vec![
+                    [0., 0., 0.],
+                    [1.95, 0., 0.],
+                    [-0.36, 1.03, 0.],
+                    [-0.36, -0.52, 0.89],
+                    [-0.36, -0.52, -0.89],
+                ],
+                0,
+            ),
+            vec![Some(c_r), Some(br_r), None, None, None],
+            -2.30,
+        ),
+        cached_species(
+            &doc,
+            plan.species[s_ch3cl].key.clone(),
+            level,
+            frame_with_state(
+                vec![6, 17, 1, 1, 1],
+                vec![
+                    [0., 0., 0.],
+                    [1.78, 0., 0.],
+                    [-0.36, 1.03, 0.],
+                    [-0.36, -0.52, 0.89],
+                    [-0.36, -0.52, -0.89],
+                ],
+                0,
+            ),
+            vec![Some(c_m), Some(cl_m), None, None, None],
+            -2.40,
+        ),
+        cached_species(
+            &doc,
+            plan.species[s_br].key.clone(),
+            level,
+            frame_with_state(vec![35], vec![[0., 0., 0.]], -1),
+            vec![Some(br_m)],
+            -1.15,
+        ),
+    ];
+    let mut options = vec![StepOptions::default(); 2];
+    options[1].barrier = false;
+    let req = Request {
+        drawings: Drawings::new(&doc),
+        plan,
+        options,
+        level,
+        inputs: vec![Ok(Some(ts_input)), Ok(None)],
+        threads: 1,
+        retry: None,
+        cache,
+        serial: 9,
+        mlip: None,
+    };
+    let mut fake = Fake::default();
+    let mut events = Vec::new();
+    calculate(&req, &mut fake, &Cancel::default(), |event| {
+        events.push(event);
+    })
+    .unwrap();
+    assert_eq!(fake.encounter_starts.len(), 1);
+    let Err(reason) = &fake.encounter_starts[0] else {
+        panic!("expected missing exact drawing-atom reactant diagnostic");
+    };
+    assert!(
+        reason.contains("Can't build the encounter complex"),
+        "{reason}"
+    );
+
+    let values = step_values(&events);
+    let step0 = values.iter().find(|(index, _)| *index == 0).unwrap().1;
+    let step1 = values.iter().find(|(index, _)| *index == 1).unwrap().1;
+    assert!(step0.energy.is_some());
+    assert!(step0.barrier.is_none());
+    assert!(step0.ts.is_none());
+    assert!(
+        step0
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Can't build the encounter complex"))
+    );
+    assert!(step1.energy.is_some());
+    assert!(step1.error.is_none());
 }

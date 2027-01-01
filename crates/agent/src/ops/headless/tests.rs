@@ -101,6 +101,8 @@ fn the_catalog_lists_each_tool_once_with_explicit_hints() {
         hints(true, false, true),
         hints(true, false, true),
         hints(true, false, true),
+        hints(false, true, true),
+        hints(true, false, true),
     ];
     assert_eq!(catalog::SPECS.len(), expected.len());
     for (spec, hints) in catalog::SPECS.iter().zip(expected) {
@@ -115,7 +117,14 @@ fn the_catalog_lists_each_tool_once_with_explicit_hints() {
         assert_eq!(schema["type"], "object", "{}", spec.name);
         assert_eq!(schema["additionalProperties"], false, "{}", spec.name);
         assert!(
-            catalog::decode(spec.name, json!({}), &Budgets::default(), true, false).is_some(),
+            catalog::decode(
+                spec.name,
+                json!({}),
+                &Budgets::default(),
+                catalog::SPECS,
+                false
+            )
+            .is_some(),
             "{}",
             spec.name
         );
@@ -125,7 +134,7 @@ fn the_catalog_lists_each_tool_once_with_explicit_hints() {
             "canvas_preview",
             json!({}),
             &Budgets::default(),
-            true,
+            catalog::SPECS,
             false
         )
         .is_none()

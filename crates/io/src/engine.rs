@@ -1,11 +1,18 @@
 use crate::document::Document;
 use serde::{Deserialize, Serialize};
+#[cfg(any(all(target_arch = "wasm32", feature = "browser"), test))]
+pub mod browser;
+mod coordgen;
+mod coordination;
+pub(crate) use coordination::{carbon_donor_charge_pairs, expanded_ring_bond};
+pub(crate) mod coordination_layout;
 pub(crate) mod export_notices;
 pub mod native_aromatic;
 pub mod native_cleanup;
 pub mod native_fischer;
 pub mod native_import;
 pub mod native_response;
+pub use native_response::property_composition;
 #[cfg(feature = "rdkit-reference")]
 mod reference;
 #[cfg(feature = "rdkit-reference")]
@@ -50,6 +57,13 @@ pub struct TextMetrics {
     pub baseline: f32,
 }
 impl Request {
+    fn is_drawing_operation(&self) -> bool {
+        matches!(
+            self.operation.as_str(),
+            "analyze" | "aromatic" | "clean" | "abbreviate" | "fischer" | "fischer_wedge"
+        )
+    }
+
     pub fn import_smiles(text: &str) -> Self {
         Self::import("smiles", text)
     }
@@ -219,6 +233,25 @@ impl Analysis {
         self
     }
 }
+
+/// Inspector results keep unvalidated composition separate from identifiers,
+/// descriptors and the application's reusable strict analysis.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PropertyAnalysis {
+    Complete(Analysis),
+    Drawn(DrawnProperties),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrawnProperties {
+    pub formula: String,
+    pub display_formula: String,
+    pub mass: f64,
+    pub exact_mass: f64,
+    /// Why valence-dependent descriptors could not be returned.
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Response {
     pub document: Option<Document>,
@@ -256,6 +289,8 @@ pub struct LocalEngine<B = NativeBackend> {
     chemistry: B,
     native_responses: bool,
     inchi: Option<native_response::Config>,
+    #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+    load_cancel: Option<reshiki_browser_worker::Cancel>,
 }
 
 impl Default for LocalEngine<NativeBackend> {
@@ -264,11 +299,38 @@ impl Default for LocalEngine<NativeBackend> {
             native_responses: true,
             chemistry: NativeBackend,
             inchi: None,
+            #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+            load_cancel: None,
         }
     }
 }
 
 impl LocalEngine<NativeBackend> {
+    /// Tie this browser import to the host's current load.
+    #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+    pub fn for_load(cancel: &reshiki_browser_worker::Cancel) -> Self {
+        Self {
+            load_cancel: Some(cancel.clone()),
+            ..Self::default()
+        }
+    }
+
+    /// Try strict analysis first. The inspector can still show the drawn
+    /// composition when valence checks or descriptor calculation refuse it.
+    pub async fn analyze_properties(
+        &self,
+        fragment: impl Into<crate::editing::AnalysisFragment>,
+    ) -> Result<PropertyAnalysis, String> {
+        let fragment = fragment.into();
+        #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+        if self.inchi.is_none()
+            && let Some(result) = browser::properties(&fragment).await
+        {
+            return result;
+        }
+        native_response::analyze_properties(fragment, self.inchi.clone()).await
+    }
+
     /// A headless library engine whose Rust InChI kernel runs in-process.
     /// The default engine continues to use the isolated application helper.
     pub fn in_process() -> Self {
@@ -285,6 +347,8 @@ impl<B: ChemistryEngine> LocalEngine<B> {
             chemistry,
             native_responses: false,
             inchi: None,
+            #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+            load_cancel: None,
         }
     }
 
@@ -295,7 +359,6 @@ impl<B: ChemistryEngine> LocalEngine<B> {
 
 impl<B: ChemistryEngine> ChemistryEngine for LocalEngine<B> {
     async fn execute(&self, mut request: Request) -> Result<Response, String> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
         if request.protocol != PROTOCOL {
             return Err("Unsupported protocol version".into());
         }
@@ -325,6 +388,35 @@ impl<B: ChemistryEngine> ChemistryEngine for LocalEngine<B> {
         }
         if request.document.as_ref().is_some_and(Document::has_smarts) {
             return Err("This operation needs a molecule. Use Copy as SMARTS or save as .rsk to keep query constraints.".into());
+        }
+        // Drawing operations never edit calculation records. Keep the originals
+        // across both worker and local JSON round trips, which quantize arrays
+        // for file storage and discard in-memory row and orbital identities.
+        if self.native_responses
+            && request.is_drawing_operation()
+            && let Some(document) = &mut request.document
+        {
+            document.science.check_budget()?;
+            let science = std::mem::take(&mut document.science);
+            let mut response = self.dispatch(request).await?;
+            if let Some(edited) = &mut response.document {
+                edited.science = science;
+            }
+            return Ok(response);
+        }
+        self.dispatch(request).await
+    }
+}
+
+impl<B: ChemistryEngine> LocalEngine<B> {
+    async fn dispatch(&self, mut request: Request) -> Result<Response, String> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+        if self.native_responses
+            && self.inchi.is_none()
+            && let Some(result) = browser::execute(&request, self.load_cancel.as_ref()).await
+        {
+            return result;
         }
         if self.native_responses
             && matches!(request.operation.as_str(), "fischer" | "fischer_wedge")

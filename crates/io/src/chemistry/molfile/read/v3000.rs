@@ -321,7 +321,11 @@ fn bond_record(
     {
         return Err(r.invalid("Duplicate bond ID"));
     }
-    let (kind, mut props) = order(bookmark(r.token(&tokens, 1)?), true);
+    let code = r.token(&tokens, 1)?;
+    let (kind, mut props) = order(bookmark(code), true);
+    if matches!(props.query, 5..=8) {
+        r.integer(code)?;
+    }
     let endpoint = |i| -> Result<usize> {
         indices
             .get(&bookmark(r.token(&tokens, i)?))
@@ -346,7 +350,7 @@ fn bond_record(
                     p.chirality = true;
                 }
                 2 => {
-                    if kind == 1 {
+                    if kind == 1 || matches!(props.query, 5..=8) {
                         dir = Direction::Unknown;
                     } else if kind == 2 {
                         dir = Direction::EitherDouble;
@@ -486,27 +490,12 @@ fn trailing_blocks(
                 .copied()
                 .ok_or_else(|| r.invalid("Missing LINKNODE atom"))
         };
-        let (a, b, c, d) = (index(a)?, index(b)?, index(c)?, index(d)?);
-        if a != c
-            || b == d
-            || !p
-                .graph
-                .bonds
-                .iter()
-                .any(|bond| (bond.a == a && bond.b == b) || (bond.a == b && bond.b == a))
-            || !p
-                .graph
-                .bonds
-                .iter()
-                .any(|bond| (bond.a == c && bond.b == d) || (bond.a == d && bond.b == c))
-        {
-            return Err(r.invalid("LINKNODE connection pairs must share their repeated atom and identify two existing bonds"));
-        }
-        p.generic.links.push(crate::generic::LinkNode {
-            atom: a as u64 + 1,
-            min: low,
-            max: high,
-        });
+        p.link_node(
+            r,
+            [(index(a)?, index(b)?), (index(c)?, index(d)?)],
+            low,
+            high,
+        )?;
         line = r.v3()?.to_ascii_uppercase();
     }
     while line.starts_with("BEGIN") {

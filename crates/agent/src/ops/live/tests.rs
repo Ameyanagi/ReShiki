@@ -3,7 +3,9 @@ use crate::{
     document::Point,
     envelope::Versions,
     ops::{
-        calculate::{CalcFuture, CalcRequest, Calculations, Engine},
+        calculate::{
+            CalcFuture, CalcRequest, Calculations, DrawingTools, Engine, orbitals, scheme,
+        },
         catalog::ATTACH_RESULTS,
         headless::HeadlessHost,
         host::{Call, ToolHost},
@@ -495,7 +497,9 @@ async fn list_and_revoke_are_scoped_to_the_connection_and_exact_tab_epoch() {
     assert!(other_store.snapshot(&other_read, &other_first).is_ok());
 }
 
-struct Hooks;
+struct Hooks {
+    schemes: bool,
+}
 
 impl Naming for Hooks {
     fn resolve(&self, _name: String) -> NamingFuture<Resolved> {
@@ -525,6 +529,36 @@ impl Naming for Hooks {
 }
 
 impl Calculations for Hooks {
+    fn drawing_tools(&self) -> Option<DrawingTools> {
+        if !self.schemes {
+            return None;
+        }
+        let scheme: scheme::Hook = Arc::new(|request, _| {
+            Box::pin(async move {
+                let mut document = (*request.document).clone();
+                document.add_atom("N", Point::new(126., 0.));
+                Ok(scheme::Output {
+                    document,
+                    summary: json!({}),
+                    complete: true,
+                })
+            })
+        });
+        let path_orbitals: orbitals::Hook = Arc::new(|request, _| {
+            Box::pin(async move {
+                Ok(orbitals::Output {
+                    result: request.result.unwrap_or(0),
+                    report: json!({"atoms":request.document.atoms.len(),"ibos":{"tracks":[]}}),
+                    warnings: vec!["test warning".into()],
+                })
+            })
+        });
+        Some(DrawingTools {
+            scheme,
+            path_orbitals,
+        })
+    }
+
     fn engine(&self) -> Engine {
         unreachable!()
     }
@@ -546,7 +580,7 @@ fn reads(handle: &DocHandle) -> [(&'static str, Value); 7] {
     ]
 }
 
-fn edits(document: &DocHandle, source: &DocHandle) -> [(&'static str, Value); 5] {
+fn edits(document: &DocHandle, source: &DocHandle) -> [(&'static str, Value); 6] {
     [
         (
             "apply",
@@ -573,6 +607,10 @@ fn edits(document: &DocHandle, source: &DocHandle) -> [(&'static str, Value); 5]
             json!({"document": document, "rows": [{"atom": "3", "ppm": 60.0}], "format": "both",
                               "base_revision": "3", "idempotency_key": "label"}),
         ),
+        (
+            "calculate_scheme",
+            json!({"document": document, "base_revision": "3", "idempotency_key": "profile"}),
+        ),
     ]
 }
 
@@ -581,7 +619,8 @@ async fn document_tools_enforce_read_and_edit_access() {
     let tabs = Arc::new(Tabs::new(chain()));
     for access in [Access::Read, Access::Edit] {
         let (who, store, host) = setup(tabs.clone());
-        let host = host.with_naming(Arc::new(Hooks));
+        let hooks = Arc::new(Hooks { schemes: true });
+        let host = host.with_naming(hooks.clone()).with_calculations(hooks);
         allow(&host, &who, &store, &[FIRST], access).await;
         let shared = handle(&list(&host, &who).await[0]);
         let foreign = DocHandle::new("tab_unknown").unwrap();
@@ -637,7 +676,7 @@ async fn document_tools_enforce_read_and_edit_access() {
         }
         assert_eq!(
             tabs.commits.load(Ordering::SeqCst),
-            if access == Access::Edit { 5 } else { 0 }
+            if access == Access::Edit { 6 } else { 0 }
         );
     }
 }
@@ -645,6 +684,7 @@ async fn document_tools_enforce_read_and_edit_access() {
 #[tokio::test]
 async fn live_writes_require_a_base_and_nonempty_key_but_scratch_history_still_works() {
     let (who, store, host) = setup(Arc::new(Tabs::new(chain())));
+    let host = host.with_calculations(Arc::new(Hooks { schemes: true }));
     allow(&host, &who, &store, &[FIRST], Access::Edit).await;
     let shared = handle(&list(&host, &who).await[0]);
     let scratch = store
@@ -661,7 +701,7 @@ async fn live_writes_require_a_base_and_nonempty_key_but_scratch_history_still_w
             invalid_args[field] = invalid;
             let result = invoke(&host, &who, tool, invalid_args).await;
             error(&result, ErrorKind::InvalidArguments);
-            if tool != "label_atoms" || field != "base_revision" {
+            if tool == "apply" || field != "base_revision" {
                 assert_eq!(result.value["error"]["param"], field);
             }
         }
@@ -970,9 +1010,60 @@ async fn attach_caps_requests_snapshots_and_commit_candidates() {
 }
 
 #[tokio::test]
+async fn calculate_scheme_requests_document_consent_before_running() {
+    let (who, store, host) = setup(Arc::new(Tabs::new(chain())));
+    let host = host.with_calculations(Arc::new(Hooks { schemes: true }));
+    let args = json!({"document":"scratch","base_revision":"0"});
+    error(
+        &invoke(&host, &who, "calculate_scheme", args).await,
+        ErrorKind::Rejected,
+    );
+    assert_eq!(store.consent(), Consent::Pending);
+}
+
+#[tokio::test]
+async fn path_orbitals_requires_consent_and_accepts_a_read_only_tab() {
+    let tabs = Arc::new(Tabs::new(chain()));
+    let (who, store, host) = setup(tabs.clone());
+    let host = host.with_calculations(Arc::new(Hooks { schemes: true }));
+    error(
+        &invoke(
+            &host,
+            &who,
+            "path_orbitals",
+            json!({"document":"scratch","result":null}),
+        )
+        .await,
+        ErrorKind::Rejected,
+    );
+    assert_eq!(store.consent(), Consent::Pending);
+    store.allow(&[FIRST], Access::Read);
+    let before = list(&host, &who).await;
+    let drawing = handle(&before[0]);
+    let value = ok(invoke(
+        &host,
+        &who,
+        "path_orbitals",
+        json!({"document":drawing,"result":2}),
+    )
+    .await);
+    assert_eq!(value["document"], before[0]["document"]);
+    assert_eq!(value["revision"], before[0]["revision"]);
+    assert_eq!(value["result"], 2);
+    assert_eq!(value["report"]["atoms"], chain().atoms.len());
+    assert_eq!(list(&host, &who).await, before);
+    assert_eq!(tabs.commits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn attach_calculate_uses_only_xyz_and_does_not_request_consent() {
     let (who, store, host) = setup(Arc::new(Tabs::new(chain())));
-    let host = host.with_calculations(Arc::new(Hooks));
+    let host = host.with_calculations(Arc::new(Hooks { schemes: false }));
+    let hidden = host
+        .call(call(&who, "calculate_scheme", json!({})))
+        .await
+        .unwrap_err();
+    assert_eq!(hidden.kind, ErrorKind::UnknownTool);
     let spec = host.catalog().last().unwrap();
     assert_eq!(spec.name, "calculate");
 

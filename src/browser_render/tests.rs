@@ -4,6 +4,7 @@ use crate::document::{Annotation, Point};
 fn drawing() -> Document {
     Document {
         annotations: vec![Annotation {
+            background: None,
             id: 1,
             position: Point::default(),
             text: "O₃ label".into(),
@@ -90,6 +91,7 @@ async fn publication_protocol_exports_only_the_selected_objects() {
     let mut doc = drawing();
     doc.annotations[0].text = "Selected caption".into();
     doc.annotations.push(Annotation {
+        background: None,
         id: 2,
         position: Point::new(100., 80.),
         text: "Outside the selection".into(),

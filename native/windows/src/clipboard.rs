@@ -6,10 +6,15 @@ use std::{collections::BTreeMap, io::Cursor, path::Path, time::Duration};
 use windows::{
     Win32::{
         Foundation::*,
-        System::{DataExchange::*, Memory::*, Ole::CF_HDROP},
+        Graphics::Gdi::{GetEnhMetaFileBits, HENHMETAFILE, SetEnhMetaFileBits},
+        System::{
+            DataExchange::*,
+            Memory::*,
+            Ole::{CF_ENHMETAFILE, CF_HDROP},
+        },
         UI::Shell::DROPFILES,
     },
-    core::PCWSTR,
+    core::{Owned, PCWSTR},
 };
 
 #[path = "../../../src/clipboard/priority.rs"]
@@ -20,6 +25,7 @@ const UNICODE: u32 = 13;
 const DIB: u32 = 8;
 const DIB_V5: u32 = 17;
 const HDROP: u32 = CF_HDROP.0 as u32;
+const EMF: u32 = CF_ENHMETAFILE.0 as u32;
 const CDX_KINDS: &[&str] = &[
     "com.revvity.chemdraw.cdx-clipboard",
     "com.perkinelmer.chemdraw.cdx-clipboard",
@@ -150,6 +156,22 @@ impl Drop for Memory {
 }
 
 fn read(id: u32) -> Result<Vec<u8>> {
+    if id == EMF {
+        // SAFETY: CF_ENHMETAFILE is a borrowed GDI handle, never an HGLOBAL.
+        // Copy its bounded records without playing or deleting the metafile.
+        unsafe {
+            let handle = HENHMETAFILE(GetClipboardData(id)?.0);
+            let size = GetEnhMetaFileBits(handle, None);
+            if size == 0 || size as usize > reshiki_metafile::MAX_BYTES {
+                return Err(anyhow::anyhow!("Clipboard EMF is empty or exceeds 16 MB"));
+            }
+            let mut bytes = vec![0; size as usize];
+            if GetEnhMetaFileBits(handle, Some(&mut bytes)) != size {
+                return Err(anyhow::anyhow!("Incomplete clipboard EMF"));
+            }
+            return Ok(bytes);
+        }
+    }
     // SAFETY: called only while Open owns the clipboard. GlobalSize bounds the
     // slice, which is copied before unlocking; the clipboard retains ownership.
     unsafe {
@@ -366,7 +388,14 @@ fn prepare_formats(
                 Err(_) => {}
             }
         }
-        let (id, bytes) = if rep.kind == "dev.reshiki.file-path" {
+        let (id, bytes) = if rep.kind == "image/emf" {
+            // OLE carries its own vector preview. Never offer a second
+            // standalone picture in preference to the embedded object.
+            if embedded {
+                continue;
+            }
+            (EMF, bytes)
+        } else if rep.kind == "dev.reshiki.file-path" {
             (HDROP, file_drop(&bytes)?)
         } else if rep.kind == "public.utf8-plain-text" {
             (
@@ -399,10 +428,22 @@ fn prepare_formats(
 }
 fn write(representations: Vec<Representation>, embedded: bool) -> Result<()> {
     let embedded = embedded && super::ole::enabled();
-    let formats = prepare_formats(representations, embedded)?;
+    let mut formats = prepare_formats(representations, embedded)?;
     if embedded {
         return super::ole::copy(formats);
     }
+    let metafile = if let Some(bytes) = formats.remove(&EMF) {
+        reshiki_metafile::validate(&bytes).map_err(anyhow::Error::msg)?;
+        // SAFETY: GDI copies the validated bytes. Owned calls DeleteEnhMetaFile
+        // on any failure before Windows accepts ownership of the new handle.
+        let handle = unsafe { Owned::new(SetEnhMetaFileBits(&bytes)) };
+        if handle.is_invalid() {
+            return Err(anyhow::anyhow!("Could not prepare the clipboard EMF"));
+        }
+        Some(handle)
+    } else {
+        None
+    };
     let allocated: Result<Vec<_>> = formats
         .into_iter()
         .map(|(id, bytes)| Ok((id, Memory::new(&bytes)?)))
@@ -414,6 +455,10 @@ fn write(representations: Vec<Representation>, embedded: bool) -> Result<()> {
     // after each successful SetClipboardData; RAII frees untransferred buffers.
     unsafe {
         EmptyClipboard()?;
+        if let Some(handle) = metafile {
+            SetClipboardData(EMF, HANDLE((*handle).0))?;
+            std::mem::forget(handle);
+        }
         for (id, memory) in allocated {
             SetClipboardData(id, HANDLE(memory.0.0))?;
             std::mem::forget(memory);
@@ -435,6 +480,8 @@ fn registered_formats(kind: &str) -> Vec<&str> {
             "public.jpeg" => &["JFIF", "JPEG", "image/jpeg"],
             "org.webmproject.webp" | "public.webp" => &["WebP", "image/webp"],
             "com.adobe.pdf" => &["PDF", "Portable Document Format", "application/pdf"],
+            "com.microsoft.Art--GVML-ClipFormat" => &["Art::GVML ClipFormat"],
+            "image/emf" => &["image/x-emf"],
             "public.svg-image" => &["image/svg+xml"],
             "public.utf8-plain-text" => return vec![],
             _ => &[],
@@ -467,6 +514,8 @@ fn native_sources(kind: &str) -> Vec<&str> {
     let mut sources = registered_formats(kind);
     if kind == "public.png" {
         sources.extend(["CF_DIBV5", "CF_DIB"]);
+    } else if kind == "image/emf" {
+        sources.insert(0, "CF_ENHMETAFILE");
     }
     sources
 }
@@ -476,6 +525,7 @@ fn source_id(source: &str) -> Result<u32> {
         "CF_UNICODETEXT" => Ok(UNICODE),
         "CF_DIBV5" => Ok(DIB_V5),
         "CF_DIB" => Ok(DIB),
+        "CF_ENHMETAFILE" => Ok(EMF),
         _ => format(source),
     }
 }

@@ -24,6 +24,8 @@ fn conformers_match_the_desktop_export() {
     // Capture the desktop's Calculate → Conformers Run action and XYZ export
     // on Apple silicon. Set diversity to Normal (the CLI default) and use UFF
     // for 2-butanol. Leave the other desktop settings at their defaults.
+    // A new embedder can change the orientation and atom order of equivalent
+    // ligands. Recapture from the desktop and verify CLI parity after upgrades.
     let fixtures = [
         (
             "CCCCC",
@@ -54,23 +56,29 @@ fn conformers_match_the_desktop_export() {
         let (actual_frames, expected_frames) = (read(&xyz), read(expected));
         let actual = &actual_frames.jobs[0].steps;
         let expected = &expected_frames.jobs[0].steps;
-        assert_eq!(expected.len(), frames);
-        assert_eq!(actual.len(), expected.len());
-        for (actual, expected) in actual.iter().zip(expected) {
-            assert_eq!(actual.frame.numbers, expected.frame.numbers);
-            for (actual, expected) in actual
+        assert_eq!(expected.len(), frames, "{smiles} desktop frames");
+        assert_eq!(actual.len(), expected.len(), "{smiles} CLI frames");
+        for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+            let frame = index + 1;
+            assert_eq!(
+                actual.frame.numbers, expected.frame.numbers,
+                "{smiles} frame {frame}"
+            );
+            for (component, (actual, expected)) in actual
                 .frame
                 .positions_angstrom
                 .iter()
                 .flatten()
                 .zip(expected.frame.positions_angstrom.iter().flatten())
+                .enumerate()
             {
                 assert!(
                     (actual - expected).abs() < 1e-4,
-                    "coordinate {actual} differs from {expected}"
+                    "{smiles} frame {frame}, atom {}: coordinate {actual} differs from {expected}",
+                    component / 3 + 1
                 );
             }
-            assert_eq!(actual.label, expected.label);
+            assert_eq!(actual.label, expected.label, "{smiles} frame {frame}");
         }
     }
 }

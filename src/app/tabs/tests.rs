@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::inspector;
+use crate::branding::NAME;
 use reshiki::document::{Document, Point};
 use reshiki::engine::Response;
 
@@ -959,16 +960,16 @@ fn tab_shortcuts_route_before_fields_and_do_not_collide() {
 fn unsaved_counts_every_tab_and_the_title_marks_the_front() {
     let mut app = ready();
     assert!(!app.unsaved());
-    assert_eq!(app.title(), "Untitled — ReShiki");
+    assert_eq!(app.title(), format!("Untitled — {NAME}"));
     edit(&mut app, "N");
     let first = app.tab.id;
     assert!(app.unsaved());
-    assert_eq!(app.title(), "Untitled • — ReShiki");
+    assert_eq!(app.title(), format!("Untitled • — {NAME}"));
     // The unsaved tab behind the front still counts; the title is the front's.
     let _ = app.update(Message::New);
     app.tab.path = Some("saved.rsk".into());
     assert!(app.unsaved());
-    assert_eq!(app.title(), "saved.rsk — ReShiki");
+    assert_eq!(app.title(), format!("saved.rsk — {NAME}"));
     let _ = app.update(Message::Tabs(Action::Close(Some(first))));
     let _ = app.update(Message::Discard);
     assert!(!app.unsaved(), "No tab has unsaved changes left");
@@ -978,16 +979,16 @@ fn unsaved_counts_every_tab_and_the_title_marks_the_front() {
 fn window_titles_mark_unsaved_changes() {
     assert_eq!(
         crate::app::window_title("Caffeine.rsk", None, false),
-        "Caffeine.rsk — ReShiki"
+        format!("Caffeine.rsk — {NAME}")
     );
     assert_eq!(
         crate::app::window_title("Caffeine.rsk", None, true),
-        "Caffeine.rsk • — ReShiki"
+        format!("Caffeine.rsk • — {NAME}")
     );
     // A GitHub drawing names its repository.
     assert_eq!(
         crate::app::window_title("ring.rsk", Some("lab-notes".into()), false),
-        "ring.rsk — lab-notes — ReShiki"
+        format!("ring.rsk — lab-notes — {NAME}")
     );
 }
 

@@ -19,6 +19,12 @@ mod charge_placement;
 pub(crate) mod depth_field;
 pub(crate) mod graph;
 mod group_labels;
+pub(crate) mod haptic;
+pub use haptic::{
+    PiContact, complete_ring_lines, contact_starts, grouped_contacts, grouped_cp_rings, label_view,
+    pi_contacts, restyle_ring_contact, ring_contacts, ring_line_atoms,
+};
+pub(crate) use haptic::{keep_released_rings, painted_rings};
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
 pub use model_preview::{
@@ -238,6 +244,32 @@ pub struct SurfaceGroup {
     pub fills: Vec<SurfaceFill>,
     pub strokes: Vec<SurfaceStroke>,
 }
+impl SurfaceGroup {
+    /// At most 0.000061 drawing units of adjustment, below the curve fitting
+    /// tolerance. Keep the low bits stable when a cached path moves between
+    /// regions with different floating-point precision.
+    pub(crate) fn align_to_grid(&mut self, origin: Point) {
+        let snap = |v: f32| (v * 8192.).round_ties_even() / 8192.;
+        self.map_points(|p| Point::new(snap(p.x - origin.x), snap(p.y - origin.y)));
+    }
+
+    pub(crate) fn map_points(&mut self, f: impl Fn(Point) -> Point + Copy) {
+        let map = |path: &mut [crate::graphics::PathCommand]| {
+            for command in path {
+                *command = command.map(f);
+            }
+        };
+        for fill in &mut self.fills {
+            map(&mut fill.region);
+            for (path, _) in &mut fill.tones {
+                map(path);
+            }
+        }
+        for stroke in &mut self.strokes {
+            map(&mut stroke.paths);
+        }
+    }
+}
 /// A surface phase's nonzero-filled region and nested shading tones. Each
 /// tone is clipped to `region`, so its fitted curve cannot spill past it.
 #[derive(Debug, Clone, PartialEq)]
@@ -245,12 +277,18 @@ pub struct SurfaceFill {
     pub region: Vec<crate::graphics::PathCommand>,
     pub color: [u8; 3],
     pub tones: Vec<(Vec<crate::graphics::PathCommand>, [u8; 3])>,
+    /// Orbital lobe sign (`Some(true)` = `+`, `Some(false)` = `−`), or `None`
+    /// for non-phase surfaces such as mapped ESP or legacy RSF2 snapshots.
+    pub phase: Option<bool>,
 }
 /// Surface mesh lines or silhouette runs with an exact stroke paint.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceStroke {
     pub paths: Vec<crate::graphics::PathCommand>,
     pub outline: Outline,
+    /// Orbital lobe sign for mesh lines (`Some(true)` = `+`, `Some(false)` = `−`),
+    /// or `None` for silhouette rims and legacy RSF2 snapshots.
+    pub phase: Option<bool>,
 }
 fn visible(a: &Atom, doc: &Document) -> bool {
     crate::atom_labels::visible(a, doc)
@@ -308,7 +346,11 @@ pub fn atom_label_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)> {
 /// Ink extents for persistent label backgrounds, excluding font line padding.
 /// Pass a document prepared with [`Document::abbreviation_render_copy`].
 pub fn atom_label_ink_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)> {
-    label_ink_boxes(&atom_label(a, doc))
+    ink_bounds(&atom_label(a, doc))
+}
+
+fn ink_bounds(runs: &[Primitive]) -> Option<(Point, Point)> {
+    label_ink_boxes(runs)
         .into_iter()
         .reduce(|(lo, hi), (a, b)| {
             (
@@ -324,17 +366,18 @@ pub fn atom_label_ink_bounds(a: &Atom, doc: &Document) -> Option<(Point, Point)>
 pub fn participant_label_ink_boxes(doc: &Document, atoms: &[u64]) -> Vec<(Point, Point)> {
     let drawn = doc.abbreviation_render_copy();
     let doc = drawn.as_ref();
-    let isotopes = HydrogenIsotopeLabels::new(doc);
+    let grouped = haptic::label_view(doc);
+    let isotopes = HydrogenIsotopeLabels::new(&grouped);
     let mut ink: Vec<_> = atoms
         .iter()
-        .filter_map(|id| doc.atom(*id))
+        .filter_map(|id| grouped.atom(*id))
         .flat_map(|atom| {
-            label_ink_boxes(&atom_label_shown(atom, doc, &isotopes, || {
-                visible(atom, doc)
+            label_ink_boxes(&atom_label_shown(atom, &grouped, &isotopes, || {
+                visible(atom, &grouped)
             }))
         })
         .collect();
-    ink.extend(participant_indicator_ink_boxes(doc, atoms));
+    ink.extend(participant_indicator_ink_boxes(&grouped, atoms));
     ink
 }
 
@@ -370,12 +413,14 @@ pub fn atom_label_hit_where(
     allowed: impl Fn(u64) -> bool,
 ) -> Option<u64> {
     let drawn = doc.abbreviation_render_copy();
-    let doc = drawn.as_ref();
+    let grouped = haptic::label_view(&drawn);
+    let doc = grouped.as_ref();
     let reach = LabelReach::new(doc);
     let isotopes = HydrogenIsotopeLabels::new(doc);
     let cells = table::Layout::new(doc);
     let mut best: Option<(bool, f32, u64)> = None;
-    for atom in doc.atoms.iter().rev() {
+    // The view appends ring centres, which are not atoms of the drawing.
+    for atom in doc.atoms.iter().take(drawn.atoms.len()).rev() {
         // Laying out a label is costly, so skip atoms it cannot reach from.
         let limit = reach.of(atom).map_or(f32::INFINITY, |reach| reach + radius);
         if (atom.position.x - point.x).abs() > limit
@@ -609,8 +654,76 @@ fn label_ink_shapes(runs: &[Primitive]) -> Vec<((Point, Point), f32)> {
 }
 
 fn atom_label(a: &Atom, doc: &Document) -> Vec<Primitive> {
-    atom_label_shown(a, doc, &HydrogenIsotopeLabels::new(doc), || visible(a, doc))
+    // Grouping can make a donor terminal. For this early rejection only,
+    // ignore outgoing dative bonds in terminal mode. The label view below
+    // still counts any contacts that are drawn individually.
+    let may_show = || {
+        crate::atom_labels::visible_with_degree(a, doc, || {
+            let terminal = a.display.carbons.unwrap_or(doc.atom_labels.carbons)
+                == crate::atom_labels::Carbons::Terminal;
+            doc.bonds
+                .iter()
+                .filter(|b| b.b == a.id || b.a == a.id && !(terminal && b.is_dative()))
+                .take(2)
+                .count()
+        })
+    };
+    if a.charge == 0 && doc.abbreviation(a.id).is_none() && !may_show() {
+        return vec![];
+    }
+    LabelInk::new(&haptic::label_view(doc)).runs(a)
 }
+
+/// Measures many labels of one [`label_view`], finding its rings only once.
+pub struct LabelInk<'d> {
+    view: &'d Document,
+    isotopes: HydrogenIsotopeLabels<'d>,
+}
+
+impl<'d> LabelInk<'d> {
+    pub fn new(view: &'d Document) -> Self {
+        Self {
+            view,
+            isotopes: HydrogenIsotopeLabels::new(view),
+        }
+    }
+
+    pub(crate) fn view(&self) -> &'d Document {
+        self.view
+    }
+
+    fn runs(&self, a: &Atom) -> Vec<Primitive> {
+        // The caller's copy of the atom may predate the view.
+        let mut shown = std::borrow::Cow::Borrowed(a);
+        if a.charge != 0
+            && !a.display.center_charge_in_ring
+            && self
+                .view
+                .atom(a.id)
+                .is_some_and(|atom| atom.display.center_charge_in_ring)
+        {
+            shown.to_mut().display.center_charge_in_ring = true;
+        }
+        let a = shown.as_ref();
+        atom_label_shown(a, self.view, &self.isotopes, || visible(a, self.view))
+    }
+
+    /// [`atom_label_bounds`]
+    pub fn bounds(&self, a: &Atom) -> Option<(Point, Point)> {
+        text_bounds(&self.runs(a))
+    }
+
+    /// [`atom_label_ink_bounds`]
+    pub fn ink_bounds(&self, a: &Atom) -> Option<(Point, Point)> {
+        ink_bounds(&self.runs(a))
+    }
+
+    /// [`atom_label_ink_boxes`]
+    pub fn ink_boxes(&self, a: &Atom) -> Vec<(Point, Point)> {
+        label_ink_boxes(&self.runs(a))
+    }
+}
+
 fn atom_label_shown(
     a: &Atom,
     doc: &Document,
@@ -812,7 +925,7 @@ fn label_runs(
         };
         (width(range.start) + width(range.end)) / 2.
     });
-    let origin = a.position.offset(
+    let mut origin = a.position.offset(
         -anchor_x,
         -crate::style::label_vertical_center(
             if layout.is_some() { &normal } else { label },
@@ -820,6 +933,27 @@ fn label_runs(
             &style,
         ),
     );
+    // A short projected X–H bond can disappear under its two labels.
+    // Let a terminal H sit toward the outside of the bond. Keep the
+    // drawing site, its depth and the attached 3D frame unchanged.
+    if a.element == "H"
+        && internal_group.is_none()
+        && let &[parent] =
+            crate::atom_labels::visible_neighbors(a, doc, isotopes.graph()).as_slice()
+        && projected_hydrogen(a, parent)
+    {
+        let style = &doc.drawing_style;
+        let length = parent.position.distance(a.position);
+        let labels = if isotopes.shown(parent) { 2. } else { 1. };
+        let needed = labels * (0.45 * size + style.line_width()) + 5. * style.line_width();
+        if length > 0. && length < needed {
+            let step = (needed - length).min(size * 0.5) / length;
+            origin = origin.offset(
+                (a.position.x - parent.position.x) * step,
+                (a.position.y - parent.position.y) * step,
+            );
+        }
+    }
     let runs = if show_element {
         if let Some(layout) = layout {
             layout
@@ -882,7 +1016,7 @@ fn label_runs(
         push_radicals(a, frame, &mut cursor);
     }
     let charge_start = cursor.runs.len();
-    if !crate::aromatic::charge_is_centered(doc, a) {
+    if !isotopes.charge_is_centered(a) {
         push_charge(a, frame, &mut cursor);
     }
     let automatic_charge = cursor.runs.len() > charge_start;
@@ -1277,11 +1411,17 @@ fn nearby_label_ink(
             Some(graph) => graph.near(a.position, size * 5.),
             None => doc.atoms.iter().collect(),
         };
-        others
+        // Only the nested, automatic runs are independent of the atom
+        // asking for space. Keep normal and charge-free runs separate.
+        // measuring() stops nested searches before they borrow this cache.
+        let mut cache = isotopes.nearby_ink.borrow_mut();
+        let mut boxes = Vec::new();
+        for other in others
             .into_iter()
             .filter(|other| other.id != a.id && nearby(a, other, size))
             .filter(|other| isotopes.atom_visible(other.id))
-            .flat_map(|other| {
+        {
+            let ink = cache.entry(other.id).or_insert_with(|| {
                 label_ink_boxes(&label_runs(
                     other,
                     doc,
@@ -1289,8 +1429,10 @@ fn nearby_label_ink(
                     isotopes,
                     || isotopes.shown(other),
                 ))
-            })
-            .collect()
+            });
+            boxes.extend_from_slice(ink);
+        }
+        boxes
     })
 }
 
@@ -1572,6 +1714,42 @@ pub fn selections_bounds(doc: &Document, selections: &[Vec<u64>]) -> Vec<Option<
     selections_bounds_in_axes(doc, selections, None)
 }
 
+// A scene pass can measure many disjoint groups, but assigns a visible 3D
+// frame to only one owner. Measure shared frames and overlapping links singly.
+pub(crate) fn caption_bounds(doc: &Document, groups: &[Vec<u64>]) -> Vec<Option<(Point, Point)>> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    if groups.len() == 1 {
+        return selections_bounds(doc, groups);
+    }
+    let mut owner = std::collections::HashMap::new();
+    let overlap = groups
+        .iter()
+        .enumerate()
+        .any(|(i, ids)| ids.iter().any(|&id| owner.insert(id, i).is_some()));
+    let shared = doc.models.iter().any(|model| {
+        if model.display == crate::models3d::Display::TwoD {
+            return false;
+        }
+        let mut groups = model
+            .linked_ids(doc)
+            .into_iter()
+            .filter_map(|id| owner.get(&id));
+        groups
+            .next()
+            .is_some_and(|first| groups.any(|group| group != first))
+    });
+    if overlap || shared {
+        groups
+            .iter()
+            .map(|ids| selection_bounds(doc, ids))
+            .collect()
+    } else {
+        selections_bounds(doc, groups)
+    }
+}
+
 /// Visible selected ink, with 3D model frames measured separately by the caller.
 pub fn selections_ink_bounds(
     doc: &Document,
@@ -1708,8 +1886,10 @@ fn selections_bounds_with_indicators(
             }
         }
     };
+    let hidden = crate::models3d::hidden_atom_ids(doc);
+    let grouped = haptic::label_view(doc);
     if indicators {
-        for label in crate::atom_labels::indicators_with_geometry(doc, doc) {
+        for label in crate::atom_labels::indicators_with_geometry(&grouped, &grouped) {
             let id = match label.owner {
                 Owner::Number(id)
                 | Owner::Mapping(id)
@@ -1718,7 +1898,7 @@ fn selections_bounds_with_indicators(
                 Owner::BondStereo(a, b) if owners.get(&a) == owners.get(&b) => a,
                 Owner::BondStereo(..) => continue,
             };
-            if crate::models3d::hides(doc, id) {
+            if hidden.contains(&id) {
                 continue;
             }
             let corner = label.origin.offset(label.width, label.height);
@@ -1798,13 +1978,14 @@ fn selections_bounds_with_indicators(
             }
         }
     }
-    let graph = graph::Graph::new(doc);
-    let isotopes = HydrogenIsotopeLabels::indexed(doc, &graph);
-    for atom in doc.atoms.iter().filter(|a| {
-        owners.contains_key(&a.id) && graph.atom_visible(a.id) && !crate::models3d::hides(doc, a.id)
+    let labels = LabelInk::new(&grouped);
+    let graph = graph::Graph::new(&grouped);
+    let isotopes = HydrogenIsotopeLabels::indexed(&grouped, &graph);
+    for atom in grouped.atoms.iter().filter(|a| {
+        owners.contains_key(&a.id) && graph.atom_visible(a.id) && !hidden.contains(&a.id)
     }) {
         grow(atom.id, &mut std::iter::once(atom.position));
-        for part in crate::scientific::document_mark_parts(atom, doc) {
+        for part in crate::scientific::document_mark_parts(atom, &grouped) {
             grow(
                 atom.id,
                 &mut part
@@ -1813,12 +1994,12 @@ fn selections_bounds_with_indicators(
                     .flat_map(crate::graphics::PathCommand::iter_points),
             );
         }
-        if let Some((lo, hi)) = text_bounds(&atom_label_shown(atom, doc, &isotopes, || {
+        if let Some((lo, hi)) = text_bounds(&atom_label_shown(atom, &grouped, &isotopes, || {
             graph.visible(atom)
         })) {
             grow(atom.id, &mut [lo, hi].into_iter());
         }
-        if let Some((lo, hi)) = crate::highlights::atom_bounds(doc, atom) {
+        if let Some((lo, hi)) = crate::highlights::atom_bounds(&labels, atom) {
             grow(atom.id, &mut [lo, hi].into_iter());
         }
     }
@@ -1874,6 +2055,32 @@ fn selections_bounds_with_indicators(
     bounds
 }
 
+// Coordination diagrams score their own metal–hydride clearances.
+fn projected_hydrogen(h: &Atom, parent: &Atom) -> bool {
+    h.element == "H"
+        && h.isotope == 0
+        && h.charge == 0
+        && h.depth != parent.depth
+        && parent.element != "H"
+        && !crate::joining::coordination_metal_element(&parent.element)
+}
+
+// A foreshortened bond to a terminal hydrogen has little room between
+// the two glyphs. Keep the same margin for paint and picking.
+fn bond_margin(a: &Atom, b: &Atom, faces: &FaceIndex<'_>) -> f32 {
+    let style = &faces.doc().drawing_style;
+    let margin = style.world(style.margin_width_pt);
+    let terminal =
+        |h: &Atom, parent: &Atom| projected_hydrogen(h, parent) && faces.graph().degree(h.id) == 1;
+    if (terminal(a, b) || terminal(b, a))
+        && a.position.distance(b.position) < style.font_size() * 1.35
+    {
+        margin.min(style.line_width())
+    } else {
+        margin
+    }
+}
+
 /// Visible backbone span, with the same label ink and margin as bond rendering.
 /// Used by drawing-target picking so hidden label-covered extensions cannot
 /// create an initial mechanism-arrow attachment. The document and bond must
@@ -1896,7 +2103,7 @@ pub(crate) fn bond_segment_with_faces(
         return None;
     }
     let (a, b) = doc.atom(bond.a).zip(doc.atom(bond.b))?;
-    let margin = doc.drawing_style.world(doc.drawing_style.margin_width_pt);
+    let margin = bond_margin(a, b, faces);
     let mut a_boxes = bond_label_boxes(faces, a, opacity);
     let mut b_boxes = bond_label_boxes(faces, b, opacity);
     let mut span = trimmed_span(a.position, b.position, &a_boxes, &b_boxes, margin)?;
@@ -2090,7 +2297,9 @@ fn recover_rounded_span(
 }
 
 fn rounded_connector(bond: &Bond) -> bool {
-    bond.order == 1 && bond.display == "plain" && !bond.projection
+    !bond.projection
+        && (bond.order == 1 && bond.display == "plain"
+            || bond.is_dative() && bond.display == "solid")
 }
 
 fn rounded_label_end(
@@ -2147,6 +2356,30 @@ fn rounded_label_end(
         }
     }
     origin.offset(ux * far, uy * far)
+}
+
+/// Length remaining after clearing both labels. Layout can reuse the
+/// measured ink across candidates without building a full paint scene.
+/// This precedes any shortened margins used to rescue very short bonds.
+pub fn label_free_span(
+    doc: &Document,
+    a: &Atom,
+    b: &Atom,
+    start: &[(Point, Point)],
+    end: &[(Point, Point)],
+) -> f32 {
+    let start = if start.is_empty() || label_trims_bonds(a, doc, None) {
+        start
+    } else {
+        &[]
+    };
+    let end = if end.is_empty() || label_trims_bonds(b, doc, None) {
+        end
+    } else {
+        &[]
+    };
+    let margin = doc.drawing_style.world(doc.drawing_style.margin_width_pt);
+    trimmed_span(a.position, b.position, start, end, margin).map_or(0., |s| s.along.max(0.))
 }
 
 /// Shared trimming arithmetic. Each caller keeps its own visible-span test:
@@ -2683,6 +2916,8 @@ fn primitives_with_tables(
     #[cfg(feature = "canvas-metrics")]
     SCENE_BUILDS.update(|n| n + 1);
     let cell_text = matches!(&resolve, Resolve::SceneOn(_));
+    let (grouped, contacts) = haptic::drawing(flat);
+    let flat = grouped.as_ref();
     let inputs = BondInputs::prepare(flat, opacity, resolve);
     let doc = inputs.doc();
     let style = &doc.drawing_style;
@@ -2705,7 +2940,7 @@ fn primitives_with_tables(
     let cage = cage_bonds::CageBonds::new(flat, opacity);
     let pass = BondPass::new(&inputs);
     let cage_ink = cage.ink(&pass.faces, opacity);
-    let rings = push_ring_strokes(&mut out, doc, opacity, &cage, &cage_ink);
+    let rings = push_ring_strokes(&mut out, doc, opacity, &cage, &cage_ink, &contacts);
     let doc = pass.doc;
     let scene = BondScene {
         lines,
@@ -2778,6 +3013,7 @@ fn primitives_with_tables(
         });
         if let Some(text) = graphic.text.and_then(|t| held.get(&t)) {
             options.paint(text.id, &mut out, |out| {
+                out.extend(textbox_background(doc, text, cell_text));
                 push_annotation(out, text, cell_text)
             });
         }
@@ -3311,6 +3547,7 @@ fn push_ring_strokes(
     opacity: &crate::rear_opacity::Paint,
     cage: &cage_bonds::CageBonds,
     cage_ink: &cage_bonds::CageInk,
+    contacts: &haptic::Contacts,
 ) -> RingStrokes {
     // Ring knockouts decide crossings with a Paint of the canonical document
     // they cut: its RGB colors can split one ring arc into several pieces, so
@@ -3366,9 +3603,16 @@ fn push_ring_strokes(
             .iter()
             .map(|(_, hi)| hi.x)
             .fold(f32::NEG_INFINITY, f32::max);
+        let shift = circle
+            .atoms
+            .iter()
+            .find_map(|id| contacts.get(id))
+            .map_or_else(Point::default, |&contact| {
+                haptic::charge_offset(&circle, contact)
+            });
         let position = circle.center.offset(
-            -(left + right) * 0.5,
-            -crate::style::label_vertical_center(&text, size, &style),
+            shift.x - (left + right) * 0.5,
+            shift.y - crate::style::label_vertical_center(&text, size, &style),
         );
         let sign = Primitive::Text {
             position,
@@ -3446,7 +3690,8 @@ fn push_junctions(
                 .unwrap_or_default();
             let outline = Primitive::Polygon(points);
             let parts = if let Some(bond) = doc.bonds.get(bond_index) {
-                let rounded_cut = !gaps.is_empty() && bond.display == "plain";
+                let rounded_cut =
+                    !gaps.is_empty() && matches!(bond.display.as_str(), "plain" | "solid");
                 let cut = crate::crossings::cut_bond(outline, gaps, rounded_cut);
                 opacity.bond_parts(doc, bond, cut, rounded_cut)
             } else {
@@ -3692,7 +3937,10 @@ fn push_arrows_and_annotations(
         .filter_map(|g| g.text)
         .collect();
     for a in doc.annotations.iter().filter(|a| !front.contains(&a.id)) {
-        options.paint(a.id, out, |out| push_annotation(out, a, cell_text));
+        options.paint(a.id, out, |out| {
+            out.extend(textbox_background(doc, a, cell_text));
+            push_annotation(out, a, cell_text);
+        });
     }
 }
 pub(crate) fn push_annotation(
@@ -3725,6 +3973,97 @@ pub(crate) fn push_annotation(
             primitives: runs,
         });
     }
+}
+/// The background box of an annotation, painted before its text runs so the
+/// box lies beneath the glyphs. Empty without a background, which is every
+/// annotation saved before the field existed.
+///
+/// The box is the text's minimal bounding box — the layout box `size()` and
+/// `corners()` report, grown by the background's padding on every side —
+/// turned with the annotation about the centre the runs turn about. It is
+/// drawn exactly like a rectangle carrying the same [`GraphicStyle`](crate::graphics::GraphicStyle),
+/// so its stroke, fill, `Color::Paper`, the canvas theme, shading, shadows,
+/// gradients, opacity and rounded corner all resolve the way they do for a
+/// drawn rectangle.
+fn textbox_background(
+    doc: &Document,
+    a: &crate::document::Annotation,
+    cell_text: bool,
+) -> Vec<Primitive> {
+    let Some(background) = a.background.clone() else {
+        return vec![];
+    };
+    if background.is_plain() {
+        // A transparent box with no effects and no line of its own paints
+        // nothing, and an empty outline would draw a hairline on the canvas.
+        return vec![];
+    }
+    // Grow the same layout the runs use, so the box fits the text exactly
+    // however it is formatted or wrapped.
+    let layout = if cell_text {
+        crate::typography::cell_layout(&a.text, &a.format)
+    } else {
+        crate::typography::layout(&a.text, &a.format)
+    };
+    // The padding is stored in points like every other length; the bounds
+    // live in world units, the space `size()` and the layout share.
+    let pad = STYLE.world(background.padding_pt);
+    let (w, h) = (layout.width + 2. * pad, layout.height + 2. * pad);
+    if !(w.is_finite() && h.is_finite()) || w <= 0. || h <= 0. {
+        return vec![];
+    }
+    let pivot = a.position.offset(layout.width / 2., layout.height / 2.);
+    let origin = a.position.offset(-pad, -pad).turned(pivot, a.angle);
+    let axis_x = Point::new(w, 0.).turned(Point::default(), a.angle);
+    let axis_y = Point::new(0., h).turned(Point::default(), a.angle);
+    let mut style = background.style;
+    if let Some(gradient) = &mut style.effects.gradient
+        && gradient.from == crate::palette::Color::Paper
+    {
+        // A paper gradient start follows the canvas the text sits on, as a
+        // gradient arrow body's does.
+        gradient.from = drawn_paper(doc, a.id);
+    }
+    let shape = crate::graphics::Graphic {
+        depth: [0.; 3],
+        arc: None,
+        picture: None,
+        piece: None,
+        icon: None,
+        tlc: None,
+        mo: None,
+        energy_profile: None,
+        ir: None,
+        uv: None,
+        orbital_path: None,
+        path_animation: None,
+        id: a.id,
+        // A stored corner radius rounds the box like a rounded rectangle;
+        // a plain rectangle keeps its square corners.
+        kind: if style.corner_pt.is_some() {
+            crate::graphics::GraphicKind::RoundedRectangle
+        } else {
+            crate::graphics::GraphicKind::Rectangle
+        },
+        origin,
+        axis_x,
+        axis_y,
+        style,
+        sides: Default::default(),
+        superscript: None,
+        phase: Default::default(),
+        phase_flipped: false,
+        layer: -1,
+        path: vec![],
+        node_types: vec![],
+        heads: None,
+        panel: None,
+        leader: None,
+        cycle: None,
+        table: None,
+        text: None,
+    };
+    graphic_primitive(&&shape, doc, doc, 1, None, None)
 }
 /// Read-only state shared by every bond of the bond pass.
 #[derive(Clone, Copy)]
@@ -3880,7 +4219,7 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
     let (Some(a), Some(z)) = (faces.atom(b.a), faces.atom(b.b)) else {
         return None;
     };
-    let margin = style.world(style.margin_width_pt);
+    let margin = bond_margin(a, z, faces);
     let mut a_boxes = trim_boxes(scene, a.id, false);
     let mut z_boxes = trim_boxes(scene, z.id, false);
     let mut span = trimmed_span(a.position, z.position, &a_boxes, &z_boxes, margin)?;
@@ -3987,14 +4326,16 @@ fn push_bond(
     let mut pieces = Vec::new();
     if rail {
         match b.display.as_str() {
-            "plain" if !matches!(b.order, 2 | 7) && stroked(scene, b) => {
+            "plain" | "solid" if !matches!(b.order, 2 | 7) && stroked(scene, b) => {
                 pieces.extend(
                     stroked_outline(scene, b, start, end)
                         .into_iter()
                         .map(BondPiece::plain),
                 );
             }
-            "plain" | "bold" | "wedge" if !matches!(b.order, 2 | 7) && joins.needed(b) => {
+            "plain" | "solid" | "bold" | "wedge"
+                if !matches!(b.order, 2 | 7) && joins.needed(b) =>
+            {
                 pieces.push(BondPiece::plain(Primitive::Polygon(
                     joins.polygon(b, start, end),
                 )));
@@ -4067,7 +4408,7 @@ fn finish_bond_paint(
         out.extend(pieces.into_iter().map(|piece| piece.primitive));
         return;
     }
-    let round_cuts = !gaps.is_empty() && b.display == "plain";
+    let round_cuts = !gaps.is_empty() && matches!(b.display.as_str(), "plain" | "solid");
     for BondPiece {
         primitive,
         depth,
@@ -4426,7 +4767,7 @@ fn push_bond_rails(
 /// strokes would darken where they meet.
 fn stroked(scene: BondScene<'_, '_>, b: &Bond) -> bool {
     scene.lines
-        && b.display == "plain"
+        && matches!(b.display.as_str(), "plain" | "solid")
         && !b.is_projected_dative()
         && scene.joins.needed(b)
         && scene.opacity.opaque(b)
@@ -4441,11 +4782,10 @@ fn continues(scene: BondScene<'_, '_>, b: &Bond, id: u64) -> bool {
             .across_open_side(b, id)
             .is_some_and(|other| other.color == b.color && stroked(scene, other))
 }
-/// A plain bond's joined outline from `first` to `last` as a butt-ended
-/// line, plus the part of the outline's mitre that end leaves open where the
-/// line cannot continue into its neighbour's (a wedge, or a shortened
-/// corner). Where another color meets, the line starts past the corner and
-/// the corner stays filled.
+/// Keep the plain line editable. Fill the round tip at a free end or
+/// the part of a mitre left open where the line cannot continue into
+/// its neighbour (a wedge or a shortened corner). Where another color
+/// meets, the line starts past the corner and the corner stays filled.
 fn stroked_outline(
     scene: BondScene<'_, '_>,
     b: &Bond,
@@ -4680,8 +5020,52 @@ fn polyline_outline(points: &[Point], closed: bool, width: f32) -> Vec<Point> {
     }
     out
 }
+// Accumulate the extents while visiting the ink. Keeping every point
+// temporarily is especially costly for projected surfaces and plots.
+#[derive(Default)]
+struct InkBounds(Option<(Point, Point)>);
+
+impl InkBounds {
+    fn extend<P: std::borrow::Borrow<Point>>(&mut self, points: impl IntoIterator<Item = P>) {
+        for point in points {
+            let p = *point.borrow();
+            let (lo, hi) = self.0.get_or_insert((p, p));
+            lo.x = lo.x.min(p.x);
+            lo.y = lo.y.min(p.y);
+            hi.x = hi.x.max(p.x);
+            hi.y = hi.y.max(p.y);
+        }
+    }
+
+    fn add_path(&mut self, commands: &[crate::graphics::PathCommand], radius: f32) {
+        for p in commands
+            .iter()
+            .flat_map(crate::graphics::PathCommand::iter_points)
+        {
+            self.extend([p.offset(-radius, -radius), p.offset(radius, radius)]);
+        }
+    }
+
+    fn padded(self) -> (Point, Point) {
+        let Some((lo, hi)) = self.0 else {
+            return (Point::default(), Point::new(100., 100.));
+        };
+        let pad = STYLE.world(4.);
+        (lo.offset(-pad, -pad), hi.offset(pad, pad))
+    }
+}
+
+pub(crate) fn path_bounds(
+    commands: &[crate::graphics::PathCommand],
+    radius: f32,
+) -> (Point, Point) {
+    let mut points = InkBounds::default();
+    points.add_path(commands, radius);
+    points.padded()
+}
+
 pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
-    let mut points = vec![];
+    let mut points = InkBounds::default();
     for p in drawing {
         match p {
             Primitive::Clip { corners, .. } => points.extend(corners),
@@ -4717,13 +5101,7 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
             Primitive::Path {
                 commands, style, ..
             } => {
-                let pad = style.width() * 0.5;
-                for p in commands
-                    .iter()
-                    .flat_map(crate::graphics::PathCommand::iter_points)
-                {
-                    points.extend([p.offset(-pad, -pad), p.offset(pad, pad)]);
-                }
+                points.add_path(commands, style.width() * 0.5);
             }
             Primitive::Line(a, b, _) => points.extend([*a, *b]),
             Primitive::Polyline {
@@ -4825,13 +5203,7 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
                 blur,
                 ..
             } => {
-                let r = glow_reach(*spread, *blur);
-                for p in commands
-                    .iter()
-                    .flat_map(crate::graphics::PathCommand::iter_points)
-                {
-                    points.extend([p.offset(-r, -r), p.offset(r, r)]);
-                }
+                points.add_path(commands, glow_reach(*spread, *blur));
             }
             Primitive::Text {
                 position,
@@ -4850,17 +5222,7 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
             }
         }
     }
-    let Some(first) = points.first().copied() else {
-        return (Point::default(), Point::new(100.0, 100.0));
-    };
-    let (lo, hi) = points.into_iter().fold((first, first), |(lo, hi), p| {
-        (
-            Point::new(lo.x.min(p.x), lo.y.min(p.y)),
-            Point::new(hi.x.max(p.x), hi.y.max(p.y)),
-        )
-    });
-    let pad = STYLE.world(4.0);
-    (lo.offset(-pad, -pad), hi.offset(pad, pad))
+    points.padded()
 }
 /// The themed drawing with a transparent surround, for compositing and geometry checks.
 pub fn svg(doc: &Document) -> String {
@@ -4868,7 +5230,17 @@ pub fn svg(doc: &Document) -> String {
 }
 /// [`svg_on`] from the [`primitives`] of `doc` when they are already made.
 pub fn svg_of(doc: &Document, drawing: Vec<Primitive>, paper: Option<[u8; 3]>) -> String {
-    svg::render_svg(doc, drawing, paper)
+    svg::render_svg(doc, drawing, paper, None)
+}
+/// Center this scene, with its usual margins, inside a fixed physical frame.
+/// The two dimensions are positive point sizes.
+pub fn svg_in_frame(
+    doc: &Document,
+    drawing: Vec<Primitive>,
+    paper: Option<[u8; 3]>,
+    frame_pt: [f32; 2],
+) -> String {
+    svg::render_svg(doc, drawing, paper, Some(frame_pt))
 }
 /// Part of a scene alone over `lo..hi`, for rasterizing it the way figure
 /// export does: the canvas paints 3D models this way.
@@ -4885,6 +5257,17 @@ pub fn svg_part_on(
     paper: Option<[u8; 3]>,
 ) -> String {
     svg::render_part_on(drawing.to_vec(), lo, hi, theme, paper)
+}
+/// Like [`svg_part_on`], preserving exact floating-point coordinates for
+/// surface paths when rasterizing canvas tiles.
+pub fn svg_raster_part_on(
+    drawing: &[Primitive],
+    lo: Point,
+    hi: Point,
+    theme: crate::canvas_theme::CanvasTheme,
+    paper: Option<[u8; 3]>,
+) -> String {
+    svg::render_raster_part_on(drawing.to_vec(), lo, hi, theme, paper)
 }
 /// A figure carries the canvas background when exported or copied.
 pub fn svg_with_background(doc: &Document) -> String {
@@ -4984,3 +5367,5 @@ mod round_label_trim_tests;
 mod stroked_bond_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod textbox_background_tests;

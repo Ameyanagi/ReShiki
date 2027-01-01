@@ -26,6 +26,7 @@ fn caption(doc: &mut Document, text: &str, center: Point, format: &TextFormat) {
     crate::typography::normalize_subscript_digits(&mut text, &mut format);
     let size = crate::typography::layout(&text, &format);
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: doc.next_id(),
         position: center.offset(-size.width / 2., 0.),
@@ -102,8 +103,13 @@ async fn prepare(
     if coefficient > 99 {
         return Err("Reaction coefficients must be at most 99".into());
     }
+    let mut request = Request::import_smiles(smiles);
+    request.drawing_options = Some(crate::chemistry::document::DrawingOptions {
+        dative_arrows: settings.dative_arrows,
+        ..Default::default()
+    });
     let mut doc = engine
-        .execute(Request::import_smiles(smiles))
+        .execute(request)
         .await?
         .document
         .ok_or("The chemistry engine returned no molecule")?;

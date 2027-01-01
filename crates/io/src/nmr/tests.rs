@@ -31,6 +31,29 @@ fn ethyl_acetate() -> Document {
     .unwrap()
 }
 #[test]
+fn worker_preserves_selected_sites_and_prediction_values() {
+    let mut doc = ethanol();
+    let selected = doc.atoms[1].id;
+    doc.add_atom("O", Point::new(300., 0.));
+    let request = prepare(&doc, &[selected]).unwrap();
+    for nucleus in [Nucleus::H1, Nucleus::C13] {
+        let bytes = serde_json::to_vec(&(&request, nucleus)).unwrap();
+        let reply = browser_respond(&bytes).unwrap();
+        let report: Result<Report, String> = serde_json::from_slice(&reply).unwrap();
+        let expected = predict(&request, nucleus).unwrap();
+        assert_eq!(
+            serde_json::to_value(report.unwrap()).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+    assert!(
+        browser_respond(b"{}")
+            .unwrap_err()
+            .contains("Invalid NMR request")
+    );
+}
+
+#[test]
 fn complete_component_and_collapsed_groups_retain_drawing_atom_links() {
     let mut doc = ethanol();
     let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
@@ -398,11 +421,10 @@ fn report_helpers_handle_reports_without_statistics() {
 }
 
 #[test]
-fn the_embedded_index_is_the_source_at_under_60_percent_of_its_size() {
+fn the_embedded_index_is_the_source_at_under_45_percent_of_its_size() {
     let source = include_bytes!("../../../../data/nmr/index.tsv");
-    let embedded = miniz_oxide::inflate::decompress_to_vec(BUNDLED_TSV).unwrap();
-    assert!(embedded == source);
-    assert!(BUNDLED_TSV.len() * 10 < source.len() * 6);
+    assert!(bundled_tsv().unwrap().as_bytes() == source);
+    assert!((BUNDLED_KEYS.len() + BUNDLED_ROWS.len()) * 100 < source.len() * 45);
 }
 
 /// Check the reported digits against expected rows and the metadata against the archived exports.

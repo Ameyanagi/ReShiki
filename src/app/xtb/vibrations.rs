@@ -112,6 +112,7 @@ pub(crate) struct State {
     pub pressure: String,
     spectrum: RefCell<Option<(view::SpectrumKey, Arc<view::SpectrumData>)>>,
     motion: RefCell<Vec<MotionNames>>,
+    rows: RefCell<Option<mode_list::Rows>>,
     animation: Option<Animation>,
     /// Normal modes recomputed for results the file kept light.
     modes: Vec<(Weak<CalcResult>, Arc<Vec<f64>>)>,
@@ -145,6 +146,7 @@ impl Default for State {
             pressure: "1".into(),
             spectrum: RefCell::new(None),
             motion: RefCell::new(Vec::new()),
+            rows: RefCell::new(None),
             animation: None,
             modes: Vec::new(),
             recompute: None,
@@ -491,8 +493,7 @@ impl App {
             arrows: settings.arrows,
             revision: (self.tab.file_epoch, self.tab.revision),
         };
-        let mode = vector(self.xtb_modes(result)?, shown.frame, key.mode)?;
-        let animation = self.xtb_mode_frames(&shown, mode, key, 0.)?;
+        let animation = self.xtb_mode_frames(&shown, key, 0., None)?;
         let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
         let name = reshiki::molecule_names::label(&self.tab.doc, &atoms)
             .map(|label| label.text.clone())
@@ -520,10 +521,16 @@ impl App {
         } else {
             format!("{frequency:.0} cm⁻¹")
         };
+        let mut doc = animation.doc;
+        let view = self.xtb_vibration_export_view(shown.stored.row);
+        if let Some(view) = view {
+            view.apply_to(doc.models.get_mut(animation.model)?);
+        }
         Some(Source {
+            zoom: view.map_or(1., |v| v.zoom),
             subject: format!("{name} · Mode {} ({frequency})", key.mode + 1),
             name: format!("{name}-mode-{}", animation.key.mode + 1),
-            doc: animation.doc.clone(),
+            doc,
             model: animation.model,
             motion: Motion::Mode(frames),
             mode: crate::app::animation::PlaybackMode::Loop,
@@ -541,6 +548,17 @@ impl App {
 
     /// Ticks while a mode animates or a reaction search displays elapsed time.
     pub(in crate::app) fn xtb_subscription(&self) -> iced::Subscription<Message> {
+        // The browser's worker sends no ticks: the elapsed time goes on here.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(run) = &self.tab.xtb.run
+            && run.launch.is_some()
+        {
+            return iced::time::every(Duration::from_millis(250))
+                .with(run.serial)
+                .map(|(serial, _)| {
+                    Message::Xtb(super::Action::Event(serial, super::run::Event::Tick))
+                });
+        }
         if self.xtb_vibrations_ticking() {
             iced::time::every(TICK).map(|_| Message::Xtb(super::Action::Vibrations(Action::Tick)))
         } else if self.xtb_irc_playing() {
@@ -598,13 +616,18 @@ impl App {
         })
     }
 
-    /// The dock box's phases of the shown mode, when they must be made
+    /// The inspector box's phases of the shown mode, when they must be made
     /// again: for another result row, mode or amplitude (`None` keeps them).
     /// Bonds stay the equilibrium's, so none blink in and out as atoms move.
     fn xtb_vibration_box_for(
         &self,
         shown: &Shown<'_>,
     ) -> Option<Option<super::ts::irc::viewer::Vibration>> {
+        // Only the inspector draws a second model. The bottom dock uses the canvas.
+        let previous = self.tab.xtb.palette.irc_viewer.vibration();
+        if !self.xtb.dock.inspector {
+            return previous.map(|_| None);
+        }
         let result = &shown.stored.result;
         let count = result
             .vibrations
@@ -615,7 +638,6 @@ impl App {
             self.xtb_mode(count),
             self.tab.xtb.vibrations.amplitude,
         );
-        let previous = self.tab.xtb.palette.irc_viewer.vibration();
         if previous.is_some_and(|v| v.made_for == made_for && is(&v.result, result)) {
             return None;
         }
@@ -707,10 +729,11 @@ impl App {
             return;
         }
         let phase = previous.map_or(0., |a| a.phase);
-        let mut animation = self
-            .xtb_modes(result)
-            .and_then(|modes| vector(modes, shown.frame, key.mode))
-            .and_then(|mode| self.xtb_mode_frames(&shown, mode, key, phase));
+        let inspector = match &rebuilt {
+            Some(next) => next.as_ref(),
+            None => self.tab.xtb.palette.irc_viewer.vibration(),
+        };
+        let mut animation = self.xtb_mode_frames(&shown, key, phase, inspector);
         if let Some(animation) = &mut animation {
             animation.show();
         }
@@ -725,14 +748,23 @@ impl App {
     fn xtb_mode_frames(
         &self,
         shown: &Shown<'_>,
-        mode: &[f64],
         key: Key,
         phase: f32,
+        inspector: Option<&super::ts::irc::viewer::Vibration>,
     ) -> Option<Animation> {
         let atom = *shown.atoms.iter().flatten().next()?;
+        let mode = vector(self.xtb_modes(&shown.stored.result)?, shown.frame, key.mode)?;
         let equilibrium = &shown.frame.positions_angstrom;
-        let positions =
-            vibrational::mode_frames(equilibrium, mode, f64::from(key.amplitude), FRAMES);
+        // Both projections show the same period. Export and the bottom dock
+        // can also build the canvas without a visible inspector.
+        let generated;
+        let positions = if let Some(inspector) = inspector {
+            inspector.positions.as_ref()
+        } else {
+            generated =
+                vibrational::mode_frames(equilibrium, mode, f64::from(key.amplitude), FRAMES);
+            &generated
+        };
         let mut doc = super::preview(&self.tab.doc, atom, equilibrium)?;
         let index = doc
             .models
@@ -741,18 +773,15 @@ impl App {
         let mut rest = doc.models.get(index)?.clone();
         let (size, reach) = (rest.size, rest.reach(&doc).max(1e-3));
         let mut models = Vec::with_capacity(positions.len());
-        for positions in &positions {
-            let model = doc.models.get_mut(index)?;
+        for positions in positions {
+            let mut model = rest.clone();
             if !model.set_frame_positions(positions) {
                 return None;
             }
-            let reach_now = doc.models.get(index)?.reach(&doc);
-            let model = doc.models.get_mut(index)?;
-            model.size = size * reach_now / reach;
-            models.push(model.clone());
+            model.size = size * model.reach(&doc) / reach;
+            models.push(model);
         }
 
-        *doc.models.get_mut(index)? = rest.clone();
         let row = if let Some(arrow) = shown.arrow {
             // Reserve the widest phase, keeping a single drawing scale as
             // the animated geometry expands and contracts.
@@ -770,7 +799,7 @@ impl App {
         };
 
         let mut frames = Vec::with_capacity(positions.len());
-        for (mut model, positions) in models.into_iter().zip(&positions) {
+        for (mut model, positions) in models.into_iter().zip(positions) {
             if let Some((top, scale)) = row {
                 model.display = rest.display;
                 model.offset = rest.offset;
@@ -778,11 +807,10 @@ impl App {
                 let (lo, _) = reshiki::models3d::frame(&doc, &model)?;
                 model.offset.y += top - lo.y;
             }
-            *doc.models.get_mut(index)? = model;
             let arrows = if key.arrows {
                 arrows(
                     &doc,
-                    index,
+                    &model,
                     positions,
                     mode,
                     key.amplitude,
@@ -791,9 +819,8 @@ impl App {
             } else {
                 vec![]
             };
-            frames.push((doc.models.get(index)?.clone(), arrows));
+            frames.push((model, arrows));
         }
-        *doc.models.get_mut(index)? = rest;
         Some(Animation {
             attachment: shown.stored.attachment,
             result: Arc::downgrade(&shown.stored.result),
@@ -808,8 +835,7 @@ impl App {
         })
     }
 
-    pub(super) fn xtb_vibrations_action(&mut self, action: Action) -> Task<Message> {
-        let tick = matches!(action, Action::Tick);
+    pub(in crate::app) fn xtb_vibrations_action(&mut self, action: Action) -> Task<Message> {
         let reveal = matches!(action, Action::Mode(_) | Action::Sort(_));
         let settings = &mut self.tab.xtb.vibrations;
         match action {
@@ -885,13 +911,14 @@ impl App {
             Action::Temperature(value) => settings.temperature = value,
             Action::Pressure(value) => settings.pressure = value,
             Action::Tick => {
-                if settings.playing
-                    && let Some(animation) = &mut settings.animation
+                if self.xtb_vibrations_ticking()
+                    && let Some(animation) = &mut self.tab.xtb.vibrations.animation
                 {
-                    let step = settings.speed.factor() * TICK.as_secs_f32();
+                    let step = self.tab.xtb.vibrations.speed.factor() * TICK.as_secs_f32();
                     animation.phase = (animation.phase + step).fract();
                     animation.show();
                 }
+                return Task::none();
             }
             Action::ExportXyz => return self.xtb_export_movie(),
             Action::Push => return self.xtb_push(),
@@ -907,10 +934,7 @@ impl App {
             }
         }
         self.xtb_vibrations_sync();
-        // Ticks leave the status bar to whatever else it says.
-        if !tick {
-            self.xtb_vibrations_status();
-        }
+        self.xtb_vibrations_status();
         if reveal {
             self.xtb_reveal_mode()
         } else {
@@ -1268,14 +1292,10 @@ impl App {
         let Some(mut doc) = super::preview(&self.tab.doc, atom, positions) else {
             return;
         };
-        let Some(index) = doc
-            .models
-            .iter()
-            .position(|m| m.linked_atoms.contains(&atom))
-        else {
+        let Some(model) = doc.models.iter().find(|m| m.linked_atoms.contains(&atom)) else {
             return;
         };
-        let Some(arrows) = arrows(&doc, index, positions, mode, amplitude, ArrowFit::Drawing)
+        let Some(arrows) = arrows(&doc, model, positions, mode, amplitude, ArrowFit::Drawing)
         else {
             return;
         };
@@ -1599,24 +1619,23 @@ impl App {
 pub(in crate::app::xtb) enum ArrowFit {
     /// On the drawing: full heads, and arrows too short for one left out.
     Drawing,
-    /// In the dock's box: every atom that moves at least a tenth as far as
+    /// In the inspector's box: every atom that moves at least a tenth as far as
     /// the farthest gets an arrow at least this long (box pixels), with a
     /// head scaled to its shaft. Never saved.
     Box(f32),
 }
 
 /// Displacement arrows for each atom that moves visibly in `mode`, drawn
-/// from the atoms of model `index` in `doc` (at `positions`, frame order).
+/// from the model's atoms in frame order, at the given positions.
 pub(in crate::app::xtb) fn arrows(
     doc: &Document,
-    index: usize,
+    model: &reshiki::models3d::Model3d,
     positions: &[[f64; 3]],
     mode: &[f64],
     amplitude: f32,
     fit: ArrowFit,
 ) -> Option<Vec<Graphic>> {
     use reshiki::graphics::{PathCommand, PathHeads};
-    let model = doc.models.get(index)?;
     let (directions, _) = mode.as_chunks::<3>();
     let sizes: Vec<f64> = directions
         .iter()

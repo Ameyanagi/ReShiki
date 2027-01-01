@@ -1,0 +1,21 @@
+[package]
+name = "reshiki-browser-worker"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Cancellable browser worker transport for the ReShiki editor and chemistry jobs"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-channel = "0.3"
+js-sys = "0.3"
+wasm-bindgen = "=0.2.128"
+wasm-bindgen-futures = "0.4"
+web-time = "1"
+web-sys = { version = "0.3", features = [
+  "ErrorEvent",
+  "Event",
+  "MessageEvent",
+  "Window",
+  "Worker",
+] }

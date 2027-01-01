@@ -18,18 +18,27 @@ mod abbreviation_styles;
 mod abbreviations;
 mod adjustable_arcs;
 mod agent_api_cli_files;
+#[cfg(not(feature = "desktop-lite"))]
 mod agent_api_grants;
+#[cfg(not(feature = "desktop-lite"))]
 mod agent_api_labels;
+#[cfg(not(feature = "desktop-lite"))]
 mod agent_api_malformed;
+#[cfg(not(feature = "desktop-lite"))]
 mod agent_api_runtime;
 mod aromatic;
 mod aromatic_bond_styles;
 mod aromatic_fusion;
 mod arrows;
+#[cfg(not(feature = "desktop-lite"))]
 mod assistant;
+#[cfg(not(feature = "desktop-lite"))]
 mod assistant_attachments;
+#[cfg(not(feature = "desktop-lite"))]
 mod assistant_contract;
+#[cfg(not(feature = "desktop-lite"))]
 mod assistant_ligand_review;
+#[cfg(not(feature = "desktop-lite"))]
 mod assistant_ligands;
 mod atom_labels;
 mod attachment_movement;
@@ -60,6 +69,7 @@ mod grouping;
 mod haworth;
 mod haworth_interchange;
 mod headless_launch;
+#[cfg(not(feature = "desktop-lite"))]
 mod headless_parity;
 mod highlight_exchange;
 mod highlight_rendering;
@@ -73,8 +83,11 @@ mod internal_groups;
 mod io_stage_baseline;
 mod joining;
 mod ligand_groups;
+#[cfg(not(feature = "desktop-lite"))]
 mod mcp_shutdown;
+#[cfg(not(feature = "desktop-lite"))]
 mod mcp_stdio;
+#[cfg(not(feature = "desktop-lite"))]
 mod mcp_tools;
 mod native_engine;
 mod pages;

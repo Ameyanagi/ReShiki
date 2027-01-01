@@ -3,6 +3,7 @@ use crate::typography::TextFormat;
 
 fn caption(angle: f32) -> Annotation {
     Annotation {
+        background: None,
         id: 1,
         position: Point::new(10., 20.),
         text: "hν, 25 °C".into(),

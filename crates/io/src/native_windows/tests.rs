@@ -15,6 +15,7 @@ fn native_table_print_snapshot_keeps_clipped_vector_children_and_unclipped_borde
     let b = doc.add_atom("C", Point::new(170., 40.));
     doc.add_bond(a, b, 1, "plain");
     doc.annotations.push(Annotation {
+        background: None,
         id: 10,
         position: Point::new(5., 5.),
         text: "all table text stays editable and wraps".into(),

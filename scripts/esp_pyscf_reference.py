@@ -22,8 +22,8 @@ import pathlib
 import zlib
 
 import numpy as np
-import pyscf  # ty: ignore[unresolved-import]  (inline script dependency)
-from pyscf import gto  # ty: ignore[unresolved-import]
+import pyscf  # ty: ignore[import-not-found]  (inline script dependency)
+from pyscf import gto  # ty: ignore[import-not-found]
 
 FIXTURES = pathlib.Path(__file__).resolve().parent.parent / "crates/io/tests/fixtures/pyscf-esp"
 ANGSTROM_PER_BOHR = 0.529177210544

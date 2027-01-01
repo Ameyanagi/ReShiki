@@ -12,6 +12,7 @@
 //!
 //! A model read from a crystal file (#417) may hold several molecules, or an
 //! extended network, with its unit cell: see [`crystal`].
+mod alignment;
 mod bridges;
 mod cell_occlusion;
 mod contact;
@@ -20,6 +21,9 @@ pub mod crystal;
 mod ellipsoids;
 pub mod export_geometry;
 mod polish;
+pub mod polyhedra;
+mod polyhedron_view;
+pub use alignment::align_conformer;
 pub use bridges::lay_out_bridges;
 pub use coordination::{
     CoordinationLigand, CoordinationTopology, can_draw_coordination_diagram, coordination_faces,
@@ -35,7 +39,7 @@ use crate::{
 pub use crystal::{Adp, Cell, Crossing, Site};
 use ellipsoids::Ellipsoid;
 pub use ellipsoids::Probability;
-pub use polish::{Generated, Labels, generated_fingerprint};
+pub use polish::{Generated, Labels, check_staleness, generated_fingerprint};
 pub(crate) use polish::{deserialize_models, fingerprint};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -52,6 +56,22 @@ pub enum Display {
     ThreeD,
     /// The 2D drawing with the model beside it.
     Both,
+}
+
+/// How the 3D crystal view depicts selected coordination shells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Polyhedra {
+    #[default]
+    Off,
+    WithAtoms,
+    Only,
+}
+
+impl Polyhedra {
+    fn off(&self) -> bool {
+        *self == Self::Off
+    }
 }
 
 /// The 2D layout a molecule's 2D buttons show.
@@ -140,7 +160,8 @@ pub enum Background {
     Card,
 }
 
-/// The force field that minimized the conformer.
+/// Force field for generating or regenerating a conformer. Imported and
+/// edited coordinates can also carry this setting without minimization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForceField {
@@ -185,6 +206,14 @@ pub struct EncounterComplex {
 }
 
 impl EncounterComplex {
+    /// Keep the reactant membership but prevent a new search from reusing
+    /// coordinates edited outside the original calculation.
+    pub fn forget_route(&mut self) {
+        self.form.clear();
+        self.break_.clear();
+        self.hydrogen_moves.clear();
+    }
+
     /// Whether every index is one of `count` frame atoms, each pair is sorted
     /// and listed once, and each move names three atoms and its own hydrogen.
     fn indices_valid(&self, count: usize) -> bool {
@@ -210,6 +239,14 @@ pub struct Model3d {
     /// hydrogen parents are local geometry indices; imported models use live
     /// drawing IDs. `geometry_sources` supplies the corresponding live atoms.
     pub atoms: Vec<Placed>,
+    /// Studio sites lifted from a flat drawing, in geometry order. Their
+    /// small seed depths must never determine a copied stereocenter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawing_seeds: Vec<bool>,
+    /// Input geometry in atom slot order, only while a calculated frame
+    /// is applied to a lifted drawing. Excludes generated hydrogens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawing_seed_positions: Vec<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hydrogens: Vec<Hydrogen>,
     /// File atom order, as indices into atoms followed by hydrogens.
@@ -232,6 +269,14 @@ pub struct Model3d {
     /// Starting geometry fitted to the drawn metal and ligand coordination.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub coordination_guess: bool,
+    /// Studio supplied the current geometry. This is independent of whether
+    /// the atom IDs and site metadata came from an imported file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub studio_geometry: bool,
+    /// Index in the original Studio molecule for each calculation frame atom.
+    /// Empty for identity order. This editor mapping never reorders xTB data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studio_atom_order: Vec<usize>,
     #[serde(default, skip_serializing_if = "polish::is_zero")]
     pub seed: i32,
     /// The unit cell of a crystal or periodic structure.
@@ -290,6 +335,11 @@ pub struct Model3d {
     /// The opacity of a crystal's boundary and repeat copies, from 0 to 1.
     #[serde(default = "copy_opacity", skip_serializing_if = "is_copy_opacity")]
     pub copy_opacity: f32,
+    #[serde(default, skip_serializing_if = "Polyhedra::off")]
+    pub polyhedra: Polyhedra,
+    /// None chooses metals. An explicit empty selection turns every centre off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polyhedra_centers: Option<Vec<String>>,
     /// The lattice direction chosen for the crystal's 2D drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub along: Option<Along>,
@@ -313,6 +363,10 @@ pub struct Model3d {
         skip_serializing_if = "is_panel_labels"
     )]
     pub show_panel_labels: bool,
+    /// Text color for orbital/cube panel captions and ESP legend labels.
+    /// `Color::Ink` adapts automatically to light and dark canvases.
+    #[serde(default, skip_serializing_if = "is_ink")]
+    pub panel_label_color: crate::palette::Color,
     pub force_field: ForceField,
     #[serde(default, skip_serializing_if = "is_original")]
     pub layout: Layout,
@@ -332,6 +386,10 @@ pub struct Model3d {
     /// Hide only the 3D cell outline and axis labels, keeping periodic bonds and copies.
     #[serde(skip)]
     pub hide_cell_outline: bool,
+    /// Render double, triple and aromatic bonds as GaussView-style parallel 3D cylinders.
+    /// Set by 3D Studio; never saved.
+    #[serde(skip)]
+    pub show_bond_orders: bool,
     /// Other geometries of the same atoms drawn faint behind the model, such as
     /// the kept conformers of a conformer search: each holds one position per
     /// atom, in calculation frame order. Set only on the
@@ -347,6 +405,9 @@ fn default_panel_labels() -> bool {
 }
 fn is_panel_labels(v: &bool) -> bool {
     *v
+}
+fn is_ink(color: &crate::palette::Color) -> bool {
+    *color == crate::palette::Color::Ink
 }
 fn is_fifty(probability: &Probability) -> bool {
     *probability == Probability::default()
@@ -780,6 +841,10 @@ impl Model3d {
             linked_atoms,
             file_geometry: false,
             coordination_guess: false,
+            studio_geometry: false,
+            studio_atom_order: vec![],
+            drawing_seeds: Vec::new(),
+            drawing_seed_positions: Vec::new(),
             encounter: None,
             seed: 0,
             cell: None,
@@ -801,6 +866,8 @@ impl Model3d {
             charges: false,
             repeat: one_cell(),
             copy_opacity: copy_opacity(),
+            polyhedra: Polyhedra::Off,
+            polyhedra_centers: None,
             along: None,
             manual_along: false,
             background: Background::default(),
@@ -808,14 +875,27 @@ impl Model3d {
             volume: None,
             panels: vec![],
             show_panel_labels: true,
+            panel_label_color: crate::palette::Color::Ink,
             force_field,
             layout: Layout::Original,
             drawn: None,
             morph: None,
             turning: false,
             hide_cell_outline: false,
+            show_bond_orders: false,
             overlay: vec![],
         }
+    }
+
+    /// Whether this model currently displays panel captions or an ESP legend
+    /// below its frame.
+    pub fn has_panel_labels(&self) -> bool {
+        self.display != Display::TwoD
+            && (!self.panels.is_empty()
+                || self.volume.as_ref().is_some_and(|volume| {
+                    !volume.panels.is_empty()
+                        || volume.placed.is_some_and(|placed| placed.esp.is_some())
+                }))
     }
 
     /// This model of the atoms read from a crystal or XYZ file, in `cell`
@@ -885,7 +965,7 @@ impl Model3d {
     /// The opening frame size, independent of later resizing on the page.
     fn fitted_size(&self, doc: &Document) -> f32 {
         let units = flat_scale(doc, self);
-        (self.reach(doc) * units / 0.44).max(1.)
+        (self.reach(doc) * units / FRAME_RADIUS_FACTOR).max(1.)
     }
 
     /// The ball-and-stick and cell reach used to size the model's frame.
@@ -1031,7 +1111,65 @@ impl Model3d {
             .filter(|atom| atom.element != "H")
             .map(|atom| atom.position)
             .collect();
-        drawing_rotation(&heavy, &drawn)
+        let opening = drawing_rotation(&heavy, &drawn);
+        // Plain XYZ drawings keep explicit hydrogens. A broadside view of
+        // the heavy atoms can project a methyl hydrogen onto its carbon.
+        // Try nearby angles only for small, nonmetallic molecules, keeping
+        // the search below 204,000 pairs even in a crowded projection.
+        if !self.file_geometry
+            || !self.hydrogens.is_empty()
+            || points.len() > 128
+            || heavy.len() < 2
+            || heavy.len() == points.len()
+            || points
+                .iter()
+                .any(|(symbol, _)| crate::joining::coordination_metal_element(symbol))
+        {
+            return opening;
+        }
+        let scale = flat_scale(doc, self) / doc.drawing_style.font_size();
+        let mut projected: Vec<(Point, f32)> = Vec::with_capacity(points.len());
+        let mut crowding = |rotation| {
+            projected.clear();
+            let mut cost = 0.;
+            for &(element, position) in &points {
+                let [x, y, _] = rotate(rotation, sub(position, center));
+                let site = Point::new(x * scale, y * scale);
+                // A skeletal carbon needs room for its bond ends, other
+                // atoms need the height of the letter as well.
+                let radius = if element == "C" {
+                    BOND_ROOM / 2.
+                } else {
+                    LABEL_HEIGHT / 2.
+                };
+                for &(other, r) in &projected {
+                    let gap = r + radius;
+                    if (site.x - other.x).abs() < gap && (site.y - other.y).abs() < gap {
+                        cost += (gap - site.distance(other)).max(0.).powi(2);
+                    }
+                }
+                projected.push((site, radius));
+            }
+            cost
+        };
+        let mut best = (crowding(opening), opening);
+        // A quarter-radian step costs less than a tenth of a label
+        // height of overlap. Prefer the original face for small gains.
+        for x in -2..=2 {
+            for y in -2..=2 {
+                let (dx, dy) = (x as f32 * 0.25, y as f32 * 0.25);
+                let penalty = 0.1 * (dx * dx + dy * dy);
+                if penalty == 0. || penalty >= best.0 {
+                    continue;
+                }
+                let rotation = turn(opening, dx * 100., dy * 100., false);
+                let score = crowding(rotation) + penalty;
+                if score < best.0 {
+                    best = (score, rotation);
+                }
+            }
+        }
+        best.1
     }
 
     /// The atoms a crystal's 2D drawing labels, with their positions and
@@ -1058,7 +1196,7 @@ impl Model3d {
     }
 
     fn ids(&self) -> HashSet<u64> {
-        self.source_ids().into_iter().collect()
+        self.linked_atoms.iter().copied().collect()
     }
 
     /// Element and position (Å) of each atom, then each force-field hydrogen.
@@ -1228,11 +1366,32 @@ pub fn hides(doc: &Document, id: u64) -> bool {
         .any(|m| m.display == Display::ThreeD && m.contains(id))
 }
 
+// A short pick usually finishes in a few contiguous comparisons. Index
+// larger batches so a whole-model selection need not scan each link for
+// every atom.
+const INDEX_ATOMS: usize = 64;
+
+/// Index atoms hidden by 3D-only models for a batch of drawing queries.
+pub fn hidden_atom_ids(doc: &Document) -> HashSet<u64> {
+    doc.models
+        .iter()
+        .filter(|m| m.display == Display::ThreeD)
+        .flat_map(|m| m.linked_atoms.iter().copied())
+        .collect()
+}
+
 /// `ids` without the atoms shown only as 3D models. Edits that reshape the
 /// drawing (rotate, flip, resize, clean up) keep those molecules' hidden 2D
 /// drawing; moving them is fine, since their models move with them.
 pub fn without_hidden(doc: &Document, ids: &[u64]) -> Vec<u64> {
-    ids.iter().copied().filter(|id| !hides(doc, *id)).collect()
+    if ids.len() < INDEX_ATOMS {
+        return ids.iter().copied().filter(|id| !hides(doc, *id)).collect();
+    }
+    let hidden = hidden_atom_ids(doc);
+    ids.iter()
+        .copied()
+        .filter(|id| !hidden.contains(id))
+        .collect()
 }
 
 /// The status for an edit that would only reach molecules shown as 3D models,
@@ -1257,12 +1416,7 @@ impl Document {
 /// charges of crystals that hide them, for painting and for the rear-opacity
 /// paint the scene is built with.
 pub fn drawn(doc: &Document) -> std::borrow::Cow<'_, Document> {
-    let hidden: HashSet<_> = doc
-        .models
-        .iter()
-        .filter(|m| m.display == Display::ThreeD)
-        .flat_map(Model3d::ids)
-        .collect();
+    let hidden = hidden_atom_ids(doc);
     let uncharged: HashSet<_> = doc
         .models
         .iter()
@@ -1314,6 +1468,7 @@ struct View<'a> {
     /// balls behind them whole. Copies fading in never cut.
     solid: usize,
     copies: HashMap<(u64, [i32; 3]), usize>,
+    shells: Option<Arc<polyhedron_view::Shells>>,
     bonds: Vec<(usize, usize)>,
     style: Style,
     /// Thermal semiaxes in the rotated frame; absent for fixed small balls.
@@ -1326,8 +1481,15 @@ struct View<'a> {
     /// Wireframe line width in drawing units.
     wire: f32,
     orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
-    orbital_snapshot: Option<(&'a surface::Snapshot, crate::canvas_theme::CanvasTheme)>,
+    orbital_snapshot: Option<(
+        &'a surface::Snapshot,
+        crate::canvas_theme::CanvasTheme,
+        [[u8; 3]; 2],
+    )>,
 }
+
+// The renderer fits every model's bounding sphere to this fraction of its size.
+const FRAME_RADIUS_FACTOR: f32 = 0.44;
 
 fn camera_distance(reach: f32, perspective: f32) -> f32 {
     reach * (1.2 + 9. * (1. - perspective))
@@ -1422,7 +1584,7 @@ impl View<'_> {
             .then(|| surface::draw::matching_snapshot(doc, model))
             .flatten();
         let surface_reach = orbital_meshes.as_ref().map_or_else(
-            || orbital_snapshot.map_or(0., |(saved, _)| saved.reach),
+            || orbital_snapshot.map_or(0., |(saved, _, _)| saved.reach),
             |meshes| surface::draw::reach(meshes, c),
         );
         // The bounding sphere holds the cell and its labels too.
@@ -1448,6 +1610,8 @@ impl View<'_> {
         })
         // A surface lies wholly inside the reach, so the camera stays out of it.
         .max(surface_reach);
+        let shells = polyhedron_view::Shells::new(doc, model, c, &copies, &mut shown, &mut bonds);
+        let reach = reach.max(shells.as_ref().map_or(0., |s| s.reach));
         Some(View {
             center: c,
             rotated: points
@@ -1463,6 +1627,7 @@ impl View<'_> {
                 usize::MAX
             },
             copies,
+            shells,
             bonds,
             style: model.style,
             ellipsoids: ellipsoids
@@ -1471,7 +1636,7 @@ impl View<'_> {
                 .collect(),
             reach,
             origin,
-            scale: 0.44 * model.size / reach,
+            scale: FRAME_RADIUS_FACTOR * model.size / reach,
             camera: camera_distance(reach, model.perspective),
             perspective: model.perspective,
             wire: wire_width(model.size),
@@ -1481,18 +1646,17 @@ impl View<'_> {
     }
     /// Drawing point and perspective factor of a rotated point.
     fn project(&self, p: [f32; 3]) -> (Point, f32) {
+        let (offset, f) = self.project_offset(p);
+        (self.origin.offset(offset.x, offset.y), f)
+    }
+
+    fn project_offset(&self, p: [f32; 3]) -> (Point, f32) {
         let f = if self.perspective > 0. {
             self.camera / (self.camera - p[2])
         } else {
             1.
         };
-        (
-            Point::new(
-                self.origin.x + p[0] * self.scale * f,
-                self.origin.y - p[1] * self.scale * f,
-            ),
-            f,
-        )
+        (Point::new(p[0] * self.scale * f, -p[1] * self.scale * f), f)
     }
     /// Add the conformers for painting after the model's own view is set up.
     fn append_overlays(
@@ -1583,34 +1747,35 @@ impl View<'_> {
             *p = mix(start, *p, e);
         }
     }
-    /// A square about the origin holding the model's bounding sphere (its
-    /// farthest drawn ball edge from the centre) in any rotation, perspective
-    /// included, so the frame keeps its size and place while the model turns.
     fn bounds(&self) -> (Point, Point) {
-        let half = self.half_side();
-        (
-            self.origin.offset(-half, -half),
-            self.origin.offset(half, half),
-        )
+        frame_square(self.origin, self.half_side())
     }
 
     fn half_side(&self) -> f32 {
-        // Seen from the camera, a sphere of radius r spans r / √(1 − (r/c)²)
-        // on the plane through its centre; the camera is always beyond reach.
-        let spread = if self.perspective > 0. {
-            let k = self.reach / self.camera;
-            1. / (1. - k * k).sqrt()
-        } else {
-            1.
-        };
-        // A wireframe atom without shown bonds is a dot as wide as two lines.
-        let dot = if self.style == Style::Wireframe {
-            self.wire
-        } else {
-            0.
-        };
-        self.reach * self.scale * spread + dot
+        projected_half_side(
+            self.reach * self.scale,
+            self.reach / self.camera,
+            self.perspective,
+            self.style,
+            self.wire,
+        )
     }
+}
+
+fn frame_square(origin: Point, half: f32) -> (Point, Point) {
+    (origin.offset(-half, -half), origin.offset(half, half))
+}
+
+fn projected_half_side(radius: f32, ratio: f32, perspective: f32, style: Style, wire: f32) -> f32 {
+    // Seen from the camera, a sphere spans r / √(1 − (r/c)²) on the plane
+    // through its centre. An isolated wireframe dot extends one line farther.
+    let spread = if perspective > 0. {
+        1. / (1. - ratio * ratio).sqrt()
+    } else {
+        1.
+    };
+    let dot = if style == Style::Wireframe { wire } else { 0. };
+    radius * spread + dot
 }
 
 /// Rotation-independent layout for interactive editors. The original atoms
@@ -1623,7 +1788,9 @@ pub struct InteractionGeometry {
     pub sites: Vec<InteractionSite>,
     bonds: Vec<(usize, usize)>,
     copies: HashMap<(u64, [i32; 3]), usize>,
+    shells: Option<Arc<polyhedron_view::Shells>>,
     origin: Point,
+    orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
 }
 
 /// View framing retained across coordinate edits. Site visibility, periodic
@@ -1648,7 +1815,27 @@ pub struct InteractionSite {
 /// Reuse the renderer's visibility, bond topology and framing during a drag.
 /// An editor only needs to supply the current coordinates and camera.
 pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<InteractionGeometry> {
-    let view = View::new(doc, model)?;
+    interaction_geometry_from_view(model, View::new(doc, model)?)
+}
+
+/// Frame one orbital together with the editor's explicit atoms. The caller
+/// supplies the resting and turning meshes for the displayed coordinates in
+/// ångströms. The transient model's `surface` sets the look and phase colours.
+pub fn interaction_geometry_with_surface(
+    doc: &Document,
+    model: &Model3d,
+    meshes: Arc<[surface::mesh::Mesh; 2]>,
+) -> Option<InteractionGeometry> {
+    let show = model.surface.is_some()
+        && model.cell.is_none()
+        && surface::draw::supports_style(model.style);
+    interaction_geometry_from_view(
+        model,
+        View::with_meshes(doc, model, show.then_some(meshes))?,
+    )
+}
+
+fn interaction_geometry_from_view(model: &Model3d, view: View<'_>) -> Option<InteractionGeometry> {
     let mut sites: Vec<_> = view
         .symbols
         .iter()
@@ -1683,7 +1870,9 @@ pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<Interacti
         sites,
         bonds: view.bonds,
         copies: view.copies,
+        shells: view.shells,
         origin: view.origin,
+        orbital_meshes: view.orbital_meshes,
     })
 }
 
@@ -1708,8 +1897,20 @@ impl InteractionGeometry {
 
     /// Repaint a Studio model after a rigid turn or coordinate edit. Keep the
     /// interaction frame fixed so moving one atom cannot move all the others.
-    /// The editor supplies explicit atoms and no orbital or thermal surfaces.
+    /// Rebuild the geometry when a coordinate edit invalidates its orbital.
     pub fn primitives(&self, doc: &Document, model: &Model3d) -> Option<Vec<Primitive>> {
+        self.primitives_with_occluders(doc, model, None)
+    }
+
+    /// Collect the opaque atom discs and bond rails of this pose for depth-tested
+    /// overlays. Coordinates are projected Å about the model center, with screen
+    /// Y down and Z toward the viewer. All three axes use the perspective factor.
+    pub fn primitives_with_occluders(
+        &self,
+        doc: &Document,
+        model: &Model3d,
+        occluders: Option<&mut Vec<surface::visible::Occluder>>,
+    ) -> Option<Vec<Primitive>> {
         let mut rotated = Vec::with_capacity(self.sites.len());
         let mut symbols = Vec::with_capacity(self.sites.len());
         for site in &self.sites {
@@ -1731,6 +1932,7 @@ impl InteractionGeometry {
                 usize::MAX
             },
             copies: self.copies.clone(),
+            shells: self.shells.clone(),
             bonds: self.bonds.clone(),
             style: model.style,
             ellipsoids: vec![None; self.sites.len()],
@@ -1740,11 +1942,11 @@ impl InteractionGeometry {
             camera: camera_distance(self.reach, model.perspective),
             perspective: model.perspective,
             wire: wire_width(model.size),
-            orbital_meshes: None,
+            orbital_meshes: self.orbital_meshes.clone(),
             orbital_snapshot: None,
         };
         let mut out = vec![];
-        paint_model(doc, model, view, 1., &mut out)?;
+        paint_model(doc, model, view, 1., &mut out, occluders)?;
         Some(out)
     }
 }
@@ -1777,7 +1979,21 @@ pub fn project(doc: &Document, model: &Model3d, points: &[[f32; 3]]) -> Option<V
 /// The frame's top-left and bottom-right corners in drawing units: a square
 /// that holds the model in every rotation, or `None` without a linked source.
 pub fn frame(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
-    Some(View::new(doc, model)?.bounds())
+    Some(frame_at(frame_origin(doc, model)?, model))
+}
+
+fn frame_at(origin: Point, model: &Model3d) -> (Point, Point) {
+    // Scale is inversely proportional to reach, and camera distance is
+    // proportional to reach. Use a unit sphere to measure the frame without
+    // constructing meshes or generating periodic copies.
+    let half = projected_half_side(
+        FRAME_RADIUS_FACTOR * model.size,
+        1. / camera_distance(1., model.perspective),
+        model.perspective,
+        model.style,
+        wire_width(model.size),
+    );
+    frame_square(origin, half)
 }
 
 /// The reach (Å) the model's view is drawn at: its style's balls and its
@@ -1788,7 +2004,10 @@ pub fn view_reach(doc: &Document, model: &Model3d) -> Option<f32> {
 
 /// [`frame`] grown by the model's orbital panels and their captions.
 pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
-    let (mut lo, mut hi) = frame(doc, model)?;
+    Some(include_panels(doc, model, frame(doc, model)?))
+}
+
+fn include_panels(doc: &Document, model: &Model3d, (mut lo, mut hi): InkBox) -> InkBox {
     let legend = cube_legend(doc, model, (lo, hi));
     if !legend.is_empty() {
         let (a, b) = crate::scene::bounds(&legend);
@@ -1807,7 +2026,7 @@ pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Poin
             hi = Point::new(hi.x.max(b.x), hi.y.max(b.y));
         }
     }
-    Some((lo, hi))
+    (lo, hi)
 }
 
 /// The frame's corners, clockwise from the top left.
@@ -1818,15 +2037,14 @@ pub fn frame_corners(doc: &Document, model: &Model3d) -> Option<[Point; 4]> {
 
 /// The centre of the molecule's 2D atoms, which the frame's offset is from.
 fn layout_center(doc: &Document, model: &Model3d) -> Option<Point> {
-    let (lo, hi) = layout_bounds(doc, model)?;
-    Some(Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.))
+    layout_bounds(doc, model).map(bounds_center)
 }
 
-fn layout_bounds(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
-    let mut points = model
-        .source_ids()
-        .into_iter()
-        .filter_map(|id| doc.atom(id).map(|a| a.position));
+fn bounds_center((lo, hi): InkBox) -> Point {
+    Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.)
+}
+
+fn point_bounds(mut points: impl Iterator<Item = Point>) -> Option<InkBox> {
     let first = points.next()?;
     Some(points.fold((first, first), |(lo, hi), p| {
         (
@@ -1836,7 +2054,51 @@ fn layout_bounds(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
     }))
 }
 
+fn layout_bounds(doc: &Document, model: &Model3d) -> Option<InkBox> {
+    if model.linked_atoms.len() < INDEX_ATOMS {
+        return point_bounds(
+            model
+                .linked_atoms
+                .iter()
+                .filter_map(|&id| doc.atom(id).map(|a| a.position)),
+        );
+    }
+    let linked = model.ids();
+    point_bounds(
+        doc.atoms
+            .iter()
+            .filter(|a| linked.contains(&a.id))
+            .map(|a| a.position),
+    )
+}
+
 type InkBox = (Point, Point);
+
+/// Measure a batch of [frames](frame) in the same drawing. Index source
+/// positions only after enough lookups to make a scan worthwhile.
+pub fn frame_lookup(doc: &Document) -> impl FnMut(&Model3d) -> Option<(Point, Point)> + '_ {
+    let mut visited = 0;
+    let positions = std::cell::LazyCell::new(|| {
+        doc.atoms
+            .iter()
+            .map(|a| (a.id, a.position))
+            .collect::<HashMap<_, _>>()
+    });
+    move |model| {
+        visited += model.linked_atoms.len();
+        if visited < INDEX_ATOMS || doc.models.len() == 1 {
+            return frame(doc, model);
+        }
+        let bounds = point_bounds(
+            model
+                .linked_atoms
+                .iter()
+                .filter_map(|id| positions.get(id).copied()),
+        )?;
+        let origin = bounds_center(bounds).offset(model.offset.x, model.offset.y);
+        Some(frame_at(origin, model))
+    }
+}
 
 mod reaction_row;
 pub use reaction_row::{place_reaction_row, zero_order_obstacles};
@@ -1852,6 +2114,7 @@ pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
     let Some((_, hi)) = layout_bounds(doc, model) else {
         return false;
     };
+    let previous = model.display;
     // Leaving the place beside the drawing centres the frame on it again;
     // otherwise the frame stays where it is.
     let offset = match display {
@@ -1864,7 +2127,12 @@ pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
             let Some((start, end)) = frame_with_panels(doc, &centered) else {
                 return false;
             };
-            let (molecule, obstacles) = placement_bounds(doc, index, model);
+            // Once the frame is valid, reveal its 2D ink for measurement.
+            // The selected frame itself is excluded from the obstacles.
+            if let Some(current) = doc.models.get_mut(index) {
+                current.display = Display::Both;
+            }
+            let (molecule, obstacles) = placement_bounds(doc, index, &centered);
             let right = molecule.map_or(hi.x, |(_, hi)| hi.x);
             let bond = doc.drawing_style.bond_length_world;
             let mut offset = Point::new(right + bond - start.x, 0.);
@@ -1900,8 +2168,8 @@ pub fn set_display(doc: &mut Document, index: usize, display: Display) -> bool {
     let Some(model) = doc.models.get_mut(index) else {
         return false;
     };
-    let changed = model.display != display || model.offset != offset;
-    if model.display == Display::Both && display != Display::Both {
+    let changed = previous != display || model.offset != offset;
+    if previous == Display::Both && display != Display::Both {
         model.manual_frame = false;
     }
     model.display = display;
@@ -1960,32 +2228,23 @@ fn placement_bounds(
             .filter(|id| !own_ids.contains(id))
             .map(|id| vec![id]),
     );
-    let mut flat;
-    let drawing = if model.display == Display::ThreeD {
-        flat = doc.clone();
-        if let Some(model) = flat.models.get_mut(index) {
-            model.display = Display::TwoD;
-        }
-        &flat
-    } else {
-        doc
-    };
-    let measured = crate::scene::selections_ink_bounds(drawing, &selections);
+    let measured = crate::scene::selections_ink_bounds(doc, &selections);
     let molecule = measured.first().copied().flatten();
     let mut obstacles: Vec<_> = measured.into_iter().skip(1).flatten().collect();
+    let mut bounds = frame_lookup(doc);
     obstacles.extend(
         doc.models
             .iter()
             .enumerate()
             .filter(|(i, model)| *i != index && model.display != Display::TwoD)
-            .filter_map(|(_, model)| frame_with_panels(doc, model)),
+            .filter_map(|(_, model)| Some(include_panels(doc, model, bounds(model)?))),
     );
     // A disconnected crystal's atoms belong to separate selections, so their
     // individual bounds omit the whole cell and its repeat copies.
-    for (_, model) in drawing.models.iter().enumerate().filter(|(i, model)| {
+    for (_, model) in doc.models.iter().enumerate().filter(|(i, model)| {
         *i != index && model.display != Display::ThreeD && model.cell.is_some()
     }) {
-        let cells = flat_cells(std::slice::from_ref(model), drawing);
+        let cells = flat_cells(std::slice::from_ref(model), doc);
         let ink = [cells.behind, cells.front, cells.above].concat();
         if !ink.is_empty() {
             obstacles.push(crate::scene::bounds(&ink));
@@ -1994,7 +2253,14 @@ fn placement_bounds(
     (molecule, obstacles)
 }
 
+pub(crate) fn needs_polyhedra(models: &[Model3d]) -> bool {
+    models
+        .iter()
+        .any(|model| !model.polyhedra.off() || model.polyhedra_centers.is_some())
+}
+
 /// The document version a drawing's models need: none without models,
+/// [`crate::document::CRYSTAL_POLYHEDRA`] with coordination shell settings,
 /// [`crate::document::CROSSING_BOND_ORDERS`] for double or triple bonds between cells,
 /// [`crate::document::ENCOUNTER_COMPLEXES`] for a 2→2 search's encounter
 /// complex, [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
@@ -2004,6 +2270,9 @@ fn placement_bounds(
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if needs_polyhedra(models) {
+        return Some(crate::document::CRYSTAL_POLYHEDRA);
+    }
     if crystal::needs_crossing_orders(models) {
         return Some(crate::document::CROSSING_BOND_ORDERS);
     }
@@ -2105,6 +2374,13 @@ pub fn selected_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
         .models
         .iter()
         .find(|model| {
+            // Reject unrelated models without allocating their ID sets.
+            if !model.contains(first) {
+                return false;
+            }
+            if atoms.len() == 1 || atoms == model.linked_atoms {
+                return true;
+            }
             let linked = model.ids();
             atoms.iter().all(|id| linked.contains(id))
         })
@@ -2123,17 +2399,26 @@ pub fn selected_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
 /// but its name.
 pub fn whole_molecule(doc: &Document, selected: &[u64]) -> Option<Vec<u64>> {
     let atoms = selected_molecule(doc, selected)?;
-    let named = crate::molecule_names::include_annotations(doc, &atoms);
     let expanded = doc.expand_abbreviation_selection(selected);
-    (expanded.iter().all(|id| named.contains(id)) && atoms.iter().all(|id| expanded.contains(id)))
-        .then_some(atoms)
+    if expanded == atoms {
+        return Some(atoms);
+    }
+    let expanded: HashSet<_> = expanded.into_iter().collect();
+    if !atoms.iter().all(|id| expanded.contains(id)) {
+        return None;
+    }
+    let named: HashSet<_> = crate::molecule_names::include_annotations(doc, &atoms)
+        .into_iter()
+        .collect();
+    expanded.is_subset(&named).then_some(atoms)
 }
 
 /// The atoms of the models whose frame, or one of whose orbital panels,
 /// contains `p`, topmost first.
 pub fn frame_hit(doc: &Document, p: Point) -> Option<Vec<u64>> {
-    let inside = |m: &Model3d| {
-        frame(doc, m)
+    let mut bounds = frame_lookup(doc);
+    let mut inside = |m: &Model3d| {
+        bounds(m)
             .is_some_and(|(lo, hi)| (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y))
     };
     // Topmost first, each model with its panels, as they are painted.
@@ -2148,16 +2433,33 @@ pub fn frame_hit(doc: &Document, p: Point) -> Option<Vec<u64>> {
 /// The topmost shown model whose frame, shrunk by `inset` on every side,
 /// contains `p`.
 pub fn model_at(doc: &Document, p: Point, inset: f32) -> Option<&Model3d> {
+    let mut bounds = frame_lookup(doc);
     doc.models
         .iter()
         .rev()
         .filter(|m| m.display != Display::TwoD)
         .find(|m| {
-            frame(doc, m).is_some_and(|(lo, hi)| {
+            bounds(m).is_some_and(|(lo, hi)| {
                 (lo.x + inset..=hi.x - inset).contains(&p.x)
                     && (lo.y + inset..=hi.y - inset).contains(&p.y)
             })
         })
+}
+
+// A frame pick normally hits its first link. Only index a large
+// selection after a miss, then reuse the set across the remaining models.
+fn intersects_selection(ids: &[u64]) -> impl FnMut(&Model3d) -> bool + '_ {
+    let mut selected: Option<HashSet<u64>> = None;
+    move |model| {
+        if ids.len() < INDEX_ATOMS {
+            return ids.iter().any(|&id| model.contains(id));
+        }
+        if selected.is_none() && ids.first().is_some_and(|&id| model.contains(id)) {
+            return true;
+        }
+        let selected = selected.get_or_insert_with(|| ids.iter().copied().collect());
+        model.linked_atoms.iter().any(|id| selected.contains(id))
+    }
 }
 
 /// Whether the selection includes a molecule whose model is shown (3D or
@@ -2165,18 +2467,22 @@ pub fn model_at(doc: &Document, p: Point, inset: f32) -> Option<&Model3d> {
 pub fn shows_3d(doc: &Document, ids: &[u64]) -> bool {
     doc.models
         .iter()
-        .any(|m| m.display != Display::TwoD && ids.iter().any(|id| m.contains(*id)))
+        .filter(|m| m.display != Display::TwoD)
+        .any(intersects_selection(ids))
 }
 
 /// Whether every selected object is an atom of a shown model, so that corner
 /// handles resize the models' frames with [`resize`].
 pub fn only_shown(doc: &Document, ids: &[u64]) -> bool {
-    !ids.is_empty()
-        && ids.iter().all(|id| {
-            doc.models
-                .iter()
-                .any(|m| m.display != Display::TwoD && m.contains(*id))
-        })
+    if ids.is_empty() {
+        return false;
+    }
+    let shown = doc.models.iter().filter(|m| m.display != Display::TwoD);
+    if ids.len() < INDEX_ATOMS {
+        return ids.iter().all(|id| shown.clone().any(|m| m.contains(*id)));
+    }
+    let linked: HashSet<_> = shown.flat_map(|m| m.linked_atoms.iter().copied()).collect();
+    ids.iter().all(|id| linked.contains(id))
 }
 
 /// Move the frames shown beside the 2D drawings among `ids` by `delta`, in
@@ -2187,8 +2493,9 @@ pub fn translate(doc: &mut Document, ids: &[u64], delta: Point) {
     if !delta.is_finite() || delta == Point::default() {
         return;
     }
+    let mut intersects = intersects_selection(ids);
     for model in &mut doc.models {
-        if model.display == Display::Both && ids.iter().any(|id| model.contains(*id)) {
+        if model.display == Display::Both && intersects(model) {
             model.offset = model.offset.offset(delta.x, delta.y);
             model.manual_frame = true;
         }
@@ -2201,11 +2508,12 @@ pub fn resize(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32) {
     if !scale.is_finite() || scale <= 0. {
         return;
     }
+    let mut intersects = intersects_selection(ids);
     for index in 0..doc.models.len() {
         let Some(model) = doc.models.get(index) else {
             continue;
         };
-        if model.display == Display::TwoD || !ids.iter().any(|id| model.contains(*id)) {
+        if model.display == Display::TwoD || !intersects(model) {
             continue;
         }
         let Some(center) = layout_center(doc, model) else {
@@ -2369,6 +2677,12 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             crate::document::CRYSTALS
         ));
     }
+    if doc.version < crate::document::CRYSTAL_POLYHEDRA && needs_polyhedra(&doc.models) {
+        return Err(format!(
+            "Coordination polyhedra need document version {} or later",
+            crate::document::CRYSTAL_POLYHEDRA
+        ));
+    }
     if doc.version < crate::document::CROSSING_BOND_ORDERS
         && crystal::needs_crossing_orders(&doc.models)
     {
@@ -2394,22 +2708,31 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     let finite = |p: &[f32; 3]| p.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE);
     for m in &doc.models {
         let ids: HashSet<_> = m.atoms.iter().map(|a| a.id).collect();
-        let linked = m.source_ids();
+        if m.linked_atoms.is_empty() || m.linked_atoms.len() > MAX_ATOMS {
+            return Err("Invalid 3D model".into());
+        }
+        // Reuse the uniqueness check for each geometry and drawing reference.
+        let linked: HashSet<_> = m.linked_atoms.iter().copied().collect();
         let norm = m.rotation.iter().map(|v| v * v).sum::<f32>();
         let count = m.atoms.len() + m.hydrogens.len();
+        let permutation = |order: &[usize]| {
+            order.len() == count
+                && order.iter().all(|&i| i < count)
+                && order.iter().collect::<HashSet<_>>().len() == count
+        };
         if m.atoms.is_empty()
             || m.atoms.len() > MAX_ATOMS
             || m.hydrogens.len() > m.atoms.len().saturating_mul(4)
+            || !m.drawing_seeds.is_empty() && m.drawing_seeds.len() != m.atoms.len()
+            || !m.drawing_seed_positions.is_empty()
+                && (m.drawing_seed_positions.len() != m.drawing_seeds.len()
+                    || !m.drawing_seed_positions.iter().all(finite))
             || !m.frame_atom_order.is_empty()
-                && (!m.is_file_derived()
-                    || m.frame_atom_order.len() != count
-                    || m.frame_atom_order.iter().any(|&i| i >= count)
-                    || m.frame_atom_order.iter().collect::<HashSet<_>>().len() != count)
+                && (!m.is_file_derived() || !permutation(&m.frame_atom_order))
+            || !m.studio_atom_order.is_empty() && !permutation(&m.studio_atom_order)
             || ids.len() != m.atoms.len()
             || m.atoms.iter().any(|a| !finite(&a.xyz))
-            || linked.is_empty()
-            || linked.len() > MAX_ATOMS
-            || linked.iter().collect::<HashSet<_>>().len() != linked.len()
+            || linked.len() != m.linked_atoms.len()
             || m.seed < 0
             || m.fingerprint
                 .as_ref()
@@ -2450,7 +2773,15 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 note.trim().is_empty() || note.len() > 512 || note.chars().any(char::is_control)
             })
             || !m.repeat.iter().all(|n| (1..=MAX_REPEAT).contains(n))
-            || (m.cell.is_none() && !is_one_cell(&m.repeat))
+            || (m.cell.is_none()
+                && (!is_one_cell(&m.repeat) || !m.polyhedra.off() || m.polyhedra_centers.is_some()))
+            || m.polyhedra_centers.as_ref().is_some_and(|centers| {
+                centers.len() > crate::editing::ELEMENTS.len()
+                    || centers
+                        .iter()
+                        .any(|s| !crate::editing::ELEMENTS.contains(&s.as_str()))
+                    || centers.iter().collect::<HashSet<_>>().len() != centers.len()
+            })
             || !(0. ..=1.).contains(&m.copy_opacity)
             || m.drawn.as_ref().is_some_and(|d| {
                 d.atoms.len() > linked.len()
@@ -2519,10 +2850,18 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
     let present: HashSet<_> = doc.atoms.iter().map(|a| a.id).collect();
     let models = std::mem::take(&mut doc.models);
     let mut diagram_signatures = Vec::new();
+    // Legacy models freeze their original chemistry on the first edit.
+    // Partition the *previous* drawing once, before any links are pruned.
+    let originals = std::cell::OnceCell::new();
     doc.models = models
         .into_iter()
         .filter_map(|mut model| {
-            let old = before.models.iter().find(|old| same_geometry(old, &model));
+            let previous = before
+                .models
+                .iter()
+                .enumerate()
+                .find(|(_, old)| same_geometry(old, &model));
+            let old = previous.map(|(_, old)| old);
             if model.is_file_derived() {
                 if !whole(doc, &model) {
                     return None;
@@ -2550,7 +2889,28 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                 return Some(model);
             }
             if model.fingerprint.is_none() || model.generated.is_none() {
-                model.capture_generated(doc, old.map(|old| (before, old)), &mut diagram_signatures);
+                let baseline = previous.map(|(index, old)| {
+                    let parts = originals.get_or_init(|| {
+                        crate::molecule_names::closed_parts(
+                            before,
+                            before.models.iter().map(|m| m.linked_atoms.as_slice()),
+                        )
+                    });
+                    let source = parts
+                        .as_ref()
+                        .and_then(|parts| parts.get(index))
+                        .filter(|_| {
+                            old.generated.is_some()
+                                || old
+                                    .atoms
+                                    .iter()
+                                    .map(|a| a.id)
+                                    .eq(old.linked_atoms.iter().copied())
+                        })
+                        .unwrap_or(before);
+                    (source, old)
+                });
+                model.capture_generated(doc, baseline, &mut diagram_signatures);
             }
             prune_sources(&mut model, &present);
             if model.linked_atoms.is_empty() {
@@ -2956,6 +3316,12 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 /// molecule falls back to fixed axes.
 pub fn initial_rotation(points: &[[f32; 3]]) -> [f32; 4] {
     tilted(initial_basis(points), -0.35, 0.3)
+}
+
+/// Keep the largest two components of the supplied displacement vectors in
+/// the screen plane. A movie uses one rotation fitted over the whole path.
+pub fn plane_rotation(vectors: &[[f32; 3]]) -> [f32; 4] {
+    quaternion(initial_basis(vectors))
 }
 
 /// The four sign choices of the principal axes are proper rotations when
@@ -3563,7 +3929,7 @@ pub fn primitives(doc: &Document) -> Vec<Primitive> {
 
 /// Report each model's complete paint range, including its legend, panels
 /// and captions, in the scene's original order.
-pub(crate) fn push_models(
+pub fn push_models(
     doc: &Document,
     out: &mut Vec<Primitive>,
     mut painted: impl FnMut(&Model3d, usize, usize),
@@ -3608,6 +3974,18 @@ fn cube_panel_model(model: &Model3d, panel: &surface::volume::Panel) -> Model3d 
         volume.snapshot = panel.snapshot.clone();
     }
     small
+}
+
+/// Canonical light-canvas RGB for orbital/cube panel captions and ESP legend
+/// text. Every renderer applies `canvas_theme.color` once to `Primitive::Text`,
+/// so `Color::Ink` becomes `[24; 3]` on light canvases and `[231; 3]` on dark
+/// ones, while palette and custom colors arrive as exact screen colors.
+fn panel_label_rgb(doc: &Document, color: crate::palette::Color) -> [u8; 3] {
+    if color == crate::palette::Color::Ink {
+        [24, 24, 24]
+    } else {
+        crate::palette::Palette::of(doc).canonical(color)
+    }
 }
 
 /// The model's panels as small models side by side under its frame, with captions.
@@ -3706,7 +4084,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
                 position: Point::new(x - width / 2., panel_bottom + size * 0.4),
                 text: caption.to_owned(),
                 size,
-                color: doc.canvas_theme.color([24, 24, 24]),
+                color: panel_label_rgb(doc, model.panel_label_color),
                 style: style.clone(),
             };
             out.push((small, caption));
@@ -3810,6 +4188,30 @@ impl View<'_> {
             return Some((start, middle, self.wire / 2., self.wire / 2.));
         }
         let radius = self.style.bond_radius() * self.scale;
+        Some((start, middle, radius * fs, radius * fm))
+    }
+
+    /// Half-bond shifted by a 3D world-space rail offset (Å) in rotated coordinates
+    /// for GaussView-style parallel multiple-bond cylinders.
+    fn half_bond_rail(
+        &self,
+        s: usize,
+        o: usize,
+        offset: [f32; 3],
+        radius_scale: f32,
+    ) -> Option<(Point, Point, f32, f32)> {
+        if offset == [0., 0., 0.] && (radius_scale - 1.).abs() < 1e-6 {
+            return self.half_bond(s, o);
+        }
+        let ps = zip3(*self.rotated.get(s)?, offset, |a, b| a + b);
+        let po = zip3(*self.rotated.get(o)?, offset, |a, b| a + b);
+        let (start, fs) = self.project(ps);
+        let (middle, fm) = self.project(zip3(ps, po, |a, b| (a + b) / 2.));
+        if self.style == Style::Wireframe {
+            let half = self.wire * radius_scale / 2.;
+            return Some((start, middle, half, half));
+        }
+        let radius = self.style.bond_radius() * radius_scale * self.scale;
         Some((start, middle, radius * fs, radius * fm))
     }
 
@@ -4140,7 +4542,7 @@ impl View<'_> {
             model,
             self,
             surface::draw::SurfacePaint {
-                colors: surface::draw::orbital_colors(model, paint.dark),
+                colors: surface::draw::orbital_colors(doc, model, doc.canvas_theme),
                 backdrop: float(paint.backdrop),
                 page: float(surface::draw::page(paint.backdrop)),
                 fade: paint.fade(self.reach, 0.),
@@ -4217,9 +4619,25 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
             view.live_surface(doc, render_model, &ModelPaint::new(doc, render_model))?;
         // Even when occluded, the mesh still sets the projection scale.
         let primitive = primitive.unwrap_or_else(|| Primitive::Surface { groups: vec![] });
+        let is_esp = cube
+            && render_model
+                .volume
+                .as_ref()
+                .and_then(|v| v.placed)
+                .and_then(|p| p.esp)
+                .is_some();
+        let phase_colors = (!is_esp)
+            .then(|| surface::draw::phase_colors_u8(doc, render_model, doc.canvas_theme))
+            .filter(|&colors| colors != surface::draw::figure_colors(doc.canvas_theme.is_dark()));
+        let shapes = if phase_colors.is_some() {
+            surface::snapshot::encode_phased(&primitive, view.origin)?
+        } else {
+            surface::snapshot::encode(&primitive, view.origin)?
+        };
         Some(surface::Snapshot {
             esp_limit,
-            shapes: surface::snapshot::encode(&primitive, view.origin)?,
+            phase_colors,
+            shapes,
             view: surface::draw::view_signature(doc, render_model),
             reach: view.reach,
         })
@@ -4236,7 +4654,7 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
 fn push_model(doc: &Document, model: &Model3d, out: &mut Vec<Primitive>) -> Option<()> {
     let view = View::new(doc, model)?;
     let bounds = view.bounds();
-    paint_model(doc, model, view, 1., out)?;
+    paint_model(doc, model, view, 1., out, None)?;
     out.extend(cube_legend(doc, model, bounds));
     Some(())
 }
@@ -4263,7 +4681,7 @@ fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec
         return vec![];
     };
     let width = hi.x - lo.x;
-    let color = doc.canvas_theme.color([24, 24, 24]);
+    let color = panel_label_rgb(doc, model.panel_label_color);
     let key = (width.to_bits(), limit.to_bits(), units, color);
     let mut ink = CUBE_LEGENDS.with_borrow_mut(|cache| {
         if let Some(i) = cache.iter().position(|(style, _)| *style == key) {
@@ -4412,7 +4830,7 @@ pub(crate) fn push_orbital_picture(
     }
     view.origin = centre;
     view.scale *= scale;
-    paint_model(doc, model, view, scale, out)
+    paint_model(doc, model, view, scale, out, None)
 }
 
 fn paint_model(
@@ -4421,6 +4839,7 @@ fn paint_model(
     mut view: View<'_>,
     snapshot_scale: f32,
     out: &mut Vec<Primitive>,
+    mut occluders: Option<&mut Vec<surface::visible::Occluder>>,
 ) -> Option<()> {
     // The 2D → 3D morph, eased as in the prototype; hydrogens fade in.
     let grown = model.morph.filter(|m| *m < 1.).map_or(1., |m| {
@@ -4486,9 +4905,248 @@ fn paint_model(
         bonds.retain(|&(a, b)| view.half_bond(a, b).is_some());
     }
     let rotated = &view.rotated;
+    #[derive(Clone, Copy)]
+    struct BondRail {
+        offset: [f32; 3],
+        radius_scale: f32,
+        dashed: bool,
+        rail: u8,
+        multi: bool,
+    }
+    const SINGLE_RAIL: BondRail = BondRail {
+        offset: [0.; 3],
+        radius_scale: 1.,
+        dashed: false,
+        rail: 0,
+        multi: false,
+    };
+    let pair_orders: HashMap<(usize, usize), u8> =
+        if model.show_bond_orders && !matches!(style, Style::SpaceFilling | Style::Ellipsoids) {
+            let index: HashMap<u64, usize> = model
+                .atoms
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.id, i))
+                .collect();
+            doc.bonds
+                .iter()
+                .filter_map(|b| {
+                    let i = *index.get(&b.a)?;
+                    let j = *index.get(&b.b)?;
+                    Some(((i.min(j), i.max(j)), b.order))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+    let adj: Vec<Vec<usize>> = if pair_orders
+        .values()
+        .any(|&ord| matches!(ord, 2 | 3 | 4 | 7))
+    {
+        let mut g = vec![Vec::new(); rotated.len()];
+        for &(a, b) in &bonds {
+            if let Some(list) = g.get_mut(a) {
+                list.push(b);
+            }
+            if let Some(list) = g.get_mut(b) {
+                list.push(a);
+            }
+        }
+        g
+    } else {
+        Vec::new()
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let inv_rot = [
+        model.rotation[0],
+        -model.rotation[1],
+        -model.rotation[2],
+        -model.rotation[3],
+    ];
+    let rails_for = |a: usize, b: usize| -> Vec<BondRail> {
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        let ord = pair_orders.get(&(lo, hi)).copied().unwrap_or(1);
+        if !matches!(ord, 2 | 3 | 4 | 7)
+            || lo >= view.originals
+            || hi >= view.originals
+            || overlay(lo)
+            || overlay(hi)
+        {
+            return vec![SINGLE_RAIL];
+        }
+        let (Some(&pa), Some(&pb)) = (rotated.get(lo), rotated.get(hi)) else {
+            return vec![SINGLE_RAIL];
+        };
+        let d = sub(pb, pa);
+        let dist = length(d);
+        if dist < 1e-4 {
+            return vec![SINGLE_RAIL];
+        }
+        let u = d.map(|v| v / dist);
+        // Orient parallel cylinders in the local molecular plane (GaussView style).
+        // For aromatic bonds, sum neighbor perpendiculars so `+perp` points inward toward
+        // the ring centroid and places the dashed cylinder inside the ring.
+        let aromatic = matches!(ord, 4 | 7);
+        let mut perp = None;
+        if aromatic {
+            let mut sum = [0.; 3];
+            for (anchor, p_anchor, other) in [(lo, pa, hi), (hi, pb, lo)] {
+                if let Some(nbs) = adj.get(anchor) {
+                    for &nb in nbs {
+                        if nb == other {
+                            continue;
+                        }
+                        if let Some(&p_nb) = rotated.get(nb) {
+                            let v = sub(p_nb, p_anchor);
+                            let along = dot(v, u);
+                            let vp = zip3(v, u, |c, uc| c - uc * along);
+                            let vl = length(vp);
+                            if vl > 0.15 {
+                                sum = zip3(sum, vp, |s, c| s + c / vl);
+                            }
+                        }
+                    }
+                }
+            }
+            let sl = length(sum);
+            if sl > 0.15 {
+                perp = Some(sum.map(|c| c / sl));
+            }
+        }
+        if perp.is_none() {
+            let mut best = ([0.; 3], 0.15_f32);
+            for (anchor, p_anchor, other) in [(lo, pa, hi), (hi, pb, lo)] {
+                if let Some(nbs) = adj.get(anchor) {
+                    for &nb in nbs {
+                        if nb == other {
+                            continue;
+                        }
+                        if let Some(&p_nb) = rotated.get(nb) {
+                            let v = sub(p_nb, p_anchor);
+                            let along = dot(v, u);
+                            let vp = zip3(v, u, |c, uc| c - uc * along);
+                            let vl = length(vp);
+                            if vl > best.1 {
+                                best = (vp.map(|c| c / vl), vl);
+                            }
+                        }
+                    }
+                }
+            }
+            if best.1 > 0.15 {
+                perp = Some(best.0);
+            }
+        }
+        let perp = perp.unwrap_or_else(|| {
+            // Linear bond (e.g. C≡C, C≡N, C≡O, CO₂): pick a deterministic 3D perpendicular
+            // in unrotated model coordinates so the cylinders rotate rigidly with the molecule.
+            let unrot_u = rotate(inv_rot, u);
+            let ref_axis = if unrot_u[2].abs() < 0.85 {
+                [0., 0., 1.]
+            } else {
+                [0., 1., 0.]
+            };
+            let p = cross(unrot_u, ref_axis);
+            let pl = length(p).max(1e-6);
+            rotate(model.rotation, p.map(|c| c / pl))
+        });
+        let binormal_raw = cross(u, perp);
+        let bl = length(binormal_raw).max(1e-6);
+        let binormal = binormal_raw.map(|c| c / bl);
+        let sym_a = view.symbols.get(lo).copied().unwrap_or("C");
+        let sym_b = view.symbols.get(hi).copied().unwrap_or("C");
+        let r_min = style.atom_radius(sym_a).min(style.atom_radius(sym_b));
+        if ord == 3 {
+            let (radius_scale, sep) = match style {
+                Style::BallStick => (0.50, 0.095_f32.min(r_min * 0.60)),
+                Style::Stick => (0.32, 0.105_f32.min(r_min * 0.68)),
+                Style::Wireframe => (0.80, 0.068),
+                _ => (0.50, 0.095),
+            };
+            let s3 = 0.866_025_4_f32 * sep;
+            let h = 0.5 * sep;
+            let o0 = zip3(perp, binormal, |p, b| p * s3 + b * h);
+            let o1 = zip3(perp, binormal, |p, b| -p * s3 + b * h);
+            let o2 = binormal.map(|b| -b * sep);
+            vec![
+                BondRail {
+                    offset: o0,
+                    radius_scale,
+                    dashed: false,
+                    rail: 0,
+                    multi: true,
+                },
+                BondRail {
+                    offset: o1,
+                    radius_scale,
+                    dashed: false,
+                    rail: 1,
+                    multi: true,
+                },
+                BondRail {
+                    offset: o2,
+                    radius_scale,
+                    dashed: false,
+                    rail: 2,
+                    multi: true,
+                },
+            ]
+        } else {
+            let (radius_scale, sep) = match style {
+                Style::BallStick => (0.60, 0.080_f32.min(r_min * 0.55)),
+                Style::Stick => (0.40, 0.095_f32.min(r_min * 0.62)),
+                Style::Wireframe => (0.85, 0.055),
+                _ => (0.60, 0.080),
+            };
+            let pos = perp.map(|c| c * sep);
+            let neg = perp.map(|c| -c * sep);
+            if aromatic {
+                vec![
+                    BondRail {
+                        offset: neg,
+                        radius_scale,
+                        dashed: false,
+                        rail: 0,
+                        multi: true,
+                    },
+                    BondRail {
+                        offset: pos,
+                        radius_scale,
+                        dashed: true,
+                        rail: 1,
+                        multi: true,
+                    },
+                ]
+            } else {
+                vec![
+                    BondRail {
+                        offset: neg,
+                        radius_scale,
+                        dashed: false,
+                        rail: 0,
+                        multi: true,
+                    },
+                    BondRail {
+                        offset: pos,
+                        radius_scale,
+                        dashed: false,
+                        rail: 1,
+                        multi: true,
+                    },
+                ]
+            }
+        }
+    };
     enum Item {
-        /// The half-bond from a point toward another.
-        Bond(usize, usize),
+        /// The half-bond from a point toward another, along one rail.
+        Bond(usize, usize, BondRail),
+        Face(usize, polyhedron_view::Face),
         Atom(usize),
         Label(usize),
         /// A dashed half-bond leaving the cell from a point, with its end.
@@ -4500,13 +5158,26 @@ fn paint_model(
     let copy = |i| i >= view.originals;
     let fades = |i| view.symbols.get(i) == Some(&"H") && grown < 1.;
     let mut items = vec![];
+    if let Some(shells) = &view.shells {
+        shells.faces(&view, model, |i, z, face| {
+            items.push((z, 0, z, Item::Face(i, face)));
+        });
+    }
+    let mut multi_atoms: HashSet<usize> = HashSet::new();
     for &(a, b) in &bonds {
         let (pa, pb) = (*rotated.get(a)?, *rotated.get(b)?);
-        let middle = zip3(pa, pb, |a, b| (a + b) / 2.);
-        for (s, o) in [(a, b), (b, a)] {
-            let ps = *rotated.get(s)?;
-            let z = (ps[2] + middle[2]) / 2. - 0.05;
-            items.push((z, 0, z, Item::Bond(s, o)));
+        for rail in rails_for(a, b) {
+            if rail.multi {
+                multi_atoms.insert(a);
+                multi_atoms.insert(b);
+            }
+            let ra = zip3(pa, rail.offset, |p, o| p + o);
+            let rb = zip3(pb, rail.offset, |p, o| p + o);
+            let middle = zip3(ra, rb, |p, q| (p + q) / 2.);
+            for (s, o, ps) in [(a, b, ra), (b, a, rb)] {
+                let z = (ps[2] + middle[2]) / 2. - 0.05;
+                items.push((z, 0, z, Item::Bond(s, o, rail)));
+            }
         }
     }
     let joints = if style == Style::Stick {
@@ -4518,11 +5189,17 @@ fn paint_model(
                 && !fades(o)
         };
         let joints = view.joints(items.iter().filter_map(|(z, _, _, item)| match *item {
-            Item::Bond(s, o) if !front(s, o, *z) => Some((s, o)),
+            Item::Bond(s, o, rail)
+                if !rail.multi && !multi_atoms.contains(&s) && !front(s, o, *z) =>
+            {
+                Some((s, o))
+            }
             _ => None,
         }));
         items.retain(|(z, _, _, item)| match *item {
-            Item::Bond(s, o) => front(s, o, *z) || joints.contains_key(&(s, o)),
+            Item::Bond(s, o, rail) if !rail.multi && !multi_atoms.contains(&s) => {
+                front(s, o, *z) || joints.contains_key(&(s, o))
+            }
             _ => true,
         });
         joints
@@ -4566,7 +5243,7 @@ fn paint_model(
     if !model.labels.is_none() {
         let mut label_depths: Vec<_> = rotated.iter().map(|p| p[2]).collect();
         for (key, _, _, item) in &items {
-            if let Item::Bond(i, _) = *item {
+            if let Item::Bond(i, _, _) = *item {
                 let depth = label_depths.get_mut(i)?;
                 *depth = depth.max(*key);
             }
@@ -4582,12 +5259,12 @@ fn paint_model(
     items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // Where each half-bond is drawn, so the first of a pair can reach under
     // the second.
-    let order: HashMap<(usize, usize), usize> = items
+    let order: HashMap<(usize, usize, u8), usize> = items
         .iter()
         .enumerate()
         .filter_map(|(n, (.., item))| match item {
-            Item::Bond(s, o) => Some(((*s, *o), n)),
-            Item::Atom(_) | Item::Label(_) | Item::Crossing(..) => None,
+            Item::Bond(s, o, rail) => Some(((*s, *o, rail.rail), n)),
+            Item::Atom(_) | Item::Label(_) | Item::Crossing(..) | Item::Face(..) => None,
         })
         .collect();
     // Overlapping model balls show only what lies in front, with seams between.
@@ -4623,13 +5300,17 @@ fn paint_model(
     let mut overlay_drawn = vec![];
     let mut drawn = vec![];
     for (n, (_, _, z, item)) in items.into_iter().enumerate() {
-        let (Item::Bond(i, _) | Item::Atom(i) | Item::Label(i) | Item::Crossing(i, _)) = item;
+        let (Item::Bond(i, _, _)
+        | Item::Atom(i)
+        | Item::Label(i)
+        | Item::Crossing(i, _)
+        | Item::Face(i, _)) = item;
         let (alpha, rim, drawn) = if overlay(i) {
             (OVERLAY_OPACITY, &mut overlay_rim, &mut overlay_drawn)
         } else {
             let fading = fades(i);
             let copied = match item {
-                Item::Bond(a, b) => copy(a) || copy(b),
+                Item::Bond(a, b, _) => copy(a) || copy(b),
                 _ => copy(i),
             };
             let alpha = if copied { model.copy_opacity } else { 1. }
@@ -4644,7 +5325,58 @@ fn paint_model(
             fade(z),
         );
         let wire = rgb(mix(base, BLACK, if symbol == "C" { 0.35 } else { 0.1 }));
+        // Capture the same visible sites and individual rails, including their
+        // offsets, as the paint pass. A centerline would fill double-bond gaps.
+        if let Some(solids) = occluders.as_deref_mut()
+            && alpha >= 1.
+        {
+            use surface::visible::Occluder;
+            let project = |p: [f32; 3], r: f32| {
+                let [x, y, z] = p;
+                let f = view.project(p).1;
+                let top = z + r;
+                let rise = top * view.project([x, y, top]).1 - z * f;
+                ([x * f, -y * f, z * f], f * r, rise)
+            };
+            match item {
+                Item::Atom(i) => {
+                    let (center, radius, depth) =
+                        project(*rotated.get(i)?, style.atom_radius(symbol));
+                    let radius = if style == Style::Wireframe {
+                        view.wire / view.scale
+                    } else {
+                        radius
+                    };
+                    solids.push(Occluder::Ball {
+                        center,
+                        radius,
+                        depth,
+                    });
+                }
+                Item::Bond(s, o, rail) => {
+                    let start = zip3(*rotated.get(s)?, rail.offset, |p, t| p + t);
+                    let end = zip3(*rotated.get(o)?, rail.offset, |p, t| p + t);
+                    let middle = zip3(start, end, |p, q| (p + q) * 0.5);
+                    let r = style.bond_radius() * rail.radius_scale;
+                    let (a, wa, da) = project(start, r);
+                    let (b, wb, db) = project(middle, r);
+                    let half = if style == Style::Wireframe {
+                        [view.wire * rail.radius_scale * 0.5 / view.scale; 2]
+                    } else {
+                        [wa, wb]
+                    };
+                    solids.push(Occluder::Stick {
+                        a,
+                        b,
+                        half,
+                        depth: [da, db],
+                    });
+                }
+                _ => {}
+            }
+        }
         let primitive = match item {
+            Item::Face(_, face) => face.paint(base, line, model.polyhedra),
             Item::Label(i) => {
                 let (center, factor) = view.project(*rotated.get(i)?);
                 let size = (view.scale * factor * 0.34).clamp(size / 55., size / 16.);
@@ -4779,30 +5511,42 @@ fn paint_model(
                     contact,
                 }
             }
-            Item::Bond(s, o) => {
-                let (mut a, e, mut start, half) = view.half_bond(s, o)?;
+            Item::Bond(s, o, rail) => {
+                let (mut a, e, mut start, half) =
+                    view.half_bond_rail(s, o, rail.offset, rail.radius_scale)?;
                 if style == Style::Wireframe {
                     Primitive::Wire {
                         from: a,
                         to: e,
                         width: half * 2.,
                         color: wire,
-                        dash: 0.,
+                        dash: if rail.dashed {
+                            (half * 3.0).max(line * 2.5)
+                        } else {
+                            0.
+                        },
                     }
                 } else {
-                    let ps = *rotated.get(s)?;
-                    let joint = joints.get(&(s, o));
+                    let ps_atom = *rotated.get(s)?;
+                    let ps = zip3(ps_atom, rail.offset, |p, off| p + off);
+                    let joint = (!rail.multi).then(|| joints.get(&(s, o))).flatten();
                     let mut cap_depth = 0.;
-                    if z > ps[2] && joint.is_none() {
-                        let direction = sub(*rotated.get(o)?, ps);
+                    if z > ps_atom[2] && joint.is_none() {
+                        let direction = sub(*rotated.get(o)?, ps_atom);
                         let distance = length(direction);
                         let u = direction.map(|v| v / distance);
-                        let ellipsoid = view
-                            .ellipsoids
-                            .get(s)?
-                            .unwrap_or_else(|| Ellipsoid::sphere(style.atom_radius(symbol)));
-                        let stick = style.bond_radius();
-                        let t = ellipsoid.stick_exit(u, view.eye(ps), stick);
+                        let stick = style.bond_radius() * rail.radius_scale;
+                        let t = if rail.multi {
+                            let r_atom = style.atom_radius(symbol);
+                            let off_sq = dot(rail.offset, rail.offset);
+                            ((r_atom * r_atom - off_sq).max(0.).sqrt() - stick * 0.25).max(0.)
+                        } else {
+                            let ellipsoid = view
+                                .ellipsoids
+                                .get(s)?
+                                .unwrap_or_else(|| Ellipsoid::sphere(style.atom_radius(symbol)));
+                            ellipsoid.stick_exit(u, view.eye(ps), stick)
+                        };
                         let exit = zip3(ps, u, |p, d| p + d * t);
                         let (screen_exit, factor) = view.project(exit);
                         if (e.x - screen_exit.x) * (e.x - a.x) + (e.y - screen_exit.y) * (e.y - a.y)
@@ -4814,10 +5558,31 @@ fn paint_model(
                         start = stick * view.scale * factor;
                         cap_depth = start * dot(u, view.eye(exit)).abs();
                     }
+                    if rail.dashed {
+                        let (dx, dy) = (e.x - a.x, e.y - a.y);
+                        if dx.hypot(dy) < line * 0.5
+                            && (style != Style::Stick || rail.multi || joint.is_none())
+                        {
+                            continue;
+                        }
+                        let width = (half * 1.75).max(line * 1.2);
+                        drawn.push((
+                            alpha,
+                            Primitive::Wire {
+                                from: a,
+                                to: e,
+                                width,
+                                color: rgb(base),
+                                dash: (width * 1.5).max(line * 2.4),
+                            },
+                        ));
+                        continue;
+                    }
                     let (dx, dy) = (e.x - a.x, e.y - a.y);
                     let len = dx.hypot(dy);
                     // Joints already omit their halves seen nearly end-on.
-                    if len < line * 0.5 && style != Style::Stick {
+                    if len < line * 0.5 && (style != Style::Stick || rail.multi || joint.is_none())
+                    {
                         continue;
                     }
                     // The lit side faces up and left like the balls' highlight,
@@ -4829,8 +5594,8 @@ fn paint_model(
                     // anti-aliased edges never meet in a pale seam; the
                     // colour change stays at the middle.
                     let (end, width) = view
-                        .half_bond(o, s)
-                        .filter(|_| order.get(&(o, s)).is_some_and(|&m| m > n))
+                        .half_bond_rail(o, s, rail.offset, rail.radius_scale)
+                        .filter(|_| order.get(&(o, s, rail.rail)).is_some_and(|&m| m > n))
                         .filter(|_| *view.symbols.get(o).unwrap_or(&"") != "H" || grown >= 1.)
                         .map(|(b, _, far, _)| (b.distance(e), far))
                         .filter(|(other, _)| *other >= line * 0.5)
@@ -4986,7 +5751,7 @@ fn paint_model(
         }
     }
     if let Some(orbital) = orbital.map(|(_, primitive)| primitive).or_else(|| {
-        let (saved, source) = view.orbital_snapshot?;
+        let (saved, source, source_phases) = view.orbital_snapshot?;
         if model.morph.is_some_and(|m| m < 1.) {
             return None;
         }
@@ -4998,10 +5763,24 @@ fn paint_model(
         if groups.is_empty() {
             return None;
         }
-        if source != doc.canvas_theme
-            && let Some(figure) = &model.surface
-        {
-            surface::draw::repaint_snapshot(groups, model, figure.look, source, doc.canvas_theme);
+        let repaint_look = if let Some(volume) = surface::draw::cube_volume(doc, model) {
+            volume.placed.filter(|p| p.esp.is_none()).map(|p| p.look)
+        } else {
+            model.surface.as_ref().map(|f| f.look)
+        };
+        if let Some(look) = repaint_look {
+            let target_phases = surface::draw::resolved_figure_colors(doc, look, doc.canvas_theme);
+            if source != doc.canvas_theme || source_phases != target_phases {
+                surface::draw::repaint_snapshot(
+                    groups,
+                    model,
+                    look,
+                    source,
+                    doc.canvas_theme,
+                    source_phases,
+                    target_phases,
+                );
+            }
         }
         Some(primitive)
     }) {
@@ -5077,6 +5856,13 @@ fn crossing_halves(view: &View, model: &Model3d) -> Vec<(usize, [f32; 3])> {
     }
     let mut halves = vec![];
     for c in &cell.crossing {
+        if view
+            .shells
+            .as_ref()
+            .is_some_and(|s| s.centered_on(c.a) || s.centered_on(c.b))
+        {
+            continue;
+        }
         let (Some(&ia), Some(&ib)) = (index.get(&c.a), index.get(&c.b)) else {
             continue;
         };

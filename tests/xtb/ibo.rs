@@ -116,6 +116,47 @@ fn closed_shell_mos_split_into_lone_pairs_bonds_and_pi_systems() {
 }
 
 #[test]
+fn aromatic_ions_localize_all_occupied_orbitals() {
+    // Lesson geometries from reshiki4education@55e73e94, species
+    // 6e0feee42909-water and 6bb03bde4a61-water respectively (#1729).
+    for (xyz, charge, occupied) in [
+        (include_str!("fixtures/cyclopentadienyl.xyz"), "-1", 13),
+        (include_str!("fixtures/tropylium.xyz"), "1", 17),
+    ] {
+        let result = localize(
+            xyz,
+            &[
+                "--method",
+                "gxtb",
+                "--charge",
+                charge,
+                "--alpb",
+                "water",
+                "--solvent-correction",
+                "gfn2",
+            ],
+        );
+        assert!(
+            !result["coefficients_alpha"]["values"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let ibos = &result["ibos"];
+        assert_eq!(ibos["orbitals"].as_array().unwrap().len(), occupied);
+        let rows = ibos["mo_weights"].as_array().unwrap();
+        assert_eq!(rows.len(), occupied);
+        for (mo, row) in rows.iter().enumerate() {
+            assert_eq!(row["mo"], mo);
+            let weights = row["ibo_weights"].as_array().unwrap();
+            assert_eq!(weights.len(), occupied);
+            let sum: f64 = weights.iter().map(|w| w.as_f64().unwrap()).sum();
+            assert!((sum - 1.).abs() < 1e-5, "{row}");
+        }
+    }
+}
+
+#[test]
 fn open_shell_mos_split_over_the_ibos_of_their_own_spin() {
     let cation = localize(WATER, &["--charge", "1", "--uhf", "1"]);
     let ibos = &cation["ibos"];

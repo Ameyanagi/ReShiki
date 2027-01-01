@@ -33,6 +33,7 @@ reaction, with checks for convergence and transition-state verification.
 | [render-orbital](#render-orbital) | Render a molecular orbital surface to SVG or PNG                    |
 | [compose](#compose)               | Lay out a Proposal (JSON) and write it as a file                    |
 | [analyze](#analyze)               | Print molecular properties as one JSON line                         |
+| [reactions](#reactions)           | Export recorded steps from a native or ChemDraw drawing             |
 | [predict-nmr](#predict-nmr)       | Print predicted NMR shifts as one JSON line                         |
 | [calculate](#calculate)           | Print a compact xTB calculation summary as one JSON line            |
 | [conformers](#conformers)         | Search one molecule and write ranked conformers as XYZ              |
@@ -42,6 +43,7 @@ reaction, with checks for convergence and transition-state verification.
 | [simulate](#simulate)             | Run xTB, MLIP or polymer calculations, cell relaxation and dynamics |
 | [calc](#calc)                     | Print an xTB calculation as one JSON line                           |
 | [ts](#ts)                         | Search for a transition state with xTB or OrbMol-v2                 |
+| [scheme](#scheme)                 | Calculate a scheme and add its energy profile to a drawing          |
 | [path-orbitals](#path-orbitals)   | Compute the orbitals along a `ts` path, as the Path tab does        |
 | [pieces](#pieces)                 | Check or render equipment piece files                               |
 | [info](#info)                     | Print versions, limits and formats as one JSON line                 |
@@ -103,9 +105,14 @@ desktop or browser editor instead.
 A PNG, SVG or PDF that ReShiki exported with
 [the editable drawing inside](figure-export.md#keep-the-drawing-editable-inside-a-picture)
 is read as that drawing, also when `--from` names another format. A picture
-without one fails with `This picture has no ReShiki drawing inside`. The input
-limit of 16 MB applies to the picture file. The CLI does not put the drawing
-into the pictures it writes yet.
+without one fails with `This picture has no ReShiki drawing inside`. The
+16 MB input limit applies to the whole picture file.
+
+By default, [convert](#convert), [compose](#compose) and [render](#render)
+include the editable drawing in PNG and SVG files. `convert` and `compose`
+also include it in single-figure PDFs.
+**Use `--no-editable-drawing` to share a figure without its source.**
+Page PDFs and pictures whose compressed drawing exceeds 2 MB omit it.
 
 `--from FORMAT` sets the format instead: `auto`, `smiles`, `smarts`, `mol`, `rxn`,
 `rsmi`, `inchi`, `cdxml`, `cdx`, `reshiki`, `rsk` or `name`. `auto` tells
@@ -181,12 +188,11 @@ numbers. Run searches in a SMARTS matcher.
 | `.smarts`         | `smarts` |
 | `.rsmi`           | `rsmi`   |
 | `.inchi`          | `inchi`  |
+| `.rsk`            | `rsk`    |
 
 `rxn` and `rsmi` (reaction SMILES) need a drawing with a reaction. `render`
-and `pieces render` write only `png` or `svg`. These export commands cannot write
-`.rsk` drawings or EMF. To save a reaction search in an `.rsk` file, use
-[`ts --rsk`](#search-a-drawing). For other drawings use the MCP server's
-`file_save` or the app.
+and `pieces render` write only `png` or `svg`. Use `convert` or `compose` with
+`-o drawing.rsk` to keep the editable native drawing. EMF output is unavailable.
 
 ## Options
 
@@ -202,6 +208,7 @@ and `pieces render` write only `png` or `svg`. These export commands cannot writ
 | `--dark`                | pieces                                      | Use dark canvas colors with `pieces render`                                                |
 | `--pages`               | convert, compose                            | Export every publication page as one PDF; PDF output only                                  |
 | `--svg-text MODE`       | convert, render, compose                    | SVG text as `outline` (default) or `live` `<text>` elements; other formats ignore it       |
+| `--no-editable-drawing` | convert, compose, render                    | Leave the editable ReShiki drawing out of the picture                                      |
 | `--width N`             | render                                      | The widest the PNG may be, in pixels: 1 to 8192, default 1600                              |
 | `--height N`            | render                                      | The tallest the PNG may be, in pixels: 1 to 8192, default 1000                             |
 | `--force`               | convert, render, compose, pieces            | Replace OUTPUT if it exists                                                                |
@@ -225,7 +232,7 @@ in `reshiki: error[invalid_arguments]: max_width must be from 1 to 8192 pixels`.
 ```text
 reshiki --cli convert (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                       [-o OUTPUT|-] [--svg-text MODE] [--pages]
-                      [--force] [--receipt]
+                      [--no-editable-drawing] [--force] [--receipt]
                       [--nucleus NUCLEUS --labels FORMAT [--decimals N]]
 ```
 
@@ -245,6 +252,22 @@ elements, which stay editable and searchable, but a viewer without the
 drawing's font (usually Arial) substitutes its own and labels can shift.
 The CLI passes the mode to the `export` and `render` tools as their `svg_text`
 argument. MCP clients set it the same way, and also for `file_save`.
+
+By default, `convert` includes the editable drawing in PNG, SVG and
+single-figure PDF files. You can open the picture in ReShiki or convert it
+back to a structure, even when the SVG text is outlined.
+
+```sh
+reshiki --cli convert --smiles 'CCO' -o ethanol.png
+reshiki --cli convert ethanol.png -o restored.mol
+reshiki --cli convert scheme.rsk -o journal.pdf --no-editable-drawing
+```
+
+Anyone with the picture can recover the drawing. Use
+`--no-editable-drawing` before publishing a figure or sending it to a
+journal. If the compressed drawing exceeds 2 MB, the CLI silently omits it
+and still writes the picture. Page PDFs (`--pages`) always omit the drawing.
+See [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture).
 
 For PNG, the size is printed to stderr as a warning, such as
 `reshiki: warning: PNG: 737 × 352 pixels at 1200 dpi`. A warning does not mean
@@ -316,14 +339,16 @@ When you publish a labelled figure, cite the prediction's `credit`, which
 ```text
 reshiki --cli render (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                      [-o OUTPUT|-] [--svg-text MODE] [--width N]
-                     [--height N] [--force]
+                     [--height N] [--no-editable-drawing] [--force]
 ```
 
 `reshiki --cli help render` prints the [full help](agent-reference.md#reshiki---cli-render).
 
 Renders the preview an agent looks at: PNG on white, scaled to fit
 `--width` × `--height`, or SVG with a transparent surround. Use `convert` for
-figures to publish.
+figures to publish. PNG and SVG previews include the editable drawing by
+default, with the same 2 MB limit as [convert](#convert). Pass
+`--no-editable-drawing` to omit it.
 
 ```sh
 reshiki --cli render scheme.rsk -o preview.png
@@ -346,9 +371,10 @@ rows, it uses the first single-geometry result with orbitals. Any build can
 draw stored coefficient rows. A light save keeps only the rows of placed
 orbitals; for any other orbital of a single-geometry xTB result, builds with
 xTB recompute the coefficients from the calculation's stored settings, as the
-app does. Choose **Keep full results** when saving a file for use with a build
-without xTB, or for reaction-path orbitals: a light save drops those even when
-placed.
+app does. To draw such an orbital in a build without xTB, first select it in
+full ReShiki and choose **Appearance → Pin to model**, or place it on the
+drawing, then save. For reaction-path orbitals, choose **Keep full results**
+when saving: a light save drops those even when placed.
 
 With an XYZ file, an xTB build calculates the orbitals of the first frame.
 The calculation options follow [calc](xtb-worker.md#command-line). For g-xTB
@@ -388,7 +414,7 @@ reshiki --cli render-orbital water.xyz --method gfn2 --size 800 -o homo.png
 
 ```text
 reshiki --cli compose (PROPOSAL | -) [--to FORMAT] [-o OUTPUT|-] [--pages]
-                      [--svg-text MODE] [--force] [--receipt]
+                      [--svg-text MODE] [--no-editable-drawing] [--force] [--receipt]
 ```
 
 `reshiki --cli help compose` prints the [full help](agent-reference.md#reshiki---cli-compose).
@@ -451,6 +477,37 @@ the arrangement of the figure. To write one:
    }
    ```
 
+### Draw a reaction mechanism
+
+The [SN2 example](images/agent-api-p1/sn2-mechanism.json) shows chloride
+displacing bromide. To make an editable drawing, download the JSON and run
+
+```sh
+reshiki --cli schema mechanism > mechanism-schema.json
+reshiki --cli compose sn2-mechanism.json -o sn2.rsk
+reshiki --cli convert sn2.rsk -o sn2.svg
+```
+
+Use `proposal.sketch` with empty `molecules` and `reactions`. Number atoms and
+bonds from zero in the order they appear in their arrays. Positions are in
+bond lengths.
+
+- Set an atom's `lone_pairs` to a count from 0 to 4 or a list of distinct
+  sides from `top`, `right`, `bottom` and `left`. Set `partial` to `"+"` or
+  `"-"` for a δ mark. Formal charge comes from `charge`. Set `show_carbon`
+  to `true` to draw the C label on one carbon.
+- An electron arrow uses `kind: "curved"` for a pair or `kind: "fishhook"`
+  for one electron. Its `from` and `to` can each be an atom, a bond or a
+  lone pair on a named side. For example, the first attack in this drawing is
+  `{"kind":"curved","from":{"lone_pair":{"atom":0,"side":"right"}},"to":{"atom":1}}`.
+  The second arrow runs from `{"bond":0}` to `{"atom":2}`. These arrows
+  stay attached as the atoms move. Use `start` and `end` for a reaction arrow.
+- Use bond order `7` for forming or breaking bonds, with `display: "dashed"`
+  for two dashed rails or `"plain"` for one solid and one dashed rail.
+- In `brackets`, supply `{"atoms":[3,4,5],"superscript":"‡⁻"}` or replace
+  `atoms` with `start` and `end` points at the top left and bottom right.
+  The superscript gives this transition state a net charge of −1.
+
 ## analyze
 
 ```text
@@ -494,8 +551,8 @@ to 9 decimal places to remove floating-point noise. This is
     "analyzed_atoms": ["1", "2", "3", "4", "5", "6", "7"]
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 61,
+    "app": "0.19.0",
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -505,6 +562,31 @@ to 9 decimal places to remove floating-point noise. This is
 
 The result has the same fields as the MCP `analyze` tool's
 [result](agent-api.md#results), plus `experimental` and `api`.
+
+## reactions
+
+```text
+reshiki --cli reactions FILE [-o FILE.json] [--force]
+```
+
+Read the recorded reaction steps in a `.rsk`, `.cdx` or `.cdxml` file.
+Use the original ChemDraw file to keep its page, scheme, step and object IDs.
+The command uses the roles recorded in the file. It never guesses them from
+the positions of arrows or molecules.
+
+| Option      | Command   | Effect                                                                    |
+| ----------- | --------- | ------------------------------------------------------------------------- |
+| `-o OUTPUT` | reactions | Write a JSON file. Omit this option to print one line to standard output. |
+| `--force`   | reactions | Replace an existing JSON file.                                            |
+
+The version 1 notebook lists the participants, coefficients, conditions,
+source objects and links between steps. Check `summary.incomplete` even on
+exit 0. It is true if there are no recorded steps, at least one step is
+partial, or any reaction arrow has no assigned roles. Inspect the diagnostics
+for each partial step before using the record.
+
+To check a drawing visually, open the Reactions inspector, read the notebook
+and choose a step to select its objects. Refresh the notebook after editing.
 
 ## predict-nmr
 
@@ -560,8 +642,8 @@ lines with the long text fields cut:
     "solvent": "CDCl3"
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 61,
+    "app": "0.19.0",
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -832,8 +914,8 @@ This is `name --smiles 'CC(=NN)C' --json`, shown on several lines:
     "status": "not_preferred"
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 61,
+    "app": "0.19.0",
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -903,7 +985,7 @@ command line reads and writes. `grants` and `files` describe the file tools of
 the MCP server; the command line uses neither.
 
 `reshiki --version` (or `reshiki --cli --version`) prints the application
-version, such as `reshiki 0.18.0`, followed by an xTB status line, and exits
+version, such as `reshiki 0.19.0`, followed by an xTB status line, and exits
 without opening a window. The second line is `xTB: not included in this build`
 or `xTB: included (axtb VERSION, LICENSE, source URL)`, with the engine version,
 license and pinned fork source URL. See [xTB licensing and packaging](xtb-licensing.md)
@@ -944,7 +1026,8 @@ for the builds that include it.
       "smiles",
       "smarts",
       "rsmi",
-      "inchi"
+      "inchi",
+      "rsk"
     ]
   },
   "experimental": true,
@@ -1047,8 +1130,8 @@ for the builds that include it.
     "stability": "experimental"
   },
   "versions": {
-    "app": "0.18.0",
-    "document": 61,
+    "app": "0.19.0",
+    "document": 66,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -1082,7 +1165,8 @@ reshiki --cli schema NAME
 
 `reshiki --cli help schema` prints the [full help](agent-reference.md#reshiki---cli-schema).
 
-NAME is `proposal`. Prints the Proposal JSON Schema that `compose` reads. The
+NAME is `proposal` for the in-app Proposal schema or `mechanism` for the same
+schema with [mechanism drawing fields](#draw-a-reaction-mechanism). The
 MCP server publishes a shorter form of it, without `explanation` and
 `replace_ids`, which `compose` fills in. The schema is one JSON line without
 `experimental` and `api`, so you can save it as a schema file:
@@ -1239,8 +1323,10 @@ The `--esp` potential is the solute's own, with no solvent reaction field.
 With `--alpb` or `--gbsa`, GFN2-xTB's density is polarized by the solvent
 through the SCF; g-xTB's is the gas-phase electronic structure, since only the
 GFN2-xTB correction adds solvent to its energies. `esp.cube` is exact around
-and inside the 0.0005 bohr^-3 density surface and interpolated further out;
-the JSON's `esp_cube.exact_density_min` says so. The potential runs on every
+and inside the 0.0005 bohr^-3 density surface. Beyond that band it uses
+interpolation at spacings up to 0.3 bohr. Coarser grids evaluate every node
+directly. Check `esp_cube.fill` and `esp_cube.exact_nodes` in the JSON.
+The potential runs on every
 CPU unless `--threads` caps it, and the SCF keeps one thread by default. See
 [the worker's command line](xtb-worker.md#command-line) for the grid and units.
 
@@ -1258,7 +1344,7 @@ to stderr and exits 1.
 reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
-    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--charge N] [--uhf N] [--alpb NAME | --gbsa NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
 ```
 
@@ -1268,7 +1354,7 @@ frequencies and IRC. See the [worked HCN example](cli-calculations.md#find-a-tra
 and [worker reference](xtb-worker.md).
 
 The xTB methods require the `xtb` feature and use axtb conventions.
-Add `--alpb` for implicit solvent. OrbMol-v2 requires `mlip` or `xtb` and the
+Add `--alpb` or `--gbsa` for implicit solvent. OrbMol-v2 requires `mlip` or `xtb` and the
 installed full FP32 weights. OrbMol searches run in the gas phase without
 SCF options or orbital data. In an MLIP-only build, select
 `--method orbmol-v2` explicitly.
@@ -1301,6 +1387,7 @@ physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is 
 | `--charge N`        | ts      | Molecular charge. Defaults to 0.                                                                                                 |
 | `--uhf N`           | ts      | Unpaired electron count. The worker infers it from the valence electron count when omitted.                                      |
 | `--alpb NAME`       | ts      | Run every step in ALPB solvent, as the app's Level block does. See [Solvent](#ts-solvent).                                       |
+| `--gbsa NAME`       | ts      | Use GBSA for every step of an XYZ search. Omit `--alpb` when using this option.                                                  |
 | `--etemp K`         | ts      | Initial electronic temperature in kelvin, finite and at least zero. Defaults to the selected method's temperature.               |
 | `--max-iter N`      | ts      | Initial SCF iteration limit, a positive 32-bit unsigned integer. Defaults to the selected method's limit.                        |
 | `--scf-retry K[:N]` | ts      | Replace automatic retries. Repeat in the desired order. The optional limit inherits the initial limit when omitted.              |
@@ -1328,9 +1415,10 @@ failed or mixed-method verification is rejected; use explicit `--ts` and
 endpoint inputs to treat its geometry as a new seed.
 
 <a id="ts-solvent"></a>
-`--alpb NAME` takes the solvents of the app's Level block: water, methanol,
+For an XYZ search, `--alpb NAME` and `--gbsa NAME` both accept water, methanol,
 DMSO, chloroform, toluene, acetone, acetonitrile, THF and hexane, in any letter
-case. The workers open the same ALPB model as the app. With g-xTB, which has no
+case. Choose one model. A drawing opened with `ts --rsk` retains the app’s ALPB
+level and accepts `--solvent NAME`. With g-xTB, which has no
 solvation model of its own, the GFN2-xTB solvation energy is added, as in the
 app. Every step uses the solvent: endpoint relaxation, the path, the saddle, both
 frequency checks and the IRC. The table names the solvent after the method,
@@ -1340,9 +1428,9 @@ so `path-orbitals` computes the path's orbitals in the same solvent. On a
 g-xTB path (`--method gxtb` or `--refine gxtb`), the solvent enters only through
 the GFN2-xTB correction to the energies and gradients, so the g-xTB orbitals along
 it are gas-phase. Refinement `--from` a solvated
-GFN2-xTB directory keeps its solvent. An `--alpb` that disagrees with the
-source report is an error. `--gbsa` is refused because the app's searches have
-no GBSA option.
+GFN2-xTB directory keeps its solvent. A different solvent name or model is
+an error. For example, a search using `--gbsa water` can be refined in the
+same solvent by leaving both options out.
 
 Older output directories have no `report.json`. For those directories only,
 `--from` accepts their three XYZ files as geometry seeds, says so on stderr,
@@ -1490,9 +1578,25 @@ reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
 
 Drawing mode requires xTB and runs one arrow using the desktop Calculate card's defaults. The
 arrow must be forward, equilibrium or bent and have a valid reaction preview.
-Omit `--arrow` when exactly one arrow qualifies. Otherwise the command lists
+Omit `--arrow` when exactly one reaction step qualifies. Otherwise the command lists
 the arrows with their stable IDs and reaction previews. Resting-state schemes
 require the desktop app.
+
+For a drawn A → [TS]‡ → B, either arrow ID selects one step when the bracket
+encloses a partial bond and the composition and charge match both endpoints.
+Some drawings record the same A and B on both arrows. When those arrows flank
+the same marked molecule, ReShiki uses the recorded endpoints once. This also
+works for an inversion without a partial bond. A barrier search still needs
+a supported change in bonding. The search maps the atoms
+of A to B and keeps the sketch and any original arrow assignments. The
+bracket can carry a net charge such as `‡⁻`. Do not add it a second time
+to formal charges that already give the same total. A partial charge mark
+does not contribute to the total.
+
+If Cl⁻ sits outside the row, attach the curved arrow to Cl⁻ at one end
+and to the substrate at the other. When the inferred reactants are short
+of chlorine, ReShiki can follow that link to include the ion. Assigning
+the reactants explicitly also works.
 
 Use `--pin A:B` for each reactant/product atom pair to fix, using drawing atom
 IDs. `--accept-proposed` confirms an ambiguous mapping or a drawn endpoint
@@ -1520,17 +1624,107 @@ An unverified search can still be saved along with independently optimized
 endpoints. Exit 2 means a usage, arrow selection or review error. If nothing
 was stored, the destination is left untouched.
 
+### Animate a saved path
+
+```text
+reshiki --cli ts --from DIR|FILE.rsk --animate FILE.mp4 [--result N]
+    [--orbital NAME]... [--localized NAME]... [--iso VALUE]
+    [--size WIDTHxHEIGHT] [--camera W,X,Y,Z|fit-reacting-atoms] [--background white]
+    [--fps N] [--duration SECONDS] [--ts-hold SECONDS] [--posters DIR]
+```
+
+Use a search directory with `report.json` and `irc-path.json`, or a drawing
+saved with `--keep-full` that contains a traced path. If a drawing contains
+several paths, pass the zero-based calculation index with `--result`. The
+command writes a new H.264 movie and reports progress on standard error.
+Existing movie and poster files are protected.
+
+```sh
+reshiki --cli ts --from results --animate path.mp4 --orbital HOMO-1 --orbital HOMO --posters stills
+reshiki --cli ts --from results --animate ibo-path.mp4 --localized 1 --localized 2 --localized 3
+```
+
+Without orbital options the movie shows the moving structure. Choose up to
+four panels by repeating `--orbital` or `--localized` in display order. A
+frontier name selects the orbital at the saddle. A localized rank starts at
+one in the `ibos.tracks` list from [path-orbitals](#path-orbitals). Check
+the labels and populations for the reaction before choosing ranks. All
+panels use the same `--iso` value (default 0.05) and camera. The marker
+follows the energy profile in kcal/mol relative to the optimized reactant.
+
+| Option                | Command | Meaning                                                                           |
+| --------------------- | ------- | --------------------------------------------------------------------------------- |
+| `--from PATH`         | ts      | Read a saved drawing or a search directory.                                       |
+| `--animate FILE.mp4`  | ts      | Write the path as an H.264 video.                                                 |
+| `--result N`          | ts      | Choose the calculation at index N in the drawing.                                 |
+| `--orbital NAME`      | ts      | Follow a TS orbital or a named canonical track.                                   |
+| `--localized NAME`    | ts      | Follow a localized track by label or one-based rank.                              |
+| `--iso VALUE`         | ts      | Draw all surfaces at this isovalue.                                               |
+| `--size WIDTHxHEIGHT` | ts      | Set even landscape dimensions, 320x180 to 3840x2160. Defaults to 1920x1080.       |
+| `--camera VIEW`       | ts      | Supply a quaternion in W,X,Y,Z order or use the default `fit-reacting-atoms`.     |
+| `--background white`  | ts      | Use white paper. H.264 has no alpha channel.                                      |
+| `--fps N`             | ts      | Use 1 to 60 frames per second. Defaults to 30.                                    |
+| `--duration SECONDS`  | ts      | Set the total running time, including the pause. Defaults to 6 seconds, up to 60. |
+| `--ts-hold SECONDS`   | ts      | Pause at the saddle for 0.6 seconds by default. Leave time for both endpoints.    |
+| `--posters DIR`       | ts      | Also write `R.png`, `TS.png` and `P.png` in this folder.                          |
+
+## scheme
+
+```text
+reshiki --cli scheme INPUT.rsk -o OUT.rsk [--arrows IDS] [--force]
+    [--energies-only] [--accept-proposed] [--free-energy] [--images N] [--threads N]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+```
+
+Calculate consecutive reaction steps in a drawing with xTB. To start with
+the endpoint energies, run
+`reshiki --cli scheme chain.rsk -o profile.rsk --energies-only`.
+Open `profile.rsk` in ReShiki to inspect the linked profile. Use [reactions](#reactions)
+to look up the recorded arrow IDs before selecting part of a longer scheme.
+
+| Option              | Command | Effect                                                                                                                         |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `-o OUT.rsk`        | scheme  | Save an editable drawing with the results and energy profile.                                                                  |
+| `--force`           | scheme  | Allow an existing output file to be replaced.                                                                                  |
+| `--arrows IDS`      | scheme  | Comma-separated positive drawing IDs, each used once. The default includes all reaction arrows.                                |
+| `--energies-only`   | scheme  | Calculate the endpoints and skip the barrier searches.                                                                         |
+| `--accept-proposed` | scheme  | Accept proposed atom maps and allow a species marked as a transition state to be used as an endpoint. Check the drawing first. |
+| `--free-energy`     | scheme  | Request thermal corrections and Gibbs free energies.                                                                           |
+| `--images N`        | scheme  | Set the number of points in each barrier search. The default is 15. Omit this with `--energies-only`.                          |
+| `--threads N`       | scheme  | Use 1 to 64 worker threads. The default is 1.                                                                                  |
+| `--method METHOD`   | scheme  | Override the drawing's method with `gfn2`, `gxtb` or `gfnff`.                                                                  |
+| `--solvent NAME`    | scheme  | Choose an ALPB solvent by name, or use `gas` for the gas phase.                                                                |
+| `--unit UNIT`       | scheme  | Use `kcal/mol`, `kJ/mol` or `eV` in the profile and summary.                                                                   |
+
+The command prints progress to standard error and one JSON summary to standard
+output. If a barrier search fails, the profile keeps the available energies,
+the summary says why the step is incomplete and the command exits 1. Check
+`complete` and the step records before using a result. A reaction with two
+reactants and two products uses an encounter complex for the search and
+measures the barrier from the separated reactants.
+
 ## path-orbitals
 
 ```text
-reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
-    [--diagram energy|symmetry|wh] [--light] [--coefficients]
+reshiki --cli path-orbitals --from DIR|FILE.rsk [--result N] [--place-arrows OUT.rsk]
+    [--json FILE] [--svg FILE] [--png FILE] [--diagram energy|symmetry|wh] [--light] [--coefficients]
 ```
 
-Computes the canonical and localized orbitals along the IRC of a `ts --out-dir`,
-as the app's Path tab "Orbitals along the path" does, and reports what the tab
-shows. The command requires the `xtb` feature and the directory's
-[`irc-path.json`](#irc-path-json); an older directory without it needs a new `ts` run.
+Compute the canonical and localized orbitals shown in the app’s Path tab.
+Use an xTB build with either a drawing containing a saved search or a
+`ts --out-dir` containing [`irc-path.json`](#irc-path-json). Save the full
+results when running `ts --rsk` to keep the path geometries.
+
+```sh
+reshiki --cli path-orbitals --from search.rsk --json tracks.json --place-arrows mechanism.rsk
+```
+
+The new drawing keeps its saved view and gains editable curved arrows for
+electron pairs and fishhooks for single electrons. The command maps the
+localized tracks back to the drawn reactants, reports any skipped arrows
+and fails if none can be placed. It never replaces an existing output.
+The read-only [`path_orbitals` tool](agent-api.md#tools) returns
+the same report for a session document or shared live tab.
 
 It runs at the path's own level: the method, solvent, charge and unpaired electrons
 of the `ts` run. An `irc-path.json` from an earlier version has no
@@ -1539,14 +1733,17 @@ solvent; rerun `ts` to fix it. There is no `--method` or `--alpb`, because the a
 path's orbitals at another level. Rerun `ts` for another level, for example
 `ts --refine gxtb --from DIR`.
 
-| Option           | Command       | Meaning                                                                                                                                                                                            |
-| ---------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--from DIR`     | path-orbitals | A `ts --out-dir`. Its `irc-path.json` gives the path, the level and the bonds that form and break.                                                                                                 |
-| `--json FILE`    | path-orbitals | Write the report below to a new file.                                                                                                                                                              |
-| `--svg FILE`     | path-orbitals | Write the figure the Path tab exports for the view, the one "Place in drawing" adds, to a new file.                                                                                                |
-| `--diagram VIEW` | path-orbitals | `energy` (lines by energy and filling), `symmetry` (S/A mirror labels) or `wh` (Woodward–Hoffmann correlation diagram).                                                                            |
-| `--light`        | path-orbitals | Promote one electron from HOMO to LUMO in the `wh` view, as the tab's light switch does: the verdict, figure, correlation levels and track summaries. Other views ignore it with a note on stderr. |
-| `--coefficients` | path-orbitals | Add each frame's AO basis and the phase-aligned MO and IBO coefficients to `--json`.                                                                                                               |
+| Option                   | Command       | Meaning                                                                                                                                                                                            |
+| ------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--from PATH`            | path-orbitals | A saved drawing or the directory produced by `ts --out-dir`.                                                                                                                                       |
+| `--result N`             | path-orbitals | Zero-based index among all saved calculations. Required for a drawing with more than one saved path.                                                                                               |
+| `--place-arrows OUT.rsk` | path-orbitals | Save editable electron-flow arrows in a new drawing. Requires a drawing as input.                                                                                                                  |
+| `--json FILE`            | path-orbitals | Write the report below to a new file.                                                                                                                                                              |
+| `--svg FILE`             | path-orbitals | Write the figure the Path tab exports for the view, the one "Place in drawing" adds, to a new file.                                                                                                |
+| `--png FILE`             | path-orbitals | Write the same orbital diagram as a PNG. You can request JSON, SVG and PNG together.                                                                                                               |
+| `--diagram VIEW`         | path-orbitals | `energy` (lines by energy and filling), `symmetry` (S/A mirror labels) or `wh` (Woodward–Hoffmann correlation diagram).                                                                            |
+| `--light`                | path-orbitals | Promote one electron from HOMO to LUMO in the `wh` view, as the tab's light switch does: the verdict, figure, correlation levels and track summaries. Other views ignore it with a note on stderr. |
+| `--coefficients`         | path-orbitals | Add each frame's AO basis and the phase-aligned MO and IBO coefficients to `--json`.                                                                                                               |
 
 Without `--diagram`, a path with mirror planes through its forming bonds at the
 saddle opens on `wh`, and any other path on `energy`; `symmetry.reason` says why
@@ -1599,7 +1796,7 @@ its AO row), and each localized track its rows per frame.
 
 ```sh
 reshiki --cli ts --reactant butadiene-ethylene.xyz --form 1-6 --form 4-5 --out-dir da
-reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg
+reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg --png wh.png
 reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg
 ```
 

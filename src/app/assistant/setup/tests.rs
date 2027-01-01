@@ -259,3 +259,79 @@ async fn wave_one_missing_codex_can_retry_after_installing() {
     ui.activate(&mut app, "assistant.setup.test");
     assert_eq!(app.assistant.connection, Connection::Checking);
 }
+
+#[test]
+fn local_setup_copy_names_the_server_and_keeps_codex_copy() {
+    assert_eq!(
+        Connection::Unchecked.copy(true).title,
+        LOCAL_UNCHECKED_TITLE
+    );
+    assert_eq!(Connection::Checking.copy(true).title, LOCAL_CHECKING_TITLE);
+    assert_eq!(Connection::Ready.copy(true).title, LOCAL_READY_TITLE);
+    assert_eq!(Connection::Unchecked.copy(false).title, UNCHECKED_TITLE);
+    assert_eq!(Connection::Ready.copy(false).title, READY_TITLE);
+}
+
+/// Local requests carry text only; the disclosure must say so and never name Codex.
+#[test]
+fn local_transfer_note_discloses_text_only() {
+    assert!(LOCAL_TRANSFER.contains("request and this conversation's text"));
+    assert!(LOCAL_TRANSFER.contains("loopback address"));
+    assert!(LOCAL_TRANSFER.contains("No drawing data, selection or images"));
+    assert!(!LOCAL_TRANSFER.contains("Codex"));
+}
+
+/// Local mode drops image, selection and automatic-apply controls, keeps Send
+/// visible in a narrow dock, and only tests a server once an address is set.
+#[tokio::test]
+async fn local_mode_shows_text_controls_and_honest_sharing() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::app::{InspectorTab, Message};
+    use iced::Size;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.assistant.preferences.local = true;
+    app.assistant.preferences.local_url = "http://127.0.0.1:1234/v1".into();
+    app.assistant.connection = Connection::Ready;
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::Inspector(InspectorTab::Assistant));
+    let mut ui = Ui::new(size, false).await;
+    let snapshot = ui.semantics(&app);
+    let node = |id: &str| snapshot.nodes.iter().find(|node| node.id == id);
+    for id in [
+        "assistant-replace-selection",
+        "assistant-edit-mode-review-first",
+        "assistant-edit-mode-apply-automatically",
+    ] {
+        assert!(node(id).is_none(), "{id} is Codex only");
+    }
+    let send = node("assistant-send").expect("assistant-send");
+    assert!(send.visible_bounds.is_some());
+    let value = send.value.as_deref().unwrap_or_default();
+    assert!(value.contains("local server"), "{value}");
+    assert!(value.contains("No drawing data or images"), "{value}");
+    assert!(!value.contains("Codex"), "{value}");
+
+    app.assistant.connection = Connection::Unchecked;
+    let enabled = |snapshot: &reshiki::accessibility::Snapshot, id: &str| {
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .enabled
+    };
+    let snapshot = ui.semantics(&app);
+    assert!(enabled(&snapshot, "assistant.setup.test"));
+    assert!(enabled(&snapshot, "assistant.setup.settings"));
+    assert!(
+        !snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "assistant.setup.sign-in")
+    );
+    app.assistant.preferences.local_url.clear();
+    assert!(!enabled(&ui.semantics(&app), "assistant.setup.test"));
+}

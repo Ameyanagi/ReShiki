@@ -48,10 +48,12 @@ pub const SPECS: &[ToolSpec] = &[
     export_input::EXPORT_INPUT,
     read_output::READ_OUTPUT,
     calculate::CALCULATE,
+    calculate::scheme::CALCULATE_SCHEME,
+    calculate::orbitals::PATH_ORBITALS,
 ];
 
 /// The operation tools a host serves without a calculation hook.
-pub const BASE_SPECS: &[ToolSpec] = SPECS.split_at(SPECS.len() - 1).0;
+pub const BASE_SPECS: &[ToolSpec] = SPECS.split_at(SPECS.len() - 3).0;
 
 /// The attach catalog is also the dispatch allowlist. File tools are only
 /// present in the headless catalog.
@@ -75,15 +77,18 @@ pub const ATTACH_SPECS: &[ToolSpec] = &[
     schema::SCHEMA,
     export_input::EXPORT_INPUT,
     calculate::CALCULATE,
+    calculate::scheme::CALCULATE_SCHEME,
+    calculate::orbitals::PATH_ORBITALS,
 ];
 
-pub(super) fn specs(attached: bool, calculations: bool) -> &'static [ToolSpec] {
-    match (attached, calculations) {
-        (false, false) => BASE_SPECS,
-        (false, true) => SPECS,
-        (true, false) => ATTACH_SPECS.split_at(ATTACH_SPECS.len() - 1).0,
-        (true, true) => ATTACH_SPECS,
-    }
+pub(super) fn specs(attached: bool, calculations: bool, drawings: bool) -> &'static [ToolSpec] {
+    let all = if attached { ATTACH_SPECS } else { SPECS };
+    let missing = if !calculations {
+        3
+    } else {
+        2 * usize::from(!drawings)
+    };
+    all.split_at(all.len() - missing).0
 }
 
 /// What every entry of [`RESULTS`] shares, stated once.
@@ -159,8 +164,10 @@ pub const RESULTS: &[(&str, &str)] = &[
             "{width_pixels, height_pixels, embedded: true}, without image bytes. ",
             "reactions lists arrow steps the app can preview, with source assigned for stored links ",
             "and inferred for perceived steps. counts.reactions counts only stored links. ",
-            "Each step has reactants, products, ",
-            "agents and conditions. Species carry atom IDs, coefficient, formula, charge and ",
+            "Each step has reactants, products, agents and conditions. A bracketed ‡ between ",
+            "two arrows gives one step with transition_state {bracket, incoming, outgoing, ",
+            "atoms, formula, charge, partial_bonds}. IDs are strings. ",
+            "Species carry atom IDs, coefficient, formula, charge and ",
             "unpaired_electrons. A step reports stoichiometry such as 2→2, a balance verdict ",
             "{balanced, mass_balanced, charge_balanced}, ts_eligible, ts_reason and errors. ",
             "Unavailable checks are null. TS eligibility uses the current atom map, electronic state, ",
@@ -341,6 +348,23 @@ pub const RESULTS: &[(&str, &str)] = &[
             "The hook's messages become warnings.",
         ),
     ),
+    (
+        "calculate_scheme",
+        concat!(
+            "{effect, document, revision, recorded, complete, summary} ",
+            "One undoable edit. summary includes the profile ID, level, unit, species, ",
+            "steps and notes. Inspect step errors when complete is false. Save separately.",
+        ),
+    ),
+    (
+        "path_orbitals",
+        concat!(
+            "{document, revision, result, report} ",
+            "result is the zero-based calculation index. report matches path-orbitals --json ",
+            "without coefficients, including canonical tracks, symmetry and localized ibos.tracks. ",
+            "Use null for result when only one saved search has an IRC.",
+        ),
+    ),
 ];
 
 /// Successful result descriptions for tools whose results are specific to
@@ -432,6 +456,8 @@ pub(crate) enum Op {
     ExportInput(ExportInput),
     ReadOutput(ReadOutput),
     Calculate(CalcRequest),
+    CalculateScheme(calculate::scheme::Arguments),
+    PathOrbitals(calculate::orbitals::Input),
 }
 
 /// Decodes `args` for `tool`, with every input budget check, before any work
@@ -440,13 +466,10 @@ pub(crate) fn decode(
     tool: &str,
     args: Value,
     budgets: &Budgets,
-    has_calculations: bool,
+    available: &[ToolSpec],
     attached: bool,
 ) -> Option<Result<Op, OpError>> {
-    if !specs(attached, has_calculations)
-        .iter()
-        .any(|spec| spec.name == tool)
-    {
+    if !available.iter().any(|spec| spec.name == tool) {
         return None;
     }
     Some(match tool {
@@ -472,6 +495,10 @@ pub(crate) fn decode(
         "export_input" => export_input::decode(args, budgets).map(Op::ExportInput),
         "read_output" => read_output::decode(args, budgets).map(Op::ReadOutput),
         "calculate" => calculate::decode(args, budgets).map(Op::Calculate),
+        "path_orbitals" => arguments(args).map(Op::PathOrbitals),
+        "calculate_scheme" => {
+            calculate::scheme::decode(args, budgets, attached).map(Op::CalculateScheme)
+        }
         _ => return None,
     })
 }
@@ -480,7 +507,7 @@ pub(crate) fn decode(
 /// schema and decoder contract tests. `Err` carries the decoder's message.
 #[doc(hidden)]
 pub fn decode_check(tool: &str, args: Value) -> Result<(), String> {
-    match decode(tool, args, &Budgets::default(), true, false) {
+    match decode(tool, args, &Budgets::default(), SPECS, false) {
         None => Err(format!("Unknown tool {tool}")),
         Some(decoded) => decoded.map(drop).map_err(|error| error.message),
     }

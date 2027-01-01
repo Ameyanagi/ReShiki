@@ -40,6 +40,13 @@ struct Recipe {
     origin: Option<(super::document_tab::TabId, u64)>,
 }
 
+/// Resolved once for the inspector. A write or Save as always checks again.
+pub(super) struct SourceHint {
+    epoch: u64,
+    path: PathBuf,
+    resolved: Option<PathBuf>,
+}
+
 impl Recipe {
     fn format(&self) -> Option<&'static str> {
         match self.format.as_str() {
@@ -56,19 +63,43 @@ impl Recipe {
         self.belongs_to_platform(tab, cfg!(target_arch = "wasm32"))
     }
     fn belongs_to_platform(&self, tab: &super::document_tab::DocumentTab, browser: bool) -> bool {
-        self.origin == Some((tab.id, tab.file_epoch))
-            || (!browser
-                && self.source.as_ref().is_some_and(|source| {
-                    source.is_absolute()
-                        && tab.path.as_deref().and_then(source_identity).as_ref() == Some(source)
-                }))
+        if self.origin == Some((tab.id, tab.file_epoch)) {
+            return true;
+        }
+        let (Some(source), Some(path)) = (&self.source, &tab.path) else {
+            return false;
+        };
+        if browser || !source.is_absolute() {
+            return false;
+        }
+        let mut cached = tab.export_source.borrow_mut();
+        let hint = match cached.as_ref() {
+            Some(hint) if hint.epoch == tab.file_epoch && hint.path == *path => hint,
+            _ => cached.insert(SourceHint {
+                epoch: tab.file_epoch,
+                path: path.clone(),
+                resolved: source_identity(path),
+            }),
+        };
+        hint.resolved.as_ref() == Some(source)
     }
 }
 
 /// Relative startup paths mean different drawings in different working
 /// directories. Remember their resolved identity, never the spelling alone.
 fn source_identity(path: &Path) -> Option<PathBuf> {
-    source_identity_in(path, &std::env::current_dir().ok()?)
+    #[cfg(test)]
+    SOURCE_LOOKUPS.set(SOURCE_LOOKUPS.get() + 1);
+    if path.is_absolute() {
+        source_identity_in(path, Path::new(""))
+    } else {
+        source_identity_in(path, &std::env::current_dir().ok()?)
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static SOURCE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn source_identity_in(path: &Path, directory: &Path) -> Option<PathBuf> {
@@ -292,7 +323,7 @@ impl App {
                     export,
                 },
             });
-            return iced::widget::operation::focus("download-name");
+            return self.focus_download_name();
         }
         export.save(name)
     }
@@ -421,7 +452,11 @@ impl App {
             format
         };
         let selection = (origin == Origin::Selection).then(|| self.tab.selected.clone());
-        let doc = self.tab.xtb.orbitals.save_snapshot(self.tab.doc.clone());
+        let doc = self
+            .tab
+            .xtb
+            .orbitals
+            .export_snapshot(self.tab.doc.clone(), selection.as_deref());
         let engine = self.engine.clone();
         let mut stem = self.export_stem();
         if selection.is_some() {
@@ -477,11 +512,17 @@ impl App {
             .filter(|recent| recent.recipe.belongs_to(&self.tab))
     }
 
+    // External changes (e.g. a redirected symlink) need not change the tab.
+    fn checked_repeat_export(&mut self) -> Option<Recent> {
+        self.tab.export_source.take();
+        self.repeat_export().cloned()
+    }
+
     pub(super) fn export_again(&mut self) -> Task<Message> {
         if self.tab.busy || self.figure_exporting.is_some() {
             return Task::none();
         }
-        let Some(recent) = self.repeat_export().cloned() else {
+        let Some(recent) = self.checked_repeat_export() else {
             return Task::none();
         };
         self.figure_exporting = Some(Origin::Drawing);
@@ -507,7 +548,7 @@ impl App {
     /// A successful Save as names the same drawing; retain its repeat target.
     /// An unrelated tab cannot take ownership of the previous export.
     pub(super) fn rebind_recent_export(&mut self, path: &Path) -> Result<(), String> {
-        let Some(mut recent) = self.repeat_export().cloned() else {
+        let Some(mut recent) = self.checked_repeat_export() else {
             return Ok(());
         };
         recent.recipe.origin = Some((self.tab.id, self.tab.file_epoch));

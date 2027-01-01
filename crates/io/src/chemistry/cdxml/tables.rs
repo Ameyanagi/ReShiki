@@ -200,7 +200,7 @@ pub(crate) fn translate(
 
 pub(crate) fn translate_panel(record: &str, dx: f64, dy: f64) -> Result<String> {
     // Invalid extension data has always fallen back to its visible curves.
-    let Ok(mut graphic) = serde_json::from_str::<Graphic>(record) else {
+    let Ok(mut graphic) = serde_json::from_slice::<Graphic>(record.as_bytes()) else {
         return Ok(record.into());
     };
     graphic.origin = graphic.origin.offset(dx as f32, dy as f32);

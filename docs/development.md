@@ -36,6 +36,92 @@ builds, populate the Cargo cache first and set `CARGO_NET_OFFLINE=true`.
 Measure performance with `cargo run --release --locked`; debug builds do much
 more work when drawing.
 
+## Build ReShiki Lite
+
+Use the desktop toolchain above to build [ReShiki Lite](settings.md#reshiki-lite)
+for the current computer.
+
+```sh
+uv run --no-project python scripts/build_lite.py
+```
+
+The script writes a portable archive and its SHA-256 checksum to `dist/`.
+Use `--output DIR` to choose a different folder. The stable release workflow
+runs this script separately from Full on each of the six desktop targets.
+It passes `--target` with the runner's Rust target triple to check linked
+libraries with `otool`, `dumpbin` or `readelf` before testing the extracted app.
+For that check on Windows, run `$env:RUSTFLAGS = '-C target-feature=+crt-static'`
+in Developer PowerShell for Visual Studio before building.
+
+Extract the archive and open
+**ReShiki Lite.app** on macOS or run `reshiki-lite` (`reshiki-lite.exe` on
+Windows). The Mac app has a local ad hoc signature.
+
+The default format is ZIP on macOS and Windows, and tar.gz on Linux.
+For a smaller download, pass `--format tar.xz` on any platform or
+`--format dmg` on macOS. The disk image includes an Applications shortcut.
+Both options compress the same verified build and take extra packaging time.
+Repeat the flag to package several formats in one run. For example,
+`--format portable --format dmg --format tar.xz` builds and verifies the Mac
+app once, then writes all three downloads with separate checksums.
+
+Lite is its own package, `reshiki-lite` in `crates/lite/`. It compiles the
+same `src/` files and chemistry crates as full ReShiki, with a software
+renderer and without the GPU renderer, MCP server or xTB and MLIP engines.
+The script runs this build, then checks the compiled packages, version, InChI
+helper and absence of calculation engines before packaging. The
+archive's dependency notices list only the packages Cargo compiled.
+
+The Lite package also enables compression for the two Nazuchem naming tables,
+the equipment catalogue, the shortcut examples and the fallback fonts. All
+remain available offline. A name-to-structure worker expands a 5.4 MB buffer
+once and releases it when the worker exits. Equipment data expands on first
+use, and the fallback fonts load only when Arial is unavailable. The packaging
+check verifies that Cargo enabled compression for the model and naming crates.
+
+```sh
+cargo build --locked -p reshiki-lite --bin reshiki-lite --profile lite --no-default-features --features desktop-lite
+```
+
+The `lite` profile uses `opt-level = "s"`, ThinLTO and 4 codegen units
+to keep the executable small. The CPU renderer and the library that
+decompresses the naming tables use level 3. The name parser uses level 2.
+These settings apply only to Lite.
+
+On Linux and Windows (x64 and ARM64) and Apple Silicon, the packaging
+script defaults to two Cargo jobs to limit memory use. Set `CARGO_BUILD_JOBS`
+to change that limit. Add `--jobs 2` to the direct Cargo command above to
+use the same limit.
+
+Build this package alone. Cargo merges features across the packages in one
+command, so a build together with full ReShiki can bring its features into
+Lite. `--workspace` commands skip the Lite executable because it requires
+`desktop-lite`. To run Lite in debug mode, use the same package.
+
+```sh
+cargo run --locked -p reshiki-lite --bin reshiki-lite --no-default-features --features desktop-lite
+```
+
+To lint the package and check its dependencies without building an archive,
+run `uv run --no-project python scripts/build_lite.py --check`. CI runs this
+check on each native test platform.
+
+The tests belong to the root package. Its `desktop-lite` feature gives the
+`reshiki` executable Lite's behavior but keeps the GPU renderer and full
+dependencies. Use it only for tests, not for a build you share or measure.
+
+```sh
+cargo test --locked -p reshiki --no-default-features --features desktop-lite --bin reshiki -- drawing_mode_tests::
+```
+
+With `--test it`, this configuration also replaces `target/debug/reshiki`. Run
+`cargo build --locked --no-default-features --bin reshiki` before you use that
+file as a test helper for full ReShiki.
+
+Lite uses `~/.reshiki-lite` on macOS and Linux and a separate ReShiki Lite
+data folder on Windows. If you set `RESHIKI_DATA_DIR`, choose a different
+folder for each edition.
+
 ## Test environment
 
 Tests that start helper processes need these variables. Set them in each shell
@@ -223,7 +309,7 @@ The other naming tests do start helper processes; run them as CI does, with `RES
 
 ## Opt-in renderer tests
 
-Tests that need a real renderer or a baseline folder are marked `#[ignore]`. Run them with `-- --ignored`, or with `-- --include-ignored` to run the ordinary tests too. Add `--test-threads=1` for renderer pixel tests. On macOS the only headless renderer is WGPU on Metal; Tiny Skia is built only on Windows.
+Tests that need a real renderer or a baseline folder are marked `#[ignore]`. Run them with `-- --ignored`, or with `-- --include-ignored` to run the ordinary tests too. Add `--test-threads=1` for renderer pixel tests. Headless desktop tests can use WGPU or Tiny Skia on macOS, Linux and Windows. The macOS app uses WGPU on Metal. Windows also ships the Tiny Skia fallback.
 
 | Variable                | Used by                                                                          | Meaning                                                                                                                                                                                                                                                |
 | ----------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -232,7 +318,8 @@ Tests that need a real renderer or a baseline folder are marked `#[ignore]`. Run
 | `RESHIKI_UI_QA_SCALE`   | `manual_ui_layout_snapshots`, `manual_settings_snapshots`                        | Pixel density of the snapshots, such as `2` for 2× images. Without it, they are 1×.                                                                                                                                                                    |
 | `RESHIKI_VIEW_PARITY`   | `manual_views_match_captured_baseline`, `manual_entries_match_captured_baseline` | Baseline folder for view and right-click menu parity. `RESHIKI_VIEW_PARITY_CAPTURE=1` writes the baseline; otherwise the test compares. `RESHIKI_VIEW_PARITY_ONLY` limits a capture to a case-name prefix during development; compare mode refuses it. |
 | `RESHIKI_CANVAS_PIXELS` | Canvas, paper-layer, text-placement and icon pixel baselines                     | Baseline folder. `RESHIKI_CANVAS_CAPTURE_BASELINE=1` writes the baseline; otherwise the test compares.                                                                                                                                                 |
-| `RESHIKI_PERF_RENDERER` | Pixel, view-parity and canvas performance tests                                  | Headless backend: `wgpu`, or `tiny-skia` on Windows. Without it, the default backend runs.                                                                                                                                                             |
+| `RESHIKI_PERF_RENDERER` | Pixel, view-parity and canvas performance tests                                  | Choose `wgpu` or `tiny-skia` for headless tests. Omit the variable to use the default for that test.                                                                                                                                                   |
+| `RESHIKI_PERF_READBACK` | `manual_studio_motion`                                                           | Set to `1` to include drawing the frame offscreen and reading its pixels.                                                                                                                                                                              |
 | `RESHIKI_MODEL_PARITY`  | `reshiki-model` captured-baseline tests                                          | Baseline folder for model output. `RESHIKI_MODEL_CAPTURE_BASELINE=1` writes it.                                                                                                                                                                        |
 
 Capture a baseline on the parent commit, then compare on your change:
@@ -256,6 +343,26 @@ cargo nextest run --locked --no-default-features --lib --bin reshiki --profile c
 Start a test's name with `manual_` when it is a tool and not a check: a benchmark or profile, a baseline comparison, or a capture that needs its own folder or variables. Nothing in CI runs a `manual_` test, so keep its assertions few.
 
 End a test's name with `_child` when another test starts it in a new process and sets its environment, as `define_group_child` is started. CI runs it only through that parent test.
+
+### Measuring 3D Studio motion
+
+Run the release benchmark with a fixed backend. Keep other CPU and GPU work
+idle when comparing revisions.
+
+```sh
+RESHIKI_PERF_RENDERER=wgpu cargo test --release --locked --bin reshiki -- \
+  app::studio3d::viewport::performance::manual_studio_motion --ignored --exact --nocapture --test-threads=1
+```
+
+The benchmark pans and rotates caffeine with and without the buried volume
+overlay. It also rotates a platinum slab and its 3 × 3 repeat with and without
+element labels, and a 4 × 4 × 4 silicon crystal. It sends five warm-up moves
+and measures 60 moves per case
+at 960 × 700. Each CSV row reports the median, 95th percentile and mean
+in milliseconds from the mouse move through Studio's update and canvas
+geometry preparation. With `RESHIKI_PERF_READBACK=1`, timing also includes
+the offscreen draw and pixel copy. Both measurements exclude mouse delivery,
+window presentation and display refresh.
 
 ## Optional RDKit reference tests
 
@@ -312,10 +419,10 @@ On a pull request, the summary of the **Changed fixture rows** job lists the row
 
 CI runs the workspace tests with [cargo-nextest](https://nexte.st/) 0.9.150; [Run the checks](#run-the-checks) gives the same commands. On each platform the **rust build** job compiles the tests once and passes them on as a `cargo nextest archive` file. Two **rust** partition jobs run that file without compiling. The **rust extra** job runs beside them and covers the tests that nextest leaves out: the Windows renderer tests, the naming corpus, the custom harnesses and the doc tests. **Rust checks** passes only when all of these jobs pass. Each partition uploads its JUnit report as a `nextest-junit-*` artifact.
 
-The **Browser build (wasm32)** job checks the browser build on the same pull requests: Clippy with `-D warnings` for the editor and the headless library (`reshiki-web`) for `wasm32-unknown-unknown`, with the crates and target `scripts/build_wasm.sh` builds, then `bun test` in `packages/headless` against a debug build of the headless library, and in `packages/editor`. It skips with the native checks for documentation-only changes, and only release tags build the optimised bundle. The `web` job lints `packages/editor` and `packages/headless` with oxlint on every pull request. To run the same checks locally:
+The **Browser build (wasm32)** job checks the browser build on the same pull requests: Clippy with `-D warnings` for the editor, its worker (`reshiki-web-worker`) and the headless library (`reshiki-web`) for `wasm32-unknown-unknown`, with the crates and target `scripts/build_wasm.sh` builds, then `bun test` in `packages/headless` against a debug build of the headless library, and in `packages/editor`. It skips with the native checks for documentation-only changes, and only release tags build the optimised bundle. CI also checks the optional xTB worker separately, runs the plain Wasm import test and tests `packages/xtb`. The `web` job lints `packages/editor` and `packages/headless` with oxlint on every pull request. For the local editor and headless checks, run
 
 ```sh
-cargo clippy -p reshiki-web -p reshiki --lib --bin reshiki --target wasm32-unknown-unknown --locked -- -D warnings
+cargo clippy -p reshiki-web -p reshiki -p reshiki-web-worker --lib --bin reshiki --target wasm32-unknown-unknown --locked -- -D warnings
 scripts/build_wasm.sh --test
 ```
 

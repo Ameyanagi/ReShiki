@@ -73,6 +73,12 @@ async fn analysis_keeps_distance_drawing_exactly_and_qualifies_its_unavailabilit
         salt_network(false),
     ] {
         let expected_notice = crystal::analysis_notice(&doc);
+        assert_eq!(
+            analyze_properties(doc.clone().into(), None)
+                .await
+                .unwrap_err(),
+            expected_notice
+        );
         let response = execute(Request::molecule("analyze", doc.clone()))
             .await
             .unwrap();

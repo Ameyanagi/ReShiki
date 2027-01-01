@@ -175,10 +175,20 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
     let model = if super::super::xtb::available() {
         "3D model ▾"
     } else {
-        "Optimize 3D projection…"
+        "3D optimize…"
+    };
+    // ReShiki Lite leaves both global commands out of the row.
+    let global = if LITE {
+        vec![]
+    } else {
+        vec!["Keyboard drawing", model]
     };
     let labels: Vec<_> = app.context_commands().iter().map(|c| c.label).collect();
-    assert_eq!(labels, [model]);
+    let expected: Vec<_> = ["Labels…"]
+        .into_iter()
+        .chain(global.last().copied())
+        .collect();
+    assert_eq!(labels, expected);
     assert!(app.context_commands().iter().all(|command| !matches!(
         command.message,
         Message::Copy(_) | Message::CopyImage | Message::CopyAs(_) | Message::Paste
@@ -188,7 +198,11 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
     ));
     assert!(!app.keyboard_drawing_active());
     let labels: Vec<_> = app.context_commands().iter().map(|c| c.label).collect();
-    assert_eq!(labels, ["Keyboard drawing", model]);
+    let expected: Vec<_> = ["Labels…"]
+        .into_iter()
+        .chain(global.iter().copied())
+        .collect();
+    assert_eq!(labels, expected);
     // Selection commands first, global ones last, so these fold first.
     app.tab.selected = app.tab.doc.all_ids();
     let labels: Vec<_> = app.context_commands().iter().map(|c| c.label).collect();
@@ -200,7 +214,8 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
         "Group",
     ]
     .into_iter()
-    .chain(["Keyboard drawing", model])
+    .chain(["Labels…"])
+    .chain(global.iter().copied())
     .collect();
     assert_eq!(labels, expected);
     let _ = app.update(Message::Group);
@@ -214,7 +229,8 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
         "Ungroup",
     ]
     .into_iter()
-    .chain(["Keyboard drawing", model])
+    .chain(["Labels…"])
+    .chain(global.iter().copied())
     .collect();
     assert_eq!(labels, expected);
     assert!(
@@ -305,6 +321,7 @@ fn select_all_keeps_a_closed_caption_inspector_closed() {
         app.tab.camera.zoom = 2.;
         app.tab.camera.center = Point::new(42., -20.);
         app.tab.doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 1,
             position: Point::new(-120., 30.),
@@ -345,6 +362,7 @@ fn caption_context_menu_keeps_a_closed_inspector_closed() {
         app.tab.camera.zoom = 2.;
         app.tab.camera.center = Point::new(42., -20.);
         app.tab.doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 1,
             position: Point::new(-120., 30.),
@@ -402,6 +420,7 @@ fn selection_revealing_properties_keeps_targets_at_the_same_screen_position() {
             app.tab.fit_to_view = true;
             let at = Point::new(-120., 30.);
             app.tab.doc.annotations.push(Annotation {
+                background: None,
                 angle: 0.,
                 id: 1,
                 position: at,

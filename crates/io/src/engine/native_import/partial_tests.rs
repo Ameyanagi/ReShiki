@@ -46,32 +46,32 @@ fn assert_plain_import(
 }
 
 #[test]
-fn partial_import_drops_each_unsupported_coordination_configuration() -> anyhow::Result<()> {
+fn partial_import_warns_for_unspecified_coordination_permutations() -> anyhow::Result<()> {
     for (format, text, plain, element, warning) in [
         (
             "smiles",
-            "F[Pt@SP1](Cl)(Br)I",
+            "F[Pt@SP](Cl)(Br)I",
             "F[Pt](Cl)(Br)I",
             "Pt",
             "ReShiki cannot draw the square-planar configuration (@SP) at Pt2; it imported that atom without a configuration",
         ),
         (
             "smiles",
-            "F[P@TB1](Cl)(Br)(I)N",
+            "F[P@TB](Cl)(Br)(I)N",
             "F[P](Cl)(Br)(I)N",
             "P",
             "ReShiki cannot draw the trigonal-bipyramidal configuration (@TB) at P2; it imported that atom without a configuration",
         ),
         (
             "smiles",
-            "F[Co@OH1](Cl)(Br)(I)(N)O",
+            "F[Co@OH](Cl)(Br)(I)(N)O",
             "F[Co](Cl)(Br)(I)(N)O",
             "Co",
             "ReShiki cannot draw the octahedral configuration (@OH) at Co2; it imported that atom without a configuration",
         ),
         (
             "rsmi",
-            "F[Pt@SP1](Cl)(Br)I>>FI",
+            "F[Pt@SP](Cl)(Br)I>>FI",
             "F[Pt](Cl)(Br)I>>FI",
             "Pt",
             "ReShiki cannot draw the square-planar configuration (@SP) at Pt2; it imported that atom without a configuration",
@@ -313,6 +313,59 @@ fn partial_import_zero_bond_removal_preserves_surviving_bonds_and_input_position
 }
 
 #[test]
+fn mol_drawings_name_each_assumed_query_bond_and_keep_explicit_valence() -> anyhow::Result<()> {
+    let v2000 = "\n  ReShiki\n\n  2  1  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  4\n    1.5000    0.0000    0.0000 C   0  0  0  0  0  4\n  1  2  ?  0\nM  END\n";
+    let v3000 = "\n  ReShiki\n\n  0  0  0  0  0  0            999 V3000\nM  V30 BEGIN CTAB\nM  V30 COUNTS 2 1 0 0 0\nM  V30 BEGIN ATOM\nM  V30 1 C 0 0 0 0\nM  V30 2 C 1.5 0 0 0\nM  V30 END ATOM\nM  V30 BEGIN BOND\nM  V30 1 ? 1 2\nM  V30 END BOND\nM  V30 END CTAB\nM  END\n";
+    for (code, choices, number, assumed) in [
+        ("5", "single or double", "1", "single"),
+        ("6", "single or aromatic", "1", "single"),
+        ("7", "double or aromatic", "2", "double"),
+        ("8", "any order", "1", "single"),
+    ] {
+        let notice = format!(
+            "MOL query bond between atoms 1 and 2 allows {choices}. ReShiki assumed a {assumed} bond."
+        );
+        assert!(is_partial_import_warning(&notice));
+        for template in [v2000, v3000] {
+            let input = template.replace('?', code);
+            assert!(molfile::read(&input).is_err(), "strict reader: {input}");
+            assert_plain_import("mol", &input, &template.replace('?', number), &[&notice])?;
+        }
+    }
+    // Explicit SGroup counts take precedence over H derived from VAL.
+    let hyd = v3000.replace("COUNTS 2 1 0", "COUNTS 2 1 1")
+        .replace("1 C 0 0 0 0", "1 C 0 0 0 0 VAL=4")
+        .replace("M  V30 END CTAB", "M  V30 BEGIN SGROUP\nM  V30 1 DAT 0 ATOMS=(1 1) FIELDNAME=HYD FIELDDATA=2\nM  V30 END SGROUP\nM  V30 END CTAB");
+    let parsed = molfile::read_for_drawing(&hyd.replace('?', "7"))?;
+    assert_eq!(parsed.molecule.state.graph.atoms[0].explicit_hydrogens, 2);
+    // An "any" bond carrying Marvin's coordinate marker is unambiguous.
+    let coordinate = hyd
+        .replace("HYD FIELDDATA=2", "MRV_COORDINATE_BOND_TYPE FIELDDATA=1")
+        .replace(" VAL=4", "")
+        .replace('?', "8");
+    let parsed = molfile::read_for_drawing(&coordinate)?;
+    assert_eq!(parsed.molecule.state.graph.bonds[0].order, 5);
+    assert!(parsed.annotations.notices.is_empty());
+    for invalid in [
+        v2000.replace('?', "0"),
+        v2000.replace('?', "8").replace("  8  0\n", "  8  1\n"),
+        v3000.replace('?', "8junk"),
+        v3000.replace('?', "11"),
+        v3000.replace("? 1 2", "8 1 2 TOPO=1"),
+        v3000.replace("? 1 2", "8 1 2 CFG=1"),
+        v3000.replace("? 1 2", "7 1 2 CFG=2"),
+        v3000.replace("? 1 2", "8 1 2 CFG=2"),
+        v3000.replace("? 1 2", "5 1 2 CFG=3"),
+    ] {
+        assert!(
+            prepare(Request::import("mol", &invalid)).is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_import_assumes_any_order_bonds_are_single() -> anyhow::Result<()> {
     for (format, text, plain) in [("smiles", "C~C", "CC"), ("rsmi", "C~C>>CC", "CC>>CC")] {
         let prepared = assert_plain_import(format, text, plain, &[ANY_NOTICE])?;
@@ -329,7 +382,7 @@ fn partial_import_warning_positions_follow_input_atoms_before_h_removal_and_reac
 -> anyhow::Result<()> {
     let prepared = assert_plain_import(
         "smiles",
-        "[H]C.F[Pt@SP1](Cl)(Br)I",
+        "[H]C.F[Pt@SP](Cl)(Br)I",
         "[H]C.F[Pt](Cl)(Br)I",
         &[
             "ReShiki cannot draw the square-planar configuration (@SP) at Pt4; it imported that atom without a configuration",
@@ -461,9 +514,9 @@ fn partial_import_does_not_relax_strict_readers_or_private_naming_import() -> an
         "SMILES contains unsupported chemistry: query bond"
     );
     for text in [
-        "F[Pt@SP1](Cl)(Br)I",
-        "F[P@TB1](Cl)(Br)(I)N",
-        "F[Co@OH1](Cl)(Br)(I)(N)O",
+        "F[Pt@SP](Cl)(Br)I",
+        "F[P@TB](Cl)(Br)(I)N",
+        "F[Co@OH](Cl)(Br)(I)(N)O",
     ] {
         let strict = smiles::read(text)?.prepared.state;
         let dropping = smiles::read_dropping_flagged_ez(text)?.prepared.state;
@@ -504,7 +557,7 @@ fn partial_import_does_not_relax_strict_readers_or_private_naming_import() -> an
     }
     for (text, error) in [
         (
-            "F[Pt@SP1](Cl)(Br)I>>FI",
+            "F[Pt@SP](Cl)(Br)I>>FI",
             "SMILES contains unsupported chemistry: reaction stereochemistry or radical count",
         ),
         (
@@ -530,14 +583,17 @@ fn partial_import_does_not_relax_strict_readers_or_private_naming_import() -> an
             "{text}"
         );
     }
-    // Normalizing SP keeps the independent enhanced stereo group (#766).
-    let sp = "ReShiki cannot draw the square-planar configuration (@SP) at Pt2; it imported that atom without a configuration";
+    // Coordination stereo can coexist with an independent enhanced group (#766).
     for (format, text) in [
         ("smiles", "F[Pt@SP1](Cl)(Br)I.C[C@H](O)Cl |&1:6|"),
         ("rsmi", "F[Pt@SP1](Cl)(Br)I.C[C@H](O)Cl>>FI |&1:6|"),
     ] {
         let prepared = imported(format, text)?;
-        assert_eq!(prepared.warnings, [sp], "{text}");
+        assert!(prepared.warnings.is_empty(), "{text}");
+        assert_eq!(
+            prepared.document.atoms[1].stereo.as_ref().unwrap().winding,
+            "SP1"
+        );
         let grouped: Vec<_> = prepared
             .document
             .atoms
@@ -666,9 +722,35 @@ fn partial_import_does_not_drop_enhanced_groups_on_unsupported_centres() {
 }
 
 #[test]
+fn partial_import_reports_ignored_reaction_wedges_and_keeps_parse_errors() -> anyhow::Result<()> {
+    for (text, notice) in [
+        (
+            "CO>N->[Cu]<-N>CC |wD:3.1|",
+            "Ignored CXSMILES wD on the dative bond between atoms 1 and 2 in Agent 1. The bond was imported without a stereo mark.",
+        ),
+        (
+            "C/C=C/C>N>CC |wD:2.1|",
+            "Ignored CXSMILES wD on the double bond between atoms 2 and 3 in Reactant 1. The bond was imported without a stereo mark.",
+        ),
+    ] {
+        let prepared = imported("rsmi", text)?;
+        assert_eq!(prepared.warnings, [notice], "{text}");
+        let readback = molecular::prepare(&prepared.document)?;
+        assert_eq!(readback.state.graph, prepared.molecule.state.graph);
+    }
+    for text in ["C/C=C/C>N>CC>O |wD:2.1|", "CO>N->[Cu]<-N>CC( |wD:3.1|"] {
+        let strict = prepare_reaction_smiles(text, false).err().unwrap();
+        assert!(prepare_reaction_smiles(text, true).is_err(), "{text}");
+        let error = prepare(Request::import("rsmi", text)).err().unwrap();
+        assert_eq!(error.to_string(), strict.to_string(), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_import_warning_classifier_excludes_other_notices() -> anyhow::Result<()> {
     for text in [
-        "F[Pt@SP1](Cl)(Br)I",
+        "F[Pt@SP](Cl)(Br)I",
         "C[C@AL1](F)Cl",
         "CCO |u:0|",
         "C~C",
@@ -688,6 +770,7 @@ fn partial_import_warning_classifier_excludes_other_notices() -> anyhow::Result<
         "",
         CUMULENE_EZ_NOTICE,
         "Bond C1–C2",
+        "MOL query bond between atoms 1 and 2",
         "Atom C1 had 3 radical electrons",
         "ReShiki cannot draw the atom",
     ] {
@@ -695,7 +778,7 @@ fn partial_import_warning_classifier_excludes_other_notices() -> anyhow::Result<
     }
     let prepared = imported(
         "rsmi",
-        "F[Pt@SP1](Cl)(Br)I>N>CC |atomProp:1._chiralPermutation.bad|",
+        "F[Pt@SP](Cl)(Br)I>N>CC |atomProp:1._chiralPermutation.bad|",
     )?;
     assert_eq!(
         prepared.warnings,
@@ -703,6 +786,100 @@ fn partial_import_warning_classifier_excludes_other_notices() -> anyhow::Result<
             "ReShiki cannot draw the square-planar configuration (@SP) at Pt2; it imported that atom without a configuration"
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn malformed_cx_permutations_never_restore_the_bracket_configuration() -> anyhow::Result<()> {
+    for value in ["bad", "2.5"] {
+        for tag in ["AL1", "AL2"] {
+            let body = format!("FC=[C@{tag}]=CF");
+            let props = format!("|atomProp:2._chiralPermutation.{value}|");
+            let molecule = format!("{body} {props}");
+            for result in [smiles::read(&molecule), smiles::read_partial(&molecule)] {
+                assert!(matches!(
+                    result,
+                    Err(smiles::Error::Unsupported("invalid chiral permutation"))
+                ));
+            }
+            let text = format!("{body}>N>CC {props}");
+            assert!(reaction::read_smiles(&text).is_err(), "{text}");
+            assert_plain_import(
+                "rsmi",
+                &text,
+                "FC=[C]=CF>N>CC",
+                &[
+                    "The allene stereo tag (@AL) at C3 is invalid; ReShiki imported that atom without a configuration",
+                ],
+            )?;
+        }
+        let text = format!("F[Pt@SP1](Cl)(Br)I |atomProp:1._chiralPermutation.{value}|");
+        for result in [smiles::read(&text), smiles::read_partial(&text)] {
+            assert!(matches!(
+                result,
+                Err(smiles::Error::Unsupported("invalid chiral permutation"))
+            ));
+        }
+        for (body, index) in [
+            ("F[Pt@SP1](Cl)(Br)I>N>CC", 1),
+            ("CO>F[Pt@SP1](Cl)(Br)I>CC", 3),
+            ("CO>N>F[Pt@SP1](Cl)(Br)I", 4),
+        ] {
+            let property = format!("atomProp:{index}._chiralPermutation.{value}");
+            let text = format!("{body} |{property}|");
+            assert!(reaction::read_smiles(&text).is_err(), "{text}");
+            let warning = format!(
+                "ReShiki cannot draw the square-planar configuration (@SP) at Pt{}; it imported that atom without a configuration",
+                index + 1
+            );
+            let prepared =
+                assert_plain_import("rsmi", &text, &body.replace("@SP1", ""), &[&warning])?;
+            assert!(
+                prepared.document.atoms.iter().all(|a| a.stereo.is_none()),
+                "{text}"
+            );
+            let grouped = format!("{body} |&1:{index},{property}|");
+            assert!(
+                reaction::read_smiles_partial(&grouped).is_err(),
+                "{grouped}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cx_permutations_affect_only_the_tagged_center() -> anyhow::Result<()> {
+    for (index, value, expected) in [(1, "2", "SP2"), (0, "bad", "SP1"), (2, "2.5", "SP1")] {
+        for (format, body) in [
+            ("smiles", "F[Pt@SP1](Cl)(Br)I"),
+            ("rsmi", "F[Pt@SP1](Cl)(Br)I>N>CC"),
+        ] {
+            let text = format!("{body} |atomProp:{index}._chiralPermutation.{value}|");
+            let prepared = imported(format, &text)?;
+            assert!(prepared.warnings.is_empty(), "{text}");
+            let stereo = prepared.document.atoms[1].stereo.as_ref().unwrap();
+            assert_eq!(stereo.winding, expected, "{text}");
+        }
+    }
+    // A broken product must not invalidate the reactant's assignment.
+    for (product, tag, site, class) in [
+        ("F[P@TB20](Cl)(Br)(I)N", "TB", "P7", "trigonal-bipyramidal"),
+        ("F[Co@OH30](Cl)(Br)(I)(N)O", "OH", "Co7", "octahedral"),
+    ] {
+        let text = format!("F[Pt@SP2](Cl)(Br)I>>{product} |atomProp:6._chiralPermutation.bad|");
+        assert!(reaction::read_smiles(&text).is_err(), "{text}");
+        let prepared = imported("rsmi", &text)?;
+        assert_eq!(
+            prepared.warnings,
+            [format!(
+                "ReShiki cannot draw the {class} configuration (@{tag}) at {site}; it imported that atom without a configuration"
+            )]
+        );
+        let atoms = &prepared.document.atoms;
+        assert_eq!(atoms[1].stereo.as_ref().unwrap().winding, "SP2");
+        assert!(atoms[6].stereo.is_none());
+    }
     Ok(())
 }
 
@@ -773,21 +950,26 @@ fn partial_import_keeps_strict_successes_and_errors_unchanged() -> anyhow::Resul
 }
 
 #[test]
-fn partial_import_reference_coordination_examples_warn_without_configuration() -> anyhow::Result<()>
-{
+fn partial_import_invalid_coordination_counts_warn_without_configuration() -> anyhow::Result<()> {
     for (text, atom, class) in [
+        ("[Pt@SP1]F", "Pt1", "square-planar configuration (@SP)"),
         (
-            "[Pt@SP1](Cl)(F)(Br)I",
+            "[Pt@SP1](F)(Cl)(Br)(I)N",
             "Pt1",
             "square-planar configuration (@SP)",
         ),
         (
-            "[P@TB5](F)(Cl)(Br)(I)N",
+            "[Pt@SP1](Cl)(F)Br",
+            "Pt1",
+            "square-planar configuration (@SP)",
+        ),
+        (
+            "[P@TB5](F)(Cl)(Br)I",
             "P1",
             "trigonal-bipyramidal configuration (@TB)",
         ),
         (
-            "[Co@OH23](F)(Cl)(Br)(I)(N)O",
+            "[Co@OH23](F)(Cl)(Br)(I)N",
             "Co1",
             "octahedral configuration (@OH)",
         ),
@@ -806,5 +988,355 @@ fn partial_import_reference_coordination_examples_warn_without_configuration() -
         );
         assert!(prepared.document.atoms[0].stereo.is_none(), "{text}");
     }
+    Ok(())
+}
+
+#[test]
+fn coordination_stereo_and_custom_swatches_use_the_newest_required_format() -> anyhow::Result<()> {
+    use crate::canvas_theme::CanvasTheme::Light;
+    use crate::palette::{Hue, Row};
+    use crate::theme_files::ThemeFile;
+
+    let mut doc = imported("smiles", "F[Pt@SP1](Cl)(Br)I")?.document;
+    let stereo = doc.atoms[1].stereo.clone().unwrap();
+    let mut theme = ThemeFile::capture(&doc);
+    let teal = [17, 101, 88];
+    theme.set_swatch(Light, Hue::Teal, Row::Strong, Some(teal));
+    theme.apply(&mut doc).map_err(anyhow::Error::msg)?;
+
+    let mut saved = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(saved.version, 65);
+    assert_eq!(saved.atoms[1].stereo.take(), Some(stereo));
+    let swatches_only = Document::from_native_file(&saved.file_json().unwrap()).unwrap();
+    assert_eq!(swatches_only.version, 64);
+    assert_eq!(
+        ThemeFile::capture(&swatches_only).swatch_override(Light, Hue::Teal, Row::Strong),
+        Some(teal)
+    );
+    Ok(())
+}
+
+#[test]
+fn coordination_stereo_survives_save_reordering_and_smiles_export() -> anyhow::Result<()> {
+    // Canonical SMILES from RDKit for the six metal stereochemistry controls.
+    for (text, canonical) in [
+        (
+            "Cl[Pt@SP1](Cl)(<-[NH3])<-[NH3]",
+            "[NH3]->[Pt@SP1](<-[NH3])([Cl])[Cl]",
+        ),
+        (
+            "Cl[Pt@SP2](Cl)(<-[NH3])<-[NH3]",
+            "[NH3]->[Pt@SP2](<-[NH3])([Cl])[Cl]",
+        ),
+        (
+            "F[Co@OH1](Cl)(Br)(I)(N)O",
+            "[NH2][Co@OH9]([OH])([F])([Cl])([Br])[I]",
+        ),
+        (
+            "F[Co@OH2](Cl)(Br)(I)(N)O",
+            "[NH2][Co@OH11]([OH])([F])([Cl])([Br])[I]",
+        ),
+        ("F[Fe@TB1](Cl)(Br)(I)N", "[NH2][Fe@TB8]([F])([Cl])([Br])[I]"),
+        ("F[Fe@TB2](Cl)(Br)(I)N", "[NH2][Fe@TB7]([F])([Cl])([Br])[I]"),
+    ] {
+        let prepared = imported("smiles", text)?;
+        assert!(
+            prepared.warnings.is_empty(),
+            "{text}: {:?}",
+            prepared.warnings
+        );
+        let document = prepared.document;
+        assert_eq!(
+            document.file_version(),
+            crate::document::COORDINATION_STEREO
+        );
+        let cleaned =
+            crate::engine::native_cleanup::prepare(&Request::molecule("clean", document.clone()))?;
+        let cleaned = molecular::prepare(&cleaned.document)?;
+        assert_eq!(
+            smiles::write::write(&cleaned.state, Default::default())?.text,
+            canonical,
+            "{text}: Clean Up"
+        );
+        let mut saved =
+            Document::from_native_file(&document.file_json().map_err(anyhow::Error::msg)?)
+                .map_err(anyhow::Error::msg)?;
+        for _ in 0..saved.bonds.len() {
+            let readback = molecular::prepare(&saved)?;
+            let output = smiles::write::write(&readback.state, Default::default())?;
+            assert_eq!(output.text, canonical, "{text}");
+            saved.bonds.rotate_left(1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn coordination_stereo_preserves_every_full_permutation_and_reaction() -> anyhow::Result<()> {
+    for (prefix, suffix, maximum) in [
+        ("[Pt@SP", "](F)(Cl)(Br)I", 3),
+        ("[P@TB", "](F)(Cl)(Br)(I)N", 20),
+        ("[Co@OH", "](F)(Cl)(Br)(I)(N)O", 30),
+    ] {
+        for permutation in 1..=maximum {
+            let text = format!("{prefix}{permutation}{suffix}");
+            let source = smiles::read(&text)?.prepared.state;
+            let expected = smiles::write::write(&source, Default::default())?.text;
+            let mut prepared = imported("smiles", &text)?;
+            assert!(prepared.warnings.is_empty(), "{text}");
+            // Recover the isomer independently from the drawn rays and their
+            // depths. No stored configuration participates in this reading.
+            let origin = prepared.document.atoms[0].position;
+            let positions = prepared
+                .document
+                .atoms
+                .iter()
+                .map(|atom| {
+                    if atom.position == origin {
+                        return Point3::default();
+                    }
+                    let offset = atom.position.distance(origin);
+                    let bond = prepared
+                        .document
+                        .bonds
+                        .iter()
+                        .find(|b| b.connects(atom.id, prepared.document.atoms[0].id))
+                        .unwrap();
+                    let z = match bond.display.as_str() {
+                        "wedge" if bond.projection => 1.,
+                        "hash" if bond.projection => -1.,
+                        "plain" => 0.,
+                        mark => panic!("{text}: unexpected projection {mark}"),
+                    };
+                    Point3 {
+                        x: f64::from((atom.position.x - origin.x) / offset),
+                        y: f64::from((origin.y - atom.position.y) / offset),
+                        z,
+                    }
+                })
+                .collect();
+            let perceived = chemistry::stereo::from_3d(
+                &source.graph,
+                &chemistry::ranking::Metadata::unspecified(&source.graph),
+                &source.directions,
+                Some(&chemistry::stereo::wedging::Conformer {
+                    positions,
+                    is_3d: true,
+                }),
+                &chemistry::stereo::SpatialAnnotations {
+                    non_explicit: vec![None; source.graph.atoms.len()],
+                    done: None,
+                },
+                Default::default(),
+            )?;
+            let center = &perceived.metadata.atoms[0];
+            assert_eq!(
+                center.chiral_tag, source.metadata.atoms[0].chiral_tag,
+                "{text}"
+            );
+            assert_eq!(center.chiral_permutation, Some(permutation), "{text}");
+            let before = prepared.document.bonds.clone();
+            assert_eq!(
+                molecular::project_coordination(&mut prepared.document),
+                None
+            );
+            assert_eq!(prepared.document.bonds, before);
+            prepared.document.bonds.swap(0, 1);
+            let readback = molecular::prepare(&prepared.document)?;
+            assert_eq!(
+                smiles::write::write(&readback.state, Default::default())?.text,
+                expected,
+                "{text}"
+            );
+        }
+    }
+    let reaction = imported("rsmi", "F[Pt@SP1](Cl)(Br)I>>FI")?;
+    assert!(reaction.warnings.is_empty());
+    assert!(reaction::write_smiles(&reaction.document, None)?.contains("@SP"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn coordination_stereo_native_analysis_and_export_preserve_only_supported_identifiers()
+-> anyhow::Result<()> {
+    let text = "F[Co@OH1](Cl)(Br)(I)(N)O";
+    let config = || Some(native_response::Config::in_process());
+    let Outcome::Complete(response) = execute(Request::import_smiles(text), config()).await? else {
+        panic!("Import deferred");
+    };
+    assert_eq!(
+        response.warnings,
+        [native_response::COORDINATION_INCHI_NOTICE]
+    );
+    let analysis = response.analysis.unwrap();
+    assert!(analysis.inchi.is_empty() && analysis.inchikey.is_empty());
+    assert_eq!(analysis.smiles, "[NH2][Co@OH9]([OH])([F])([Cl])([Br])[I]");
+    let doc = response.document.unwrap();
+    let mut export = Request::molecule("export", doc.clone());
+    export.format = Some("smiles".into());
+    let result = native_response::execute_with_config(export.clone(), config()).await?;
+    assert_eq!(result.output.as_ref(), Some(&analysis.smiles));
+    assert_eq!(result.document.unwrap().bonds, doc.bonds);
+    export.format = Some("inchi".into());
+    let error = native_response::execute_with_config(export, config())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        native_response::COORDINATION_INCHI_NOTICE
+    );
+    assert!(molfile::write_document(&doc).is_err());
+    Ok(())
+}
+
+#[test]
+fn coordination_from_a_3d_mol_is_projected_or_explicitly_flagged() -> anyhow::Result<()> {
+    let mol = "Octahedral
+  ReShiki          3D
+
+  7  6  0  0  0  0  0  0  0  0999 V2000
+    0.0000    0.0000    0.0000 Co  0  0  0  0  0  0  0  0  0  0  0  0
+    1.0000    0.0000    0.0000 F   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    1.0000    0.0000 Cl  0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    0.0000    1.0000 Br  0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000   -1.0000    0.0000 I   0  0  0  0  0  0  0  0  0  0  0  0
+    0.0000    0.0000   -1.0000 N   0  0  0  0  0  0  0  0  0  0  0  0
+   -1.0000    0.0000    0.0000 O   0  0  0  0  0  0  0  0  0  0  0  0
+  1  2  1  0  0  0  0
+  1  3  1  0  0  0  0
+  1  4  1  0  0  0  0
+  1  5  1  0  0  0  0
+  1  6  1  0  0  0  0
+  1  7  1  0  0  0  0
+M  END
+";
+    let imported = imported("mol", mol)?;
+    assert!(imported.file_xyz);
+    let center = &imported.document.atoms[0];
+    let stereo = center.stereo.as_ref().unwrap();
+    assert!(stereo.winding.starts_with("OH"));
+    assert_eq!(stereo.neighbors.len(), 6);
+    let projected = molecular::coordination_matches(&imported.document, center.id);
+    assert_eq!(
+        imported
+            .warnings
+            .iter()
+            .any(|w| w.contains("unambiguously")),
+        !projected
+    );
+    let read = molecular::prepare(&imported.document)?;
+    let smiles = |s: &State| smiles::write::write(s, Default::default()).map(|result| result.text);
+    assert_eq!(smiles(&read.state)?, smiles(&imported.molecule.state)?);
+    Ok(())
+}
+
+#[test]
+fn coordination_stereo_dative_projection_preserves_donor_direction() -> anyhow::Result<()> {
+    let text = "[NH3]->[Co@OH1](<-[NH3])(<-[NH3])(<-[NH3])(<-[NH3])<-[NH3]";
+    let prepared = imported("smiles", text)?;
+    let doc = &prepared.document;
+    assert!(prepared.warnings.is_empty(), "{:?}", prepared.warnings);
+    let cobalt = doc.atoms[1].id;
+    assert!(doc.bonds.iter().all(|b| b.is_dative() && b.b == cobalt));
+    assert_eq!(
+        doc.bonds
+            .iter()
+            .filter(|b| b.is_projected_dative() && b.narrowed_at_acceptor())
+            .count(),
+        4
+    );
+    let readback = molecular::prepare(doc)?;
+    assert_eq!(
+        readback.state.graph.bonds,
+        prepared.molecule.state.graph.bonds
+    );
+    assert_eq!(readback.state.metadata.atoms[1].chiral_permutation, Some(1));
+    Ok(())
+}
+
+#[test]
+fn coordination_stereo_retains_ring_order_hydrides_and_independent_stereo() -> anyhow::Result<()> {
+    for (text, canonical) in [
+        ("[Pt@SP1]1(F)(Cl)NCCN1", "[F][Pt@SP3]1([Cl])[NH]CC[NH]1"),
+        ("[H][Pt@SP1](F)(Br)Cl", "[H][Pt@SP3]([F])([Cl])[Br]"),
+        (
+            "F[Co@OH1](Cl)(Br)(I)(N)O.C[C@H](F)Br",
+            "C[C@H](F)Br.[NH2][Co@OH9]([OH])([F])([Cl])([Br])[I]",
+        ),
+    ] {
+        let mut doc = imported("smiles", text)?.document;
+        doc.bonds.reverse();
+        let state = molecular::prepare(&doc)?.state;
+        assert_eq!(
+            smiles::write::write(&state, Default::default())?.text,
+            canonical,
+            "{text}"
+        );
+    }
+    let partial = imported("smiles", "C~C.F[Pt@SP1](Cl)(Br)I")?;
+    assert_eq!(partial.warnings, [ANY_NOTICE]);
+    let mut doc = partial.document;
+    let center = doc.atoms.iter().position(|a| a.element == "Pt").unwrap();
+    assert_eq!(doc.atoms[center].stereo.as_ref().unwrap().winding, "SP1");
+    for invalid in ["SP0", "SP4", "SP01", "TB1", "OH1"] {
+        doc.atoms[center].stereo.as_mut().unwrap().winding = invalid.into();
+        assert!(doc.validate().is_err(), "{invalid}");
+    }
+    doc.atoms[center].stereo = None;
+    assert!(doc.file_version() < crate::document::COORDINATION_STEREO);
+    Ok(())
+}
+
+#[test]
+fn coordination_hydrogens_warn_before_sanitization_can_erase_the_tag() -> anyhow::Result<()> {
+    for (format, text, notation) in [
+        ("smiles", "[Pt@SP1H](F)(Cl)(Br)I", "@SP"),
+        ("smiles", "[Fe@TB1H](F)(Cl)(Br)(I)N", "@TB"),
+        ("smiles", "[Co@OH1H](F)(Cl)(Br)(I)(N)O", "@OH"),
+        ("smiles", "[Pt@SP1H](F)(Cl)Br", "@SP"),
+        ("rsmi", "[Pt@SP1H](F)(Cl)(Br)I>>FI", "@SP"),
+    ] {
+        let prepared = imported(format, text)?;
+        assert_eq!(prepared.warnings.len(), 1, "{text}");
+        assert!(is_partial_import_warning(&prepared.warnings[0]));
+        assert!(prepared.warnings[0].contains(notation));
+        let atom = &prepared.document.atoms[0];
+        assert!(atom.stereo.is_none(), "{text}");
+        assert_eq!(atom.explicit_h, 1, "{text}");
+        assert_eq!(
+            prepared.molecule.state.metadata.atoms[0].chiral_permutation, None,
+            "{text}"
+        );
+    }
+    let grouped = "[Pt@SP1H](F)(Cl)(Br)I |&1:0|";
+    assert!(prepare(Request::import_smiles(grouped)).is_err());
+    let mut state = smiles::read("F[Pt@SP1](Cl)(Br)I")?.prepared.state;
+    state.valences[1].implicit_hydrogens = 1;
+    assert!(!smiles::drawing_stereo_supported(&state));
+    Ok(())
+}
+
+#[test]
+fn coordgen_uses_native_for_coordination_stereo() -> anyhow::Result<()> {
+    let prepared = imported("smiles", "F[Co@OH1](Cl)(Br)(I)(N)O")?;
+    let state = &prepared.molecule.state;
+    let indices = (0..state.graph.atoms.len()).collect::<Vec<_>>();
+    assert!(crate::engine::coordgen::generate(state, &indices, 1.5).is_none());
+    let mut request = Request::molecule("clean", prepared.document);
+    request.cleanup = Some(crate::cleanup::Options {
+        layout: crate::cleanup::Layout::CoordGen,
+        ..Default::default()
+    });
+    let result = crate::engine::native_cleanup::prepare(&request)?;
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("coordination stereochemistry"))
+    );
+    assert!(molecular::coordination_matches(
+        &result.document,
+        result.document.atoms[1].id
+    ));
     Ok(())
 }

@@ -1,7 +1,9 @@
 mod charges;
 mod connectivity;
 mod constraints;
+mod copied_groups;
 mod fragments;
+mod neb;
 mod periodic_frames;
 mod trajectory;
 mod transfer;
@@ -10,6 +12,159 @@ use super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
 use super::input::{InputConfig, InputFormat, generate_files};
 use super::structure::{FragmentKind, Lattice, Preset, Structure};
 use super::{Studio, StudioDocument};
+
+#[test]
+fn smart_selection_preserves_seed_order_across_components_and_duplicates() {
+    use super::SmartSelectKind;
+    let mut structure = Structure::preset(Preset::Ethanol);
+    let isolated = structure.add_atom("C", [20., 0., 0.], None);
+    let seeds = [1, isolated, 1, 0, usize::MAX];
+    let (molecule, _) = structure
+        .smart_select(&seeds, SmartSelectKind::Molecule)
+        .unwrap();
+    assert_eq!(molecule, [1, isolated, 0, 2, 3, 4, 5, 6, 7, 8]);
+    let (carbon, _) = structure
+        .smart_select(&seeds, SmartSelectKind::SameElement)
+        .unwrap();
+    assert_eq!(carbon, [1, isolated, 0]);
+    let (local, _) = structure
+        .smart_select(&[1, 1], SmartSelectKind::SameElement)
+        .unwrap();
+    assert_eq!(local, [1, 0]);
+}
+
+#[test]
+fn match_buried_map_uses_the_reported_axes_and_keeps_the_working_structure() {
+    use super::{Action, InspectorPage, ViewportEvent, handle_studio_local_action as act, view};
+    use std::sync::Arc;
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    let overlay =
+        |s: &Studio| view::viewport(s, Default::default(), Default::default()).buried_volume;
+    let first = studio.buried_volume_result().unwrap();
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::AlignBuriedVolume);
+    assert!(Arc::ptr_eq(&first, &overlay(&studio).unwrap()));
+    assert!(studio.camera.is_ortho());
+    for (i, axis) in first.axes.iter().enumerate() {
+        let v = studio.camera.rotate_vec(*axis);
+        assert!((v[i] - 1.).abs() < 1e-5);
+    }
+    act(
+        &mut studio,
+        Action::Viewport(ViewportEvent::Orbit(5., 11., false)),
+    );
+    act(&mut studio, Action::Viewport(ViewportEvent::EndOrbit));
+    assert!(Arc::ptr_eq(&first, &overlay(&studio).unwrap()));
+    act(&mut studio, Action::SetBuriedCenterAtom(2));
+    act(&mut studio, Action::SelectAtomFromList(0));
+    let oxygen = overlay(&studio).unwrap();
+    assert_eq!(oxygen.center_label, "O3");
+    act(&mut studio, Action::UnpinBuriedCenter);
+    assert_eq!(overlay(&studio).unwrap().center_atom, 0);
+    act(&mut studio, Action::ToggleBuriedIncludeH);
+    let no_h = overlay(&studio).unwrap();
+    assert!(no_h.percent_buried < first.percent_buried);
+    act(&mut studio, Action::SetBuriedRadius(4.3));
+    let expanded = overlay(&studio).unwrap();
+    assert_eq!(expanded.sphere_radius_a, 4.3);
+    assert!(expanded.percent_buried < no_h.percent_buried);
+    assert!(!studio.is_dirty() && !studio.can_undo());
+    act(&mut studio, Action::SelectPage(InspectorPage::Compute));
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    assert!(Arc::ptr_eq(&expanded, &overlay(&studio).unwrap()));
+    studio.selection = vec![0, 1];
+    act(&mut studio, Action::SlideBondLength(1.94));
+    assert!(overlay(&studio).is_none());
+    act(&mut studio, Action::EndSliderDrag);
+    assert!(!Arc::ptr_eq(&expanded, &overlay(&studio).unwrap()));
+    act(&mut studio, Action::Undo);
+    assert_eq!(expanded, overlay(&studio).unwrap());
+    act(&mut studio, Action::ToggleBuriedVolume);
+    assert!(overlay(&studio).is_none());
+}
+
+#[test]
+fn buried_radius_drag_reuses_exact_values_without_editing() {
+    use super::{Action, InspectorPage, SliderKind, handle_studio_local_action as act};
+    use std::sync::Arc;
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SelectPage(InspectorPage::Analyze));
+    act(&mut studio, Action::ToggleBuriedVolume);
+    let start = (studio.state_id, studio.undo_stack.len());
+    assert!(!studio.defer_control_refresh(&Action::SlideBuriedRadius(3.6)));
+    act(&mut studio, Action::SlideBuriedRadius(3.6));
+    assert!(studio.active_slider == Some(SliderKind::BuriedRadius));
+    assert!(studio.defer_control_refresh(&Action::SlideBuriedRadius(3.7)));
+    act(&mut studio, Action::SlideBuriedRadius(3.7));
+    let live = studio.buried_volume_result().unwrap();
+    assert_eq!(live.sphere_radius_a, 3.7);
+    assert!(!studio.defer_control_refresh(&Action::EndSliderDrag));
+    act(&mut studio, Action::EndSliderDrag);
+    assert!(studio.active_slider.is_none());
+    assert!(Arc::ptr_eq(&live, &studio.buried_volume_result().unwrap()));
+    act(&mut studio, Action::SetBuriedRadius(3.8));
+    assert!(studio.active_slider.is_none());
+    assert_eq!(studio.buried_volume_result().unwrap().sphere_radius_a, 3.8);
+    assert_eq!(start, (studio.state_id, studio.undo_stack.len()));
+}
+
+#[test]
+fn leaving_the_studio_tab_ends_the_buried_radius_gesture() {
+    use super::{Action, App, InspectorPage, view};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Analyze));
+    let _ = app.studio3d_action(Action::ToggleBuriedVolume);
+    let id = app.tab.id;
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    let scope = studio.viewport_scope();
+    let before = (studio.state_id, studio.undo_stack.len());
+    let _ = app.studio3d_action(Action::SlideBuriedRadius(4.3));
+    assert!(app.tab.studio3d.as_ref().unwrap().active_slider.is_some());
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.select_tab(app.tab_index(id).unwrap());
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_ne!(studio.viewport_scope(), scope);
+    let vp = view::viewport(studio, Default::default(), Default::default());
+    assert!(studio.active_slider.is_none());
+    assert_eq!(vp.buried_volume.as_ref().unwrap().sphere_radius_a, 4.3);
+    assert_eq!(before, (studio.state_id, studio.undo_stack.len()));
+}
+
+#[test]
+fn analysis_pins_follow_atom_identity_across_undo_and_redo() {
+    use super::{Action, handle_studio_local_action as act};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let pins = |s: &Studio| (s.sterimol_axis, s.buried_center_atom);
+    studio.selection = vec![0, 1];
+    act(&mut studio, Action::NudgeSelected([0.1, 0., 0.]));
+    act(&mut studio, Action::SetSterimolFromSelection);
+    act(&mut studio, Action::SetBuriedCenterAtom(2));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), (Some((0, 1)), Some(2)));
+    act(&mut studio, Action::SwapSterimolAxis);
+    act(&mut studio, Action::Redo);
+    let swapped = (Some((1, 0)), Some(2));
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::DeleteSelected);
+    assert_eq!(pins(&studio), (None, None));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::LoadPreset(Preset::Ethanol));
+    assert_eq!(pins(&studio), (None, None));
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::ToggleShowCell);
+    act(&mut studio, Action::ClearSelection);
+    assert_eq!(pins(&studio), swapped);
+    act(&mut studio, Action::UnpinSterimolAxis);
+    act(&mut studio, Action::UnpinBuriedCenter);
+    act(&mut studio, Action::Undo);
+    assert_eq!(pins(&studio), (None, None));
+}
 
 #[test]
 fn supercell_bakes_nacl_2x2x2_to_64_atoms() {
@@ -62,6 +217,60 @@ fn periodic_bond_counts_and_high_index_miller_slabs_are_exact() {
     assert_eq!(high.atoms.iter().filter(|a| a.element == "Cs").count(), 12);
     assert_eq!(high.atoms.iter().filter(|a| a.element == "Pb").count(), 12);
     assert_eq!(high.atoms.iter().filter(|a| a.element == "I").count(), 36);
+}
+
+#[test]
+fn pt111_starter_retires_co_on_deletion_and_keeps_user_titles() {
+    use super::{Action, handle_studio_local_action};
+
+    let preset = Preset::Pt111Slab;
+    let mut original = Structure::preset(preset);
+    original.notes.push("Keep this note".into());
+    let mut studio = Studio::new(None, original.clone(), Some(preset), None, [2, 2, 1]);
+    studio.selection = vec![0];
+    handle_studio_local_action(&mut studio, Action::DeleteSelected);
+    assert_eq!(studio.title_name(), original.name);
+    assert_eq!(studio.structure.notes, original.notes);
+    handle_studio_local_action(&mut studio, Action::Undo);
+
+    studio.selection = vec![12, 13];
+    handle_studio_local_action(&mut studio, Action::DeleteSelected);
+    assert_eq!(studio.title_name(), "Pt(111) slab");
+    assert_eq!(studio.structure.notes, ["Keep this note"]);
+    assert_eq!(studio.active_preset, None);
+    handle_studio_local_action(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, original);
+    assert_eq!(studio.active_preset, Some(preset));
+    handle_studio_local_action(&mut studio, Action::Redo);
+    assert_eq!(studio.active_preset, None);
+    handle_studio_local_action(&mut studio, Action::BakeSupercell);
+    let saved = StudioDocument::from_studio(&studio)
+        .to_json_pretty()
+        .unwrap();
+    let slab = StudioDocument::from_json(&saved).unwrap().structure;
+    assert_eq!(slab.atoms.len(), 48);
+    assert_eq!(slab.name, "Pt(111) slab");
+    assert!(!slab.notes.iter().any(|note| note.contains("atop CO")));
+    let input = InputConfig {
+        format: InputFormat::Vasp,
+        ..InputConfig::default()
+    };
+    let files = generate_files(&slab, &input, &ComputeConfig::default()).unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "POSCAR" && f.text.starts_with("Pt(111) slab - "))
+    );
+
+    // Even an exact copy from a file has no active starter.
+    for (active, title) in [(None, "Pt(111) + CO"), (Some(preset), "Sample A")] {
+        let mut tab = Studio::new(None, original.clone(), active, None, [1; 3]);
+        tab.structure.name = title.into();
+        tab.selection = vec![12, 13];
+        handle_studio_local_action(&mut tab, Action::DeleteSelected);
+        assert_eq!(tab.title_name(), title);
+        assert_eq!(tab.structure.notes, original.notes);
+    }
 }
 
 #[test]
@@ -260,6 +469,74 @@ fn save_undo_then_different_edit_remains_dirty() {
 }
 
 #[test]
+fn undo_during_an_atom_move_keeps_the_position_at_key_down_for_redo() {
+    use super::{Action, ViewportEvent};
+    use crate::app::{App, Message};
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    let _ = app.studio3d_action(Action::NudgeSelected([0.2, 0., 0.]));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let before = studio.structure.clone();
+    studio.dragging_snapshot = Some(studio.snapshot());
+    let movement = |x| {
+        Message::Studio3d(Action::Viewport(ViewportEvent::DragAtom {
+            index: 0,
+            delta_world: [x, 0., 0.],
+        }))
+    };
+    let _ = app.update(movement(0.4));
+    let held = app.tab.studio3d.as_ref().unwrap().structure.clone();
+    assert_ne!(held, before);
+    let _ = app.update(Message::Undo);
+    let _ = app.update(movement(0.7));
+    let _ = app.update(Message::Studio3d(Action::Viewport(
+        ViewportEvent::EndAtomDrag,
+    )));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.structure, before);
+    assert!(studio.can_undo() && studio.can_redo());
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, held);
+}
+
+#[test]
+fn hovering_the_canvas_during_a_slider_edit_keeps_one_undo_step() {
+    use super::{Action, handle_studio_local_action as act, viewport::ViewportEvent};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    studio.selection = vec![0, 1];
+    let original = studio.structure.clone();
+    act(&mut studio, Action::SlideBondLength(1.65));
+    act(
+        &mut studio,
+        Action::Viewport(ViewportEvent::HoverAtom(Some(2))),
+    );
+    act(&mut studio, Action::SlideBondLength(1.7));
+    act(&mut studio, Action::EndSliderDrag);
+    assert_eq!(studio.undo_stack.len(), 1);
+    act(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, original);
+}
+
+#[test]
+fn changing_picks_discards_an_unfinished_slider_relaxation() {
+    use super::{Action, App};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.selection = vec![0, 1];
+    studio.relax_after_edit = true;
+    let _ = app.studio3d_action(Action::SlideBondLength(1.65));
+    assert!(app.tab.studio3d.as_ref().unwrap().active_slider.is_some());
+    let _ = app.studio3d_action(Action::SelectAtomFromList(2));
+    let _ = app.studio3d_action(Action::EndSliderDrag);
+    assert!(!app.tab.studio3d.as_ref().unwrap().clean_job.running());
+}
+
+#[test]
 fn slider_drags_group_into_one_undo_step_and_track_saved_fields() {
     let mut studio = Studio::new(
         None,
@@ -336,7 +613,10 @@ fn save_close_pending_completes_and_cancels_cleanly() {
     let _ = app.studio3d_action(super::Action::SavedStudioDoc(
         studio_id,
         saved_state_id,
-        Ok(Some(std::path::PathBuf::from("caffeine.rsk3d.json"))),
+        Ok(Some((
+            "caffeine.rsk3d.json".into(),
+            crate::app::files::watch::Fingerprint::exact(b"saved"),
+        ))),
     ));
     assert!(app.pending.is_none());
     assert_eq!(app.strip().count(), 1);
@@ -356,6 +636,8 @@ fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
     let _ = app.studio3d_action(super::Action::NudgeSelected([0.42, 0.0, 0.0]));
     assert_ne!(app.tab.revision, rev0, "Studio edit must bump tab.revision");
     let edited_x = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz[0];
+    let _ = app.studio3d_action(super::Action::ToggleLook);
+    let _ = app.studio3d_action(super::Action::SetRenderStyle(super::RenderStyle::Wireframe));
     let json = app
         .tab
         .studio3d
@@ -379,10 +661,12 @@ fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
     let drafts = store.discover().drafts;
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].atoms, 24, "Draft metadata reports 3D atom count");
-    let cand = drafts[0].load().expect("load candidate");
     let (mut app2, _) = crate::app::App::new();
-    app2.restore_candidate(cand);
+    crate::app::recovery_manager::restore_test_draft(&mut app2, drafts[0].clone());
     let restored = app2.tab.studio3d.as_ref().expect("restored 3D Studio tab");
+    assert_eq!(restored.suggested_filename(), "my_mol.rsk3d.json");
+    assert_eq!(restored.look, super::Look::Glossy);
+    assert_eq!(restored.render_style, super::RenderStyle::Wireframe);
     assert!(app2.dirty(), "recovered unsaved Studio tab must stay dirty");
     assert!(app2.tab.display_path().is_none());
     assert_eq!(app2.tab.name(), "my_mol.rsk3d.json (recovered)");
@@ -423,6 +707,121 @@ fn import_targets_originating_tab_even_after_switching_tabs() {
     assert_eq!(app.tab.name(), "Untitled 3D");
     let _ = app.studio3d_action(super::Action::Redo);
     assert_eq!(app.tab.name(), "h2.xyz");
+}
+
+#[test]
+fn applying_the_initial_frame_leaves_undo_empty_and_the_next_frame_usable() {
+    use super::{Action, handle_studio_local_action};
+
+    let mut studio = Studio::new(None, Structure::preset(Preset::Benzene), None, None, [1; 3]);
+    let result = run_local_calculation(
+        &studio.structure,
+        &ComputeConfig {
+            task: ComputeTask::GeometryOpt,
+            steps_input: "8".into(),
+            ..Default::default()
+        },
+    );
+    let original = studio.structure.clone();
+    let next = result.frames[1].coords.clone();
+    let source = studio.geometry_state_id;
+    studio.compute_result = Some(result);
+    studio.compute_source_state_id = Some(source);
+
+    handle_studio_local_action(&mut studio, Action::ScrubTrajectory(0));
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    assert_eq!(studio.structure, original);
+    assert!(!studio.is_dirty() && !studio.can_undo());
+    assert_eq!(studio.geometry_state_id, source);
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().applied_frame,
+        Some(0)
+    );
+
+    handle_studio_local_action(&mut studio, Action::Undo);
+    handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    assert!(studio.structure.atoms.iter().map(|a| a.xyz).eq(next));
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().applied_frame,
+        Some(1)
+    );
+    assert_eq!(
+        studio.compute_source_state_id,
+        Some(studio.geometry_state_id)
+    );
+    assert!(studio.is_dirty() && studio.can_undo());
+
+    handle_studio_local_action(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, original);
+    assert!(!studio.is_dirty() && !studio.can_undo());
+    let result = studio.compute_result.as_ref().unwrap();
+    assert_eq!(result.applied_frame, Some(0));
+    assert_eq!(result.active_frame, 1);
+    assert_eq!(
+        studio.compute_source_state_id,
+        Some(studio.geometry_state_id)
+    );
+}
+
+#[test]
+fn aligning_an_applied_frame_requires_an_explicit_reapply() {
+    use super::{Action, handle_studio_local_action};
+
+    let original = Structure::preset(Preset::Benzene);
+    let mut studio = Studio::new(None, original.clone(), None, None, [1; 3]);
+    let mut result = run_local_calculation(
+        &original,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        },
+    );
+    // A displaced, stretched frame stays distinct from frame zero after alignment.
+    result.task = ComputeTask::GeometryOpt;
+    let mut moved = result.frames[0].clone();
+    for p in &mut moved.coords {
+        p[0] = 1.1 * p[0] + 5.;
+    }
+    result.frames.push(moved);
+    studio.compute_source_state_id = Some(studio.geometry_state_id);
+    studio.compute_result = Some(result);
+
+    handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    let working = studio.structure.clone();
+    let state = studio.geometry_state_id;
+    handle_studio_local_action(&mut studio, Action::AlignFrameToStart);
+    let result = studio.compute_result.as_ref().unwrap();
+    assert_eq!(result.applied_frame, None);
+    let aligned = result.frames[1].coords.clone();
+    assert_eq!(studio.structure, working);
+    assert_eq!(studio.geometry_state_id, state);
+    assert_eq!(studio.undo_stack.len(), 1);
+
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().applied_frame,
+        Some(1)
+    );
+    assert!(studio.structure.atoms.iter().map(|a| a.xyz).eq(aligned));
+    assert_ne!(studio.structure, working);
+    let reapplied = studio.structure.clone();
+    handle_studio_local_action(&mut studio, Action::RevertTrajectory);
+    assert_eq!(studio.structure, original);
+    assert_eq!(studio.compute_result.as_ref().unwrap().active_frame, 0);
+
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+    handle_studio_local_action(&mut studio, Action::AlignFrameToStart);
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().applied_frame,
+        Some(0)
+    );
+    handle_studio_local_action(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, reapplied);
+    handle_studio_local_action(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, working);
 }
 
 #[test]
@@ -569,7 +968,7 @@ fn linked_2d_update_matches_source_atoms_and_reconciles_bond_deletions() {
     if let Some(studio) = &mut app.tab.studio3d {
         studio.selection = vec![0];
     }
-    let _ = app.studio3d_action(super::Action::NudgeSelected([2.0, 0.0, 0.0]));
+    let _ = app.studio3d_action(super::Action::NudgeSelected([-2.0, 0.0, 0.0]));
     let _ = app.studio3d_action(super::Action::SendTo2d);
     // Model B at index 0 must NOT be overwritten; Studio inserts a new model instead.
     assert_eq!(app.tab.doc.models.len(), 2);
@@ -719,8 +1118,13 @@ fn compute_view_at_frame_zero_does_not_panic() {
         reshiki::canvas_theme::CanvasTheme::Light,
         reshiki::canvas_theme::ColorTheme::default(),
         384.,
+        false,
         None,
         &mlip,
+        None,
+        None,
+        &[],
+        Vec::new(),
     );
 }
 
@@ -937,7 +1341,7 @@ fn local_preview_runs_in_background_and_respects_cancellation() {
         let studio = app.tab.studio3d.as_ref().unwrap();
         assert!(!studio.compute_job.running());
         assert_eq!(studio.compute.worker_status, initial_worker_status);
-        assert_eq!(studio.status, "Local preview canceled");
+        assert_eq!(studio.status, "Calculation canceled");
     }
     let cancel = std::sync::atomic::AtomicBool::new(true);
     let s = Structure::preset(Preset::Caffeine);
@@ -1030,6 +1434,7 @@ fn native_models3d_scene_renders_molecules_and_periodic_crystals_with_crossings(
             copy_opacity: 0.34,
             show_cell: true,
             show_hydrogens: true,
+            show_bond_orders: true,
             style: reshiki::models3d::Style::BallStick,
             look: reshiki::models3d::Look::Flat,
             labels: reshiki::models3d::Labels::Heteroatoms,
@@ -1313,8 +1718,11 @@ fn move_click_without_drag_refreshes_the_selected_atom_fields() {
     check_single_atom_pick(
         super::Tool::Move,
         &[
-            super::ViewportEvent::BeginAtomDrag { index: 1 },
-            super::ViewportEvent::EndAtomDrag(None),
+            super::ViewportEvent::BeginAtomDrag {
+                index: 1,
+                frame: None,
+            },
+            super::ViewportEvent::EndAtomDrag,
         ],
     );
 }
@@ -1370,7 +1778,7 @@ fn box_and_lasso_selection_region_and_shortcuts_work() {
     assert_eq!(app.tab.studio3d.as_ref().unwrap().selection, vec![0, 1]);
     let _ = app.studio3d_action(super::Action::Viewport(
         super::ViewportEvent::SelectRegion {
-            indices: vec![1, 2, 3],
+            indices: vec![1, 2, 2, 3, 1],
             additive: true,
         },
     ));
@@ -1591,7 +1999,7 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
         .expect("route line");
     assert_eq!(
         route_line,
-        "#p B3LYP/6-311+G(d,p) Opt=(ModRedundant,Tight) SCF=Tight"
+        "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=(ModRedundant,Tight) SCF=Tight"
     );
     assert!(gjf[0].text.contains("H(Iso=2)"));
     assert!(gjf[0].text.contains("B 1 2 S 8 0.0500"));
@@ -1615,7 +2023,7 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
         .expect("freeze route");
     assert_eq!(
         freeze_route,
-        "#p B3LYP/6-311+G(d,p) Opt=(ModRedundant,Tight) SCF=Tight"
+        "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=(ModRedundant,Tight) SCF=Tight"
     );
 
     // Ring-bond dihedral on Caffeine (O#10–C#2–N#3–C#13) rotates the whole –CH3 methyl intact.
@@ -1890,9 +2298,44 @@ fn clean_under_updates_is_undoable_in_front_and_background_studio_tabs() {
 #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
 #[test]
 #[ignore = "set RESHIKI_XTB_EXECUTABLE to an engine-enabled worker"]
+fn native_gxtb_single_points_keep_the_open_shell_and_anion_energies_and_forces() {
+    use super::compute::{BackendFamily, XtbMethod, run_native_worker};
+    let exe = std::path::PathBuf::from(std::env::var_os("RESHIKI_XTB_EXECUTABLE").unwrap());
+    let cfg = ComputeConfig {
+        family: BackendFamily::Xtb,
+        xtb_method: XtbMethod::GXtb,
+        task: ComputeTask::SinglePoint,
+        threads: 1,
+        ..Default::default()
+    };
+    // Reference single points from the pinned g-xTB 2.0.1 worker, axtb
+    // conventions, in eV and eV/Å. A GFN2 fallback has a different energy zero.
+    for (a, b, distance, charge, energy, force) in [
+        ("N", "O", 1.15, 0, -3_534.706_427, 0.611_980),
+        ("O", "H", 0.97, -1, -2_062.578_458, 0.583_666),
+    ] {
+        let mut molecule = Structure::empty();
+        molecule.add_atom(a, [0.; 3], None);
+        molecule.add_atom(b, [distance, 0., 0.], Some(0));
+        molecule.atoms[0].charge = charge;
+        let result = run_native_worker(&exe, &molecule, &cfg, &Default::default(), |_| {}).unwrap();
+        assert_eq!(result.target_engine, "g-xTB");
+        assert!(result.executed_backend.contains("g-xTB"));
+        let [frame] = &*result.frames else {
+            panic!("Expected one single point")
+        };
+        assert!((frame.energy_ev.unwrap() - energy).abs() < 1e-3);
+        assert!((frame.fmax_ev_a.unwrap() - force).abs() < 1e-3);
+        assert_eq!(frame.forces.len(), 2);
+    }
+}
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "set RESHIKI_XTB_EXECUTABLE to an engine-enabled worker"]
 fn native_frequencies_withhold_thermochemistry_until_frozen_atoms_can_relax() {
     use super::compute::{BackendFamily, XtbMethod};
-    for xtb_method in [XtbMethod::GfnFf, XtbMethod::Gfn2Xtb] {
+    for xtb_method in XtbMethod::ALL {
         check_water_frequencies(ComputeConfig {
             family: BackendFamily::Xtb,
             xtb_method,
@@ -1905,11 +2348,11 @@ fn native_frequencies_withhold_thermochemistry_until_frozen_atoms_can_relax() {
 #[test]
 #[ignore = "needs RESHIKI_XTB_EXECUTABLE and installed OrbMol-v2 fp16 weights"]
 fn orbmol_frequencies_check_stationarity_on_the_full_molecule() {
-    use super::compute::{BackendFamily, Device, MlipModel};
+    use super::compute::{BackendFamily, MlipModel};
     check_water_frequencies(ComputeConfig {
         family: BackendFamily::Mlip,
         mlip_model: MlipModel::OrbMolV2Fp16,
-        device: Device::Cpu,
+        native_device: crate::appearance::MlipDevicePref::Cpu,
         ..ComputeConfig::default()
     });
 }
@@ -1942,6 +2385,61 @@ fn check_water_frequencies(mut cfg: ComputeConfig) {
         assert_eq!(result.enthalpy_correction_ev.is_none(), frozen);
         assert_eq!(result.gibbs_correction_ev.is_none(), frozen);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ssh_submission_is_single_flight_per_tab_and_keeps_the_receipt_after_polling() {
+    use super::Action;
+    use crate::app::Message;
+    let (mut app, _) = crate::app::App::new();
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let id = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.structure = Structure::preset(Preset::Ethanol);
+    studio.input.format = InputFormat::Orca;
+    studio.hpc.ssh_host = "test.invalid".into();
+    studio.mark_saved();
+
+    // Count tasks without polling their futures. No remote command can run.
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    let reply = |action| Message::Tab(id, Box::new(Message::Studio3d(action)));
+    let _ = app.update(reply(Action::HpcQueuePolled(id, Ok("queue".into()))));
+    assert!(app.tab.studio3d.as_ref().unwrap().hpc_submitting);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.select_tab(app.tab_index(id).unwrap());
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 0);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let _ = app.update(reply(Action::HpcSubmitted(
+        id,
+        Ok("Submitted job 42".into()),
+    )));
+    let _ = app.update(reply(Action::HpcQueuePolled(id, Ok("running".into()))));
+    assert_eq!(app.tab.id, drawing);
+    let studio = app.studio3d_for_tab_mut(id).unwrap();
+    assert!(!studio.hpc_submitting);
+    assert_eq!(studio.hpc_receipt, "Submitted job 42");
+    assert_eq!(studio.hpc_queue_output, "running");
+
+    app.select_tab(app.tab_index(id).unwrap());
+    let _ = app.studio3d_action(Action::BatchAddCurrent);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().batch_queue.len(), 1);
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 0);
+    let _ = app.update(reply(Action::HpcSubmitted(id, Err("Timeout".into()))));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.hpc_submitting);
+    assert!(studio.status.contains("Timeout"));
+    assert_eq!(app.studio3d_action(Action::SubmitHpcRemote).units(), 1);
+    let _ = app.close_active_tab();
+    assert_eq!(app.tab.id, drawing);
+    let _ = app.update(reply(Action::HpcSubmitted(
+        id,
+        Ok("Submitted job 43".into()),
+    )));
+    assert!(app.status.contains("Submitted job 43"));
+    assert!(!app.error);
 }
 
 #[test]
@@ -2269,6 +2767,10 @@ fn ordered_picking_double_click_reverse_and_frozen_protection() {
     let p0 = studio.structure.atoms[0].xyz;
     let p1 = studio.structure.atoms[1].xyz;
     studio.selection = vec![0];
+    studio.handle_viewport_event(super::ViewportEvent::BeginAtomDrag {
+        index: 0,
+        frame: None,
+    });
     super::handle_studio_local_action(
         &mut studio,
         super::Action::Viewport(super::ViewportEvent::DragAtom {
@@ -2277,6 +2779,7 @@ fn ordered_picking_double_click_reverse_and_frozen_protection() {
         }),
     );
     assert_eq!(studio.structure.atoms[0].xyz, p0);
+    studio.handle_viewport_event(super::ViewportEvent::EndAtomDrag);
     assert!(studio.status.contains("frozen"));
 
     let moved = studio.structure.set_bond_length_with_modes(
@@ -2300,18 +2803,33 @@ fn smart_select_covers_groups_rings_slab_layers_and_graph_ops() {
 
     let caf = Structure::preset(Preset::Caffeine);
     // Pick a methyl hydrogen (connected to a methyl carbon hanging off the xanthine ring)
+    let caf_adj = caf.adjacency();
     let h_idx = caf
         .atoms
         .iter()
-        .position(|a| a.element == "H")
-        .expect("caffeine has hydrogens");
+        .enumerate()
+        .find_map(|(i, a)| {
+            if a.element != "H" {
+                return None;
+            }
+            let parent = *caf_adj.get(i)?.first()?;
+            let h_count = caf_adj
+                .get(parent)?
+                .iter()
+                .filter(|&&nb| caf.atoms[nb].element == "H")
+                .count();
+            (caf.atoms[parent].element == "C" && h_count == 3).then_some(i)
+        })
+        .expect("caffeine has methyl hydrogens");
     let (group, _) = caf
         .smart_select(&[h_idx], SmartSelectKind::Group)
         .expect("methyl group");
-    assert!(
-        group.len() <= 5 && group.contains(&h_idx),
-        "methyl group should select methyl branch, got {group:?}"
+    assert_eq!(
+        group.len(),
+        4,
+        "methyl group should select all 4 atoms of -CH3, got {group:?}"
     );
+    assert!(group.contains(&h_idx));
     let (mol, _) = caf
         .smart_select(&[h_idx], SmartSelectKind::Molecule)
         .expect("whole caffeine molecule");
@@ -2347,6 +2865,294 @@ fn smart_select_covers_groups_rings_slab_layers_and_graph_ops() {
         8,
         "layer 2 + bottom layer 1 of 2x2 Pt slab should be 8 atoms, got {}",
         below.len()
+    );
+}
+
+#[test]
+fn smart_select_includes_hydrogens_for_naphthyl_and_all_fragments() {
+    use super::structure::FragmentKind;
+    use super::{SmartSelectKind, ViewportEvent};
+    use std::collections::HashSet;
+
+    let attach_range = |s: &mut Structure, anchor: Option<usize>, kind: FragmentKind| {
+        let start = s.attach_fragment(anchor, kind);
+        (start..s.atoms.len()).collect::<Vec<_>>()
+    };
+
+    // 1. User repro: Ph-Ph-Naphthyl (biphenyl-naphthyl).
+    let mut s = Structure::preset(Preset::Benzene);
+    let h_mid = s.atoms.iter().position(|a| a.element == "H").unwrap();
+    let mid_added = attach_range(&mut s, Some(h_mid), FragmentKind::Phenyl);
+    assert_eq!(mid_added.len(), 11);
+    let h_on_mid = mid_added
+        .iter()
+        .copied()
+        .find(|&i| s.atoms[i].element == "H")
+        .unwrap();
+    let naph_added = attach_range(&mut s, Some(h_on_mid), FragmentKind::Naphthyl);
+    assert_eq!(naph_added.len(), 17, "naphthyl substituent has 10 C + 7 H");
+    let naph_set: HashSet<usize> = naph_added.iter().copied().collect();
+    // Benzene originally had 12 atoms; replacing 1 H left 11 atoms (indices 0..11).
+    let outer_ph_set: HashSet<usize> = (0..11).collect();
+    // Middle phenyl had 11 atoms at 11..22; replacing 1 H left 10 atoms (indices 11..21).
+    let mid_ph_set: HashSet<usize> = (11..21).collect();
+    assert_eq!(naph_set, (21..38).collect::<HashSet<_>>());
+
+    // Picking ANY atom (C or H) on naphthyl must select all 17 atoms (10 C + 7 H).
+    for &idx in &naph_added {
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        let grp_set: HashSet<usize> = grp.into_iter().collect();
+        assert_eq!(
+            grp_set, naph_set,
+            "Group on naphthyl atom {idx} ({}) must include all 10 C + 7 H",
+            s.atoms[idx].element
+        );
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        let ring_set: HashSet<usize> = ring.into_iter().collect();
+        assert_eq!(
+            ring_set, naph_set,
+            "Ring on naphthyl atom {idx} ({}) must include all 10 C + 7 H",
+            s.atoms[idx].element
+        );
+    }
+    // 2-atom bonded ring selection on naphthyl must also include all 17 atoms.
+    let naph_bond = s
+        .bonds
+        .iter()
+        .find(|b| {
+            naph_set.contains(&b.a)
+                && naph_set.contains(&b.b)
+                && s.atoms[b.a].element == "C"
+                && s.atoms[b.b].element == "C"
+        })
+        .unwrap();
+    let (ring_grp, _) = s
+        .smart_select(&[naph_bond.a, naph_bond.b], SmartSelectKind::Group)
+        .unwrap();
+    assert_eq!(ring_grp.into_iter().collect::<HashSet<_>>(), naph_set);
+
+    // Outer phenyl: Group and Ring on any C or H selects just outer phenyl (11 atoms).
+    for &idx in &outer_ph_set {
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            outer_ph_set,
+            "Group on outer phenyl atom {idx} ({}) should pick outer phenyl",
+            s.atoms[idx].element
+        );
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), outer_ph_set);
+    }
+
+    // Middle phenyl: Ring on any C or H selects just middle phenyl (10 atoms),
+    // while Group selects the biphenyl substituent (21 atoms).
+    let biphenyl_set: HashSet<usize> = outer_ph_set.union(&mid_ph_set).copied().collect();
+    for &idx in &mid_ph_set {
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), mid_ph_set);
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(grp.into_iter().collect::<HashSet<_>>(), biphenyl_set);
+    }
+
+    // 2. Every Ring fragment attached to benzene: both rings select all heavy + H atoms.
+    for kind in FragmentKind::RINGS {
+        let mut mol = Structure::preset(Preset::Benzene);
+        let h = mol.atoms.iter().position(|a| a.element == "H").unwrap();
+        let added = attach_range(&mut mol, Some(h), kind);
+        let added_set: HashSet<usize> = added.iter().copied().collect();
+        let ph_set: HashSet<usize> = (0..mol.atoms.len())
+            .filter(|i| !added_set.contains(i))
+            .collect();
+        assert_eq!(ph_set.len(), 11);
+        for &idx in &added {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Group on atom {idx} ({}) must pick full ring + H",
+                mol.atoms[idx].element
+            );
+            let (ring, _) = mol.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+            assert_eq!(
+                ring.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Ring on atom {idx} ({}) must pick full ring + H",
+                mol.atoms[idx].element
+            );
+        }
+        for &idx in &ph_set {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                ph_set,
+                "{kind:?}: Group on host phenyl atom {idx} ({}) must pick full phenyl + H",
+                mol.atoms[idx].element
+            );
+        }
+    }
+
+    // 3. Every Functional Group fragment attached to benzene: picking any atom of the
+    // functional group selects the whole group, and picking any Ph atom selects all 11 Ph atoms.
+    for kind in FragmentKind::GROUPS {
+        let mut mol = Structure::preset(Preset::Benzene);
+        let h = mol.atoms.iter().position(|a| a.element == "H").unwrap();
+        let added = attach_range(&mut mol, Some(h), kind);
+        let added_set: HashSet<usize> = added.iter().copied().collect();
+        let ph_set: HashSet<usize> = (0..mol.atoms.len())
+            .filter(|i| !added_set.contains(i))
+            .collect();
+        assert_eq!(ph_set.len(), 11);
+        for &idx in &added {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Group on atom {idx} ({}) must pick full functional group",
+                mol.atoms[idx].element
+            );
+        }
+        for &idx in &ph_set {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                ph_set,
+                "{kind:?}: Group on host phenyl atom {idx} ({}) must pick full phenyl + H",
+                mol.atoms[idx].element
+            );
+        }
+    }
+
+    // 4. Substituent on a secondary ring (Naph-Ph-CF3): Group on CF3 picks just CF3 (4 atoms).
+    let mut npcf3 = Structure::preset(Preset::Benzene);
+    let h1 = npcf3.atoms.iter().position(|a| a.element == "H").unwrap();
+    let _naph = attach_range(&mut npcf3, Some(h1), FragmentKind::Naphthyl);
+    let h_ph = (0..11)
+        .find(|&i| npcf3.atoms.get(i).is_some_and(|a| a.element == "H"))
+        .unwrap();
+    let cf3 = attach_range(&mut npcf3, Some(h_ph), FragmentKind::Trifluoromethyl);
+    let cf3_set: HashSet<usize> = cf3.iter().copied().collect();
+    assert_eq!(cf3_set.len(), 4);
+    for &idx in &cf3 {
+        let (grp, _) = npcf3.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            cf3_set,
+            "Group on -CF3 atom {idx} in Naph-Ph-CF3 must pick only -CF3"
+        );
+    }
+
+    // 5. Standalone ligands: PMe3 (P is core, each CH3 is 4 atoms), H2O, NH3, CO.
+    let mut pme3 = Structure::empty();
+    let _ = attach_range(&mut pme3, None, FragmentKind::PMe3);
+    assert_eq!(pme3.atoms.len(), 13);
+    let p_idx = pme3.atoms.iter().position(|a| a.element == "P").unwrap();
+    assert_eq!(
+        pme3.smart_select(&[p_idx], SmartSelectKind::Group)
+            .unwrap()
+            .0
+            .len(),
+        13
+    );
+    for i in 0..pme3.atoms.len() {
+        if i != p_idx {
+            assert_eq!(
+                pme3.smart_select(&[i], SmartSelectKind::Group)
+                    .unwrap()
+                    .0
+                    .len(),
+                4,
+                "PMe3 methyl atom {i} ({}) must pick 4-atom CH3",
+                pme3.atoms[i].element
+            );
+        }
+    }
+    for (kind, expected) in [
+        (FragmentKind::Water, 3),
+        (FragmentKind::Ammonia, 4),
+        (FragmentKind::Carbonyl, 2),
+    ] {
+        let mut solo = Structure::empty();
+        let _ = attach_range(&mut solo, None, kind);
+        assert_eq!(solo.atoms.len(), expected);
+        for i in 0..solo.atoms.len() {
+            assert_eq!(
+                solo.smart_select(&[i], SmartSelectKind::Group)
+                    .unwrap()
+                    .0
+                    .len(),
+                expected,
+                "Standalone {kind:?} atom {i} must pick full {expected}-atom molecule"
+            );
+        }
+    }
+
+    // 6. Coordinated ligands on a metal (Ru + η5-Cp + CO + hydride H) + free benzene.
+    let mut metal = Structure::empty();
+    let ru = metal.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let cp = attach_range(&mut metal, Some(ru), FragmentKind::Cp);
+    let cp_set: HashSet<usize> = cp.iter().copied().collect();
+    assert_eq!(cp_set.len(), 10, "η5-Cp has 5 C + 5 H");
+    let co = attach_range(&mut metal, Some(ru), FragmentKind::Carbonyl);
+    let co_set: HashSet<usize> = co.iter().copied().collect();
+    assert_eq!(co_set.len(), 2);
+    // Add a terminal metal hydride Ru-H.
+    let hydride = metal.add_atom("H", [0.0, 0.0, -1.6], Some(ru));
+
+    for &idx in &cp {
+        let (lig, _) = metal.smart_select(&[idx], SmartSelectKind::Ligand).unwrap();
+        assert_eq!(lig.into_iter().collect::<HashSet<_>>(), cp_set);
+        let (ring, _) = metal.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), cp_set);
+        let (grp, _) = metal.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            cp_set,
+            "Group on η5-Cp atom {idx} must pick Cp (10 atoms), not Ru"
+        );
+    }
+    assert_eq!(
+        metal
+            .smart_select(&[hydride], SmartSelectKind::Group)
+            .unwrap()
+            .0,
+        vec![hydride],
+        "Metal hydride M-H must remain selectable as a 1-atom hydride group"
+    );
+    // An isolated two-atom metal hydride M-H must also select only H (not the metal).
+    let mut mh = Structure::empty();
+    let mh_ru = mh.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let mh_h = mh.add_atom("H", [0.0, 0.0, 1.6], Some(mh_ru));
+    assert_eq!(
+        mh.smart_select(&[mh_h], SmartSelectKind::Group).unwrap().0,
+        vec![mh_h],
+        "Isolated two-atom M-H hydride must select only H, not the metal"
+    );
+    assert_eq!(
+        metal
+            .smart_select(&[co[0]], SmartSelectKind::Group)
+            .unwrap()
+            .0
+            .into_iter()
+            .collect::<HashSet<_>>(),
+        co_set
+    );
+
+    // Double-clicking a free uncoordinated molecule in a metal-containing structure
+    // must fall back from Ligand to Group instead of failing.
+    let (free_start, _) =
+        metal.attach_fragment_with_site(None, [8.0, 0.0, 0.0], FragmentKind::Phenyl, None);
+    let free_set: HashSet<usize> = (free_start..metal.atoms.len()).collect();
+    assert_eq!(free_set.len(), 12, "standalone benzene has 6 C + 6 H");
+    let mut studio = Studio::new(None, metal, None, None, [1, 1, 1]);
+    studio.handle_viewport_event(ViewportEvent::DoubleClickAtom {
+        index: free_start,
+        additive: false,
+        triple: false,
+    });
+    assert_eq!(
+        studio.selection.iter().copied().collect::<HashSet<_>>(),
+        free_set,
+        "Double-clicking free benzene next to a metal complex must select the ring via Group fallback"
     );
 }
 
@@ -2424,8 +3230,28 @@ fn normal_mode_playback_pauses_without_editing_structure() {
     let start = iced::time::Instant::now();
     let _ = app.studio3d_action(super::Action::ModeTick(tab, start));
     let revision = app.tab.studio3d.as_ref().unwrap().compute_result_rev;
+    let _ = app.studio3d_action(super::Action::SelectAtomFromList(0));
+    let initial = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .geometry_readout()
+        .unwrap();
     let later = start + std::time::Duration::from_millis(50);
-    let _ = app.studio3d_action(super::Action::ModeTick(tab, later));
+    let _ = app.update(crate::app::Message::Studio3d(super::Action::ModeTick(
+        tab, later,
+    )));
+    assert_ne!(
+        app.tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .geometry_readout()
+            .unwrap(),
+        initial,
+        "a single selected atom reports its displaced position",
+    );
     let phase = app.tab.studio3d.as_ref().unwrap().mode_phase;
     assert!(phase > 0.0);
     assert_eq!(
@@ -2515,7 +3341,7 @@ fn native_cell_opt_and_md_availability_gate_correctly() {
     let expected = if !reshiki_xtb_worker::MLIP_INCLUDED {
         Some("Native MLIP engine requires a desktop build with --features mlip or xtb.")
     } else if cfg.mlip_model.installed_checkpoint().is_none() {
-        Some("Model weights required.")
+        Some(super::compute::MlipModel::WEIGHTS_REQUIRED)
     } else {
         None
     };
@@ -2814,6 +3640,648 @@ fn closing_studio_cancels_clean_and_compute_workers() {
     assert!(compute.xtb.is_cancelled() && clean.xtb.is_cancelled());
 }
 
+#[tokio::test]
+async fn new_studio_opens_on_a_clear_black_canvas() {
+    use crate::app::{App, Message, drawing_polish_qa::Ui};
+    use reshiki::canvas_theme::CanvasTheme;
+
+    let size = iced::Size::new(1240., 800.);
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.recovered.clear();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    app.tab.doc.canvas_theme = CanvasTheme::Light;
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Dark);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Light);
+    let _ = app.studio3d_action(super::Action::OpenNewTab);
+    assert!(!app.dirty());
+    let output = std::env::var_os("RESHIKI_STUDIO_START_QA").map(std::path::PathBuf::from);
+    let pixels = ui.capture_rgba(&app, output.as_deref());
+    let controls = ui.semantics(&app);
+    let control = |id: &str| {
+        controls
+            .nodes
+            .iter()
+            .find(|node| node.id == id && node.enabled)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .bounds
+    };
+    // Measure between Studio controls. The largest leaf in the full app
+    // layout can be a transparent layer covering the toolbar as well.
+    let rail = control("studio3d-rail-element-C");
+    let toolbar = control("studio3d-import");
+    let left = (rail.x + rail.width) as usize + 32;
+    let right = control("studio3d-tab-Build").x as usize - 12;
+    let top = (toolbar.y + toolbar.height) as usize + 12;
+    let bottom = control("studio3d-theme").y as usize - 12;
+    assert!(right > left + 400 && bottom > top + 400);
+    for y in top..bottom {
+        let row = y * size.width as usize;
+        assert!(
+            pixels.as_chunks::<4>().0[row + left..row + right]
+                .iter()
+                .all(|pixel| *pixel == [0, 0, 0, 255]),
+            "unexpected marks on row {y}"
+        );
+    }
+    control("studio3d-starter");
+    control("studio3d-periodic-table");
+    let _ = app.studio3d_action(super::Action::ToggleCanvasTheme);
+    assert_eq!(app.tab.doc.canvas_theme, CanvasTheme::Light);
+    let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Ethanol));
+    assert!(
+        ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "studio3d-fit")
+    );
+}
+
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn studio_rejects_drawing_menu_actions_before_starting_io() {
+    use super::Action;
+    use crate::app::macos_menu::{Command, Dispatch, resolve};
+
+    let (mut app, _) = crate::app::App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let hidden = app.tab.doc.clone();
+    let original = app.tab.studio3d.as_ref().unwrap().structure.clone();
+    let dispatch = |app: &mut crate::app::App, command| {
+        let Dispatch::Messages(messages) = resolve(app, command) else {
+            panic!("Expected messages for {command:?}")
+        };
+        for message in messages {
+            let _ = app.update(message);
+        }
+    };
+    for command in [
+        Command::ImportSvg,
+        Command::ImportStructureOrName,
+        Command::PastePicture,
+        Command::Cut,
+        Command::CopyAsImage,
+        Command::Print,
+        Command::ExportPanel,
+        Command::ExportPng,
+        Command::ExportSvg,
+        Command::ExportMol,
+        Command::ExportAgain,
+        Command::ExportQcInput,
+        Command::PageSetup,
+        Command::CopyAsSmiles,
+        Command::CopyAsPng,
+        Command::Duplicate,
+        Command::CheckDrawing,
+        Command::NameMolecule,
+        Command::PredictNmr,
+        Command::RedrawStereoBonds,
+        Command::ReactionRoles,
+        Command::AtomMaps,
+        Command::BringToFront,
+    ] {
+        app.tab.studio3d.as_mut().unwrap().status.clear();
+        dispatch(&mut app, command);
+        assert_eq!(app.tab.reading_files, 0, "{command:?}");
+        assert!(!app.tab.clipboard_busy && !app.copy_as_busy, "{command:?}");
+        assert!(app.figure_exporting.is_none(), "{command:?}");
+        assert_eq!(app.tab.doc, hidden, "{command:?}");
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.structure, original);
+        assert!(
+            studio.status.contains("drawing tab"),
+            "{command:?}: {}",
+            studio.status
+        );
+    }
+    dispatch(&mut app, Command::ImportFile);
+    assert_eq!(app.tab.reading_files, 1);
+    let _ = app.studio3d_action(Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    dispatch(&mut app, Command::ImportSvg);
+    assert_eq!(app.tab.reading_files, 1);
+    dispatch(&mut app, Command::PastePicture);
+    assert!(app.tab.clipboard_busy);
+}
+
+#[test]
+fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
+    use crate::app::{Message, tabs};
+    use reshiki::document::Point;
+
+    let (mut app, _) = crate::app::App::new();
+    let first_tab = app.tab.id;
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.strip().count(), 1);
+
+    // Blank 2D page -> clicking 3D replaces it in-place with 3D Studio.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 1);
+
+    // Blank 3D page -> clicking 3D replaces it in-place back to 2D.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 1);
+
+    // Tab strip `+` button adds a new blank tab even when the current tab is blank.
+    let _ = app.update(Message::Tabs(tabs::Action::New));
+    assert_eq!(app.strip().count(), 2);
+    let second_tab = app.tab.id;
+    assert_ne!(second_tab, first_tab);
+    assert!(!app.active_is_studio3d());
+
+    // Clicking 3D on the new blank tab converts it in-place to 3D Studio.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.strip().count(), 2);
+
+    // A blank tab must not intercept a switch to a workspace already open.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, first_tab);
+    assert!(!app.active_is_studio3d());
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, second_tab);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.strip().count(), 2);
+
+    // Populate both tabs so neither is blank: toggling switches between them without duplicates.
+    app.tab
+        .studio3d
+        .as_mut()
+        .unwrap()
+        .structure
+        .add_atom("C", [0.0; 3], None);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 2);
+
+    // Reopen the populated Studio from a blank drawing without replacing it.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().structure.atoms.len(), 1);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert_eq!(app.tab.id, first_tab);
+    app.tab.doc.add_atom("N", Point::new(0., 0.));
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.strip().count(), 2);
+}
+
+#[test]
+fn send_to_2d_preserves_3d_depth_for_2d_tilting() {
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    let mut s = Structure::empty();
+    s.name = "OctahedralRu".into();
+    let ru = s.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let _px = s.add_atom("Cl", [2.3, 0.0, 0.0], Some(ru));
+    let _nx = s.add_atom("Cl", [-2.3, 0.0, 0.0], Some(ru));
+    let _py = s.add_atom("N", [0.0, 2.1, 0.0], Some(ru));
+    let _ny = s.add_atom("N", [0.0, -2.1, 0.0], Some(ru));
+    let _pz = s.add_atom("O", [0.0, 0.0, 2.2], Some(ru));
+    let _nz = s.add_atom("O", [0.0, 0.0, -2.2], Some(ru));
+    app.tab.studio3d.as_mut().unwrap().structure = s;
+
+    let _ = app.studio3d_action(super::Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.doc.atoms.len(), 7);
+
+    // Non-planar 3D structure must retain real out-of-plane depth rather than being flattened.
+    let depths: Vec<f32> = app.tab.doc.atoms.iter().map(|a| a.depth).collect();
+    let max_depth = depths.iter().map(|z| z.abs()).fold(0.0_f32, f32::max);
+    assert!(
+        max_depth > 10.0,
+        "Expected retained 3D depth on embedded 2D atoms, got {depths:?}"
+    );
+
+    // Every Ru-ligand 3D distance in (position.x, position.y, depth) must stay rigid under 2D 3D-tilt.
+    let ids = app.tab.doc.all_ids();
+    let dists_before: Vec<f32> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .skip(1)
+        .map(|a| {
+            let ru_a = &app.tab.doc.atoms[0];
+            let dx = a.position.x - ru_a.position.x;
+            let dy = a.position.y - ru_a.position.y;
+            let dz = a.depth - ru_a.depth;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .collect();
+    let y_before: Vec<f32> = app.tab.doc.atoms.iter().map(|a| a.position.y).collect();
+
+    reshiki::projection::tilt(&mut app.tab.doc, &ids, 45.0, true);
+    let dists_after: Vec<f32> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .skip(1)
+        .map(|a| {
+            let ru_a = &app.tab.doc.atoms[0];
+            let dx = a.position.x - ru_a.position.x;
+            let dy = a.position.y - ru_a.position.y;
+            let dz = a.depth - ru_a.depth;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .collect();
+    for (b, a) in dists_before.iter().zip(&dists_after) {
+        assert!(
+            (b - a).abs() < 1e-2,
+            "3D bond length must remain invariant under 2D tilt: before={b}, after={a}"
+        );
+    }
+    let y_changed = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .zip(&y_before)
+        .any(|(a, &yb)| (a.position.y - yb).abs() > 5.0);
+    assert!(
+        y_changed,
+        "2D tilt must visibly rotate out-of-plane atoms in screen space"
+    );
+
+    // Planar XY molecules still arrive cleanly with depth == 0.0.
+    let (mut planar_app, _) = crate::app::App::new();
+    let _ = planar_app.studio3d_action(super::Action::ToggleStudio);
+    let mut flat = Structure::empty();
+    let c0 = flat.add_atom("C", [0.0, 0.0, 0.0], None);
+    flat.add_atom("O", [1.2, 0.0, 0.0], Some(c0));
+    planar_app.tab.studio3d.as_mut().unwrap().structure = flat;
+    let _ = planar_app.studio3d_action(super::Action::SendTo2d);
+    assert!(
+        planar_app.tab.doc.atoms.iter().all(|a| a.depth == 0.0),
+        "Planar XY molecules should keep exact zero depth"
+    );
+}
+
+#[test]
+fn gaussview_bond_orders_emit_parallel_3d_cylinders_and_dashed_aromatic_rails() {
+    use reshiki::scene::Primitive;
+
+    let mut s = Structure::empty();
+    let c0 = s.add_atom("C", [0.0, 0.0, 0.0], None);
+    let c1 = s.add_atom("C", [1.34, 0.0, 0.0], None);
+    s.set_bond_order(c0, c1, 2);
+
+    let count_quads = |structure: &Structure, show_bond_orders: bool| -> (usize, usize) {
+        let doc = structure.to_reshiki_document(super::structure::RenderSceneOptions {
+            coords_override: None,
+            cell_override: None,
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            repeat: [1, 1, 1],
+            copy_opacity: 0.34,
+            show_cell: false,
+            show_hydrogens: true,
+            show_bond_orders,
+            style: reshiki::models3d::Style::BallStick,
+            look: reshiki::models3d::Look::Flat,
+            labels: reshiki::models3d::Labels::None,
+            perspective: 0.0,
+            canvas_theme: reshiki::canvas_theme::CanvasTheme::Light,
+            color_theme: reshiki::canvas_theme::ColorTheme::default(),
+        });
+        let prims = reshiki::models3d::primitives(&doc);
+        let quads = prims
+            .iter()
+            .filter(|p| matches!(p, Primitive::ShadedQuad { .. }))
+            .count();
+        let dashed = prims
+            .iter()
+            .filter(|p| matches!(p, Primitive::Wire { dash, .. } if *dash > 0.0))
+            .count();
+        (quads, dashed)
+    };
+
+    // Double bond: 2 parallel rails × 2 half-bonds = 4 quads; single mode = 2 quads.
+    assert_eq!(count_quads(&s, true), (4, 0));
+    assert_eq!(count_quads(&s, false), (2, 0));
+
+    // Triple bond: 3 parallel 3D rails × 2 half-bonds = 6 quads.
+    s.set_bond_order(c0, c1, 3);
+    assert_eq!(count_quads(&s, true), (6, 0));
+    assert_eq!(count_quads(&s, false), (2, 0));
+
+    // Aromatic bond: 1 solid rail (2 half-bond quads) + 1 dashed rail (2 dashed wires).
+    s.bonds[0].order = 4;
+    assert_eq!(count_quads(&s, true), (2, 2));
+    assert_eq!(count_quads(&s, false), (2, 0));
+}
+
+#[test]
+fn organometallic_coordination_geometries_cover_cn2_through_cn8() {
+    use super::structure::{ElementGeometry, ElementPlacement};
+
+    let opts = ElementGeometry::options_for("Fe");
+    for required in [
+        ElementGeometry::Bare,
+        ElementGeometry::Linear,
+        ElementGeometry::TrigonalPlanar,
+        ElementGeometry::Tetrahedral,
+        ElementGeometry::SquarePlanar,
+        ElementGeometry::TrigonalBipyramidal,
+        ElementGeometry::SquarePyramidal,
+        ElementGeometry::Octahedral,
+        ElementGeometry::PentagonalBipyramidal,
+        ElementGeometry::SquareAntiprismatic,
+    ] {
+        assert!(opts.contains(&required), "Fe should offer {required:?}");
+    }
+
+    for (geom, expected_cn) in [
+        (ElementGeometry::Linear, 2),
+        (ElementGeometry::TrigonalPlanar, 3),
+        (ElementGeometry::Tetrahedral, 4),
+        (ElementGeometry::SquarePlanar, 4),
+        (ElementGeometry::SeeSaw, 4),
+        (ElementGeometry::TrigonalBipyramidal, 5),
+        (ElementGeometry::SquarePyramidal, 5),
+        (ElementGeometry::Octahedral, 6),
+        (ElementGeometry::PentagonalBipyramidal, 7),
+        (ElementGeometry::SquareAntiprismatic, 8),
+    ] {
+        let mut s = Structure::empty();
+        let metal = s
+            .place_element_fragment("Pt", geom, ElementPlacement::EmptySpace([0.; 3]))
+            .expect("place organometallic center");
+        assert_eq!(s.atoms[metal].element, "Pt");
+        assert_eq!(
+            s.atoms.len(),
+            1 + expected_cn,
+            "{geom:?} should place Pt + {expected_cn} ligands"
+        );
+        // No two ligands should clash or overlap.
+        for i in 1..s.atoms.len() {
+            for j in (i + 1)..s.atoms.len() {
+                let d = s.measure_distance(i, j).unwrap();
+                assert!(
+                    d > 1.2,
+                    "{geom:?} ligands #{i} and #{j} too close ({d:.3} Å)"
+                );
+            }
+        }
+        // Ghost preview must match committed placement atom count and positions.
+        let empty = Structure::empty();
+        let preview = empty
+            .element_fragment_preview("Pt", geom, ElementPlacement::EmptySpace([0.; 3]))
+            .expect("ghost preview");
+        assert_eq!(preview.atoms.len(), s.atoms.len());
+        assert_eq!(preview.bonds.len(), expected_cn);
+        for (p, a) in preview.atoms.iter().zip(&s.atoms) {
+            assert_eq!(p.0, a.element);
+            assert!(
+                (p.1[0] - a.xyz[0]).abs() < 1e-9
+                    && (p.1[1] - a.xyz[1]).abs() < 1e-9
+                    && (p.1[2] - a.xyz[2]).abs() < 1e-9
+            );
+        }
+    }
+}
+
+#[test]
+fn synced_zmatrix_follows_geometry_but_a_typed_draft_survives_edits() {
+    use super::{Action, handle_studio_local_action as act, zmatrix};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    assert!(!studio.zmatrix_input.is_empty());
+    act(&mut studio, Action::LoadPreset(Preset::Caffeine));
+    assert!(
+        studio.zmatrix_input.is_empty(),
+        "stale matrix after replacement"
+    );
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    act(&mut studio, Action::Undo);
+    assert!(studio.zmatrix_input.is_empty(), "stale matrix after Undo");
+    act(&mut studio, Action::SyncZMatrixFromStructure);
+    studio.selection = vec![0];
+    act(&mut studio, Action::NudgeSelected([0.25, 0., 0.]));
+    assert!(
+        studio.zmatrix_input.is_empty(),
+        "stale matrix after moving one atom"
+    );
+    let draft = "O; H 1 0.96; H 1 0.96 2 104.5";
+    act(&mut studio, Action::SetZMatrixInput(draft.into()));
+    act(&mut studio, Action::Undo);
+    assert_eq!(studio.zmatrix_input, draft);
+    assert_eq!(
+        zmatrix::parse_zmatrix(&studio.zmatrix_input)
+            .unwrap()
+            .atoms
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn rebuilding_from_a_zmatrix_keeps_the_title_and_export_names() {
+    use super::{Action, handle_studio_local_action as act};
+    let mut structure = Structure::preset(Preset::Ethanol);
+    structure.name = "Sample A".into();
+    let mut studio = Studio::new(None, structure, None, None, [1; 3]);
+    let save_name = studio.suggested_filename();
+    let export_name = studio.generated_input_files().unwrap()[0].name.clone();
+
+    // First change the atom count, then reorder the same three elements.
+    for matrix in [
+        "O; H 1 0.96; H 1 0.96 2 104.5",
+        "H; O 1 0.96; H 2 0.96 1 104.5",
+    ] {
+        let before = studio.structure.clone();
+        act(&mut studio, Action::SetZMatrixInput(matrix.into()));
+        act(&mut studio, Action::ApplyZMatrix);
+        assert_eq!(studio.structure.atoms.len(), 3, "{}", studio.status);
+        assert_ne!(studio.structure.atoms[0].element, before.atoms[0].element);
+        assert_eq!(studio.title_name(), "Sample A");
+        act(&mut studio, Action::Undo);
+        assert_eq!(studio.structure, before);
+        act(&mut studio, Action::Redo);
+        assert_eq!(studio.title_name(), "Sample A");
+        assert_eq!(studio.suggested_filename(), save_name);
+        assert_eq!(studio.generated_input_files().unwrap()[0].name, export_name);
+    }
+}
+
+#[test]
+fn loading_a_batch_structure_or_new_zmatrix_resets_electronic_overrides() {
+    use super::{Action, handle_studio_local_action as act};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+    act(&mut studio, Action::BatchAddCurrent);
+    act(&mut studio, Action::LoadPreset(Preset::Ethanol));
+    studio.input.charge = "1".into();
+    studio.input.multiplicity = "2".into();
+    let before = studio.structure.clone();
+    let input = studio.input.clone();
+    act(
+        &mut studio,
+        Action::SetZMatrixInput("O; H 1 0.96; H 1 0.96 2 104.5".into()),
+    );
+    for (action, format) in [
+        (Action::BatchLoadEntry(0), InputFormat::Vasp),
+        (Action::ApplyZMatrix, InputFormat::Gaussian),
+    ] {
+        act(&mut studio, action);
+        assert_eq!(studio.input.format, format);
+        assert!(studio.input.charge.is_empty() && studio.input.multiplicity.is_empty());
+        assert_eq!(
+            studio.atom_table_fractional,
+            studio.structure.cell.is_some()
+        );
+        assert!(studio.active_preset.is_none());
+        assert!(studio.generated_input_files().is_ok(), "{}", studio.status);
+        act(&mut studio, Action::Undo);
+        assert_eq!(studio.structure, before);
+        assert_eq!(studio.input, input);
+    }
+}
+
+#[test]
+fn switching_programs_keeps_user_keywords_and_restores_the_pre_gamess_basis() {
+    use super::{Action, InputField, handle_studio_local_action as act, input};
+    let mut s = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    act(&mut s, Action::SetInputFormat(InputFormat::Orca));
+    let preset = input::templates_for(InputFormat::Orca, &[])
+        .into_iter()
+        .find(|t| t.0.name == "Refine electronic energy")
+        .unwrap()
+        .0;
+    act(&mut s, Action::ApplyQcTemplate(preset));
+    assert!(s.input.extra.contains("RIJCOSX"));
+    act(
+        &mut s,
+        Action::InputField(InputField::Method, "PBE0".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.format, InputFormat::Gaussian);
+    assert!(
+        !s.generated_input_files().unwrap()[0]
+            .text
+            .contains("RIJCOSX")
+    );
+    act(
+        &mut s,
+        Action::InputField(InputField::Extra, "MyKeyword".into()),
+    );
+    act(
+        &mut s,
+        Action::InputField(InputField::Basis, "def2-TZVP".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gamess));
+    assert_ne!(s.input.basis, "def2-TZVP");
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.basis, "def2-TZVP");
+    assert_eq!(s.input.extra, "MyKeyword");
+    act(&mut s, Action::SetInputFormat(InputFormat::Gamess));
+    act(
+        &mut s,
+        Action::InputField(InputField::Basis, "cc-pVTZ".into()),
+    );
+    act(&mut s, Action::SetInputFormat(InputFormat::Gaussian));
+    assert_eq!(s.input.basis, "cc-pVTZ");
+}
+
+#[test]
+fn studio_is_not_blank_with_typed_zmatrix_or_in_flight_import() {
+    let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+    assert!(studio.is_blank());
+
+    studio.zmatrix_input = "O; H 1 0.96".into();
+    assert!(!studio.is_blank());
+    studio.zmatrix_input.clear();
+    assert!(studio.is_blank());
+
+    studio.pending_imports = 1;
+    assert!(!studio.is_blank());
+    studio.pending_imports = 0;
+    assert!(studio.is_blank());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn changing_a_checked_worker_command_retires_only_its_own_status() {
+    use super::{Action, MlipModel, handle_studio_local_action};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = studio.structure.clone();
+    let command = format!("\"{}\"", std::env::current_exe().unwrap().display());
+    handle_studio_local_action(&mut studio, Action::SetupMlipWorker(MlipModel::UmaS1p1));
+    handle_studio_local_action(&mut studio, Action::SetWorkerCmd(command.clone()));
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    assert!(studio.status.starts_with("Found "));
+    handle_studio_local_action(
+        &mut studio,
+        Action::SetWorkerCmd("missing-worker-for-test".into()),
+    );
+    assert!(studio.status.is_empty() && studio.compute.worker_status.is_empty());
+    assert!(!studio.compute.worker_is_available());
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    studio.status = "Selected 9 atoms".into();
+    handle_studio_local_action(&mut studio, Action::SetWorkerCmd(command));
+    assert_eq!(studio.status, "Selected 9 atoms");
+    assert!(studio.compute.worker_status.is_empty());
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    handle_studio_local_action(&mut studio, Action::SetMlipModel(MlipModel::LocalDemo));
+    assert!(studio.status.is_empty() && studio.compute.worker_status.is_empty());
+    assert_eq!(studio.structure, original);
+    assert!(!studio.can_undo());
+}
+
+#[test]
+fn missing_worker_cannot_launch_a_local_job_or_erase_the_trajectory() {
+    use super::{Action, InspectorPage, MlipModel};
+    use crate::app::{App, Message};
+    let (mut app, _) = App::new();
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+        Action::SetMlipModel(MlipModel::UmaS1p1),
+        Action::SetWorkerCmd(String::new()),
+        Action::TestMlipWorker,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert!(!studio.compute.worker_status.contains("Local Preview"));
+    studio.compute_result = Some(run_local_calculation(&studio.structure, &studio.compute));
+    let original = studio.compute_result.as_ref().unwrap().frames.len();
+    let history = studio.undo_stack.len();
+    let _ = app.studio3d_action(Action::RunCompute);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.compute_job.running());
+    assert!(studio.status.contains("executable"));
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().frames.len(),
+        original
+    );
+    assert_eq!(studio.undo_stack.len(), history);
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    assert!(app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::SetTool(super::Tool::Atom));
+    assert!(!app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    let _ = app.update(Message::Escape);
+    assert!(!app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::SetMlipModel(MlipModel::LocalDemo));
+    let _ = app.studio3d_action(Action::RunCompute);
+    assert!(app.tab.studio3d.as_ref().unwrap().compute_job.running());
+    let _ = app.studio3d_action(Action::CancelCompute);
+}
+
 #[test]
 fn polymer_starters_load_the_periodic_cli_inputs_without_extra_preview_copies() {
     for (preset, counts) in [
@@ -2861,6 +4329,7 @@ fn md_preserves_requested_steps_and_bounds_saved_frames() {
     assert_eq!(cfg.max_steps(), 85);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn md_live_preview_is_read_only_and_rejects_late_progress() {
     use super::{Action, InspectorPage, jobs::MdProgress};
@@ -2872,7 +4341,6 @@ fn md_live_preview_is_read_only_and_rejects_late_progress() {
     let studio = app.tab.studio3d.as_mut().unwrap();
     studio.compute.task = ComputeTask::MolecularDynamics;
     studio.compute_job.start();
-    studio.compute_source_state_id = Some(studio.geometry_state_id);
     let original = studio.structure.atoms[0].xyz;
     let mut coords: Vec<_> = studio.structure.atoms.iter().map(|a| a.xyz).collect();
     coords[0][0] += 0.1;
@@ -2880,6 +4348,7 @@ fn md_live_preview_is_read_only_and_rejects_late_progress() {
     let progress = Action::MdProgress(
         id,
         studio.compute_job.id,
+        studio.geometry_state_id,
         MdProgress {
             step: 40,
             steps: 1000,
@@ -2910,7 +4379,6 @@ fn md_live_preview_is_read_only_and_rejects_late_progress() {
     assert_eq!(studio.status, "MD canceled");
     assert_eq!(studio.displayed_structure().atoms[0].xyz, original);
     studio.compute_job.start();
-    studio.compute_source_state_id = Some(studio.geometry_state_id);
     let _ = app.studio3d_action(progress);
     assert!(app.tab.studio3d.as_ref().unwrap().md_progress.is_none());
 }
@@ -2970,6 +4438,7 @@ fn periodic_polymer_md_uses_the_native_integrator_in_studio() {
         structure.atoms[0].frozen = true;
         let mut cfg = ComputeConfig {
             family: BackendFamily::ForceField,
+            polymer_ff: true,
             task: ComputeTask::MolecularDynamics,
             md_schedule_input: "0:300,2:500,4:300".into(),
             md_timestep_input: "0.5".into(),

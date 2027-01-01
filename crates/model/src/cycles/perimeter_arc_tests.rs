@@ -51,6 +51,7 @@ fn fixture(shape: Shape, n: usize, mirrored: bool, counterclockwise: bool) -> (D
             .unwrap();
         let id = doc.next_id();
         let mut text = Annotation {
+            background: None,
             id,
             angle: 0.,
             position: Point::default(),

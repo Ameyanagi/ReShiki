@@ -7,16 +7,18 @@ import Screenshot from "../../../components/Screenshot.astro";
 
 ## Select what to change
 
-| Task                   | Gesture                                       |
-| ---------------------- | --------------------------------------------- |
-| Select a molecule      | Double-click an atom                          |
-| Toggle a molecule      | **Shift-double-click** its atom, bond or ring |
-| Select a bond          | Click its middle with **Select**              |
-| Select a region        | Drag with **Select** or **Lasso**             |
-| Toggle a region        | **Shift-drag** with **Select** or **Lasso**   |
-| Add / toggle an object | **Shift-click**                               |
-| Remove a region        | **Alt-drag** around it                        |
-| Select everything      | **⌘/Ctrl+A**                                  |
+| Task                      | Gesture                                       |
+| ------------------------- | --------------------------------------------- |
+| Select a molecule         | Double-click an atom                          |
+| Toggle a molecule         | **Shift-double-click** its atom, bond or ring |
+| Select a bond             | Click its middle with **Select**              |
+| Select a region           | Drag with **Select** or **Lasso**             |
+| Toggle a region           | **Shift-drag** with **Select** or **Lasso**   |
+| Toggle an object or group | **Shift-click**                               |
+| Remove a region           | **Option/Alt-drag** around it                 |
+| Select everything         | **⌘/Ctrl+A**                                  |
+
+Start a **Shift-drag** in blank space. If your box or lasso encloses one selected atom and one unselected atom, they swap selection states. To select the rest of a partially selected molecule, **Shift-double-click** it. Repeat to remove the whole molecule while keeping other selections.
 
 <Screenshot
   src="/manual/workspace.webp"
@@ -48,7 +50,7 @@ Right-click menus now show relevant commands under **Arrange & transform…**, *
 
 ### Work with 3D molecules
 
-Select a molecule or model, click the cube in the header and choose **Edit selection in 3D Studio** to open a linked tab. **New blank Studio** opens an independent tab. You can also press **Cmd/Ctrl+K** and search for **studio**. In Studio, **F1** lists Studio shortcuts and **Cmd/Ctrl+K** finds actions such as **Measure** and **Copy XYZ**.
+The cube in the header switches between a drawing and Studio. To open a linked Studio tab, select a molecule or model, press **Cmd/Ctrl+K**, search for **studio** and choose **Edit selection in 3D Studio**. Choose **New blank Studio** for an independent tab with an empty black canvas. Select an element on the left or choose **Import…** in the toolbar. In Studio, **F1** lists Studio shortcuts and **Cmd/Ctrl+K** finds actions such as **Measure** and **Copy XYZ**.
 
 A MOL file with 3D coordinates keeps them when you open it, so you can tilt the molecule. Ordinary hydrogens become H counts on their atoms. Save a `.rsk` file to keep the 3D shape; MOL export keeps it too.
 
@@ -56,7 +58,7 @@ To fade the bonds behind the front face of a 3D molecule such as C60, open **Pro
 
 In desktop builds, open **3D model ▾** in the row above the canvas (or **⋯** when the row is narrow). Choose **Optimize with GFN2-xTB** or **Opt + freq** to start a [calculation](/guide/calculations/). **Calculation settings…** opens **Predict → Calculations**.
 
-**Force-field 3D projection (MMFF94s)…** (**⌘/Ctrl+Shift+D**), called **Optimize 3D projection…** in builds without xTB, builds a 3D shape for one molecule and shows a preview before you apply it. The largest molecule it accepts depends on free memory, from about 128 to 640 atoms.
+**Force-field 3D model (MMFF94s)…** (**⌘/Ctrl+Shift+D**), called **3D optimize…** in builds without xTB, builds a 3D shape for one molecule and shows a preview before you apply it. The largest molecule it accepts depends on free memory, from about 128 to 640 atoms.
 
 The preview's **Chemistry checks** start at **Strict**, which checks valences and the drawn chemistry first. Metal complexes and atoms with unusual bond counts, such as a crown ether holding K⁺, fail those checks. The preview then shows why and waits. Choose **Relaxed** to optimize the molecule as drawn: bond counts are taken as drawn, no hydrogens are added beyond those the drawing shows, and bonds drawn with the **Dative** tool become coordination bonds. Molecules with metals use **UFF**, because MMFF has no metal parameters. A relaxed preview is labeled **Relaxed: chemistry not validated** and lists each check it skipped and each approximation, such as the UFF atom type chosen for each metal. Treat the shape as a starting point: like RDKit's UFF, it can bend the trans ligands of a square-planar complex such as cisplatin, and it makes K⁺–O contacts short. The force-field preview cannot handle haptic bonds or query atoms. For supported Cp/Cp\* diruthenium hydrides, [start a calculation directly from the drawing](/guide/calculations/#metal-complexes-and-bridging-hydrides).
 
@@ -68,7 +70,9 @@ Select a whole molecule. Right-click and choose **Show as**, or open **Propertie
 - **Both** puts the model beside the drawing.
 - **2D** shows the drawing again.
 
-The first switch builds a model, normally with ETKDG and MMFF94s. Later switches reuse it. ReShiki may use UFF when MMFF94s lacks parameters, or start a radical from its closed-shell parent and remove the extra hydrogens. On desktop, models that need further refinement can run GFN2-xTB or g-xTB automatically. Check the notes for the method used. **Cancel** stops refinement. If the build fails, look for the marked atom or use **Properties → Structure → Open a 3D file…** to supply coordinates.
+Choose **Settings → Calculations → 3D model method** to set how ReShiki builds a new model for **3D** or **Both**. **Auto** starts with ETKDG and MMFF94s and tries UFF when MMFF94s lacks parameters. Choose **UFF** to start with UFF directly. Later switches reuse the stored model. Changing this setting leaves existing models, the force-field preview and separate calculations alone.
+
+Desktop builds with xTB also offer **GFN-FF**, **GFN2-xTB**, **g-xTB** and **MLIP** for refinement. If no compatible default ML potential is available, ReShiki uses GFN2-xTB or g-xTB. A radical may start from its closed-shell parent with the extra hydrogens removed. The model stores the force field. Its notes report any refinement and approximate UFF atom types. **Cancel** stops refinement. If the build fails, look for the marked atom or use **Properties → Structure → Open a 3D file…** to supply coordinates.
 
 When the model appears, the atoms move from the drawing into 3D and the hydrogens grow out of their atoms. Each switch is one Undo step. The chemistry, atom IDs and your 2D layout stay intact.
 
@@ -109,6 +113,8 @@ The model's colours follow the drawing's colour theme (**Publication** uses the 
 Each change, including one slider drag, is one Undo step.
 
 Models newly imported from crystal and XYZ files keep their imported geometry, including plain XYZ models without a cell or site labels. They do not show the changed-structure message, **Update model** or **Regenerate conformer**; their appearance controls remain available.
+
+On opening a small XYZ molecule with explicit hydrogens, ReShiki can tilt the view to separate labels in 2D. A terminal H label can move slightly outward to show a short projected bond. The 3D coordinates stay the same.
 
 For a plain XYZ file, adding, removing or changing an ordinary bond between imported atoms keeps the coordinates. A wedge or hash, or a bond to an outside atom, removes the model. If the imported model contains several fragments, such as an ion pair, calculations use the entire model. [Open multi-frame files](/guide/calculation-files/#open-a-file-with-several-frames).
 
@@ -202,10 +208,12 @@ Choose the search icon in the header, or press **Cmd/Ctrl+K**, **Cmd/Ctrl+Shift+
 
 <Screenshot
   src="/manual/cleanup.webp"
-  alt="A cleaned benzene ring standing upright, with the Clean up options menu open: Keep, Free and IUPAC fused rings orientation, and Selected atoms or Whole molecules."
+  alt="Erythromycin A with the Clean up menu open. Automatic, Native and CoordGen appear above the orientation and selection controls."
 />
 
 Clean up applies at once as one Undo step. By default, it keeps the drawing's size. It stands six-membered rings upright, turning them at most 30°. The **▾** beside the button sets the orientation (**Keep**, **Free** or **IUPAC fused rings**) and what a selection cleans: **Selected atoms** keeps the rest fixed, **Whole molecules** includes each complete molecule touched by the selection. Other molecules stay in place.
+
+For a crown ether or another macrocycle, open **Clean up ▾** and choose **Layout**. **Automatic** normally uses CoordGen for rings with 12 or more atoms, just as when importing SMILES. Porphine uses CoordGen with opposite nitrogens aligned. Substituted porphyrins such as tetraphenylporphine keep the Native template. Automatic also uses Native for molecules with more than 128 atoms, including explicit hydrogens. Use **Free** to recover the import orientation, for example to line up the two benzene rings in dibenzo-18-crown-6. Choose **Native** for a round crown ether or **CoordGen** to try that layout on other molecules. Click **Clean up** to apply the choice. Use **Whole molecules** when part of a ring is selected so the entire ring can move.
 
 Under **Bond length**, choose **Also set bond length to the style (14.4 pt)** to redraw each molecule at the drawing style's bond length instead of keeping its size. ReShiki remembers this choice.
 

@@ -418,39 +418,39 @@
       }
     ]
   },
-  "jni-macros@0.22.4": {
+  "jni-macros@0.22.5": {
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/jni-rs/jni-rs",
-    "revision": "33045a124105c939d1e2cbdcb5a39e5d868ffa03",
+    "revision": "f396f5a9d21583e62df38d78bb66b705167bdde3",
     "authors": [],
     "files": [
       {
         "path": "texts/jni-rs-LICENSE-APACHE-a60eea817514.txt",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03/LICENSE-APACHE"
+        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE"
       },
       {
         "path": "texts/jni-rs-LICENSE-MIT-fea1d5bf3dd7.txt",
         "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960",
-        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03/LICENSE-MIT"
+        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT"
       }
     ]
   },
-  "jni@0.22.4": {
+  "jni@0.22.5": {
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/jni-rs/jni-rs",
-    "revision": "5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7",
+    "revision": "f396f5a9d21583e62df38d78bb66b705167bdde3",
     "authors": ["jni team"],
     "files": [
       {
         "path": "texts/jni-rs-LICENSE-APACHE-a60eea817514.txt",
         "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-APACHE"
+        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-APACHE"
       },
       {
         "path": "texts/jni-rs-LICENSE-MIT-fea1d5bf3dd7.txt",
         "sha256": "fea1d5bf3dd71605ce5d7d2ff695c1837e914c77195e523a86b5391716477960",
-        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7/LICENSE-MIT"
+        "source": "https://raw.githubusercontent.com/jni-rs/jni-rs/f396f5a9d21583e62df38d78bb66b705167bdde3/LICENSE-MIT"
       }
     ]
   },
@@ -511,16 +511,16 @@
       }
     ]
   },
-  "objc2@0.5.2": {
+  "objc2@0.5.3": {
     "license": "MIT",
     "repository": "https://github.com/madsmtm/objc2",
-    "revision": "4fc083f1c6d6784577e38b0ee8dbd344481e2fd2",
+    "revision": "5237cbf081d04ef75a1f6a207b4018e7c1ae7438",
     "authors": ["Steven Sheldon", "Mads Marquart <mads@marquart.dk>"],
     "files": [
       {
         "path": "texts/objc2-LICENSE-e353f37b12ae.txt",
         "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5",
-        "source": "https://raw.githubusercontent.com/madsmtm/objc2/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt"
+        "source": "https://raw.githubusercontent.com/madsmtm/objc2/5237cbf081d04ef75a1f6a207b4018e7c1ae7438/LICENSE.txt"
       }
     ]
   },
@@ -668,16 +668,16 @@
       }
     ]
   },
-  "objc2@0.6.4": {
+  "objc2@0.6.5": {
     "license": "MIT",
     "repository": "https://github.com/madsmtm/objc2",
-    "revision": "8852b424193ca41602281b3d7540d7c8ed51e49a",
+    "revision": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
     "authors": ["Mads Marquart <mads@marquart.dk>"],
     "files": [
       {
         "path": "texts/objc2-LICENSE-7f976f7e9cb2.txt",
         "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
-        "source": "https://raw.githubusercontent.com/madsmtm/objc2/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md"
+        "source": "https://raw.githubusercontent.com/madsmtm/objc2/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md"
       },
       {
         "path": "texts/MIT-508a77d2e7b5.txt",
@@ -909,21 +909,21 @@
       }
     ]
   },
-  "lyon_geom@1.0.19": {
+  "lyon_geom@1.0.20": {
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/nical/lyon",
-    "revision": "56219c95c658d4f39de7b190d98e57d5773ba241",
+    "revision": "db98d26a1a90076a7a894262dcb51117eef643c8",
     "authors": ["Nicolas Silva <nical@fastmail.com>"],
     "files": [
       {
         "path": "texts/lyon-LICENSE-APACHE-216486f29671.txt",
         "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
-        "source": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-APACHE"
+        "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE"
       },
       {
         "path": "texts/lyon-LICENSE-MIT-80f275e90d79.txt",
         "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e",
-        "source": "https://raw.githubusercontent.com/nical/lyon/56219c95c658d4f39de7b190d98e57d5773ba241/LICENSE-MIT"
+        "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT"
       }
     ]
   },
@@ -945,39 +945,39 @@
       }
     ]
   },
-  "lyon_algorithms@1.0.21": {
+  "lyon_algorithms@1.0.22": {
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/nical/lyon",
-    "revision": "994526f2766c7e9bc5bb16687232fd7e8999dbdf",
+    "revision": "db98d26a1a90076a7a894262dcb51117eef643c8",
     "authors": ["Nicolas Silva <nical@fastmail.com>"],
     "files": [
       {
         "path": "texts/lyon-LICENSE-APACHE-216486f29671.txt",
         "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
-        "source": "https://raw.githubusercontent.com/nical/lyon/994526f2766c7e9bc5bb16687232fd7e8999dbdf/LICENSE-APACHE"
+        "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE"
       },
       {
         "path": "texts/lyon-LICENSE-MIT-80f275e90d79.txt",
         "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e",
-        "source": "https://raw.githubusercontent.com/nical/lyon/994526f2766c7e9bc5bb16687232fd7e8999dbdf/LICENSE-MIT"
+        "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT"
       }
     ]
   },
-  "lyon_tessellation@1.0.22": {
+  "lyon_tessellation@1.0.23": {
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/nical/lyon",
-    "revision": "b456b143215a1942a617c4672776b68b9a30feee",
+    "revision": "db98d26a1a90076a7a894262dcb51117eef643c8",
     "authors": ["Nicolas Silva <nical@fastmail.com>"],
     "files": [
       {
         "path": "texts/lyon-LICENSE-APACHE-216486f29671.txt",
         "sha256": "216486f29671a4262efe32af6d84a75bef398127f8c5f369b5c8305983887a06",
-        "source": "https://raw.githubusercontent.com/nical/lyon/b456b143215a1942a617c4672776b68b9a30feee/LICENSE-APACHE"
+        "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-APACHE"
       },
       {
         "path": "texts/lyon-LICENSE-MIT-80f275e90d79.txt",
         "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e",
-        "source": "https://raw.githubusercontent.com/nical/lyon/b456b143215a1942a617c4672776b68b9a30feee/LICENSE-MIT"
+        "source": "https://raw.githubusercontent.com/nical/lyon/db98d26a1a90076a7a894262dcb51117eef643c8/LICENSE-MIT"
       }
     ]
   },
@@ -1084,21 +1084,21 @@
       }
     ]
   },
-  "rustls-platform-verifier-android@0.1.1": {
+  "rustls-platform-verifier-android@0.2.0": {
     "license": "MIT OR Apache-2.0",
     "repository": "https://github.com/rustls/rustls-platform-verifier",
-    "revision": "0f803fa66b754846af9e552cfcd152dc715a7bb0",
+    "revision": "252e25161a91af476cbea620e29d277592d27ec7",
     "authors": [],
     "files": [
       {
         "path": "texts/rustls-platform-verifier-LICENSE-APACHE-c71d239df917.txt",
         "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-        "source": "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/0f803fa66b754846af9e552cfcd152dc715a7bb0/LICENSE-APACHE"
+        "source": "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/252e25161a91af476cbea620e29d277592d27ec7/LICENSE-APACHE"
       },
       {
         "path": "texts/rustls-platform-verifier-LICENSE-MIT-1c7cf76689c8.txt",
         "sha256": "1c7cf76689c837a68ed8d704994e52a0f2940c087958f860d17f3186afbdcc0c",
-        "source": "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/0f803fa66b754846af9e552cfcd152dc715a7bb0/LICENSE-MIT"
+        "source": "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/252e25161a91af476cbea620e29d277592d27ec7/LICENSE-MIT"
       }
     ]
   },
@@ -1230,235 +1230,250 @@
       }
     ]
   },
-  "cosmolkit@0.5.0": {
+  "cosmolkit@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-alignment@0.5.0": {
+  "cosmolkit-alignment@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-conformer@0.5.0": {
+  "cosmolkit-conformer@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-core@0.5.0": {
+  "cosmolkit-core@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-cx@0.5.0": {
+  "cosmolkit-cx@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-forcefields@0.5.0": {
+  "cosmolkit-depict@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-inchi@0.5.0": {
+  "cosmolkit-forcefields@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-io@0.5.0": {
+  "cosmolkit-inchi@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
+      }
+    ],
+    "fork": "https://github.com/Ameyanagi/COSMolKit",
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
+  },
+  "cosmolkit-io@0.6.6": {
+    "license": "MIT",
+    "repository": "https://github.com/cosmol-studio/COSMolKit",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
+    "authors": ["COSMolKit Contributors"],
+    "files": [
+      {
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       },
       {
         "path": "texts/cosmolkit-io-THIRD_PARTY_NOTICES-43623c3f52fd.txt",
         "sha256": "43623c3f52fda9979a0c00ecb850ddd05c618eaaabbdb05b4849266ac2845e74",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/crates/cosmolkit-io/THIRD_PARTY_NOTICES.md"
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/crates/cosmolkit-io/THIRD_PARTY_NOTICES.md"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-macros@0.5.0": {
+  "cosmolkit-macros@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-model@0.5.0": {
+  "cosmolkit-model@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-ringdecomposer@0.5.0": {
+  "cosmolkit-ringdecomposer@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-search@0.5.0": {
+  "cosmolkit-search@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-smiles@0.5.0": {
+  "cosmolkit-smiles@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-stereo@0.5.0": {
+  "cosmolkit-stereo@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
-  "cosmolkit-types@0.5.0": {
+  "cosmolkit-types@0.6.6": {
     "license": "MIT",
     "repository": "https://github.com/cosmol-studio/COSMolKit",
-    "revision": "3cb27d54e3321287fce731d6f5791c42a06fddf0",
+    "revision": "71826c5f9bb1b335c1e652fd0d44610bf1570683",
     "authors": ["COSMolKit Contributors"],
     "files": [
       {
-        "path": "texts/cosmolkit-MIT-318ada8a479d.txt",
-        "sha256": "318ada8a479dc3483285c569ab09a4a7044b7c324dedef241625495ecdb1971e",
-        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/501f7b234031ba4d87461e14d0947c77a7d1a631/LICENSE"
+        "path": "texts/cosmolkit-LICENSE-d30a93209ec0.txt",
+        "sha256": "d30a93209ec0e9a6116016df6d07832e189259731d2345b118b19c7dfcb4d138",
+        "source": "https://raw.githubusercontent.com/Ameyanagi/COSMolKit/c753835e5bef582bb737c7a19819633df32dff76/LICENSE"
       }
     ],
     "fork": "https://github.com/Ameyanagi/COSMolKit",
-    "fork_revision": "501f7b234031ba4d87461e14d0947c77a7d1a631"
+    "fork_revision": "c753835e5bef582bb737c7a19819633df32dff76"
   },
   "rmcp@3.5.1": {
     "license": "Apache-2.0",

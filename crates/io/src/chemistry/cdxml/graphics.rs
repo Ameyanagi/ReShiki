@@ -557,7 +557,7 @@ impl Reader<'_, '_> {
 /// as a valid panel leaves the group as the shapes and text ChemDraw sees.
 pub(super) fn panel_record(node: Node<'_, '_>) -> Option<Graphic> {
     let record = node.attribute(crate::exchange::PANEL)?;
-    let panel: Graphic = serde_json::from_str(record).ok()?;
+    let panel: Graphic = serde_json::from_slice(record.as_bytes()).ok()?;
     // Valid as a drawing would hold it, so the drawing still opens.
     let drawing = crate::document::Document {
         graphics: vec![panel.clone()],

@@ -110,7 +110,7 @@ fn style(py: Python<'_>, name: &str, overrides_json: &str) -> PyResult<String> {
 
 // The arguments mirror the Python keywords.
 #[allow(clippy::too_many_arguments)]
-#[pyfunction(name = "render", signature = (data, format="png", style_json=None, width=None, height=None, dpi=None, svg_text="outline"))]
+#[pyfunction(name = "render", signature = (data, format="png", style_json=None, width=None, height=None, dpi=None, svg_text="outline", editable=true))]
 fn render_drawing(
     py: Python<'_>,
     data: Vec<u8>,
@@ -120,9 +120,10 @@ fn render_drawing(
     height: Option<u32>,
     dpi: Option<f64>,
     svg_text: &str,
+    editable: bool,
 ) -> PyResult<Py<PyBytes>> {
-    let options =
-        render::Options::new(style_json, width, height, dpi, svg_text).map_err(invalid(py))?;
+    let options = render::Options::new(style_json, width, height, dpi, svg_text, editable)
+        .map_err(invalid(py))?;
     let data = py
         .detach(|| {
             drawing::run(async {
@@ -227,7 +228,7 @@ type BatchOutput = (
 
 // The arguments mirror the Python keywords.
 #[allow(clippy::too_many_arguments)]
-#[pyfunction(signature = (items, format="png", style_json=None, width=None, height=None, dpi=None, svg_text="outline"))]
+#[pyfunction(signature = (items, format="png", style_json=None, width=None, height=None, dpi=None, svg_text="outline", editable=true))]
 fn render_many(
     py: Python<'_>,
     items: Vec<(Vec<u8>, String)>,
@@ -237,9 +238,10 @@ fn render_many(
     height: Option<u32>,
     dpi: Option<f64>,
     svg_text: &str,
+    editable: bool,
 ) -> PyResult<BatchOutput> {
-    let options =
-        render::Options::new(style_json, width, height, dpi, svg_text).map_err(invalid(py))?;
+    let options = render::Options::new(style_json, width, height, dpi, svg_text, editable)
+        .map_err(invalid(py))?;
     let results: Vec<_> = py.detach(|| {
         items
             .into_par_iter()

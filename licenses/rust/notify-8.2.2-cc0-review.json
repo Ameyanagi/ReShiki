@@ -1,0 +1,14 @@
+{
+  "name": "notify",
+  "version": "8.2.2",
+  "license": "CC0-1.0",
+  "source": "registry+https://github.com/rust-lang/crates.io-index",
+  "checksum": "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab",
+  "published_archive": "https://static.crates.io/crates/notify/notify-8.2.2.crate",
+  "license_source": "https://creativecommons.org/publicdomain/zero/1.0/legalcode.en",
+  "reason": "ReShiki uses notify to watch native drawing files. The published Cargo manifest and README identify CC0-1.0 for notify. Sections 2 and 3 cover the waiver of copyright and related rights and the public license fallback. Section 4 excludes patent and trademark rights. The dependency check covers this archive alone.",
+  "upstream_texts": {
+    "LICENSE-CC0": "e0456cbab4f7b5e7203e678faff37eadbdfef02e822db3b7a52a1dd9d3dc514a"
+  },
+  "packaging": "The consolidated notices include the complete LICENSE-CC0 from the published crate, its Cargo manifest and this review record."
+}

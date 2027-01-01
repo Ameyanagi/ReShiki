@@ -49,7 +49,8 @@ impl App {
             self.assistant.last_activity = Some(std::time::Instant::now());
             match message {
                 codex::Progress::Proposal(proposal) => {
-                    if !proposal.replace_ids.is_empty()
+                    if !self.assistant.preferences.local
+                        && !proposal.replace_ids.is_empty()
                         && let Some((_, _, ids)) = &mut self.assistant.pending_scope
                     {
                         *ids = proposal.replace_ids.clone();
@@ -88,16 +89,24 @@ impl App {
                         format!("Checking the rendered draft · Pass {pass} of 3");
                 }
                 codex::Progress::Status(message) => self.assistant.status = message,
-                codex::Progress::Catalog(account) => {
-                    self.assistant.connection = Connection::from_account(&account);
-                    self.assistant.account = Some(account);
-                }
+                codex::Progress::Catalog(account) => self.assistant_apply_catalog(account),
                 codex::Progress::ConnectionFailed(error) => {
-                    self.assistant_connection_failed(error);
+                    if self.assistant.preferences.local {
+                        self.assistant.account = None;
+                        self.assistant.connection = Connection::Unchecked;
+                        self.assistant.status = error.to_string();
+                        self.assistant.error = error != codex::ConnectionError::Cancelled;
+                    } else {
+                        self.assistant_connection_failed(error);
+                    }
                 }
                 codex::Progress::Reply(reply) => self.assistant.reply = reply,
                 codex::Progress::Started { model, effort } => {
-                    self.assistant.running_model = format!("{model} · {}", effort_label(&effort));
+                    self.assistant.running_model = if effort.is_empty() {
+                        model
+                    } else {
+                        format!("{model} · {}", effort_label(&effort))
+                    };
                 }
             }
         }
@@ -115,6 +124,39 @@ impl App {
             );
         }
         super::chat_scroll(scroll)
+    }
+
+    pub(super) fn assistant_apply_catalog(&mut self, account: codex::Account) {
+        if self.assistant.preferences.local {
+            if account.connected {
+                self.assistant.connection = Connection::Ready;
+                self.assistant.account = Some(account);
+            } else {
+                self.assistant.connection = Connection::Unchecked;
+                self.assistant.account = None;
+            }
+        } else {
+            self.assistant.connection = Connection::from_account(&account);
+            self.assistant.account = Some(account);
+        }
+    }
+
+    /// Applies any queued Local catalog update before dropping the progress channel,
+    /// ignoring previews and other progress events so a fast failure never retains
+    /// stale previews or triggers automatic actions.
+    pub(super) fn assistant_drain_local_catalog(
+        &mut self,
+        mut progress: tokio::sync::mpsc::Receiver<codex::Progress>,
+    ) {
+        let mut latest = None;
+        while let Ok(message) = progress.try_recv() {
+            if let codex::Progress::Catalog(account) = message {
+                latest = Some(account);
+            }
+        }
+        if let Some(account) = latest {
+            self.assistant_apply_catalog(account);
+        }
     }
 }
 

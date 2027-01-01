@@ -67,6 +67,12 @@ pub(crate) enum Action {
     Settle,
     Look(LookChoice),
     MeshLines(bool),
+    /// Toggle the inline phase-color picker (`Some(0)` = `+`, `Some(1)` = `−`).
+    EditPhase(Option<usize>),
+    /// Override phase `.0` (`0` = `+`, `1` = `−`) color on the active orbital.
+    PhaseColor(usize, reshiki::palette::Color),
+    /// Reset orbital phase colors back to the active theme.
+    ResetPhaseColors,
     /// Pin the shown orbital on the molecule's model, or replace the
     /// pinned one with it.
     Place,
@@ -81,6 +87,8 @@ pub(crate) enum Action {
     RemovePanels(usize, Option<usize>),
     /// Show or hide orbital/cube panel captions under model `.0`.
     PanelLabels(usize, bool),
+    /// Set the text color of orbital/cube panel captions under model `.0`.
+    PanelLabelColor(usize, reshiki::palette::Color),
     /// Open the Orbitals tab on the result of model `.0`'s panels.
     ShowPanels(usize),
     PlaceDiagram {
@@ -206,6 +214,8 @@ pub(crate) struct Orbitals {
     sliding: Option<(u64, u64)>,
     /// The appearance controls are unfolded.
     appearance: bool,
+    /// Which orbital phase (`0` = `+`, `1` = `−`) has its inline color picker open.
+    editing_phase: Option<usize>,
     /// The drawing state when an orbital was chosen in the tab: ↑ and ↓ go
     /// on choosing while it lasts.
     keys: Option<(u64, u64)>,
@@ -243,6 +253,7 @@ impl Default for Orbitals {
             look: Look::default(),
             sliding: None,
             appearance: false,
+            editing_phase: None,
             keys: None,
             pending_pictures: vec![],
             computed: vec![],
@@ -274,14 +285,27 @@ impl Orbitals {
     }
 
     /// Keep session rows with placed figures in the copy being written.
-    pub(in crate::app) fn save_snapshot(&self, mut doc: Document) -> Document {
+    pub(in crate::app) fn save_snapshot(&self, doc: Document) -> Document {
+        self.export_snapshot(doc, None)
+    }
+
+    pub(in crate::app) fn export_snapshot(
+        &self,
+        mut doc: Document,
+        selection: Option<&[u64]>,
+    ) -> Document {
         if self.computed.is_empty() {
             return doc;
         }
-        // Resolve all figures before pinning, while they still select the
-        // same results as the drawing in this session.
+        // Expand tables, attachments and abbreviations just as the exporter
+        // does. Resolve the retained figures before pinning changes any result.
+        let selected = selection.map(|ids| {
+            reshiki::editing::selection_ids(&doc, ids)
+                .into_iter()
+                .collect()
+        });
         let pins: Vec<_> = doc
-            .orbital_pins_by_result()
+            .orbital_pins_in(selected.as_ref())
             .flat_map(|(stored_index, orbital)| {
                 let stored = &doc.science.results[stored_index];
                 let rows = science::figure_rows(&doc.science, orbital);
@@ -1076,6 +1100,37 @@ impl App {
                     |state| state.look = lines(state.look),
                 );
             }
+            Action::EditPhase(phase) => {
+                self.tab.xtb.orbitals.editing_phase = phase.filter(|&p| p < 2);
+            }
+            Action::PhaseColor(phase, color) => {
+                if phase >= 2 {
+                    return Task::none();
+                }
+                let theme_phases = reshiki::canvas_theme::orbital_phases(&self.tab.doc);
+                let apply = move |look: Look| {
+                    let mut phases = look.phase_colors.unwrap_or([
+                        reshiki::palette::Color::Custom(theme_phases[0]),
+                        reshiki::palette::Color::Custom(theme_phases[1]),
+                    ]);
+                    phases[phase] = color;
+                    Look {
+                        phase_colors: Some(phases),
+                        ..look
+                    }
+                };
+                self.xtb_orbital_setting(
+                    |figure| figure.look = apply(figure.look),
+                    |state| state.look = apply(state.look),
+                );
+            }
+            Action::ResetPhaseColors => {
+                self.tab.xtb.orbitals.editing_phase = None;
+                self.xtb_orbital_setting(
+                    |figure| figure.look.phase_colors = None,
+                    |state| state.look.phase_colors = None,
+                );
+            }
             Action::Place => self.xtb_orbital_place(),
             Action::Panel(pick, on) => {
                 let Some(target) = self.xtb_orbital_target() else {
@@ -1130,6 +1185,24 @@ impl App {
                     }
                     self.error = false;
                     self.changed(before);
+                }
+            }
+            Action::PanelLabelColor(model, color) => {
+                if self
+                    .tab
+                    .doc
+                    .models
+                    .get(model)
+                    .is_some_and(|m| m.panel_label_color != color)
+                {
+                    let before = self.tab.doc.clone();
+                    if let Some(m) = self.tab.doc.models.get_mut(model) {
+                        m.panel_label_color = color;
+                    }
+                    self.remember_custom(Some(color), &before);
+                    self.error = false;
+                    self.changed(before);
+                    self.sync_color_input();
                 }
             }
             Action::ShowPanels(model) => {

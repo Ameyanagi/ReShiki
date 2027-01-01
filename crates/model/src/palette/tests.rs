@@ -65,6 +65,7 @@ fn every_theme_resolves_rows_at_one_lightness_on_both_canvases() {
             assert_eq!(palette.rgb(Color::Custom([31, 78, 121])), [31, 78, 121]);
             for hue in Hue::ALL {
                 for (row, [l, c]) in [(Row::Strong, tones.strong), (Row::Tint, tones.tint)] {
+                    assert_eq!(tones.lightness(row), l);
                     let rgb = palette.rgb(Color::Palette(hue, row));
                     let back = Oklch::from_rgb(rgb);
                     // Gamut mapping keeps lightness and hue; only chroma drops.
@@ -176,6 +177,7 @@ fn both_color_visitors_see_every_stored_color() {
         style: TextStyle::default(),
     });
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: 3,
         position: Point::default(),
@@ -206,14 +208,28 @@ fn both_color_visitors_see_every_stored_color() {
         color: Color::Ink,
         effect: Default::default(),
     });
+    let mut mo = crate::graphics::MoDiagram::new(a, "r".into(), vec![]);
+    mo.label_color = Some(Color::Ink);
+    doc.graphics.push(Graphic::mo_diagram(
+        6,
+        Point::default(),
+        Point::new(100., 100.),
+        mo,
+        GraphicStyle::default(),
+    ));
+    let mut model =
+        crate::models3d::Model3d::new(&doc, vec![], vec![], crate::models3d::ForceField::Mmff94);
+    model.panel_label_color = Color::Ink;
+    doc.models.push(model);
     let mut visited = 0;
     crate::palette::for_each_color_mut(&mut doc, |c| {
         visited += 1;
         *c = Color::Palette(Hue::ALL[visited % 8], Row::Strong);
     });
     // Atom 6 (style, H, stereo, mapping, stereo group, number) + second atom
-    // stereo/mapping/stereo group, bond 2, text 2, arrow 1, graphic 2, ring fill 1.
-    assert_eq!(visited, 17);
+    // stereo/mapping/stereo group, bond 2, text 2, arrow 1, graphic 2,
+    // mo diagram 2 (stroke + label_color), model 1 (panel_label_color), ring fill 1.
+    assert_eq!(visited, 20);
     let seen = std::cell::Cell::new(0);
     assert!(!any_color(&doc, |c| {
         seen.set(seen.get() + 1);
@@ -462,5 +478,35 @@ fn mapping_rgb_fade_matches_existing_indicators_and_is_a_terminal_snapshot() {
             assert_eq!(depth::materialize(&faded).as_ref(), faded.as_ref());
             assert_eq!(doc, original);
         }
+    }
+}
+
+#[test]
+fn editing_a_hue_regenerates_only_that_pair_of_slots() {
+    let mut doc = Document::default();
+    let mut theme = crate::theme_files::ThemeFile::capture(&doc);
+    for mode in CanvasTheme::ALL {
+        for hue in [Hue::Orange, Hue::Blue] {
+            theme.set_swatch(mode, hue, Row::Strong, Some([47, 85, 139]));
+            theme.set_swatch(mode, hue, Row::Tint, Some(mode.background()));
+        }
+    }
+    theme.apply(&mut doc).unwrap();
+    let mut hues = Hues::of(&doc);
+    hues.set(Hue::Orange, 73);
+    set_hues(&mut doc, hues);
+    let theme = doc.custom_theme.as_ref().unwrap();
+    for mode in CanvasTheme::ALL {
+        let expected = Palette::new(theme.tones(mode), hues, mode);
+        let actual = Palette::in_mode(&doc, mode);
+        for row in [Row::Strong, Row::Tint] {
+            assert_eq!(theme.swatch_override(mode, Hue::Orange, row), None);
+            assert_eq!(
+                actual.swatch(Hue::Orange, row),
+                expected.swatch(Hue::Orange, row)
+            );
+        }
+        assert_eq!(actual.swatch(Hue::Blue, Row::Strong), [47, 85, 139]);
+        assert_eq!(actual.swatch(Hue::Blue, Row::Tint), mode.background());
     }
 }

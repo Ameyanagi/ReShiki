@@ -3,12 +3,12 @@
 use super::super::palette::Shown;
 use super::super::state::signed;
 use super::super::tone::{Tone, line};
-use super::super::{Action as XtbAction, unavailable};
+use super::super::{Action as XtbAction, SpectrumSource, unavailable};
 use super::mode_list::mode_list;
 use super::{Action, State, thermo_at};
 use crate::app::widgets::{
-    BandWidth, Fit, NumberField, Segment, SpectrumEditor, Transport, labelled_slider, place_button,
-    segmented,
+    BandWidth, Fit, NumberField, PlotCache, Segment, SpectrumEditor, Transport, labelled_slider,
+    place_button, segmented,
 };
 use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text};
 use crate::app::{App, Message};
@@ -70,10 +70,10 @@ impl App {
         }
         let names = self.xtb_motion_names(shown);
         let list = mode_list(
+            result,
             vibrations,
             settings,
             names.as_deref().unwrap_or_default(),
-            settings.recomputing(result),
             selected,
             shown.stale,
             inspector,
@@ -596,7 +596,7 @@ pub(super) struct SpectrumData {
     fwhm: f64,
     y: YAxis,
     settings_error: Option<&'static str>,
-    has_ir: bool,
+    plot_error: Option<&'static str>,
     intensities_missing: bool,
     scale: f64,
 }
@@ -649,7 +649,7 @@ impl SpectrumData {
             } else {
                 None
             },
-            has_ir: false,
+            plot_error: Some("No IR intensities in this result"),
             intensities_missing: true,
             scale: scale.unwrap_or(1.),
         };
@@ -672,8 +672,7 @@ impl SpectrumData {
                 )
             })
             .collect();
-        data.has_ir = intensities.iter().any(|&intensity| intensity > 0.);
-        if !data.has_ir {
+        if !intensities.iter().any(|&intensity| intensity > 0.) {
             return data;
         }
         data.curve = vibrational::ir_spectrum(
@@ -701,6 +700,18 @@ impl SpectrumData {
         data.peaks.sort_by(|a, b| b[1].total_cmp(&a[1]));
         data.peaks.truncate(LABELS);
         data.peaks.sort_by(|a, b| b[0].total_cmp(&a[0]));
+        data.plot_error = if data
+            .curve
+            .iter()
+            .chain(&data.peaks)
+            .any(|[_, value]| !value.is_finite())
+        {
+            Some("IR spectrum cannot be plotted")
+        } else if !data.curve.iter().any(|[_, value]| *value > 0.) {
+            Some("No IR bands in this range")
+        } else {
+            None
+        };
         data
     }
 
@@ -712,22 +723,7 @@ impl SpectrumData {
     }
 
     fn message(&self) -> Option<&'static str> {
-        if let Some(error) = self.settings_error {
-            Some(error)
-        } else if !self.has_ir {
-            Some("No IR intensities in this result")
-        } else if self
-            .curve
-            .iter()
-            .chain(&self.peaks)
-            .any(|[_, value]| !value.is_finite())
-        {
-            Some("IR spectrum cannot be plotted")
-        } else if !self.curve.iter().any(|[_, value]| *value > 0.) {
-            Some("No IR bands in this range")
-        } else {
-            None
-        }
+        self.settings_error.or(self.plot_error)
     }
 
     pub(super) fn can_plot(&self) -> bool {
@@ -812,6 +808,7 @@ fn spectrum_ticks(high: f64, low: f64) -> Vec<f64> {
 /// picks the mode contributing most to the band.
 struct Spectrum {
     data: Arc<SpectrumData>,
+    mode: usize,
     left: f32,
     right: f32,
     /// The selected mode's scaled frequency when it is in the visible range.
@@ -837,6 +834,7 @@ impl Spectrum {
             .and_then(|vibrations| vibrations.frequencies_cm1.get(selected))
             .copied();
         let scaled = frequency.map(|f| f * scale).filter(|f| *f > 0.);
+        let mode = selected;
         let (selected, outside) = match scaled {
             Some(f) if data.contains(f) => (Some(f), None),
             _ if !data.can_plot() => (None, None),
@@ -848,6 +846,7 @@ impl Spectrum {
         let right = Self::RIGHT.max(ticks.last().copied().map_or(0., half_label));
         Self {
             data,
+            mode,
             left,
             right,
             selected,
@@ -872,11 +871,11 @@ impl Spectrum {
 }
 
 impl canvas::Program<Message> for Spectrum {
-    type State = ();
+    type State = PlotCache<(SpectrumSource<SpectrumData>, usize)>;
 
     fn update(
         &self,
-        _: &mut (),
+        _: &mut Self::State,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -916,7 +915,7 @@ impl canvas::Program<Message> for Spectrum {
 
     fn mouse_interaction(
         &self,
-        _: &(),
+        _: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
@@ -929,13 +928,21 @@ impl canvas::Program<Message> for Spectrum {
 
     fn draw(
         &self,
-        _: &(),
+        state: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let key = (SpectrumSource(Arc::downgrade(&self.data)), self.mode);
+        vec![state.draw(renderer, theme, bounds.size(), key, |frame| {
+            self.draw_plot(frame, theme, bounds);
+        })]
+    }
+}
+
+impl Spectrum {
+    fn draw_plot(&self, frame: &mut canvas::Frame, theme: &Theme, bounds: Rectangle) {
         let muted = crate::appearance::muted(theme);
         let ink = theme.palette().text;
         let axis_text = muted;
@@ -945,7 +952,7 @@ impl canvas::Program<Message> for Spectrum {
         let height = plot.height;
         let width = plot.width;
         if width <= 0. || height <= 0. {
-            return vec![frame.into_geometry()];
+            return;
         }
         frame.stroke(
             &canvas::Path::rectangle(plot.position(), plot.size()),
@@ -1143,7 +1150,6 @@ impl canvas::Program<Message> for Spectrum {
                 iced::alignment::Horizontal::Center,
             ));
         }
-        vec![frame.into_geometry()]
     }
 }
 
@@ -1184,7 +1190,7 @@ mod tests {
             let spectrum = Spectrum::new(&Arc::new(result.clone()), &State::default(), 0);
             let cursor = mouse::Cursor::Available(Point::new(spectrum.x(1500., bounds), 50.));
             let selected = spectrum
-                .update(&mut (), &click, bounds, cursor)
+                .update(&mut Default::default(), &click, bounds, cursor)
                 .map(|action| {
                     let (Some(Message::Xtb(XtbAction::Vibrations(Action::Mode(mode)))), _, _) =
                         action.into_inner()
@@ -1245,7 +1251,7 @@ mod tests {
         let cursor = mouse::Cursor::Available(Point::new(spectrum.x(frequency, bounds), 50.));
         canvas::Program::update(
             spectrum,
-            &mut (),
+            &mut Default::default(),
             &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
             bounds,
             cursor,
@@ -1333,7 +1339,7 @@ mod tests {
         let cursor = mouse::Cursor::Available(Point::new(spectrum.x(1600., bounds), 50.));
         let (message, _, _) = canvas::Program::update(
             &spectrum,
-            &mut (),
+            &mut Default::default(),
             &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
             bounds,
             cursor,
@@ -1371,7 +1377,7 @@ mod tests {
             let cursor = mouse::Cursor::Available(Point::new(spectrum.x(frequency, bounds), 50.));
             let (message, _, _) = canvas::Program::update(
                 &spectrum,
-                &mut (),
+                &mut Default::default(),
                 &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
                 bounds,
                 cursor,
@@ -1410,7 +1416,7 @@ mod tests {
             let cursor = mouse::Cursor::Available(Point::new(plot.x + plot.width, 50.));
             let (message, _, _) = canvas::Program::update(
                 &spectrum,
-                &mut (),
+                &mut Default::default(),
                 &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
                 bounds,
                 cursor,

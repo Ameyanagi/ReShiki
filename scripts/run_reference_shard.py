@@ -85,6 +85,7 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-io", "spacefill_seams"): 0,
     ("reshiki-io", "tlc_plate"): 0,
     ("reshiki-io", "orca_esp"): 0,
+    ("reshiki-macos", "native_menu"): 0,
     ("reshiki-macos", "native_print"): 0,
     ("reshiki-geometry", "c60"): 0,
     ("reshiki-geometry", "embedding"): 0,

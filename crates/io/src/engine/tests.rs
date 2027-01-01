@@ -254,6 +254,48 @@ fn measure_owned_request_transfers() {
     }
 }
 
+#[tokio::test]
+async fn editing_a_ring_keeps_the_original_calculation_on_another_molecule() {
+    let (mut doc, _) = crate::payload::calculated_water();
+    let ring = crate::editing::ring(&mut doc, crate::document::Point::new(200., 0.), 6, true, 0.);
+    doc.science.orbital_revision = 42;
+    let stored = &mut doc.science.results[0];
+    let gradient = 0.123456789_f64;
+    Arc::make_mut(&mut stored.result).gradient_hartree_per_bohr = vec![gradient; 9];
+    let original = stored.clone();
+    let engine = LocalEngine::in_process();
+    for op in ["analyze", "clean", "aromatic"] {
+        let mut request = Request::molecule(op, doc.clone());
+        request.selected_ids = Some(ring.clone());
+        let edited = engine.request(request).await.unwrap().document.unwrap();
+        if op == "aromatic" {
+            assert_ne!(edited.bonds[0].order, doc.bonds[0].order);
+        }
+        let saved = &edited.science.results[0];
+        assert_eq!(
+            saved.result.gradient_hartree_per_bohr[0].to_bits(),
+            gradient.to_bits()
+        );
+        assert!(Arc::ptr_eq(&saved.result, &original.result));
+        assert_eq!(saved.row, original.row);
+        assert_eq!(edited.science.orbital_revision, 42);
+    }
+}
+
+#[tokio::test]
+async fn a_drawing_edit_still_checks_the_calculation_budget() {
+    let (mut doc, _) = crate::payload::calculated_water();
+    let frame = doc.science.frames[0].clone();
+    doc.science
+        .frames
+        .resize(crate::science::MAX_SCIENCE_RECORDS, frame);
+    let error = LocalEngine::in_process()
+        .request(Request::molecule("clean", doc))
+        .await
+        .unwrap_err();
+    assert_eq!(error, crate::science::ScienceError::TooLarge.to_string());
+}
+
 #[derive(Clone, Default)]
 struct DeferredBackend(Arc<Mutex<Option<serde_json::Value>>>);
 
@@ -299,6 +341,10 @@ async fn custom_backends_preserve_the_original_request() -> anyhow::Result<()> {
         anyhow::ensure!(backend.0.lock().await.as_ref() == Some(&expected));
         anyhow::ensure!(serde_json::to_value(request)? == expected);
     }
+    let drawing = Request::molecule("clean", crate::payload::calculated_water().0);
+    let expected = serde_json::to_value(&drawing)?;
+    local.execute(drawing).await.map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(backend.0.lock().await.as_ref() == Some(&expected));
     Ok(())
 }
 

@@ -144,16 +144,19 @@ impl Imported {
             .map(|(index, &id)| (id, index))
             .collect();
         let mut protected = vec![false; n];
-        for attachment in &self.annotations.attachments {
-            for id in std::iter::once(&attachment.id).chain(&attachment.members) {
-                let index = ids
-                    .get(id)
-                    .copied()
-                    .ok_or_else(|| invalid("Missing MOL attachment identity"))?;
-                *protected
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("Missing MOL attachment atom"))? = true;
-            }
+        for id in self.annotations.link_ends.iter().chain(
+            self.annotations
+                .attachments
+                .iter()
+                .flat_map(|a| std::iter::once(&a.id).chain(&a.members)),
+        ) {
+            let index = ids
+                .get(id)
+                .copied()
+                .ok_or_else(|| invalid("Missing MOL attachment identity"))?;
+            *protected
+                .get_mut(index)
+                .ok_or_else(|| invalid("Missing MOL attachment atom"))? = true;
         }
         let mut counts = vec![0usize; n];
         let mut eligible = false;
@@ -176,6 +179,7 @@ impl Imported {
                 // A metal hydride or coordinate contact is not an ordinary
                 // implicit-H substituent, even when it is terminal and neutral.
                 ordinary_hydride_parent(parent_atom.atomic_number)
+                    && !matches!(at(&state.metadata.atoms, *parent)?.chiral_tag, 6..=8)
                     && at(&state.graph.bonds, *bond)?.order == 1
                     && !bond_meta.unknown_stereo
                     && bond_meta.stereo == 0

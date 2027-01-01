@@ -1,0 +1,22 @@
+tmQMg
+=====
+
+The coordination layout tests use SMILES strings from the smiles column of
+data/tmQMg_properties_and_targets.csv in uiocompcat/tmQMg, revision
+e1dc9887b8f20a217a1db6ca972d726bcbaab45b.
+
+https://github.com/uiocompcat/tmQMg/blob/e1dc9887b8f20a217a1db6ca972d726bcbaab45b/data/tmQMg_properties_and_targets.csv
+
+The fixtures and their input variants appear in these files under
+crates/io/src/engine/:
+
+  coordination/pi/tests.rs
+  coordination/tripod.rs
+  native_import/coordination_tests.rs
+  native_import/cp_complex_tests.rs
+
+The scandium and cadmium examples in the visual review use records JUKGUR
+and GABCES. ReShiki generated the illustrations from the SMILES.
+
+The source data retain their MIT license. See LICENSE in this directory
+for the copyright notice and terms.

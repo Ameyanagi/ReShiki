@@ -79,6 +79,25 @@ class ProtocolTests(unittest.TestCase):
             imported = self.run_frame(frame(request(text)))["Ok"]["Imported"]
             self.assertEqual(imported["status"] in (0, 1), text.startswith("InChI="))
 
+    def test_raw_worker_preserves_relative_and_racemic_groups(self):
+        base = "InChI=1/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-"
+        for layer, kind, suffix in [
+            ("/s2", 1, "\tlabel"),
+            ("/s3", 2, "\\AA"),
+            ("/s3", 2, "\nAuxInfo=1/0/"),
+        ]:
+            imported = self.run_frame(frame(request(base + layer + suffix)))["Ok"]["Imported"]
+            state = imported["state"]
+            [group] = state["metadata"]["groups"]
+            self.assertEqual((group["kind"], group["atoms"]), (kind, [1]))
+            value = request()
+            value["operation"] = {"Generate": dict(state=state, positions=None)}
+            generated = self.run_frame(frame(value))["Ok"]["Generated"]
+            self.assertEqual(generated["inchi"], base + layer)
+        self.assert_rejected(
+            frame(request("InChI=1/C2H5ClO.C2H5FO/c2*1-2(3)4/h2*2,4H,1H3/t2*2-/s3\\AA"))
+        )
+
     def test_heap_limits_are_typed_repeatable_and_isolated(self):
         for budget in (1, 64, 128, 1024):
             outcomes = [

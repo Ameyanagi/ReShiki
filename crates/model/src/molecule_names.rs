@@ -11,10 +11,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 mod axis_markers;
+mod grouped;
+pub use grouped::{GROUP_SCOPE, grouped_identity};
 mod identity;
 mod ir;
 pub use identity::{
-    IdentityRejection, canonical_identity, unknown_atom_units, unspecified_unknown_stereo,
+    IdentityRejection, canonical_identity, canonical_traversal, unknown_atom_units,
+    unspecified_unknown_stereo,
 };
 pub use ir::{from_ir, name_import_projection};
 
@@ -240,6 +243,13 @@ pub fn label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a MoleculeName> {
 /// keeps ordinary editable text, without a dangling chemical association.
 pub fn include_annotations(doc: &Document, ids: &[u64]) -> Vec<u64> {
     let mut selected: HashSet<_> = ids.iter().copied().collect();
+    include_linked_annotations(doc, &mut selected);
+    doc.object_ids()
+        .filter(|id| selected.contains(id))
+        .collect()
+}
+
+pub(crate) fn include_linked_annotations(doc: &Document, selected: &mut HashSet<u64>) {
     let links = doc
         .molecule_names
         .iter()
@@ -259,10 +269,6 @@ pub fn include_annotations(doc: &Document, ids: &[u64]) -> Vec<u64> {
             selected.insert(annotation);
         }
     }
-    doc.all_ids()
-        .into_iter()
-        .filter(|id| selected.contains(id))
-        .collect()
 }
 
 #[cfg(test)]
@@ -278,19 +284,26 @@ pub(crate) fn identity(doc: &Document, atoms: &[u64]) -> Result<String, String> 
     // Use the shared fragment path so abbreviations and unresolved semantic
     // metadata cannot disappear before chemical validation.
     let part = crate::editing::analysis_document(doc, atoms);
-    if part.atoms.iter().any(|atom| atom.stereo_group.is_some()) {
-        return Err("Generated names do not yet support enhanced stereo groups".into());
+    let groups: HashSet<_> = part.atoms.iter().filter_map(|a| a.stereo_group).collect();
+    if !groups.is_empty()
+        && doc
+            .atoms
+            .iter()
+            .any(|a| a.stereo_group.is_some_and(|g| groups.contains(&g)) && !atoms.contains(&a.id))
+    {
+        return Err("A name must include the complete stereo group".into());
     }
     let state = chemistry::document::prepare(&part)
         .map_err(|error| error.to_string())?
         .state;
+    if !groups.is_empty() || !state.metadata.groups.is_empty() {
+        return grouped_identity(&state);
+    }
     // Unlike naming::canonical_state, caption identity reports one semantics
     // message for every rejection; keep its document pre-checks above separate.
     canonical_identity(&state).map_err(|error| match error {
         IdentityRejection::Write(message) => message,
-        IdentityRejection::EnhancedStereo => {
-            "Generated names do not yet support enhanced stereo groups".into()
-        }
+        IdentityRejection::EnhancedStereo => GROUP_SCOPE.into(),
         IdentityRejection::UnsupportedAtomsOrBonds | IdentityRejection::NonclassicalStereo => {
             "Unsupported chemical semantics invalidate a generated name".into()
         }
@@ -298,10 +311,17 @@ pub(crate) fn identity(doc: &Document, atoms: &[u64]) -> Result<String, String> 
 }
 
 fn position(doc: &Document, atoms: &[u64], caption: &Annotation) -> Option<Point> {
-    let (lo, hi) = crate::scene::selection_bounds(doc, atoms)?;
+    let bounds = crate::scene::selection_bounds(doc, atoms)?;
+    Some(below(doc, bounds, caption))
+}
+
+fn below(doc: &Document, (lo, hi): (Point, Point), caption: &Annotation) -> Point {
     let width = caption.size().0;
     let gap = doc.drawing_style.font_size().max(12.) * 0.5;
-    Some(Point::new((lo.x + hi.x - width) / 2., hi.y + gap))
+    Point::new(
+        (lo.x + hi.x - width) / 2.,
+        hi.y + gap + caption.caption_padding(),
+    )
 }
 
 /// Follow a geometry-only preview for complete named molecules among `ids`.
@@ -377,6 +397,7 @@ pub fn show(
         .map(|name| name.annotation)
         .unwrap_or_else(|| doc.next_id());
     let mut caption = Annotation {
+        background: None,
         angle: 0.,
         id,
         position: Point::default(),
@@ -421,11 +442,84 @@ pub fn hide(doc: &mut Document, atoms: &[u64]) -> bool {
     true
 }
 
+/// Extract ordinary, disjoint chemical inputs in one drawing-order pass.
+/// Let the full selection path handle dependencies beyond a part's atoms
+/// and bonds, including crystal provenance and external stereo references.
+pub(crate) fn closed_parts<'a>(
+    doc: &Document,
+    selections: impl ExactSizeIterator<Item = &'a [u64]>,
+) -> Option<Vec<Document>> {
+    let count = selections.len();
+    if count < 2
+        || !doc.abbreviations.is_empty()
+        || doc.models.iter().any(|model| model.cell.is_some())
+        || crate::generic::present(doc)
+        || doc
+            .atoms
+            .iter()
+            .any(|a| a.attachment.is_some() || !a.centroid.is_empty() || a.stereo_group.is_some())
+    {
+        return None;
+    }
+    let mut owner = HashMap::new();
+    for (i, ids) in selections.enumerate() {
+        for &id in ids {
+            if owner.insert(id, i).is_some() {
+                return None;
+            }
+        }
+    }
+    let mut parts = vec![
+        Document {
+            version: doc.version,
+            ..Document::default()
+        };
+        count
+    ];
+    for atom in &doc.atoms {
+        if let Some(&i) = owner.get(&atom.id) {
+            if atom
+                .stereo
+                .as_ref()
+                .is_some_and(|stereo| stereo.neighbors.iter().any(|id| owner.get(id) != Some(&i)))
+            {
+                return None;
+            }
+            parts.get_mut(i)?.atoms.push(atom.clone());
+        }
+    }
+    for bond in &doc.bonds {
+        let a = owner.get(&bond.a);
+        if a != owner.get(&bond.b) {
+            // Never turn a newly joined or partial molecule into a complete one.
+            return None;
+        }
+        if let Some(&i) = a {
+            if bond.distance_derived || bond.stereo_atoms.iter().any(|id| owner.get(id) != a) {
+                return None;
+            }
+            parts.get_mut(i)?.bonds.push(bond.clone());
+        }
+    }
+    Some(parts)
+}
+
 /// Called in the same transaction as the edit. Obsolete automatic text is
 /// removed; user-edited text, or a caption dragged independently, is detached.
 pub fn reconcile(doc: &mut Document, before: &Document) {
     let names = std::mem::take(&mut doc.molecule_names);
-    for name in names {
+    let parts = if doc.models.is_empty() {
+        closed_parts(doc, names.iter().map(|name| name.atoms.as_slice()))
+    } else {
+        None
+    };
+    // Automatic indicators can move in response to a preceding caption.
+    let bounds = (names.len() > 1 && crate::atom_labels::indicator_atoms(doc).next().is_none())
+        .then(|| {
+            let selections: Vec<_> = names.iter().map(|name| name.atoms.clone()).collect();
+            crate::scene::caption_bounds(doc, &selections)
+        });
+    for (index, name) in names.into_iter().enumerate() {
         let Some(caption) = doc.annotations.iter().find(|a| a.id == name.annotation) else {
             continue;
         };
@@ -436,18 +530,25 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             continue;
         }
         let previous = before.annotations.iter().find(|a| a.id == name.annotation);
-        let molecule_moved = name.atoms.iter().any(|id| {
-            doc.atom(*id).map(|atom| (atom.position, atom.depth))
-                != before.atom(*id).map(|atom| (atom.position, atom.depth))
-        });
-        if previous.is_some_and(|a| a.position != caption.position) && !molecule_moved {
+        if previous.is_some_and(|a| a.position != caption.position)
+            && name.atoms.iter().all(|id| {
+                doc.atom(*id).map(|atom| (atom.position, atom.depth))
+                    == before.atom(*id).map(|atom| (atom.position, atom.depth))
+            })
+        {
             continue;
         }
-        if !identity(doc, &name.atoms).is_ok_and(|actual| actual == name.smiles) {
+        // Even untouched links may come from a file with stale SMILES.
+        let source = parts.as_ref().and_then(|p| p.get(index)).unwrap_or(doc);
+        if !identity(source, &name.atoms).is_ok_and(|actual| actual == name.smiles) {
             doc.delete(&[name.annotation]);
             continue;
         }
-        if let Some(at) = position(doc, &name.atoms, caption)
+        let at = match bounds.as_ref().and_then(|b| b.get(index)) {
+            Some(extent) => extent.map(|rect| below(doc, rect, caption)),
+            None => position(doc, &name.atoms, caption),
+        };
+        if let Some(at) = at
             && let Some(caption) = doc.annotations.iter_mut().find(|a| a.id == name.annotation)
         {
             caption.position = at;

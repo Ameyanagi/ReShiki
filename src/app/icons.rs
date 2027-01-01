@@ -21,8 +21,8 @@ pub(super) enum Icon {
     New,
     /// An outlined folder with a plus: create a GitHub folder.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub picker")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub picker")
     )]
     NewFolder,
     Open,
@@ -33,6 +33,8 @@ pub(super) enum Icon {
     Cleanup,
     Trash,
     Copy,
+    /// A pipette: the style panes' eyedropper color sampler.
+    Eyedropper,
     Undo,
     Redo,
     Import,
@@ -51,44 +53,44 @@ pub(super) enum Icon {
     Lock(bool),
     /// A cloud with an arrow up: GitHub.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Cloud,
     /// An eye: a GitHub repository the user may only read.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Eye,
     Search,
     /// Four squares, a list with branches and a page: the GitHub picker's
     /// Tiles and Tree views, and a file in its tree.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Tiles,
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Tree,
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     File,
     /// A filled folder: a folder in the GitHub picker's tree.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     Folder,
     /// A clock: a GitHub drawing's History.
     #[cfg_attr(
-        target_arch = "wasm32",
-        expect(dead_code, reason = "The browser editor has no GitHub sign-in")
+        any(target_arch = "wasm32", feature = "desktop-lite"),
+        allow(dead_code, reason = "This edition has no GitHub sign-in")
     )]
     History,
     /// Shown under the molecule when inked; light when not.
@@ -124,6 +126,12 @@ impl Glyph {
             Icon::ColorTiles(soft) => chrome::color_tiles(f, ink, soft),
             Icon::Trash => commands::trash(f, ink),
             Icon::Copy => commands::copy(f, ink),
+            Icon::Eyedropper => {
+                if let Ok(icon) = reshiki::line_icons::Icon::parse("eyedropper", EYEDROPPER_GLYPH) {
+                    // The style panes draw it at 16, the toolbar icons at 24.
+                    super::icon_browser::paint(f, ink, &icon, f.width().min(f.height()) / 24.);
+                }
+            }
             Icon::Sun => chrome::sun(f, ink),
             Icon::Moon => chrome::moon(f, ink),
             Icon::Keyboard => chrome::keyboard(f, ink),
@@ -136,6 +144,23 @@ impl Glyph {
             Icon::Tool(Tool::Select) => tools::select(f, ink),
             Icon::Tool(Tool::Lasso) => tools::lasso(f, ink),
             Icon::Tool(Tool::Tilt) => tools::tilt(f, ink),
+            Icon::Tool(Tool::MsScissors) => {
+                for center in [Point::new(4.5, 13.5), Point::new(10.5, 19.5)] {
+                    f.stroke(
+                        &Path::circle(center, 3.1),
+                        Stroke::default().with_color(ink).with_width(1.7),
+                    );
+                }
+                line(f, ink, &[(7.5, 12.9), (12., 12.), (22., 10.)]);
+                line(f, ink, &[(11.1, 16.5), (12., 12.), (14., 2.)]);
+                f.fill(&Path::circle(Point::new(12., 12.), 1.6), ink);
+                for x in [15., 17.5, 20., 22.5] {
+                    f.fill(
+                        &Path::circle(Point::new(x, 24. - x), 1.),
+                        Color::from_rgb8(210, 42, 48),
+                    );
+                }
+            }
             Icon::Tool(Tool::StretchBond { .. }) => {
                 line(f, ink, &[(3., 12.), (21., 12.)]);
                 line(f, ink, &[(7., 8.), (3., 12.), (7., 16.)]);
@@ -226,6 +251,11 @@ fn polygon(f: &mut crate::canvas::layered::Frame<'_>, ink: Color, points: &[(f32
     });
     f.fill(&path, ink);
 }
+
+/// Tabler's "color-picker" (the eyedropper), on the 24-unit icon grid: the
+/// style panes' color sampler button. See licenses/tabler-icons.
+const EYEDROPPER_GLYPH: &str =
+    "M11 7l6 6|M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4";
 
 #[cfg(test)]
 mod pixel_tests;

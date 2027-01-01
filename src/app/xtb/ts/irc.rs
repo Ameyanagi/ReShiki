@@ -288,7 +288,12 @@ impl App {
         let samples = (0..path.steps())
             .map(|frame| PathSample::from_irc(path, reference, frame))
             .collect::<Option<Vec<_>>>()?;
+        let view = self.xtb_irc_export_view(shown.stored.row);
+        if let Some(view) = view {
+            view.apply_to(doc.models.get_mut(model)?);
+        }
         Some(Source {
+            zoom: view.map_or(1., |v| v.zoom),
             subject: format!(
                 "{} · IRC ({} frames)",
                 self.xtb_saved_reaction_title(result, shown.arrow),

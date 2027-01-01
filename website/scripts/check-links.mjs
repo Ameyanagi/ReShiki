@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 const output = fileURLToPath(new URL("../dist/", import.meta.url));
 // docs.yml adds the browser editor demo to dist/ after this check.
 const addedAfterBuild = new Set(["/demo/"]);
+if (process.env.RESHIKI_DEMO_EXAMPLES !== "0") addedAfterBuild.add("/demo/open.html");
 const files = new Set();
 const ids = new Map();
 const links = [];
@@ -28,10 +29,16 @@ async function visit(directory) {
       if (!/\salt="[^"]+"/.test(tag)) throw new Error(`Missing alt text for ${src} in ${file}.`);
     }
     ids.set(file, new Set(Array.from(html.matchAll(/\sid="([^"]+)"/g), (match) => match[1])));
-    for (const [, href] of html.matchAll(/\s(?:href|src)="((?:\/(?!\/)|#)[^"]*)"/g)) {
+    for (const [, href] of html.matchAll(
+      /\s(?:href|src)="(?:https:\/\/reshiki\.com)?((?:\/(?!\/)|#)[^"]*)"/g,
+    )) {
       const [url, hash] = href.split("#");
       const route = url.split("?")[0];
       if (addedAfterBuild.has(route)) continue;
+      // The demo version and tutorial media also come from release archives.
+      if (route === "/demo/VERSION" || route.startsWith("/media/ibuprofen/")) continue;
+      // Starlight's canonical URL for the standalone 404.html page.
+      if (entry.name === "404.html" && route === "/404/") continue;
       let target = route ? path.join(output, decodeURIComponent(route)) : file;
       if (target.endsWith(path.sep)) target += "index.html";
       links.push({ file, target, hash, href });

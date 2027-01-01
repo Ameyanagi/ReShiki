@@ -22,15 +22,27 @@ fn length(p: &[Point3], a: usize, b: usize) -> Option<f64> {
 /// A trial is accepted only when it clears every severe overlap, keeps each
 /// bond within 20% of its length, keeps every neighbour ray order (and so the
 /// wedges' meaning) and introduces no bond crossing.
-pub(super) fn clear(state: &State, positions: &[Point3], bond_length: f64) -> Option<Vec<Point3>> {
-    let (n, m) = (state.graph.atoms.len(), state.graph.bonds.len());
-    let bonds = &state.graph.bonds;
+pub(super) fn clear(
+    state: &State,
+    positions: &[Point3],
+    bond_length: f64,
+    placed: &[bool],
+) -> Option<Vec<Point3>> {
+    // A discarded Native trial must not consume the bridge search budget
+    // or veto a repair with its lengths, neighbour order or crossings.
+    let bonds: Vec<_> = state
+        .graph
+        .bonds
+        .iter()
+        .filter(|bond| placed.get(bond.a) != Some(&true))
+        .collect();
+    let (n, m) = (state.graph.atoms.len(), bonds.len());
     // Each junction pair costs a traversal and each trial about n·m + m² checks;
     // bound the search for large cages.
     let trial = n * m + m * m;
     let mut budget = 1_000_000usize.checked_sub(trial)?;
     let mut adjacent = vec![Vec::new(); n];
-    for bond in bonds {
+    for bond in &bonds {
         adjacent.get_mut(bond.a)?.push(bond.b);
         adjacent.get_mut(bond.b)?.push(bond.a);
     }
@@ -44,7 +56,11 @@ pub(super) fn clear(state: &State, positions: &[Point3], bond_length: f64) -> Op
             let mut seen = vec![false; n];
             let mut bridges = Vec::new();
             for start in 0..n {
-                if start == first || start == second || *seen.get(start)? {
+                if start == first
+                    || start == second
+                    || placed.get(start) == Some(&true)
+                    || *seen.get(start)?
+                {
                     continue;
                 }
                 let (mut component, mut boundary, mut stack) = (vec![], 0, vec![start]);
@@ -91,10 +107,10 @@ pub(super) fn clear(state: &State, positions: &[Point3], bond_length: f64) -> Op
                         moved.x = x + factor * (p.x - x);
                         moved.y = y + factor * (p.y - y);
                     }
-                    if collisions(state, &candidate, 1, bond_length) != 0 {
+                    if collisions(state, &candidate, 1, bond_length, placed) != 0 {
                         continue;
                     }
-                    for bond in bonds {
+                    for bond in &bonds {
                         let ratio = length(&candidate, bond.a, bond.b)?
                             / length(positions, bond.a, bond.b)?;
                         if !(0.8..=1.2).contains(&ratio) {

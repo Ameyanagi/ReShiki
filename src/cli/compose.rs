@@ -22,13 +22,17 @@ pub(crate) async fn run(
     err: &mut dyn Write,
     terminal: bool,
 ) -> Result<(), CliError> {
-    let Compose { proposal, export } = compose;
+    let Compose {
+        editable,
+        proposal,
+        export,
+    } = compose;
     refuse_binary(&export.format, &export.output, terminal)?;
     let bytes = read_input(proposal.as_deref(), Budgets::default().max_text_bytes)
         .map_err(CliError::Failed)?;
     let proposal: Value = serde_json::from_slice(&bytes)
         .map_err(|error| CliError::Failed(format!("PROPOSAL is not valid JSON: {error}")))?;
-    let mut session = Session::new();
+    let mut session = Session::new().with_editable_pictures(editable);
     let result = session
         .call(
             "compose",

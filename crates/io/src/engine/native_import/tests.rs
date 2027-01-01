@@ -1303,7 +1303,7 @@ fn conventionally_reoriented_chiral_import_keeps_visible_stereochemistry() -> an
             .collect();
         let original =
             depict::compute_with_rank_properties(state, &ranks, None, Default::default())?;
-        let points = template_retry::improve(state, &ranks, original.positions, 1.5);
+        let points = template_retry::improve(state, &ranks, original.positions, 1.5, &[]);
         let mut before = chain_layout::improve(state, &ranks, points).positions;
         chemistry::layout_refinement::straighten(state, &mut before, None);
         let prepared = imported_smiles(text)?;
@@ -2637,7 +2637,8 @@ async fn coordinate_bearing_reaction_wedges_keep_main_results() -> anyhow::Resul
 }
 
 #[tokio::test]
-async fn reaction_wedges_on_nonsingle_bonds_match_silent_molecule_imports() -> anyhow::Result<()> {
+async fn reaction_wedges_on_nonsingle_bonds_warn_and_keep_molecular_chemistry() -> anyhow::Result<()>
+{
     use crate::reactions::Role;
     let engine = crate::engine::LocalEngine::in_process();
     for (
@@ -2682,8 +2683,8 @@ async fn reaction_wedges_on_nonsingle_bonds_match_silent_molecule_imports() -> a
         ),
         ("CC>N>C#N", "C#N", Role::Product, "4.1", "1.0", "", 5, 2),
     ] {
-        // Molecular import clears the same paint with no notice, including
-        // retained CX conformers. Reaction import must do so for every role.
+        // Molecular import still clears the same paint silently. Reaction
+        // notices must identify the participant even for retained conformers.
         for dimension in [None, Some(false), Some(true)] {
             let coordinates = |count| match dimension {
                 None => String::new(),
@@ -2718,7 +2719,10 @@ async fn reaction_wedges_on_nonsingle_bonds_match_silent_molecule_imports() -> a
                     .await
                     .map_err(anyhow::Error::msg)?;
                 assert!(
-                    actual.warnings.is_empty(),
+                    matches!(actual.warnings.as_slice(), [warning]
+                        if warning.contains(&format!("CXSMILES {flag} "))
+                            && warning.contains(&format!("in {role:?} 1."))
+                            && is_partial_import_warning(warning)),
                     "{reaction_text}: {:?}",
                     actual.warnings
                 );
@@ -2740,10 +2744,10 @@ async fn reaction_wedges_on_nonsingle_bonds_match_silent_molecule_imports() -> a
                         .collect(),
                     ..Document::default()
                 };
-                assert!(
-                    participant.bonds.iter().all(|b| b.display == "plain"),
-                    "{reaction_text}"
-                );
+                for bond in &participant.bonds {
+                    let unwedged = if bond.is_dative() { "solid" } else { "plain" };
+                    assert_eq!(bond.display, unwedged, "{reaction_text}");
+                }
                 let expected = molecular::prepare(&expected.document.unwrap())?;
                 let actual = molecular::prepare(&participant)?;
                 assert_eq!(
@@ -2843,13 +2847,11 @@ fn assert_regular_rings_with_radial_substituents(text: &str, state: &State, p: &
     }
 }
 
-/// A ring of nine or more atoms that shares no atom with another ring is a
-/// regular polygon in a new depiction and after Clean up, as in ChemDraw,
-/// where RDKit's macrocycle templates fold it into lobes. Clean up keeps the
-/// drawn size, and Keep turns the drawing by at most 30 degrees.
+/// Native keeps isolated large rings regular. Automatic also keeps the
+/// native layout below twelve atoms and when part of the ring is pinned.
 #[test]
-fn lone_large_rings_are_regular_polygons_with_radial_substituents() -> anyhow::Result<()> {
-    use crate::cleanup::{Options, Orientation, Scope};
+fn native_large_rings_are_regular_polygons_with_radial_substituents() -> anyhow::Result<()> {
+    use crate::cleanup::{Layout, Options, Orientation, Scope};
     for (seed, text) in [
         "C1CCCCCCCCCCC1",
         "CC1CCCCCCCC1",
@@ -2860,11 +2862,13 @@ fn lone_large_rings_are_regular_polygons_with_radial_substituents() -> anyhow::R
     .enumerate()
     {
         let imported = imported_smiles(text)?;
-        assert_regular_rings_with_radial_substituents(
-            text,
-            &imported.molecule.state,
-            &imported.molecule.positions,
-        );
+        if imported.molecule.state.rings.atoms[0].len() < 12 {
+            assert_regular_rings_with_radial_substituents(
+                text,
+                &imported.molecule.state,
+                &imported.molecule.positions,
+            );
+        }
         // A messy copy: 1.5 times the size, turned 20 degrees, and every atom
         // moved by up to 8% of a bond.
         let mut source = imported.document.clone();
@@ -2898,7 +2902,10 @@ fn lone_large_rings_are_regular_polygons_with_radial_substituents() -> anyhow::R
         lengths.sort_by(f64::total_cmp);
         let drawn_median = lengths[lengths.len() / 2];
         for orientation in [Orientation::Keep, Orientation::Free, Orientation::Iupac] {
-            let mut options = Options::default();
+            let mut options = Options {
+                layout: Layout::Native,
+                ..Default::default()
+            };
             options.set_orientation(orientation);
             let mut request = Request::molecule("clean", source.clone());
             request.cleanup = Some(options);

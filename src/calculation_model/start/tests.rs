@@ -1,4 +1,6 @@
-//! Goldens captured through the desktop TS launch at c877d6ea9.
+//! Desktop TS launch cases captured at c877d6ea9. The generated coordinates
+//! for fresh, stale, optional and radical were recaptured with COSMolKit
+//! 0.6.6 (c753835e), which updated the distance bounds for atoms two bonds apart.
 use super::*;
 use crate::{models3d::Model3d, qcdata::Frame};
 use serde::Deserialize;

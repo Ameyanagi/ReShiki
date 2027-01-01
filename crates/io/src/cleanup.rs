@@ -46,8 +46,28 @@ impl std::fmt::Display for Orientation {
     }
 }
 
+/// A session choice for fully movable molecules. Pinned atoms always use the
+/// native solver, which enforces their exact coordinates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    #[default]
+    Automatic,
+    Native,
+    #[serde(rename = "coordgen")]
+    CoordGen,
+}
+
+impl Layout {
+    fn is_automatic(&self) -> bool {
+        *self == Self::Automatic
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Options {
+    #[serde(default, skip_serializing_if = "Layout::is_automatic")]
+    pub layout: Layout,
     pub scope: Scope,
     pub keep_orientation: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -75,6 +95,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            layout: Layout::Automatic,
             scope: Scope::Drawing,
             keep_orientation: true,
             iupac_orientation: false,
@@ -86,6 +107,21 @@ impl Default for Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_round_trips_without_changing_existing_requests() -> serde_json::Result<()> {
+        let json = r#"{"scope":"drawing","keep_orientation":true}"#;
+        let mut options: Options = serde_json::from_str(json)?;
+        assert_eq!(options.layout, Layout::Automatic);
+        assert_eq!(serde_json::to_string(&options)?, json);
+        for (layout, name) in [(Layout::Native, "native"), (Layout::CoordGen, "coordgen")] {
+            options.layout = layout;
+            let encoded = serde_json::to_value(options)?;
+            assert_eq!(encoded["layout"], name);
+            assert_eq!(serde_json::from_value::<Options>(encoded)?, options);
+        }
+        Ok(())
+    }
 
     #[test]
     fn style_bond_length_defaults_to_false_and_is_omitted() -> serde_json::Result<()> {

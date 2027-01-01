@@ -42,7 +42,7 @@ pub(crate) const MAX_PATH_BYTES: usize = 4096;
 pub const FILE_OPEN: ToolSpec = ToolSpec {
     name: "file_open",
     title: Some("Open file"),
-    description: "Open a structure file or a native ReShiki drawing as a new session document and return what import returns, plus source {path, bytes}. Files are at most max_text_bytes. Every call creates another document; close the ones you no longer need with document_close.",
+    description: "Open a structure or .rsk up to max_text_bytes in a new document.",
     input_schema: open_schema,
     hints: Some(Hints {
         read_only: false,
@@ -55,7 +55,7 @@ pub const FILE_OPEN: ToolSpec = ToolSpec {
 pub const FILE_SAVE: ToolSpec = ToolSpec {
     name: "file_save",
     title: Some("Save file"),
-    description: "Save a session document as a file: a native ReShiki drawing (reshiki or rsk, .rsk), svg, pdf or png figures, or cdxml, cdx, mol, rxn, smiles, smarts, rsmi or inchi chemistry, made exactly as export makes them. Every file is at most max_output_bytes. Returns a receipt {path, format, byte_len, replaced, detail}.",
+    description: "Save a .rsk or export up to max_output_bytes.",
     input_schema: save_schema,
     hints: Some(Hints {
         read_only: false,
@@ -79,7 +79,7 @@ fn open_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "path": described(path_schema(), "An absolute path inside a folder the user granted for reading when the server started; info lists the granted folders and the extensions files open from."),
+            "path": described(path_schema(), "Absolute path in a granted read folder. See info for folders and extensions."),
             "format": {"type": "string", "enum": IMPORT_FORMATS, "description": "auto follows the extension (.rsk, .reshiki and .moruno drawings; .mol, .rxn, .rsmi, .cdxml, .cdx, .smi, .smiles, .smarts and .inchi structures); any other format must be the extension's own. name is not a file format."},
         },
         "required": ["path", "format"],
@@ -369,7 +369,7 @@ struct Saved {
 /// The native file of `doc`, `Document::file_json` as the app saves it, at
 /// most `limit` ([`Budgets::max_output_bytes`]) bytes, as [`export_bytes`]
 /// bounds every other format.
-fn native_bytes(doc: &Document, limit: usize) -> Result<Vec<u8>, OpError> {
+pub fn native_bytes(doc: &Document, limit: usize) -> Result<Vec<u8>, OpError> {
     let bytes = doc.file_json().map_err(OpError::failed)?;
     if bytes.len() > limit {
         return Err(OpError::new(
@@ -422,7 +422,9 @@ pub(crate) async fn file_save(
         })
         .await?;
     let (bytes, receipt, mut messages) = match format.export() {
-        Some(export) => export_bytes(&ctx, &engine, doc, export, pages, svg_text, &budgets).await?,
+        Some(export) => {
+            export_bytes(&ctx, &engine, doc, export, pages, svg_text, false, &budgets).await?
+        }
         None => {
             let limit = budgets.max_output_bytes;
             let bytes = ctx.blocking(move || native_bytes(&doc, limit)).await?;

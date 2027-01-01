@@ -638,6 +638,13 @@ impl NmrUi {
             &mut messages,
         );
         self.cache = ui.into_cache();
+        let messages = messages
+            .into_iter()
+            .map(|m| {
+                app.resolve_canvas_input(m)
+                    .expect("input from the current drawing")
+            })
+            .collect();
         (statuses, messages)
     }
     fn redraw(&mut self, app: &mut App) {
@@ -2103,12 +2110,12 @@ async fn native_batched_palette_drags_keep_press_position_and_release_ownership(
             let (statuses, messages) = ui.events(&app, &events, mouse::Cursor::Available(end));
             assert!(statuses.iter().all(|s| *s == iced::event::Status::Captured));
             assert!(!messages.iter().any(|m| matches!(m, Message::Canvas(_))));
-            assert_eq!(
-                messages
-                    .iter()
-                    .filter(|m| matches!(m, Message::Nmr(Action::Move(_) | Action::Resize(_))))
-                    .count(),
-                2,
+            assert!(
+                matches!(messages.as_slice(),
+                    [Message::Nmr(Action::Moving(start)),Message::Nmr(Action::Move(end))] if start == end && !resize
+                ) || matches!(messages.as_slice(),
+                    [Message::Nmr(Action::Resizing(start)),Message::Nmr(Action::Resize(end))] if start == end && resize
+                ),
                 "Motion and release preserve the same press delta"
             );
             for message in messages {
@@ -2237,7 +2244,13 @@ async fn native_batched_palette_buttons_use_ordered_press_and_release_targets() 
     );
     assert!(!messages.iter().any(|m| matches!(
         m,
-        Message::Nmr(Action::Move(_) | Action::Resize(_) | Action::Dock)
+        Message::Nmr(
+            Action::Moving(_)
+                | Action::Resizing(_)
+                | Action::Move(_)
+                | Action::Resize(_)
+                | Action::Dock
+        )
     )));
     assert!(
         !messages
@@ -2312,7 +2325,7 @@ async fn visible_resize_glyph_drags_without_stealing_footer_controls() {
             assert!(statuses.iter().all(|s| *s == iced::event::Status::Captured));
             assert_eq!(messages.len(), 2, "Visible grip owns motion and release");
             for message in messages {
-                let Message::Nmr(Action::Resize(size)) = message else {
+                let Message::Nmr(Action::Resizing(size) | Action::Resize(size)) = message else {
                     panic!("Visible grip must resize, never move or edit canvas");
                 };
                 assert_eq!(size, Size::new(rect.width + delta.x, rect.height + delta.y));
@@ -2851,7 +2864,7 @@ async fn opening_and_resetting_palette_preserve_origin_when_resizing_visible_cor
         assert_eq!(
             messages
                 .iter()
-                .filter(|m| matches!(m, Message::Nmr(Action::Resize(_))))
+                .filter(|m| matches!(m, Message::Nmr(Action::Resizing(_) | Action::Resize(_))))
                 .count(),
             2
         );
@@ -3283,6 +3296,7 @@ fn nmr_row_and_marker_selection_refresh_caption_and_atom_controls() {
             ..Default::default()
         };
         app.tab.doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: caption_id,
             position: Point::new(100., 340.),

@@ -9,6 +9,8 @@ pub enum JoinPlan {
     Coordinate(CoordinationPlan),
     /// Move the source fragment so its atom shares the target atom.
     ShareAtom { source: u64, target: u64 },
+    /// Merge two atoms in the same fragment in place without moving surrounding atoms.
+    MergePair { source: u64, target: u64 },
     /// Move the first selected bond onto the second, in document bond order.
     FuseBond {
         source: (u64, u64),
@@ -25,6 +27,16 @@ pub fn join_plan(doc: &Document, selected: &[u64]) -> Option<JoinPlan> {
         return Some(JoinPlan::Coordinate(plan));
     }
     if let [source, target] = selected {
+        if *source != *target
+            && doc.atom(*source).is_some()
+            && doc.atom(*target).is_some()
+            && super::same_fragment(doc, *source, *target)
+        {
+            return Some(JoinPlan::MergePair {
+                source: *source,
+                target: *target,
+            });
+        }
         return Some(JoinPlan::ShareAtom {
             source: *source,
             target: *target,
@@ -63,6 +75,7 @@ impl JoinPlan {
             Self::ShareAtom { source, target } => {
                 source_intersects_generic(doc, &[*source]) || generic::touches(doc, &[*target])
             }
+            Self::MergePair { source, target } => generic::touches(doc, &[*source, *target]),
             Self::FuseBond { source, target } => {
                 source_intersects_generic(doc, &[source.0, source.1])
                     || generic::touches(doc, &[target.0, target.1])

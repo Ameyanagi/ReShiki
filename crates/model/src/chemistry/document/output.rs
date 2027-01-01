@@ -5,7 +5,6 @@ use crate::{
     chemistry::{
         ELEMENTS, RDKIT_VERSION, kekulize, ranking,
         stereo::{
-            allene,
             cip::label,
             perception::{self, RingKind},
             stereogenic_odd_cumulenes, wedging,
@@ -29,6 +28,10 @@ pub struct DrawingOptions {
     pub two_wedge_stereocentres: bool,
     pub ring_fusion_hydrogens: bool,
     pub wavy_unknown_alkenes: bool,
+    /// Draw imported dative bonds that carry no style of their own as arrows,
+    /// not plain lines. An app preference, so a drawing style never sets it.
+    #[serde(default)]
+    pub dative_arrows: bool,
 }
 impl Default for DrawingOptions {
     fn default() -> Self {
@@ -36,6 +39,7 @@ impl Default for DrawingOptions {
             two_wedge_stereocentres: false,
             ring_fusion_hydrogens: true,
             wavy_unknown_alkenes: false,
+            dative_arrows: false,
         }
     }
 }
@@ -45,6 +49,7 @@ impl From<&crate::style::DrawingStyle> for DrawingOptions {
             two_wedge_stereocentres: style.two_wedge_stereocentres,
             ring_fusion_hydrogens: style.ring_fusion_hydrogens,
             wavy_unknown_alkenes: style.wavy_unknown_alkenes,
+            dative_arrows: false,
         }
     }
 }
@@ -549,12 +554,7 @@ pub fn validate_molecule(molecule: &Molecule) -> Result<(), Error> {
         return Err(invalid("Drawing molecule dimensions or identities changed"));
     }
     if state.graph.atoms.iter().any(|a| a.radical_electrons > 4)
-        || state
-            .metadata
-            .atoms
-            .iter()
-            .enumerate()
-            .any(|(i, a)| !allene::supported(&state.graph, i, a.chiral_tag, a.chiral_permutation))
+        || !crate::chemistry::smiles::drawing_stereo_supported(state)
         || state.metadata.bonds.iter().any(|b| b.stereo > 7)
     {
         return Err(invalid(
@@ -706,6 +706,14 @@ fn reconstruct(
         bonds,
         ..base.cloned().unwrap_or_default()
     };
+    if state
+        .metadata
+        .atoms
+        .iter()
+        .any(|meta| matches!(meta.chiral_tag, 6..=8))
+    {
+        document.require_version(crate::document::COORDINATION_STEREO);
+    }
     // Kept 3D models still need the version that validates them.
     crate::models3d::require_version(&mut document);
     if document
@@ -897,6 +905,17 @@ fn reconstruct_atoms(
                     winding: if tag == 1 { "cw" } else { "ccw" }.into(),
                     neighbors: at(adjacent, i)?.clone(),
                 }),
+                tag @ 6..=8 => {
+                    let class = crate::chemistry::smiles::Configuration::from_tag(tag)
+                        .ok_or_else(|| invalid("Invalid coordination geometry"))?;
+                    let value = metadata
+                        .chiral_permutation
+                        .ok_or_else(|| invalid("Missing coordination permutation"))?;
+                    Some(AtomStereo {
+                        winding: format!("{}{value}", class.symbol()),
+                        neighbors: at(adjacent, i)?.clone(),
+                    })
+                }
                 _ => None,
             };
             atom.label_h = u32::from(a.explicit_hydrogens)

@@ -151,7 +151,7 @@ async fn copy_smiles_preserves_cached_text_and_surfaces_axial_notice() {
             app.tab.doc = document.clone();
             if inspector_cache {
                 let key = app.property_request_key();
-                app.tab.inspector_ui.whole_properties = Some((key, Ok(analysis.clone())));
+                app.tab.inspector_ui.whole_properties = Some((key, Ok(analysis.clone()), None));
             } else {
                 app.tab.analysis = Some(analysis.clone());
             }
@@ -292,4 +292,361 @@ async fn whole_molecules_fold_atom_and_bond_cards_but_keep_grouping_outside() {
     );
     assert!(y("inspector-section-Molecule") < y("inspector-section-AtomsAndBonds"));
     assert!(y("inspector-section-AtomsAndBonds") < y("arrow-line-width"));
+}
+
+fn pentavalent_carbon(doc: &mut Document, center_x: f32, ligand: &str) -> Vec<u64> {
+    use reshiki::document::Point;
+    let central = doc.add_atom("C", Point::new(center_x, 0.));
+    let mut ids = vec![central];
+    for i in 0..5 {
+        let angle = std::f32::consts::TAU * i as f32 / 5.;
+        let id = doc.add_atom(
+            ligand,
+            Point::new(center_x + angle.cos() * 42., angle.sin() * 42.),
+        );
+        doc.add_bond(central, id, 1, "plain");
+        ids.push(id);
+    }
+    ids
+}
+
+fn drawn_facts(atomic_numbers: &[u8]) -> Vec<reshiki::chemistry::AtomFacts> {
+    atomic_numbers
+        .iter()
+        .map(|&atomic_number| reshiki::chemistry::AtomFacts {
+            atomic_number,
+            isotope: 0,
+            charge: 0,
+            hydrogens: 0,
+            radical_electrons: 0,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn drawn_only_properties_surface_formula_masses_and_precision_without_fake_analysis() {
+    use reshiki::engine::{LocalEngine, PropertyAnalysis};
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.engine = LocalEngine::in_process();
+    pentavalent_carbon(&mut app.tab.doc, 0., "F");
+    let before = app.tab.doc.clone();
+
+    let expected = reshiki::chemistry::properties(&drawn_facts(&[6, 9, 9, 9, 9, 9])).unwrap();
+    let (immediate, drawn_only) =
+        reshiki::engine::property_composition(&app.tab.doc.clone().into()).unwrap();
+    assert!(drawn_only);
+    assert_eq!(immediate.formula, "CF5");
+    assert_eq!(immediate.display_formula, "CF₅");
+    assert!((immediate.mass - expected.mass).abs() < 1e-12);
+    assert!((immediate.exact_mass - expected.exact_mass).abs() < 1e-12);
+
+    // Drawn-only composition never invents implicit hydrogens on bonded carbons.
+    let mut all_carbon = Document::default();
+    pentavalent_carbon(&mut all_carbon, 0., "C");
+    let carbon_expected = reshiki::chemistry::properties(&drawn_facts(&[6; 6])).unwrap();
+    let (carbon_immediate, _) = reshiki::engine::property_composition(&all_carbon.into()).unwrap();
+    assert_eq!(carbon_immediate.formula, "C6");
+    assert_eq!(carbon_immediate.display_formula, "C₆");
+    assert!((carbon_immediate.mass - carbon_expected.mass).abs() < 1e-12);
+
+    let key = app.property_request_key();
+    let result = app
+        .engine
+        .analyze_properties(app.property_fragment(&key.atoms))
+        .await
+        .unwrap();
+    let PropertyAnalysis::Drawn(drawn) = result else {
+        panic!("Pentavalent CF5 must fall back to drawn-only properties");
+    };
+    assert_eq!(drawn.formula, "CF5");
+    assert_eq!(drawn.display_formula, "CF₅");
+    assert!((drawn.mass - expected.mass).abs() < 1e-12);
+    assert!((drawn.exact_mass - expected.exact_mass).abs() < 1e-12);
+    assert!(
+        drawn.reason.to_ascii_lowercase().contains("valence"),
+        "{}",
+        drawn.reason
+    );
+
+    let _ = app.inspector_action(Action::RefreshProperties);
+    let _ = app.inspector_action(Action::DrawnPropertiesCalculated(
+        key.clone(),
+        Box::new(drawn.clone()),
+    ));
+    assert!(app.property_analysis().is_none());
+    assert!(app.drawn_properties(&key).is_some());
+    for field in [
+        IdentityField::Smiles,
+        IdentityField::Inchi,
+        IdentityField::InchiKey,
+        IdentityField::Analysis,
+    ] {
+        assert_eq!(app.copy_identity(field).units(), 0, "{field:?}");
+    }
+    for two_decimal_weight in [false, true] {
+        let weight = molecular_weight(drawn.mass, two_decimal_weight);
+        let _ = app.view_action(super::super::view_settings::Action::TwoDecimalWeight(
+            two_decimal_weight,
+        ));
+        let _ = app.show_molecular_properties();
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(
+            app.status,
+            format!("Molecular properties · CF₅ · {weight} g/mol · Drawn atoms only")
+        );
+        assert_eq!(
+            app.property_summary(),
+            format!("Whole drawing · CF₅ · {weight}\u{a0}g/\u{2060}mol · Drawn atoms only")
+        );
+    }
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[tokio::test]
+async fn drawn_only_panel_renders_notice_hides_descriptors_and_fits_narrow_inspector() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation, operation},
+    };
+    use iced::futures::StreamExt;
+    use reshiki::document::Point;
+    use reshiki::engine::LocalEngine;
+
+    #[derive(Default)]
+    struct PanelBounds(Vec<(String, iced::Rectangle)>);
+    impl Operation for PanelBounds {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: iced::Rectangle, value: &str) {
+            self.0.push((value.to_owned(), bounds));
+        }
+    }
+
+    async fn settle_drawn_or_complete(app: &mut App) {
+        let task = app.update(Message::InspectorAction(Action::RefreshProperties));
+        let mut outputs = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = outputs.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+    }
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.engine = LocalEngine::in_process();
+    let invalid = pentavalent_carbon(&mut app.tab.doc, 0., "F");
+    let c1 = app.tab.doc.add_atom("C", Point::new(220., 0.));
+    let c2 = app.tab.doc.add_atom("C", Point::new(262., 0.));
+    app.tab.doc.add_bond(c1, c2, 1, "plain");
+    let valid = vec![c1, c2];
+
+    let size = iced::Size::new(240., 800.);
+    let render = |app: &App, renderer: &mut iced::Renderer| {
+        let mut ui = iced_runtime::UserInterface::build(
+            container(app.molecular_section(app.opened_section())).height(Length::Shrink),
+            size,
+            iced_runtime::user_interface::Cache::new(),
+            renderer,
+        );
+        let mut items = PanelBounds::default();
+        ui.operate(renderer, &mut operation::black_box(&mut items));
+        let mut collect = reshiki::accessibility::Collect::new(iced::Rectangle::with_size(size));
+        ui.operate(renderer, &mut operation::black_box(&mut collect));
+        let controls = collect.snapshot().clone();
+        assert!(
+            controls.duplicate_ids.is_empty(),
+            "{:?}",
+            controls.duplicate_ids
+        );
+        (items.0, controls)
+    };
+
+    // Select pentavalent CF5 so the selection scope renders drawn-only properties.
+    app.tab.selected = invalid;
+    settle_drawn_or_complete(&mut app).await;
+    let key = app.property_request_key();
+    let drawn = app.drawn_properties(&key).unwrap().clone();
+    let weight_3 = molecular_weight(drawn.mass, false);
+    let exact = format!("{:.5}", drawn.exact_mass);
+
+    // Collapsed header shows the drawn formula, weight and Drawn atoms only notice.
+    let _ = app.inspector_action(Action::Section(Section::Molecule, false));
+    let (collapsed, controls) = render(&app, &mut renderer);
+    let collapsed_text = collapsed
+        .iter()
+        .map(|(value, _)| value.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        collapsed_text.contains(&format!(
+            "Selection · CF₅ · {weight_3}\u{a0}g/\u{2060}mol · Drawn atoms only"
+        )),
+        "{collapsed_text}"
+    );
+    assert!(
+        !controls
+            .nodes
+            .iter()
+            .any(|node| node.id == "inspector-section-Descriptors")
+    );
+    for (value, bounds) in &collapsed {
+        assert!(
+            bounds.x >= -0.1 && bounds.x + bounds.width <= size.width + 0.5 && bounds.height > 0.,
+            "Collapsed item overflows narrow inspector: {value:?} {bounds:?}"
+        );
+    }
+
+    // Expanded body renders formula, masses, Drawn atoms only + reason, and unavailable descriptors.
+    let _ = app.inspector_action(Action::Section(Section::Molecule, true));
+    let (expanded, controls) = render(&app, &mut renderer);
+    let text = expanded
+        .iter()
+        .map(|(value, _)| value.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !controls
+            .nodes
+            .iter()
+            .any(|node| node.id == "inspector-section-Descriptors"),
+        "Descriptors section must stay hidden for drawn-only properties"
+    );
+    assert!(expanded.iter().any(|(value, _)| value == "CF₅"), "{text}");
+    assert!(
+        expanded
+            .iter()
+            .any(|(value, _)| value.contains("Drawn atoms only") && value.contains(&drawn.reason)),
+        "{text}"
+    );
+    assert!(
+        expanded.iter().any(|(value, _)| {
+            value.contains("Descriptors unavailable")
+                && value.contains("cLogP")
+                && value.contains("TPSA")
+                && value.contains("SMILES")
+                && value.contains("InChI")
+        }),
+        "{text}"
+    );
+    assert!(
+        !expanded.iter().any(|(value, _)| value == "0.00"),
+        "Failed validation must never show zeroed descriptors: {text}"
+    );
+    for (label, expected_value) in [
+        ("Weight (g/mol)", weight_3.as_str()),
+        ("Exact mass (Da)", exact.as_str()),
+    ] {
+        let (_, label_bounds) = expanded
+            .iter()
+            .find(|(value, _)| value == label)
+            .unwrap_or_else(|| panic!("Missing {label}: {text}"));
+        let (_, value_bounds) = expanded
+            .iter()
+            .find(|(value, _)| value == expected_value)
+            .unwrap_or_else(|| panic!("Missing {expected_value}: {text}"));
+        assert!(
+            label_bounds.x + label_bounds.width <= value_bounds.x + 0.5,
+            "{label} overlaps value: {label_bounds:?} vs {value_bounds:?}"
+        );
+        assert!(
+            (label_bounds.y - value_bounds.y).abs() < 12.,
+            "{label} misaligned with value: {label_bounds:?} vs {value_bounds:?}"
+        );
+    }
+    for (value, bounds) in &expanded {
+        assert!(
+            bounds.x >= -0.1 && bounds.x + bounds.width <= size.width + 0.5 && bounds.height > 0.,
+            "Expanded item overflows narrow inspector: {value:?} {bounds:?}"
+        );
+    }
+    for node in &controls.nodes {
+        if let Some(bounds) = node.visible_bounds {
+            assert!(
+                bounds.x >= -0.1 && bounds.x + bounds.width <= size.width + 0.5,
+                "Control overflows narrow inspector: {} {bounds:?}",
+                node.id
+            );
+        }
+    }
+
+    // Two-decimal weight preference applies to the drawn-only panel too.
+    let _ = app.view_action(super::super::view_settings::Action::TwoDecimalWeight(true));
+    let (precise, _) = render(&app, &mut renderer);
+    let weight_2 = molecular_weight(drawn.mass, true);
+    assert!(precise.iter().any(|(value, _)| value == &weight_2));
+    assert!(precise.iter().any(|(value, _)| value == &exact));
+
+    // Selecting the ordinary valid ethane transitions cleanly back to full analysis + Descriptors.
+    app.tab.selected = valid;
+    settle_drawn_or_complete(&mut app).await;
+    let (ordinary, controls) = render(&app, &mut renderer);
+    let ordinary_text = ordinary
+        .iter()
+        .map(|(value, _)| value.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        controls
+            .nodes
+            .iter()
+            .any(|node| node.id == "inspector-section-Descriptors"),
+        "Ordinary valid selection must restore Descriptors: {ordinary_text}"
+    );
+    assert!(ordinary_text.contains("C₂H₆"), "{ordinary_text}");
+    assert!(ordinary_text.contains("CC"), "{ordinary_text}");
+    assert!(
+        !ordinary_text.contains("Drawn atoms only"),
+        "{ordinary_text}"
+    );
+    assert!(
+        !ordinary_text.contains("Descriptors unavailable"),
+        "{ordinary_text}"
+    );
+}
+
+#[tokio::test]
+async fn drawn_selection_does_not_count_the_hydrogen_added_at_a_cut_bond() {
+    use reshiki::document::Point;
+    use reshiki::engine::{LocalEngine, PropertyAnalysis};
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.engine = LocalEngine::in_process();
+    let ids = pentavalent_carbon(&mut app.tab.doc, 0., "F");
+    let middle = ids[1];
+    let atom = app.tab.doc.atom_mut(middle).unwrap();
+    atom.element = "C".into();
+    atom.no_implicit = true;
+    atom.explicit_h = 2;
+    let tail = app.tab.doc.add_atom("C", Point::new(84., 0.));
+    app.tab.doc.add_bond(middle, tail, 1, "plain");
+    app.tab.selected = ids;
+    let key = app.property_request_key();
+    let fragment = app.property_fragment(&key.atoms);
+    // The strict calculation still needs its cap.
+    assert_eq!(fragment.document.atom(middle).unwrap().explicit_h, 3);
+    let (immediate, drawn) = reshiki::engine::property_composition(&fragment).unwrap();
+    assert!(drawn);
+    assert_eq!(immediate.formula, "C2H2F4");
+    let PropertyAnalysis::Drawn(result) = app.engine.analyze_properties(fragment).await.unwrap()
+    else {
+        panic!("expected the valence fallback");
+    };
+    assert_eq!(result.formula, immediate.formula);
+    assert_eq!(result.mass, immediate.mass);
+    let _ = app.show_molecular_properties();
+    assert!(app.status.contains("Drawn atoms only"), "{}", app.status);
+    assert_eq!(app.tab.doc.atom(middle).unwrap().explicit_h, 2);
 }

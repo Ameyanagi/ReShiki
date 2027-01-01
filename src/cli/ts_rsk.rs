@@ -444,8 +444,9 @@ fn select_arrow(doc: &Document, requested: Option<u64>) -> Result<Reaction, CliE
     let mut eligible = candidates
         .iter()
         .filter_map(|(_, result)| result.as_ref().ok());
+    // Either arrow around a drawn transition state selects the same step.
     if let Some(reaction) = eligible.next()
-        && eligible.next().is_none()
+        && eligible.all(|other| other.arrow == reaction.arrow)
     {
         return Ok(reaction.clone());
     }

@@ -22,15 +22,41 @@ they are and change the same preference.
 
 | Section        | Settings                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Appearance     | **Interface** (**Match canvas**, **Light**, **Dark**) and **Canvas for new drawings**. Each drawing keeps its own canvas once made.                                                                                                                                                                                                                                                                                                                                     |
-| Drawing        | **2D drawing mode**, **Smart guides**, **Arrange controls**, **Drawing Style units** (pt, mm, cm), and separate **Ruler units** (mm, cm, in, pt).                                                                                                                                                                                                                                                                                                                       |
+| Appearance     | **Interface** (**Match canvas**, **Light**, **Dark**) and **Canvas for new drawings**, **Default drawing style** (a built-in or [saved style](drawing-styles.md#save-your-own-styles)) and **Default color theme**. Each drawing keeps its own canvas once made.                                                                                                                                                                                                        |
+| Drawing        | **2D drawing mode**, **Keyboard drawing at startup**, **Smart guides**, **Arrange controls**, **Dative bonds** (Solid line or Arrow), **Drawing Style units** (pt, mm, cm), and separate **Ruler units** (mm, cm, in, pt).                                                                                                                                                                                                                                              |
 | Copy & export  | The background of **Copied pictures** and **Exported files** with a **Preview** of each, **Your colors**, the **PNG resolution** of each (150, 300, 600 or 1200 dpi) with close-ups of the drawing, the **ChemDraw files → Format** that Export, Save as and Copy write first (CDXML or CDX; see [Use ReShiki drawings in an ELN](eln.md)), **Include editable drawing** and **Keep text editable in SVG files**. See [Exporting figures](figure-export.md#background). |
 | Names & checks | **Chemical name typography**, **Molecular weight** (3 or 2 decimals), **IUPAC style notes in Check drawing** and **Write Ξ/ξ for unknown configuration**.                                                                                                                                                                                                                                                                                                               |
-| Calculations   | **Energy unit** for relative energies and **3D model method** for Show as 3D and Show as 2D and 3D. On desktop, choose a downloaded OrbMol or Orb-v3 model or a local file, the **Compute device** and **Low-memory gradients**. **Orbitals, ESP & bond orders from xTB** adds an xTB calculation at the final geometry. Energies, forces, frequencies and barriers still come from the ML potential. [Calculation guide](https://reshiki.com/guide/calculations/).     |
+| Calculations   | **Energy unit** for relative energies and **3D model method** for new models shown as 3D or Both. On desktop, choose a downloaded OrbMol or Orb-v3 model or a local file, the **Compute device** and **Low-memory gradients**. **Orbitals, ESP & bond orders from xTB** adds an xTB calculation at the final geometry. Energies, forces, frequencies and barriers still come from the ML potential. [Calculation guide](https://reshiki.com/guide/calculations/).       |
 | Assistant      | **Model**, **Reasoning** and **Edit mode** (**Review first** or **Apply automatically**). The model and reasoning lists fill in once the assistant connects.                                                                                                                                                                                                                                                                                                            |
 | Updates        | **Check for updates automatically** and **Channel** (**Stable** or **Nightly**). Changing the channel checks for that channel's latest release.                                                                                                                                                                                                                                                                                                                         |
 
+Under [**Drawing → Dative bonds**](images/coordination-layout/dative-bonds.png),
+choose **Solid line** (the default) or
+**Arrow** for new donor bonds and imported SMILES. To update the open drawing
+too, click **Apply to drawing**. You can undo that edit. The setting leaves
+charge labels, the direction of donation and individually styled contacts
+such as dashed bonds unchanged. See [drawing a metal complex](bond-tools.md#draw-a-metal-complex-from-smiles).
+
+For a simpler workspace, turn on **Drawing → 2D drawing mode** or run
+**Use 2D drawing mode** from the command palette. This hides the tools for
+starting a 3D model or prediction while you draw. Existing models, Studio tabs,
+active calculations and saved results stay accessible. The Properties panel
+requests molecular analysis when it can show the result. You can also request
+molecular properties directly.
+
+In drawings without models, the tilt tool, commands and shortcuts are hidden
+or inactive. A tilt value you already typed stays available in **Transform**
+until you finish the edit. Regular 2D rotation stays available.
+
+Click **2D** in the toolbar or run **Show all tools** to restore the full
+workspace. Switching modes leaves the drawing, its 3D coordinates and its
+undo history intact. The full workspace remains the default.
+
 Under **Calculations**, choose **Download** for a catalog model or **+ Add local .safetensors…** for a conservative OrbMol or Orb-v3 checkpoint. A completed download becomes the default. Use the star to change the default. **Remove** deletes downloaded weights after confirmation and leaves locally supplied files on disk. [Model downloads and privacy](privacy-policy.md#optional-name-lookup-and-model-downloads).
+
+**Orb-v3 OMat** can screen neutral clusters, slabs and crystals. In 3D Studio the electron count sets the lowest allowed multiplicity. For neutral Au₁₃, 1,027 electrons give a doublet input. OMat has no spin input, so its energy cannot distinguish spin states or establish which is lowest. In the drawing calculation panel, choose OMat explicitly to use it for a doublet. The worker rejects ions and higher multiplicities for this checkpoint.
+
+For isolated systems where charge or spin matters, choose **OrbMol-v2**. In Studio the shortcut to this model appears for an isolated ion or odd-electron structure when the weights are installed. Check metal clusters against an appropriate electronic-structure calculation before drawing conclusions. A model accepting an element does not establish its accuracy for that element.
 
 To add a background color, click **+** under **Your colors**. Pick a palette
 color, or type the color as `#1F4E79`, `31, 78, 121` or `oklch(0.42 0.09 250)`
@@ -69,6 +95,67 @@ the same at every setting. **Copy** and **Export** tags mark
 the resolutions in use. The close-ups are made in the background after each
 change to the drawing. An empty drawing shows a sample structure instead. See
 [PNG resolution](figure-export.md#png-resolution).
+
+## ReShiki Lite
+
+[ReShiki Lite](development.md#build-reshiki-lite) is a separate desktop app
+for 2D drawing, built from the same drawing and chemistry code as full
+ReShiki. It opens with a short palette of drawing tools. If you pick another
+tool through Search or a shortcut, its button appears while you use it. Lite
+keeps its own settings and recovery drafts.
+
+To draw a molecule from a name, open **Add**, type `ethanol` in the search
+box and choose **Insert ethanol · from name**. For a preview, press **Ctrl+I**
+(**Command+I** on Mac) and choose **Name**. [Name lookup](chemical-naming-rust.md#insert-a-structure-from-a-name)
+works offline for names the local parser recognizes. Select a molecule and
+open **Properties → Identity** for its name, formula and molecular weight,
+also offline.
+
+### Saved models and results
+
+You can open a full ReShiki `.rsk` file in Lite. Existing 3D models and saved
+results stay available, and you can switch a saved model between its 2D and 3D
+views. Editing a separate drawing on the same page preserves those results
+when you save. Changing the structure used in a calculation can make its
+results out of date.
+
+Lite can draw molecular orbitals from saved coefficients. In full ReShiki,
+open **Orbitals** for the xTB result and choose **Appearance → Pin to model**
+or place the orbitals you want on the canvas before saving. Previewing a
+level alone doesn't save its shape. For a reaction path, turn on
+**Keep full results in this file** and choose **Save all** if prompted.
+**Make lighter** keeps orbitals placed on the drawing and can discard
+intermediate steps and path orbital data.
+
+### Continue in full ReShiki
+
+Use full ReShiki to run xTB or MLIP, make or update a 3D model, edit in 3D
+Studio, connect to GitHub or use the assistant. The **2D drawing mode** setting
+above belongs to full ReShiki, and Lite has no switch to the full workspace.
+
+1. Save the drawing as an `.rsk` file.
+2. Search for **Open in Full ReShiki**. The command is also on the menu when
+   you right-click a saved 3D model.
+
+Full ReShiki opens the saved file and Lite keeps its tab open. If the drawing
+has unsaved edits, Lite doesn't send it and offers **Save as…** instead. If
+full ReShiki is not found, Lite links to the install guide. You can also open
+the file from full ReShiki yourself.
+
+### Command line and updates
+
+`reshiki-lite --cli` runs the [command line](agent-cli.md) without a window.
+Its `calculate` command and other work that needs xTB or MLIP require full
+ReShiki. So do `--cli skill` and `--mcp`, which stop with an error because Lite
+has no MCP server or agent connections.
+
+Lite does not check for updates, download them or install them. To update,
+choose **Download Lite** in About and find **ReShiki Lite downloads** in the
+[latest stable release](https://github.com/Ameyanagi/ReShiki/releases/latest#reshiki-lite-downloads).
+Download the archive for your computer, a ZIP on macOS and Windows or a `.tar.gz`
+on Linux. Each system has arm64 and x64 archives. Quit Lite, extract the archive
+and replace the app on macOS or the whole folder on Windows and Linux. Older
+releases may only offer full ReShiki.
 
 ## Limits
 

@@ -58,9 +58,25 @@ impl MoleculeCanvas<'_> {
             }
         };
         // Guides move whole objects; part of a molecule keeps its bond constraints.
-        // Moving everything leaves nothing to snap to.
+        // Moving everything leaves nothing to snap to. Guides off or Option/Alt
+        // free dragging needs none of the checks below.
         if !self.tool.selects()
+            || !self.smart_guides
+            || modifiers.alt()
             || (!copies && state.scene.borrow_mut().whole_document(self.doc, ids))
+        {
+            return (delta, vec![]);
+        }
+        // A bonded atom outside any abbreviation is always part of a molecule.
+        if !copies
+            && let [id] = ids
+            && self.doc.atom(*id).is_some()
+            && !self
+                .doc
+                .abbreviations
+                .iter()
+                .any(|g| g.members.contains(id))
+            && self.doc.bonds.iter().any(|b| (b.a == *id) != (b.b == *id))
         {
             return (delta, vec![]);
         }

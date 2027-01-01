@@ -187,7 +187,10 @@ fn recompute(doc: &mut Document, index: usize, _: u32, _: &mut dyn Write) -> Res
         return Err(CliError::Failed(PATH_KEEPS_NO_ROWS.into()));
     }
     Err(CliError::Failed(
-        "this file keeps no coefficients for that orbital and xTB is not included in this build; save it with Keep full results".into(),
+        "this file keeps no coefficients for that orbital and xTB is not included in this build. \
+         If full ReShiki can show the orbital, select it there and choose Appearance → Pin to model, \
+         or place it on the drawing. Then save the .rsk"
+            .into(),
     ))
 }
 

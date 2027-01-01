@@ -17,13 +17,23 @@ if TYPE_CHECKING or __package__:
     from .molfile_display_reference import display_expectation
     from .molfile_generic_reference import generic_drawing_addition, generic_engine_extension
     from .molfile_groups_reference import cases as group_cases
-    from .molfile_import_reference import annotation_cases, native_molecules, v3_block
+    from .molfile_import_reference import (
+        annotation_cases,
+        link_node_cases,
+        native_molecules,
+        v3_block,
+    )
     from .molfile_restrictions_reference import generic_restriction
 else:
     from molfile_display_reference import display_expectation
     from molfile_generic_reference import generic_drawing_addition, generic_engine_extension
     from molfile_groups_reference import cases as group_cases
-    from molfile_import_reference import annotation_cases, native_molecules, v3_block
+    from molfile_import_reference import (
+        annotation_cases,
+        link_node_cases,
+        native_molecules,
+        v3_block,
+    )
     from molfile_restrictions_reference import generic_restriction
 
 # ReShiki keeps RDKit's legacy ring symmetrization; child processes inherit it.
@@ -82,6 +92,7 @@ if __name__ == "__main__":
     RDLogger.DisableLog("rdApp.*")
     print(json.dumps(dict(rdkit_version=rdBase.rdkitVersion)))
     annotation_cases(emit)
+    link_node_cases(emit)
     for name, mol in native_molecules():
         for v3000 in (False, True):
             emit(f"{name}/{v3000}", Chem.MolToMolBlock(mol, forceV3000=v3000))

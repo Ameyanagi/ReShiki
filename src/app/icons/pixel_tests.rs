@@ -30,6 +30,7 @@ fn family(icon: Icon) -> &'static str {
         Icon::Cleanup => "cleanup",
         Icon::Trash => "trash",
         Icon::Copy => "copy",
+        Icon::Eyedropper => "eyedropper",
         Icon::Undo => "undo",
         Icon::Redo => "redo",
         Icon::Import => "import",
@@ -66,6 +67,7 @@ fn tool_family(tool: Tool) -> &'static str {
         Tool::Select => "tool-select",
         Tool::Lasso => "tool-lasso",
         Tool::Tilt => "tool-tilt",
+        Tool::MsScissors => "tool-ms-scissors",
         Tool::StretchBond { .. } => "tool-stretch",
         Tool::Chain(_) => "tool-chain",
         Tool::Bond(_) => "tool-bond",
@@ -100,6 +102,7 @@ fn all_icons() -> Vec<(String, Icon)> {
         Icon::Cleanup,
         Icon::Trash,
         Icon::Copy,
+        Icon::Eyedropper,
         Icon::Undo,
         Icon::Redo,
         Icon::Import,
@@ -167,6 +170,7 @@ fn all_icons() -> Vec<(String, Icon)> {
         Tool::Select,
         Tool::Lasso,
         Tool::Tilt,
+        Tool::MsScissors,
         Tool::StretchBond {
             fixed: 1,
             moving: 2,
@@ -234,6 +238,7 @@ fn expected_counts() -> BTreeMap<&'static str, usize> {
         "cleanup",
         "trash",
         "copy",
+        "eyedropper",
         "undo",
         "redo",
         "import",
@@ -260,6 +265,7 @@ fn expected_counts() -> BTreeMap<&'static str, usize> {
         "tool-select",
         "tool-lasso",
         "tool-tilt",
+        "tool-ms-scissors",
         "tool-wedge",
         "tool-hash",
         "tool-wavy",
@@ -312,7 +318,7 @@ fn icon_fixtures_cover_every_variant() {
         *counts.entry(family(*icon)).or_insert(0) += 1;
     }
     assert_eq!(counts, expected_counts());
-    assert_eq!(icons.len(), 166);
+    assert_eq!(icons.len(), 169);
 }
 
 fn render(
@@ -415,7 +421,7 @@ async fn manual_icon_glyphs_match_captured_baseline() {
         "font": reshiki::style::ui_font_family(),
         "labels": labels,
         "themes": ["light", "dark"],
-        "blank": ["tool-Graphic_Path"],
+        "blank": [],
         "configs": [
             {"name": "glyph", "logical": 24, "physical": 24, "scale": 1, "inks": ["enabled", "disabled"]},
             {"name": "button", "logical": 36, "physical": 72, "scale": 2, "offset": 6, "inks": ["enabled"]},
@@ -450,10 +456,6 @@ async fn manual_icon_glyphs_match_captured_baseline() {
                 if config == "lock20" && !matches!(icon, Icon::Lock(_)) {
                     continue;
                 }
-                let expect_blank = matches!(
-                    icon,
-                    Icon::Tool(Tool::Graphic(reshiki::graphics::GraphicKind::Path))
-                );
                 for &enabled in &inks {
                     let ink = if enabled { "enabled" } else { "disabled" };
                     let glyph = Glyph(*icon, enabled);
@@ -482,7 +484,7 @@ async fn manual_icon_glyphs_match_captured_baseline() {
                     assert!(pixels == warm, "{name}: cold/warm rendering differs");
                     let (rgba, _) = pixels.as_chunks::<4>();
                     let blank = rgba.iter().all(|p| p[..] == pixels[..4]);
-                    assert_eq!(blank, expect_blank, "{name}: blank output");
+                    assert!(!blank, "{name}: blank output");
                     mismatches.extend(check_icon_pixels(
                         &dir,
                         &name,
@@ -502,4 +504,56 @@ async fn manual_icon_glyphs_match_captured_baseline() {
         mismatches.len(),
         mismatches.join("\n")
     );
+}
+
+#[tokio::test]
+#[ignore = "Batched clipped-mesh MSAA resolve regression (#1120); requires a headless wgpu backend"]
+async fn batched_wgpu_glyphs_keep_earlier_clipped_icons() {
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("wgpu"))
+            .await
+            .expect("wgpu headless renderer");
+    let (width, height, cell) = (128_u32, 48_u32, 24_u32);
+    // Single nonzero-origin layer (no with_layer) so every translated glyph
+    // shares one MSAA triangle batch and tests resolve scissor widening.
+    renderer.reset(Rectangle::new(Point::new(12., 8.), Size::new(104., 32.)));
+    let items = [
+        ("new", Icon::New, 16_u32, 12_u32),
+        ("save", Icon::Save, 52_u32, 12_u32),
+        ("copy", Icon::Copy, 88_u32, 12_u32),
+    ];
+    for (_, icon, x, y) in items {
+        let geometries = <Glyph as Program<()>>::draw(
+            &Glyph(icon, true),
+            &(),
+            &renderer,
+            &Theme::Light,
+            Rectangle::with_size(Size::new(cell as f32, cell as f32)),
+            mouse::Cursor::Unavailable,
+        );
+        renderer.with_translation(Vector::new(x as f32, y as f32), |renderer| {
+            for geometry in geometries {
+                renderer.draw_geometry(geometry);
+            }
+        });
+    }
+    let pixels = Headless::screenshot(&mut renderer, Size::new(width, height), 1., Color::WHITE);
+    let (rgba, _) = pixels.as_chunks::<4>();
+    for (name, _, x0, y0) in items {
+        let mut ink = 0_usize;
+        for y in y0..y0 + cell {
+            for x in x0..x0 + cell {
+                let idx = (y * width + x) as usize;
+                if let Some(&[r, g, b, _]) = rgba.get(idx)
+                    && (r < 220 || g < 220 || b < 220)
+                {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(
+            ink >= 20,
+            "{name} cell at ({x0}, {y0}) lost ink in batched wgpu frame: only {ink} non-white pixels"
+        );
+    }
 }

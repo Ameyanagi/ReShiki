@@ -32,12 +32,39 @@ impl<T: 'static> Operation<T> for ReleaseFocus {
     }
 }
 
+fn status(enabled: bool) -> &'static str {
+    if enabled {
+        "Keyboard drawing on"
+    } else {
+        "Keyboard drawing off"
+    }
+}
+
 impl App {
     pub(super) fn keyboard_drawing_active(&self) -> bool {
         self.selected_model_view().is_none()
             && self.tab.keyboard_drawing.active()
             && self.tool.selects()
             && !self.keyboard_drawing_blocked()
+    }
+
+    /// A caption click has a blank drawing target. Keep the point for input and
+    /// snapping, but don't paint the crosshair over the selected text. On a
+    /// phone a tap on empty paper leaves no crosshair until a key uses the point.
+    pub(super) fn keyboard_marker_visible(&self) -> bool {
+        let drawing = &self.tab.keyboard_drawing;
+        let blank = matches!(drawing.target(), Target::Blank(_));
+        if !drawing.shown() || (blank && drawing.pointed() && self.phone_layout()) {
+            return false;
+        }
+        let (Target::Blank(point), [id]) = (drawing.target(), self.tab.selected.as_slice()) else {
+            return true;
+        };
+        !self
+            .display_document()
+            .annotations
+            .iter()
+            .any(|caption| caption.id == *id && caption.contains(point))
     }
 
     /// All tool setters pass through update_front, including palette actions
@@ -152,8 +179,10 @@ impl App {
         self.help_open
             || self.settings.open
             || self.qc_export.is_some()
+            || self.numbering_open()
             || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
+            || self.phone.sheet.is_some()
             || self.commands.open
             || self.updates.open
             || self.github_dialog()
@@ -166,13 +195,24 @@ impl App {
             || self.tab.busy
     }
 
+    /// The choice belongs to the window; targets and marks to each drawing.
+    fn set_keyboard_drawing(&mut self, enabled: bool) {
+        for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
+            tab.keyboard_drawing.set_enabled(enabled);
+            // The parked message of another tab must not contradict the choice.
+            if tab.status == status(!enabled) {
+                tab.status = status(enabled).into();
+            }
+        }
+        self.status = status(enabled).into();
+        self.error = false;
+    }
+
     pub(super) fn keyboard_drawing_action(&mut self, action: Action) -> Task<Message> {
         if matches!(action, Action::Leave)
             || matches!(action, Action::Toggle) && self.tab.keyboard_drawing.enabled()
         {
-            self.tab.keyboard_drawing.leave();
-            self.status = "Keyboard drawing off".into();
-            self.error = false;
+            self.set_keyboard_drawing(false);
             return Task::none();
         }
         if self.keyboard_drawing_blocked() {
@@ -196,14 +236,13 @@ impl App {
                 self.assistant.menu = None;
                 self.context_menu = None;
                 self.close_style_menu();
+                self.set_keyboard_drawing(true);
                 self.tab.keyboard_drawing.enter(
                     &self.tab.doc,
                     &self.tab.selected,
                     self.tab.camera.center,
                     self.tab.file_epoch,
                 );
-                self.status = "Keyboard drawing on".into();
-                self.error = false;
                 return iced::advanced::widget::operate(ReleaseFocus);
             }
             Action::Navigate(direction, same_kind) if self.keyboard_drawing_active() => {
@@ -255,7 +294,14 @@ impl App {
                         if coordinate {
                             reshiki::joining::coordinate_atoms(&self.tab.doc, a, b).map(|outcome| {
                                 let status = super::joining::coordination_status(&outcome, true);
-                                (outcome.into_document(&self.tab.doc), status)
+                                let mut doc = outcome.into_document(&self.tab.doc);
+                                if self.appearance.dative_arrows {
+                                    reshiki::joining::show_new_contacts_as_arrows(
+                                        &self.tab.doc,
+                                        &mut doc,
+                                    );
+                                }
+                                (doc, status)
                             })
                         } else {
                             connect_atoms(&self.tab.doc, a, b)

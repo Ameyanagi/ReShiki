@@ -14,8 +14,11 @@ unchanged upstream license. XML files originate in
 in `opsin-inchi/src/test/resources/uk/ac/cam/ch/wwmm/opsin/`.
 
 [provenance.json](provenance.json) records every retained file's location,
-purpose, original nazuchem path, byte length and SHA256. Each copy was checked
-against both the former local crate and the pinned external dependency.
+purpose, original nazuchem path, byte length and SHA256. When updating nazuchem,
+compare each copy with the file at its recorded source path in the new revision.
+Refresh the [catalog manifest](../../../src/naming/catalog/provenance.json)
+with the new XML hashes and the parser's `RESOURCE_FINGERPRINT`. The fingerprint
+covers all parser resources, including files outside this repository.
 The `opsin_provenance_pins_every_retained_file` test checks the byte length and
 SHA256 of every manifest entry, including the runtime XML, catalog XML fixtures,
 phane fixtures and license text.

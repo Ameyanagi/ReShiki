@@ -1,14 +1,20 @@
 //! Stream the shared xTB job's progress to the Calculate card.
 
 use super::state::Failure;
+#[cfg(not(target_arch = "wasm32"))]
 use iced::futures::{Stream, channel::mpsc};
+#[cfg(not(target_arch = "wasm32"))]
 use reshiki_xtb_jobs::run as driver;
-pub(super) use reshiki_xtb_jobs::run::optimizer_provenance;
-pub(crate) use reshiki_xtb_jobs::run::{Job, Report};
+pub(crate) use reshiki_xtb_jobs::run::Report;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use reshiki_xtb_jobs::run::{Job, optimizer_provenance};
 #[cfg(test)]
 pub(crate) use reshiki_xtb_jobs::run::{example_computed, example_engine};
+#[cfg(not(target_arch = "wasm32"))]
 use reshiki_xtb_worker::client::Cancel;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Event {
@@ -28,6 +34,7 @@ pub(crate) enum Event {
 }
 
 /// Start `job` on a new thread. The stream ends after `Event::Done`.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn start(job: Job, cancel: Cancel) -> impl Stream<Item = Event> + Send + 'static {
     let (tx, rx) = mpsc::unbounded();
     let ticks = tx.clone();

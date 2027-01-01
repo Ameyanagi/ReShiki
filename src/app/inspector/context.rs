@@ -68,15 +68,16 @@ impl App {
             .atoms
             .iter()
             .any(|atom| selected.contains(&atom.id))
-            && (reshiki::reactions::whole_molecules(
-                &self.tab.doc,
-                &self
-                    .tab
-                    .doc
-                    .expand_abbreviation_selection(&self.tab.selected)
-                    .into_iter()
-                    .collect(),
-            ) || has_model
+            && (has_model
+                || reshiki::reactions::whole_molecules(
+                    &self.tab.doc,
+                    &self
+                        .tab
+                        .doc
+                        .expand_abbreviation_selection(&self.tab.selected)
+                        .into_iter()
+                        .collect(),
+                )
                 || self.requested_molecular_properties())
     }
 
@@ -98,15 +99,8 @@ impl App {
                         .selected
                         .iter()
                         .all(|id| target.selection.contains(id))
-                    && if self.tab.selected.is_empty() {
-                        target.atoms.len() == self.tab.doc.atoms.len()
-                            && self
-                                .tab
-                                .doc
-                                .atoms
-                                .iter()
-                                .all(|atom| target.atoms.contains(&atom.id))
-                    } else {
+                    && {
+                        // Without a selection, the drawing less its illustrations.
                         let atoms = self.property_request_key().atoms;
                         target.atoms.len() == atoms.len()
                             && atoms.iter().all(|id| target.atoms.contains(id))
@@ -118,10 +112,16 @@ impl App {
         &self,
         selected: Option<&HashSet<u64>>,
     ) -> Option<Element<'_, Message>> {
-        let count = reshiki::canvas_theme::label_contrast_issues(&self.tab.doc)
-            .into_iter()
-            .filter(|id| selected.is_none_or(|selected| selected.contains(id)))
-            .count();
+        let issues = || reshiki::canvas_theme::label_contrast_issues(&self.tab.doc);
+        let count = |ids: &[u64]| {
+            ids.iter()
+                .filter(|id| selected.is_none_or(|selected| selected.contains(id)))
+                .count()
+        };
+        let count = match self.tab.view_selection.borrow().as_ref() {
+            Some(view) => count(view.contrast.get_or_init(issues)),
+            None => count(&issues()),
+        };
         (count > 0).then(|| {
             hover_hint(
                 text(if count == 1 {
@@ -144,6 +144,7 @@ impl App {
         }
         let mut body = column![
             text("Nothing selected").size(14),
+            self.ms_fragment_controls(),
             super::super::workspace::section("Drawing"),
             self.inspector_section_lazy(
                 Section::Chemistry,
@@ -238,6 +239,7 @@ impl App {
             Tool::Equipment => "Next equipment",
             Tool::Icons => "Next icon",
             Tool::Tilt => "Tilt",
+            Tool::MsScissors => "MS Scissors",
             Tool::StretchBond { .. } => "Stretch bond",
             Tool::EditPoints => "Edit points",
             Tool::Erase => "Erase",
@@ -249,6 +251,11 @@ impl App {
             body = body.push(card(container(column(options).spacing(8)).padding(12)));
         }
         match self.tool {
+            Tool::MsScissors => {
+                if let Some(results) = self.ms_fragment_controls() {
+                    body = body.push(results);
+                }
+            }
             Tool::Graphic(reshiki::graphics::GraphicKind::Table) => {
                 if let Some(table) = self.table_card() {
                     body = body.push(card(container(table).padding(12)));

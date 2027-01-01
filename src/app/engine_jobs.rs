@@ -3,6 +3,7 @@ use super::{App, Job, Message, export_file, input_request};
 use crate::canvas::Tool;
 use iced::{Subscription, Task};
 use reshiki::{
+    chemistry::document::DrawingOptions,
     document::{Document, Point},
     editing,
     engine::{Analysis, ChemistryEngine, Request, Response},
@@ -50,14 +51,32 @@ pub(super) struct Pending {
     started: iced::time::Instant,
     _handle: iced::task::Handle,
 }
+#[cfg(test)]
+impl Pending {
+    pub(super) fn kind(&self) -> &Job {
+        &self.kind
+    }
+
+    pub(super) fn key(&self) -> Key {
+        self.key
+    }
+}
 
 impl App {
+    /// How new structures are drawn: this drawing's style and the app's setting.
+    pub(super) fn drawing_options(&self) -> DrawingOptions {
+        DrawingOptions {
+            dative_arrows: self.appearance.dative_arrows,
+            ..(&self.tab.doc.drawing_style).into()
+        }
+    }
+
     pub(super) fn run(&mut self, mut request: Request, kind: Job) -> Task<Message> {
         if self.tab.busy {
             return Task::none();
         }
         if request.operation == "import" {
-            request.drawing_options = Some((&self.tab.doc.drawing_style).into());
+            request.drawing_options = Some(self.drawing_options());
         }
         let engine = self.engine.clone();
         let aromatic_selection = matches!(kind, Job::AromaticDisplay);
@@ -304,7 +323,7 @@ impl App {
             return Task::none();
         }
         match kind {
-            Job::Clean(_) => self.cleanup_ready(response),
+            Job::Clean(job) => self.cleanup_ready(job.options.layout, response),
             Job::Projection(name) => self.projection_ready(name, response),
             Job::Insert => {
                 return self.structure_inserted(response, InsertPlacement::BesideDrawing);
@@ -338,7 +357,7 @@ impl App {
     }
     /// The cleaned drawing replaces the original as one Undo step; Undo and
     /// Redo compare the two.
-    fn cleanup_ready(&mut self, response: Response) {
+    fn cleanup_ready(&mut self, layout: reshiki::cleanup::Layout, response: Response) {
         let Some(document) = response.document else {
             return;
         };
@@ -351,8 +370,15 @@ impl App {
         self.changed(before);
         if !self.error {
             self.tab.analysis = whole_analysis(&self.tab.doc, response.analysis);
+            // A forced engine is named as the choice, not as what laid
+            // the drawing out: pinned atoms may still warn of Native.
+            let forced = match layout {
+                reshiki::cleanup::Layout::Automatic => "",
+                reshiki::cleanup::Layout::Native => " · Native selected",
+                reshiki::cleanup::Layout::CoordGen => " · CoordGen selected",
+            };
             self.status = format!(
-                "Cleaned up · {} undoes",
+                "Cleaned up{forced} · {} undoes",
                 super::shortcuts::keys(iced::keyboard::Modifiers::COMMAND, "Z")
             );
             for warning in &response.warnings {
@@ -402,6 +428,9 @@ impl App {
     ) {
         if placement == InsertPlacement::ViewCenter {
             self.tab.selected = selected;
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             self.adopt_changed_document(before);
             return;
         }
@@ -430,6 +459,9 @@ impl App {
                 )
             });
         self.tab.selected = selected;
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         if !self.adopt_changed_document(before) {
             return;
         }
@@ -515,6 +547,9 @@ impl App {
                 .tab
                 .doc
                 .expand_abbreviation_selection(&self.tab.selected);
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             self.changed(before);
             self.tab.analysis = whole_analysis(&self.tab.doc, response.analysis);
             self.tool = Tool::Select;
@@ -583,6 +618,9 @@ impl App {
             self.tab.labels_dirty = false;
             self.tab.chemistry_notice = None;
             self.tab.selected.clear();
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             if matches!(kind, Job::Import | Job::ImportFile(_)) {
                 self.fit();
             }

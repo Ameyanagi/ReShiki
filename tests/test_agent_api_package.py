@@ -354,16 +354,16 @@ class PackagedAgentApiTests(unittest.TestCase):
             (ROOT / "tests/fixtures/agent-contract/ops-catalog.json").read_text(encoding="utf-8")
         )
         names = tuple(tool["name"] for tool in catalog)
-        self.assertEqual(names[-1], "calculate")
-        self.assertEqual(BASE_TOOLS, names[:-1])
+        self.assertEqual(names[-3:], ("calculate", "calculate_scheme", "path_orbitals"))
+        self.assertEqual(BASE_TOOLS, names[:-3])
         self.assertEqual(TOOLS, names)
 
-    def test_packaged_catalog_requires_the_ordered_base_and_optional_calculate_last(self):
+    def test_packaged_catalog_requires_the_ordered_base_and_all_or_no_xtb_tools(self):
         catalog = json.loads(
             (ROOT / "tests/fixtures/agent-contract/ops-catalog.json").read_text(encoding="utf-8")
         )
         full = tuple(tool["name"] for tool in catalog)
-        base = full[:-1]
+        base = full[:-3]
 
         def check(names):
             client = types.SimpleNamespace(
@@ -381,6 +381,9 @@ class PackagedAgentApiTests(unittest.TestCase):
             (*base, "unexpected"),
             (*base, base[-1]),
             ("calculate", *base),
+            full[:-2],
+            full[:-1],
+            (*base, "calculate", "path_orbitals", "calculate_scheme"),
             (*full, "calculate"),
             (*full, "unexpected"),
         ):

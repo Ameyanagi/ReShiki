@@ -233,3 +233,123 @@ fn custom_theme_reaches_figures_editable_exchange_and_transparent_clipboard() {
         ));
     }
 }
+
+#[test]
+fn exact_swatches_are_per_canvas_and_survive_native_theme_and_exchange_round_trips() {
+    use CanvasTheme::{Dark, Light};
+    use reshiki::palette::{Color, Hue, Palette, Row};
+    let mut doc = reshiki::rings::Preset::Benzene.document(42., false);
+    let plain_version = doc.file_version();
+    let mut file = ThemeFile::capture(&doc);
+    let normal = file.clone();
+    let linked = Color::Palette(Hue::Teal, Row::Strong);
+    let tint = Color::Palette(Hue::Teal, Row::Tint);
+    let fixed = Color::Custom([32, 80, 145]);
+    doc.bonds[0].color = linked;
+    doc.bonds[1].color = fixed;
+    let ids = doc.all_ids();
+    reshiki::ring_fills::apply(&mut doc, &ids, Some(tint));
+    let light = [17, 101, 88];
+    let dark = [95, 221, 189];
+    file.set_swatch(Light, Hue::Teal, Row::Strong, Some(light));
+    file.set_swatch(Dark, Hue::Teal, Row::Strong, Some(dark));
+    let shade = ColorValue::Oklch {
+        oklch: [0.86, 0.09, 183.],
+    };
+    file.light.tint.insert(Hue::Teal, shade.clone());
+    let bytes = theme_files::to_bytes(&file).unwrap();
+    let loaded = theme_files::from_bytes(&bytes).unwrap();
+    assert_eq!(loaded, file);
+    loaded.apply(&mut doc).unwrap();
+    assert_eq!(doc.file_version(), reshiki::document::CUSTOM_SWATCHES);
+    let mut doc = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    for (mode, expected) in [(Light, light), (Dark, dark)] {
+        doc.canvas_theme = mode;
+        let colors = Palette::of(&doc);
+        assert_eq!(colors.rgb(linked), expected);
+        assert_eq!(colors.rgb(fixed), [32, 80, 145]);
+        let base = normal.swatches(mode);
+        assert_eq!(
+            colors.rgb(tint),
+            if mode == Light {
+                shade.rgb()
+            } else {
+                base.rgb(tint)
+            }
+        );
+        for hue in Hue::ALL.into_iter().filter(|&h| h != Hue::Teal) {
+            for row in [Row::Strong, Row::Tint] {
+                assert_eq!(colors.swatch(hue, row), base.swatch(hue, row));
+            }
+        }
+        let exchanged = canvas_theme::resolved_exchange_document(&doc);
+        assert_eq!(exchanged.bonds[0].color, Color::Custom(expected));
+        assert_eq!(exchanged.bonds[1].color, fixed);
+        assert_eq!(
+            exchanged.ring_fills[0].color,
+            Color::Custom(colors.rgb(tint))
+        );
+    }
+    file.set_swatch(Light, Hue::Teal, Row::Strong, None);
+    file.set_swatch(Dark, Hue::Teal, Row::Strong, None);
+    file.set_swatch(Light, Hue::Teal, Row::Tint, None);
+    assert_eq!(file, normal);
+    assert!(
+        serde_json::to_value(&file).unwrap()["light"]
+            .get("strong")
+            .is_none()
+    );
+    file.apply(&mut doc).unwrap();
+    assert!(doc.file_version() < reshiki::document::CUSTOM_SWATCHES);
+    assert!(plain_version < reshiki::document::CUSTOM_SWATCHES);
+}
+
+#[test]
+fn orbital_lobes_follow_only_their_own_inherited_swatches() {
+    use reshiki::palette::{Hue, Row};
+    for base in ColorTheme::ALL {
+        let mut theme = ThemeFile::capture(&Document {
+            color_theme: base,
+            ..Default::default()
+        });
+        for mode in CanvasTheme::ALL {
+            let initial = base.orbital_phases(mode);
+            theme.set_swatch(mode, Hue::Teal, Row::Strong, Some([10, 20, 30]));
+            assert_eq!(theme.orbital_phases(mode), initial);
+            let mut expected = initial;
+            for (i, hue) in [Hue::Blue, Hue::Orange].into_iter().enumerate() {
+                let rgb = [38, 78, 154 + i as u8];
+                theme.set_swatch(mode, hue, Row::Strong, Some(rgb));
+                if matches!(base, ColorTheme::Presentation | ColorTheme::Pastel) {
+                    expected[i] = rgb;
+                }
+                assert_eq!(theme.orbital_phases(mode), expected);
+            }
+            theme.palette_mut(mode).orbital_phases = Some(initial.map(ColorValue::Rgb));
+            assert_eq!(theme.orbital_phases(mode), initial);
+        }
+    }
+}
+
+#[test]
+fn importing_invalid_swatches_cannot_change_an_existing_drawing() {
+    use reshiki::palette::{Hue, Row};
+    let mut doc = Document::default();
+    let before = doc.clone();
+    let mut file = ThemeFile::capture(&doc);
+    for mode in CanvasTheme::ALL {
+        file.set_swatch(mode, Hue::Blue, Row::Tint, Some(mode.color([0; 3])));
+        assert!(file.clone().apply(&mut doc).unwrap_err().contains("5:1"));
+        assert_eq!(doc, before);
+        file.set_swatch(mode, Hue::Blue, Row::Tint, None);
+    }
+    for bad in [
+        serde_json::json!({"turquoise":[2,3,4]}),
+        serde_json::json!({"blue":[256,0,1]}),
+        serde_json::json!({"teal":{"oklch":[0.5,-0.1,200]}}),
+    ] {
+        let mut json = serde_json::to_value(&file).unwrap();
+        json["dark"]["strong"] = bad;
+        assert!(theme_files::from_bytes(&serde_json::to_vec(&json).unwrap()).is_err());
+    }
+}

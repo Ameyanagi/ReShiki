@@ -5,10 +5,10 @@
 //! changes in one place. Contextual keys come from the same tables the
 //! drawing uses (`reshiki::hotkeys`), and their previews run those edits.
 use super::super::{
-    Message, command_palette, optimization, printing, settings_page,
+    Message, command_palette, printing, settings_page,
     shortcuts::{self, TabKey, keys, tab_keys},
-    xtb,
 };
+use crate::branding::LITE;
 use iced::keyboard::Modifiers;
 use reshiki::{arrows::Preset as ArrowPreset, editing::Transform};
 
@@ -111,7 +111,7 @@ pub(super) fn studio_entries() -> Vec<Entry> {
         entry(
             "Esc",
             "Clear selection",
-            "Dismiss a tool overlay or clear the selection. Press again to return to Rotate / Select.",
+            "Cancel a move or paste, dismiss a tool overlay or clear the selection. Press again to return to Rotate / Select.",
             Studio,
             &["escape", "cancel"],
         ),
@@ -121,6 +121,20 @@ pub(super) fn studio_entries() -> Vec<Entry> {
             "Select all atoms",
             Studio,
             &["everything"],
+        ),
+        entry(
+            label(Message::Copy(false)),
+            "Copy atoms",
+            "Copy selected atoms or the entire structure for pasting in Studio",
+            Studio,
+            &["clipboard", "cluster"],
+        ),
+        entry(
+            format!("{} / {}", label(Message::Paste), keys(command | Modifiers::ALT, "P")),
+            "Paste atoms",
+            "Paste atoms copied from a Studio tab",
+            Studio,
+            &["clipboard", "cluster"],
         ),
         entry(
             format!("{} / Backspace", label(Message::Delete)),
@@ -588,16 +602,19 @@ pub(crate) fn entries() -> Vec<Entry> {
             Selection,
             &["tidy", "scheme", "align", "arrow"],
         ),
+        #[cfg(not(feature = "desktop-lite"))]
         entry(
-            label(Message::Optimization(optimization::Action::Begin)),
-            if xtb::available() {
-                "Force-field 3D projection (MMFF94s)…"
+            label(Message::Optimization(
+                super::super::optimization::Action::Begin,
+            )),
+            if super::super::xtb::can_calculate() {
+                "Force-field 3D model (MMFF94s)…"
             } else {
-                "Optimize 3D projection…"
+                "3D optimize…"
             },
             "Generate an optimized 3D conformer and preview it before Apply",
             Selection,
-            if xtb::available() {
+            if super::super::xtb::can_calculate() {
                 &["conformer", "mmff", "uff", "geometry", "3d optimize"]
             } else {
                 &["conformer", "mmff", "uff", "geometry"]
@@ -629,37 +646,40 @@ pub(crate) fn entries() -> Vec<Entry> {
             &["inspect", "info"],
         ),
     ];
-    list.push(entry(
-        if xtb::available() {
-            xtb::rerun_keys()
-        } else {
-            "Calculation engine required".into()
-        },
-        "Run current setup",
-        if xtb::available() {
-            "Calculate the selected molecule with the current calculation settings"
-        } else {
-            "Available in desktop builds with a calculation engine"
-        },
-        Selection,
-        &["rerun", "repeat", "calculate", "calculation", "xtb"],
-    ));
-    list.extend([
-        entry(
-            "Cube / Edit in 3D",
-            "Edit selection in 3D Studio",
-            "Open the selected molecule or model in a linked Studio tab",
+    if !LITE {
+        use super::super::xtb;
+        list.push(entry(
+            if xtb::can_calculate() {
+                xtb::rerun_keys()
+            } else {
+                "Calculation engine required".into()
+            },
+            "Run current setup",
+            if xtb::can_calculate() {
+                "Calculate the selected molecule with the current calculation settings"
+            } else {
+                "Enable a calculation engine to run the selected molecule"
+            },
             Selection,
-            &["model", "structure"],
-        ),
-        entry(
-            "Cube / Command palette",
-            "New blank Studio",
-            "Open an empty 3D Studio tab",
-            Anywhere,
-            &["3d", "crystal"],
-        ),
-    ]);
+            &["rerun", "repeat", "calculate", "calculation", "xtb"],
+        ));
+        list.extend([
+            entry(
+                "Right-click → Edit in 3D",
+                "Edit selection in 3D Studio",
+                "Open the selected molecule or model in a linked Studio tab",
+                Selection,
+                &["model", "structure"],
+            ),
+            entry(
+                "Command palette",
+                "New blank Studio",
+                "Open an empty 3D Studio tab",
+                Anywhere,
+                &["3d", "crystal"],
+            ),
+        ]);
+    }
     list.extend(atom_entries());
     // Keep Shift+P and P searches on Phenyl, whose shorter chord comes first.
     list.push(entry(
@@ -758,6 +778,24 @@ pub(crate) fn entries() -> Vec<Entry> {
             &["mass", "MW", "rounding", "decimals", "inspector"],
         ),
         entry(
+            "Right-click a molecule → Isotope envelope",
+            "Isotope envelope",
+            "Right-click a molecule and choose Isotope envelope, or press : and search for mass spec. As drawn shows mass in Da. Choose an ion such as [M+H]⁺ or [M+NH₄]⁺ to see its m/z and isotope pattern. Hover over a peak for its value and relative abundance. Copy peaks copies the list as tab-separated text. Choose Table, Spectrum or Both and use Insert below to keep an editable copy on the canvas. Source lets you choose a fragment from your last cut.",
+            Anywhere,
+            &["isotopic distribution", "mass spec", "mass spectrum", "exact mass", "adduct", "m/z", "abundance", "insert peak table"],
+        ),
+        entry(
+            if LITE {
+                "Search → MS Scissors"
+            } else {
+                "Left toolbar → MS Scissors"
+            },
+            "MS Scissors",
+            "Drag the red dotted line across bonds to see each fragment’s formula, exact radical mass and isotope pattern. Shift-drag adds another cut. Match the colors and numbers to the cards. Choose an ion to see its m/z alongside each radical mass. Label peaks ≥ sets the minimum relative abundance for labels. Hover for precise masses. Click empty space to clear. After Done or Esc, open Isotope envelope to insert the last fragments below the molecule.",
+            Anywhere,
+            &["mass spec", "mass spectrometry", "radical", "fragment", "isotope envelope"],
+        ),
+        entry(
             "Right-click → Show formula & masses below",
             "Formula and masses below a molecule",
             "Formula, Mol. Wt. and Exact Mass under the molecule; set each mass's decimal places beside its pin in Properties",
@@ -780,10 +818,6 @@ pub(crate) fn entries() -> Vec<Entry> {
             &["magnify", "pan", "scroll"],
         ),
     ]);
-    if cfg!(target_arch = "wasm32") {
-        // The browser has no print dialog to show.
-        list.retain(|entry| entry.name != "Print");
-    }
     list
 }
 

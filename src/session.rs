@@ -152,6 +152,14 @@ pub(crate) struct Arguments {
     pub(crate) data_warning: Option<String>,
     pub(crate) shortcut_examples: bool,
     pub(crate) office_host: Option<Host>,
+    /// Show drawings without letting the user change them, for a web page.
+    pub(crate) read_only: bool,
+    /// Whether the page hosting the editor asked for a dark interface, in
+    /// place of the user's Appearance setting.
+    pub(crate) host_dark: Option<bool>,
+    /// The browser runs on a phone, which gets its own layout; see
+    /// app/phone.rs.
+    pub(crate) phone: bool,
 }
 
 impl Arguments {
@@ -175,23 +183,37 @@ impl Arguments {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_flag(arg: &std::ffi::OsStr) -> bool {
+    arg.as_encoded_bytes().starts_with(b"-")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Arguments {
     let mut args = args.into_iter();
     let mut parsed = Arguments::default();
     while let Some(arg) = args.next() {
+        if arg == "--" {
+            parsed
+                .paths
+                .extend(args.filter(|path| !path.is_empty()).map(PathBuf::from));
+            break;
+        }
         if arg == "--open" {
             if let Some(path) = args.next() {
                 parsed.paths.push(path.into());
             }
+        } else if arg == "--desktop-private" {
+            let _ = args.next();
         } else if arg == "--shortcut-examples" {
             parsed.shortcut_examples = true;
-        }
-        if arg == "--office-edit" {
+        } else if arg == "--office-edit" {
             parsed.office_host = Some(Host::Office);
         } else if arg == "--libreoffice-edit" {
             parsed.office_host = Some(Host::LibreOffice);
         } else if arg == "--office-addin-edit" {
             parsed.office_host = Some(Host::Microsoft365);
+        } else if !arg.is_empty() && !is_flag(&arg) {
+            parsed.paths.push(arg.into());
         }
     }
     parsed

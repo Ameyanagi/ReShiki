@@ -1,7 +1,7 @@
 //! Matched real renderer fixtures for molecular Properties continuity.
 use super::*;
 use crate::app::inspector::{Action, Section};
-use reshiki::engine::{ChemistryEngine, Request};
+use reshiki::engine::{ChemistryEngine, PropertyAnalysis, Request};
 
 async fn imported(smiles: &str) -> App {
     let (mut app, _) = App::new();
@@ -24,14 +24,20 @@ async fn imported(smiles: &str) -> App {
 async fn properties(app: &mut App) {
     let key = app.property_request_key();
     let _ = app.inspector_action(Action::RefreshProperties);
-    let result = app
+    let action = match app
         .engine
-        .execute(Request::molecule("analyze", app.property_document(&key)))
+        .analyze_properties(app.property_document(&key))
         .await
-        .unwrap()
-        .analysis
-        .unwrap();
-    let _ = app.inspector_action(Action::PropertiesCalculated(key, Box::new(Ok(result))));
+    {
+        Ok(PropertyAnalysis::Complete(analysis)) => {
+            Action::PropertiesCalculated(key, Box::new(Ok(analysis)))
+        }
+        Ok(PropertyAnalysis::Drawn(drawn)) => {
+            Action::DrawnPropertiesCalculated(key, Box::new(drawn))
+        }
+        Err(error) => Action::PropertiesCalculated(key, Box::new(Err(error))),
+    };
+    let _ = app.inspector_action(action);
 }
 
 #[tokio::test]
@@ -147,5 +153,34 @@ async fn manual_property_continuity_snapshots() {
         size,
         &directory.join("replacement-tab.png"),
     );
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.appearance.mode = crate::appearance::Mode::Light;
+    let central = app.tab.doc.add_atom("C", Default::default());
+    for i in 0..5 {
+        let angle = std::f32::consts::TAU * i as f32 / 5.;
+        let id = app.tab.doc.add_atom(
+            "F",
+            reshiki::document::Point::new(angle.cos() * 42., angle.sin() * 42.),
+        );
+        app.tab.doc.add_bond(central, id, 1, "plain");
+    }
+    app.tab.saved = app.tab.doc.clone();
+    properties(&mut app).await;
+    for expanded in [true, false] {
+        let _ = app.update(Message::InspectorAction(Action::Section(
+            Section::Molecule,
+            expanded,
+        )));
+        snapshot(
+            &mut app,
+            &mut renderer,
+            size,
+            &directory.join(format!(
+                "drawn-only-{}.png",
+                if expanded { "expanded" } else { "collapsed" }
+            )),
+        );
+    }
     eprintln!("Properties evidence: {}", directory.display());
 }

@@ -61,12 +61,10 @@ pub(in crate::app) mod wh;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use job::Event;
 
-/// After new coordinates from a calculation at `settings` are committed to
-/// `atoms`: each encounter complex they moved holds that level's geometry
-/// now. Every coordinate commit calls this. Coordinates no stored result
-/// made (`None`), such as a complex's placement, have no known level: the
-/// complex forgets its route, so no search reuses it, but its reactants
-/// still get models of their own.
+/// Record the calculation level of an encounter complex after applying
+/// coordinates from the worker or the results palette. For a placement
+/// without a stored result, forget the route but retain the reactants.
+/// Studio geometry edits also call `EncounterComplex::forget_route`.
 pub(super) fn retag(
     doc: &mut Document,
     atoms: &[Option<u64>],
@@ -85,11 +83,7 @@ pub(super) fn retag(
                 complex.method = level.method;
                 complex.solvent = level.solvent.map(str::to_owned);
             }
-            (None, Some(complex)) => {
-                complex.form.clear();
-                complex.break_.clear();
-                complex.hydrogen_moves.clear();
-            }
+            (None, Some(complex)) => complex.forget_route(),
             (_, None) => {}
         }
     }
@@ -474,13 +468,17 @@ impl App {
         reshiki::qcdata::TransitionStateMapping,
     )> {
         let doc = &self.tab.doc;
-        let plan = review::current_plan(doc, arrow).ok()?;
-        let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
-        let label = self.xtb_reaction_label(arrow);
+        let step = reshiki::reactions::Previews::new(doc).resolve(arrow).ok()?;
+        if step.transition_state.is_none() {
+            reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
+        }
+        let reaction = step.reaction;
+        let plan = review::current_plan(doc, reaction.arrow).ok()?;
+        let label = self.xtb_reaction_label(reaction.arrow);
         Some((
             arrow::context(
                 doc,
-                reaction,
+                &reaction,
                 &plan,
                 label.stored_title(),
                 label.first_reactant(),
@@ -541,7 +539,10 @@ pub(super) fn matching_plans<'a>(
 ) -> impl Iterator<Item = (u64, TsPlan)> + 'a {
     let anchor = atoms.iter().flatten().next();
     let count = atoms.iter().flatten().count();
-    doc.reactions
+    let previews =
+        review::has_transition_state_bracket(doc).then(|| reshiki::reactions::Previews::new(doc));
+    let recorded = doc
+        .reactions
         .iter()
         .filter(move |reaction| {
             anchor.is_some_and(|id| {
@@ -552,11 +553,33 @@ pub(super) fn matching_plans<'a>(
                     .any(|participant| participant.atoms.contains(id))
             })
         })
-        .filter_map(move |reaction| {
-            let plan = review::current_plan(doc, reaction.arrow).ok()?;
+        .map(|reaction| (reaction.arrow, true));
+    // A bracketed step can be mapped without saving either half's roles.
+    // Ordinary inferred arrows still need explicitly accepted roles.
+    let drawn = if previews.is_some() {
+        doc.arrows.as_slice()
+    } else {
+        &[]
+    };
+    let mut seen = Vec::new();
+    recorded
+        .chain(drawn.iter().map(|arrow| (arrow.id, false)))
+        .filter_map(move |(id, recorded)| {
+            let arrow = match previews.as_ref().and_then(|p| p.resolve(id).ok()) {
+                Some(step) if step.transition_state.is_some() => step.reaction.arrow,
+                _ if recorded => id,
+                _ => return None,
+            };
+            if seen.contains(&arrow) {
+                return None;
+            }
+            let plan = review::current_plan(doc, arrow).ok()?;
             (plan.start_atoms.len() == count
                 && plan.start_atoms.iter().all(|id| atoms.contains(&Some(*id))))
-            .then_some((reaction.arrow, plan))
+            .then(|| {
+                seen.push(arrow);
+                (arrow, plan)
+            })
         })
 }
 
@@ -712,9 +735,11 @@ impl App {
             Action::Walsh(action) => self.xtb_walsh_action(action),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::Scan(action) => self.xtb_scan_action(action),
-            Action::Calculate(arrow) => self
-                .xtb_calculate_referenced_reaction(arrow)
-                .unwrap_or_else(|| self.xtb_calculate_reaction(arrow)),
+            Action::Calculate(arrow) => {
+                let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
+                self.xtb_calculate_referenced_reaction(arrow)
+                    .unwrap_or_else(|| self.xtb_calculate_reaction(arrow))
+            }
             Action::MarkRestingState(marked) => {
                 if let Some(atoms) =
                     reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
@@ -894,6 +919,7 @@ impl App {
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         // g-xTB refinement keeps its source search's solvent. A 2→2 search
         // runs at the level its species were accepted at, even if the
         // drawing's level changed while they ran. Other runs use the
@@ -992,7 +1018,7 @@ impl App {
             keep_full: false,
             start: None,
             search: None,
-            reaction: Some(arrow),
+            reaction: Some(frozen.arrow),
             ts: Some(Request {
                 method: search.level.method,
                 solvent: search.level.solvent,

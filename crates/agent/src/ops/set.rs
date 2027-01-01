@@ -17,9 +17,11 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+mod mechanism;
 
 const MAX_TARGETS: usize = 200;
 
+const ORDERS: &[u8] = &[1, 2, 3, 7];
 const STYLES: &[&str] = &[
     "plain",
     "wedge",
@@ -45,6 +47,8 @@ pub(super) fn schema() -> Value {
 
 pub(super) fn target_schema() -> Value {
     let id = object_id_schema();
+    let side = json!({"$ref":"#/$defs/side"});
+    let anchor = json!({"$ref":"#/$defs/anchor"});
     json!({
         "anyOf": [
             {
@@ -53,12 +57,12 @@ pub(super) fn target_schema() -> Value {
                 "properties": {
                     "kind": {"const": "bond"},
                     "a": id, "b": id,
-                    "order": {"type": ["integer", "null"], "minimum": 1, "maximum": 3},
+                    "order": nullable(json!({"enum": ORDERS})),
                     "style": described(
                         nullable(json!({"enum": STYLES})),
                         "Order 1 allows plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
                          Order 2 allows plain, wavy, bold, dashed. Order 3 allows plain. \
-                         Partial bonds (order 7) are created with compose.",
+                         Order 7 (partial) allows plain, dashed.",
                     ),
                     "stereo": nullable(json!({
                         "type": "object", "additionalProperties": false,
@@ -89,13 +93,42 @@ pub(super) fn target_schema() -> Value {
                     "kind": {"const": "text"}, "id": id,
                     "text": {"type": "string"}
                 }
+            },
+            {
+                "type":"object", "additionalProperties":false,
+                "required":["kind","id","lone_pairs","partial","show_carbon"],
+                "properties":{
+                    "kind":{"const":"marks"}, "id":id,
+                    "lone_pairs":{"anyOf":[{"type":"null"},{"type":"integer","minimum":0,"maximum":4},
+                        {"type":"array","items":side,"maxItems":4}]},
+                    "partial":{"enum":[null,"+","-","none"]},
+                    "show_carbon":{"type":["boolean","null"]}
+                }
+            },
+            {
+                "type":"object", "additionalProperties":false,
+                "required":["kind","style","from","to"],
+                "properties":{"kind":{"const":"flow"},"style":{"enum":["curved","fishhook"]},
+                    "from":anchor,"to":anchor}
+            },
+            {
+                "type":"object", "additionalProperties":false,
+                "required":["kind","around","superscript"],
+                "properties":{"kind":{"const":"bracket"},"around":{"anyOf":[
+                    {"type":"array","items":id,"minItems":1},
+                    {"type":"object","additionalProperties":false,"required":["rect"],
+                     "properties":{"rect":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4}}}
+                ]},"superscript":{"type":"string","minLength":1,"maxLength":16}}
             }
         ]
     })
 }
 
 #[derive(Debug)]
-pub(super) struct Set(Vec<Target>);
+pub(super) struct Set {
+    targets: Vec<Target>,
+    additions: Vec<mechanism::Addition>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
@@ -144,8 +177,10 @@ impl Target {
                 if a == b {
                     return Err(OpError::invalid("Bond endpoints must differ").param("set.b"));
                 }
-                if order.is_some_and(|order| !(1..=3).contains(&order)) {
-                    return Err(OpError::invalid("Bond order must be 1, 2 or 3").param("set.order"));
+                if order.is_some_and(|order| !ORDERS.contains(&order)) {
+                    return Err(
+                        OpError::invalid("Bond order must be 1, 2, 3 or 7").param("set.order")
+                    );
                 }
                 if style
                     .as_deref()
@@ -313,19 +348,28 @@ fn editable_atom<'a>(
 }
 
 pub(super) fn decode(payload: Value, budgets: &Budgets) -> Result<Set, OpError> {
-    let targets: Vec<Target> = if payload.is_array() {
-        serde_json::from_value(payload)
-    } else {
-        serde_json::from_value(payload).map(|target| vec![target])
-    }
-    .map_err(|error| OpError::invalid(error.to_string()).param("set"))?;
-    if !(1..=MAX_TARGETS).contains(&targets.len()) {
+    let items = match payload {
+        Value::Array(items) => items,
+        item => vec![item],
+    };
+    if !(1..=MAX_TARGETS).contains(&items.len()) {
         return Err(
             OpError::invalid(format!("Set needs from 1 to {MAX_TARGETS} targets")).param("set"),
         );
     }
     let mut seen = HashSet::new();
     let mut references = Vec::new();
+    let mut targets: Vec<Target> = Vec::new();
+    let mut additions: Vec<mechanism::Addition> = Vec::new();
+    let invalid = |error: serde_json::Error| OpError::invalid(error.to_string()).param("set");
+    for item in items {
+        match item.get("kind").and_then(Value::as_str) {
+            Some("marks" | "flow" | "bracket") => {
+                additions.push(serde_json::from_value(item).map_err(invalid)?)
+            }
+            _ => targets.push(serde_json::from_value(item).map_err(invalid)?),
+        }
+    }
     for target in &targets {
         target.validate()?;
         let key = match target {
@@ -345,14 +389,16 @@ pub(super) fn decode(payload: Value, budgets: &Budgets) -> Result<Set, OpError> 
             return Err(OpError::invalid("Each set target must be distinct").param("set"));
         }
     }
+    mechanism::references(&additions, &mut references)?;
     ids::check_count(&references, budgets).map_err(|error| error.param("set"))?;
-    Ok(Set(targets))
+    Ok(Set { targets, additions })
 }
 
 #[derive(Default)]
 pub(super) struct Notices {
     warnings: Vec<String>,
     stereo: Vec<(u64, u64)>,
+    pub(super) inserted: Vec<ObjectId>,
 }
 
 impl Notices {
@@ -377,7 +423,7 @@ impl Set {
     pub(super) fn edit(self, base: &Document) -> Result<(Document, Notices), OpError> {
         let mut bond_changes = Vec::new();
         let indices = self
-            .0
+            .targets
             .iter()
             .map(|target| target.check(base, &mut bond_changes))
             .collect::<Result<Vec<_>, _>>()?;
@@ -392,7 +438,7 @@ impl Set {
         let mut triples = Vec::new();
         let mut stereos = Vec::new();
         // The checked indices remain stable while editing the draft. Deletion runs last.
-        for (target, index) in self.0.into_iter().zip(indices) {
+        for (target, index) in self.targets.into_iter().zip(indices) {
             match target {
                 Target::Bond {
                     a,
@@ -417,6 +463,14 @@ impl Set {
                     if let Some(style) = style {
                         apply_style(bond, a, style);
                     }
+                    // Order 7 has two rails. A plain first rail still needs a
+                    // dashed second rail, just as it does in a sketch.
+                    if bond.order == 7 {
+                        bond.secondary_display = match bond.display.as_str() {
+                            "plain" => BondPreset::DashedDouble.parts().2.map(str::to_owned),
+                            _ => None,
+                        };
+                    }
                     bond.validate_appearance().map_err(|error| {
                         let allowed = STYLES
                             .iter()
@@ -437,8 +491,7 @@ impl Set {
                             )
                         };
                         if bond.order == 1 && bond.display == "dashed" {
-                            message
-                                .push_str(" To create a partial bond, use order 7 with compose.");
+                            message.push_str(" For a partial bond, set order to 7.");
                         }
                         OpError::invalid(message).param("set.style")
                     })?;
@@ -555,6 +608,7 @@ impl Set {
             validate_edited_atoms(&doc, &mapped, base)
                 .map_err(|error| OpError::invalid(error).param("set.map_num"))?;
         }
+        notices.inserted = mechanism::draw(&mut doc, self.additions)?;
         Ok((doc, notices))
     }
 }

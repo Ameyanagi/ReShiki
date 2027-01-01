@@ -4,7 +4,7 @@
 use super::{State, depict, molecular};
 use crate::{chemistry::stereo::Point3, document::Document};
 use std::collections::{HashSet, VecDeque};
-mod clearance;
+pub(super) mod clearance;
 use clearance::Quality;
 
 pub(in crate::engine) const NOTICE: &str =
@@ -145,7 +145,7 @@ fn seed(path: &[usize], wave: bool) -> depict::geometry::Coordinates {
     coordinates
 }
 
-fn label_document(state: &State, positions: &[Point3]) -> Option<Document> {
+pub(super) fn label_document(state: &State, positions: &[Point3]) -> Option<Document> {
     let mut molecule = molecular::Molecule {
         rdkit_version: crate::chemistry::RDKIT_VERSION,
         ids: (1..=state.graph.atoms.len() as u64).collect(),

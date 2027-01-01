@@ -108,8 +108,7 @@ impl Writer<'_> {
 }
 
 impl<'a> Writer<'a> {
-    pub(super) fn preview_steps(&self) -> Vec<Preview<'a>> {
-        let doc = self.original;
+    pub(super) fn preview_steps(&self, doc: &'a crate::document::Document) -> Vec<Preview<'a>> {
         doc.arrows
             .iter()
             .filter_map(|arrow| {

@@ -165,5 +165,8 @@ fn scalar_kernel_requires_coordinates_instead_of_dropping_allene_configuration()
     let molecule = kernel::Molecule::prepare(&state, None).unwrap();
     let error = kernel::generate(&molecule).unwrap_err();
     assert!(error.contains("allene stereochemistry"), "{error}");
-    assert!(error.contains("cosmolkit-inchi 0.5.0"), "{error}");
+    assert!(
+        error.contains("requires nondegenerate 2D coordinates"),
+        "{error}"
+    );
 }

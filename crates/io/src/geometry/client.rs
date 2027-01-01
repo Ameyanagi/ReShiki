@@ -346,13 +346,33 @@ impl Client {
                 reserve_until(deadline, || budget.try_reserve(reserved_bytes)).await?;
             (reservation, exchange(executable, &request, deadline).await?)
         };
-        // The browser has no worker processes, so the request is solved in-process
-        // through the same framing; the timeout and heap budget do not apply.
         #[cfg(target_arch = "wasm32")]
         let bytes = {
-            if overall_deadline.is_some_and(|deadline| BatchInstant::now() >= deadline) {
+            let now = BatchInstant::now();
+            if overall_deadline.is_some_and(|deadline| now >= deadline) {
                 return Err(Error::Timeout);
             }
+            #[cfg(feature = "browser")]
+            if reshiki_browser_worker::available() {
+                use reshiki_browser_worker::{Failure, exchange_send};
+                let timeout = overall_deadline.map_or(self.limits.timeout, |end| {
+                    self.limits.timeout.min(end.saturating_duration_since(now))
+                });
+                // A posted job may already have run. Never retry it on the page.
+                exchange_send("geometry", &request, timeout)
+                    .await
+                    .map_err(|error| match error {
+                        Failure::Cancelled => {
+                            Error::Invalid("Geometry calculation cancelled".into())
+                        }
+                        Failure::Unavailable(message) | Failure::Failed(message) => {
+                            Error::Protocol(message)
+                        }
+                    })?
+            } else {
+                super::worker::respond(&request).map_err(Error::Protocol)?
+            }
+            #[cfg(not(feature = "browser"))]
             super::worker::respond(&request).map_err(Error::Protocol)?
         };
         let response: wire::Response =

@@ -207,9 +207,10 @@ pub(super) fn restore_output(mut mol: String, doc: &Document) -> Result<String, 
         }
         records.push("M  V30 END SGROUP".into());
     }
+    // LINKNODE precedes all trailing blocks, including enhanced stereo.
     let index = lines
         .iter()
-        .position(|s| s == "M  V30 END CTAB")
+        .position(|s| matches!(s.as_str(), "M  V30 BEGIN COLLECTION" | "M  V30 END CTAB"))
         .ok_or_else(|| invalid("Missing generated V3000 CTAB"))?;
     lines.splice(index..index, records);
     mol = lines.join("\n");

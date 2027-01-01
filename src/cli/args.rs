@@ -5,6 +5,7 @@
 //! options, and syntax errors are usage errors (exit 2) found before anything
 //! is read or run.
 use super::{
+    PROGRAM,
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
@@ -43,11 +44,20 @@ pub(crate) enum Command {
     Conformers(Conformers),
     Ts(Ts),
     TsRsk(TsRsk),
+    TsMovie(TsMovie),
+    Scheme(Scheme),
     PathOrbitals(PathOrbitals),
     Calculate(Calculate),
     ReadOutput(ReadOutput),
+    Reactions {
+        file: PathBuf,
+        format: crate::notebook::Format,
+        output: Option<PathBuf>,
+        force: bool,
+    },
     Tools,
     Schema(Schema),
+    #[cfg(not(feature = "desktop-lite"))]
     Skill(Skill),
     Convert(Convert),
     Render(Render),
@@ -61,12 +71,15 @@ pub(crate) enum Command {
     PiecesRender(PieceRender),
 }
 
-/// `path-orbitals`: a `ts --out-dir` and what to write of its path's orbitals.
+/// `path-orbitals`: a saved search or a `ts --out-dir` and its outputs.
 #[derive(Debug, PartialEq)]
 pub(crate) struct PathOrbitals {
     pub(crate) from: PathBuf,
+    pub(crate) result: Option<usize>,
+    pub(crate) place_arrows: Option<PathBuf>,
     pub(crate) json: Option<PathBuf>,
     pub(crate) svg: Option<PathBuf>,
+    pub(crate) png: Option<PathBuf>,
     /// None picks the Path tab's: the correlation diagram when the path is labelled.
     pub(crate) view: Option<crate::path_orbitals::report::View>,
     pub(crate) light: bool,
@@ -171,8 +184,8 @@ pub(crate) struct Ts {
     pub(crate) charge: i32,
     pub(crate) charge_explicit: bool,
     pub(crate) uhf: Option<u32>,
-    /// One of the app's ALPB solvents; `None` is the gas phase.
-    pub(crate) solvent: Option<&'static str>,
+    /// Implicit solvent and its model. Omit for gas-phase calculations.
+    pub(crate) solvent: Option<(SolventModel, &'static str)>,
     pub(crate) scf: Option<ScfSettings>,
     pub(crate) images: usize,
     pub(crate) workers: usize,
@@ -180,6 +193,37 @@ pub(crate) struct Ts {
     pub(crate) keep_endpoints: bool,
     pub(crate) out_dir: Option<PathBuf>,
     pub(crate) json: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct TsMovie {
+    pub from: PathBuf,
+    pub result: Option<usize>,
+    pub output: PathBuf,
+    pub posters: Option<PathBuf>,
+    pub settings: crate::path_orbitals::MovieSettings,
+}
+
+/// `scheme`: consecutive reaction arrows in an editable drawing.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Scheme {
+    pub(crate) input: PathBuf,
+    pub(crate) output: PathBuf,
+    pub(crate) force: bool,
+    pub(crate) arrows: Vec<u64>,
+    pub(crate) level: DrawingLevel,
+    pub(crate) accept_proposed: bool,
+    pub(crate) energies_only: bool,
+    pub(crate) free_energy: bool,
+    pub(crate) images: usize,
+    pub(crate) threads: u32,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct DrawingLevel {
+    pub(crate) method: Option<XtbMethod>,
+    pub(crate) solvent: Option<Option<&'static str>>,
+    pub(crate) unit: EnergyUnit,
 }
 
 /// `ts --rsk`: one native drawing and the choices for saving its search.
@@ -205,11 +249,12 @@ impl Ts {
         self.refine.unwrap_or(self.method)
     }
 
-    /// The worker solvent, exactly as the app's Level block opens it.
+    /// The selected solvent model, with the target method's energy correction.
     #[cfg(any(feature = "xtb", feature = "mlip"))]
     pub(crate) fn solvent(&self) -> Option<Solvent> {
-        self.solvent
-            .map(|name| reshiki_xtb_jobs::method::alpb(self.target_method().xtb_method(), name))
+        self.solvent.map(|(model, name)| {
+            super::ts_solvent::worker(self.target_method().xtb_method(), model, name)
+        })
     }
 
     #[cfg(any(feature = "xtb", feature = "mlip"))]
@@ -275,6 +320,7 @@ pub(crate) struct ReadOutput {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Schema {
     Proposal,
+    Mechanism,
 }
 
 /// Where the input comes from.
@@ -355,6 +401,7 @@ pub(crate) struct Export {
 /// `convert`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Convert {
+    pub(crate) editable: bool,
     pub(crate) input: Input,
     pub(crate) export: Export,
     pub(crate) labels: Option<Labels>,
@@ -375,6 +422,7 @@ pub(crate) const LABEL_FORMATS: &[&str] = &["svg", "png", "pdf", "cdxml", "cdx"]
 /// `render`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Render {
+    pub(crate) editable: bool,
     pub(crate) input: Input,
     pub(crate) preview: Preview,
 }
@@ -425,11 +473,13 @@ pub(crate) struct Preview {
 /// `compose`: the Proposal file, or `None` for standard input.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Compose {
+    pub(crate) editable: bool,
     pub(crate) proposal: Option<PathBuf>,
     pub(crate) export: Export,
 }
 
 /// `skill`: an existing parent folder and the generated skill's identity.
+#[cfg(not(feature = "desktop-lite"))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Skill {
     pub(crate) folder: PathBuf,
@@ -460,16 +510,47 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "tools" if rest.is_empty() => Ok(Command::Tools),
         "tools" => Err("tools takes no arguments".into()),
         "schema" => schema(&options(spec, rest)?),
+        #[cfg(not(feature = "desktop-lite"))]
         "skill" => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
         "simulate" => simulate(&options(spec, rest)?),
-        "ts" if has_rsk_option(spec, rest) => ts_rsk(&options(&commands::TS_RSK, rest)?),
+        "ts" if has_ts_option(spec, rest, "--animate") => {
+            ts_movie(options(&commands::TS_MOVIE, rest)?)
+        }
+        "ts" if has_ts_option(spec, rest, "--rsk") => ts_rsk(&options(&commands::TS_RSK, rest)?),
         "ts" => ts(&options(spec, rest)?),
+        "scheme" => scheme(&options(spec, rest)?),
         "conformers" => conformers(&options(spec, rest)?),
         "path-orbitals" => path_orbitals(&options(spec, rest)?),
         "calculate" => calculate(&options(spec, rest)?),
         "read-output" => read_output(&options(spec, rest)?),
+        "reactions" => {
+            use crate::notebook::Format;
+            let options = options(spec, rest)?;
+            let file = PathBuf::from(options.input.ok_or("reactions needs a drawing file")?);
+            let format = match crate::compatibility::file_format(&file) {
+                Some("reshiki") => Format::Rsk,
+                Some("cdx") => Format::Cdx,
+                Some("cdxml") => Format::Cdxml,
+                _ => return Err("reactions reads .rsk, .cdx or .cdxml files".into()),
+            };
+            let output = options.output.filter(|path| path != "-").map(PathBuf::from);
+            if let Some(path) = &output
+                && !extension(path).eq_ignore_ascii_case("json")
+            {
+                return Err("Use -o FILE.json to keep the source drawing separate".into());
+            }
+            if options.force && output.is_none() {
+                return Err("--force needs -o FILE.json".into());
+            }
+            Ok(Command::Reactions {
+                file,
+                format,
+                output,
+                force: options.force,
+            })
+        }
         "convert" => convert(&options(spec, rest)?),
         "render" => render(&options(spec, rest)?),
         "render-orbital" => render_orbital(&options(spec, rest)?),
@@ -906,29 +987,9 @@ fn render_orbital(options: &Options) -> Result<Command, String> {
         Some("beta") => Some(Spin::Beta),
         _ => return Err("--spin must be alpha or beta".into()),
     };
-    let iso = option_text("--iso", options.iso.as_deref())?
-        .map(|value| {
-            value
-                .parse::<f32>()
-                .ok()
-                .filter(|iso| ISO_RANGE.contains(iso))
-                .ok_or("--iso must be a number from 0.005 to 0.2")
-        })
-        .transpose()?
-        .unwrap_or(DEFAULT_ISO);
+    let iso = isovalue(options.iso.as_deref())?;
     let rotation = option_text("--rotation", options.rotation.as_deref())?
-        .map(|value| {
-            let invalid = "--rotation must be a nonzero quaternion W,X,Y,Z";
-            let components = value
-                .split(',')
-                .map(|part| part.trim().parse::<f32>().map_err(|_| invalid))
-                .collect::<Result<Vec<_>, _>>()?;
-            let norm = components.iter().map(|v| v * v).sum::<f32>().sqrt();
-            if !norm.is_finite() || norm < 1e-6 {
-                return Err(invalid);
-            }
-            <[f32; 4]>::try_from(components).map_err(|_| invalid)
-        })
+        .map(|value| quaternion("--rotation", value))
         .transpose()?;
     let theme = match option_text("--theme", options.theme.as_deref())? {
         None | Some("light") => Theme::Light,
@@ -961,6 +1022,35 @@ fn render_orbital(options: &Options) -> Result<Command, String> {
             ..View::default()
         },
     }))
+}
+
+fn isovalue(value: Option<&OsStr>) -> Result<f32, String> {
+    option_text("--iso", value)?
+        .map(|s| {
+            s.parse::<f32>()
+                .ok()
+                .filter(|iso| ISO_RANGE.contains(iso))
+                .ok_or_else(|| "--iso must be a number from 0.005 to 0.2".to_owned())
+        })
+        .transpose()
+        .map(|iso| iso.unwrap_or(DEFAULT_ISO))
+}
+
+fn quaternion(flag: &str, value: &str) -> Result<[f32; 4], String> {
+    let invalid = || format!("{flag} must be a nonzero quaternion W,X,Y,Z");
+    let mut parts = value.split(',');
+    let mut q = [0_f32; 4];
+    for part in &mut q {
+        *part = parts
+            .next()
+            .and_then(|v| v.trim().parse().ok())
+            .ok_or_else(invalid)?;
+    }
+    let norm = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if parts.next().is_some() || !norm.is_finite() || norm < 1e-6 {
+        return Err(invalid());
+    }
+    Ok(q)
 }
 
 fn orbital_pick(value: Option<&str>) -> Result<Pick, String> {
@@ -1092,24 +1182,135 @@ fn uhf(value: Option<&OsStr>) -> Result<Option<u32>, &'static str> {
 }
 
 /// Find the mode switch without interpreting XYZ option values as flags.
-fn has_rsk_option(spec: &CommandSpec, tokens: &[OsString]) -> bool {
+fn has_ts_option(spec: &CommandSpec, tokens: &[OsString], flag: &str) -> bool {
     let mut tokens = tokens.iter();
     while let Some(token) = tokens.next() {
         if token == "--" {
             break;
         }
-        if token == "--rsk" {
+        if token == flag {
             return true;
         }
         if spec
             .options
             .iter()
+            .chain(commands::TS_RSK.options)
+            .chain(commands::TS_MOVIE.options)
             .any(|option| token == option.flag && option.value.is_some())
         {
             tokens.next();
         }
     }
     false
+}
+
+fn ts_movie(o: Options) -> Result<Command, String> {
+    use crate::path_orbitals::{MovieSettings as Settings, MovieTrack as Track};
+    if o.input.is_some() {
+        return Err("ts --animate reads the directory or drawing named by --from".into());
+    }
+    let path = |flag: &str, s: OsString| {
+        if s.is_empty() || s == "-" {
+            Err(format!("{flag} needs a path"))
+        } else {
+            Ok(PathBuf::from(s))
+        }
+    };
+    let from = path(
+        "--from",
+        o.from.ok_or("ts --animate needs --from DIR or FILE.rsk")?,
+    )?;
+    let output = path("--animate", o.animate.ok_or("Missing movie path")?)?;
+    if !extension(&output).eq_ignore_ascii_case("mp4") {
+        return Err("--animate needs an MP4 path ending in .mp4".into());
+    }
+    let posters = o.posters.map(|v| path("--posters", v)).transpose()?;
+    if posters.as_ref() == Some(&output) {
+        return Err("Use separate paths for the MP4 file and poster directory".into());
+    }
+    let result = optional_integer("--result", o.result.as_deref())?;
+    let size = option_text("--size", o.size.as_deref())?.unwrap_or("1920x1080");
+    let (width, height) = size
+        .split_once(['x', 'X'])
+        .and_then(|(w, h)| Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?)))
+        .filter(|&(w, h)| {
+            w.is_multiple_of(2)
+                && h.is_multiple_of(2)
+                && (320..=3840).contains(&w)
+                && (180..=2160).contains(&h)
+                && w >= h
+        })
+        .ok_or("--size needs even landscape dimensions from 320x180 through 3840x2160")?;
+    let rotation = match option_text("--camera", o.camera.as_deref())? {
+        None | Some("fit-reacting-atoms") => None,
+        Some(value) => {
+            let q = quaternion("--camera", value)?;
+            let norm = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+            Some(q.map(|v| v / norm))
+        }
+    };
+    if !matches!(
+        option_text("--background", o.background.as_deref())?,
+        None | Some("white")
+    ) {
+        return Err("H.264 MP4 supports an opaque background. Use --background white.".into());
+    }
+    let fps = integer::<u16>("--fps", o.fps.as_deref(), 30)?;
+    if !(1..=60).contains(&fps) {
+        return Err("--fps must be from 1 to 60".into());
+    }
+    let seconds = |name: &str, value: Option<&OsStr>, default: f64| {
+        option_text(name, value)?
+            .map(|v| {
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|v| (0.0..=60.).contains(v))
+                    .ok_or_else(|| format!("{name} needs a number of seconds from 0 to 60"))
+            })
+            .transpose()
+            .map(|s| s.unwrap_or(default))
+    };
+    let duration = seconds("--duration", o.duration.as_deref(), 6.)?;
+    let hold = seconds("--ts-hold", o.ts_hold.as_deref(), 0.6)?;
+    if (duration * f64::from(fps)).round() < (hold * f64::from(fps)).round().max(1.) + 2. {
+        return Err("Choose a duration and TS hold that leave time for both endpoints".into());
+    }
+    if o.movie_tracks.len() > 4 {
+        return Err("Choose at most four orbitals for a movie".into());
+    }
+    let mut tracks = Vec::new();
+    for (localized, name) in o.movie_tracks {
+        let name = name
+            .into_string()
+            .map_err(|_| "Orbital names must be UTF-8")?;
+        if name.trim().is_empty() {
+            return Err("Choose a named orbital or localized rank".into());
+        }
+        tracks.push(if localized {
+            Track::Localized(name)
+        } else {
+            Track::Canonical(name)
+        });
+    }
+    if tracks.is_empty() && o.iso.is_some() {
+        return Err("--iso needs --orbital or --localized".into());
+    }
+    let iso = isovalue(o.iso.as_deref())?;
+    Ok(Command::TsMovie(TsMovie {
+        from,
+        result,
+        output,
+        posters,
+        settings: Settings {
+            size: [width, height],
+            fps,
+            duration,
+            hold,
+            rotation,
+            iso,
+            tracks,
+        },
+    }))
 }
 
 fn ts_rsk(options: &Options) -> Result<Command, String> {
@@ -1153,6 +1354,27 @@ fn ts_rsk(options: &Options) -> Result<Command, String> {
                 })
         })
         .collect::<Result<_, _>>()?;
+    let DrawingLevel {
+        method,
+        solvent,
+        unit,
+    } = drawing_level(options)?;
+    Ok(Command::TsRsk(TsRsk {
+        input,
+        output,
+        force: options.force,
+        arrow,
+        method,
+        solvent,
+        unit,
+        accept_proposed: options.accept_proposed,
+        pins,
+        keep_stereo_change: options.keep_stereo_change,
+        keep_full: options.keep_full,
+    }))
+}
+
+fn drawing_level(options: &Options) -> Result<DrawingLevel, String> {
     let method = match option_text("--method", options.method.as_deref())? {
         None => None,
         Some("gfn2") => Some(XtbMethod::Gfn2Xtb),
@@ -1186,18 +1408,68 @@ fn ts_rsk(options: &Options) -> Result<Command, String> {
         })
         .transpose()?
         .unwrap_or_default();
-    Ok(Command::TsRsk(TsRsk {
-        input,
-        output,
-        force: options.force,
-        arrow,
+    Ok(DrawingLevel {
         method,
         solvent,
         unit,
+    })
+}
+
+fn scheme(options: &Options) -> Result<Command, String> {
+    let native = |path: &OsStr| {
+        let path = Path::new(path);
+        path.extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(crate::compatibility::is_native_extension)
+            .then(|| path.to_owned())
+    };
+    let input = options
+        .input
+        .as_deref()
+        .and_then(native)
+        .ok_or("scheme needs a drawing file (.rsk)")?;
+    let output = options
+        .output
+        .as_deref()
+        .and_then(native)
+        .ok_or("scheme needs -o OUT.rsk")?;
+    let mut arrows = Vec::new();
+    if let Some(ids) = option_text("--arrows", options.arrows.as_deref())? {
+        for token in ids.split(',') {
+            let id = token
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|&id| id > 0)
+                .ok_or("--arrows needs positive drawing IDs separated by commas")?;
+            if arrows.contains(&id) {
+                return Err("--arrows must not repeat an arrow ID".into());
+            }
+            arrows.push(id);
+        }
+    }
+    let images = crate::reactions::review::path_images(
+        option_text("--images", options.images.as_deref())?
+            .unwrap_or(crate::reactions::review::DEFAULT_PATH_POINTS),
+    )?;
+    if options.energies_only && options.images.is_some() {
+        return Err("--images requires a barrier search".into());
+    }
+    let threads = optional_integer("--threads", options.threads.as_deref())?.unwrap_or(1);
+    if !(1..=64).contains(&threads) {
+        return Err("--threads must be a whole number from 1 to 64".into());
+    }
+    Ok(Command::Scheme(Scheme {
+        input,
+        output,
+        arrows,
+        level: drawing_level(options)?,
+        images,
+        threads,
+        force: options.force,
         accept_proposed: options.accept_proposed,
-        pins,
-        keep_stereo_change: options.keep_stereo_change,
-        keep_full: options.keep_full,
+        energies_only: options.energies_only,
+        free_energy: options.free_energy,
     }))
 }
 
@@ -1330,8 +1602,8 @@ fn ts(options: &Options) -> Result<Command, String> {
     let device = mlip_device(options.device.as_deref())?;
     let scf = scf_settings(options, None)?;
     if method == Method::Mlip {
-        if scf.is_some() || options.alpb.is_some() {
-            return Err("OrbMol-v2 TS searches do not use ALPB or SCF settings".into());
+        if scf.is_some() || options.alpb.is_some() || options.gbsa.is_some() {
+            return Err("OrbMol-v2 TS searches do not use ALPB, GBSA or SCF settings".into());
         }
     } else if options.device.is_some() {
         return Err("--device requires --method orbmol-v2 for TS searches".into());
@@ -1395,24 +1667,7 @@ fn ts(options: &Options) -> Result<Command, String> {
             "atom pair {i}-{j} cannot be both formed and broken"
         ));
     }
-    let solvent = options
-        .alpb
-        .as_deref()
-        .map(|name| {
-            name.to_str()
-                .and_then(|name| {
-                    crate::science::SOLVENTS
-                        .into_iter()
-                        .find(|solvent| solvent.eq_ignore_ascii_case(name))
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "--alpb must be one of {}",
-                        crate::science::SOLVENTS.join(", ")
-                    )
-                })
-        })
-        .transpose()?;
+    let solvent = super::ts_solvent::parse(options.alpb.as_deref(), options.gbsa.as_deref())?;
     let count = |value: Option<&OsStr>, flag, min, max| {
         value
             .map(|value| {
@@ -1466,7 +1721,7 @@ fn ts(options: &Options) -> Result<Command, String> {
 fn path_orbitals(options: &Options) -> Result<Command, String> {
     use crate::path_orbitals::report::View;
     if options.input.is_some() {
-        return Err("path-orbitals takes no positional input; use --from DIR".into());
+        return Err("path-orbitals takes no positional input; use --from DIR or FILE.rsk".into());
     }
     let path = |flag: &str, value: Option<&OsStr>| match value {
         Some(value) if value.is_empty() || value == "-" => {
@@ -1483,9 +1738,12 @@ fn path_orbitals(options: &Options) -> Result<Command, String> {
     };
     Ok(Command::PathOrbitals(PathOrbitals {
         from: path("--from", options.from.as_deref())?
-            .ok_or("path-orbitals needs --from DIR, a ts --out-dir")?,
+            .ok_or("path-orbitals needs --from DIR or FILE.rsk")?,
+        result: optional_integer("--result", options.result.as_deref())?,
+        place_arrows: path("--place-arrows", options.place_arrows.as_deref())?,
         json: path("--json", options.json_file.as_deref())?,
         svg: path("--svg", options.svg.as_deref())?,
+        png: path("--png", options.png.as_deref())?,
         view,
         light: options.light,
         coefficients: options.coefficients,
@@ -1701,7 +1959,11 @@ fn pieces_check(files: &[OsString]) -> Result<Command, String> {
 
 /// The usage message for a command name that is not in the table.
 fn unknown_command(name: &str) -> String {
-    format!("unknown command `{name}`; run `reshiki --cli help`")
+    if cfg!(feature = "desktop-lite") && name == "skill" {
+        return "skill needs full ReShiki. ReShiki Lite has no MCP server for agents to use."
+            .into();
+    }
+    format!("unknown command `{name}`; run `{PROGRAM} --cli help`")
 }
 
 /// The usage message for an option `command` does not take: a file command's
@@ -1709,10 +1971,8 @@ fn unknown_command(name: &str) -> String {
 /// unknown option there, as it was before another command took it. `name`
 /// is excluded from FILE_COMMANDS to preserve these errors for --json.
 fn foreign_option(command: &str, token: &OsStr) -> String {
-    // The app's searches have no GBSA option, so ts offers ALPB only.
-    if command == "ts" && token == "--gbsa" {
-        return "ts uses ALPB, as the app's calculation level does; use --alpb NAME instead of --gbsa"
-            .into();
+    if command == "ts --rsk" && token == "--gbsa" {
+        return "ts --rsk uses the drawing’s ALPB level. Use --solvent NAME or run ts with XYZ input for GBSA.".into();
     }
     match commands::FILE_COMMANDS
         .iter()
@@ -1761,11 +2021,14 @@ fn schema(options: &Options) -> Result<Command, String> {
     let name = options
         .input
         .as_ref()
-        .ok_or("schema needs a name: proposal")?
+        .ok_or("schema needs a name: proposal or mechanism")?
         .to_string_lossy();
     match name.as_ref() {
         "proposal" => Ok(Command::Schema(Schema::Proposal)),
-        _ => Err(format!("unknown schema `{name}`; supported: proposal")),
+        "mechanism" => Ok(Command::Schema(Schema::Mechanism)),
+        _ => Err(format!(
+            "unknown schema `{name}`; supported: proposal, mechanism"
+        )),
     }
 }
 
@@ -1781,14 +2044,24 @@ struct Options {
     width: Option<OsString>,
     height: Option<OsString>,
     orbital: Option<OsString>,
+    animate: Option<OsString>,
+    movie_tracks: Vec<(bool, OsString)>,
+    camera: Option<OsString>,
+    duration: Option<OsString>,
+    ts_hold: Option<OsString>,
+    posters: Option<OsString>,
+    fps: Option<OsString>,
     spin: Option<OsString>,
     iso: Option<OsString>,
     result: Option<OsString>,
+    place_arrows: Option<OsString>,
     rotation: Option<OsString>,
     theme: Option<OsString>,
     background: Option<OsString>,
     size: Option<OsString>,
+    #[cfg(not(feature = "desktop-lite"))]
     name: Option<OsString>,
+    #[cfg(not(feature = "desktop-lite"))]
     executable: Option<OsString>,
     isotope_style: Option<OsString>,
     nucleus: Option<OsString>,
@@ -1848,6 +2121,9 @@ struct Options {
     keep_endpoints: bool,
     rsk: Option<OsString>,
     arrow: Option<OsString>,
+    arrows: Option<OsString>,
+    energies_only: bool,
+    free_energy: bool,
     pins: Vec<OsString>,
     unit: Option<OsString>,
     accept_proposed: bool,
@@ -1863,8 +2139,10 @@ struct Options {
     convergence: Option<OsString>,
     fix: Option<OsString>,
     svg: Option<OsString>,
+    png: Option<OsString>,
     diagram: Option<OsString>,
     svg_text: SvgText,
+    no_editable_drawing: bool,
     pages: bool,
     dark: bool,
     force: bool,
@@ -1911,7 +2189,12 @@ fn parse_options(
             return Err(foreign_option(command, token));
         };
         let name = option.flag;
-        if !matches!(name, "--scf-retry" | "--form" | "--break" | "--pin") && seen.contains(&name) {
+        let movie_track =
+            command == commands::TS_MOVIE.name && matches!(name, "--orbital" | "--localized");
+        if !movie_track
+            && !matches!(name, "--scf-retry" | "--form" | "--break" | "--pin")
+            && seen.contains(&name)
+        {
             return Err(format!("{name} given more than once"));
         }
         seen.push(name);
@@ -1927,15 +2210,25 @@ fn parse_options(
                 "--to" => options.to = Some(value),
                 "--width" => options.width = Some(value),
                 "--height" => options.height = Some(value),
+                _ if movie_track => options.movie_tracks.push((name == "--localized", value)),
+                "--animate" => options.animate = Some(value),
+                "--camera" => options.camera = Some(value),
+                "--duration" => options.duration = Some(value),
+                "--ts-hold" => options.ts_hold = Some(value),
+                "--posters" => options.posters = Some(value),
+                "--fps" => options.fps = Some(value),
                 "--orbital" => options.orbital = Some(value),
                 "--spin" => options.spin = Some(value),
                 "--iso" => options.iso = Some(value),
                 "--result" => options.result = Some(value),
+                "--place-arrows" => options.place_arrows = Some(value),
                 "--rotation" => options.rotation = Some(value),
                 "--theme" => options.theme = Some(value),
                 "--background" => options.background = Some(value),
                 "--size" => options.size = Some(value),
+                #[cfg(not(feature = "desktop-lite"))]
                 "--name" => options.name = Some(value),
+                #[cfg(not(feature = "desktop-lite"))]
                 "--executable" => options.executable = Some(value),
                 "--isotope-style" => options.isotope_style = Some(value),
                 "--nucleus" => options.nucleus = Some(value),
@@ -1986,6 +2279,7 @@ fn parse_options(
                 "--threads" => options.threads = Some(value),
                 "--rsk" => options.rsk = Some(value),
                 "--arrow" => options.arrow = Some(value),
+                "--arrows" => options.arrows = Some(value),
                 "--pin" => options.pins.push(value),
                 "--unit" => options.unit = Some(value),
                 "--reactant" => options.reactant = Some(value),
@@ -2005,6 +2299,7 @@ fn parse_options(
                 "--convergence" => options.convergence = Some(value),
                 "--fix" => options.fix = Some(value),
                 "--svg" => options.svg = Some(value),
+                "--png" => options.png = Some(value),
                 "--diagram" => options.diagram = Some(value),
                 "--svg-text" => {
                     options.svg_text = match value.to_str() {
@@ -2017,6 +2312,7 @@ fn parse_options(
             }
         } else {
             match name {
+                "--no-editable-drawing" => options.no_editable_drawing = true,
                 "--pages" => options.pages = true,
                 "--dark" => options.dark = true,
                 "--force" => options.force = true,
@@ -2029,6 +2325,8 @@ fn parse_options(
                 "--remap-hydrogens" => options.remap_hydrogens = true,
                 "--keep-endpoints" => options.keep_endpoints = true,
                 "--accept-proposed" => options.accept_proposed = true,
+                "--energies-only" => options.energies_only = true,
+                "--free-energy" => options.free_energy = true,
                 "--keep-stereo-change" => options.keep_stereo_change = true,
                 "--keep-full" => options.keep_full = true,
                 "--light" => options.light = true,
@@ -2041,6 +2339,7 @@ fn parse_options(
 }
 
 /// A portable Agent Skill name, also used as exactly one directory component.
+#[cfg(not(feature = "desktop-lite"))]
 pub(super) fn valid_skill_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
@@ -2054,6 +2353,7 @@ pub(super) fn valid_skill_name(name: &str) -> bool {
 }
 
 /// `skill`: the folder that receives NAME, the name and the executable path.
+#[cfg(not(feature = "desktop-lite"))]
 fn skill(options: &Options) -> Result<Command, String> {
     if let Some(input) = &options.input {
         return Err(format!(
@@ -2216,6 +2516,7 @@ fn convert(options: &Options) -> Result<Command, String> {
         }
     };
     Ok(Command::Convert(Convert {
+        editable: !options.no_editable_drawing,
         input,
         export,
         labels,
@@ -2266,9 +2567,8 @@ fn export_input(options: &Options) -> Result<Command, String> {
         return Err(format!("{} is available only for ORCA", template.name));
     }
     let job = match option_text("--job", options.job.as_deref())? {
-        Some(text) => {
-            Job::parse(text).ok_or("Unknown --job. See reshiki --cli help export-input.")?
-        }
+        Some(text) => Job::parse(text)
+            .ok_or_else(|| format!("Unknown --job. See {PROGRAM} --cli help export-input."))?,
         None => template.job,
     };
     let path = |flag, value: Option<&OsStr>| {
@@ -2412,6 +2712,7 @@ fn optional_integer<T: std::str::FromStr>(
 /// `render`: the input, the image format and destination, then the size.
 fn render(options: &Options) -> Result<Command, String> {
     Ok(Command::Render(Render {
+        editable: !options.no_editable_drawing,
         input: input("render", options)?,
         preview: preview(options)?,
     }))
@@ -2439,7 +2740,11 @@ fn compose(options: &Options) -> Result<Command, String> {
         Some(path) => Some(PathBuf::from(path)),
     };
     let export = export(options)?;
-    Ok(Command::Compose(Compose { proposal, export }))
+    Ok(Command::Compose(Compose {
+        editable: !options.no_editable_drawing,
+        proposal,
+        export,
+    }))
 }
 
 /// A `--width` or `--height` value: a `u32`, which the render tool then
@@ -2460,7 +2765,7 @@ fn side(name: &str, value: Option<&OsStr>) -> Result<Option<u32>, String> {
 /// The file convert and compose write: the format and destination, then
 /// `--pages` for pdf only and `--receipt` only with `-o FILE`.
 fn export(options: &Options) -> Result<Export, String> {
-    let (format, output) = destination(options, output_formats())?;
+    let (format, output) = destination(options, &output_formats())?;
     if options.pages && format != "pdf" {
         return Err("--pages is valid only with pdf output".into());
     }

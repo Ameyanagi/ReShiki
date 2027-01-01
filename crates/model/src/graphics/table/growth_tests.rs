@@ -111,6 +111,7 @@ fn attaching_existing_callout_text_never_changes_its_cell_and_rejects_mismatches
         let (mut doc, atom, cell) = owned_atom();
         let text = doc.next_id();
         doc.annotations.push(Annotation {
+            background: None,
             id: text,
             position: Point::new(90., 90.),
             text: "Existing".into(),
@@ -309,6 +310,7 @@ fn converting_cell_captions_transfers_every_replacement_atom_before_deletion() {
         let (mut doc, atom, target) = owned_atom();
         let text = doc.next_id();
         doc.annotations.push(crate::document::Annotation {
+            background: None,
             id: text,
             position: Point::new(90., 70.),
             text: label.into(),
@@ -362,6 +364,7 @@ fn typed_arrow_labels_inherit_cells_but_existing_cross_cell_text_does_not() {
                 .push(arrow);
             let text = doc.next_id();
             let mut caption = Annotation {
+                background: None,
                 id: text,
                 position: Point::new(60., 20.),
                 text: "heat".into(),

@@ -85,6 +85,7 @@ fn ignored_conditions_keep_the_catalyst_and_the_hydrogen_addition() {
     let (mut doc, _) = ions(false);
     let id = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id,
         position: Point::new(100., -20.),
         text: String::new(),

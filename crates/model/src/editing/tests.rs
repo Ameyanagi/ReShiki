@@ -1147,6 +1147,68 @@ fn alignment_does_not_collapse_bonded_atoms() {
 }
 
 #[test]
+fn copying_a_stereocenter_keeps_its_winding_only_with_all_neighbors() {
+    let mut doc = Document::default();
+    let center = doc.add_atom("C", Point::default());
+    let neighbors = [
+        ("F", -40., 0.),
+        ("Cl", 40., 0.),
+        ("Br", 0., -40.),
+        ("I", 0., 40.),
+    ]
+    .map(|(element, x, y)| {
+        let id = doc.add_atom(element, Point::new(x, y));
+        doc.add_bond(center, id, 1, "plain");
+        id
+    });
+    let ids = doc.all_ids();
+    doc.add_atom("O", Point::new(140., 0.));
+    let carbon = doc.atom_mut(center).unwrap();
+    carbon.stereo = Some(crate::document::AtomStereo {
+        winding: "cw".into(),
+        neighbors: neighbors.to_vec(),
+    });
+    carbon.cip_label = Some("R".into());
+    doc.validate().unwrap();
+
+    let whole = selection(&doc, &ids);
+    assert_eq!(whole.atoms[0].stereo, doc.atoms[0].stereo);
+    assert!(whole.atoms[0].cip_label.is_none());
+    whole.validate().unwrap();
+    let fragment = selection(&doc, &ids[..4]);
+    assert!(fragment.atoms[0].stereo.is_none());
+    fragment.validate().unwrap();
+}
+
+#[test]
+fn copying_an_alkene_drops_assigned_or_unspecified_stereo_at_a_cut() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("C", Point::new(40., 0.));
+    let f = doc.add_atom("F", Point::new(-20., 30.));
+    let cl = doc.add_atom("Cl", Point::new(60., -30.));
+    doc.add_atom("O", Point::new(140., 0.));
+    doc.add_bond(a, b, 2, "plain");
+    doc.add_bond(a, f, 1, "plain");
+    doc.add_bond(b, cl, 1, "plain");
+    for (captured, assigned) in [(true, false), (true, true), (false, true)] {
+        doc.bonds[0].stereo_authoritative = captured;
+        doc.bonds[0].stereo = assigned.then(|| "e".into());
+        doc.bonds[0].stereo_atoms = if assigned { vec![f, cl] } else { vec![] };
+        doc.validate().unwrap();
+        let whole = selection(&doc, &[cl, f, b, a]);
+        assert_eq!(whole.bonds[0], doc.bonds[0]);
+        whole.validate().unwrap();
+
+        let cut = selection(&doc, &[a, b, f]);
+        assert!(!cut.bonds[0].stereo_authoritative);
+        assert!(cut.bonds[0].stereo.is_none());
+        assert!(cut.bonds[0].stereo_atoms.is_empty());
+        cut.validate().unwrap();
+    }
+}
+
+#[test]
 fn analysis_covers_whole_abbreviations_in_document_order_without_labels() {
     let mut doc = Document::default();
     let member = doc.add_atom("C", Point::default());

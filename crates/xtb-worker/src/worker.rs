@@ -50,6 +50,7 @@ enum ActiveSession {
 
 #[derive(Default)]
 pub(crate) struct Worker {
+    last_id: u64,
     #[cfg(all(unix, feature = "engine"))]
     lapack_error: Option<String>,
     #[cfg(any(feature = "engine", feature = "mlip"))]
@@ -64,7 +65,6 @@ pub(crate) struct Worker {
 
 impl Worker {
     pub(crate) fn serve_io(&mut self, reader: &mut impl Read, writer: &mut impl Write) -> i32 {
-        let mut last_id = 0;
         loop {
             let request: Request = match protocol::read_frame(reader) {
                 Ok(Some(request)) => request,
@@ -74,16 +74,23 @@ impl Worker {
                     return 2;
                 }
             };
-            if request.id <= last_id {
-                let _ = protocol_error(writer, 0, "request ids must be positive and increasing");
-                return 2;
+            if let Some(exit) = self.dispatch(request, writer) {
+                return exit;
             }
-            last_id = request.id;
-            match self.respond(request, writer) {
-                Ok(true) => return 0,
-                Ok(false) => {}
-                Err(_) => return 1,
-            }
+        }
+    }
+
+    /// Both transports retain the sequence across requests. A status ends the session.
+    pub(super) fn dispatch(&mut self, request: Request, writer: &mut impl Write) -> Option<i32> {
+        if request.id <= self.last_id {
+            let _ = protocol_error(writer, 0, "request ids must be positive and increasing");
+            return Some(2);
+        }
+        self.last_id = request.id;
+        match self.respond(request, writer) {
+            Ok(true) => Some(0),
+            Ok(false) => None,
+            Err(_) => Some(1),
         }
     }
 
@@ -221,7 +228,7 @@ impl Worker {
     }
 }
 
-fn protocol_error(
+pub(super) fn protocol_error(
     writer: &mut impl Write,
     id: u64,
     message: impl Into<String>,

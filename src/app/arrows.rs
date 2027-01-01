@@ -106,6 +106,8 @@ pub enum Action {
     ApplyNumber(Field),
     Color(String),
     ApplyColor,
+    /// A color that keeps its theme link.
+    Paint(reshiki::palette::Color),
     AttachTargets(bool),
     DetachStart,
     DetachEnd,
@@ -161,6 +163,9 @@ impl App {
             }
         }
         self.tab.selected = vec![id];
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.sync_arrows();
     }
     pub(super) fn sync_arrows(&mut self) {
@@ -263,6 +268,7 @@ impl App {
                             .ok_or("Use a six-digit hex color, for example #205091")?,
                     )
                 }
+                Action::Paint(color) => s.color = color,
                 Action::ApplyNumber(f) => f.set(
                     s,
                     self.tab
@@ -318,7 +324,7 @@ impl App {
             }
         }
         let before = std::mem::replace(&mut self.tab.doc, next);
-        if matches!(action, Action::ApplyColor) {
+        if matches!(action, Action::ApplyColor | Action::Paint(_)) {
             self.remember_custom(Some(style.color), &before);
         }
         self.tab.arrows.style = style;
@@ -567,9 +573,11 @@ impl App {
                         .width(Length::Fill),
                     "Hex color · Enter applies",
                     tooltip::Position::Top,
-                )
+                ),
+                self.color_well(super::color_popover::Entry::Arrow),
             ]
-            .spacing(6),
+            .spacing(6)
+            .align_y(Alignment::Center),
             number("Line width (pt)", Field::Line),
         ]
         .spacing(8);
@@ -834,6 +842,7 @@ impl App {
             .into()
     }
     pub(super) fn set_arrow_style(&mut self, style: Preset) {
+        self.cancel_color_pick();
         self.tab.arrows.cancel_source();
         self.tab.arrow_style = style;
         self.tab.arrows.style = reshiki::arrows::ArrowStyle::preset(style);

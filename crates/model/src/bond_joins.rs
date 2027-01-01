@@ -14,6 +14,7 @@ pub(crate) fn construction_count() -> usize {
 
 fn eligible(faces: &FaceIndex<'_>, b: &Bond) -> bool {
     (b.order == 1
+        || b.is_dative() && b.display == "solid"
         || (b.order == 4 && b.projection || b.is_projected_dative())
         || matches!(b.order, 2 | 7)
             && match crate::scene::double_position(faces, b) {
@@ -23,7 +24,7 @@ fn eligible(faces: &FaceIndex<'_>, b: &Bond) -> bool {
             })
         && matches!(
             b.display.as_str(),
-            "plain" | "bold" | "wedge" | "hollow_wedge"
+            "plain" | "solid" | "bold" | "wedge" | "hollow_wedge"
         )
 }
 fn other(b: &Bond, id: u64) -> u64 {
@@ -39,11 +40,17 @@ pub(crate) fn centered_plain_double(faces: &FaceIndex<'_>, bond: &Bond) -> bool 
         && !bond.ring_arc
         && crate::scene::double_position(faces, bond) == crate::bonds::DoublePosition::Center
 }
+struct Site {
+    position: Point,
+    visible: bool,
+    terminal: bool,
+}
+
 /// Per-scene graph facts. Rebuilt from a borrowed document, so no persistent
 /// invalidation or stale geometry is involved when atoms or bonds change.
 pub struct Joins<'a> {
     doc: &'a Document,
-    atoms: std::collections::HashMap<u64, (&'a crate::document::Atom, bool)>,
+    atoms: std::collections::HashMap<u64, Site>,
     incident: std::collections::HashMap<u64, Vec<(usize, &'a Bond)>>,
     eligible: std::collections::HashSet<(u64, u64)>,
     centered: std::collections::HashSet<(u64, u64)>,
@@ -59,10 +66,14 @@ impl<'a> Joins<'a> {
             .atoms
             .iter()
             .map(|a| {
-                let degree = || faces.graph().degree(a.id);
+                let degree = faces.graph().degree(a.id);
                 (
                     a.id,
-                    (a, crate::atom_labels::visible_with_degree(a, doc, degree)),
+                    Site {
+                        position: a.position,
+                        visible: crate::atom_labels::visible_with_degree(a, doc, || degree),
+                        terminal: degree == 1,
+                    },
                 )
             })
             .collect();
@@ -102,7 +113,7 @@ impl<'a> Joins<'a> {
     }
     pub fn needed(&self, b: &Bond) -> bool {
         self.eligible.contains(&(b.a, b.b))
-            && (b.display != "plain"
+            && (!matches!(b.display.as_str(), "plain" | "solid")
                 || [b.a, b.b]
                     .iter()
                     .any(|id| self.neighbors(b, *id).next().is_some()))
@@ -161,7 +172,7 @@ impl Joins<'_> {
             if self
                 .atoms
                 .get(&id)
-                .is_none_or(|(a, visible)| a.position.distance(point) > 0.001 || *visible)
+                .is_none_or(|site| site.position.distance(point) > 0.001 || site.visible)
             {
                 return start;
             }
@@ -169,7 +180,7 @@ impl Joins<'_> {
             let adjacent = self
                 .neighbors(b, id)
                 .filter_map(|adj| {
-                    let end = self.atoms.get(&other(adj, id))?.0.position;
+                    let end = self.atoms.get(&other(adj, id))?.position;
                     let v = subtract(end, point);
                     let angle = (side * cross(u, v).atan2(u.x * v.x + u.y * v.y))
                         .rem_euclid(std::f32::consts::TAU);
@@ -291,7 +302,7 @@ impl Joins<'_> {
         if self
             .atoms
             .get(&id)
-            .is_none_or(|(a, visible)| a.position.distance(origin) > 0.001 || *visible)
+            .is_none_or(|site| site.position.distance(origin) > 0.001 || site.visible)
         {
             return None;
         }
@@ -300,7 +311,7 @@ impl Joins<'_> {
         let (adj, end, _) = self
             .neighbors(b, id)
             .filter_map(|adj| {
-                let end = self.atoms.get(&other(adj, id))?.0.position;
+                let end = self.atoms.get(&other(adj, id))?.position;
                 let v = subtract(end, origin);
                 let angle = (side * cross(u, v).atan2(u.x * v.x + u.y * v.y))
                     .rem_euclid(std::f32::consts::TAU);
@@ -310,7 +321,7 @@ impl Joins<'_> {
                     .then_some((adj, end, angle))
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))?;
-        if adj.display != "plain" {
+        if !matches!(adj.display.as_str(), "plain" | "solid") {
             return None;
         }
         let adjacent_length = origin.distance(end).max(0.001);
@@ -356,12 +367,12 @@ impl Joins<'_> {
     /// ends leave open, so their lines join there with a mitre. A corner
     /// whose mitre `cap` shortens (very sharp, or on short bonds) has none.
     pub(crate) fn across_open_side(&self, b: &Bond, id: u64) -> Option<&Bond> {
-        let (atom, visible) = self.atoms.get(&id)?;
+        let atom = self.atoms.get(&id)?;
         let point = atom.position;
-        let u = subtract(self.atoms.get(&other(b, id))?.0.position, point);
+        let u = subtract(self.atoms.get(&other(b, id))?.position, point);
         let mut gaps = [(f32::INFINITY, None), (f32::INFINITY, None)];
         for adj in self.neighbors(b, id) {
-            let Some((end, _)) = self.atoms.get(&other(adj, id)) else {
+            let Some(end) = self.atoms.get(&other(adj, id)) else {
                 continue;
             };
             let v = subtract(end.position, point);
@@ -374,34 +385,45 @@ impl Joins<'_> {
             }
         }
         let (gap, adj) = gaps.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
-        let adj = adj.filter(|_| !visible && gap > std::f32::consts::PI - 0.001)?;
+        let adj = adj.filter(|_| !atom.visible && gap > std::f32::consts::PI - 0.001)?;
         // The mitre tip's distance from the atom, and cap's limit on it.
         let width = half_width(self.doc, b);
         let tip = width / ((std::f32::consts::TAU - gap) / 2.).sin();
-        let adjacent = point.distance(self.atoms.get(&other(adj, id))?.0.position);
+        let adjacent = point.distance(self.atoms.get(&other(adj, id))?.position);
         (tip <= (4. * width).min(0.45 * u.distance(Point::default()).min(adjacent))).then_some(adj)
     }
     pub fn polygon(&self, b: &Bond, start: Point, end: Point) -> Vec<Point> {
         let [al, ar] = self.cap(b, b.a, start, end);
         let [bl, br] = self.cap(b, b.b, end, start);
-        // A three-way cap passes through the atom between its two shared corners.
-        // Joining those corners directly would cut off a colored branch's root.
-        let joint = |id, point: Point| {
-            b.display != "hollow_wedge"
-                && self.atoms.get(&id).is_some_and(|(a, visible)| {
-                    a.position.distance(point) < 0.001
-                        && !*visible
-                        && self.neighbors(b, id).take(2).count() == 2
-                })
-        };
         let mut points = vec![al, br];
-        if joint(b.b, end) {
-            points.push(end);
-        }
+        let cap = |id, at: Point, corner: Point, points: &mut Vec<Point>| {
+            let Some(site) = self.atoms.get(&id) else {
+                return;
+            };
+            if site.visible || site.position.distance(at) >= 0.001 {
+                return;
+            }
+            if site.terminal && matches!(b.display.as_str(), "plain" | "solid") {
+                // Keep a free end round when the other end needs a mitre.
+                // Walk clockwise from the existing corner. As in a clipped
+                // round stroke, keep one silhouette so opacity never doubles.
+                const STEPS: usize = 16;
+                let (sin, cos) = (std::f64::consts::PI / STEPS as f64).sin_cos();
+                let (mut x, mut y) = (f64::from(corner.x - at.x), f64::from(corner.y - at.y));
+                points.reserve(STEPS + 1);
+                for _ in 1..STEPS {
+                    (x, y) = (x * cos + y * sin, y * cos - x * sin);
+                    points.push(at.offset(x as f32, y as f32));
+                }
+            } else if b.display != "hollow_wedge" && self.neighbors(b, id).take(2).count() == 2 {
+                // A three-way cap passes through the atom between the shared
+                // corners so a colored branch keeps its root.
+                points.push(at);
+            }
+        };
+        cap(b.b, end, br, &mut points);
         points.extend([bl, ar]);
-        if joint(b.a, start) {
-            points.push(start);
-        }
+        cap(b.a, start, ar, &mut points);
         points
     }
 }
@@ -431,7 +453,7 @@ impl Joins<'_> {
         let collapsed = crate::abbreviations::Membership::new(doc);
         for atom in &doc.atoms {
             if !collapsed.atom_visible(atom.id)
-                || self.atoms.get(&atom.id).is_none_or(|(_, visible)| *visible)
+                || self.atoms.get(&atom.id).is_none_or(|site| site.visible)
             {
                 continue;
             }
@@ -451,7 +473,8 @@ impl Joins<'_> {
             }
             let mut parts = Vec::new();
             for (index, bond) in incident {
-                let Some((end, _)) = self.atoms.get(&other(bond, atom.id)) else {
+                let end_id = other(bond, atom.id);
+                let Some(end) = self.atoms.get(&end_id) else {
                     continue;
                 };
                 let length = atom.position.distance(end.position);
@@ -481,7 +504,7 @@ impl Joins<'_> {
                 let reach = (2. * half_width(doc, bond))
                     .max(along(left).max(along(right)) + width)
                     .min(length * 0.5);
-                let far_width = width + (end_width(doc, bond, end.id) - width) * reach / length;
+                let far_width = width + (end_width(doc, bond, end_id) - width) * reach / length;
                 let far = atom.position.offset(u.x * reach, u.y * reach);
                 parts.push((
                     *index,

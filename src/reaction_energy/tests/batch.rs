@@ -62,6 +62,69 @@ fn batch_replays_desktop_later_failure() {
 }
 
 #[test]
+fn batch_tracks_both_outer_endpoints_of_inferred_and_assigned_sn2_pairs() {
+    let mut doc = Document::from_native_file(include_bytes!(
+        "../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    ))
+    .unwrap();
+    let outer = doc.reactions.remove(0);
+    let (inputs, shape) = crate::reactions::review::inputs(&doc, &outer).unwrap();
+    assert_eq!(shape, (2, 2));
+    let species: Vec<_> = inputs.into_iter().map(|input| input.species).collect();
+    let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+    for assigned in [false, true] {
+        if assigned {
+            let previews = crate::reactions::Previews::new(&doc);
+            doc.reactions = vec![previews.raw(19).unwrap(), previews.raw(20).unwrap()];
+        }
+        for arrow in [19, 20] {
+            let mut batch =
+                Batch::new(&doc, arrow, species.clone(), CalcTask::Optimize, level).unwrap();
+            assert_eq!(batch.arrow(), 19);
+            assert!(batch.is_current(&doc));
+            assert!(matches!(
+                batch.step(&doc, 1).unwrap(),
+                Step::Run { atoms, .. } if atoms == [1]
+            ));
+
+            let mut changed = doc.clone();
+            changed.atom_mut(18).unwrap().isotope = 81;
+            assert!(matches!(
+                batch.step(&changed, 1),
+                Err(StopReason::ReactionChanged)
+            ));
+            if assigned {
+                // Changing only the second arrow must invalidate the first.
+                let mut changed = doc.clone();
+                changed.reactions[1].products.pop();
+                assert!(!batch.is_current(&changed));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_batch_still_requires_accepted_roles() {
+    let (mut doc, batch, _) = start_case("reuse");
+    let assigned = doc.reactions.remove(0);
+    assert_eq!(
+        crate::reactions::preview(&doc, batch.arrow()).unwrap(),
+        assigned
+    );
+    assert!(!batch.is_current(&doc));
+    assert!(matches!(
+        Batch::new(
+            &doc,
+            batch.arrow(),
+            batch.species().to_vec(),
+            batch.task(),
+            batch.level()
+        ),
+        Err(StartError::MissingReaction)
+    ));
+}
+
+#[test]
 fn batch_stops_after_a_reaction_coefficient_edit() {
     let (mut document, mut batch, threads) = batch_after_reuse();
     document.reactions[0].products[0].coefficient = 2;

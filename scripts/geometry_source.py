@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GEOMETRY_MANIFEST = Path("native/geometry/Cargo.toml")
-COSMOLKIT_VERSION = "0.5.0"
+COSMOLKIT_VERSION = "0.6.6"
 COSMOLKIT_REPOSITORY = "https://github.com/Ameyanagi/COSMolKit.git"
 RDKIT_VERSION = "2026.03.6"
 RDKIT_REVISION = "0e0d85f4ca34aeae15dfc0f7cf5503bdb0a8e985"
@@ -27,7 +27,7 @@ COSMOLKIT_CRATES = ("cosmolkit", "cosmolkit-core", "cosmolkit-forcefields")
 # Exact bytes audited in the pinned COSMolKit checkout, keyed by crate-relative
 # path: MMFF, UFF and CrystalFF tables and the periodic table rows.
 PARAMETER_SHA256 = {
-    "cosmolkit-core/src/periodic_table.rs": "951d98267f4d9974499aec41b9499d8db2eaec12878b274863bf33feb9a02106",
+    "cosmolkit-core/src/periodic_table.rs": "9b3d144b6273942bdf81f32c9ad2d383e23a169628e0900195e12eb2685623e8",
     "cosmolkit-core/src/periodic_table_isotopes.tsv": "18bb0cfa9c75a7e451f98aa62a6ab584e65dccb004ae167afb8f175bbddfd410",
     "cosmolkit-forcefields/src/crystalff/params/macrocycles.txt": "2068befd9d50344cfdc4924304ea4eb83ccae00c97915d93c13e0e20fe34b5b5",
     "cosmolkit-forcefields/src/crystalff/params/smallrings.txt": "73f833deacf5bad450cc2df2e847a8f731462eaeba2f21fd2c45a55e6cd33b61",

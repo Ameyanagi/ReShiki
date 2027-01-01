@@ -1,0 +1,25 @@
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli scheme INPUT.rsk -o OUT.rsk [--arrows IDS] [--force]
+    [--energies-only] [--accept-proposed] [--free-energy] [--images N] [--threads N]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+
+Calculate consecutive reaction steps with xTB. Each shared species is computed once.
+Write the updated drawing to -o and one JSON summary to stdout. Progress goes to stderr.
+A missing barrier leaves a gap with a reason. A partial result exits 1 and keeps the
+available energies. Use --energies-only to skip all barrier searches.
+
+Options:
+  -o OUT.rsk                   Write the drawing with the calculated results and profile.
+  --force                      Replace an existing destination.
+  --arrows IDS                 Use comma-separated arrow IDs. Defaults to every reaction arrow.
+  --energies-only              Compute endpoint energies without searching for barriers.
+  --accept-proposed            Accept proposed atom maps and endpoints marked as transition states.
+  --free-energy                Include thermal corrections and Gibbs free energies.
+  --images N                   Set the number of points for each barrier search.
+  --threads N                  Use 1 to 64 worker threads. Defaults to one.
+  --method METHOD              Override the drawing's method.
+  --solvent NAME               Use an ALPB solvent or the gas phase.
+  --unit UNIT                  Choose the energy unit for the profile and JSON.
+
+Example:
+  reshiki --cli scheme chain.rsk -o profile.rsk --energies-only

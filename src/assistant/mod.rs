@@ -1,7 +1,8 @@
 //! Reviewed, editable drawing proposals. Model output never mutates the document.
-//! The GUI-free proposal layer lives in reshiki-agent; the Codex app-server
-//! client and its preferences stay in this crate.
+//! The GUI-free proposal layer lives in reshiki-agent. Provider clients and
+//! preferences stay in this crate.
 pub mod codex;
+pub mod local;
 pub mod settings;
 #[doc(hidden)]
 pub use reshiki_agent::render_progress;

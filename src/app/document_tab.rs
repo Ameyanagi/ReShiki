@@ -2,13 +2,13 @@
 //! else on `App` is app-wide (tool, settings, libraries, chrome, dialogs).
 use super::{
     arcs, arrows, atom_labels, atom_text, autosave, document_styles, graphics, inline_text,
-    inspector, joining, label_refresh, molecule_shortcuts, naming, numeric_transforms, pages,
-    pictures, reaction_mapping, reactions, typography,
+    inspector, joining, key_object, label_refresh, molecule_shortcuts, naming, numeric_transforms,
+    pages, pictures, reaction_mapping, reactions, typography,
 };
 use crate::canvas::Camera;
 use crate::session::Binding;
 use reshiki::{
-    document::{Document, History, Point},
+    document::{Document, History, Point, TextboxBackground},
     engine::Analysis,
     graphics::{BracketSides, GraphicStyle},
     recovery::Recovery,
@@ -31,14 +31,16 @@ pub(super) struct DocumentTab {
     pub(super) doc: Document,
     pub(super) saved: Document,
     /// [`Self::dirty`] as views showed it, at this revision and file epoch.
-    /// `App::update` forgets it as it returns, as some changes (previews,
-    /// background labels) keep the revision.
+    /// Retain across pointer and camera motion. Previews and background
+    /// labels can change the drawing without changing the revision.
     unsaved: std::cell::Cell<Option<((u64, u64), bool)>>,
     pub(super) history: History,
     pub(super) revision: u64,
     pub(super) file_epoch: u64,
     pub(super) recent_molecules: molecule_shortcuts::Recent,
     pub(super) path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) disk: Option<super::files::watch::State>,
     /// Save keeps a ChemDraw or MOL file's format: the answer to the question
     /// the first Save asks, or a Save as in that format.
     pub(super) keep_format: bool,
@@ -52,6 +54,8 @@ pub(super) struct DocumentTab {
     pub(super) office: Option<Binding>,
     /// Display name for an unsaved drawing, never a save destination.
     pub(super) untitled_name: Option<String>,
+    /// Name on the other side of the first Studio placement's undo or redo.
+    pub(super) studio_placement_name: Option<(reshiki::document::SnapshotId, Option<String>)>,
     // Selection and view.
     pub(super) selected: Vec<u64>,
     /// A pointer-picked bond and file epoch; endpoints still move and style.
@@ -59,6 +63,9 @@ pub(super) struct DocumentTab {
     /// A separately selected Both-mode frame, identified by a linked atom and
     /// this file epoch. `selected` keeps its source scope for model/results UI.
     pub(super) selected_model_view: Option<(u64, u64)>,
+    /// The transient "align to key object" designation; never persisted and
+    /// never its own undo step.
+    pub(super) key_object: key_object::State,
     pub(super) hover: Option<(Point, u64)>,
     pub(super) keyboard_drawing: reshiki::keyboard_drawing::State,
     /// Keyboard Connect for equipment, in progress in this drawing.
@@ -88,7 +95,11 @@ pub(super) struct DocumentTab {
     pub(super) seeded_model_job: Option<super::models3d::refine::SeededJob>,
     pub(super) model_failure: Option<super::models3d::ModelFailure>,
     pub(super) model_serial: u64,
+    /// Only expose the memoized selection during the immutable view pass.
+    pub(super) view_selection: std::cell::RefCell<Option<Box<super::models3d::ViewSelection>>>,
+    pub(super) last_selection: std::cell::Cell<Option<Box<super::models3d::ViewSelection>>>,
     pub(super) model_stale: std::cell::RefCell<super::models3d::StaleCache>,
+    pub(super) export_source: std::cell::RefCell<Option<super::figure_export::SourceHint>>,
     /// The revision, model and slider a 3D-model slider drag has reached;
     /// the drag is one Undo step until release, another slider or any other
     /// commit.
@@ -103,13 +114,16 @@ pub(super) struct DocumentTab {
     pub(super) engine_job: Option<super::engine_jobs::Pending>,
     pub(super) engine_serial: u64,
     pub(super) clipboard_busy: bool,
+    /// Files being chosen or read to import into this drawing, before the
+    /// import itself makes it `busy`; see `App::begin_read`.
+    pub(super) reading_files: usize,
     pub(super) labels_dirty: bool,
     pub(super) label_refresh: label_refresh::State,
     /// Counts computed-label writes that need not bump revision; keys the
     /// mapping thumbnail and an agent edit's snapshot.
     pub(super) label_generation: u64,
     /// Receipts of agent edits to this drawing, for retries.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
     pub(super) agent_receipts: super::agent::Receipts,
     pub(super) chemistry_notice: Option<String>,
     pub(super) stereo_notes: Vec<reshiki::chemistry::stereo_lint::Note>,
@@ -143,6 +157,10 @@ pub(super) struct DocumentTab {
     pub(super) graphic_stroke_input: String,
     pub(super) graphic_fill_input: String,
     pub(super) graphic_color_errors: super::graphics::ColorErrors,
+    /// The armed style-panel eyedropper: the pane and the stroke, fill, or
+    /// stroke-settings target waiting for the next click on the drawing to
+    /// sample from it.
+    pub(super) color_pick: Option<super::color_pick::Pick>,
     pub(super) bracket_sides: BracketSides,
     pub(super) bracket_superscript: graphics::Superscript,
     pub(super) bracket_superscript_input: String,
@@ -162,6 +180,18 @@ pub(super) struct DocumentTab {
     pub(super) text_color_input: String,
     pub(super) color_scope: typography::ColorScope,
     pub(super) text_width_input: String,
+    // The text panel's background box: the first selected caption's current
+    // background, with the controls' typed drafts beside it.
+    pub(super) text_background: TextboxBackground,
+    pub(super) text_background_width_input: String,
+    pub(super) text_background_stroke_input: String,
+    pub(super) text_background_fill_input: String,
+    pub(super) text_background_padding_input: String,
+    pub(super) text_background_opacity_input: String,
+    pub(super) text_background_gradient_input: String,
+    pub(super) text_background_angle_input: String,
+    pub(super) text_background_corner_input: String,
+    pub(super) text_background_color_errors: graphics::ColorErrors,
     pub(super) arrow_label_gap_input: String,
     pub(super) arrow_label_gap_edited: bool,
     pub(super) bond_color_input: String,
@@ -227,6 +257,8 @@ impl DocumentTab {
             history: History::default(),
             revision: 0,
             file_epoch: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            disk: None,
             recent_molecules: Default::default(),
             path: None,
             keep_format: false,
@@ -235,9 +267,11 @@ impl DocumentTab {
             file_handle: None,
             office: None,
             untitled_name: None,
+            studio_placement_name: None,
             selected: vec![],
             selected_bond: None,
             selected_model_view: None,
+            key_object: Default::default(),
             hover: None,
             keyboard_drawing: Default::default(),
             connect: None,
@@ -262,7 +296,10 @@ impl DocumentTab {
             seeded_model_job: None,
             model_failure: None,
             model_serial: 0,
+            view_selection: Default::default(),
+            last_selection: Default::default(),
             model_stale: Default::default(),
+            export_source: Default::default(),
             model_sliding: None,
             model_morph: None,
             analysis: None,
@@ -270,10 +307,11 @@ impl DocumentTab {
             engine_job: None,
             engine_serial: 0,
             clipboard_busy: false,
+            reading_files: 0,
             labels_dirty: false,
             label_refresh: Default::default(),
             label_generation: 0,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", feature = "desktop-lite")))]
             agent_receipts: Default::default(),
             chemistry_notice: None,
             stereo_notes: vec![],
@@ -289,6 +327,7 @@ impl DocumentTab {
             chain_angle_input: "120".into(),
             arc_editor: arcs::Editor::default(),
             graphic_style: GraphicStyle::default(),
+            color_pick: None,
             path_point: None,
             orbital_phase: Default::default(),
             phase_flipped: false,
@@ -325,6 +364,16 @@ impl DocumentTab {
             text_color_input: "#000000".into(),
             color_scope: Default::default(),
             text_width_input: String::new(),
+            text_background: Default::default(),
+            text_background_width_input: "0".into(),
+            text_background_stroke_input: String::new(),
+            text_background_fill_input: String::new(),
+            text_background_padding_input: "0".into(),
+            text_background_opacity_input: "100".into(),
+            text_background_gradient_input: "#FFFFFF".into(),
+            text_background_angle_input: "90".into(),
+            text_background_corner_input: String::new(),
+            text_background_color_errors: graphics::ColorErrors::default(),
             arrow_label_gap_input: String::new(),
             arrow_label_gap_edited: false,
             bond_color_input: "#000000".into(),
@@ -390,9 +439,8 @@ impl DocumentTab {
         self.inline_changed() || !super::same_drawing(&self.doc, &self.saved)
     }
 
-    /// [`Self::dirty`] for the window title and tab strip, which ask several
-    /// times per view: compared once, then remembered until the next update
-    /// returns. Only views may ask, since an update can still change `doc`.
+    /// Views and subscriptions share one comparison until an update can
+    /// edit the drawing. Never query this in the middle of an edit.
     pub(super) fn shown_dirty(&self) -> bool {
         let key = (self.revision, self.file_epoch);
         if let Some((cached, dirty)) = self.unsaved.get()
@@ -451,6 +499,16 @@ impl DocumentTab {
             && self.joining.is_none()
             && self.pictures.active.is_none()
             && self.studio3d.is_none()
+    }
+
+    /// An unchanged empty 3D Studio tab with nothing in progress, which clicking
+    /// the 3D header toggle replaces back into a blank 2D drawing tab.
+    pub(super) fn reusable_studio3d(&self) -> bool {
+        self.reading_files == 0
+            && self.path.is_none()
+            && self.office.is_none()
+            && self.untitled_name.is_none()
+            && self.studio3d.as_ref().is_some_and(|s| s.is_blank())
     }
 }
 

@@ -221,6 +221,49 @@ mod review_tests {
     }
 
     #[test]
+    fn shift_double_click_on_a_blank_spectrum_toggles_its_group_once() {
+        let (doc, curve, blank) = ir_blank();
+        let group = doc.expand_groups(&[curve]);
+        let bounds = Rectangle::with_size(Size::new(800., 600.));
+        for tool in [Tool::Select, Tool::Lasso] {
+            for (before, expected) in [(&[][..], group.as_slice()), (group.as_slice(), &[][..])] {
+                let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+                canvas.tool = tool;
+                canvas.camera = Camera {
+                    center: blank,
+                    zoom: 1.,
+                };
+                let cursor = mouse::Cursor::Available(canvas.camera.screen(blank, bounds));
+                let mut state = State {
+                    modifiers: iced::keyboard::Modifiers::SHIFT,
+                    ..State::default()
+                };
+                for selected in [before, expected] {
+                    canvas.selected = selected;
+                    let _ = canvas.update(
+                        &mut state,
+                        &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                        bounds,
+                        cursor,
+                    );
+                    let edit = canvas
+                        .update(
+                            &mut state,
+                            &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                            bounds,
+                            cursor,
+                        )
+                        .and_then(|action| action.into_inner().0);
+                    let Some(Edit::Select(ids)) = edit else {
+                        panic!("Expected a selection, got {edit:?}")
+                    };
+                    assert_eq!(ids, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn review_blank_spectrum_click_selects_and_only_selected_interiors_drag() {
         let (doc, curve, blank) = ir_blank();
         let ids = doc.expand_groups(&[curve]);

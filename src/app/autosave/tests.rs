@@ -141,11 +141,7 @@ pub(in crate::app) fn finish_pending(app: &mut App) {
             document: Box::new(app.recovery_document()),
             source: app.tab.path.clone(),
             retire_candidate: None,
-            studio3d_json: app
-                .tab
-                .studio3d
-                .as_deref()
-                .and_then(|s| s.to_recovery_json()),
+            studio: app.tab.studio3d.as_deref().map(|s| s.recovery_snapshot()),
         }
     };
     let path = app.tab.recovery.as_ref().unwrap().session.clone();
@@ -166,11 +162,7 @@ fn finish_tab(app: &mut App, id: TabId) {
                     document: Box::new(app.recovery_document()),
                     source: app.tab.path.clone(),
                     retire_candidate: app.tab.autosave.retire_candidate.clone(),
-                    studio3d_json: app
-                        .tab
-                        .studio3d
-                        .as_deref()
-                        .and_then(|s| s.to_recovery_json()),
+                    studio: app.tab.studio3d.as_deref().map(|s| s.recovery_snapshot()),
                 }
             };
             (
@@ -602,6 +594,41 @@ fn source_at(path: &std::path::Path, document: &Document) -> Source {
         .source()
 }
 
+#[cfg(not(feature = "desktop-lite"))]
+#[test]
+fn queued_studio_draft_writes_the_state_from_dispatch() {
+    use crate::app::studio3d::Action;
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::ToggleLook);
+    let directory = tempfile::tempdir().unwrap();
+    app.tab.recovery = Some(Recovery::in_directory(directory.path()).unwrap());
+    let expected = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .to_recovery_json()
+        .unwrap();
+    app.request_autosave();
+    let work = app.prepare_autosave().unwrap();
+    let path = work.1.clone();
+    let _ = app.studio3d_action(Action::ToggleLook);
+    assert_ne!(
+        app.tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .to_recovery_json()
+            .unwrap(),
+        expected
+    );
+    run(work).1.unwrap();
+    let snapshot: reshiki::recovery::Snapshot =
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(snapshot.studio3d_json, Some(expected));
+}
+
 #[test]
 fn restoring_keeps_original_until_a_durable_copy_succeeds() {
     let (mut app, directory) = fixture();
@@ -612,7 +639,7 @@ fn restoring_keeps_original_until_a_durable_copy_succeeds() {
         document: Box::new(app.tab.doc.clone()),
         source: None,
         retire_candidate: Some(original_source.clone()),
-        studio3d_json: None,
+        studio: None,
     };
     assert!(
         tokio::runtime::Runtime::new()

@@ -4,12 +4,12 @@
 
 mod embedded;
 mod object;
-mod storage;
+pub(crate) mod storage;
 
 #[cfg(test)]
 mod tests;
 
-use super::{Result, clipboard};
+use super::{OfficeRenderer as Render, Result, clipboard};
 use anyhow::Context;
 use object::{DrawingObject, Factory};
 use std::{
@@ -33,7 +33,6 @@ const CLSID: GUID = GUID::from_u128(0x3bac2b7e_73a2_4f3a_9ce7_5e9b438c59b4);
 const CLSID_TEXT: &str = "{3BAC2B7E-73A2-4F3A-9CE7-5E9B438C59B4}";
 const LIMIT: usize = 64 * 1024 * 1024;
 static ENABLED: AtomicBool = AtomicBool::new(false);
-type Render = fn(&[u8]) -> std::result::Result<super::OfficePreview, String>;
 type CResult<T> = windows::core::Result<T>;
 const CLIPBOARD_BUSY: HRESULT = HRESULT(0x800401D0_u32 as i32); // CLIPBRD_E_CANT_OPEN
 thread_local! {
@@ -172,7 +171,7 @@ impl State {
         Ok(())
     }
     fn poll(self: &Rc<Self>) {
-        let mut updated = None;
+        let mut updated = false;
         let mut closed = false;
         {
             let mut session = self.session.borrow_mut();
@@ -187,20 +186,20 @@ impl State {
                     && (bytes != session.last
                         || (session.refresh_preview && self.pending_ack.get()))
                 {
+                    let frame = storage::emf_frame_points(&self.drawing.borrow().emf);
                     let rendered = RENDER.with(|render| {
                         render
                             .get()
                             .ok_or_else(|| "No Office renderer".to_owned())
-                            .and_then(|render| render(&bytes))
+                            .and_then(|render| render(&session.last, &bytes, frame))
                     });
-                    match rendered.and_then(|preview| {
-                        Drawing::new(bytes.clone(), preview.png, Some(preview.metafile))
-                            .map_err(|e| e.to_string())
-                    }) {
-                        Ok(drawing) => {
+                    match rendered
+                        .and_then(|preview| self.drawing.borrow_mut().apply_save(&bytes, preview))
+                    {
+                        Ok(changed) => {
                             session.last = bytes;
                             session.refresh_preview = false;
-                            updated = Some(drawing);
+                            updated = changed;
                         }
                         Err(error) => {
                             trace(format!("Rejected editor update: {error}"));
@@ -214,9 +213,8 @@ impl State {
                 closed = session.child.try_wait().ok().flatten().is_some();
             }
         }
-        if let Some(drawing) = updated {
+        if updated {
             trace("Editor saved an update");
-            *self.drawing.borrow_mut() = drawing;
             self.dirty.set(true);
             self.pending_ack.set(true);
             let data: IDataObject = DrawingObject {

@@ -14,6 +14,7 @@ fn drawing() -> (Document, Vec<u64>) {
     doc.add_bond(c, d, 1, "plain");
     for (id, text) in [(100, "Hydroxylamine"), (101, "Unselected caption")] {
         doc.annotations.push(Annotation {
+            background: None,
             id,
             text: text.into(),
             position: Point::new(id as f32, 70.),

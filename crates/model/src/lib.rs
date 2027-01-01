@@ -58,6 +58,7 @@ pub mod linked_properties;
 pub mod materials3d;
 pub mod models3d;
 pub mod molecule_names;
+pub mod ms_scissors;
 pub mod orbital_levels;
 pub mod pages;
 pub mod palette;

@@ -5,7 +5,8 @@
 //! preview of the model, never the document. At the end the result is
 //! stored with the molecule and an optimized geometry is applied as one
 //! Undo step, unless the stereo check finds a change: then the card asks.
-// The browser editor shows only a note: runs, previews and results are desktop-only.
+// The browser editor runs ordinary jobs only, when its optional xTB worker is
+// installed; everything else here is desktop-only.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_variables))]
 use super::{App, Message};
 use crate::app::shortcuts::undo_key;
@@ -26,6 +27,8 @@ use state::{FailureDetails, Progress, Settings};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
+mod browser;
+pub(super) use browser::offers;
 mod conformers;
 pub(super) mod esp;
 mod history;
@@ -34,7 +37,6 @@ pub(super) mod orbitals;
 pub(super) use conformers::superposed;
 pub(super) mod palette;
 mod results;
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) mod run;
 mod selection;
 mod source;
@@ -109,7 +111,6 @@ pub(crate) enum Action {
     Ts(ts::Action),
     Vibrations(vibrations::Action),
     UvVis(uv_vis::Action),
-    #[cfg(not(target_arch = "wasm32"))]
     Event(u64, run::Event),
     #[cfg(not(target_arch = "wasm32"))]
     Search(u64, conformers::Event),
@@ -138,6 +139,7 @@ pub(crate) enum ScfRetry {
 }
 
 const SCF_RETRY_ITERATIONS: u32 = 500;
+const PROVIDER_CHANGED: &str = "The page changed its xTB provider";
 
 /// ⌘R, as menus and tooltips show it.
 pub(super) fn rerun_keys() -> String {
@@ -152,9 +154,19 @@ pub(super) fn settings_messages() -> [Message; 2] {
     ]
 }
 
-/// Whether this build can calculate; the entry points hide otherwise.
+/// Whether this build has the desktop's calculation engines; reactions,
+/// searches and recomputed surfaces hide otherwise.
 pub(super) fn available() -> bool {
     unavailable().is_none()
+}
+
+/// Whether the Calculate card can run a molecule: with the desktop's engines
+/// or the browser editor's optional xTB worker.
+pub(super) fn can_calculate() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return crate::web::xtb_available();
+    #[cfg(not(target_arch = "wasm32"))]
+    available()
 }
 
 /// The window's card settings and page; the last used task stays chosen.
@@ -242,6 +254,16 @@ fn is(weak: &Weak<CalcResult>, result: &Arc<CalcResult>) -> bool {
     weak.strong_count() > 0 && weak.as_ptr() == Arc::as_ptr(result)
 }
 
+/// The IR and UV–Vis data are immutable. A plot can recognize its source
+/// across redraws without keeping a closed result alive.
+struct SpectrumSource<T>(Weak<T>);
+
+impl<T> PartialEq for SpectrumSource<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
 /// What a run calculates and how: from the card, or a result's Recalculate.
 #[derive(Clone)]
 pub(crate) struct Request {
@@ -270,6 +292,9 @@ struct Start {
 
 pub(crate) struct Run {
     serial: u64,
+    /// The [`browser::provider`] the user started this run with; no other
+    /// may receive its molecule.
+    provider: u64,
     atoms: Vec<u64>,
     config: state::Config,
     spin_typed: bool,
@@ -510,16 +535,28 @@ pub(super) fn is_progress(message: &Message) -> bool {
         )
     );
     #[cfg(target_arch = "wasm32")]
-    false
+    matches!(message, Message::Xtb(Action::Event(..)))
 }
 
-/// Why this build cannot calculate, if it cannot.
+/// Lite leaves the calculation code out. Its tests still feed runs stand-in results.
+const CAN_RUN: bool = !crate::branding::LITE || cfg!(test);
+
+/// Why this build lacks the desktop's calculation engines, if it does.
 pub(super) fn unavailable() -> Option<&'static str> {
     #[cfg(target_arch = "wasm32")]
-    return Some("xTB and ML potential calculations run in the desktop app.");
+    return Some(if can_calculate() {
+        "Reaction, conformer and ML potential calculations run in the desktop app."
+    } else {
+        "xTB and ML potential calculations run in the desktop app."
+    });
     #[cfg(not(target_arch = "wasm32"))]
-    (!(reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED))
-        .then_some("This build does not include a calculation engine.")
+    (!(reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED)).then_some(
+        if crate::branding::LITE {
+            "Use full ReShiki to run xTB and MLIP. You can still view saved results."
+        } else {
+            "This build does not include a calculation engine."
+        },
+    )
 }
 
 impl App {
@@ -624,7 +661,6 @@ impl App {
                     .energy_state
                     .stop("Reaction energy canceled: optimized geometry discarded");
             }
-            #[cfg(not(target_arch = "wasm32"))]
             Action::Event(serial, event) => return self.xtb_event(serial, event),
             Action::Page(page) => self.xtb.page = page,
             Action::Setup(editing) => {
@@ -898,7 +934,8 @@ impl App {
 
     /// Whether Retry and Run again can repeat `failed` as it ran.
     pub(super) fn xtb_can_retry(&self, failed: &Failed) -> bool {
-        failed.request.is_some()
+        browser::ready()
+            && failed.request.is_some()
             && self.tab.xtb.run.is_none()
             && failed.revision == (self.tab.file_epoch, self.tab.revision)
     }
@@ -907,9 +944,17 @@ impl App {
         if matches!(entry, Entry::Rerun)
             && let Some(arrow) = self.xtb_selected_reaction()
         {
+            // The browser's worker runs molecules, not reactions.
+            if can_calculate()
+                && let Some(reason) = unavailable()
+            {
+                self.status = reason.into();
+                self.error = false;
+                return Task::none();
+            }
             return self.xtb_ts_action(ts::Action::Calculate(arrow));
         }
-        if !available() || !self.xtb_can_start() {
+        if !can_calculate() || !self.xtb_can_start() {
             return Task::none();
         }
         if self.xtb_target().is_none() {
@@ -1031,8 +1076,16 @@ impl App {
         self.xtb_begin_from(request, None)
     }
 
-    fn xtb_begin_from(&mut self, request: Request, launch: Option<Launch>) -> Task<Message> {
+    fn xtb_begin_from(&mut self, mut request: Request, launch: Option<Launch>) -> Task<Message> {
+        if !CAN_RUN {
+            self.xtb_fail(state::Failure::Other(
+                unavailable().unwrap_or_default().into(),
+            ));
+            return Task::none();
+        }
         self.tab.xtb.editing_setup = None;
+        // A saved result may ask for more threads than this build has.
+        request.config.threads = state::build_threads(request.config.threads);
         let outcome = self.tab.xtb.outcome.take();
         match (request.reaction.filter(|_| request.ts.is_none()), outcome) {
             (Some(arrow), Some(Outcome::Failed(failed)))
@@ -1043,7 +1096,17 @@ impl App {
             (None, _) => self.tab.xtb.ts_card.fallback_failure = None,
             _ => {}
         }
-        let limit = request.config.task.limit();
+        if !browser::ready()
+            && let Some(reason) = unavailable()
+        {
+            self.xtb_fail(state::Failure::Other(reason.into()));
+            return Task::none();
+        }
+        if let Some(reason) = browser::refusal(request.config.task, request.config.method) {
+            self.xtb_fail(state::Failure::Other(reason.into()));
+            return Task::none();
+        }
+        let limit = browser::limit(request.config.task);
         if request.atoms.len() > limit {
             self.xtb_fail(state::Failure::TooMany {
                 count: request.atoms.len(),
@@ -1069,6 +1132,7 @@ impl App {
         self.tab.xtb.serial = self.tab.xtb.serial.wrapping_add(1);
         self.tab.xtb.run = Some(Run {
             serial: self.tab.xtb.serial,
+            provider: browser::provider(),
             atoms: request.atoms,
             search: request.search.map(|config| conformers::Live {
                 method: request.config.method,
@@ -1107,6 +1171,9 @@ impl App {
 
     /// Start the worker, or make the 3D model first.
     fn xtb_launch(&mut self) -> Task<Message> {
+        if !CAN_RUN {
+            return Task::none();
+        }
         let Some(run) = &self.tab.xtb.run else {
             return Task::none();
         };
@@ -1323,6 +1390,14 @@ impl App {
         }
     }
 
+    /// Why the model `key` must not be applied: the run that asked for it
+    /// lost its provider. A model the user asked for is unaffected.
+    pub(super) fn xtb_model_refused(&self, key: super::models3d::Key) -> Option<&'static str> {
+        let run = self.tab.xtb.run.as_ref()?;
+        (run.launch.is_none() && run.model == Some(key) && run.provider != browser::provider())
+            .then_some(PROVIDER_CHANGED)
+    }
+
     /// The model generation `key` ended, in any way (done, failed, dropped,
     /// canceled or replaced): a run waiting for it starts or stops.
     pub(super) fn xtb_model_finished(
@@ -1356,20 +1431,20 @@ impl App {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn xtb_start(&mut self, _: Launch) -> Task<Message> {
-        self.xtb_fail(state::Failure::Other(
-            "xTB calculations run in the desktop app.".into(),
-        ));
-        Task::none()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn xtb_start(&mut self, mut launch: Launch) -> Task<Message> {
+        if !CAN_RUN {
+            return Task::none();
+        }
         let (epoch, revision) = (self.tab.file_epoch, self.tab.revision);
         let Some(run) = &mut self.tab.xtb.run else {
             return Task::none();
         };
+        if run.provider != browser::provider() {
+            self.xtb_fail(state::Failure::Other(format!(
+                "xTB not started · {PROVIDER_CHANGED}"
+            )));
+            return Task::none();
+        }
         // A transition-state run may start from a saved path, not this model.
         if run.ts.is_none() {
             let mut built =
@@ -1378,17 +1453,33 @@ impl App {
             built.dedup();
             run.model_notes.splice(0..0, built);
         }
+        // Shortcuts can bypass Setup, and building a model can change the electron parity.
+        if run.ts.is_none()
+            && run.config.method == qcdata::XtbMethod::Mlip
+            && let Some(model) = self
+                .appearance
+                .mlip
+                .active_model(run.config.mlip_model.as_deref())
+            && let Some(reason) = model.state_error(
+                (run.config.charge, run.config.unpaired),
+                run.config.mlip_model.is_some(),
+            )
+        {
+            self.xtb_fail(state::Failure::Other(reason));
+            return Task::none();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if run.search.is_some() {
             return self.xtb_search_start(launch);
         }
         let config = &run.config;
         let count = launch.frame.numbers.len();
-        let limit = config.task.limit();
+        let limit = browser::limit(config.task);
         if count > limit {
             self.xtb_fail(state::Failure::TooMany { count, limit });
             return Task::none();
         }
-        #[cfg(feature = "xtb")]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if run.ts.is_some() {
             return self.xtb_ts_start(launch);
         }
@@ -1407,6 +1498,7 @@ impl App {
                 ..(*launch.frame).clone()
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let mlip = (config.method == qcdata::XtbMethod::Mlip)
             .then(|| {
                 self.appearance
@@ -1414,6 +1506,7 @@ impl App {
                     .to_worker_open(config.mlip_model.as_deref(), config.mlip_electronic)
             })
             .flatten();
+        #[cfg(not(target_arch = "wasm32"))]
         if config.method == qcdata::XtbMethod::Mlip && mlip.is_none() {
             self.xtb_fail(state::Failure::Other(
                 "No ML potential installed. Download or select a model in Settings → Calculations."
@@ -1421,13 +1514,17 @@ impl App {
             ));
             return Task::none();
         }
-        let mut job = calculation_result::job(config, &mut launch);
-        job.mlip = mlip;
+        let job = calculation_result::job(config, &mut launch);
+        #[cfg(not(target_arch = "wasm32"))]
+        let job = run::Job { mlip, ..job };
+        #[cfg(not(target_arch = "wasm32"))]
         let method_tag = job
             .mlip
             .as_ref()
             .map(|m| m.model_name.as_str())
             .unwrap_or("xTB");
+        #[cfg(target_arch = "wasm32")]
+        let method_tag = "xTB";
         run.engine_label = method_tag.to_owned();
         run.label = format!("{method_tag} · {}", state::formula(&launch.frame.numbers));
         run.launch = Some(launch);
@@ -1436,21 +1533,33 @@ impl App {
         let serial = run.serial;
         // The thread starts when the task first runs, never in a test that
         // drops the task.
-        let cancel = run.cancel.clone();
-        let events = iced::futures::StreamExt::flatten(iced::futures::stream::once(async move {
-            run::start(job, cancel)
-        }));
-        let (task, handle) = Task::run(events, move |event| {
-            Message::Xtb(Action::Event(serial, event))
-        })
-        .abortable();
+        #[cfg(not(target_arch = "wasm32"))]
+        let task = {
+            let cancel = run.cancel.clone();
+            let events =
+                iced::futures::StreamExt::flatten(iced::futures::stream::once(async move {
+                    run::start(job, cancel)
+                }));
+            Task::run(events, move |event| {
+                Message::Xtb(Action::Event(serial, event))
+            })
+        };
+        // Dropping the run aborts this task, whose future stops the browser's
+        // worker as it drops.
+        #[cfg(target_arch = "wasm32")]
+        let task = Task::perform(crate::web::calculate_xtb(job), move |result| {
+            Message::Xtb(Action::Event(
+                serial,
+                run::Event::Done(result.map(Arc::new)),
+            ))
+        });
+        let (task, handle) = task.abortable();
         run.handle = Some(handle.abort_on_drop());
         self.status = run.status();
         self.error = false;
         task
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn xtb_event(&mut self, serial: u64, event: run::Event) -> Task<Message> {
         let current = (self.tab.file_epoch, self.tab.revision);
         let reaction_energy = self.tab.xtb.energy_state.running(serial);
@@ -1487,9 +1596,16 @@ impl App {
                 self.status = run.status();
                 self.error = false;
             }
+            // An answer queued before the page replaced its provider.
+            run::Event::Done(_) if run.provider != browser::provider() => {
+                self.xtb_fail(state::Failure::Other(format!(
+                    "Result not applied · {PROVIDER_CHANGED}"
+                )));
+            }
             run::Event::Done(result) => match result.and_then(|report| pending(run, &report)) {
                 Ok(pending) => {
                     self.tab.xtb.run = None;
+                    #[cfg(not(target_arch = "wasm32"))]
                     if reaction_energy && pending.launch.atoms.iter().all(Option::is_none) {
                         return self.xtb_complete_added_hydrogen(pending);
                     }
@@ -1974,8 +2090,17 @@ fn preview_geometry(doc: &mut Document, atom: u64, positions: &[[f64; 3]]) -> Op
     Some(())
 }
 
+/// The time now, as results store it (UTC, to the second).
+fn finished_now() -> Option<String> {
+    // Chrono has no clock in this browser build.
+    #[cfg(target_arch = "wasm32")]
+    let now = chrono::DateTime::from_timestamp_millis(js_sys::Date::now() as i64)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let now = chrono::Utc::now();
+    Some(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
 /// The result to store from a finished run.
-#[cfg(not(target_arch = "wasm32"))]
 fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failure> {
     let launch = run
         .launch
@@ -1984,7 +2109,7 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
     let converted = calculation_result::from_report(&run.config, &launch, report, || {
         calculation_result::ReportMetadata {
             seconds: run.seconds(),
-            finished: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            finished: finished_now(),
             keep_full: run.keep_full,
         }
     })

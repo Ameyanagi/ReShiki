@@ -12,29 +12,34 @@ impl App {
     /// The one whole molecule the selection touches, or the drawing's only
     /// molecule when nothing is selected. A salt's ions are separate molecules.
     pub(super) fn property_target(&self, hit: &[u64]) -> Option<Vec<u64>> {
-        let doc = &self.tab.doc;
-        let ids = if hit.is_empty() {
-            &self.tab.selected
-        } else {
-            hit
+        use std::collections::HashSet;
+        let resolve = || {
+            let doc = &self.tab.doc;
+            let ids = if hit.is_empty() {
+                &self.tab.selected
+            } else {
+                hit
+            };
+            let selected: HashSet<_> = ids.iter().copied().collect();
+            let mut atoms = doc.atoms.iter().filter(|a| {
+                if ids.is_empty() {
+                    a.purpose.is_chemical()
+                } else {
+                    selected.contains(&a.id)
+                }
+            });
+            let molecule = reshiki::molecule_names::component(doc, atoms.next()?.id);
+            let members: HashSet<_> = molecule.iter().copied().collect();
+            atoms.all(|a| members.contains(&a.id)).then_some(molecule)
         };
-        let atoms: Vec<_> = if ids.is_empty() {
-            doc.atoms
-                .iter()
-                .filter(|a| a.purpose.is_chemical())
-                .map(|a| a.id)
-                .collect()
-        } else {
-            ids.iter()
-                .copied()
-                .filter(|id| doc.atom(*id).is_some())
-                .collect()
-        };
-        let molecule = reshiki::molecule_names::component(doc, *atoms.first()?);
-        atoms
-            .iter()
-            .all(|id| molecule.contains(id))
-            .then_some(molecule)
+        // Inspector rows share one target. A context-menu hit can name a
+        // different molecule, even during the same view.
+        if hit.is_empty()
+            && let Some(view) = self.tab.view_selection.borrow().as_ref()
+        {
+            return view.property_target.get_or_init(resolve).clone();
+        }
+        resolve()
     }
 
     pub(super) fn toggle_property(&mut self, atoms: &[u64], property: Property) {
@@ -90,7 +95,26 @@ impl App {
             return false;
         }
         self.changed(before);
+        // Another copy can update the selected caption. Keep unrelated
+        // editor selections intact.
+        if let Some(id) = self.tab.caption_target
+            && self
+                .tab
+                .doc
+                .annotations
+                .iter()
+                .find(|a| a.id == id)
+                .is_none_or(|a| a.text != self.tab.caption || a.format != self.tab.caption_format)
+        {
+            self.refresh_caption_editor();
+        }
         !self.error
+    }
+
+    fn refresh_caption_editor(&mut self) {
+        let inspector = (self.inspector_open, self.inspector_tab);
+        self.sync_typography();
+        (self.inspector_open, self.inspector_tab) = inspector;
     }
 
     /// Identity uses the existing property caption so name, formula and mass
@@ -144,7 +168,7 @@ impl App {
     /// Generate the first waiting caption or visible reaction species' name.
     /// One request runs at a time; refused and completed identities are reused.
     pub(super) fn start_caption_names(&mut self) -> Task<Message> {
-        if !self.naming_can_edit() {
+        if self.read_only || !self.naming_can_edit() {
             return Task::none();
         }
         let state = &self.tab.naming;
@@ -253,9 +277,7 @@ impl App {
             }
             self.tab.label_generation = self.tab.label_generation.wrapping_add(1);
             // A selected caption's text box shows the new name.
-            let inspector = (self.inspector_open, self.inspector_tab);
-            self.sync_typography();
-            (self.inspector_open, self.inspector_tab) = inspector;
+            self.refresh_caption_editor();
         }
     }
 }

@@ -55,11 +55,7 @@ pub fn arrow_semantics_hints(doc: &Document) -> Vec<ArrowSemanticsHint> {
         .collect();
     let mut signatures = HashMap::new();
     let mut hints = Vec::new();
-    let arrows: Vec<_> = doc
-        .arrows
-        .iter()
-        .filter(|arrow| arrow.purpose.is_chemistry())
-        .collect();
+    let arrows: Vec<_> = super::row_arrows(doc).collect();
     for arrow in arrows.iter().copied() {
         if !matches!(arrow.kind.as_str(), "resonance" | "equilibrium") {
             continue;

@@ -98,6 +98,8 @@ export default defineConfig({
   site: "https://reshiki.com",
   base: "/",
   redirects: {
+    "/download": "/guide/install/",
+    "/nightly": "/guide/install/#nightly-builds",
     "/reference/abbreviations": "/guide/labels/",
     "/reference/architecture": "/developer/architecture/",
     "/reference/arrows": "/guide/reactions/",
@@ -239,6 +241,7 @@ export default defineConfig({
           items: [
             { label: "Install ReShiki", slug: "guide/install" },
             { label: "Draw your first molecule", slug: "guide/first-molecule" },
+            { label: "Video tutorial · Ibuprofen", slug: "guide/ibuprofen" },
             { label: "Why I’m building ReShiki", slug: "why" },
           ],
         },
@@ -272,7 +275,7 @@ export default defineConfig({
         {
           label: "AI",
           items: [
-            { label: "Set up Codex", slug: "guide/assistant-setup" },
+            { label: "Set up the assistant", slug: "guide/assistant-setup" },
             { label: "Draw with the assistant", slug: "guide/assistant" },
             { label: "Connect AI agents (experimental)", slug: "guide/agents" },
           ],

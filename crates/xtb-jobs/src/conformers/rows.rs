@@ -32,11 +32,32 @@ pub fn trajectory_rows(
     path: &Trajectory,
     reference_energy: f64,
 ) -> Vec<RowStatistics> {
-    let mut rows = statistics(path, reference_energy);
+    trajectory_table(doc, atoms, path, reference_energy).rows
+}
+
+/// The table and, on desktop, any alignment already prepared for its RMSDs.
+/// A caller comparing mirror images can reuse the same symmetry permutations.
+pub struct TrajectoryTable {
+    pub rows: Vec<RowStatistics>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub alignment: Option<(Topology, Automorphisms)>,
+}
+
+pub fn trajectory_table(
+    doc: &Document,
+    atoms: &[Option<u64>],
+    path: &Trajectory,
+    reference_energy: f64,
+) -> TrajectoryTable {
+    let mut table = TrajectoryTable {
+        rows: statistics(path, reference_energy),
+        #[cfg(not(target_arch = "wasm32"))]
+        alignment: None,
+    };
     if path.rmsd_to_best_angstrom.is_empty() {
-        measure_rmsds(doc, atoms, path, &mut rows);
+        measure_rmsds(doc, atoms, path, &mut table);
     }
-    rows
+    table
 }
 
 /// Symmetry-aware alignment prefers recorded model hydrogen parents. Saved
@@ -101,13 +122,13 @@ fn measure_rmsds(
     doc: &Document,
     atoms: &[Option<u64>],
     path: &Trajectory,
-    rows: &mut [RowStatistics],
+    table: &mut TrajectoryTable,
 ) {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(first) = path.frame(0)
         && let Some((topology, autos)) = trajectory_alignment(doc, atoms, &first)
     {
-        for (index, row) in rows.iter_mut().enumerate() {
+        for (index, row) in table.rows.iter_mut().enumerate() {
             row.rmsd = path.frame(index).and_then(|frame| {
                 rmsd(
                     &topology,
@@ -118,10 +139,11 @@ fn measure_rmsds(
                 .ok()
             });
         }
+        table.alignment = Some((topology, autos));
     }
     // The browser has no conformer fitting.
     #[cfg(target_arch = "wasm32")]
-    let _ = (doc, atoms, path, rows);
+    let _ = (doc, atoms, path, table);
 }
 
 pub(super) fn statistics(path: &Trajectory, reference_energy: f64) -> Vec<RowStatistics> {
@@ -170,6 +192,20 @@ mod tests {
             cluster_sizes: vec![12, 5],
             rmsd_to_best_angstrom: vec![],
         }
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn only_missing_rmsds_prepare_an_alignment_for_further_comparisons() {
+        let positions = [[0., 0., 0.], [1., 0., 0.], [1., 2., 0.], [-0.8, 0., 0.]];
+        let mut path = ensemble(&[positions, positions]);
+        let table = trajectory_table(&Document::default(), &[None; 4], &path, -5.);
+        assert!(table.alignment.is_some());
+        assert!(table.rows[1].rmsd.unwrap() < 1e-8);
+        path.rmsd_to_best_angstrom = vec![0., 0.1];
+        let table = trajectory_table(&Document::default(), &[None; 4], &path, -5.);
+        assert!(table.alignment.is_none());
+        assert_eq!(table.rows[1].rmsd, Some(0.1));
     }
 
     #[test]

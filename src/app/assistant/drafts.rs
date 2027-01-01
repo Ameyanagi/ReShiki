@@ -13,6 +13,9 @@ impl App {
     /// one that names none replaces what was selected when the request was
     /// sent, which may no longer be selected.
     pub(super) fn assistant_can_auto_apply(&self) -> bool {
+        if self.assistant.preferences.local {
+            return false;
+        }
         let selected = self
             .tab
             .doc
@@ -25,6 +28,9 @@ impl App {
         self.assistant.waiting_for_canvas_edit = false;
         self.assistant.draft = None;
         self.assistant.preview = None;
+        self.assistant.preview_target = None;
+        self.assistant.pending_scope = None;
+        self.assistant.pending_proposal = None;
         self.assistant.record(
             "ReShiki",
             "Proposal rejected. The drawing was not changed.".into(),
@@ -66,6 +72,12 @@ impl App {
                     .as_ref()
                     .map(|d| (d.fragment.clone(), d.review.clone()));
                 self.assistant.draft = None;
+                self.assistant.preview = None;
+                self.assistant.preview_target = None;
+                self.assistant.pending_scope = None;
+                self.assistant.pending_proposal = None;
+                self.assistant.error = false;
+                self.assistant.retry = false;
                 self.tool = crate::canvas::Tool::Select;
                 if let Some((lo, hi)) =
                     reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
@@ -103,12 +115,19 @@ impl App {
                 !draft.proposal.composition.preserve_details,
             ) {
                 Ok(doc) => {
+                    let local = self.assistant.preferences.local;
                     draft.fragment = doc.clone();
                     draft.review.verified = false;
-                    draft.review.summary =
-                        "Draft edited. Run Improve layout to check this version.".into();
-                    draft.review.issues =
-                        vec!["This edited version has not been visually checked.".into()];
+                    draft.review.summary = if local {
+                        "Draft edited. Review before inserting.".into()
+                    } else {
+                        "Draft edited. Run Improve layout to check this version.".into()
+                    };
+                    draft.review.issues = vec![if local {
+                        "This edited version has not been checked.".into()
+                    } else {
+                        "This edited version has not been visually checked.".into()
+                    }];
                     self.assistant.preview = Some(doc);
                 }
                 Err(error) => {

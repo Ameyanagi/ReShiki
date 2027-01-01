@@ -680,7 +680,7 @@ fn bond_ink(
         }));
         // A joined bond is filled as a mitered outline, which can reach past
         // its stroke on the far side of a narrow junction.
-        if matches!(bond.display.as_str(), "plain" | "bold" | "wedge")
+        if matches!(bond.display.as_str(), "plain" | "solid" | "bold" | "wedge")
             && joinable
             && joins.needed(bond)
             && let Some((start, end)) = crate::scene::bond_segment(doc, bond, None)

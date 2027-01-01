@@ -41,6 +41,30 @@ fn pick(index: usize) -> Action {
 }
 
 #[test]
+fn queued_trajectory_frames_keep_the_electronic_state_at_the_time_of_queueing() {
+    use super::super::{InputField, InspectorPage};
+    let mut app = imported(WATER);
+    for action in [
+        Action::SelectPage(InspectorPage::Input),
+        Action::InputField(InputField::Charge, "1".into()),
+        Action::InputField(InputField::Multiplicity, "2".into()),
+        Action::BatchAddTrajectory,
+        Action::InputField(InputField::Charge, String::new()),
+        Action::InputField(InputField::Multiplicity, String::new()),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    assert_eq!(studio(&app).batch_queue.len(), 2);
+    for (index, x) in [(0, 0.), (1, 1.)] {
+        let _ = app.studio3d_action(Action::BatchLoadEntry(index));
+        let s = studio(&app);
+        assert!(s.status.contains("Loaded job"), "{}", s.status);
+        assert_eq!(s.structure.atoms[0].xyz[0], x);
+        assert_eq!(s.input.electronic_state(&s.structure), Ok((1, 2)));
+    }
+}
+
+#[test]
 fn annotation_status_copy_and_apply_follow_the_same_water_frame() {
     let mut app = imported(WATER);
     let _ = app.studio3d_action(Action::SetTool(Tool::Measure));
@@ -117,7 +141,7 @@ fn annotation_status_copy_and_apply_follow_the_same_water_frame() {
             assert_eq!(state, "Working structure");
             assert!(!tab.previewing());
         } else {
-            assert_eq!(tab.compute_result.as_ref().unwrap().frame_label(), state);
+            assert_eq!(tab.compute_result.as_ref().unwrap().frame_status(), state);
         }
     }
 }
@@ -196,6 +220,12 @@ fn preview_blocks_edits_but_keeps_navigation_measurement_and_undoable_results() 
         Action::SetActiveElement("C".into()),
         Action::AddHydrogens,
         Action::NudgeSelected([1., 0., 0.]),
+        Action::RotateSelection(true),
+        Action::MoveSelection(false),
+        Action::PasteCluster,
+        Action::ApplyOverlayAlignment,
+        Action::ApplyCellStrain,
+        Action::ApplyZMatrix,
         Action::QuickCleanGeometry,
         Action::Viewport(ViewportEvent::DragAtom {
             index: 0,
@@ -225,7 +255,7 @@ fn preview_blocks_edits_but_keeps_navigation_measurement_and_undoable_results() 
     assert!(!tab.is_dirty());
     assert_eq!(tab.structure, before);
     assert_eq!(
-        tab.compute_result.as_ref().unwrap().frame_label(),
+        tab.compute_result.as_ref().unwrap().frame_status(),
         "Frame 2 of 2 · Applied"
     );
     let _ = app.studio3d_action(Action::Redo);
@@ -239,7 +269,7 @@ fn preview_blocks_edits_but_keeps_navigation_measurement_and_undoable_results() 
 }
 
 #[test]
-fn aligning_an_applied_frame_updates_save_and_send_and_undo_restores_the_frame() {
+fn reapplying_an_aligned_frame_updates_save_and_send_and_undo_restores_the_preview() {
     let mut app = imported(WATER);
     let _ = app.studio3d_action(Action::ScrubTrajectory(1));
     let _ = app.studio3d_action(Action::ApplyTrajectoryFrame);
@@ -247,11 +277,18 @@ fn aligning_an_applied_frame_updates_save_and_send_and_undo_restores_the_frame()
     app.tab.studio3d.as_mut().unwrap().mark_saved();
     let _ = app.studio3d_action(Action::AlignFrameToStart);
     let tab = studio(&app);
-    assert!(tab.is_dirty());
+    assert!(!tab.is_dirty());
+    assert!(tab.previewing());
+    assert_eq!(tab.compute_result.as_ref().unwrap().applied_frame, None);
+    assert_eq!(StudioDocument::from_studio(tab).structure, before);
     let aligned = tab.compute_result.as_ref().unwrap().frames[1]
         .coords
         .clone();
     assert_ne!(aligned[0], before.atoms[0].xyz);
+    let _ = app.studio3d_action(Action::ApplyTrajectoryFrame);
+    let tab = studio(&app);
+    assert!(tab.is_dirty());
+    assert!(!tab.previewing());
     assert_eq!(
         StudioDocument::from_studio(tab).structure.atoms[0].xyz,
         aligned[0]
@@ -262,7 +299,7 @@ fn aligning_an_applied_frame_updates_save_and_send_and_undo_restores_the_frame()
     assert_eq!(tab.structure, before);
     assert_eq!(
         tab.compute_result.as_ref().unwrap().frames[1].coords[0],
-        before.atoms[0].xyz
+        aligned[0]
     );
     let _ = app.studio3d_action(Action::Redo);
     let _ = app.studio3d_action(Action::SendTo2d);
@@ -303,4 +340,211 @@ fn paused_mode_measurement_and_copy_use_displaced_preview_positions() {
     assert!(tab.selected_xyz().unwrap().1.contains("2.500000"));
     let _ = app.studio3d_action(Action::ReturnToWorkingStructure);
     assert!(studio(&app).geometry_readout().unwrap().contains("1.250 Å"));
+}
+
+fn water_ensemble(xyz: &str) -> App {
+    use super::super::{
+        compute::ComputeTask,
+        ensemble::{ConformerEnsemble, ConformerEntry},
+    };
+    let mut app = imported(xyz);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    let result = tab.compute_result.as_mut().unwrap();
+    result.task = ComputeTask::Conformers;
+    result.executed_backend = "Local Preview · Conformers".into();
+    result.converged = false;
+    tab.conformer_ensemble = Some(ConformerEnsemble {
+        backend_label: "Local Preview".into(),
+        temperature_k: 298.15,
+        rotatable_bonds: 0,
+        generated_starts: 2,
+        entries: vec![
+            ConformerEntry {
+                rank: 1,
+                frame_index: 0,
+                rel_kcal: 0.,
+                boltzmann_pct: 80.,
+                rmsd_to_best_ang: 0.,
+                converged: true,
+            },
+            ConformerEntry {
+                rank: 2,
+                frame_index: 1,
+                rel_kcal: 0.82,
+                boltzmann_pct: 20.,
+                rmsd_to_best_ang: 0.2,
+                converged: false,
+            },
+        ],
+    });
+    app
+}
+
+#[test]
+fn multi_xyz_preserves_isotopes_and_positions_in_every_conformer() {
+    use super::super::{Structure, ensemble::format_conformer_multixyz};
+    let labelled = WATER.replace("\nO ", "\n18O ").replace("\nH ", "\nD ");
+    let app = water_ensemble(&labelled);
+    let tab = studio(&app);
+    let result = tab.compute_result.as_ref().unwrap();
+    let ensemble = tab.conformer_ensemble.as_ref().unwrap();
+    let text = format_conformer_multixyz(&tab.structure, result, ensemble);
+    let (molecule, reopened) = Structure::parse_multiframe_xyz("conformers.xyz", &text)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        molecule
+            .atoms
+            .iter()
+            .map(|atom| atom.isotope)
+            .collect::<Vec<_>>(),
+        [Some(18), Some(2), Some(2)]
+    );
+    assert_eq!(reopened.len(), result.frames.len());
+    assert!(text.contains("preview strain weights at 298.15 K"));
+    assert!(text.contains("all atoms vs #1"));
+    assert!(text.lines().nth(1).unwrap().ends_with("converged"));
+    assert!(text.lines().nth(6).unwrap().ends_with("step limit reached"));
+    for (before, after) in result.frames.iter().zip(reopened) {
+        assert_eq!(before.coords, after.coords);
+    }
+}
+
+#[test]
+fn returning_to_working_geometry_keeps_the_ensemble_available_through_edit_and_undo() {
+    use super::super::{compute::ComputeTask, ensemble::format_conformer_multixyz};
+    let mut app = water_ensemble(WATER);
+    let _ = app.studio3d_action(Action::ScrubTrajectory(1));
+    let _ = app.studio3d_action(Action::ReturnToWorkingStructure);
+    assert_eq!(
+        studio(&app).displayed_structure().measure_distance(0, 1),
+        Some(0.96)
+    );
+    let exported = |s: &Studio| {
+        format_conformer_multixyz(
+            &s.structure,
+            s.compute_result.as_ref().unwrap(),
+            s.conformer_ensemble.as_ref().unwrap(),
+        )
+    };
+    let expected = exported(studio(&app));
+    assert!(expected.contains("Pop = 20.0%"));
+    let _ = app.studio3d_action(Action::SetTool(Tool::Move));
+    for cancel in [true, false] {
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::BeginAtomDrag {
+            index: 0,
+            frame: None,
+        }));
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::DragAtom {
+            index: 0,
+            delta_world: [0.1, 0., 0.],
+        }));
+        assert!(studio(&app).conformer_ensemble.is_none());
+        if cancel {
+            let _ = app.studio3d_gate(&Message::Escape);
+        } else {
+            let _ = app.studio3d_action(Action::Viewport(ViewportEvent::EndAtomDrag));
+            let _ = app.studio3d_action(Action::Undo);
+        }
+        assert_eq!(exported(studio(&app)), expected);
+    }
+    let _ = app.studio3d_action(pick(0));
+    let _ = app.studio3d_action(Action::DuplicateSelected);
+    assert!(studio(&app).conformer_ensemble.is_none());
+    let _ = app.studio3d_action(Action::Undo);
+    let restored = studio(&app);
+    assert!(restored.show_working && !restored.previewing());
+    assert_eq!(
+        restored
+            .conformer_ensemble
+            .as_ref()
+            .unwrap()
+            .generated_starts,
+        2
+    );
+    assert_eq!(
+        restored.compute_result.as_ref().unwrap().task,
+        ComputeTask::Conformers
+    );
+    let _ = app.studio3d_action(Action::ScrubTrajectory(1));
+    assert_eq!(
+        studio(&app).displayed_structure().measure_distance(0, 1),
+        Some(1.25)
+    );
+}
+
+#[test]
+fn coordinate_import_during_a_move_keeps_new_atoms_after_escape() {
+    let mut app = imported("2\nHydrogen\nH 0 0 0\nH 0.74 0 0\n");
+    let tab = app.tab.id;
+    let _ = app.studio3d_action(Action::SetTool(Tool::Move));
+    app.tab.studio3d.as_mut().unwrap().begin_import();
+    let _ = app.studio3d_action(Action::Viewport(ViewportEvent::BeginAtomDrag {
+        index: 0,
+        frame: None,
+    }));
+    let _ = app.studio3d_action(Action::Viewport(ViewportEvent::DragAtom {
+        index: 0,
+        delta_world: [0.1, 0., 0.],
+    }));
+    assert!(app.studio_move_active());
+    let moved = studio(&app).structure.clone();
+    let file = prepare_import("water.extxyz".into(), WATER).map(Some);
+    let _ = app.update(Message::Tab(
+        tab,
+        Box::new(Message::Studio3d(Action::ImportedFile(tab, file))),
+    ));
+    assert_eq!(app.tab.id, tab);
+    let water = studio(&app).structure.clone();
+    assert_eq!(water.atoms.len(), 3);
+    assert!(!app.studio_move_active());
+    let _ = app.update(Message::Escape);
+    assert_eq!(studio(&app).structure.atoms.len(), 3);
+    assert!(studio(&app).has_trajectory());
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(studio(&app).structure, moved);
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(studio(&app).structure.atoms[0].xyz, [0., 0., 0.]);
+    let _ = app.studio3d_action(Action::Redo);
+    assert_eq!(studio(&app).structure, moved);
+    let _ = app.studio3d_action(Action::Redo);
+    assert_eq!(studio(&app).structure, water);
+    assert!(studio(&app).has_trajectory());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn animation_export_tracks_amplitude_and_samples_both_ends_of_long_paths() {
+    use super::super::{analyze::AnimationExportSpec, compute::VibrationalMode};
+    let mut app = imported(WATER);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    let spec = |tab: &Studio| {
+        AnimationExportSpec::from_studio(tab, CanvasTheme::Light, ColorTheme::default()).unwrap()
+    };
+    let result = tab.compute_result.as_mut().unwrap();
+    result.active_frame = 0;
+    result.modes.push(VibrationalMode {
+        freq_cm1: 100.,
+        ir_intensity_km_mol: None,
+        displacements: vec![[0.; 3], [1., 0., 0.], [0.; 3]],
+    });
+    for amplitude in [1.5, 0.] {
+        tab.mode_amplitude = amplitude;
+        let animation = spec(tab);
+        assert_eq!(animation.frame_count(), 16);
+        assert!((animation.frame_coords[4][1][0] - 0.96 - f64::from(amplitude)).abs() < 1e-9);
+    }
+    let result = tab.compute_result.as_mut().unwrap();
+    result.modes.clear();
+    let mut frame = result.frames[0].clone();
+    result.frames = (0..119)
+        .map(|i| {
+            frame.coords[0][0] = i as f64;
+            frame.clone()
+        })
+        .collect();
+    let animation = spec(tab);
+    assert_eq!(animation.frame_coords.len(), 60);
+    assert_eq!(animation.frame_coords[0][0][0], 0.);
+    assert_eq!(animation.frame_coords[59][0][0], 118.);
 }
