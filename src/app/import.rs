@@ -670,8 +670,7 @@ impl App {
             Action::Files(paths) if paths.is_empty() => {}
             Action::Files(paths)
                 if self.tab.studio3d.is_none()
-                    && paths.len() == 1
-                    && kind(&paths[0]) == Kind::Structure("cif") =>
+                    && matches!(paths.as_slice(), [path] if kind(path) == Kind::Structure("cif")) =>
             {
                 let ticket = self.import_ticket();
                 return Task::perform(super::files::read_paths(paths, limit), move |files| {
@@ -715,8 +714,7 @@ impl App {
             Action::Read(ticket, Ok(mut files)) => {
                 let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
                 if self.tab.studio3d.is_none()
-                    && files.len() == 1
-                    && kind(&paths[0]) == Kind::Structure("cif")
+                    && matches!(paths.as_slice(), [path] if kind(path) == Kind::Structure("cif"))
                     && let Some(file) = files.pop()
                 {
                     let (path, bytes) = (file.path, file.contents);
@@ -738,7 +736,9 @@ impl App {
                             return Task::none();
                         }
                         let tab = self.tab.id;
-                        let file = files.pop().expect("one Studio coordinate file");
+                        let Some(file) = files.pop() else {
+                            return Task::none();
+                        };
                         return Task::perform(
                             async move {
                                 reshiki::task::spawn_blocking(move || {
@@ -1204,23 +1204,23 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let layers = stack![base];
-        if self.imports.hovered.is_empty() {
-            return layers.into();
-        }
         let hovered = &self.imports.hovered;
+        let Some(first) = hovered.first() else {
+            return layers.into();
+        };
         // Browser drags have no names until the drop.
-        let (error, mut label) = match hovered.as_slice() {
-            [path, ..] if path.as_os_str().is_empty() => (false, unnamed_label(hovered.len())),
-            _ => {
-                let plan = self.drop_plan(hovered);
-                (matches!(plan, Plan::Reject(_)), plan.label())
-            }
+        let unnamed = first.as_os_str().is_empty();
+        let (error, mut label) = if unnamed {
+            (false, unnamed_label(hovered.len()))
+        } else {
+            let plan = self.drop_plan(hovered);
+            (matches!(plan, Plan::Reject(_)), plan.label())
         };
         let empty_drawing = self.tab.doc.object_ids().next().is_none()
             && !self.tab.drawing_edit_active()
             && self.tab.mapping.review_pair.is_none();
         if let Some(studio) = &self.tab.studio3d {
-            if hovered[0].as_os_str().is_empty() {
+            if unnamed {
                 label = if studio.has_destination() {
                     "Drop to open a document or import coordinates in a new Studio tab"
                 } else {
@@ -1233,10 +1233,7 @@ impl App {
                 label = format!("Drop to open in Studio · {}", describe(hovered));
             }
         } else if empty_drawing && !error {
-            label = if hovered
-                .first()
-                .is_some_and(|path| path.as_os_str().is_empty())
-            {
+            label = if unnamed {
                 "Drop to open".into()
             } else {
                 format!("Drop to open · {}", describe(hovered))

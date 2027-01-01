@@ -609,8 +609,9 @@ impl App {
             }
         }
         if let Some(Update::Geometry(model_idx)) = update
-            && let Some(mut model) = before.models.get(model_idx).cloned()
+            && let Some(original) = before.models.get(model_idx)
         {
+            let mut model = original.clone();
             // Studio previews thermal ellipsoids as balls. Preserve the drawing's
             // displacement style unless a different representation was chosen.
             if model.style != models3d::Style::Ellipsoids
@@ -632,10 +633,10 @@ impl App {
                 source.store_periodic_bonds();
                 if source == structure {
                     self.error = false;
-                    if model == before.models[model_idx] {
+                    if &model == original {
                         self.status = "Linked 3D model is up to date".into();
-                    } else {
-                        self.tab.doc.models[model_idx] = model;
+                    } else if let Some(target) = self.tab.doc.models.get_mut(model_idx) {
+                        *target = model;
                         self.commit_model(before, false);
                         if !self.error {
                             self.status = "Updated linked 3D model appearance".into();

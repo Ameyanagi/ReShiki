@@ -953,32 +953,28 @@ impl App {
                 ],
             )],
             Section::Calculations => {
-                let mut groups = vec![(
-                    None,
-                    vec![
-                        Item::choice(
-                            "Energy unit",
-                            "Relative energies in results, exports and new figures. Placed figures keep their units.",
-                            choices(
-                                "settings-energy-unit",
-                                &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
-                                a.energy_unit,
-                                |unit| Message::Settings(Action::EnergyUnit(unit)),
-                            ),
+                let mut items = vec![
+                    Item::choice(
+                        "Energy unit",
+                        "Relative energies in results, exports and new figures. Placed figures keep their units.",
+                        choices(
+                            "settings-energy-unit",
+                            &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
+                            a.energy_unit,
+                            |unit| Message::Settings(Action::EnergyUnit(unit)),
                         ),
-                        Item::choice(
-                            "3D model method",
-                            "Default calculation method for Show as 3D and Show as 2D and 3D. Auto uses MMFF94s and falls back to UFF and MLIP/xTB refinement when needed.",
-                            choices(
-                                "settings-model-3d-method",
-                                &Model3dMethod::ALL
-                                    .map(|method| (method, method.label().to_owned())),
-                                a.model_3d_method,
-                                |method| Message::Settings(Action::Model3dMethod(method)),
-                            ),
+                    ),
+                    Item::choice(
+                        "3D model method",
+                        "Default calculation method for Show as 3D and Show as 2D and 3D. Auto uses MMFF94s and falls back to UFF and MLIP/xTB refinement when needed.",
+                        choices(
+                            "settings-model-3d-method",
+                            &Model3dMethod::ALL.map(|method| (method, method.label().to_owned())),
+                            a.model_3d_method,
+                            |method| Message::Settings(Action::Model3dMethod(method)),
                         ),
-                    ],
-                )];
+                    ),
+                ];
                 let affected = self
                     .strip()
                     .filter_map(|tab| {
@@ -992,7 +988,7 @@ impl App {
                         "Affected drawings (figure count) · {}. Undo separately in each drawing.",
                         affected.join(", ")
                     );
-                    groups[0].1.insert(
+                    items.insert(
                         1,
                         Item::wide(
                             "Linked energy profile units",
@@ -1006,6 +1002,7 @@ impl App {
                         ),
                     );
                 }
+                let mut groups = vec![(None, items)];
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     use super::mlip::Action as MlipAction;

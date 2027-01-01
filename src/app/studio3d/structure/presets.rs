@@ -37,17 +37,24 @@ impl Structure {
 
 // Share the exact periodic inputs and atom order with the CLI tutorial.
 fn polymer(preset: Preset, source: &str) -> Structure {
-    let input = reshiki::crystal::read_xyz_frame(source).expect("valid built-in polymer");
-    let frame = &input.frames[0];
     let mut structure = Structure::empty();
     structure.name = preset.label().to_owned();
+    let Ok(input) = reshiki::crystal::read_xyz_frame(source) else {
+        structure
+            .notes
+            .push("Invalid built-in polymer coordinates".into());
+        return structure;
+    };
+    let Some(frame) = input.frames.first() else {
+        return structure;
+    };
+    for (&(z, _), &xyz) in input.nuclei.iter().zip(&frame.positions) {
+        let Some(element) = reshiki::chemistry::ELEMENTS.get(usize::from(z)) else {
+            return Structure::empty();
+        };
+        structure.atoms.push(atom(element.symbol, xyz));
+    }
     structure.cell = frame.lattice.map(|vectors| Lattice { vectors });
-    structure.atoms = input
-        .nuclei
-        .iter()
-        .zip(&frame.positions)
-        .map(|(&(z, _), &xyz)| atom(reshiki::chemistry::ELEMENTS[usize::from(z)].symbol, xyz))
-        .collect();
     structure
 }
 

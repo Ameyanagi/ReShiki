@@ -1041,8 +1041,7 @@ pub(super) fn trajectory_xyz(
                 let _ = write!(out, "{mass}");
             }
             let _ = write!(out, "{} {x} {y} {z}", atom.element);
-            if forces {
-                let [fx, fy, fz] = frame.forces[i];
+            if forces && let Some([fx, fy, fz]) = frame.forces.get(i) {
                 let _ = write!(out, " {fx} {fy} {fz}");
             }
             out.push('\n');

@@ -989,12 +989,12 @@ fn measurement_picker(studio: &Studio) -> Element<'_, Action> {
         .parse::<usize>()
         .ok()
         .and_then(|n| n.checked_sub(1))
-        .filter(|&i| i < atoms.len());
+        .and_then(|i| atoms.get(i).map(|atom| (i, atom)));
     let label = target.map_or_else(
         || "Pick atom".to_owned(),
-        |i| format!("Pick {} #{}", atoms[i].display_symbol(), i + 1),
+        |(i, atom)| format!("Pick {} #{}", atom.display_symbol(), i + 1),
     );
-    let action = target.map(Action::SelectAtomFromList);
+    let action = target.map(|(i, _)| Action::SelectAtomFromList(i));
     container(
         row![
             text(format!("Atom # (1–{})", atoms.len())).size(11.5),

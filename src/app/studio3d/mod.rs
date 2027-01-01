@@ -1096,21 +1096,20 @@ impl Studio {
         let mut count = 0;
         let mut append = |a: &structure::Atom3| {
             if let Some(mass) = a.isotope {
-                write!(body, "{mass}").unwrap();
+                let _ = write!(body, "{mass}");
             }
-            writeln!(
+            let _ = writeln!(
                 body,
                 "{:<2} {:>12.6} {:>12.6} {:>12.6}",
                 a.element, a.xyz[0], a.xyz[1], a.xyz[2]
-            )
-            .unwrap();
+            );
             count += 1;
         };
         if self.selection.is_empty() {
             structure.atoms.iter().for_each(append);
         } else {
             for &idx in &self.selection {
-                append(&structure.atoms[idx]);
+                append(structure.atoms.get(idx)?);
             }
         }
         if count == 0 {
@@ -2749,10 +2748,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if index == 0 || studio.structure.cell.is_some() {
                 return;
             }
-            let Some(aligned) = reshiki::materials3d::kabsch_align(
-                &result.frames[index].coords,
-                &result.frames[0].coords,
-            ) else {
+            let (Some(current), Some(first)) = (result.frames.get(index), result.frames.first())
+            else {
+                return;
+            };
+            let Some(aligned) = reshiki::materials3d::kabsch_align(&current.coords, &first.coords)
+            else {
                 return;
             };
             let applied = result.applied_frame == Some(index);
@@ -2761,7 +2762,13 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.structure.apply_frame(&aligned.aligned, None);
                 studio.compute_source_state_id = Some(studio.geometry_state_id);
             }
-            let frame = &mut studio.compute_result.as_mut().unwrap().frames[index];
+            let Some(frame) = studio
+                .compute_result
+                .as_mut()
+                .and_then(|r| r.frames.get_mut(index))
+            else {
+                return;
+            };
             frame.coords = aligned.aligned;
             let r = aligned.rotation;
             for f in &mut frame.forces {
@@ -2940,9 +2947,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.push_undo_keeping_compute();
                 studio.show_working = false;
                 studio.reset_mode_animation();
+                let Some(result) = studio.compute_result.as_mut() else {
+                    return;
+                };
                 let previous = std::mem::replace(&mut studio.structure, next);
                 studio.pre_apply_structure.get_or_insert(previous);
-                let result = studio.compute_result.as_mut().unwrap();
                 let idx = result.active_frame;
                 result.applied_frame = Some(idx);
                 studio.bump_compute_rev();
@@ -2955,7 +2964,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::RevertTrajectory => {
             if studio.pre_apply_structure.is_some() {
                 studio.push_undo_keeping_compute();
-                studio.structure = studio.pre_apply_structure.take().unwrap();
+                let Some(previous) = studio.pre_apply_structure.take() else {
+                    return;
+                };
+                studio.structure = previous;
                 studio.show_working = true;
                 studio.reset_mode_animation();
                 if let Some(res) = &mut studio.compute_result {
