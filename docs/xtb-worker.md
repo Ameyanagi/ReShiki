@@ -181,6 +181,11 @@ tried before, so a rejected trial geometry only changes the starting guess.
 `scf.start` in the result says where the SCF started (`previous`, or the
 method's own start `eeq`, `sad`, `eeq-bc`).
 
+For GFN2-xTB MD, the native MD driver sets `open.scf.accuracy` to 0.01
+unless the caller supplied an accuracy. This sets both integral screening
+and SCF convergence before the first step. The `md_step` flag alone leaves
+the accuracy of an open session unchanged.
+
 For closed-shell GFN2-xTB MD, the worker keeps up to three converged sets of
 shell charges, atomic dipoles and quadrupoles. From the third gradient onward,
 it fits the new displacement to the last two displacements and uses the same

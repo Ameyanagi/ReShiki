@@ -1269,6 +1269,8 @@ relaxes both the cell and the atoms. `frequencies` evaluates the supplied
 isolated geometry. `md` runs fixed-volume Langevin dynamics with friction
 0.01 fs⁻¹. Only `--task md` accepts `--temperature`, `--temperature-schedule`, `--timestep-fs`,
 `--save-every` and `--seed`.
+For `--model gfn2 --task md`, the JSON field `scf_accuracy` reports the
+accuracy multiplier of 0.01 used to reduce energy drift.
 
 For a single continuous run, pass `--temperature-schedule 0:300,200:500,400:500,600:300`.
 Use strictly increasing integer steps starting at zero and finite, nonnegative

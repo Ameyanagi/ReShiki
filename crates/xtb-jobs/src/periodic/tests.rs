@@ -462,6 +462,49 @@ fn velocity_verlet_limit_conserves_energy() {
 }
 
 #[test]
+#[ignore = "set RESHIKI_XTB_EXECUTABLE to an engine-enabled worker"]
+fn gfn2_md_uses_tight_scf_by_default_and_respects_overrides() {
+    let executable = std::path::PathBuf::from(std::env::var_os("RESHIKI_XTB_EXECUTABLE").unwrap());
+    let run = |accuracy| {
+        let mut job = crate::run::tests::job();
+        job.optimize = false;
+        job.fixed.clear();
+        job.positions = vec![
+            [0., 0., 0.119262],
+            [0., 0.763239, -0.477047],
+            [0., -0.763239, -0.477047],
+        ];
+        job.scf.accuracy = accuracy;
+        run_nvt_md(
+            &executable,
+            job,
+            MdOptions {
+                temperature: MdTemperature::constant(300.),
+                timestep_fs: 0.5,
+                friction_per_fs: 0.,
+                steps: 10,
+                seed: 42,
+            },
+            &Cancel::default(),
+            |_| {},
+        )
+        .unwrap()
+    };
+    let default = run(None);
+    let tight = run(Some(0.01));
+    let previous = run(Some(1.0));
+    assert_eq!(default.scf_accuracy, Some(0.01));
+    assert_eq!(previous.scf_accuracy, Some(1.0));
+    for (a, b) in default.frames.iter().zip(&tight.frames) {
+        assert_eq!(a.forces_ev_per_ang, b.forces_ev_per_ang);
+    }
+    assert_ne!(
+        default.frames[10].forces_ev_per_ang,
+        previous.frames[10].forces_ev_per_ang
+    );
+}
+
+#[test]
 fn schedule_interpolates_ramps_holds_and_exact_endpoints() {
     let schedule: MdTemperature = "0:0, 2:300, 4:300, 6:100".parse().unwrap();
     assert_eq!(schedule.scheduled_steps(), Some(6));

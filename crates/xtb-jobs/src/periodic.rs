@@ -156,6 +156,8 @@ pub struct MdFrame {
 pub struct MdReport {
     pub engine: Engine,
     pub uhf: u32,
+    /// Accuracy passed to the SCF solver, if explicitly set by the caller or MD driver.
+    pub scf_accuracy: Option<f64>,
     pub backend_label: String,
     pub frames: Vec<MdFrame>,
 }
@@ -291,7 +293,10 @@ pub fn run_nvt_md_streaming(
 
 fn run_md(
     executable: &Path,
-    MdJob { job, fixed_cell }: MdJob,
+    MdJob {
+        mut job,
+        fixed_cell,
+    }: MdJob,
     opts: MdOptions,
     save_every: usize,
     stream: bool,
@@ -320,9 +325,15 @@ fn run_md(
         return Ok(MdReport {
             engine: model.engine(),
             uhf: job.uhf,
+            scf_accuracy: None,
             backend_label: model.backend().into(),
             frames,
         });
+    }
+    // Small residual force errors can accumulate into systematic energy drift.
+    // Set this before opening the calculator so integral screening matches the SCF.
+    if job.method == Method::Gfn2 {
+        job.scf.accuracy.get_or_insert(0.01);
     }
     let cell = job.mlip.as_ref().and_then(|m| m.cell_ang);
     let (mut session, engine, mut backend_label, uhf) =
@@ -353,6 +364,7 @@ fn run_md(
     Ok(MdReport {
         engine,
         uhf,
+        scf_accuracy: job.scf.accuracy,
         backend_label,
         frames,
     })

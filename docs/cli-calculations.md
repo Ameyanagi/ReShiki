@@ -245,11 +245,16 @@ reshiki --cli simulate water.xyz --task md --model gfn2 --temperature 300 \
   --timestep-fs 0.5 --steps 20 --save-every 5 --seed 42 --out water-md.extxyz
 ```
 
-For closed-shell GFN2-xTB molecules, the CLI and 3D Studio automatically use
-recent MD steps to [predict the starting electronic state](xtb-worker.md#compute).
-This can reduce the number of self-consistent field (SCF) iterations from
-step two onward. Each step still computes new forces at the requested
-accuracy. Changing `--save-every` only changes which frames you save.
+For GFN2-xTB MD, the CLI and 3D Studio use a self-consistent field (SCF)
+accuracy multiplier of **0.01**. Check `scf_accuracy` in the CLI JSON summary.
+The tighter setting reduces energy drift from small force errors but can
+increase the time per step. The Langevin thermostat still exchanges energy
+with the molecule, so total energy can change during this run.
+
+For closed-shell molecules, GFN2-xTB uses recent MD steps to
+[predict the starting electronic state](xtb-worker.md#compute). This can
+reduce the number of SCF iterations from step two onward. Each step still
+computes new forces. Changing `--save-every` only changes which frames you save.
 Small numerical differences can lead to different trajectories over time,
 even with the same seed.
 

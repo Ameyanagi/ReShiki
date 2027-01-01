@@ -333,6 +333,9 @@ pub(super) fn run(
                 .frames
                 .last()
                 .ok_or_else(|| CliError::Failed("missing MD frame".into()))?;
+            if let Some(accuracy) = report.scf_accuracy {
+                summary.insert("scf_accuracy".into(), json!(accuracy));
+            }
             summary.extend([
                 ("temperature_k".into(), json!(last.temperature_k)),
                 (
