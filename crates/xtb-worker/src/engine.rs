@@ -242,6 +242,9 @@ impl Session {
         let geometry = positions.as_deref().unwrap_or(&self.positions);
         let md_step = compute.can_predict(self.open.method, self.settings.uhf);
         let predicted = md_step && history.predict(geometry, &mut self.calculator);
+        task.md_prediction = predicted
+            && self.open.conventions == Conventions::Axtb
+            && self.basis_functions.is_some_and(|n| n >= 200);
         let response = self
             .calculator
             .compute(geometry, &task)

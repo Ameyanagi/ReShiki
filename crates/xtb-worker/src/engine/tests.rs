@@ -1149,6 +1149,62 @@ fn worker_streams_the_computed_arrays_in_announced_order() {
 }
 
 #[test]
+fn large_gfn2_md_prediction_matches_a_tighter_fresh_gradient() {
+    // 34 waters give 204 basis functions, just above the large-system threshold.
+    let mut open = water(Method::Gfn2, Conventions::Axtb);
+    let molecule = open.positions.clone();
+    open.numbers = open.numbers.repeat(34);
+    open.positions.clear();
+    for i in 0..34 {
+        for &[x, y, z] in &molecule {
+            open.positions.push([
+                x + 4.0 * (i % 4) as f64,
+                y + 4.0 * (i / 4 % 3) as f64,
+                z + 4.0 * (i / 12) as f64,
+            ]);
+        }
+    }
+    open.scf.accuracy = Some(0.01);
+    let heap = open.heap_budget().unwrap();
+    let (mut session, _) = Session::open(open.clone(), heap).unwrap();
+    for step in 0..3 {
+        let mut positions = open.positions.clone();
+        positions[1][1] += step as f64 * 0.005;
+        let result = session
+            .compute(Compute {
+                positions: Some(positions.clone()),
+                units: Units::Angstrom,
+                gradient: true,
+                md_step: true,
+                ..Compute::default()
+            })
+            .unwrap();
+        if step == 2 {
+            assert_eq!(result.scf.unwrap().start, "predicted");
+            open.positions = positions;
+            open.scf.accuracy = Some(0.001);
+            let (mut fresh, _) = Session::open(open.clone(), heap).unwrap();
+            let reference = fresh
+                .compute(Compute {
+                    gradient: true,
+                    ..Compute::default()
+                })
+                .unwrap();
+            assert!((result.energy - reference.energy).abs() < 1e-7);
+            for (a, b) in result
+                .gradient
+                .unwrap()
+                .iter()
+                .flatten()
+                .zip(reference.gradient.unwrap().iter().flatten())
+            {
+                assert!((a - b).abs() < 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
 fn gfn2_md_predicts_only_consecutive_gradients_and_reconverges() {
     let open = water(Method::Gfn2, Conventions::Axtb);
     let (mut session, _) = Session::open(open.clone(), open.heap_budget().unwrap()).unwrap();

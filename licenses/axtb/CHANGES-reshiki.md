@@ -10,6 +10,13 @@ section 5(a) of the GNU GPL v3, incorporated by the LGPL v3, asks for. Run
 
 ## 2027-01-02
 
+- Use the upper triangle for Accelerate tridiagonal reduction and reflector
+  application. Use DSYRK on occupied columns for uniform double occupations.
+  Fractional occupations retain the weighted product.
+- Add a per-call MD prediction flag to the Rust driver and method interface.
+  GFN2 can mix 60% of the residual on supplied predictions while retaining
+  the requested convergence thresholds and original damping on fresh retries.
+
 - Sync upstream README and CITATION.cff at `296b286af94bc4f2276d087e8e681caad384ec82`.
   No upstream solver code changed in this sync.
 - Add the optional `accelerate` feature to axtb-driver, axtb and axtb-base. On macOS 15

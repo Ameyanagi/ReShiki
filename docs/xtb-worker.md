@@ -192,7 +192,10 @@ it fits the new displacement to the last two displacements and uses the same
 coefficients to extrapolate the electronic moments. `scf.start` reports
 `predicted` when that guess led to convergence. The engine still evaluates
 the energy and gradient at the new positions with the same SCF tolerances.
-A failed warm start retains axtb's fresh-start fallback.
+With default `axtb` conventions and at least 200 basis functions, a predicted
+start mixes 60% of the SCF residual instead of the usual 40%. A failed warm
+start retains axtb's fresh-start fallback with ordinary mixing. This setting
+applies only to the current predicted gradient.
 
 A stationary step, a turn greater than 45 degrees or an atomic displacement
 above 0.3 bohr skips prediction. A failed request, a non-MD calculation,
@@ -374,9 +377,12 @@ basis-size threshold, so two molecules with the same atom count can use
 different solvers. Smaller systems, macOS 14 and failed LAPACK calls
 use faer. GFN-FF has no SCF step.
 
-Accelerate runs each xTB eigensolve with single-threaded BLAS and restores
-the previous setting afterward. Other calculation stages still use the
-requested worker threads. No separate BLAS installation is required.
+Accelerate also builds the symmetric density matrix directly from the
+occupied columns when all included occupations equal two. Fractional
+occupations keep the weighted product. Each Accelerate call uses
+single-threaded BLAS and restores the previous setting afterward. Other
+calculation stages still use the requested worker threads. No separate
+BLAS installation is required.
 
 ## Lifecycle, deadlines and cancellation
 

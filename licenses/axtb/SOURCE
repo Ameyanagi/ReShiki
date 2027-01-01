@@ -5,7 +5,7 @@ Component:  axtb, an implementation of the xTB methods (GFN2-xTB, GFN-FF, g-xTB)
 License:    LGPL-3.0-or-later (COPYING.LESSER, with the GPL-3.0 text in COPYING)
 Upstream:   https://github.com/atomsforhumanity/axtb (Colton Hicks)
 Fork:       https://github.com/Ameyanagi/axtb, branch reshiki-accelerate
-Revision:   7eea17bd814a53ad0f41a1f8a2d3bbca755df07a
+Revision:   480994577333646589005a3bea0f9fcb15cee802
 Version:    0.3.0
 Crates:     axtb, axtb-base, axtb-d4, axtb-driver, axtb-gfnff, axtb-gxtb,
             axtb-solvation; with the fork's patched copies of the MIT crates
