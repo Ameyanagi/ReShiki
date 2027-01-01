@@ -1,5 +1,7 @@
 //! Warm-started calculations through the pinned axtb driver.
 
+mod predict;
+
 use crate::protocol::{
     self, ArrayHeader, ArrayName, CompositePart, CompositeReport, Compute, Computed, Conventions,
     Engine, ErrorKind, GfnFfReport, GfnFfSettings, Hello, Method, Open, Opened, OrbitalOutput,
@@ -39,6 +41,7 @@ pub fn hello() -> Hello {
 
 pub(crate) struct Session {
     calculator: Calculator,
+    history: predict::History,
     open: Open,
     positions: Vec<[f64; 3]>,
     angstrom_to_bohr: f64,
@@ -169,6 +172,7 @@ impl Session {
         Ok((
             Self {
                 calculator,
+                history: predict::History::default(),
                 open,
                 positions,
                 angstrom_to_bohr,
@@ -184,6 +188,8 @@ impl Session {
     }
 
     pub(crate) fn compute(&mut self, compute: Compute) -> Result<Computed, ResponseError> {
+        // Only a successful, consecutive MD gradient can extend the predictor history.
+        let mut history = std::mem::take(&mut self.history);
         let admission;
         let current = if compute.positions.is_some() {
             &compute
@@ -233,9 +239,12 @@ impl Session {
             .map(|n| compute.orbitals.coefficient_rows(n))
             .unwrap_or_default();
         task.orbitals = !rows.is_empty();
+        let geometry = positions.as_deref().unwrap_or(&self.positions);
+        let md_step = compute.can_predict(self.open.method, self.settings.uhf);
+        let predicted = md_step && history.predict(geometry, &mut self.calculator);
         let response = self
             .calculator
-            .compute(positions.as_deref().unwrap_or(&self.positions), &task)
+            .compute(geometry, &task)
             .map_err(engine_error)?;
         let energy = response.energy.ok_or_else(|| incomplete("energy"))?;
         let seconds = response.seconds.ok_or_else(|| incomplete("timing"))?;
@@ -260,7 +269,12 @@ impl Session {
         }
         let scf = response.scf.as_ref().map(|scf| ScfReport {
             iterations: scf.iterations,
-            start: scf.guess.into(),
+            start: if predicted && scf.guess == "previous" {
+                "predicted"
+            } else {
+                scf.guess
+            }
+            .into(),
             electronic_temperature_k: scf.electronic_temperature,
             retry: response.scf_retry.as_ref().map(|r| RetryReport {
                 rung: r.rung,
@@ -511,6 +525,21 @@ impl Session {
         };
         if let Some(positions) = positions {
             self.positions = positions;
+        }
+        if md_step
+            && !computed.near_degenerate
+            && homo_lumo_gap_ev.is_some()
+            && response
+                .scf_retry
+                .as_ref()
+                .is_none_or(|retry| retry.rung == 0)
+            && let Some(scf) = response.scf
+        {
+            if scf.guess != "previous" {
+                history = predict::History::default();
+            }
+            history.record(&self.positions, scf);
+            self.history = history;
         }
         Ok(computed)
     }

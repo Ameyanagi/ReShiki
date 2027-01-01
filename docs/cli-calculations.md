@@ -245,6 +245,14 @@ reshiki --cli simulate water.xyz --task md --model gfn2 --temperature 300 \
   --timestep-fs 0.5 --steps 20 --save-every 5 --seed 42 --out water-md.extxyz
 ```
 
+For closed-shell GFN2-xTB molecules, the CLI and 3D Studio automatically use
+recent MD steps to [predict the starting electronic state](xtb-worker.md#compute).
+This can reduce the number of self-consistent field (SCF) iterations from
+step two onward. Each step still computes new forces at the requested
+accuracy. Changing `--save-every` only changes which frames you save.
+Small numerical differences can lead to different trajectories over time,
+even with the same seed.
+
 ### Choose a cell size for bulk silicon
 
 The two-atom test above checks file handling. Every periodic image repeats

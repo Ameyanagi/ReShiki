@@ -1007,8 +1007,13 @@ fn validate_computed_header(
         return Err("Worker returned inconsistent solvent composite outputs".into());
     }
     if let Some(report) = &computed.scf {
+        let valid_start = match report.start.as_str() {
+            "previous" | "eeq" | "sad" | "eeq-bc" => true,
+            "predicted" => request.can_predict(opened.method, opened.uhf),
+            _ => false,
+        };
         if report.iterations == 0
-            || !["previous", "eeq", "sad", "eeq-bc"].contains(&report.start.as_str())
+            || !valid_start
             || !report.electronic_temperature_k.is_finite()
             || report.electronic_temperature_k < 0.0
         {

@@ -1147,3 +1147,53 @@ fn worker_streams_the_computed_arrays_in_announced_order() {
     assert!(matches!(closed.result, Outcome::Ok { .. }));
     assert_eq!(reader.position() as usize, reader.get_ref().len());
 }
+
+#[test]
+fn gfn2_md_predicts_only_consecutive_gradients_and_reconverges() {
+    let open = water(Method::Gfn2, Conventions::Axtb);
+    let (mut session, _) = Session::open(open.clone(), open.heap_budget().unwrap()).unwrap();
+    let mut tight = open.clone();
+    tight.scf.accuracy = Some(0.001);
+    let (mut reference, _) = Session::open(tight, open.heap_budget().unwrap()).unwrap();
+    let request = |step: usize, md_step| {
+        let mut positions = open.positions.clone();
+        positions[1][1] += 0.005 * step as f64;
+        Compute {
+            positions: Some(positions),
+            units: Units::Angstrom,
+            gradient: true,
+            md_step,
+            ..Compute::default()
+        }
+    };
+    for i in 0..6 {
+        let result = session.compute(request(i, true)).unwrap();
+        let control = reference.compute(request(i, false)).unwrap();
+        assert_eq!(result.scf.unwrap().start == "predicted", i >= 2);
+        assert_ne!(control.scf.unwrap().start, "predicted");
+        assert!((result.energy - control.energy).abs() < 1e-7);
+        for (a, b) in result
+            .gradient
+            .unwrap()
+            .iter()
+            .flatten()
+            .zip(control.gradient.unwrap().iter().flatten())
+        {
+            assert!((a - b).abs() < 1e-5);
+        }
+    }
+    // An unrelated request or a failed step must invalidate the whole trend.
+    let ordinary = session.compute(request(6, false)).unwrap();
+    assert_eq!(ordinary.scf.unwrap().start, "previous");
+    for i in 7..10 {
+        let result = session.compute(request(i, true)).unwrap();
+        assert_eq!(result.scf.unwrap().start == "predicted", i == 9);
+    }
+    let invalid = Compute {
+        positions: Some(vec![]),
+        ..request(10, true)
+    };
+    assert!(session.compute(invalid).is_err());
+    let resumed = session.compute(request(10, true)).unwrap();
+    assert_eq!(resumed.scf.unwrap().start, "previous");
+}

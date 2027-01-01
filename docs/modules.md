@@ -1566,6 +1566,7 @@ explains how the crates and modules fit together.
 - `crates/xtb-worker/src/browser.rs`: One Web Worker owns one desktop protocol session.
 - `crates/xtb-worker/src/client.rs`: Persistent, synchronous supervision of one bounded xTB worker.
 - `crates/xtb-worker/src/engine.rs`: Warm-started calculations through the pinned axtb driver.
+- `crates/xtb-worker/src/engine/predict.rs`: Extrapolate a GFN2 initial guess along a molecular dynamics trajectory.
 - `crates/xtb-worker/src/lib.rs`: The xTB protocol, client and engine-backed worker.
 - `crates/xtb-worker/src/mlip_engine.rs`: Native OrbMol / Orb-v3 MLIP worker session with optional single-point xTB electronic properties (orbitals, Wiberg–Mayer bond orders, dipole, Mulliken charges) while strictly preserving MLIP energies, gradients, Hessians, and frequencies.
 - `crates/xtb-worker/src/protocol.rs`: Version 3 of the ReShiki xTB / MLIP worker wire format.

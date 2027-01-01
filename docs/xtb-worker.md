@@ -154,6 +154,7 @@ computes leave the session open at its last successful geometry.
 | `positions`   | Optional replacement geometry, one finite row per atom, in `units`.                                                                                                                                    |
 | `cell_ang`    | Optional MLIP cell override in Å for this request only. Coordinates supplied with an override are temporary too. Periodic Hessians are unsupported.                                                    |
 | `gradient`    | `true` adds the gradient (Eh/bohr).                                                                                                                                                                    |
+| `md_step`     | Optional boolean, default `false`. Set to `true` on consecutive MD gradients, including step zero, to enable the GFN2-xTB predictor.                                                                   |
 | `hessian`     | `null` (default) or an object with optional `masses_amu` and `thermo`. At most 682 atoms. Adds the gradient, the Hessian, dipole derivatives when available, vibrational analysis and thermochemistry. |
 | `bond_orders` | `true` adds Mayer–Wiberg bond orders (SCF methods).                                                                                                                                                    |
 | `orbitals`    | `"none"` (default), `"levels"` (energies and occupations), `"all"` (also every coefficient row and the basis) or `{ "rows": [i, …] }` (strictly increasing zero-based MO indices). SCF methods.        |
@@ -174,11 +175,24 @@ same numbers. For the g-xTB solvent composite it keeps the requested settings
 and the component energies; the per-part settings stay in `Computed` (qcdata
 has no field for them yet).
 
-Each SCF starts from the previous geometry's converged wavefunction in the
+By default each SCF reuses the previous geometry's converged wavefunction in the
 same session (axtb's `restart: previous`), whatever geometries the optimizer
 tried before, so a rejected trial geometry only changes the starting guess.
 `scf.start` in the result says where the SCF started (`previous`, or the
 method's own start `eeq`, `sad`, `eeq-bc`).
+
+For closed-shell GFN2-xTB MD, the worker keeps up to three converged sets of
+shell charges, atomic dipoles and quadrupoles. From the third gradient onward,
+it fits the new displacement to the last two displacements and uses the same
+coefficients to extrapolate the electronic moments. `scf.start` reports
+`predicted` when that guess led to convergence. The engine still evaluates
+the energy and gradient at the new positions with the same SCF tolerances.
+A failed warm start retains axtb's fresh-start fallback.
+
+A stationary step, a turn greater than 45 degrees or an atomic displacement
+above 0.3 bohr skips prediction. A failed request, a non-MD calculation,
+a retry at different settings or a missing or near-degenerate orbital gap
+clears the predictor history. The predictor never stores orbital matrices.
 
 ### `Computed`
 

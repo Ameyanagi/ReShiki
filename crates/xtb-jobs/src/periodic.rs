@@ -7,7 +7,7 @@ use crate::run::{Job, canceled, job_open, open_valence, worker_failure};
 use reshiki_qcdata::{ANGSTROM_PER_BOHR, HARTREE_TO_EV};
 use reshiki_xtb_worker::{
     client::{Cancel, Error, Limits, Session},
-    protocol::{Compute, Engine, Units},
+    protocol::{Compute, Engine, Method, Units},
 };
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -194,6 +194,7 @@ pub fn run_cell_opt(
                 &mut backend_label,
                 positions,
                 Some(cell),
+                false,
                 cancel,
             )
         },
@@ -326,6 +327,7 @@ fn run_md(
     let cell = job.mlip.as_ref().and_then(|m| m.cell_ang);
     let (mut session, engine, mut backend_label, uhf) =
         start(executable, &job, opts.steps, cancel)?;
+    let md_step = job.method == Method::Gfn2 && uhf == 0;
     let frames = nvt_md(
         &masses,
         job.positions,
@@ -336,7 +338,16 @@ fn run_md(
         stream,
         cancel,
         &mut on_step,
-        |positions| evaluate(&mut session, &mut backend_label, positions, None, cancel),
+        |positions| {
+            evaluate(
+                &mut session,
+                &mut backend_label,
+                positions,
+                None,
+                md_step,
+                cancel,
+            )
+        },
     )?;
     let _ = session.close(cancel);
     Ok(MdReport {
@@ -370,6 +381,7 @@ fn evaluate(
     backend_label: &mut String,
     positions: &[[f64; 3]],
     cell_ang: Option<Mat3>,
+    md_step: bool,
     cancel: &Cancel,
 ) -> Result<Point, Failure> {
     let request = Compute {
@@ -377,6 +389,7 @@ fn evaluate(
         units: Units::Angstrom,
         gradient: true,
         cell_ang,
+        md_step,
         ..Compute::default()
     };
     let computed = session.compute(&request, cancel).map_err(worker_failure)?;

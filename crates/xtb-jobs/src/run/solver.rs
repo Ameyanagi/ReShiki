@@ -611,7 +611,7 @@ fn final_request(job: &Job, positions: Option<&[f64]>) -> Compute {
         }),
         bond_orders: properties.bond_orders,
         orbitals: properties.orbitals,
-        cell_ang: None,
+        ..Compute::default()
     }
 }
 
