@@ -331,9 +331,9 @@ async fn a_narrow_context_row_keeps_selection_commands_ahead_of_global_modes() -
     let commands = app.context_commands();
     let labels: Vec<_> = commands.iter().map(|c| c.label).collect();
     let (model, overflow_model) = if super::super::xtb::available() {
-        ("3D model ▾", "Force-field 3D model (MMFF94s)…")
+        ("3D model ▾", "Force-field 3D projection (MMFF94s)…")
     } else {
-        ("3D optimize…", "3D optimize…")
+        ("Optimize 3D projection…", "Optimize 3D projection…")
     };
     assert_eq!(labels[labels.len() - 2..], ["Keyboard drawing", model]);
     let names: Vec<_> = commands.iter().map(|c| c.menu).collect();

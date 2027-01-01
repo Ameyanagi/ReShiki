@@ -107,7 +107,7 @@ Windows release builds have no console, so their output and error messages appea
 & '/opt/reshiki/reshiki' --cli schema proposal 2>&1 | Write-Output
 ```
 
-Without `--from`, the input file's extension picks its format; without `--to`, the extension of the `-o` file picks the output format. Input formats: auto, smiles, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name. Output formats: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi; `render` writes png or svg. Inputs are at most 16777216 bytes (16777218 for cdx). `'/opt/reshiki/reshiki' --cli help COMMAND` shows a command's options.
+Without `--from`, the input file's extension picks its format; without `--to`, the extension of the `-o` file picks the output format. Input formats: auto, smiles, smarts, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name. Output formats: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi; `render` writes png or svg. Inputs are at most 16777216 bytes (16777218 for cdx). `'/opt/reshiki/reshiki' --cli help COMMAND` shows a command's options.
 
 ## Compose, render, look, revise
 

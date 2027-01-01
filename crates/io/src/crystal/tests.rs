@@ -1930,3 +1930,17 @@ fn trajectory_resolves_reordered_extxyz_columns_and_changing_cells() {
     assert!(read_xyz_trajectory(&frames.replace("energy=-11", "pbc=\"F F F\"")).is_err());
     assert!(read_xyz_trajectory(WATER).unwrap().is_none());
 }
+
+#[test]
+fn calculation_xyz_keeps_md_metadata_and_only_reads_the_first_frame() {
+    let text = "1\nLattice=\"4 0 0 0 4 0 0 0 4\" time_fs=1.5 temperature_k=293.4\nSi 0 0 0\n";
+    let path = read_xyz_frame(&format!("{text}incomplete second frame")).unwrap();
+    assert_eq!(path.nuclei, [(14, 0)]);
+    assert_eq!(path.frames.len(), 1);
+    assert_eq!(path.frames[0].lattice.unwrap()[2][2], 4.);
+    assert_eq!(path.frames[0].time_fs, Some(1.5));
+    assert_eq!(path.frames[0].temperature_k, Some(293.4));
+    assert!(read_xyz_frame("").is_err());
+    assert!(read_xyz_frame("1\npbc=\"T T T\"\nSi 0 0 0").is_err());
+    assert!(read_xyz_frame(&text.replace("293.4", "NaN")).is_err());
+}

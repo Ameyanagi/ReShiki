@@ -93,15 +93,26 @@ impl Studio {
             self.status = reason.into();
             return;
         }
+        let replaces_methyl =
+            anchor.is_some_and(|idx| self.structure.methyl_replacement(idx, kind).is_some());
+        // Drawing links start with a formula title. Keep named structures
+        // and saved files independent of the composition badge.
+        let named_by_formula = self.origin.is_some()
+            && self.saved_path.is_none()
+            && self.structure.name == self.structure.formula_unicode();
         self.push_undo();
         let (index, overlap) = self.structure.attach_fragment_at(anchor, world, kind);
+        if named_by_formula {
+            self.structure.name = self.structure.formula_unicode();
+        }
         self.select_atom(index);
-        let verb = if anchor.is_some() {
-            "Attached"
+        self.status = if replaces_methyl {
+            format!("Replaced CH₃ with {}", kind.label())
+        } else if anchor.is_some() {
+            format!("Attached {} fragment", kind.label())
         } else {
-            "Placed"
+            format!("Placed {} fragment", kind.label())
         };
-        self.status = format!("{verb} {} fragment", kind.label());
         if overlap {
             self.status
                 .push_str(" · Atoms overlap. Adjust the geometry or use Undo.");
@@ -201,15 +212,23 @@ impl Studio {
         }
         match ev {
             ViewportEvent::Orbit(dx, dy, roll) => {
+                self.hover = None;
                 self.camera.rotation = models3d::turn(self.camera.rotation, dx, dy, roll);
             }
             ViewportEvent::EndOrbit => {}
             ViewportEvent::Pan(dx, dy) => {
+                self.hover = None;
                 self.camera.pan[0] += dx;
                 self.camera.pan[1] += dy;
             }
-            ViewportEvent::Zoom(factor) => {
-                self.camera.zoom = (self.camera.zoom * factor).clamp(0.25, 16.0);
+            ViewportEvent::Zoom { factor, offset } => {
+                // The point under the pointer stays put, even at a zoom limit.
+                let zoom = (self.camera.zoom * factor).clamp(0.25, 16.);
+                let ratio = zoom / self.camera.zoom;
+                for (pan, anchor) in self.camera.pan.iter_mut().zip(offset) {
+                    *pan += (anchor - *pan) * (1. - ratio);
+                }
+                self.camera.zoom = zoom;
             }
             ViewportEvent::HoverAtom(h) => {
                 self.hover = h;
@@ -237,6 +256,7 @@ impl Studio {
                 };
             }
             ViewportEvent::BeginAtomDrag { index } => {
+                self.hover = None;
                 self.dragging_snapshot = Some(self.snapshot());
                 if !self.selection.contains(&index) {
                     self.select_atom(index);
@@ -268,15 +288,19 @@ impl Studio {
                     self.status = "Atom is frozen — unfreeze to move".into();
                 }
             }
-            ViewportEvent::EndAtomDrag => {
+            ViewportEvent::EndAtomDrag(frame) => {
                 if let Some(before) = self.dragging_snapshot.take() {
                     if before.structure != self.structure {
                         // DragAtom already invalidated calculations while moving.
                         self.record_undo(before, true, false);
-                        self.status = format!(
-                            "Moved {} in 3D",
-                            plural(self.selection.len().max(1), "atom", "atoms")
-                        );
+                        self.interaction_frame = frame;
+                        let moved = self
+                            .selection
+                            .iter()
+                            .filter_map(|&i| self.structure.atoms.get(i))
+                            .filter(|a| !a.frozen)
+                            .count();
+                        self.status = format!("Moved {} in 3D", plural(moved, "atom", "atoms"));
                     } else {
                         self.state_id = before.state_id;
                         self.geometry_state_id = before.geometry_state_id;
@@ -302,7 +326,7 @@ impl Studio {
                     } else {
                         SmartSelectKind::Group
                     };
-                    match self.structure.smart_select(&[index], kind) {
+                    match self.displayed_structure().smart_select(&[index], kind) {
                         Ok((picked, msg)) => {
                             if additive {
                                 self.extend_selection(picked);
@@ -350,9 +374,9 @@ impl Studio {
                     self.sync_selection_inputs();
                     self.status = match self.selection.len() {
                         1 => format!("Picked atom #{} — pick 1–3 more", index + 1),
-                        2 => "Editing bond length".into(),
-                        3 => "Editing bond angle".into(),
-                        _ => "Editing dihedral angle".into(),
+                        2 => "Measuring bond length".into(),
+                        3 => "Measuring bond angle".into(),
+                        _ => "Measuring dihedral angle".into(),
                     };
                 }
                 Tool::AddValence => self.add_valence(index),

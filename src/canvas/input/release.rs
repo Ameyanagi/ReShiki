@@ -252,11 +252,16 @@ impl MoleculeCanvas<'_> {
                 let ids = self
                     .doc
                     .expand_groups(&spectrum_click.into_iter().collect::<Vec<_>>());
+                let selected = self.drawing_selected();
+                let remove = state.modifiers.alt()
+                    || (state.modifiers.shift()
+                        && !ids.is_empty()
+                        && ids.iter().all(|id| selected.contains(id)));
                 Edit::Select(reshiki::selection_region::combine(
-                    self.drawing_selected(),
+                    selected,
                     &ids,
                     state.modifiers.shift(),
-                    state.modifiers.alt(),
+                    remove,
                 ))
             }
             Gesture::Select { start } => {
@@ -758,7 +763,9 @@ impl MoleculeCanvas<'_> {
             } else {
                 None
             };
-            let after = combine(&before, expanded.as_deref().unwrap_or(clicked), true, false);
+            let targets = expanded.as_deref().unwrap_or(clicked);
+            let remove = !targets.is_empty() && targets.iter().all(|id| before.contains(id));
+            let after = combine(&before, targets, true, remove);
             first.at = now;
             first.target = target;
             first.position = position;

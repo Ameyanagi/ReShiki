@@ -69,8 +69,8 @@ impl Tool {
         use reshiki::rings::Preset;
         let alt = crate::platform::alt_key();
         match self {
-            Self::Select => "Double-click selects a molecule · Shift-click adds".into(),
-            Self::Lasso => format!("Draw around objects · Shift adds · {alt}-drag removes"),
+            Self::Select => "Double-click selects a molecule · Shift toggles".into(),
+            Self::Lasso => format!("Draw around objects · Shift toggles · {alt}-drag removes"),
             Self::Tilt => "Drag a ring or selection to tilt · Shift snaps to 15°".into(),
             Self::StretchBond { .. } => {
                 "Drag the moving branch along the bond · Esc cancels".into()

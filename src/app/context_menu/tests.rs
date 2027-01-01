@@ -1355,11 +1355,11 @@ fn row_menus_toggle_and_explain_unavailable_arrange_commands() -> Result<(), Str
         vec![
             "Optimize with GFN2-xTB",
             "Opt + freq",
-            "Force-field 3D model (MMFF94s)…",
+            "Force-field 3D projection (MMFF94s)…",
             "Calculation settings…",
         ]
     } else {
-        vec!["3D optimize…"]
+        vec!["Optimize 3D projection…"]
     };
     let folded = |labels: &[&'static str]| -> Vec<&'static str> { [labels, &model].concat() };
     assert_eq!(

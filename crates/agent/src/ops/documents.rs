@@ -27,13 +27,14 @@ use std::sync::Arc;
 /// The `format` values the import operation accepts. `rsk` and `reshiki`
 /// both name a native drawing; `name` is a chemical name.
 pub const IMPORT_FORMATS: &[&str] = &[
-    "auto", "smiles", "mol", "rxn", "rsmi", "inchi", "cdxml", "cdx", "reshiki", "rsk", "name",
+    "auto", "smiles", "smarts", "mol", "rxn", "rsmi", "inchi", "cdxml", "cdx", "reshiki", "rsk",
+    "name",
 ];
 
 /// The `format` values the export operation accepts. EMF output is not
 /// offered.
 pub const EXPORT_FORMATS: &[&str] = &[
-    "svg", "pdf", "png", "cdxml", "cdx", "mol", "rxn", "smiles", "rsmi", "inchi",
+    "svg", "pdf", "png", "cdxml", "cdx", "mol", "rxn", "smiles", "smarts", "rsmi", "inchi",
 ];
 
 pub const INFO: ToolSpec = ToolSpec {

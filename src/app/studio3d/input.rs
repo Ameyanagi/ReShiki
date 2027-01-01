@@ -11,7 +11,7 @@ use reshiki::qc_input::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InputFormat {
     Gaussian,
     Orca,
@@ -72,7 +72,7 @@ impl GeneratedFile {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct InputConfig {
     pub format: InputFormat,
     pub qc_job: QcJob,
@@ -83,7 +83,6 @@ pub(super) struct InputConfig {
     pub kspacing: String,
     pub encut_ev: String,
     pub direct_coords: bool,
-    pub active_file: usize,
 }
 
 impl Default for InputConfig {
@@ -98,7 +97,6 @@ impl Default for InputConfig {
             kspacing: "0.25".into(),
             encut_ev: "520".into(),
             direct_coords: true,
-            active_file: 0,
         }
     }
 }
@@ -125,10 +123,8 @@ impl InputConfig {
             && self.format != InputFormat::ExtXyz
         {
             self.format = InputFormat::Vasp;
-            self.active_file = 0;
         } else if structure.cell.is_none() && self.format.is_periodic_code() {
             self.format = InputFormat::Gaussian;
-            self.active_file = 0;
         }
     }
 
@@ -232,6 +228,13 @@ pub(super) fn generate_files(
     }
     structure.validate_elements()?;
     if input.format.is_periodic_code() {
+        if compute.task == ComputeTask::MolecularDynamics
+            && (!compute.md_schedule_input.trim().is_empty() || compute.md_timestep_fs() != Ok(1.))
+        {
+            return Err(
+                "VASP and QE export require a blank MD schedule and a 1 fs time step.".into(),
+            );
+        }
         if compute.task == ComputeTask::CellOpt && structure.cell.is_none() {
             return Err("Enable a unit cell before exporting a cell relaxation. Choose a fixed-cell optimization to keep molecular vacuum padding.".into());
         }
@@ -997,12 +1000,65 @@ pub(super) fn write_extxyz(structure: &Structure) -> String {
     out
 }
 
-fn safe_stem(name: &str) -> String {
+/// Write the whole trajectory, retaining per-frame cells and measured data.
+pub(super) fn trajectory_xyz(
+    structure: &Structure,
+    frames: &[super::compute::TrajectoryFrame],
+) -> String {
+    let mut out = String::new();
+    for frame in frames {
+        let _ = writeln!(out, "{}", frame.coords.len());
+        if let Some(cell) = frame.cell.or(structure.cell) {
+            let [[a, b, c], [d, e, f], [g, h, i]] = cell.vectors;
+            let _ = write!(
+                out,
+                "Lattice=\"{a} {b} {c} {d} {e} {f} {g} {h} {i}\" pbc=\"T T T\" "
+            );
+        }
+        out.push_str("Properties=species:S:1:pos:R:3");
+        let forces = frame.forces.len() == frame.coords.len();
+        if forces {
+            out.push_str(":forces:R:3");
+        }
+        if let Some(energy) = frame.energy_ev {
+            let _ = write!(out, " energy={energy}");
+        }
+        if let Some(step) = frame.md_step {
+            let _ = write!(out, " step={step}");
+        }
+        if let Some(time) = frame.time_fs {
+            let _ = write!(out, " time_fs={time}");
+        }
+        if let Some(temperature) = frame.temperature_k {
+            let _ = write!(out, " temperature_k={temperature}");
+        }
+        if let Some(target) = frame.target_temperature_k {
+            let _ = write!(out, " target_temperature_k={target}");
+        }
+        out.push('\n');
+        for (i, (atom, [x, y, z])) in structure.atoms.iter().zip(&frame.coords).enumerate() {
+            if let Some(mass) = atom.isotope {
+                let _ = write!(out, "{mass}");
+            }
+            let _ = write!(out, "{} {x} {y} {z}", atom.element);
+            if forces {
+                let [fx, fy, fz] = frame.forces[i];
+                let _ = write!(out, " {fx} {fy} {fz}");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+pub(super) fn safe_stem(name: &str) -> String {
     let stem: String = name
         .trim()
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            if ('₀'..='₉').contains(&c) {
+                char::from(b'0' + (c as u32 - '₀' as u32) as u8)
+            } else if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                 c.to_ascii_lowercase()
             } else {
                 '_'
@@ -1386,7 +1442,7 @@ mod tests {
         let s = Structure::preset(Preset::NaCl);
         let compute = ComputeConfig {
             task: ComputeTask::MolecularDynamics,
-            steps_input: "37".into(),
+            md_steps_input: Some("37".into()),
             temp_k_input: "425.5".into(),
             ..Default::default()
         };

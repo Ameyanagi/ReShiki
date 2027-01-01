@@ -33,6 +33,9 @@ pub(super) struct Atom3 {
     pub charge: i8,
     /// Original 2D drawing atom ID when opened from a ReShiki document.
     pub source: Option<u64>,
+    /// An Undo snapshot can restore a drawn H after its old drawing ID was retired.
+    #[serde(skip)]
+    pub was_drawn_hydrogen: bool,
     pub label: String,
     /// Placed from a surface template. A bridging oxygen can otherwise
     /// look identical to a lattice anion in a small periodic cell.
@@ -611,6 +614,12 @@ pub enum FragmentKind {
     Aldehyde,
     Cyano,
     Methoxy,
+    Ethyl,
+    Isopropyl,
+    TertButyl,
+    Vinyl,
+    Ethynyl,
+    Acetyl,
     // Rings
     Phenyl,
     Cyclohexyl,
@@ -635,12 +644,14 @@ impl FragmentKind {
     pub(super) fn placement_hint(self) -> &'static str {
         if self.requires_metal() {
             "Click a metal to attach the ligand or empty space to place it separately."
+        } else if self.replaces_methyl() {
+            "Click H or a terminal CH₃ to replace it, or an open site to attach."
         } else {
             "Click a terminal H to replace it, an open site to attach, or empty space to place."
         }
     }
 
-    pub(super) const GROUPS: [Self; 9] = [
+    pub(super) const GROUPS: [Self; 15] = [
         Self::Methyl,
         Self::Hydroxyl,
         Self::Amino,
@@ -650,6 +661,12 @@ impl FragmentKind {
         Self::Aldehyde,
         Self::Cyano,
         Self::Methoxy,
+        Self::Ethyl,
+        Self::Isopropyl,
+        Self::TertButyl,
+        Self::Vinyl,
+        Self::Ethynyl,
+        Self::Acetyl,
     ];
 
     pub(super) const RINGS: [Self; 6] = [
@@ -688,7 +705,13 @@ impl FragmentKind {
             | Self::Nitro
             | Self::Aldehyde
             | Self::Cyano
-            | Self::Methoxy => FragmentCategory::Groups,
+            | Self::Methoxy
+            | Self::Ethyl
+            | Self::Isopropyl
+            | Self::TertButyl
+            | Self::Vinyl
+            | Self::Ethynyl
+            | Self::Acetyl => FragmentCategory::Groups,
             Self::Phenyl
             | Self::Cyclohexyl
             | Self::Cyclopentyl
@@ -712,6 +735,12 @@ impl FragmentKind {
             Self::Aldehyde => "−CHO",
             Self::Cyano => "−CN",
             Self::Methoxy => "−OCH₃",
+            Self::Ethyl => "−Et",
+            Self::Isopropyl => "−iPr",
+            Self::TertButyl => "−tBu",
+            Self::Vinyl => "−CH=CH₂",
+            Self::Ethynyl => "−C≡CH",
+            Self::Acetyl => "−Ac",
             Self::Phenyl => "−Ph",
             Self::Cyclohexyl => "−Cy",
             Self::Cyclopentyl => "−cPent",
@@ -738,6 +767,12 @@ impl FragmentKind {
             Self::Aldehyde => "Aldehyde (−CHO)",
             Self::Cyano => "Cyano (−CN)",
             Self::Methoxy => "Methoxy (−OCH₃)",
+            Self::Ethyl => "Ethyl (−CH₂CH₃)",
+            Self::Isopropyl => "Isopropyl (−CH(CH₃)₂)",
+            Self::TertButyl => "tert-Butyl (−C(CH₃)₃)",
+            Self::Vinyl => "Vinyl (−CH=CH₂)",
+            Self::Ethynyl => "Ethynyl (−C≡CH)",
+            Self::Acetyl => "Acetyl (−COCH₃)",
             Self::Phenyl => "Phenyl (−Ph)",
             Self::Cyclohexyl => "Cyclohexyl (−C₆H₁₁)",
             Self::Cyclopentyl => "Cyclopentyl (−C₅H₉)",
@@ -944,10 +979,13 @@ pub enum Preset {
     TiO2Rutile,
     CsPbI3Perovskite,
     Pt111Slab,
+    Polyethylene,
+    IsotacticPp,
+    Pet,
 }
 
 impl Preset {
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Benzene,
         Self::Caffeine,
         Self::Ferrocene,
@@ -957,6 +995,9 @@ impl Preset {
         Self::TiO2Rutile,
         Self::CsPbI3Perovskite,
         Self::Pt111Slab,
+        Self::Polyethylene,
+        Self::IsotacticPp,
+        Self::Pet,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -970,6 +1011,9 @@ impl Preset {
             Self::TiO2Rutile => "TiO₂ rutile (P4₂/mnm)",
             Self::CsPbI3Perovskite => "CsPbI₃ perovskite (Pm3̄m)",
             Self::Pt111Slab => "Pt(111) + CO slab",
+            Self::Polyethylene => "PE · Polyethylene",
+            Self::IsotacticPp => "PP · Isotactic",
+            Self::Pet => "PET · Polyester",
         }
     }
 
@@ -981,7 +1025,19 @@ impl Preset {
                 | Self::TiO2Rutile
                 | Self::CsPbI3Perovskite
                 | Self::Pt111Slab
+                | Self::Polyethylene
+                | Self::IsotacticPp
+                | Self::Pet
         )
+    }
+
+    pub(super) fn preview_repeat(self) -> [u8; 3] {
+        // The polymer examples already contain several repeats.
+        match self {
+            Self::Polyethylene | Self::IsotacticPp | Self::Pet => [1; 3],
+            _ if self.is_periodic() => [2, 2, 1],
+            _ => [1; 3],
+        }
     }
 }
 
@@ -1170,6 +1226,7 @@ impl Structure {
                 xyz: pos.map(f64::from),
                 charge,
                 source,
+                was_drawn_hydrogen: false,
                 label,
                 frozen: false,
                 magmom: 0.0,
@@ -1296,6 +1353,7 @@ impl Structure {
                 ],
                 charge: atom.charge.clamp(-8, 8) as i8,
                 source: Some(atom.id),
+                was_drawn_hydrogen: false,
                 label: String::new(),
                 frozen: false,
                 magmom: 0.0,
@@ -1832,8 +1890,10 @@ impl Structure {
                     fmax_comp_ev_a: None,
                     pressure: None,
                     stress_max_gpa: None,
-                    temperature_k: None,
-                    time_fs: None,
+                    temperature_k: frame.temperature_k,
+                    target_temperature_k: frame.target_temperature_k,
+                    md_step: frame.step,
+                    time_fs: frame.time_fs,
                     scan_value: None,
                     scan_unit: None,
                     point_converged: None,
@@ -2300,6 +2360,7 @@ fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
         xyz,
         charge: 0,
         source: None,
+        was_drawn_hydrogen: false,
         label: String::new(),
         frozen: false,
         magmom: 0.0,

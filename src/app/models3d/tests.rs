@@ -1264,6 +1264,149 @@ fn manual_export_imported_cluster_from_normal_2d_action() {
 }
 
 #[test]
+fn flattening_an_imported_carbonyl_keeps_the_frame_through_save_restore_and_history() {
+    use reshiki::{qcdata, science};
+    let xyz = include_str!("../../../tests/fixtures/xtb/caffeine.xyz");
+    for choose_layout in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+        let model = &app.tab.doc.models[0];
+        let frame = model.frame_positions();
+        let ids = model.linked_ids(&app.tab.doc);
+        let rotation = models3d::turn(model.rotation, 35., -25., false);
+        app.set_selection(vec![ids[0]]);
+        app.edit(Edit::ModelView {
+            atoms: ids.clone(),
+            rotation,
+        });
+        if choose_layout {
+            let _ = app.update(Message::Models3d(Action::Layout(Layout::View)));
+        }
+        let launch = science::launch(&app.tab.doc, ids[0], 0, 1).unwrap();
+        let result: qcdata::CalcResult = serde_json::from_value(serde_json::json!({
+            "frame": launch.frame.hash(), "task": "energy", "settings": {"imported": {}},
+            "provenance": {"program": "test", "source": {"imported": {
+                "format": "xyz", "file_name": "caffeine.xyz", "job": 0
+            }}}, "status": "converged", "energy_hartree": -100.0,
+        }))
+        .unwrap();
+        science::attach(&mut app.tab.doc, &launch, vec![], result).unwrap();
+        let original = app.tab.doc.clone();
+        assert!(
+            original
+                .bonds
+                .iter()
+                .any(|b| b.order == 2 && !b.stereo_authoritative)
+        );
+        let start = frames(&app);
+        let _ = app.update(Message::Models3d(Action::Flatten));
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(frames(&app), start + 1);
+        assert_eq!(
+            displays(&app.tab.doc),
+            [Display::TwoD],
+            "a projection must not delete the imported model"
+        );
+        assert!(
+            app.tab
+                .doc
+                .bonds
+                .iter()
+                .any(|b| b.order == 2 && b.stereo_authoritative && b.stereo.is_none())
+        );
+        let flat = app.tab.doc.clone();
+        assert_eq!(
+            flat.science.attachments[0].freshness(&flat),
+            science::Freshness::Current
+        );
+        assert_eq!(flat.models[0].frame_positions(), frame);
+        assert_eq!(flat.models[0].layout, Layout::View);
+        assert!(flat.models[0].drawn.is_some());
+        assert_eq!(flat.models[0].linked_ids(&flat), ids);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, original);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.tab.doc, flat);
+        let (mut reopened, _) = App::new();
+        reopened.tab.busy = false;
+        reopened.tab.doc = Document::from_native_file(&flat.file_json().unwrap()).unwrap();
+        reopened.set_selection(vec![ids[0]]);
+        let _ = reopened.update(Message::Models3d(Action::Layout(Layout::Original)));
+        assert!(!reopened.error, "{}", reopened.status);
+        assert_eq!(displays(&reopened.tab.doc), [Display::TwoD]);
+        for &id in &ids {
+            let from = original.atom(id).unwrap();
+            let restored = reopened.tab.doc.atom(id).unwrap();
+            assert!(from.position.distance(restored.position) < 1e-3);
+        }
+        show(&mut reopened, Display::Both);
+        let doc = &reopened.tab.doc;
+        assert_eq!(displays(doc), [Display::Both]);
+        assert_eq!(doc.models[0].frame_positions(), frame);
+        assert_eq!(doc.models[0].rotation, rotation);
+        assert_eq!(doc.science.results, original.science.results);
+        assert_eq!(doc.science.frames, original.science.frames);
+        assert_eq!(
+            doc.science.attachments[0].freshness(doc),
+            science::Freshness::Current
+        );
+        doc.validate().unwrap();
+    }
+}
+
+#[test]
+fn restoring_a_layout_can_capture_unspecified_stereo_without_losing_an_import() {
+    let xyz = include_str!("../../../tests/fixtures/xtb/caffeine.xyz");
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let frame = app.tab.doc.models[0].frame_positions();
+    app.set_selection(vec![app.tab.doc.atoms[0].id]);
+    show(&mut app, Display::TwoD);
+    assert_eq!(displays(&app.tab.doc), [Display::TwoD]);
+    assert!(app.tab.doc.models[0].drawn.is_some());
+    for layout in [Layout::View, Layout::Original] {
+        let _ = app.update(Message::Models3d(Action::Layout(layout)));
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(displays(&app.tab.doc), [Display::TwoD], "{layout:?}");
+        assert_eq!(app.tab.doc.models[0].frame_positions(), frame);
+    }
+}
+
+#[test]
+fn a_linear_molecule_keeps_xyz_coordinates_and_pdb_site_labels_when_flattened() {
+    let pdb = [
+        "HETATM    1  C1  LIG A   1       0.000   0.000   0.000  1.00 10.00           C",
+        "HETATM    2  O2  LIG A   1       1.160   0.000   0.000  1.00 10.00           O",
+        "HETATM    3  O3  LIG A   1      -1.160   0.000   0.000  1.00 10.00           O",
+    ]
+    .join("\n");
+    let xyz = "3\nCO2\nC 0 0 0\nO 1.16 0 0\nO -1.16 0 0\n";
+    for (format, input) in [("xyz", xyz), ("pdb", pdb.as_str())] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = reshiki::crystal::read(format, input).unwrap().0;
+        let original = app.tab.doc.models[0].clone();
+        assert_eq!(
+            app.tab.doc.bonds.iter().filter(|b| b.order == 2).count(),
+            2,
+            "{format}"
+        );
+        assert_eq!(!original.sites.is_empty(), format == "pdb");
+        app.set_selection(vec![app.tab.doc.atoms[0].id]);
+        let _ = app.update(Message::Models3d(Action::Flatten));
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(displays(&app.tab.doc), [Display::TwoD], "{format}");
+        assert_eq!(
+            app.tab.doc.models[0].frame_positions(),
+            original.frame_positions()
+        );
+        assert_eq!(app.tab.doc.models[0].sites, original.sites);
+    }
+}
+
+#[test]
 fn ordinary_imported_molecule_flatten_keeps_the_prepared_stereo_path() {
     let xyz =
         "5\nchiral carbon\nC 0 0 0\nF 0.8 0.8 0.8\nCl -1 -1 1\nBr -1 1 -1\nH 0.63 -0.63 -0.63\n";

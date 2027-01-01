@@ -1,0 +1,578 @@
+# Command line
+
+## Overview
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli <command> [options]
+
+Commands:
+  convert         Convert a structure or drawing to another file format
+  render          Render a preview image of a structure or drawing
+  render-orbital  Render a molecular orbital surface to SVG or PNG
+  compose         Lay out an assistant Proposal (JSON) and write it as a file
+  analyze         Print molecular properties as one JSON line
+  predict-nmr     Print predicted NMR shifts as one JSON line
+  read-output     Print quantum chemistry job summaries and calculated values as one JSON line
+  export-input    Write a quantum-chemistry input from an XYZ structure
+  name            Print the systematic name of a structure
+  simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
+  ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
+  pieces          Check or render equipment piece files
+  info            Print versions, limits and formats as one JSON line
+  tools           Print the agent tool catalog as one JSON line
+  schema          Print a JSON Schema: reshiki --cli schema proposal
+  skill           Write an Agent Skill folder that teaches AI agents to use ReShiki
+  help            Show this help, or a command's help: reshiki --cli help <command>
+
+-- ends the options.
+
+Examples:
+  reshiki --cli convert --smiles 'CCO' -o ethanol.mol
+  reshiki --cli convert scheme.rsk -o figure.pdf
+  reshiki --cli render scheme.rsk -o preview.png
+  reshiki --cli analyze --smiles 'c1ccccc1O'
+  reshiki --cli predict-nmr --smiles 'CCOC(C)=O' --nucleus 13C
+  reshiki --cli name --smiles 'CC(=O)O'
+  reshiki --cli compose proposal.json -o scheme.svg
+
+Output:
+  stdout carries only the result: a file, a text report, one JSON line, or one receipt
+  line with --receipt. With -o FILE and no --receipt it stays empty, except
+  render-orbital, which prints one JSON line after writing the image.
+  Warnings and errors go to stderr.
+
+Exit status:
+  0   success
+  1   the operation failed, or reading the input or writing the output failed
+  2   usage error
+  75  the memory ceiling was reached (see RESHIKI_AGENT_HEAP_MB)
+
+Environment:
+  RESHIKI_AGENT_HEAP_MB  memory ceiling in MiB, 256-16384
+                         (default 2048); an invalid value exits 2
+
+Files named on the command line are read and written with your own
+permissions. On Windows, release builds cannot write to a console window:
+redirect the output, for example `reshiki --cli info > info.json`.
+
+Documentation: https://reshiki.com/guide/agents/
+```
+
+## reshiki --cli convert
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli convert (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
+                             [-o OUTPUT|-] [--svg-text MODE] [--pages]
+                             [--force] [--receipt]
+                             [--nucleus NUCLEUS --labels FORMAT [--decimals N]]
+
+Converts a structure or drawing, making the file as the app's Export does.
+
+Input, exactly one of:
+  INPUT          A file. Without --from, its extension picks the format:
+                 .rsk, .reshiki and .moruno are ReShiki drawings; .mol, .rxn,
+                 .rsmi, .cdxml, .cdx, .cds and .inchi are read as such. Crystal files
+                 (.cif, .pdb, .ent, .vasp, .poscar, .contcar, .xyz, .extxyz,
+                 or POSCAR/CONTCAR names without a molecular extension)
+                 are not supported by the CLI, including with --from auto.
+                 Other names are read as SMILES.
+  -              Standard input; needs --from.
+  --smiles TEXT  SMILES text; cannot be combined with --from.
+
+Options:
+  --from FORMAT  The input format: auto, smiles, smarts, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name.
+                 rsk is another name for reshiki. name reads a chemical
+                 name, parsed offline:
+                 echo caffeine | reshiki --cli convert - --from name --to smiles
+  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
+                 rsmi is reaction SMILES; rxn and rsmi need a reaction.
+                 Without --to, the extension of OUTPUT picks it (.smi is smiles).
+  -o OUTPUT      Write the file to OUTPUT. Without -o, or with -o -, the file
+                 goes to stdout and needs --to; pdf, png and cdx are never
+                 written to a terminal.
+  --pages        Export every publication page as one PDF (pdf only).
+  --svg-text MODE
+                 Draw svg text as outlines (outline, the default), the same
+                 in every viewer, or keep it as text (live).
+  --force        Replace OUTPUT if it exists; otherwise that is an error.
+  --receipt      With -o OUTPUT, print one JSON line to stdout:
+                 {"receipt": {"format", "byte_len", "detail"}, "api": {…}}.
+  --nucleus NUCLEUS --labels FORMAT
+                 Predict 1H or 13C shifts as predict-nmr does and write
+                 them as atom numbers, replacing any on those atoms.
+                 Choose value (1.28), numbers (#3), ppm (1.28 ppm)
+                 or both (#3 · 1.28 ppm). Only for svg, png, pdf, cdxml, cdx.
+                 Cite predict-nmr's credit with published values.
+  --decimals N   With --labels, the ppm decimal places, 0 to 4: by default
+                 2 for 1H (7.26 ppm) and 1 for 13C (128.4 ppm).
+
+Inputs are at most 16777216 bytes (16777218 for cdx), so a ReShiki drawing with
+large embedded pictures that the app opens can be too large here. rsk and
+emf files cannot be written.
+
+Export details, such as PNG size and dpi, are printed to stderr as a
+`reshiki: warning:` line; this does not mean the command failed.
+```
+
+## reshiki --cli render
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli render (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
+                            [-o OUTPUT|-] [--svg-text MODE] [--width N]
+                            [--height N] [--force]
+
+Renders the preview the assistant looks at: png on white, scaled to fit
+--width × --height, or svg with a transparent surround. For figures to
+publish, use convert. The input is read as for convert
+(reshiki --cli help convert).
+
+Options:
+  --to FORMAT  The image format: png, svg.
+               Without --to, the extension of OUTPUT picks it.
+  -o OUTPUT    Write the image to OUTPUT. Without -o, or with -o -, it goes
+               to stdout and needs --to; png is never written to a terminal.
+  --svg-text MODE
+               Draw svg text as outlines (outline, the default), the same
+               in every viewer, or keep it as text (live).
+  --width N    The widest a png may be, in pixels (default 1600).
+  --height N   The tallest a png may be, in pixels (default 1000).
+               Each is 1 to 8192, and a png has at most 16000000 pixels.
+  --force      Replace OUTPUT if it exists; otherwise that is an error.
+```
+
+## reshiki --cli render-orbital
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
+    [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]
+
+Draw one orbital from a single-geometry .rsk result or calculate the first
+frame of an XYZ file with xTB. The calculation options --method, --charge,
+--uhf and --alpb apply only to XYZ input. When a saved xTB result has no
+coefficient rows, xTB recomputes them. Stored rows render in any build.
+
+After writing the image, print one JSON line with file, orbital, spin,
+energy_ev, iso and recomputed.
+
+Options:
+  -o OUT               Write to a .svg or .png file (required).
+  --force              Replace the output file if it exists.
+  --orbital NAME       HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number.
+  --spin SPIN          For an open shell, select alpha (default) or beta.
+  --iso X              Surface isovalue from 0.005 to 0.2 (default 0.05).
+  --result N           Zero-based result index in a .rsk (default first result with orbital coefficients).
+  --rotation W,X,Y,Z   Nonzero view quaternion, normalized before drawing (default identity).
+  --theme THEME        Use light (default) or dark drawing colors.
+  --background #rrggbb Paint a background color (default transparent).
+  --size PX            PNG edge length, 1 to 4096 pixels (default 1200).
+  --method METHOD      For XYZ input, use gfn2 (default) or gxtb.
+  --charge N           Set the molecular charge (default 0).
+  --uhf N              Set unpaired electrons (default from valence count).
+  --alpb NAME          Use the ALPB solvent model.
+```
+
+## reshiki --cli compose
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli compose (PROPOSAL | -) [--to FORMAT] [-o OUTPUT|-] [--pages]
+                             [--svg-text MODE] [--force] [--receipt]
+
+Lays out a Proposal as ReShiki's assistant composes its drafts, in the
+default style, then writes the drawing as convert does.
+
+PROPOSAL is a JSON file, or - for standard input, of at most 16777216 bytes;
+its replace_ids must be empty. The Proposal schema and an example are at
+https://reshiki.com/developer/agent-reference/#proposal
+Run `reshiki --cli schema proposal` for the schema.
+
+Options:
+  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
+               Without --to, the extension of OUTPUT picks it (.smi is smiles).
+  -o OUTPUT    Write the file to OUTPUT. Without -o, or with -o -, the file
+               goes to stdout and needs --to; pdf, png and cdx are never
+               written to a terminal.
+  --pages      Export every publication page as one PDF (pdf only).
+  --svg-text MODE
+               Draw svg text as outlines (outline, the default), the same
+               in every viewer, or keep it as text (live).
+  --force      Replace OUTPUT if it exists; otherwise that is an error.
+  --receipt    With -o OUTPUT, print one receipt JSON line to stdout, as
+               convert does.
+
+A ReShiki drawing (.rsk) cannot be written.
+
+Export details, such as PNG size and dpi, are printed to stderr as a
+`reshiki: warning:` line; this does not mean the command failed.
+```
+
+## reshiki --cli analyze
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli analyze (INPUT | - | --smiles TEXT) [--from FORMAT]
+
+Prints the molecular properties of a structure or drawing as one JSON line:
+SMILES, formula, mass, exact mass, logP, TPSA, hydrogen-bond donors and
+acceptors, rings, unpaired electrons, InChI and InChIKey, under
+value.analysis. The input is read as for convert (reshiki --cli help convert).
+```
+
+## reshiki --cli predict-nmr
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli predict-nmr (INPUT | - | --smiles TEXT) [--from FORMAT] --nucleus NUCLEUS
+
+Predicts 1H or 13C NMR chemical shifts offline, as the app's Predict NMR
+does, and prints them as one JSON line. The input is read as for convert
+(reshiki --cli help convert) and must be exactly one molecule.
+
+Options:
+  --nucleus NUCLEUS  1H or 13C. Required.
+
+value.rows has one row per site, in drawing order. atom is the drawing's
+atom ID: for SMILES, the atom's position counting from 1 after explicit H
+are removed as RDKit does, which is RDKit MolFromSmiles index atom - 1;
+for a MOL file, its position in the atom block, counting from 1. A 1H row
+names the heavy atom that carries the H. ppm, shell, references, sd, min
+and max are null for a site without reference data, and note says why.
+value also carries the method, data version, conditions, limitations and
+credit; cite credit with published values.
+
+A molecule with no sites for the nucleus, or with metals, charges,
+radicals or isotope labels, is an error.
+```
+
+## reshiki --cli read-output
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli read-output [--job N] FILE
+
+Runs the read_output tool and prints its labelled result as one JSON line,
+including job summaries, calculated values and the selected XYZ geometry.
+
+Options:
+  --job N  Select a zero-based job index; omit for the default job.
+
+Reads at most max_text_bytes (16777216 bytes).
+```
+
+## reshiki --cli export-input
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli export-input INPUT.xyz --program gaussian|orca|gamess|xyz
+                                  [--job JOB] [--template N|--method M --basis B]
+                                  [--refinement-method M] [--refinement-basis B]
+                                  [--charge C] [--multiplicity M] [--cores N]
+                                  [--memory-gb G] [--title T] [--extra TEXT]
+                                  [--reactant R.xyz] [--product P.xyz] [--hessian H.hess]
+                                  [--out PATH]
+
+Writes input for another program from the first frame of INPUT.xyz (Å).
+Without --out, the input goes to stdout. With --out, the main file is
+replaced and new companions go beside it. An existing companion file
+stops the export. Warnings go to stderr.
+
+Endpoint files are only for Gaussian qst2/qst3 and ORCA neb-ts. They must
+list the same elements as INPUT.xyz in the same order. Corresponding atoms
+must have the same index in every structure.
+
+Options:
+  --program PROGRAM   gaussian, orca, gamess or xyz. Required.
+  --job JOB           single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts, excited-states, frequencies, stability, nmr, hirshfeld, nbo, nbo7 or two-level.
+  --template N        Built-in template, 1 to 3. The default depends on the program.
+  --method M          Method, given with --basis.
+  --basis B           Basis; empty for an ORCA composite method.
+  --refinement-method M Method for the single-point step in --job two-level.
+  --refinement-basis B Basis for the single-point step in --job two-level.
+  --charge C          Total charge.
+  --multiplicity M    2S + 1.
+  --cores N           Cores (8).
+  --memory-gb G       Total memory in GB (16).
+  --title T           Title (the input file name).
+  --extra TEXT        More keywords, or GAMESS groups.
+  --reactant R.xyz    First reactant XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.
+  --product P.xyz     First product XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.
+  --hessian H.hess    ORCA Cartesian Hessian. Requires --program orca with --job ts or irc.
+  --out PATH          Main file. Required for ORCA neb-ts or when using --hessian.
+
+Templates:
+  1  B3LYP-D3BJ/def2-SVP opt+freq
+  2  r2SCAN-3c opt+freq (ORCA only)
+  3  HF/6-31G(d) single point
+
+Example:
+  reshiki --cli export-input --program gaussian --job qst3 --reactant reactant.xyz --product product.xyz ts.xyz
+```
+
+## reshiki --cli name
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli name (INPUT | - | --smiles TEXT) [--from FORMAT] [--isotope-style STYLE] [--json] [--locants]
+
+Prints the systematic name of one molecule or charge-balanced salt. The
+input is read as for convert (reshiki --cli help convert). The name is
+generated locally by the openclatura port and printed only after the OPSIN
+port reconstructs the same structure (for a radical ion, its neutral parent).
+
+Options:
+  --isotope-style STYLE  iupac (default), as in (2H3)methanol, or boughton,
+                         as in methanol-d3.
+  --json                 Print the name, status, alternatives and curated
+                         aliases as one JSON line.
+  --locants              Print JSON with parent locants in input atom order.
+
+Without --json or --locants, prints only the name followed by a newline. With either,
+prints one JSON line with value, the import's warnings and versions.
+value contains name, preferred, status, reason, detail, alternatives and aliases:
+  preferred      true only when status is preferred.
+  status         preferred = the preferred IUPAC name (IUPAC 2013);
+                 not_preferred = systematic, known not to be the preferred
+                 IUPAC name, with the reason;
+                 unverified = systematic, preference not verified.
+  reason         The snake_case naming-rule reason, or null for preferred.
+  detail         The status detail sentence.
+  aliases        Curated names matching the exact isomeric graph, or [].
+  alternatives   Other verified names, each with name, status and reason.
+With --locants, value also contains locants: one string or null per imported
+atom, in input atom order. Atoms outside the principal parent have null.
+```
+
+## reshiki --cli simulate
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli simulate FILE.xyz --model MODEL
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
+    [--steps N] [--convergence normal|tight]
+    [--temperature K|--temperature-schedule STEP:K,...]
+    [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]
+
+Read the first .xyz or .extxyz frame in angstroms. Periodic models include
+orb-v3-conservative-20-omat, mace-mp-0b3 (Apple Silicon Metal) and polymer-ff
+(experimental CPU model for explicit-H PE, iPP and PET). The last two require
+a Lattice and support energy, gradient and md. Omit --threads for these models.
+Use Orb-v3 for fixed-cell relaxation with optimize or
+cell-optimize to relax the atoms and cell. Frequencies use the input molecular
+geometry. Langevin MD uses friction 0.01 per fs.
+
+Print one JSON line including the backend, energy in eV, steps and frame count.
+Gradient results include forces in eV/angstrom. Check converged after relaxation.
+
+Options:
+  --model MODEL        orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, polymer-ff or, with xTB, gfn2, gfnff or gxtb.
+  --task TASK          Choose energy (default), gradient, optimize, cell-optimize, frequencies or md.
+  --device DEVICE      Use auto (default), cpu or gpu. GPU requires an ML potential.
+  --threads N          CPU threads from 1 to 64. Defaults to the available count up to 8.
+  --charge N           Set the molecular charge (default 0).
+  --uhf N              Unpaired electrons. Defaults to the lowest spin for the electron count.
+  --steps N            Maximum optimization steps (default 300) or MD steps (default 100).
+  --convergence LEVEL  With --task optimize, use normal (default) or tight convergence.
+  --temperature K      MD target temperature in kelvin (default 300).
+  --temperature-schedule STEP:K,... Linear MD ramps and holds, e.g. 0:300,200:500,400:500,600:300. Replaces --temperature. The last step sets --steps.
+  --timestep-fs FS     MD time step in femtoseconds (default 0.5 for polymer-ff, 1 otherwise).
+  --save-every N       Keep every Nth MD step plus both endpoints. Defaults to the smallest interval that fits Studio.
+  --seed N             Unsigned 64-bit MD random seed (default 42).
+  --out PATH           Write retained frames as extended XYZ to a new file. Existing files are preserved.
+```
+
+## reshiki --cli ts
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
+    [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
+    [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]
+
+Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas
+phase or, with --alpb, in implicit solvent. The app's solvents are
+water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
+g-xTB adds the GFN2-xTB solvation energy, as in the app.
+g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
+For --method orbmol-v2 install the full FP32 weights. Requires mlip or xtb.
+OrbMol uses no solvent or SCF settings and does not produce orbital data.
+Supply two atom-mapped XYZ files or one XYZ file with the bond changes.
+Each structure must have 2 to 682 atoms. With two files, atom order
+defines the map. --remap-hydrogens requires two files and keeps heavy atoms
+mapped by order.
+For --refine gxtb, supply --ts with endpoint inputs, or --from a verified
+GFN2-xTB output directory. All refinement checks and endpoints use g-xTB.
+After an SCF failure the worker retries at 1000 K and then at 3000 K,
+with at least 1000 iterations. --scf-retry replaces these settings.
+Unverified g-xTB candidates never report a barrier. Output files must be new.
+
+Options:
+  --method METHOD              Use GFN2-xTB (default), g-xTB or OrbMol-v2 FP32 for the entire search and verification.
+  --device DEVICE              OrbMol-v2 only. Select auto (default), cpu or gpu.
+  --refine gxtb                Refine a TS with a g-xTB Hessian, saddle search, relaxed endpoints and IRC.
+  --ts TS.xyz                  Start --refine from this TS and the usual endpoint or bond-change inputs.
+  --from DIR                   Read a verified GFN2-xTB --out-dir; without report.json, use XYZ geometry seeds only.
+  --reactant R.xyz             Read the reactant from the first XYZ frame in angstroms.
+  --product P.xyz              Read the product from the first XYZ frame in angstroms.
+  --form I-J                   Form a bond from reactant to product (1-based atom numbers, repeatable).
+  --break I-J                  Break a bond from reactant to product (1-based atom numbers, repeatable).
+  --charge N                   Set the molecular charge (default 0).
+  --uhf N                      Set unpaired electrons (default from valence count).
+  --alpb NAME                  Run every step in this ALPB solvent, as the app's Level block does.
+  --etemp K                    Set the initial electronic temperature in kelvin.
+  --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
+  --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.
+  --images N                   Use 5 to 24 NEB images including endpoints (default 15).
+  --workers N                  Use 1 to 8 workers. OrbMol-v2 defaults to 1 model copy. xTB defaults to at most 4, available CPUs and interior images.
+  --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
+  --keep-endpoints             Skip relaxation of the search endpoints.
+  --out-dir DIR                Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json. Save available geometries on failure.
+  --json FILE                  Write a JSON report.
+
+Exit 0 requires a converged saddle, one frequency below -50 cm-1 in both
+checks, and IRC branches whose relaxed ends match both endpoints. Progress
+and the hydrogen mapping review go to stderr.
+
+Examples:
+  reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
+  reshiki --cli ts --reactant hcn.xyz --form 1-3 --break 1-2 --json ts.json
+  reshiki --cli ts --method orbmol-v2 --reactant hcn.xyz --product hnc.xyz
+  reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
+  reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
+  reshiki --cli ts --refine gxtb --from results --out-dir refined
+
+Drawing mode (requires xTB)
+
+Usage: reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
+    [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+
+Run one arrow as the desktop Calculate card does. The drawing's saved method
+and solvent are used, with GFN2-xTB in the gas phase as the initial level.
+Resting-state schemes require the desktop app. Warnings go to stderr.
+
+Options:
+  --rsk SCHEME.rsk             Run a drawing.
+  --arrow ID                   Select an arrow ID.
+  -o OUT.rsk                   Save to this file.
+  --force                      Replace an existing output. Without -o, save in place.
+  --accept-proposed            Accept an ambiguous proposed map or a drawn transition-state endpoint.
+  --pin A:B                    Pin drawing atom IDs.
+  --keep-stereo-change         Allow stereo changes.
+  --keep-full                  Save full results.
+  --method METHOD              Override the method.
+  --solvent NAME               Override the solvent.
+  --unit UNIT                  Choose the energy unit.
+
+Exit 0 for a verified transition state or discovered route, 1 for a calculation
+failure, unverified candidate or endpoint-only result, and 2 for usage or
+review errors. The drawing is saved only when there is a result to store.
+```
+
+## reshiki --cli pieces
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli pieces (check FILE...
+                           | render FILE [--to svg|png] [-o OUTPUT|-] [--dark] [--force])
+
+check validates lab equipment piece files (.reshiki-piece). It checks the
+format, limits, references between shapes, joints, parts and parameters,
+and whether each joint sits on the rim of its opening. It prints one JSON line,
+{"pieces": [{"file", "ok", "id", "revision", "hash"} or
+{"file", "ok": false, "error"}]}, and exits 1 when any file fails. The
+hash is the piece's content identity.
+
+render validates one piece and draws it alone in the default line style.
+  --to FORMAT    Choose svg (default) or png.
+  -o OUTPUT      Write to OUTPUT. Omit -o or use -o - for stdout.
+                 PNG output to a terminal is refused.
+  --dark         Use dark canvas colors.
+  --force        Replace OUTPUT if it exists.
+```
+
+## reshiki --cli info
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli info
+
+Prints ReShiki's versions, the limits it enforces and the input and output
+formats as one JSON line.
+
+grants and files describe the file tools of reshiki --mcp; the command line
+uses neither.
+```
+
+## reshiki --cli tools
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli tools
+
+Prints one JSON line with the experimental notice, the data-not-instructions
+rule, the guide URL and every operation tool reshiki --mcp serves, including
+its title, description, inputSchema and hints. The catalog is versioned by
+api.operation_api. Run `reshiki --cli help --json` for the commands as JSON.
+```
+
+## reshiki --cli schema
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli schema NAME
+
+NAME is proposal: the Proposal JSON Schema compose reads. reshiki --mcp
+publishes a shorter form of it, without explanation and replace_ids, which
+compose fills in. It is printed as one JSON line without the experimental
+label, so it can be saved and used as a schema file.
+```
+
+## reshiki --cli skill
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli skill -o FOLDER [--name NAME] [--executable PATH]
+                           [--force] [--receipt]
+
+Writes an Agent Skill that teaches AI agents to use ReShiki: the folder
+FOLDER/NAME with SKILL.md, references/cli.md, references/mcp-tools.md,
+references/limits-and-errors.md, references/setup.md,
+assets/proposal-schema.json and assets/examples/esterification.json.
+Review the files before you install the skill. Nothing is sent over the
+network.
+
+Options:
+  -o FOLDER          The folder that holds skills, such as ~/.claude/skills,
+                     .claude/skills, ~/.agents/skills or .agents/skills. It
+                     must exist; it is never created.
+  --name NAME        The skill's name and folder name (default reshiki):
+                     1 to 64 lowercase letters, digits and hyphens, with no
+                     leading, trailing or double hyphen. It must not contain
+                     claude or anthropic.
+  --executable PATH  The absolute path of the ReShiki executable that the
+                     recipes and setup snippets run (default: this
+                     executable, as the system reports its path).
+  --force            Replace the generated files if FOLDER/NAME exists; other
+                     files in it are kept. A symbolic link in place of
+                     FOLDER/NAME or one of its generated folders is refused.
+  --receipt          Print one JSON line to stdout after writing:
+                     {"skill": {"path", "name", "files"}, "api": {…}}.
+
+Without --force, an existing FOLDER/NAME is an error and nothing is
+written. A failure part-way leaves the files already written. Without
+--receipt, stdout stays empty.
+```
+
+## reshiki --cli help
+
+Prints the [overview](#overview).
+

@@ -174,6 +174,10 @@ impl Refinement {
         self.method
     }
 
+    pub fn set_method(&mut self, method: XtbMethod) {
+        self.method = method;
+    }
+
     pub fn frame(&self) -> &Frame {
         &self.frame
     }

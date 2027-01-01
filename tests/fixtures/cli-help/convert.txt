@@ -18,11 +18,11 @@ Input, exactly one of:
   --smiles TEXT  SMILES text; cannot be combined with --from.
 
 Options:
-  --from FORMAT  The input format: auto, smiles, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name.
+  --from FORMAT  The input format: auto, smiles, smarts, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name.
                  rsk is another name for reshiki. name reads a chemical
                  name, parsed offline:
                  echo caffeine | reshiki --cli convert - --from name --to smiles
-  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi.
+  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
                  rsmi is reaction SMILES; rxn and rsmi need a reaction.
                  Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT      Write the file to OUTPUT. Without -o, or with -o -, the file

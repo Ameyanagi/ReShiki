@@ -108,9 +108,19 @@ impl NativeTree {
                 Role::TextInput => accesskit::Role::TextInput,
                 Role::TextArea => accesskit::Role::MultilineTextInput,
                 Role::ComboBox => accesskit::Role::ComboBox,
+                Role::StaticText | Role::Status => accesskit::Role::Label,
                 Role::Image | Role::FocusImage => accesskit::Role::Image,
             });
-            native.set_label(node.name.clone());
+            if matches!(node.role, Role::StaticText | Role::Status) {
+                // AccessKit reads a Label's text from its value. VoiceOver
+                // also relies on a changed value for live announcements.
+                native.set_value(node.name.clone());
+                if node.role == Role::Status {
+                    native.set_live(accesskit::Live::Polite);
+                }
+            } else {
+                native.set_label(node.name.clone());
+            }
             native.set_author_id(node.id.clone());
             // Iced has already applied every scroll translation and viewport
             // clip. A fully offscreen control has no clickable rectangle but
@@ -128,7 +138,7 @@ impl NativeTree {
             if let Some(value) = &node.value {
                 native.set_value(value.clone());
             }
-            if node.enabled && node.role != Role::Image {
+            if node.enabled && !matches!(node.role, Role::Image | Role::StaticText | Role::Status) {
                 self.live.insert(id, (node.id.clone(), node.role));
                 if node.role.takes_value() {
                     native.add_action(Action::SetValue);

@@ -191,12 +191,26 @@ open with 50% probability, Molecule only off and Include solvent on.
 
 ### In a 3D Studio tab
 
-Right-click an atom or bond in a drawing, or a 3D frame, and choose
-**Edit in 3D**. The linked tab opens the whole molecule. For a flat
+Select a molecule or model, click the cube in the header and choose
+**Edit selection in 3D Studio**. You can also right-click an atom, bond
+or 3D frame and choose **Edit in 3D**. The linked tab opens the whole molecule. For a flat
 drawing, Studio adds the implicit and fixed-count hydrogens to their parent
 atoms. Hydrogens already drawn as atoms keep their identities and isotope
 labels. Check the approximate starting geometry before calculating.
 The inspector also offers **Open in ReShiki 3D…**.
+
+Choose **New blank Studio** to start independently. Use **Place carbon**,
+**Choose element**, **Starter structure** or **Import** in the empty viewport.
+Drop one XYZ, PDB or VASP structure onto Studio to import it. Dropping a
+Studio document opens it in its own tab. The browser also supports **Import**.
+
+**Save** and **Save as** keep the working structure, the cell display and
+repeat settings, the calculation input fields and the task, force limit,
+step count and temperature used to generate inputs. New files use
+`.rsk3d`. Studio also opens older `.rsk3d.json` files. The drawing link,
+worker configuration and calculation results stay in the current session.
+Use **Input → Export trajectory (.xyz)** to keep multiple frames separately.
+
 Each saved Studio document has its own tab, save path and Undo history.
 On desktop, reopening the same file takes you to its existing tab with
 your edits intact. **File → Open** brings the document to the front.
@@ -205,7 +219,10 @@ keeps your current tab in front. Importing coordinates or loading a preset
 from a saved or linked Studio tab opens a new tab and leaves the original
 document and its Undo history intact.
 
-Choose **Update 2D model** to apply edits to the drawing. You can add,
+Check the drawing name next to **Update 2D model** before applying edits.
+Studio inherits the model style and crystal copy opacity. Studio represents
+thermal ellipsoids as balls and sticks and keeps the drawing’s ellipsoids
+when you return without changing the style. You can add,
 remove or replace atoms and fragments in an ordinary linked molecule.
 Existing atoms keep their drawing positions. The first update of a flat
 molecule adds a 3D view beside it, linked to the same atoms. Undo in the
@@ -336,6 +353,15 @@ fourfold, fivefold and sixfold molecular axes, **Symmetrize** averages the match
 sites around the axis. It leaves frozen atoms in place, so the resulting
 geometry may retain less symmetry than the initial estimate.
 
+**Preview** shows the selected frame. Picking, measurements and **Copy XYZ**
+use the positions and cell on screen. To measure by number, choose **Measure**
+and enter each atom number followed by Return. Choose **Apply this frame**
+to make the frame editable or **Return to working structure** to resume
+editing without applying it. **Save**, **Send to 2D** and calculation inputs
+use the working structure. Undoing an edit that removed a trajectory restores
+its frames. The exported XYZ trajectory includes each frame’s coordinates,
+cell, energy, forces, time in femtoseconds and temperature in kelvin when available.
+
 Trajectory energies and forces must be finite when supplied. Studio shows
 ΔE only when both the first frame and the selected frame include an energy.
 Gaps in the plot indicate missing measurements. For molecules, RMSD compares
@@ -376,7 +402,7 @@ Layer selection includes all substrate species in the layer, so selecting
 a layer of NaCl from either Na or Cl includes both ions.
 
 Studio remembers which atoms you place with the adsorbate tool in
-`.rsk3d.json` files. Smart Select, Auto-bond, placement and site markers
+`.rsk3d` files. Smart Select, Auto-bond, placement and site markers
 use this information even when one adsorbate has more atoms than the
 surface cell. On metallic slabs, Smart Select and placement also recognize
 exposed nonmetal groups such as adsorbed chlorine. A metal dopant or
@@ -488,7 +514,90 @@ drawing keeps saved bonds.
 Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
 
+### Run molecular dynamics in 3D Studio
+
+For bulk silicon, choose **Silicon diamond** from **Starter structure**.
+The conventional cell contains eight atoms. The translucent copies in the
+viewport repeat those atoms' motion. To let more atoms move independently,
+open **Cell → Supercell Builder**, set **na**, **nb** and **nc** to 3, then
+choose **Bake supercell**. Check for **216 atoms** in the MD settings.
+For a second run, start again from the eight-atom cell and use 4 × 4 × 4
+to get 512 atoms. Compare the property you want to measure after equilibration.
+The [bulk silicon CLI example](cli-calculations.md#choose-a-cell-size-for-bulk-silicon)
+creates both sizes from the same lattice parameter.
+
+1. Open a molecule or a periodic structure in the desktop app. Check the
+   geometry and any frozen atoms before starting. Relax a strained input with
+   **Compute → Opt** first and choose **Apply this frame** to use that geometry.
+2. In **Compute**, choose **ML Potential** and an installed model. Use OrbMol-v2
+   for molecules or Orb-v3 OMat for a neutral, closed-shell periodic cell.
+   For a molecule, a build with xTB also offers **xTB**. Choose **MD**.
+3. Enter **Steps** and **T (K)**. Native MD starts at 1,000 steps and 300 K.
+   At 1 fs per step this spans 1 ps. Changing the optimizer's 40-step limit
+   leaves the MD duration alone. Check the atom count, duration and snapshot
+   count, then choose **Run**. Local Preview cannot run NVT dynamics.
+4. Watch the live structure, current step, rate and estimated time remaining.
+   The moving preview uses simpler shading. Full shading returns when it stops.
+   The temperature fluctuates around the thermostat target and can vary
+   substantially in a small molecule. **Cancel** discards the unfinished run
+   and keeps the working structure and any previous result.
+5. After completion, move the frame slider to inspect the trajectory. Use
+   **Apply this frame** to keep a selected geometry. Use **Input → Export
+   trajectory (.xyz)** to save all retained frames, including `time_fs` and
+   `temperature_k`. Reopen the file with **Import** to inspect it later.
+
+For a polymer example, open **Starter structure** and choose **PE · Polyethylene**,
+**PP · Isotactic** or **PET · Polyester**. In **Compute**, select one of
+the following engines.
+
+- **Force Field** on a periodic structure uses [Polymer FF](polymer-force-field.md), an experimental CPU model with fixed connectivity and explicit hydrogen atoms.
+- **ML Potential → MACE-MP-0b3 (native Metal)** uses the [separate Apple Silicon installation](mace-metal.md). The external worker entry remains available.
+- **ML Potential → Orb-v3 OMat** uses the weights installed in Settings.
+
+Choose **MD**, then **Heat & cool**. This fills in **Step (fs)** with
+0.5 and sets a 2,400-step schedule. Check the 1.2 ps duration before running.
+The example holds at 300 K, heats to 500 K, holds, cools and holds at 300 K.
+Edit the comma-separated **Schedule** to change the cycle. Each pair gives
+the step and kelvin target, starting at step 0. Equal targets give a hold.
+**Clear schedule** returns to the previous fixed temperature and step count.
+Check **Step (fs)** separately when changing structures.
+
+The chart shows measured temperature and the target as a thin line.
+Compare **RMS shift (PBC)** at the hot and cold stages. A scheduled XYZ
+export includes the step and target temperature. For per-frame measurements
+of orientation and packing, see the [polymer tutorial](cli-calculations.md#heat-and-cool-pe-pp-and-pet).
+These small periodic examples illustrate a temperature cycle. They cannot
+establish a melting point or a crystalline fraction.
+
+The native engines use a Langevin thermostat at fixed volume with a default
+1 fs time step, friction of 0.01 fs⁻¹ and random seed 42. The upper limit is
+1,000,000 steps per run. Studio integrates every step and adjusts the save
+interval to fit 1,000 frames and 1,000,000 atom rows. It keeps the starting
+and final frames. For example, 1,000 steps on a small molecule give 501
+frames at 2 fs intervals. A final interval can be shorter. The live preview
+updates independently of the save interval. Reported integration speed
+excludes model loading and the initial force calculation.
+
+**How many steps should I run?** At 1 fs per step, 40 steps cover only
+0.04 ps. Use a 1 ps trial to check the input and estimate runtime. For a
+longer silicon trial, enter 10,000 steps for 10 ps. Inspect temperature and
+potential energy per atom over successive time windows. Allow for the initial
+transient before averaging. Extend the run if the averages still drift or if
+the property of interest changes too slowly to sample. Repeat with a larger
+cell and different initial velocities. Neither duration guarantees convergence.
+
+For a different time step, seed or output interval, follow the
+[command-line MD tutorial](cli-calculations.md#run-molecular-dynamics).
+A saved XYZ trajectory contains snapshots and cannot resume the exact
+velocity and random-number state of the integrator.
+
 ### Exporting a calculation
+
+In **Input**, check the generated text under **Preview & Export**. Use
+**Save file** for a single input. For multi-file jobs, **Save bundle**
+creates a new folder inside the folder you choose. In the browser it
+downloads one ZIP containing all the generated files. For VASP, supply
+your own POTCAR in the order shown in the preview.
 
 For Gaussian, ORCA and GAMESS, leave **Charge** and **Multiplicity**
 blank for **Auto**. Studio sums the current formal charges and suggests
@@ -496,7 +605,8 @@ a singlet for an even electron count or a doublet for an odd count.
 Check the spin state before running the calculation. If you enter a
 charge, Auto uses that charge to suggest the multiplicity. Explicit
 values survive edits, Undo and Redo. Clear a field to restore Auto.
-Opening a file or loading a preset resets both fields to Auto.
+Opening a saved Studio file restores its input settings. Imported coordinates,
+presets and older files without input settings start with both fields on Auto.
 These overrides apply only to molecular input exports. Calculations
 started in **Compute** use the structure's formal charges.
 

@@ -17,9 +17,10 @@ use iced_runtime::{UserInterface, user_interface::Cache};
 use reshiki::accessibility::{Collect, FocusControl, Node, Snapshot};
 use reshiki::document::Point;
 
-const IDS: [&str; 5] = [
+const IDS: [&str; 6] = [
     "chemical-format-mol",
     "chemical-format-smiles",
+    "chemical-format-smarts",
     "chemical-format-inchi",
     "chemical-format-cdxml",
     "chemical-format-cdx",

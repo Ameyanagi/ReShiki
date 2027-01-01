@@ -1914,9 +1914,9 @@ fn force_field_command_title_and_legacy_search_follow_xtb_availability() {
     let (a, b) = ethane(&mut app);
     app.tab.selected = vec![a, b];
     let expected = if crate::app::xtb::available() {
-        "Force-field 3D model (MMFF94s)…"
+        "Force-field 3D projection (MMFF94s)…"
     } else {
-        "3D optimize…"
+        "Optimize 3D projection…"
     };
     search(&mut app, "3d optimize");
     assert_eq!(top(&app).name, expected);
@@ -1982,7 +1982,7 @@ fn xtb_commands_rank_first_for_calculation_intents() {
     search(&mut app, "optimize");
     let ranked = app.commands.ranked();
     let position = |name| ranked.iter().position(|c| c.name == name).unwrap();
-    assert!(position("Optimize with GFN2-xTB") < position("Force-field 3D model (MMFF94s)…"));
+    assert!(position("Optimize with GFN2-xTB") < position("Force-field 3D projection (MMFF94s)…"));
 }
 
 #[test]
@@ -2689,6 +2689,100 @@ fn ring_presets_have_tools_and_loose_words_find_them() {
     ] {
         search(&mut app, query);
         assert_eq!(top(&app).name, name, "{query}");
+    }
+}
+
+#[test]
+fn studio_search_and_header_offer_linked_and_blank_tabs() {
+    use crate::app::studio3d::Action as Studio;
+
+    let mut app = app();
+    search(&mut app, "studio");
+    assert_eq!(top(&app).name, "New blank Studio");
+    let _ = app.update(Message::Commands(Action::Close));
+    app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+    app.set_selection(app.tab.doc.all_ids());
+    let source = app.tab.doc.clone();
+    let _ = app.update(Message::Commands(Action::StudioChoices));
+    assert_eq!(app.commands.query, "studio");
+    assert!(matches!(&top(&app).run, Run::Send(messages)
+        if matches!(messages.as_slice(), [Message::Studio3d(Studio::OpenLinkedFromSelection)])));
+    assert_eq!(app.commands.ranked()[1].name, "New blank Studio");
+    let _ = app.update(Message::Commands(Action::Submit));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(
+        studio.has_destination(),
+        "the Studio is linked to the drawing"
+    );
+    assert_eq!(app.tabs.background[0].doc, source);
+    let saved = studio.to_recovery_json().unwrap();
+    let value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert!(value["structure"]["atoms"].as_array().unwrap().len() >= 6);
+}
+
+#[test]
+fn studio_search_excludes_drawing_catalog_and_dynamic_insertions() {
+    let mut app = app();
+    run(&mut app, "New blank Studio");
+    assert!(app.active_is_studio3d());
+    let before = app.tab.doc.clone();
+    open(&mut app);
+    for name in ["Benzene", "Clean up", "Export panel", "Use 2D drawing mode"] {
+        assert!(!app.commands.catalog().iter().any(|c| c.name == name));
+    }
+    for name in ["Import structure…", "Measure", "Copy XYZ", "Save structure"] {
+        row(&app, name);
+    }
+    for query in [
+        "benzene",
+        "CCO",
+        "rot 30",
+        "e other",
+        "element Pd",
+        "charge -1",
+        "ring 7",
+    ] {
+        let _ = app.update(Message::Commands(Action::Query(query.into())));
+        assert_eq!(app.commands.items.len(), app.commands.catalog, "{query}");
+    }
+    assert_eq!(app.tab.doc, before);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn studio_file_aliases_capture_the_active_structure_and_setup() {
+    use crate::app::studio3d::{Action as Studio, InputField};
+
+    for alias in ["w", "sav", "saveas"] {
+        let mut app = app();
+        app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+        app.set_selection(app.tab.doc.all_ids());
+        run(&mut app, "studio");
+        let _ = app.update(Message::Studio3d(Studio::InputField(
+            InputField::Method,
+            "HF-test".into(),
+        )));
+        assert!(app.dirty());
+        search(&mut app, alias);
+        assert!(matches!(&top(&app).run, Run::Send(messages)
+            if matches!((alias, messages.as_slice()), ("w", [Message::Save]) | ("sav" | "saveas", [Message::SaveAs]))));
+        for name in ["Studio Audit", "Studio Audit.rsk3d"] {
+            let query = format!(":{alias} {name}");
+            let _ = app.update(Message::Commands(Action::Query(query)));
+            assert!(matches!(&top(&app).run, Run::SaveAs(name) if name == "Studio Audit.rsk3d"));
+        }
+        let task = app.update(Message::Commands(Action::Submit));
+        assert!(!app.commands.open);
+        assert!(task.units() > 0);
+        assert_eq!(app.file_io.saving_tab, Some(app.tab.id));
+        // Simulate the picker's reply for the initial geometry. Only the Studio
+        // save path captures the changed input setup before opening the picker.
+        let _ = app.update(Message::Studio3d(Studio::SavedStudioDoc(
+            app.tab.id,
+            1,
+            Ok(Some("Studio Audit.rsk3d".into())),
+        )));
+        assert!(!app.dirty(), "{alias} saved the Studio setup");
     }
 }
 
@@ -3436,4 +3530,183 @@ fn tlc_plate_tool_is_discoverable_without_mutating_the_document() {
     );
     assert_eq!(app.tab.doc, before);
     assert_eq!(app.tab.history.frames(), 0);
+}
+
+#[test]
+fn drawing_mode_only_offers_model_commands_for_the_linked_selection() {
+    let mut app = app();
+    let (doc, modeled, plain) = crate::canvas::tilt::shown(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    app.appearance.drawing_focus = true;
+    for (ids, visible) in [(plain.to_vec(), false), (modeled.to_vec(), true)] {
+        app.set_selection(ids);
+        open(&mut app);
+        for name in ["Show as 3D model", "Show as 2D and 3D"] {
+            assert_eq!(
+                app.commands.catalog().iter().any(|c| c.name == name),
+                visible,
+                "{name}"
+            );
+        }
+        let _ = app.update(Message::Commands(Action::Close));
+    }
+}
+
+#[test]
+fn drawing_mode_filters_fixed_and_typed_tilt_commands_only_in_plain_drawings() {
+    let mut app = app();
+    let (doc, modeled, plain) = crate::canvas::tilt::shown(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    app.appearance.drawing_focus = true;
+    for (ids, visible) in [(modeled, true), (plain, true), (plain, false)] {
+        if !visible {
+            app.tab.doc.models.clear();
+        }
+        app.set_selection(ids.to_vec());
+        search(&mut app, "Tilt up");
+        for name in [
+            "Tilt tool",
+            "Tilt up",
+            "Tilt down",
+            "Tilt left",
+            "Tilt right",
+        ] {
+            assert_eq!(
+                app.commands.catalog().iter().any(|c| c.name == name),
+                visible,
+                "{name}"
+            );
+        }
+        for query in ["tilt y 15", "ti up 20"] {
+            let _ = app.update(Message::Commands(Action::Query(query.into())));
+            assert_eq!(
+                app.commands
+                    .results
+                    .iter()
+                    .any(|&i| app.commands.items[i].name.starts_with("Tilt selection ")),
+                visible,
+                "{query}"
+            );
+        }
+        let _ = app.update(Message::Commands(Action::Close));
+    }
+    let before = app.tab.doc.clone();
+    let key = Key::Named(iced::keyboard::key::Named::ArrowUp);
+    let shortcut =
+        crate::app::shortcuts::key_message(&key, &key, Modifiers::ALT | Modifiers::SHIFT).unwrap();
+    let _ = app.update(shortcut.clone());
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+    assert!(app.status.contains("before tilting"));
+    assert!(catalog::parameterised(&app, "rotate 15").is_some());
+    app.appearance.drawing_focus = false;
+    let _ = app.update(shortcut);
+    assert_ne!(app.tab.doc, before);
+    assert!(catalog::parameterised(&app, "tilt y 15").is_some());
+}
+
+#[test]
+fn drawing_mode_enter_on_a_hidden_command_never_runs_a_fuzzy_match() {
+    let mut app = app();
+    run(&mut app, "Use 2D drawing mode");
+    run(&mut app, "Benzene");
+    assert_eq!(app.tab.doc.atoms.len(), 6);
+    let before = app.tab.doc.clone();
+    let notes = app.appearance.iupac_style_notes;
+    let frames = app.tab.history.frames();
+    open(&mut app);
+    for query in [
+        "Tilt tool",
+        "tilt tool",
+        "  :tilt   TOOL ",
+        "Tilt up",
+        "Tilt down",
+        ":TILT LEFT",
+        "Tilt right",
+        "tilt y 15",
+        "ti up 20",
+        "Show as 3D model",
+        "Show as 2D and 3D",
+        "Show as 2D from the 3D view",
+        "Predict NMR",
+        "Predict panel",
+        if super::super::xtb::available() {
+            "Force-field 3D model (MMFF94s)"
+        } else {
+            "3D optimize..."
+        },
+    ] {
+        let _ = app.update(Message::Commands(Action::Query(query.into())));
+        let _ = app.update(Message::Commands(Action::Submit));
+        assert_eq!(app.tab.doc, before, "{query}");
+        assert_eq!(app.tab.history.frames(), frames, "{query}");
+        assert_eq!(app.appearance.iupac_style_notes, notes, "{query}");
+        assert!(
+            app.commands.open && app.commands.current().is_none(),
+            "{query}"
+        );
+    }
+    // A filter cannot bring back an unrelated insert. Editing the query
+    // immediately restores ordinary fuzzy matching in the same palette.
+    let _ = app.update(Message::Commands(Action::Query("Tilt tool".into())));
+    let _ = app.update(Message::Commands(Action::Filter(Some(Category::Insert))));
+    let _ = app.update(Message::Commands(Action::Submit));
+    assert!(app.commands.open && app.commands.current().is_none());
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Commands(Action::Filter(None)));
+    let _ = app.update(Message::Commands(Action::Query("zo in".into())));
+    assert_eq!(top(&app).name, "Zoom in");
+    let zoom = app.tab.camera.zoom;
+    let _ = app.update(Message::Commands(Action::Submit));
+    assert!(app.tab.camera.zoom > zoom);
+    assert!(!app.commands.open);
+}
+
+#[test]
+fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
+    let mut app = app();
+    app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+    app.set_selection(app.tab.doc.all_ids());
+    let before = app.tab.doc.clone();
+    run(&mut app, "Use 2D drawing mode");
+    assert!(app.drawing_focus());
+    assert!(
+        app.context_commands()
+            .iter()
+            .all(|c| !c.label.contains("3D"))
+    );
+    open(&mut app);
+    let listed = |name: &str| app.commands.catalog().iter().any(|c| c.name == name);
+    for name in [
+        "Show all tools",
+        "Molecular formula and properties",
+        "Clean up",
+        "Export panel",
+    ] {
+        assert!(listed(name), "{name}");
+    }
+    for name in [
+        "Show as 3D model",
+        "Tilt tool",
+        "Predict NMR",
+        "Optimize 3D projection…",
+    ] {
+        assert!(!listed(name), "{name}");
+    }
+    let _ = app.update(Message::Commands(Action::Close));
+    let key = Key::Character("d".into());
+    let shortcut =
+        shortcuts::key_message(&key, &key, Modifiers::COMMAND | Modifiers::SHIFT).unwrap();
+    let _ = app.update(shortcut);
+    assert!(app.tab.optimization.is_none());
+    assert!(app.status.contains("2D"), "{}", app.status);
+    run(&mut app, "Show all tools");
+    assert!(!app.drawing_focus());
+    assert!(
+        app.context_commands()
+            .iter()
+            .any(|c| c.label.contains("3D"))
+    );
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
 }

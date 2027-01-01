@@ -20,7 +20,7 @@ mod haptic_tests;
 mod pdb;
 mod poscar;
 pub(crate) mod xyz;
-pub use xyz::{XyzStep, XyzTrajectory, read_xyz_trajectory};
+pub use xyz::{XyzStep, XyzTrajectory, read_xyz_frame, read_xyz_trajectory};
 
 /// The most atoms a structure may have in its cell.
 pub const MAX_ATOMS: usize = 2_000;

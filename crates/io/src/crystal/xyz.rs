@@ -235,6 +235,10 @@ pub struct XyzStep {
     pub positions: Vec<[f64; 3]>,
     pub lattice: Option<[[f64; 3]; 3]>,
     pub energy: Option<f64>,
+    pub step: Option<usize>,
+    pub time_fs: Option<f64>,
+    pub temperature_k: Option<f64>,
+    pub target_temperature_k: Option<f64>,
     pub forces: Vec<[f64; 3]>,
 }
 
@@ -252,6 +256,22 @@ pub fn read_xyz_trajectory(text: &str) -> Result<Option<XyzTrajectory>, Error> {
         return Ok(None);
     }
 
+    read_steps(first, lines, false).map(Some)
+}
+
+/// Read the first geometry of a calculation input, including extended XYZ
+/// properties and periodicity. Subsequent frames are not calculation inputs.
+pub fn read_xyz_frame(text: &str) -> Result<XyzTrajectory, Error> {
+    let mut lines = text.lines().enumerate();
+    let first = header(&mut lines)?.ok_or_else(|| Error::new("Missing XYZ atom count"))?;
+    read_steps(first, lines, true)
+}
+
+fn read_steps(
+    first: Header<'_>,
+    mut lines: Lines<'_>,
+    first_only: bool,
+) -> Result<XyzTrajectory, Error> {
     let mut next = Some(first);
     let mut nuclei = Vec::new();
     let mut frames: Vec<XyzStep> = Vec::new();
@@ -306,19 +326,28 @@ pub fn read_xyz_trajectory(text: &str) -> Result<Option<XyzTrajectory>, Error> {
                 forces.push(force);
             }
         }
-        let energy = value(&frame.pairs, "energy")
-            .map(|s| number(s).ok_or_else(|| invalid("invalid energy")))
-            .transpose()?;
+        let scalar = |name: &str| {
+            value(&frame.pairs, name)
+                .map(|s| number(s).ok_or_else(|| invalid(&format!("invalid {name}"))))
+                .transpose()
+        };
         frames.push(XyzStep {
             positions,
             lattice,
-            energy,
+            energy: scalar("energy")?,
+            step: value(&frame.pairs, "step").and_then(|s| s.parse().ok()),
+            time_fs: scalar("time_fs")?,
+            temperature_k: scalar("temperature_k")?,
+            target_temperature_k: scalar("target_temperature_k")?,
             forces,
         });
+        if first_only {
+            break;
+        }
         next = header(&mut lines)
             .map_err(|err| Error::new(&format!("Trajectory frame {}: {err}", step + 1)))?;
     }
-    Ok(Some(XyzTrajectory { nuclei, frames }))
+    Ok(XyzTrajectory { nuclei, frames })
 }
 
 pub(super) fn read(text: &str) -> Result<Structure, Error> {

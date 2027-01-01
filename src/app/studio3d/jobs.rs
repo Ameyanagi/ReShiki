@@ -1,15 +1,25 @@
 //! Run Studio calculations and geometry cleanup, and route results to the originating tab.
+#[cfg(not(target_arch = "wasm32"))]
+use super::ComputeConfig;
 use super::{
     Action, App, CleanOutcome, ComputeResult, ComputeTask, InspectorPage, InternalConstraint,
     Message, Studio, compute,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{BackendFamily, ComputeConfig};
 use iced::Task;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+#[derive(Clone, Debug)]
+pub struct MdProgress {
+    pub(super) step: usize,
+    pub(super) steps: usize,
+    pub(super) seconds: f64,
+    pub(super) temperature_k: f64,
+    pub(super) time_fs: f64,
+    pub(super) coords: Arc<[[f64; 3]]>,
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Cancellation {
@@ -111,7 +121,6 @@ impl App {
             studio.status = reason.into();
             return Task::none();
         }
-        studio.pre_apply_structure = None;
         studio.active_slider = None;
         let source_geom_id = studio.geometry_state_id;
 
@@ -129,7 +138,15 @@ impl App {
         let cancel = studio.compute_job.start();
         let job_id = studio.compute_job.id;
         studio.compute_is_scan = is_scan;
+        studio.running_native_task = use_native.then_some(studio.compute.task);
         studio.compute_is_worker = use_worker;
+        studio.running_engine = if is_scan {
+            "relaxed scan".into()
+        } else if use_native || use_worker {
+            studio.compute.target_engine_label(&studio.structure)
+        } else {
+            "Local Preview".into()
+        };
         studio.compute_source_state_id = Some(source_geom_id);
         studio.mode_animating = false;
         studio.mode_last_tick = None;
@@ -156,6 +173,10 @@ impl App {
         let config = self.studio3d_job_settings(config);
 
         #[cfg(not(target_arch = "wasm32"))]
+        let stream_md = use_native && config.task == ComputeTask::MolecularDynamics;
+        #[cfg(not(target_arch = "wasm32"))]
+        let (mut progress_tx, progress_rx) = iced::futures::channel::mpsc::channel(1);
+        #[cfg(not(target_arch = "wasm32"))]
         let future = background("Compute", move || {
             if let Some(scan) = scan {
                 compute::run_relaxed_scan_cancellable(
@@ -173,14 +194,10 @@ impl App {
                     &cancel.flag,
                 )
             } else if use_native {
-                match config.family {
-                    BackendFamily::ForceField => {
-                        compute::run_native_forcefield(&structure, &config)
-                    }
-                    BackendFamily::Mlip | BackendFamily::Xtb => {
-                        compute::run_native_xtb_or_mlip(&structure, &config, &cancel.xtb)
-                    }
-                }
+                compute::run_native_xtb_or_mlip(&structure, &config, &cancel.xtb, |progress| {
+                    // Never stall the integrator behind a slow or hidden viewport.
+                    let _ = progress_tx.try_send(progress);
+                })
             } else if use_worker {
                 compute::try_run_stdio_worker_cancellable(&structure, &config, &cancel.flag)
             } else {
@@ -199,7 +216,7 @@ impl App {
             .await
         };
 
-        Task::perform(future, move |res| {
+        let completion = Task::perform(future, move |res| {
             Message::Tab(
                 tab_id,
                 Box::new(Message::Studio3d(Action::ComputeFinished(
@@ -210,7 +227,22 @@ impl App {
                     res,
                 ))),
             )
-        })
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if stream_md {
+            return Task::batch([
+                completion,
+                Task::run(progress_rx, move |progress| {
+                    Message::Tab(
+                        tab_id,
+                        Box::new(Message::Studio3d(Action::MdProgress(
+                            tab_id, job_id, progress,
+                        ))),
+                    )
+                }),
+            ]);
+        }
+        completion
     }
 
     pub(super) fn run_studio3d_clean(
@@ -221,6 +253,9 @@ impl App {
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
+        if studio.block_preview_edit() {
+            return Task::none();
+        }
         if studio.structure.atoms.is_empty() {
             studio.status = "Nothing to clean".into();
             return Task::none();
@@ -316,11 +351,7 @@ impl Studio {
         }
         if is_post_edit_relax {
             self.allocate_state_id(true);
-            self.compute_result = None;
-            self.reset_mode_animation();
-            self.bump_compute_rev();
-            self.pre_apply_structure = None;
-            self.compute_source_state_id = None;
+            self.invalidate_compute();
         }
         self.sync_selection_inputs();
         let verb = if is_post_edit_relax || outcome.internal_constraint_count > 0 {
@@ -372,10 +403,18 @@ impl Studio {
                 self.reset_mode_animation();
                 self.compute_source_state_id = Some(source_geom_id);
                 self.compute_result = Some(res);
+                self.result_history.take();
+                self.pre_apply_structure = None;
+                self.show_working = false;
                 self.bump_compute_rev();
+                if self.page == InspectorPage::Compute {
+                    self.sync_selection_inputs();
+                }
             }
             Err(err) => {
-                self.compute_source_state_id = None;
+                if self.compute_result.is_none() {
+                    self.compute_source_state_id = None;
+                }
                 if is_worker {
                     self.compute.worker_status = format!("Worker error: {err}");
                     self.status = format!("Worker failed: {err}");
@@ -402,9 +441,10 @@ impl ComputeResult {
             );
         }
         if self.task == ComputeTask::MolecularDynamics {
+            let frames = super::plural(self.frames.len(), "frame", "frames");
             return match self.final_frame().and_then(|f| f.time_fs) {
-                Some(t) => format!("MD complete · {step} steps ({t:.1} fs)"),
-                None => format!("MD complete · {step} steps"),
+                Some(t) => format!("MD complete · {frames} ({t:.1} fs)"),
+                None => format!("MD complete · {frames}"),
             };
         }
         let single_point = self.task == ComputeTask::SinglePoint;
@@ -420,7 +460,7 @@ impl ComputeResult {
         let summary = if single_point {
             "Single point complete".into()
         } else if self.converged {
-            format!("Converged in {step} steps")
+            format!("Converged in {}", super::plural(step, "step", "steps"))
         } else {
             format!("Stopped at step {step}")
         };

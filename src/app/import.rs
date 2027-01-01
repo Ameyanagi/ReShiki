@@ -22,11 +22,12 @@ pub(super) const SVG_IMPORT: &str = "Import SVG as drawing…";
 pub enum InputKind {
     #[default]
     Structure,
+    Smarts,
     Name,
 }
 /// File extensions inserted as structures, with their import format. An SD
 /// file is read one record at a time.
-const STRUCTURES: [(&str, &str); 8] = [
+const STRUCTURES: [(&str, &str); 9] = [
     ("mol", "mol"),
     ("sdf", "mol"),
     ("rxn", "rxn"),
@@ -35,6 +36,7 @@ const STRUCTURES: [(&str, &str); 8] = [
     ("cds", "cdx"),
     ("smi", "smiles"),
     ("smiles", "smiles"),
+    ("smarts", "smarts"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +129,7 @@ fn detect(text: &str) -> Option<&'static str> {
 }
 fn format_name(format: &str) -> &'static str {
     match format {
+        "smarts" => "SMARTS",
         "inchi" => "InChI",
         "rxn" => "RXN",
         "mol" => "MOL",
@@ -173,7 +176,9 @@ pub(super) fn unsupported_file(path: &Path) -> String {
 }
 fn kind(path: &Path) -> Kind {
     let extension = extension(path);
-    if let Some((_, format)) = STRUCTURES.iter().find(|(e, _)| *e == extension) {
+    if super::studio3d::is_studio3d_path(path) {
+        Kind::Document
+    } else if let Some((_, format)) = STRUCTURES.iter().find(|(e, _)| *e == extension) {
         Kind::Structure(format)
     } else if let Some(format) =
         reshiki::compatibility::file_format(path).filter(|f| reshiki::crystal::is_crystal_format(f))
@@ -207,6 +212,10 @@ fn describe(paths: &[PathBuf]) -> String {
 #[derive(Debug, PartialEq)]
 enum Plan {
     Insert(Vec<PathBuf>),
+    Studio {
+        path: PathBuf,
+        new_tab: bool,
+    },
     /// Drawings, each opened in a tab.
     Open(Vec<PathBuf>),
     Reject(String),
@@ -228,6 +237,14 @@ impl Plan {
     fn label(&self) -> String {
         match self {
             Plan::Insert(paths) => format!("Drop to insert · {}", describe(paths)),
+            Plan::Studio { path, new_tab } => {
+                let target = if *new_tab {
+                    "a new Studio tab"
+                } else {
+                    "this Studio tab"
+                };
+                format!("Drop to import into {target} · {}", name(path))
+            }
             Plan::Open(paths) => format!("Drop to open · {}", describe(paths)),
             Plan::Reject(reason) => reason.clone(),
         }
@@ -473,6 +490,55 @@ fn choose(ticket: Ticket) -> Task<Message> {
 }
 
 impl App {
+    pub(super) fn drop_limit(&self) -> super::files::Limit {
+        if self.active_is_studio3d() {
+            |path| match kind(path) {
+                Kind::Structure("xyz") => reshiki::qcread::MAX_FILE_BYTES as u64,
+                _ => limit(path),
+            }
+        } else {
+            limit
+        }
+    }
+
+    fn drop_error(&mut self, reason: String) -> Task<Message> {
+        if self.active_is_studio3d() {
+            return self.studio3d_action(super::studio3d::Action::ImportedFile(
+                self.tab.id,
+                Err(reason),
+            ));
+        }
+        self.error = true;
+        self.status = reason;
+        Task::none()
+    }
+
+    fn drop_plan(&self, paths: &[PathBuf]) -> Plan {
+        let plan = plan(paths);
+        let (Some(studio), Plan::Insert(paths)) = (&self.tab.studio3d, &plan) else {
+            return plan;
+        };
+        if paths.iter().all(|p| kind(p) == Kind::Structure("cif")) {
+            return Plan::Open(paths.clone());
+        }
+        if let [path] = paths.as_slice()
+            && matches!(kind(path), Kind::Structure("xyz" | "poscar" | "pdb"))
+        {
+            return Plan::Studio {
+                path: path.clone(),
+                new_tab: studio.has_destination(),
+            };
+        }
+        if paths
+            .iter()
+            .any(|p| matches!(kind(p), Kind::Structure("xyz" | "poscar" | "pdb" | "cif")))
+        {
+            Plan::Reject("Drop one coordinate file at a time in Studio".into())
+        } else {
+            Plan::Reject("Drop structures and pictures on a drawing tab to insert them".into())
+        }
+    }
+
     /// Drag feedback, which never changes the drawing. The drop itself passes
     /// the same checks as other imports.
     pub(super) fn import_drag(&mut self, action: Action) -> Task<Message> {
@@ -538,7 +604,7 @@ impl App {
                 self.imports.kind = kind;
                 self.imports.menu = false;
                 self.imports.examples_menu = false;
-                if kind == InputKind::Structure {
+                if kind != InputKind::Name {
                     self.cancel_name_import();
                 }
                 return self.focus_import_input();
@@ -603,25 +669,25 @@ impl App {
             }
             Action::Files(paths) if paths.is_empty() => {}
             Action::Files(paths)
-                if self.tab.studio3d.is_some()
-                    && paths.iter().all(|p| kind(p) == Kind::Structure("cif")) =>
-            {
-                return super::files::open_paths(paths);
-            }
-            Action::Files(paths)
-                if paths.len() == 1 && paths.iter().all(|p| kind(p) == Kind::Structure("cif")) =>
+                if self.tab.studio3d.is_none()
+                    && paths.len() == 1
+                    && kind(&paths[0]) == Kind::Structure("cif") =>
             {
                 let ticket = self.import_ticket();
                 return Task::perform(super::files::read_paths(paths, limit), move |files| {
                     Message::Imports(Action::Read(ticket, files))
                 });
             }
-            Action::Files(paths) => match plan(&paths) {
-                Plan::Reject(reason) => {
-                    self.error = true;
-                    self.status = reason;
-                }
+            Action::Files(paths) => match self.drop_plan(&paths) {
+                Plan::Reject(reason) => return self.drop_error(reason),
                 Plan::Open(paths) => return super::files::open_paths(paths),
+                Plan::Studio { path, .. } => {
+                    let ticket = self.import_ticket();
+                    return Task::perform(
+                        super::files::read_paths(vec![path], self.drop_limit()),
+                        move |files| Message::Imports(Action::Read(ticket, files)),
+                    );
+                }
                 Plan::Insert(paths) => {
                     let ticket = self.import_ticket();
                     if !self.begin_import() {
@@ -644,44 +710,50 @@ impl App {
                     });
                 }
             },
-            Action::Read(_, Err(error)) => {
-                self.error = true;
-                self.status = error;
-            }
+            Action::Read(_, Err(error)) => return self.drop_error(error),
             Action::Read(_, Ok(files)) if files.is_empty() => {}
             Action::Read(ticket, Ok(mut files)) => {
                 let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
-                if paths.iter().all(|p| kind(p) == Kind::Structure("cif")) {
-                    if self.tab.studio3d.is_some() {
-                        return super::files::open_picked(
-                            Ok(files),
-                            #[cfg(target_arch = "wasm32")]
-                            self.browser_file_handles(),
-                        );
-                    }
-                    if files.len() == 1
-                        && let Some(file) = files.pop()
-                    {
-                        let (path, bytes) = (file.path, file.contents);
+                if self.tab.studio3d.is_none()
+                    && files.len() == 1
+                    && kind(&paths[0]) == Kind::Structure("cif")
+                    && let Some(file) = files.pop()
+                {
+                    let (path, bytes) = (file.path, file.contents);
+                    return Task::perform(
+                        async move {
+                            reshiki::task::spawn_blocking(move || {
+                                super::studio3d::cif::File::parse(path, &contents("cif", bytes)?)
+                            })
+                            .await
+                            .map_err(|e| e.to_string())?
+                        },
+                        move |result| Message::Imports(Action::Cif(ticket, result)),
+                    );
+                }
+                match self.drop_plan(&paths) {
+                    Plan::Reject(reason) => return self.drop_error(reason),
+                    Plan::Studio { .. } => {
+                        if ticket.epoch != self.tab.file_epoch {
+                            return Task::none();
+                        }
+                        let tab = self.tab.id;
+                        let file = files.pop().expect("one Studio coordinate file");
                         return Task::perform(
                             async move {
                                 reshiki::task::spawn_blocking(move || {
-                                    super::studio3d::cif::File::parse(
-                                        path,
-                                        &contents("cif", bytes)?,
-                                    )
+                                    super::studio3d::prepare_import(file.path, file.contents)
                                 })
                                 .await
                                 .map_err(|e| e.to_string())?
+                                .map(Some)
                             },
-                            move |result| Message::Imports(Action::Cif(ticket, result)),
+                            move |result| {
+                                Message::Studio3d(super::studio3d::Action::ImportedFile(
+                                    tab, result,
+                                ))
+                            },
                         );
-                    }
-                }
-                match plan(&paths) {
-                    Plan::Reject(reason) => {
-                        self.error = true;
-                        self.status = reason;
                     }
                     Plan::Open(_) => {
                         return super::files::open_picked(
@@ -876,6 +948,14 @@ impl App {
             .style(super::workspace::control(kind == InputKind::Structure))
             .on_press(Message::Imports(Action::InputKind(InputKind::Structure))),
             reshiki::accessibility::button(
+                "import-kind-smarts",
+                "Import SMARTS query",
+                text("SMARTS").size(12),
+            )
+            .checked(kind == InputKind::Smarts)
+            .style(super::workspace::control(kind == InputKind::Smarts))
+            .on_press(Message::Imports(Action::InputKind(InputKind::Smarts))),
+            reshiki::accessibility::button(
                 "import-kind-name",
                 "Import chemical name",
                 text("Name").size(12),
@@ -886,7 +966,7 @@ impl App {
         ]
         .spacing(4);
         let body = match kind {
-            InputKind::Structure => self.structure_import_panel(),
+            InputKind::Structure | InputKind::Smarts => self.structure_import_panel(),
             InputKind::Name => self.name_import_panel(),
         };
         column![modes, body].spacing(12).into()
@@ -894,7 +974,7 @@ impl App {
 
     pub(super) fn import_input_id(&self) -> &'static str {
         match self.imports.kind {
-            InputKind::Structure => INPUT,
+            InputKind::Structure | InputKind::Smarts => INPUT,
             InputKind::Name => "import-name",
         }
     }
@@ -902,7 +982,7 @@ impl App {
     /// Reopening Import keeps its draft ready to replace in one paste.
     pub(super) fn focus_import_input(&mut self) -> Task<Message> {
         let focus = iced::widget::operation::focus(self.import_input_id());
-        if self.imports.kind == InputKind::Structure {
+        if self.imports.kind != InputKind::Name {
             self.imports.input.perform(text_editor::Action::SelectAll);
             focus
         } else {
@@ -913,10 +993,16 @@ impl App {
     fn structure_import_panel(&self) -> Element<'_, Message> {
         let state = &self.imports;
         let ready = state.format.is_some() && !self.tab.busy;
+        let smarts = state.kind == InputKind::Smarts;
         let editor = text_editor(&state.input)
             .id(INPUT)
             .placeholder(format!(
-                "Paste SMILES, reaction SMILES, InChI, MOL, RXN or CDXML\n{} inserts",
+                "{}\n{} inserts",
+                if smarts {
+                    "Paste a SMARTS query, e.g. [#6;R](=[#8])"
+                } else {
+                    "Paste SMILES, reaction SMILES, InChI, MOL, RXN or CDXML"
+                },
                 super::shortcuts::keys(iced::keyboard::Modifiers::COMMAND, "Enter")
             ))
             .on_action(|a| Message::Imports(Action::Edit(a)))
@@ -941,7 +1027,11 @@ impl App {
             .style(crate::appearance::editor_style);
         let editor = reshiki::accessibility::editor(
             INPUT,
-            "Structure or reaction to import",
+            if smarts {
+                "SMARTS query to import"
+            } else {
+                "Structure or reaction to import"
+            },
             state.input.text(),
             editor,
             |value| Message::Imports(Action::ReplaceText(value)),
@@ -996,7 +1086,11 @@ impl App {
                 text(
                     state
                         .format
-                        .map(|f| format!("Detected: {}", format_name(f)))
+                        .map(|f| if smarts {
+                            "SMARTS query".into()
+                        } else {
+                            format!("Detected: {}", format_name(f))
+                        })
                         .unwrap_or_default()
                 )
                 .size(11)
@@ -1029,6 +1123,13 @@ impl App {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
+        if smarts {
+            return column![
+                editor, actions,
+                text("Select a query atom and press Enter to edit its predicate. Use Copy as SMARTS to copy the selection or drawing.")
+                    .size(11).style(muted_text)
+            ].spacing(8).into();
+        }
         // 11 px keeps the three controls on one line in the 300 px inspector.
         let field = |id, label| {
             reshiki::accessibility::button(id, label, text(label).size(11))
@@ -1039,7 +1140,7 @@ impl App {
             hover_hint(
                 field("import-choose-file", "Choose file…")
                     .on_press(Message::Imports(Action::Choose)),
-                "MOL, RXN, CDXML, CDX, CDS, SMILES, CIF, PDB, POSCAR, XYZ or pictures · Several files go side by side",
+                "MOL, RXN, CDXML, CDX, CDS, SMILES, SMARTS, CIF, PDB, POSCAR, XYZ or pictures · Several files go side by side",
                 tooltip::Position::Top,
             ),
             field("import-paste-picture", "Paste picture").on_press_maybe(
@@ -1050,7 +1151,7 @@ impl App {
         ]
         .spacing(5);
         let hint = text(
-            "Or drop MOL, RXN, CDXML, CDX, CDS, SMILES or picture files anywhere on the drawing.",
+            "Or drop MOL, RXN, CDXML, CDX, CDS, SMILES, SMARTS or picture files anywhere on the drawing.",
         )
         .size(11)
         .style(muted_text);
@@ -1111,16 +1212,26 @@ impl App {
         let (error, mut label) = match hovered.as_slice() {
             [path, ..] if path.as_os_str().is_empty() => (false, unnamed_label(hovered.len())),
             _ => {
-                let plan = plan(hovered);
+                let plan = self.drop_plan(hovered);
                 (matches!(plan, Plan::Reject(_)), plan.label())
             }
         };
         let empty_drawing = self.tab.doc.object_ids().next().is_none()
             && !self.tab.drawing_edit_active()
             && self.tab.mapping.review_pair.is_none();
-        if self.tab.studio3d.is_some() && hovered.iter().all(|p| kind(p) == Kind::Structure("cif"))
-        {
-            label = "Drop to choose a crystal or an isolated molecule".into();
+        if let Some(studio) = &self.tab.studio3d {
+            if hovered[0].as_os_str().is_empty() {
+                label = if studio.has_destination() {
+                    "Drop to open a document or import coordinates in a new Studio tab"
+                } else {
+                    "Drop to open a document or import coordinates in this Studio tab"
+                }
+                .into();
+            } else if hovered.iter().all(|p| kind(p) == Kind::Structure("cif")) {
+                label = "Drop to choose a crystal or an isolated molecule".into();
+            } else if hovered.iter().all(|p| super::studio3d::is_studio3d_path(p)) {
+                label = format!("Drop to open in Studio · {}", describe(hovered));
+            }
         } else if empty_drawing && !error {
             label = if hovered
                 .first()

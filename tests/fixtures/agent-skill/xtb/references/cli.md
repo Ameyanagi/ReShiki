@@ -18,8 +18,9 @@ Commands:
   read-output     Print quantum chemistry job summaries and calculated values as one JSON line
   export-input    Write a quantum-chemistry input from an XYZ structure
   name            Print the systematic name of a structure
+  simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
   calc            Print an xTB calculation as one JSON line
-  ts              Search for or refine a transition state with xTB
+  ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
   path-orbitals   Compute the orbitals along a ts path, as the app's Path tab shows them
   pieces          Check or render equipment piece files
   info            Print versions, limits and formats as one JSON line
@@ -85,11 +86,11 @@ Input, exactly one of:
   --smiles TEXT  SMILES text; cannot be combined with --from.
 
 Options:
-  --from FORMAT  The input format: auto, smiles, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name.
+  --from FORMAT  The input format: auto, smiles, smarts, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name.
                  rsk is another name for reshiki. name reads a chemical
                  name, parsed offline:
                  echo caffeine | reshiki --cli convert - --from name --to smiles
-  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi.
+  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
                  rsmi is reaction SMILES; rxn and rsmi need a reaction.
                  Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT      Write the file to OUTPUT. Without -o, or with -o -, the file
@@ -196,7 +197,7 @@ https://reshiki.com/developer/agent-reference/#proposal
 Run `reshiki --cli schema proposal` for the schema.
 
 Options:
-  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi.
+  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
                Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT    Write the file to OUTPUT. Without -o, or with -o -, the file
                goes to stdout and needs --to; pdf, png and cdx are never
@@ -420,6 +421,45 @@ With --locants, value also contains locants: one string or null per imported
 atom, in input atom order. Atoms outside the principal parent have null.
 ```
 
+## reshiki --cli simulate
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli simulate FILE.xyz --model MODEL
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
+    [--steps N] [--convergence normal|tight]
+    [--temperature K|--temperature-schedule STEP:K,...]
+    [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]
+
+Read the first .xyz or .extxyz frame in angstroms. Periodic models include
+orb-v3-conservative-20-omat, mace-mp-0b3 (Apple Silicon Metal) and polymer-ff
+(experimental CPU model for explicit-H PE, iPP and PET). The last two require
+a Lattice and support energy, gradient and md. Omit --threads for these models.
+Use Orb-v3 for fixed-cell relaxation with optimize or
+cell-optimize to relax the atoms and cell. Frequencies use the input molecular
+geometry. Langevin MD uses friction 0.01 per fs.
+
+Print one JSON line including the backend, energy in eV, steps and frame count.
+Gradient results include forces in eV/angstrom. Check converged after relaxation.
+
+Options:
+  --model MODEL        orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, polymer-ff or, with xTB, gfn2, gfnff or gxtb.
+  --task TASK          Choose energy (default), gradient, optimize, cell-optimize, frequencies or md.
+  --device DEVICE      Use auto (default), cpu or gpu. GPU requires an ML potential.
+  --threads N          CPU threads from 1 to 64. Defaults to the available count up to 8.
+  --charge N           Set the molecular charge (default 0).
+  --uhf N              Unpaired electrons. Defaults to the lowest spin for the electron count.
+  --steps N            Maximum optimization steps (default 300) or MD steps (default 100).
+  --convergence LEVEL  With --task optimize, use normal (default) or tight convergence.
+  --temperature K      MD target temperature in kelvin (default 300).
+  --temperature-schedule STEP:K,... Linear MD ramps and holds, e.g. 0:300,200:500,400:500,600:300. Replaces --temperature. The last step sets --steps.
+  --timestep-fs FS     MD time step in femtoseconds (default 0.5 for polymer-ff, 1 otherwise).
+  --save-every N       Keep every Nth MD step plus both endpoints. Defaults to the smallest interval that fits Studio.
+  --seed N             Unsigned 64-bit MD random seed (default 42).
+  --out PATH           Write retained frames as extended XYZ to a new file. Existing files are preserved.
+```
+
 ## reshiki --cli calc
 
 ```text
@@ -470,7 +510,7 @@ See docs/xtb-worker.md (Command line)
 ```text
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
-    [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
+    [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
     [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
@@ -480,6 +520,8 @@ phase or, with --alpb, in implicit solvent. The app's solvents are
 water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
 g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
+For --method orbmol-v2 install the full FP32 weights. Requires mlip or xtb.
+OrbMol uses no solvent or SCF settings and does not produce orbital data.
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.
 Each structure must have 2 to 682 atoms. With two files, atom order
 defines the map. --remap-hydrogens requires two files and keeps heavy atoms
@@ -491,7 +533,8 @@ with at least 1000 iterations. --scf-retry replaces these settings.
 Unverified g-xTB candidates never report a barrier. Output files must be new.
 
 Options:
-  --method METHOD              Use GFN2-xTB (default) or g-xTB for the entire search and verification.
+  --method METHOD              Use GFN2-xTB (default), g-xTB or OrbMol-v2 FP32 for the entire search and verification.
+  --device DEVICE              OrbMol-v2 only. Select auto (default), cpu or gpu.
   --refine gxtb                Refine a TS with a g-xTB Hessian, saddle search, relaxed endpoints and IRC.
   --ts TS.xyz                  Start --refine from this TS and the usual endpoint or bond-change inputs.
   --from DIR                   Read a verified GFN2-xTB --out-dir; without report.json, use XYZ geometry seeds only.
@@ -506,7 +549,7 @@ Options:
   --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
   --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
-  --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
+  --workers N                  Use 1 to 8 workers. OrbMol-v2 defaults to 1 model copy. xTB defaults to at most 4, available CPUs and interior images.
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
   --keep-endpoints             Skip relaxation of the search endpoints.
   --out-dir DIR                Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json. Save available geometries on failure.
@@ -518,12 +561,13 @@ and the hydrogen mapping review go to stderr.
 
 Examples:
   reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
-  reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
+  reshiki --cli ts --reactant hcn.xyz --form 1-3 --break 1-2 --json ts.json
+  reshiki --cli ts --method orbmol-v2 --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
 
-Drawing mode
+Drawing mode (requires xTB)
 
 Usage: reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
     [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]

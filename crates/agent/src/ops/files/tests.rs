@@ -287,6 +287,7 @@ fn file_open_decodes_the_format_from_the_extension() {
         ("/x/a.moruno", "reshiki", import::Format::Reshiki),
         ("/x/a.smi", "auto", import::Format::Smiles),
         ("/x/a.smiles", "smiles", import::Format::Smiles),
+        ("/x/a.smarts", "smarts", import::Format::Smarts),
         ("/x/a.cdx", "auto", import::Format::Cdx),
         ("/x/a.rsmi", "auto", import::Format::Rsmi),
         ("a.inchi", "inchi", import::Format::Inchi),
@@ -340,6 +341,7 @@ fn file_save_decodes_the_format_from_the_extension() {
         ("/x/a.PNG", json!(null), SaveFormat::Png),
         ("/x/a.svg", json!("svg"), SaveFormat::Svg),
         ("/x/a.smi", json!("smiles"), SaveFormat::Smiles),
+        ("/x/a.smarts", json!(null), SaveFormat::Smarts),
         ("/x/a.inchi", json!(null), SaveFormat::Inchi),
     ] {
         assert_eq!(
@@ -367,7 +369,7 @@ fn file_save_decodes_the_format_from_the_extension() {
         assert!(
             error.message.starts_with("extension_not_allowed: ")
                 && error.message.ends_with(
-                    "(rsk, mol, rxn, rsmi, cdxml, cdx, smi, smiles, inchi, svg, pdf, png)"
+                    "(rsk, mol, rxn, rsmi, cdxml, cdx, smi, smiles, smarts, inchi, svg, pdf, png)"
                 ),
             "{}",
             error.message
@@ -807,8 +809,8 @@ async fn info_lists_the_grants_and_the_file_extensions() {
     fs::create_dir(&read).unwrap();
     fs::create_dir(&write).unwrap();
     let files = json!({
-        "read": ["rsk", "reshiki", "moruno", "mol", "rxn", "rsmi", "cdxml", "cdx", "cds", "smi", "smiles", "inchi"],
-        "write": ["rsk", "mol", "rxn", "rsmi", "cdxml", "cdx", "smi", "smiles", "inchi", "svg", "pdf", "png"],
+        "read": ["rsk", "reshiki", "moruno", "mol", "rxn", "rsmi", "cdxml", "cdx", "cds", "smi", "smiles", "smarts", "inchi"],
+        "write": ["rsk", "mol", "rxn", "rsmi", "cdxml", "cdx", "smi", "smiles", "smarts", "inchi", "svg", "pdf", "png"],
     });
     let granted = host(Grants::open(slice::from_ref(&read), slice::from_ref(&write)).unwrap());
     let info = ok(&granted, "info", json!({})).await;

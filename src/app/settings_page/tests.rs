@@ -1054,6 +1054,55 @@ async fn manual_settings_snapshots() {
 }
 
 #[test]
+fn changing_and_resetting_energy_units_edit_two_drawings_only_on_request() {
+    let mut app = app();
+    app.tab.busy = false;
+    let original = crate::app::clipboard::energy_profile_scheme();
+    app.show_opened(original.clone(), Some("first.rsk".into()));
+    app.add_tab();
+    app.show_opened(original.clone(), Some("second.rsk".into()));
+    assert_eq!(app.strip().count(), 2);
+    let _ = app.settings_action(Action::EnergyUnit(EnergyUnit::KjPerMol));
+    assert!(app.strip().all(|tab| !tab.dirty() && tab.doc == original));
+    let groups = app.settings_groups(Section::Calculations);
+    let detail = &groups[0]
+        .1
+        .iter()
+        .find(|item| item.name == "Linked energy profile units")
+        .unwrap()
+        .detail;
+    assert!(detail.contains("first.rsk (1)") && detail.contains("second.rsk (1)"));
+    drop(groups);
+    let _ = app.settings_action(Action::UpdateProfileUnits);
+    assert!(app.strip().all(|tab| {
+        tab.dirty()
+            && tab
+                .doc
+                .graphics
+                .last()
+                .unwrap()
+                .energy_profile
+                .as_ref()
+                .unwrap()
+                .unit
+                == EnergyUnit::KjPerMol
+    }));
+    let _ = app.settings_action(Action::Restore(Section::Calculations));
+    assert_eq!(app.appearance.energy_unit, EnergyUnit::KcalPerMol);
+    assert!(app.strip().all(|tab| {
+        tab.profiles_for_energy_unit(app.appearance.energy_unit)
+            .len()
+            == 1
+    }));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, original);
+    app.select_tab(0);
+    assert!(app.dirty());
+    let _ = app.update(Message::Undo);
+    assert!(app.strip().all(|tab| !tab.dirty() && tab.doc == original));
+}
+
+#[test]
 fn energy_unit_defaults_persists_and_restores() {
     let legacy: Settings = serde_json::from_str("{}").unwrap();
     assert_eq!(legacy.energy_unit, EnergyUnit::KcalPerMol);
@@ -1576,4 +1625,145 @@ fn wave_one_exact_mass_hint_distinguishes_properties_and_captions() {
         .unwrap()
         .detail;
     assert!(hint.contains("5 in Properties") && hint.contains("defaults to 4 in captions"));
+}
+
+#[test]
+fn drawing_mode_is_opt_in_persistent_and_reversible_without_editing_the_document() {
+    use crate::app::{InspectorTab, studio3d};
+    use crate::canvas::Tool;
+
+    let legacy: Settings = serde_json::from_str("{}").unwrap();
+    assert!(!legacy.drawing_focus);
+    let mut app = app();
+    app.tab.busy = false;
+    let (doc, modeled, plain) = crate::canvas::tilt::shown(reshiki::models3d::Display::Both);
+    app.tab.doc = doc.clone();
+    app.set_selection(plain.to_vec());
+    let revision = app.tab.revision;
+    assert!(app.structure_section().is_some());
+    app.tool = Tool::Tilt;
+    app.inspector_tab = InspectorTab::Predict;
+    let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+    assert!(app.drawing_focus());
+    assert_eq!(app.tool, Tool::Select);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.tab.selected, plain);
+    assert!(app.structure_section().is_none());
+    assert!(app.main_context_menu_action("Edit in 3D").is_none());
+    let saved = serde_json::to_string(&app.appearance).unwrap();
+    assert!(
+        serde_json::from_str::<Settings>(&saved)
+            .unwrap()
+            .drawing_focus
+    );
+    app.set_selection(modeled.to_vec());
+    assert!(app.structure_section().is_some());
+    assert!(app.main_context_menu_action("Edit in 3D").is_some());
+    assert_eq!(app.tab.doc, doc);
+    assert_eq!(app.tab.revision, revision);
+    assert!(!app.tab.history.can_undo());
+
+    let id = app.tab.id;
+    let _ = app.update(Message::Studio3d(studio3d::Action::OpenLinkedFromSelection));
+    assert!(app.active_is_studio3d());
+    assert!(!app.drawing_focus());
+    let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(id)));
+    assert!(app.drawing_focus());
+    let _ = app.update(Message::Settings(Action::Restore(Section::Drawing)));
+    assert!(!app.drawing_focus());
+    assert_eq!(app.tab.doc, doc);
+    assert_eq!(app.tab.revision, revision);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
+    for action in [
+        Action::Open(Some(Section::Calculations)),
+        Action::Section(Section::Calculations),
+        Action::Query("compute device".into()),
+        Action::Query("GPU".into()),
+        Action::Query("cpu".into()),
+        Action::Query("hardware".into()),
+    ] {
+        let mut app = app();
+        for section in [Section::Appearance, Section::Drawing] {
+            let _ = app.settings_action(Action::Open(Some(section)));
+            assert!(!app.settings.mlip.probing_hardware);
+        }
+        let _ = app.settings_action(action);
+        assert!(app.settings.mlip.probing_hardware);
+    }
+    let mut app = app();
+    let _ = app.settings_action(Action::Open(Some(Section::Drawing)));
+    for query in ["compute dev", "gpu drawing mode"] {
+        let _ = app.settings_action(Action::Query(query.into()));
+        assert!(!app.settings.mlip.probing_hardware, "{query}");
+    }
+    let _ = app.settings_action(Action::Query("gpu".into()));
+    let _ = app.settings_action(Action::Mlip(crate::app::mlip::Action::HardwareDetected(
+        "CPU (faer)".into(),
+    )));
+    assert!(found(
+        &["gpu".into()],
+        Section::Calculations,
+        Some(COMPUTE_GROUP),
+        &app.compute_device_setting(),
+    ));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn typing_drawing_mode_does_not_start_a_hardware_probe() {
+    let mut app = app();
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));
+    let mut query = String::new();
+    for ch in "drawing mode".chars() {
+        query.push(ch);
+        let _ = app.update(Message::Settings(Action::Query(query.clone())));
+        assert_eq!(app.settings.query, query);
+        assert!(!app.settings.mlip.probing_hardware, "{query}");
+    }
+}
+
+#[test]
+fn model_3d_method_updates_searches_and_restores_in_calculations() {
+    let mut app = app();
+    assert_eq!(app.appearance.model_3d_method, Model3dMethod::Auto);
+    assert!(app.at_defaults(Section::Calculations));
+
+    for method in Model3dMethod::ALL {
+        let _ = app.update(Message::Settings(Action::Model3dMethod(method)));
+        assert_eq!(app.appearance.model_3d_method, method);
+        assert!(!app.error, "{}", app.status);
+    }
+
+    let _ = app.update(Message::Settings(Action::Model3dMethod(
+        Model3dMethod::Gfn2Xtb,
+    )));
+    assert!(!app.at_defaults(Section::Calculations));
+
+    let found_names: Vec<_> = app
+        .settings_groups(Section::Calculations)
+        .into_iter()
+        .flat_map(|(title, items)| {
+            items
+                .into_iter()
+                .filter(move |item| {
+                    found(
+                        &["3d".into(), "model".into(), "method".into()],
+                        Section::Calculations,
+                        title,
+                        item,
+                    )
+                })
+                .map(|item| item.name)
+        })
+        .collect();
+    assert_eq!(found_names, ["3D model method"]);
+
+    let _ = app.update(Message::Settings(Action::Restore(Section::Calculations)));
+    assert_eq!(app.appearance.model_3d_method, Model3dMethod::Auto);
+    assert!(app.at_defaults(Section::Calculations));
 }

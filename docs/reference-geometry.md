@@ -9,7 +9,7 @@ bond's length while the rest of the molecule stays rigid.
 ### Align or rotate
 
 1. Select both ends of a bond, or select a shape with a straight edge.
-2. Open **Properties → Transform → Reference: align / stretch**.
+2. Open **Properties → Transform → Reference bond and edge**.
 3. Choose the bond or edge under **Reference**.
 4. Under **Moves**, choose **Connected fragment** to move the whole molecule,
    or **Selected objects** to move only complete selected fragments and
@@ -27,13 +27,13 @@ at 90°, 180° and 270°.
 
 ### Stretch one bond
 
-1. Select the bond that links two parts of a molecule and open the same
-   section.
-2. Type a length in **Length** and choose **Set length**, or choose **Drag to
-   stretch** and drag the moving end along the bond.
-3. The line next to **Swap fixed end** names the fixed end, for example
-   `Length 14.40 pt · C (start) stays fixed`. **Swap fixed end** fixes the
-   other end instead.
+1. Select the bond that links two parts of a molecule. Open **Properties →
+   Transform → Reference bond and edge**.
+2. Check which end stays fixed. For a bond leading out of a tilted ring,
+   keep the ring end fixed. Choose **Swap fixed end** if needed.
+3. Type a length in **Length** and choose **Set length**, or choose **Drag to
+   stretch** and drag the round marker along the bond. The square marker
+   stays in place.
 4. After **Drag to stretch**, choose **Done** in the context row to return to
    Select.
 

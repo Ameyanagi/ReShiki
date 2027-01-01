@@ -1,0 +1,34 @@
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli simulate FILE.xyz --model MODEL
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
+    [--steps N] [--convergence normal|tight]
+    [--temperature K|--temperature-schedule STEP:K,...]
+    [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]
+
+Read the first .xyz or .extxyz frame in angstroms. Periodic models include
+orb-v3-conservative-20-omat, mace-mp-0b3 (Apple Silicon Metal) and polymer-ff
+(experimental CPU model for explicit-H PE, iPP and PET). The last two require
+a Lattice and support energy, gradient and md. Omit --threads for these models.
+Use Orb-v3 for fixed-cell relaxation with optimize or
+cell-optimize to relax the atoms and cell. Frequencies use the input molecular
+geometry. Langevin MD uses friction 0.01 per fs.
+
+Print one JSON line including the backend, energy in eV, steps and frame count.
+Gradient results include forces in eV/angstrom. Check converged after relaxation.
+
+Options:
+  --model MODEL        orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, polymer-ff or, with xTB, gfn2, gfnff or gxtb.
+  --task TASK          Choose energy (default), gradient, optimize, cell-optimize, frequencies or md.
+  --device DEVICE      Use auto (default), cpu or gpu. GPU requires an ML potential.
+  --threads N          CPU threads from 1 to 64. Defaults to the available count up to 8.
+  --charge N           Set the molecular charge (default 0).
+  --uhf N              Unpaired electrons. Defaults to the lowest spin for the electron count.
+  --steps N            Maximum optimization steps (default 300) or MD steps (default 100).
+  --convergence LEVEL  With --task optimize, use normal (default) or tight convergence.
+  --temperature K      MD target temperature in kelvin (default 300).
+  --temperature-schedule STEP:K,... Linear MD ramps and holds, e.g. 0:300,200:500,400:500,600:300. Replaces --temperature. The last step sets --steps.
+  --timestep-fs FS     MD time step in femtoseconds (default 0.5 for polymer-ff, 1 otherwise).
+  --save-every N       Keep every Nth MD step plus both endpoints. Defaults to the smallest interval that fits Studio.
+  --seed N             Unsigned 64-bit MD random seed (default 42).
+  --out PATH           Write retained frames as extended XYZ to a new file. Existing files are preserved.

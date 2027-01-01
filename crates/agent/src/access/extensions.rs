@@ -43,6 +43,7 @@ pub const FILE_FORMATS: &[FileFormat] = &[
     row("cds", Some("cdx"), None),
     row("smi", Some("smiles"), Some("smiles")),
     row("smiles", Some("smiles"), Some("smiles")),
+    row("smarts", Some("smarts"), Some("smarts")),
     row("inchi", Some("inchi"), Some("inchi")),
     row("svg", None, Some("svg")),
     row("pdf", None, Some("pdf")),

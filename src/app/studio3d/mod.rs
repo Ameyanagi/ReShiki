@@ -20,19 +20,58 @@ use compute::{
 };
 use iced::{Element, Size, Subscription, Task, time::Instant};
 use input::{InputConfig, InputFormat};
-use reshiki::models3d::Look;
+use persistence::InputSetup;
+pub(super) use persistence::prepare_import;
+use reshiki::models3d::{InteractionFrame, Look};
 use reshiki::qc_input::Job as QcJob;
+use std::cell::OnceCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use structure::{
     AdsorbateKind, AdsorbateSite, CoordMoveMode, ElementGeometry, ElementPlacement,
     FragmentCategory, FragmentKind, Lattice, Preset, SmartSelectKind, SolventKind, Structure, add3,
 };
-use viewport::{Camera3d, LabelMode, RenderStyle, Tool, ViewportEvent};
+pub(super) use viewport::Tool;
+use viewport::{Camera3d, LabelMode, RenderStyle, ViewportEvent};
+
+pub(super) fn native_studio_name(name: &str) -> String {
+    let name = name.trim();
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".rsk3d.json") {
+        name[..name.len() - ".json".len()].to_owned()
+    } else if lower.ends_with(".rsk3d") {
+        name.to_owned()
+    } else {
+        format!("{name}.rsk3d")
+    }
+}
 
 const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
 
 static NEXT_STUDIO_IMAGE_OWNER: AtomicU64 = AtomicU64::new(0x5354_3344_0000_0001);
+
+/// Tool shortcuts shared by the viewport, command palette and Keys.
+pub(super) const TOOL_SHORTCUTS: [(&str, &str, &str, Tool); 3] = [
+    (
+        "v",
+        "Rotate / Select",
+        "Drag to orbit the model or click to select an atom",
+        Tool::Select,
+    ),
+    (
+        "s",
+        "Box select",
+        "Drag a rectangle to select atoms",
+        Tool::BoxSelect,
+    ),
+    (
+        "l",
+        "Lasso select",
+        "Draw a freehand selection around atoms",
+        Tool::Lasso,
+    ),
+];
 
 pub(super) const INSPECTOR_SCROLL_ID: &str = "studio3d-inspector-scroll";
 
@@ -160,8 +199,9 @@ pub enum Action {
     Viewport(ViewportEvent),
     SelectAtomFromList(usize),
     SetAtomFilter(String),
+    SetMeasurementAtom(String),
     SetAtomTableFractional(bool),
-    ToggleShowAllAtoms,
+    SetAtomTablePage(Option<usize>),
     SetAtomCoord(usize, String),
     ApplyAtomCoords,
     SetNudgeStep(f64),
@@ -243,6 +283,9 @@ pub enum Action {
     SetFmaxInput(String),
     SetStepsInput(String),
     SetTempInput(String),
+    UseHeatCoolExample,
+    SetMdScheduleInput(String),
+    SetMdTimestepInput(String),
     SetWorkerCmd(String),
     TestMlipWorker,
     CopyWorkerCmd,
@@ -250,6 +293,7 @@ pub enum Action {
     ToggleForceVectors,
     ScrubTrajectory(usize),
     ApplyTrajectoryFrame,
+    ReturnToWorkingStructure,
     RevertTrajectory,
     RunCompute,
     #[cfg(not(target_arch = "wasm32"))]
@@ -262,6 +306,7 @@ pub enum Action {
     ModeTick(TabId, Instant),
     RunLocalPreview,
     CancelCompute,
+    MdProgress(TabId, u64, jobs::MdProgress),
     ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
     SetInputFormat(InputFormat),
     SetQcJob(QcJob),
@@ -271,16 +316,20 @@ pub enum Action {
     CopyActiveInput,
     SaveActiveInput,
     SaveInputBundle,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ExportTrajectory,
     SavedInput(TabId, Result<Option<PathBuf>, String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    StudioSaveConflict(TabId, TabId),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SavedStudioDoc(TabId, u64, Result<Option<PathBuf>, String>),
 }
 
-/// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
+/// Serializable ReShiki 3D Studio document (`.rsk3d`) persisted by native Save / Save As.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct StudioDocument {
     format: String,
+    #[serde(default)]
+    setup: Option<InputSetup>,
     structure: Structure,
     repeat: [u8; 3],
     copy_opacity: f32,
@@ -294,6 +343,7 @@ impl StudioDocument {
     fn from_studio(studio: &Studio) -> Self {
         Self {
             format: Self::FORMAT_ID.into(),
+            setup: Some(InputSetup::capture(&studio.input, &studio.compute)),
             structure: studio.structure.clone(),
             repeat: studio.repeat,
             copy_opacity: studio.copy_opacity,
@@ -329,12 +379,24 @@ enum SliderKind {
 }
 
 #[derive(Debug, Clone)]
+struct CalculationSnapshot {
+    result: Arc<ComputeResult>,
+    active: usize,
+    applied: Option<usize>,
+    original: Option<Structure>,
+    show_working: bool,
+}
+
+#[derive(Debug, Clone)]
 struct StudioSnapshot {
+    calculation: Option<CalculationSnapshot>,
     structure: Structure,
+    interaction_frame: Option<InteractionFrame>,
     repeat: [u8; 3],
     copy_opacity: f32,
     show_cell: bool,
     show_polyhedra: bool,
+    selection: Vec<usize>,
     state_id: u64,
     geometry_state_id: u64,
 }
@@ -354,6 +416,8 @@ struct Origin {
     model_frame_order: Vec<usize>,
     original_nuclei: Vec<(String, Option<u16>)>,
     original_bonds: Vec<(structure::Bond3, [i8; 3])>,
+    /// A replaced element can return via Studio Undo, with its typed H policy.
+    fixed_h: std::collections::HashMap<u64, (String, bool)>,
 }
 
 impl Origin {
@@ -384,6 +448,8 @@ pub(super) struct Studio {
     state_id: u64,
     geometry_state_id: u64,
     saved_state_id: u64,
+    saved_setup: InputSetup,
+    saving_setup: Option<InputSetup>,
     active_slider: Option<SliderKind>,
     page: InspectorPage,
     tool: Tool,
@@ -399,7 +465,9 @@ pub(super) struct Studio {
     dragging_snapshot: Option<StudioSnapshot>,
     context_menu: Option<ContextMenuState>,
     camera: Camera3d,
+    interaction_frame: Option<InteractionFrame>,
     viewport_size: Size,
+    viewport_measured: bool,
     render_style: RenderStyle,
     look: Look,
     label_mode: LabelMode,
@@ -444,14 +512,25 @@ pub(super) struct Studio {
     atom_isotope_input: String,
     nudge_step: f64,
     atom_filter: String,
+    measurement_atom: String,
     atom_table_fractional: bool,
-    show_all_atoms: bool,
+    atom_table_page: Option<usize>,
     compute: ComputeConfig,
     compute_result: Option<ComputeResult>,
+    // History shares the full trajectory across frame changes. Only the cursor
+    // and applied frame are specific to each undo point.
+    result_history: OnceCell<Arc<ComputeResult>>,
+    preview_structure: OnceCell<Structure>,
+    md_structure: OnceCell<Structure>,
+    running_native_task: Option<ComputeTask>,
+    displaced_structure: OnceCell<Structure>,
+    show_working: bool,
     compute_result_rev: u64,
     compute_job: jobs::Job,
+    md_progress: Option<jobs::MdProgress>,
     clean_job: jobs::Job,
     compute_is_scan: bool,
+    running_engine: String,
     active_mode: usize,
     mode_animating: bool,
     mode_amplitude: f32,
@@ -462,6 +541,7 @@ pub(super) struct Studio {
     pre_apply_structure: Option<Structure>,
     saved_path: Option<PathBuf>,
     input: InputConfig,
+    active_input_file: usize,
     status: String,
 }
 
@@ -481,16 +561,32 @@ impl Studio {
 
     // Replacing a file or a linked drawing would detach its Undo history
     // from the destination that owns it.
-    fn has_destination(&self) -> bool {
+    pub(super) fn has_destination(&self) -> bool {
         self.saved_path.is_some() || self.origin.is_some()
     }
 
     pub(super) fn is_dirty(&self) -> bool {
         self.state_id != self.saved_state_id
+            || !self.saved_setup.matches(&self.input, &self.compute)
     }
 
     pub(super) fn mark_saved(&mut self) {
         self.saved_state_id = self.state_id;
+        self.saved_setup = InputSetup::capture(&self.input, &self.compute);
+    }
+
+    pub(super) fn has_trajectory(&self) -> bool {
+        self.compute_result
+            .as_ref()
+            .is_some_and(|result| !result.frames.is_empty())
+    }
+
+    pub(super) fn has_atoms(&self) -> bool {
+        !self.structure.atoms.is_empty()
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        !self.selection.is_empty()
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -544,6 +640,8 @@ impl Studio {
             state_id: 1,
             geometry_state_id: 1,
             saved_state_id: 1,
+            saved_setup: InputSetup::capture(&input, &compute),
+            saving_setup: None,
             active_slider: None,
             page: InspectorPage::Build,
             tool: Tool::Select,
@@ -559,7 +657,9 @@ impl Studio {
             dragging_snapshot: None,
             context_menu: None,
             camera,
+            interaction_frame: None,
             viewport_size,
+            viewport_measured: false,
             render_style: RenderStyle::BallAndStick,
             look: Look::Flat,
             label_mode: LabelMode::None,
@@ -604,14 +704,23 @@ impl Studio {
             atom_isotope_input: String::new(),
             nudge_step: 0.25,
             atom_filter: String::new(),
+            measurement_atom: String::new(),
             atom_table_fractional: is_periodic,
-            show_all_atoms: false,
+            atom_table_page: None,
             compute,
             compute_result: None,
+            result_history: OnceCell::new(),
+            preview_structure: OnceCell::new(),
+            md_structure: OnceCell::new(),
+            running_native_task: None,
+            displaced_structure: OnceCell::new(),
+            show_working: false,
             compute_result_rev: 0,
             compute_job: jobs::Job::default(),
+            md_progress: None,
             clean_job: jobs::Job::default(),
             compute_is_scan: false,
+            running_engine: String::new(),
             active_mode: 0,
             mode_animating: false,
             mode_amplitude: 0.6,
@@ -622,26 +731,43 @@ impl Studio {
             pre_apply_structure: None,
             saved_path: None,
             input,
+            active_input_file: 0,
             status,
         }
     }
 
     fn snapshot(&self) -> StudioSnapshot {
         StudioSnapshot {
+            calculation: self
+                .compute_result
+                .as_ref()
+                .map(|result| CalculationSnapshot {
+                    result: self
+                        .result_history
+                        .get_or_init(|| Arc::new(result.clone()))
+                        .clone(),
+                    active: result.active_frame,
+                    applied: result.applied_frame,
+                    original: self.pre_apply_structure.clone(),
+                    show_working: self.show_working,
+                }),
             structure: self.structure.clone(),
+            interaction_frame: self.interaction_frame,
             repeat: self.repeat,
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
             show_polyhedra: self.show_polyhedra,
+            selection: self.selection.clone(),
             state_id: self.state_id,
             geometry_state_id: self.geometry_state_id,
         }
     }
 
     fn restore_snapshot(&mut self, snap: StudioSnapshot) {
-        let structure_changed = self.structure != snap.structure;
+        let structure_changed = self.geometry_state_id != snap.geometry_state_id;
         let periodicity_changed = self.structure.cell.is_some() != snap.structure.cell.is_some();
         self.structure = snap.structure;
+        self.interaction_frame = snap.interaction_frame;
         self.bond_anchor = None;
         if periodicity_changed {
             self.compute.sync_for_structure(&self.structure);
@@ -651,12 +777,26 @@ impl Studio {
         self.copy_opacity = snap.copy_opacity;
         self.show_cell = snap.show_cell;
         self.show_polyhedra = snap.show_polyhedra;
+        // The snapshot owns both the indices and their original atom order.
+        self.selection = snap.selection;
+        self.hover = None;
         self.state_id = snap.state_id;
         self.geometry_state_id = snap.geometry_state_id;
         self.active_slider = None;
         if structure_changed {
             self.invalidate_compute();
+            if let Some(snapshot) = snap.calculation {
+                let mut result = (*snapshot.result).clone();
+                result.active_frame = snapshot.active;
+                result.applied_frame = snapshot.applied;
+                self.result_history = OnceCell::from(snapshot.result);
+                self.compute_result = Some(result);
+                self.compute_source_state_id = Some(self.geometry_state_id);
+                self.pre_apply_structure = snapshot.original;
+                self.show_working = snapshot.show_working;
+            }
         }
+        self.sync_selection_inputs();
     }
 
     fn allocate_state_id(&mut self, structure_changed: bool) -> u64 {
@@ -665,12 +805,16 @@ impl Studio {
         if structure_changed {
             self.bond_anchor = None;
             self.geometry_state_id = self.state_id;
+            if self.dragging_snapshot.is_none() {
+                self.interaction_frame = None;
+            }
         }
         self.state_id
     }
 
     fn cancel_compute_if_running(&mut self, reason: &str) {
         if self.compute_job.cancel() {
+            self.clear_md_preview();
             self.compute_is_scan = false;
             if self.compute_is_worker {
                 self.compute.worker_status = reason.into();
@@ -688,7 +832,117 @@ impl Studio {
         }
     }
 
+    fn mode_preview(&self) -> bool {
+        self.page == InspectorPage::Compute && (self.mode_animating || self.mode_phase != 0.)
+    }
+
+    fn live_md(&self) -> Option<&jobs::MdProgress> {
+        self.md_progress
+            .as_ref()
+            .filter(|_| self.page == InspectorPage::Compute)
+    }
+
+    fn clear_md_preview(&mut self) {
+        self.md_structure.take();
+        if self.md_progress.take().is_some() && self.page == InspectorPage::Compute {
+            self.bump_compute_rev();
+            self.sync_selection_inputs();
+        }
+    }
+
+    fn previewing(&self) -> bool {
+        if self.live_md().is_some() {
+            return true;
+        }
+        self.page == InspectorPage::Compute
+            && !self.show_working
+            && self.compute_result.as_ref().is_some_and(|result| {
+                self.mode_preview()
+                    || (result.frames.len() > 1
+                        && result.applied_frame != Some(result.active_frame))
+            })
+    }
+
+    fn block_preview_edit(&mut self) -> bool {
+        if !self.previewing() {
+            return false;
+        }
+        self.context_menu = None;
+        self.status = if self.live_md().is_some() {
+            "Cancel MD before editing the live preview.".into()
+        } else if self.mode_preview() {
+            "Return to the working structure before editing.".into()
+        } else {
+            "To edit, apply this frame or return to working structure.".into()
+        };
+        true
+    }
+
+    fn trajectory_structure(&self) -> Option<&Structure> {
+        let frame = self.compute_result.as_ref()?.current_frame()?;
+        Some(self.preview_structure.get_or_init(|| {
+            // Image indices and symmetry are relative to the start of the run,
+            // even when another frame has already been applied.
+            let source = self.pre_apply_structure.as_ref().unwrap_or(&self.structure);
+            let mut preview = source.clone();
+            preview.apply_frame(&frame.coords, frame.cell);
+            preview.retire_changed_symmetry(source);
+            preview
+        }))
+    }
+
+    fn equilibrium_structure(&self) -> &Structure {
+        if let Some(md) = self.live_md() {
+            return self.md_structure.get_or_init(|| {
+                let mut preview = self.structure.clone();
+                preview.apply_frame(&md.coords, self.structure.cell);
+                preview.space_group = None;
+                preview
+            });
+        }
+        if self.previewing()
+            && let Some(preview) = self.trajectory_structure()
+        {
+            preview
+        } else {
+            &self.structure
+        }
+    }
+
+    fn mode_displacement(&self) -> Option<(&[[f64; 3]], f64)> {
+        if self.live_md().is_some()
+            || self.page != InspectorPage::Compute
+            || self.show_working
+            || self.mode_phase == 0.0
+        {
+            return None;
+        }
+        let mode = self.compute_result.as_ref()?.modes.get(self.active_mode)?;
+        Some((
+            &mode.displacements,
+            self.mode_phase.sin() * f64::from(self.mode_amplitude),
+        ))
+    }
+
+    // Playback reuses a fixed equilibrium scene for projection. Materialize
+    // displaced positions only when measuring or copying the moving atoms.
+    fn displayed_structure(&self) -> &Structure {
+        let structure = self.equilibrium_structure();
+        let Some((vectors, amplitude)) = self.mode_displacement() else {
+            return structure;
+        };
+        self.displaced_structure.get_or_init(|| {
+            let mut displaced = structure.clone();
+            for (atom, &vector) in displaced.atoms.iter_mut().zip(vectors) {
+                atom.xyz = add3(atom.xyz, structure::scale3(vector, amplitude));
+            }
+            displaced
+        })
+    }
+
     fn bump_compute_rev(&mut self) {
+        self.preview_structure.take();
+        self.displaced_structure.take();
         self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
     }
 
@@ -704,6 +958,8 @@ impl Studio {
         self.cancel_compute_if_running("Canceled (structure edited)");
         self.clean_job.cancel();
         self.compute_result = None;
+        self.result_history.take();
+        self.show_working = false;
         self.bump_compute_rev();
         self.pre_apply_structure = None;
         self.compute_source_state_id = None;
@@ -732,6 +988,8 @@ impl Studio {
     }
 
     fn push_undo_keeping_compute(&mut self) {
+        self.cancel_compute_if_running("Canceled (working structure changed)");
+        self.clean_job.cancel();
         self.record_undo(self.snapshot(), true, false);
     }
 
@@ -782,8 +1040,10 @@ impl Studio {
     }
 
     fn fit_camera(&mut self) {
-        self.camera
-            .fit(&self.structure, self.repeat, self.viewport_size);
+        self.interaction_frame = None;
+        let mut camera = self.camera;
+        camera.fit(self.displayed_structure(), self.repeat, self.viewport_size);
+        self.camera = camera;
     }
 
     fn sync_cell_inputs(&mut self) {
@@ -797,14 +1057,14 @@ impl Studio {
 
     fn sync_selection_inputs(&mut self) {
         if let [idx] = self.selection[..]
-            && let Some(atom) = self.structure.atoms.get(idx)
+            && let Some(atom) = self.displayed_structure().atoms.get(idx).cloned()
         {
             self.atom_coord_inputs = atom.xyz.map(format_atom_coord);
             self.atom_magmom_input = atom.magmom.to_string();
             self.atom_isotope_input = atom.isotope.map_or_else(String::new, |m| m.to_string());
         }
         if let [a, b] = self.selection[..]
-            && let Some(d) = self.structure.measure_distance(a, b)
+            && let Some(d) = self.displayed_structure().measure_distance(a, b)
         {
             self.bond_length_input = format!("{d:.3}");
             if matches!(self.scan_step_size_input.trim(), "" | "5.0" | "15.0") {
@@ -812,7 +1072,7 @@ impl Studio {
             }
         }
         if let [a, b, c] = self.selection[..]
-            && let Some(ang) = self.structure.measure_angle_deg(a, b, c)
+            && let Some(ang) = self.displayed_structure().measure_angle_deg(a, b, c)
         {
             self.bond_angle_input = format!("{ang:.1}");
             if matches!(self.scan_step_size_input.trim(), "" | "0.05" | "15.0") {
@@ -820,7 +1080,7 @@ impl Studio {
             }
         }
         if let [a, b, c, d, ..] = self.selection[..]
-            && let Some(dih) = self.structure.measure_dihedral_deg(a, b, c, d)
+            && let Some(dih) = self.displayed_structure().measure_dihedral_deg(a, b, c, d)
         {
             self.dihedral_input = format!("{dih:.1}");
             if matches!(self.scan_step_size_input.trim(), "" | "0.05" | "5.0") {
@@ -829,11 +1089,55 @@ impl Studio {
         }
     }
 
+    fn selected_xyz(&self) -> Option<(usize, String)> {
+        use std::fmt::Write;
+        let structure = self.displayed_structure();
+        let mut body = String::new();
+        let mut count = 0;
+        let mut append = |a: &structure::Atom3| {
+            if let Some(mass) = a.isotope {
+                write!(body, "{mass}").unwrap();
+            }
+            writeln!(
+                body,
+                "{:<2} {:>12.6} {:>12.6} {:>12.6}",
+                a.element, a.xyz[0], a.xyz[1], a.xyz[2]
+            )
+            .unwrap();
+            count += 1;
+        };
+        if self.selection.is_empty() {
+            structure.atoms.iter().for_each(append);
+        } else {
+            for &idx in &self.selection {
+                append(&structure.atoms[idx]);
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        let comment = if let Some(cell) = structure.cell {
+            let vectors = cell
+                .vectors
+                .iter()
+                .flatten()
+                .map(f64::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("Lattice=\"{vectors}\" Properties=species:S:1:pos:R:3")
+        } else {
+            structure.name.clone()
+        };
+        Some((count, format!("{count}\n{comment}\n{body}")))
+    }
+
     pub(super) fn geometry_readout(&self) -> Option<String> {
+        self.selection.first()?;
+        let structure = self.displayed_structure();
         let z0 = |v: f64| if v.abs() < 0.0005 { 0.0 } else { v };
         match self.selection.as_slice() {
             [i] => {
-                let atom = self.structure.atoms.get(*i)?;
+                let atom = structure.atoms.get(*i)?;
                 let mut text = format!(
                     "{} #{} · ({:.3}, {:.3}, {:.3}) Å",
                     atom.element,
@@ -842,7 +1146,7 @@ impl Studio {
                     z0(atom.xyz[1]),
                     z0(atom.xyz[2])
                 );
-                if let Some(cell) = &self.structure.cell
+                if let Some(cell) = &structure.cell
                     && let Some(f) = cell.fractional(atom.xyz)
                 {
                     text.push_str(&format!(
@@ -855,9 +1159,9 @@ impl Studio {
                 Some(text)
             }
             [i, j] => {
-                let a = self.structure.atoms.get(*i)?;
-                let b = self.structure.atoms.get(*j)?;
-                let d = self.structure.measure_distance(*i, *j)?;
+                let a = structure.atoms.get(*i)?;
+                let b = structure.atoms.get(*j)?;
+                let d = structure.measure_distance(*i, *j)?;
                 Some(format!(
                     "{} #{} – {} #{}: {d:.3} Å",
                     a.element,
@@ -867,18 +1171,33 @@ impl Studio {
                 ))
             }
             [i, j, k] => {
-                let d1 = self.structure.measure_distance(*i, *j)?;
-                let d2 = self.structure.measure_distance(*j, *k)?;
-                let ang = self.structure.measure_angle_deg(*i, *j, *k)?;
+                let d1 = structure.measure_distance(*i, *j)?;
+                let d2 = structure.measure_distance(*j, *k)?;
+                let ang = structure.measure_angle_deg(*i, *j, *k)?;
                 Some(format!("d12={d1:.3} Å · d23={d2:.3} Å · θ={ang:.1}°"))
             }
             [i, j, k, l, ..] => {
-                let ang = self.structure.measure_angle_deg(*i, *j, *k)?;
-                let dih = self.structure.measure_dihedral_deg(*i, *j, *k, *l)?;
+                let ang = structure.measure_angle_deg(*i, *j, *k)?;
+                let dih = structure.measure_dihedral_deg(*i, *j, *k, *l)?;
                 Some(format!("θ={ang:.1}° · φ={dih:+.1}°"))
             }
             [] => None,
         }
+    }
+}
+
+impl ComputeResult {
+    fn frame_label(&self) -> String {
+        let state = if self.applied_frame == Some(self.active_frame) {
+            "Applied"
+        } else {
+            "Preview"
+        };
+        format!(
+            "Frame {} of {} · {state}",
+            self.active_frame + 1,
+            self.frames.len()
+        )
     }
 }
 
@@ -937,7 +1256,9 @@ impl App {
                 studio
                     .origin
                     .as_ref()
-                    .is_some_and(|origin| self.studio_drawing_index(origin).is_some()),
+                    .and_then(|origin| self.studio_drawing_index(origin))
+                    .and_then(|index| self.strip().nth(index))
+                    .map(|tab| tab.name()),
                 &self.settings.mlip,
             )
             .map(Message::Studio3d),
@@ -980,8 +1301,8 @@ impl App {
             }
             Message::Undo => Some(self.studio3d_action(Action::Undo)),
             Message::Redo => Some(self.studio3d_action(Action::Redo)),
-            Message::Save => Some(self.save_studio3d_document(false)),
-            Message::SaveAs => Some(self.save_studio3d_document(true)),
+            Message::Save => Some(self.save_studio3d_document(false, None)),
+            Message::SaveAs => Some(self.save_studio3d_document(true, None)),
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
                     let had_overlay_or_sel = studio.context_menu.is_some()
@@ -1017,15 +1338,14 @@ impl App {
                 Some(Task::none())
             }
             Message::Fit => Some(self.studio3d_action(Action::FitCamera)),
-            Message::ContextKey(k) if k.eq_ignore_ascii_case("v") => {
-                Some(self.studio3d_action(Action::SetTool(Tool::Select)))
-            }
-            Message::ContextKey(k) if k.eq_ignore_ascii_case("s") => {
-                Some(self.studio3d_action(Action::SetTool(Tool::BoxSelect)))
-            }
-            Message::ContextKey(k) if k.eq_ignore_ascii_case("l") => {
-                Some(self.studio3d_action(Action::SetTool(Tool::Lasso)))
-            }
+            Message::ContextKey(k) => Some(
+                TOOL_SHORTCUTS
+                    .iter()
+                    .find(|(key, ..)| k.eq_ignore_ascii_case(key))
+                    .map_or_else(Task::none, |&(_, _, _, tool)| {
+                        self.studio3d_action(Action::SetTool(tool))
+                    }),
+            ),
             // Allow app-wide and tab-strip navigation.
             Message::Studio3d(_)
             | Message::Tabs(_)
@@ -1047,7 +1367,6 @@ impl App {
             Message::Canvas(_)
             | Message::Tool(_)
             | Message::Element(_)
-            | Message::ContextKey(_)
             | Message::Shortcut(_)
             | Message::Copy(_)
             | Message::CopyImage
@@ -1097,10 +1416,7 @@ impl App {
                 self.send_studio3d_to_2d();
                 Task::none()
             }
-            Action::OpenHelp => {
-                self.help_open = !self.help_open;
-                Task::none()
-            }
+            Action::OpenHelp => self.toggle_help(),
             Action::ToggleCanvasTheme => {
                 let next = self.tab.doc.canvas_theme.toggled();
                 self.set_canvas_theme(next);
@@ -1130,26 +1446,11 @@ impl App {
             Action::CopySelectedXyz => {
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.context_menu = None;
-                    let indices: Vec<usize> = if studio.selection.is_empty() {
-                        (0..studio.structure.atoms.len()).collect()
-                    } else {
-                        studio.selection.clone()
-                    };
-                    if indices.is_empty() {
+                    let Some((count, xyz)) = studio.selected_xyz() else {
                         studio.status = "No atoms to copy".into();
                         return Task::none();
-                    }
-                    let mut xyz = format!("{}\n{}\n", indices.len(), studio.structure.name);
-                    for &idx in &indices {
-                        if let Some(a) = studio.structure.atoms.get(idx) {
-                            xyz.push_str(&format!(
-                                "{:<2} {:>12.6} {:>12.6} {:>12.6}\n",
-                                a.element, a.xyz[0], a.xyz[1], a.xyz[2]
-                            ));
-                        }
-                    }
-                    studio.status =
-                        format!("Copied {} as XYZ", plural(indices.len(), "atom", "atoms"));
+                    };
+                    studio.status = format!("Copied {} as XYZ", plural(count, "atom", "atoms"));
                     return iced::clipboard::write(xyz);
                 }
                 Task::none()
@@ -1161,7 +1462,8 @@ impl App {
                 }
                 Task::none()
             }
-            Action::SaveActiveInput => self.save_studio3d_input(),
+            Action::SaveActiveInput => self.save_studio3d_input(false),
+            Action::ExportTrajectory => self.save_studio3d_input(true),
             Action::SaveInputBundle => self.save_studio3d_bundle(),
             Action::SavedInput(tab_id, result) => {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
@@ -1175,6 +1477,13 @@ impl App {
                         }
                     }
                 }
+                Task::none()
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::StudioSaveConflict(tab_id, owner) => {
+                let _ = self.finish_studio3d_save(tab_id, 0, Ok(None));
+                self.cancel_close();
+                self.save_conflict(owner);
                 Task::none()
             }
             Action::SavedStudioDoc(tab_id, saved_state_id, result) => {
@@ -1198,6 +1507,7 @@ impl App {
                             .saturating_duration_since(previous)
                             .as_secs_f64()
                             .min(0.1);
+                        studio.displaced_structure.take();
                         studio.mode_phase = (studio.mode_phase + elapsed * std::f64::consts::TAU)
                             .rem_euclid(std::f64::consts::TAU);
                     }
@@ -1226,12 +1536,28 @@ impl App {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.clean_job.finish(job_id)
                     && studio.geometry_state_id == source_geom_id
+                    && !studio.block_preview_edit()
                     && studio.apply_clean_result(result, is_post_edit_relax)
                 {
                     self.in_tab(tab_id, |app| {
                         app.tab.revision = app.tab.revision.wrapping_add(1);
                         app.tab.forget_unsaved();
                     });
+                }
+                Task::none()
+            }
+            Action::MdProgress(tab, job_id, progress) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab)
+                    && studio.compute_job.running()
+                    && studio.compute_job.id == job_id
+                    && studio.compute_source_state_id == Some(studio.geometry_state_id)
+                {
+                    studio.md_progress = Some(progress);
+                    studio.md_structure.take();
+                    if studio.live_md().is_some() {
+                        studio.bump_compute_rev();
+                        studio.sync_selection_inputs();
+                    }
                 }
                 Task::none()
             }
@@ -1244,13 +1570,21 @@ impl App {
                         "Relaxed scan canceled"
                     } else if was_worker {
                         "Worker run canceled"
-                    } else if studio.compute.task == ComputeTask::Frequencies {
+                    } else if studio.md_progress.is_some()
+                        || studio.running_native_task == Some(ComputeTask::MolecularDynamics)
+                    {
+                        "MD canceled"
+                    } else if studio.running_native_task == Some(ComputeTask::Frequencies) {
                         "Frequency calculation canceled"
+                    } else if studio.running_native_task.is_some() {
+                        "Calculation canceled"
                     } else {
                         "Local preview canceled"
                     };
                     studio.cancel_compute_if_running(label);
-                    studio.compute_source_state_id = None;
+                    if studio.compute_result.is_none() {
+                        studio.compute_source_state_id = None;
+                    }
                     studio.status = label.into();
                 }
                 Task::none()
@@ -1259,23 +1593,18 @@ impl App {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.compute_job.finish(job_id)
                 {
+                    studio.clear_md_preview();
                     studio.finish_compute(source_geom_id, is_worker, result);
                 }
                 Task::none()
             }
             Action::LoadPreset(preset) => {
-                let should_open_new_tab = self
-                    .tab
-                    .studio3d
-                    .as_ref()
-                    .is_some_and(|s| s.is_dirty() || s.has_destination());
+                let should_open_new_tab = self.tab.studio3d.as_ref().is_some_and(|s| {
+                    s.is_dirty() || s.has_destination() || s.compute_result.is_some()
+                });
                 if should_open_new_tab {
                     let s = Structure::preset(preset);
-                    let rep = if preset.is_periodic() {
-                        [2, 2, 1]
-                    } else {
-                        [1, 1, 1]
-                    };
+                    let rep = preset.preview_repeat();
                     let studio = Studio::new(None, s, Some(preset), None, rep);
                     self.add_tab();
                     self.tab.studio3d = Some(Box::new(studio));
@@ -1316,6 +1645,20 @@ impl App {
                     return Task::none();
                 };
                 let before = studio.state_id;
+                let editing_setup = matches!(
+                    other,
+                    Action::SetInputFormat(_)
+                        | Action::SetQcJob(_)
+                        | Action::InputField(..)
+                        | Action::SetDirectCoords(_)
+                        | Action::SetComputeTask(_)
+                        | Action::SetFmaxInput(_)
+                        | Action::SetStepsInput(_)
+                        | Action::SetTempInput(_)
+                        | Action::UseHeatCoolExample
+                        | Action::SetMdScheduleInput(_)
+                        | Action::SetMdTimestepInput(_)
+                );
                 // A slider has already committed its edit by the time the drag ends.
                 let released = matches!(other, Action::EndSliderDrag);
                 let constraint = match other {
@@ -1328,7 +1671,7 @@ impl App {
                 handle_studio_local_action(studio, other);
                 let changed = studio.state_id != before;
                 let relax = studio.relax_after_edit && (released || changed);
-                if changed {
+                if changed || editing_setup {
                     self.tab.revision = self.tab.revision.wrapping_add(1);
                     if !studio.is_dirty() {
                         self.clear_recovery();
@@ -1357,6 +1700,86 @@ impl App {
 }
 
 fn handle_studio_local_action(studio: &mut Studio, action: Action) {
+    // Keyboard, tool rail, context menu and viewport commands share the same
+    // boundary. Selection, measurement and camera navigation remain available.
+    if studio.previewing() {
+        use Action::*;
+        let edits = match &action {
+            SetTool(
+                Tool::Atom
+                | Tool::AddValence
+                | Tool::Fragment
+                | Tool::Bond
+                | Tool::Move
+                | Tool::Erase,
+            )
+            | SetActiveElement(_)
+            | PickPeriodicElement(_)
+            | SetElementGeometry(_)
+            | SetBuildPalette(_)
+            | SelectFragmentCategory(_)
+            | SelectFragmentKind(_)
+            | AttachActiveFragmentToSelected
+            | QuickCleanGeometry
+            | RelaxNow
+            | DuplicateSelected
+            | RotateSelected(..)
+            | InvertStereocenter
+            | SymmetrizeStructure
+            | SetAtomCharge(_)
+            | ApplyAtomProperties
+            | ToggleInternalFreeze
+            | AddInternalScan
+            | RemoveInternalConstraint(_)
+            | ApplyAtomCoords
+            | ContextAddValence
+            | SubstituteSelected(_)
+            | ToggleFreezeSelected
+            | NudgeSelected(_)
+            | ApplyBondLength
+            | ApplyBondAngle
+            | ApplyDihedral
+            | SlideBondLength(_)
+            | SlideBondAngle(_)
+            | SlideDihedral(_)
+            | SetSelectedBond(_)
+            | RemoveSelectedBond
+            | DeleteSelected
+            | AddHydrogens
+            | RemoveHydrogens
+            | DetectBonds
+            | CenterStructure
+            | LoadPreset(_)
+            | SetPeriodic(_)
+            | ApplyCellParameters
+            | BakeSupercell
+            | CleaveMillerSlab
+            | PlaceAdsorbate
+            | ReduceCellMinkowski
+            | BuildInterfaceSlab
+            | ApplyDoping
+            | CreateVacancy
+            | InsertInterstitial
+            | PackSolvent
+            | AddVacuumSlab
+            | WrapToCell
+            | Viewport(
+                ViewportEvent::BeginAtomDrag { .. }
+                | ViewportEvent::DragAtom { .. }
+                | ViewportEvent::ClickAdsorptionSite(_),
+            ) => true,
+            Viewport(ViewportEvent::ClickAtom { .. } | ViewportEvent::ClickEmpty { .. }) => {
+                matches!(
+                    studio.tool,
+                    Tool::Atom | Tool::AddValence | Tool::Fragment | Tool::Bond | Tool::Erase
+                )
+            }
+            _ => false,
+        };
+        if edits && studio.block_preview_edit() {
+            return;
+        }
+    }
     let previous_geometry = studio.geometry_state_id;
     let preserve_group = matches!(
         action,
@@ -1365,6 +1788,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             | Action::LoadPreset(_)
             | Action::ApplyTrajectoryFrame
             | Action::RevertTrajectory
+            | Action::AlignFrameToStart
             | Action::WrapToCell
             | Action::CenterStructure
             | Action::ReduceCellMinkowski
@@ -1408,7 +1832,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(prev) = studio.undo_stack.pop() {
                 studio.redo_stack.push(studio.snapshot());
                 studio.restore_snapshot(prev);
-                studio.selection.clear();
                 studio.sync_cell_inputs();
                 studio.status = "Undone".into();
             }
@@ -1417,7 +1840,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(next) = studio.redo_stack.pop() {
                 studio.undo_stack.push(studio.snapshot());
                 studio.restore_snapshot(next);
-                studio.selection.clear();
                 studio.sync_cell_inputs();
                 studio.status = "Redone".into();
             }
@@ -1427,8 +1849,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.mode_animating = false;
                 studio.mode_last_tick = None;
             }
+            let was_preview = studio.previewing();
             studio.page = page;
-            studio.status = format!("{} · {}", studio.structure.name, page.label());
+            if was_preview != studio.previewing() || studio.mode_phase != 0.0 {
+                studio.sync_selection_inputs();
+            }
+            studio.status = if was_preview && !studio.previewing() {
+                "Showing working structure".into()
+            } else {
+                format!("{} · {}", studio.structure.name, page.label())
+            };
         }
         Action::SetTool(tool) => {
             studio.tool = tool;
@@ -1482,7 +1912,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 "Relax after edit disabled".into()
             };
         }
-        Action::SmartSelect(kind) => match studio.structure.smart_select(&studio.selection, kind) {
+        Action::SmartSelect(kind) => match studio
+            .displayed_structure()
+            .smart_select(&studio.selection, kind)
+        {
             Ok((next, msg)) => {
                 studio.selection = next;
                 studio.sync_selection_inputs();
@@ -1708,11 +2141,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::LookAlong(dir) => {
             match dir {
                 ViewDirection::Iso => {
-                    studio.camera = Camera3d::for_structure(&studio.structure);
+                    studio.camera = Camera3d::for_structure(studio.displayed_structure());
                 }
                 ViewDirection::A => {
                     let v = studio
-                        .structure
+                        .displayed_structure()
                         .cell
                         .map_or([1.0, 0.0, 0.0], |c| c.vectors[0]);
                     studio.camera.look_along_direction(v);
@@ -1720,7 +2153,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 }
                 ViewDirection::B => {
                     let v = studio
-                        .structure
+                        .displayed_structure()
                         .cell
                         .map_or([0.0, 1.0, 0.0], |c| c.vectors[1]);
                     studio.camera.look_along_direction(v);
@@ -1728,7 +2161,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 }
                 ViewDirection::C => {
                     let v = studio
-                        .structure
+                        .displayed_structure()
                         .cell
                         .map_or([0.0, 0.0, 1.0], |c| c.vectors[2]);
                     studio.camera.look_along_direction(v);
@@ -1736,7 +2169,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 }
                 ViewDirection::AStar => {
                     let v = studio
-                        .structure
+                        .displayed_structure()
                         .cell
                         .and_then(|c| c.reciprocal())
                         .map_or([1.0, 0.0, 0.0], |r| r[0]);
@@ -1750,26 +2183,38 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.fit_camera();
         }
         Action::ViewportSize(size) => {
-            let first_measure = (studio.viewport_size.width - 860.0).abs() < 1.0
-                && (studio.viewport_size.height - 660.0).abs() < 1.0;
-            studio.viewport_size = size;
-            if first_measure && size.width > 100.0 && size.height > 100.0 {
-                studio.fit_camera();
+            if size.width > 100. && size.height > 100. {
+                studio.viewport_size = size;
+                if !studio.viewport_measured {
+                    studio.viewport_measured = true;
+                    studio.fit_camera();
+                }
             }
         }
         Action::Viewport(ev) => studio.handle_viewport_event(ev),
         Action::SelectAtomFromList(idx) => {
             if idx < studio.structure.atoms.len() {
-                studio.select_atom(idx);
+                if studio.tool == Tool::Measure {
+                    studio.measurement_atom.clear();
+                    studio.handle_viewport_event(ViewportEvent::ClickAtom {
+                        index: idx,
+                        additive: false,
+                        alt: false,
+                    });
+                } else {
+                    studio.select_atom(idx);
+                }
             }
         }
-        Action::SetAtomFilter(v) => studio.atom_filter = v,
+        Action::SetMeasurementAtom(v) => studio.measurement_atom = v,
+        Action::SetAtomFilter(v) => {
+            studio.atom_table_page = (!v.trim().is_empty()).then_some(0);
+            studio.atom_filter = v;
+        }
         Action::SetAtomTableFractional(frac) => {
             studio.atom_table_fractional = frac;
         }
-        Action::ToggleShowAllAtoms => {
-            studio.show_all_atoms = !studio.show_all_atoms;
-        }
+        Action::SetAtomTablePage(page) => studio.atom_table_page = page,
         Action::SetAtomCoord(axis, val) => {
             if let Some(slot) = studio.atom_coord_inputs.get_mut(axis) {
                 *slot = val;
@@ -2010,11 +2455,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.active_preset = Some(preset);
             studio.selection.clear();
             studio.bond_anchor = None;
-            studio.repeat = if preset.is_periodic() {
-                [2, 2, 1]
-            } else {
-                [1, 1, 1]
-            };
+            studio.repeat = preset.preview_repeat();
             studio.copy_opacity = if studio.structure.is_slab() {
                 0.14
             } else {
@@ -2301,37 +2742,41 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Align is disabled when atoms are frozen".into();
                 return;
             }
-            let aligned_info = if let Some(res) = &mut studio.compute_result
-                && res.frames.len() >= 2
-                && let (Some(first), Some(active)) = (
-                    res.frames.first().cloned(),
-                    res.frames.get(res.active_frame).cloned(),
-                )
-                && let Some(aligned) =
-                    reshiki::materials3d::kabsch_align(&active.coords, &first.coords)
-            {
-                let frame_idx = res.active_frame;
-                if let Some(frame_mut) = res.frames.get_mut(frame_idx) {
-                    let r = aligned.rotation;
-                    frame_mut.coords = aligned.aligned;
-                    for f in &mut frame_mut.forces {
-                        *f = [
-                            r[0][0] * f[0] + r[0][1] * f[1] + r[0][2] * f[2],
-                            r[1][0] * f[0] + r[1][1] * f[1] + r[1][2] * f[2],
-                            r[2][0] * f[0] + r[2][1] * f[1] + r[2][2] * f[2],
-                        ];
-                    }
-                }
-                Some((frame_idx, aligned.rmsd_ang, aligned.max_deviation_ang))
-            } else {
-                None
+            let Some(result) = &studio.compute_result else {
+                return;
             };
-            if let Some((frame_idx, rmsd, max_dev)) = aligned_info {
-                studio.bump_compute_rev();
-                studio.status = format!(
-                    "Aligned frame {frame_idx} to start (RMSD {rmsd:.3} Å · max {max_dev:.3} Å)"
-                );
+            let index = result.active_frame;
+            if index == 0 || studio.structure.cell.is_some() {
+                return;
             }
+            let Some(aligned) = reshiki::materials3d::kabsch_align(
+                &result.frames[index].coords,
+                &result.frames[0].coords,
+            ) else {
+                return;
+            };
+            let applied = result.applied_frame == Some(index);
+            if applied {
+                studio.push_undo_keeping_compute();
+                studio.structure.apply_frame(&aligned.aligned, None);
+                studio.compute_source_state_id = Some(studio.geometry_state_id);
+            }
+            let frame = &mut studio.compute_result.as_mut().unwrap().frames[index];
+            frame.coords = aligned.aligned;
+            let r = aligned.rotation;
+            for f in &mut frame.forces {
+                *f = r.map(|row| row[0] * f[0] + row[1] * f[1] + row[2] * f[2]);
+            }
+            studio.result_history.take();
+            studio.show_working = false;
+            studio.bump_compute_rev();
+            studio.sync_selection_inputs();
+            studio.status = format!(
+                "Aligned frame {} to start (RMSD {:.3} Å · max {:.3} Å)",
+                index + 1,
+                aligned.rmsd_ang,
+                aligned.max_deviation_ang
+            );
         }
         Action::SetDopeFrom(v) => studio.dope_from_input = v,
         Action::SetDopeTo(v) => studio.dope_to_input = v,
@@ -2428,8 +2873,15 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetDevice(dev) => studio.compute.device = dev,
         Action::SetNativeTight(tight) => studio.compute.native_tight = tight,
         Action::SetFmaxInput(v) => studio.compute.fmax_input = v,
-        Action::SetStepsInput(v) => studio.compute.steps_input = v,
+        Action::SetStepsInput(v) => studio.compute.set_step_count(v),
         Action::SetTempInput(v) => studio.compute.temp_k_input = v,
+        Action::UseHeatCoolExample => {
+            studio.compute.md_timestep_input = "0.5".into();
+            studio.compute.md_schedule_input =
+                "0:300,400:300,1000:500,1400:500,2000:300,2400:300".into();
+        }
+        Action::SetMdScheduleInput(v) => studio.compute.md_schedule_input = v,
+        Action::SetMdTimestepInput(v) => studio.compute.md_timestep_input = v,
         Action::SetWorkerCmd(v) => studio.compute.worker_cmd = v,
         Action::TestMlipWorker => {
             #[cfg(not(target_arch = "wasm32"))]
@@ -2459,13 +2911,23 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::ScrubTrajectory(frame_idx) => {
             if let Some(res) = &mut studio.compute_result {
-                let max_idx = res.frames.len().saturating_sub(1);
-                res.active_frame = frame_idx.min(max_idx);
-                studio.status = format!(
-                    "Previewing frame {} / {} (read-only until Apply)",
-                    res.active_frame, max_idx
-                );
+                res.active_frame = frame_idx.min(res.frames.len().saturating_sub(1));
+                studio.page = InspectorPage::Compute;
+                studio.show_working = false;
+                studio.status = res.frame_label();
+                studio.reset_mode_animation();
                 studio.bump_compute_rev();
+                studio.sync_selection_inputs();
+            }
+        }
+        Action::ReturnToWorkingStructure => {
+            if let Some(res) = &mut studio.compute_result {
+                res.active_frame = res.applied_frame.unwrap_or(0);
+                studio.show_working = res.frames.len() > 1 && res.applied_frame.is_none();
+                studio.reset_mode_animation();
+                studio.bump_compute_rev();
+                studio.sync_selection_inputs();
+                studio.status = "Showing working structure".into();
             }
         }
         Action::ApplyTrajectoryFrame => {
@@ -2474,38 +2936,28 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Cleared stale calculation result after edits".into();
                 return;
             }
-            let snapshot = studio.compute_result.as_ref().and_then(|res| {
-                let frame = res.current_frame()?;
-                Some((res.active_frame, frame.coords.clone(), frame.cell))
-            });
-            if let Some((idx, coords, cell)) = snapshot
-                && coords.len() == studio.structure.atoms.len()
-            {
+            if let Some(next) = studio.trajectory_structure().cloned() {
                 studio.push_undo_keeping_compute();
-                // Both image indices and symmetry refer to the run's starting
-                // structure, even when the previous frame is on the undo stack.
-                let source = if let Some(source) = &studio.pre_apply_structure {
-                    studio.structure.clone_from(source);
-                    source
-                } else {
-                    studio.pre_apply_structure.insert(studio.structure.clone())
-                };
-                studio.structure.apply_frame(&coords, cell);
-                studio.structure.retire_changed_symmetry(source);
-                if let Some(res) = &mut studio.compute_result {
-                    res.applied_frame = Some(idx);
-                }
+                studio.show_working = false;
+                studio.reset_mode_animation();
+                let previous = std::mem::replace(&mut studio.structure, next);
+                studio.pre_apply_structure.get_or_insert(previous);
+                let result = studio.compute_result.as_mut().unwrap();
+                let idx = result.active_frame;
+                result.applied_frame = Some(idx);
                 studio.bump_compute_rev();
                 studio.compute_source_state_id = Some(studio.geometry_state_id);
                 studio.sync_cell_inputs();
                 studio.sync_selection_inputs();
-                studio.status = format!("Applied trajectory frame {idx} to working structure");
+                studio.status = format!("Applied frame {} to working structure", idx + 1);
             }
         }
         Action::RevertTrajectory => {
-            if let Some(prev) = studio.pre_apply_structure.take() {
+            if studio.pre_apply_structure.is_some() {
                 studio.push_undo_keeping_compute();
-                studio.structure = prev;
+                studio.structure = studio.pre_apply_structure.take().unwrap();
+                studio.show_working = true;
+                studio.reset_mode_animation();
                 if let Some(res) = &mut studio.compute_result {
                     res.applied_frame = None;
                     res.active_frame = 0;
@@ -2518,7 +2970,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             } else if let Some(res) = &mut studio.compute_result {
                 res.active_frame = 0;
                 studio.bump_compute_rev();
-                studio.status = "Previewing initial frame 0 (working structure unchanged)".into();
+                studio.show_working = true;
+                studio.sync_selection_inputs();
+                studio.status = "Showing working structure".into();
             }
         }
         Action::SelectMode(index) => {
@@ -2543,12 +2997,15 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 .and_then(|r| r.modes.get(studio.active_mode))
                 .is_some_and(|mode| !mode.displacements.is_empty())
             {
+                studio.show_working = false;
                 studio.mode_animating = !studio.mode_animating;
                 studio.mode_last_tick = None;
+                studio.sync_selection_inputs();
             }
         }
         Action::SetModeAmplitude(amplitude) => {
             studio.mode_amplitude = amplitude;
+            studio.displaced_structure.take();
             if !studio.mode_animating {
                 studio.bump_compute_rev();
             }
@@ -2559,10 +3016,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::RunCompute
         | Action::RunLocalPreview
         | Action::CancelCompute
+        | Action::MdProgress(..)
         | Action::ComputeFinished(..) => {}
         Action::SetInputFormat(fmt) => {
             studio.input.format = fmt;
-            studio.input.active_file = 0;
+            studio.active_input_file = 0;
         }
         Action::SetQcJob(job) => studio.input.qc_job = job,
         Action::InputField(field, value) => match field {
@@ -2574,7 +3032,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             InputField::Kspacing => studio.input.kspacing = value,
         },
         Action::SetDirectCoords(direct) => studio.input.direct_coords = direct,
-        Action::SelectInputFile(idx) => studio.input.active_file = idx,
+        Action::SelectInputFile(idx) => studio.active_input_file = idx,
         Action::OpenNewTab
         | Action::OpenLinkedFromSelection
         | Action::OpenLinkedModel(_)
@@ -2588,9 +3046,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::CopySelectedXyz
         | Action::CopyWorkerCmd
         | Action::SaveActiveInput
+        | Action::ExportTrajectory
         | Action::SaveInputBundle
         | Action::SavedInput(..)
         | Action::SavedStudioDoc(..) => {}
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::StudioSaveConflict(..) => {}
     }
 }
 

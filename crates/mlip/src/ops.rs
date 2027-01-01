@@ -17,7 +17,8 @@ unsafe extern "C" {
 
 #[inline]
 pub fn use_rayon(backend: Backend, threads: usize, len: usize) -> bool {
-    // Never mix Rayon spinning threads with Apple Accelerate's GCD/AMX thread pool.
+    // Keep small elementwise passes serial around Accelerate GEMMs. The heavier
+    // SiLU kernels schedule independent vForce calls between GEMMs separately.
     matches!(backend.cpu_fallback(), Backend::Faer) && threads > 1 && len >= PAR_ELEM_THRESHOLD
 }
 
@@ -73,75 +74,98 @@ pub fn silu_bwd(x: f32, dy: f32) -> f32 {
     dy * s * (1.0 + x * (1.0 - s))
 }
 
+#[cfg(all(target_os = "macos", feature = "accelerate"))]
+const VFORCE_CHUNK: usize = 2048;
+
+#[cfg(all(target_os = "macos", feature = "accelerate"))]
+#[inline]
+fn exp_neg_vforce(x: &[f32], out: &mut [f32; VFORCE_CHUNK]) {
+    assert!(x.len() <= VFORCE_CHUNK);
+    let mut neg = [0.0; VFORCE_CHUNK];
+    for (n, &v) in neg.iter_mut().zip(x) {
+        *n = -v;
+    }
+    // SAFETY: both arrays hold at least x.len() elements and do not alias.
+    unsafe { vvexpf(out.as_mut_ptr(), neg.as_ptr(), &(x.len() as i32)) };
+}
+
 /// Fused bias addition + optional pre-activation copy + SiLU in-place.
 pub fn bias_and_silu_inplace(
     backend: Backend,
     threads: usize,
     buf: &mut [f32],
     bias: &[f32],
-    #[cfg_attr(
-        not(all(target_os = "macos", feature = "accelerate")),
-        allow(unused_mut)
-    )]
-    mut save_pre: Option<&mut [f32]>,
+    save_pre: Option<&mut [f32]>,
 ) {
-    let dim = bias.len();
-    assert_eq!(buf.len() % dim, 0);
+    assert_eq!(buf.len() % bias.len(), 0);
+    silu_forward(backend, threads, buf, Some(bias), save_pre);
+}
+
+/// Apply SiLU after bias/projections have already been added.
+pub fn silu_inplace_with_save(
+    backend: Backend,
+    threads: usize,
+    buf: &mut [f32],
+    save_pre: Option<&mut [f32]>,
+) {
+    silu_forward(backend, threads, buf, None, save_pre);
+}
+
+fn silu_forward(
+    _backend: Backend,
+    threads: usize,
+    buf: &mut [f32],
+    bias: Option<&[f32]>,
+    save_pre: Option<&mut [f32]>,
+) {
     if let Some(ref pre) = save_pre {
         assert_eq!(pre.len(), buf.len());
     }
-
+    // Choose the math kernel once for the whole tensor, including short final tasks.
+    let dim = bias.map_or(1, <[f32]>::len);
     #[cfg(all(target_os = "macos", feature = "accelerate"))]
-    if matches!(backend.cpu_fallback(), Backend::Accelerate) && buf.len() >= 256 {
-        const CHUNK: usize = 2048;
-        let mut neg = [0.0_f32; CHUNK];
-        let mut ex = [0.0_f32; CHUNK];
-        // Process row-by-row when dim <= CHUNK, else sub-chunks
-        if dim <= CHUNK {
-            let rows_per_chunk = (CHUNK / dim).max(1);
-            let stride = rows_per_chunk * dim;
-            let mut offset = 0;
-            while offset < buf.len() {
-                let end = (offset + stride).min(buf.len());
-                let slice = &mut buf[offset..end];
-                let n = slice.len();
-                for (r_idx, row) in slice.chunks_exact_mut(dim).enumerate() {
-                    let base = r_idx * dim;
-                    for j in 0..dim {
-                        let v = row[j] + bias[j];
-                        row[j] = v;
-                        neg[base + j] = -v;
-                    }
+    let vforce = matches!(_backend.cpu_fallback(), Backend::Accelerate)
+        && buf.len() >= 256
+        && dim <= VFORCE_CHUNK;
+    let run = |values: &mut [f32], pre: Option<&mut [f32]>| {
+        #[cfg(all(target_os = "macos", feature = "accelerate"))]
+        if vforce {
+            if let Some(bias) = bias {
+                add_bias_rows(values, bias);
+            }
+            if let Some(pre) = pre {
+                pre.copy_from_slice(values);
+            }
+            let mut ex = [0.0; VFORCE_CHUNK];
+            for xs in values.chunks_mut(VFORCE_CHUNK) {
+                exp_neg_vforce(xs, &mut ex);
+                for (x, &e) in xs.iter_mut().zip(&ex) {
+                    *x /= 1.0 + e;
                 }
-                if let Some(ref mut pre) = save_pre {
-                    pre[offset..end].copy_from_slice(slice);
-                }
-                let n_i32 = i32::try_from(n).expect("vvexpf chunk exceeds i32");
-                assert!(n <= CHUNK);
-                unsafe {
-                    vvexpf(ex.as_mut_ptr(), neg.as_ptr(), &n_i32);
-                }
-                for i in 0..n {
-                    slice[i] /= 1.0 + ex[i];
-                }
-                offset = end;
             }
             return;
         }
-    }
-
-    let chunk = rows_per_task(dim) * dim;
-    if use_rayon(backend, threads, buf.len()) {
-        if let Some(pre) = save_pre {
-            buf.par_chunks_mut(chunk)
-                .zip(pre.par_chunks_mut(chunk))
-                .for_each(|(rows, pre_rows)| bias_silu_rows(rows, bias, Some(pre_rows)));
+        if let Some(bias) = bias {
+            bias_silu_rows(values, bias, pre);
         } else {
-            buf.par_chunks_mut(chunk)
-                .for_each(|rows| bias_silu_rows(rows, bias, None));
+            if let Some(pre) = pre {
+                pre.copy_from_slice(values);
+            }
+            silu_slice(values);
+        }
+    };
+    // Whole rows keep the bias aligned. Each task writes its own activation and cache slices.
+    let chunk = rows_per_task(dim) * dim;
+    if threads > 1 && buf.len() >= PAR_ELEM_THRESHOLD {
+        match save_pre {
+            Some(pre) => buf
+                .par_chunks_mut(chunk)
+                .zip(pre.par_chunks_mut(chunk))
+                .for_each(|(xs, pre)| run(xs, Some(pre))),
+            None => buf.par_chunks_mut(chunk).for_each(|xs| run(xs, None)),
         }
     } else {
-        bias_silu_rows(buf, bias, save_pre);
+        run(buf, save_pre);
     }
 }
 
@@ -271,77 +295,32 @@ multiversion! {
     }
 }
 
-/// Fused in-place SiLU (assuming pre-act already has bias/projections added and optionally saved).
-pub fn silu_inplace_with_save(
-    backend: Backend,
-    threads: usize,
-    buf: &mut [f32],
-    mut save_pre: Option<&mut [f32]>,
-) {
-    if let Some(ref mut pre) = save_pre {
-        assert_eq!(pre.len(), buf.len());
-        pre.copy_from_slice(buf);
-    }
-
-    #[cfg(all(target_os = "macos", feature = "accelerate"))]
-    if matches!(backend.cpu_fallback(), Backend::Accelerate) && buf.len() >= 256 {
-        const CHUNK: usize = 2048;
-        let mut neg = [0.0_f32; CHUNK];
-        let mut ex = [0.0_f32; CHUNK];
-        for slice in buf.chunks_mut(CHUNK) {
-            let n = slice.len();
-            for i in 0..n {
-                neg[i] = -slice[i];
-            }
-            let n_i32 = i32::try_from(n).expect("vvexpf chunk exceeds i32");
-            unsafe {
-                vvexpf(ex.as_mut_ptr(), neg.as_ptr(), &n_i32);
-            }
-            for i in 0..n {
-                slice[i] /= 1.0 + ex[i];
-            }
-        }
-        return;
-    }
-
-    if use_rayon(backend, threads, buf.len()) {
-        buf.par_chunks_mut(TASK_ELEMS).for_each(silu_slice);
-    } else {
-        silu_slice(buf);
-    }
-}
-
 /// In-place vectorized SiLU backward: `dx[i] *= sig(pre[i]) * (1 + pre[i] * (1 - sig(pre[i])))`.
-pub fn silu_bwd_inplace(backend: Backend, threads: usize, dx: &mut [f32], pre: &[f32]) {
+pub fn silu_bwd_inplace(_backend: Backend, threads: usize, dx: &mut [f32], pre: &[f32]) {
     assert_eq!(dx.len(), pre.len());
     #[cfg(all(target_os = "macos", feature = "accelerate"))]
-    if matches!(backend.cpu_fallback(), Backend::Accelerate) && dx.len() >= 256 {
-        const CHUNK: usize = 2048;
-        let mut neg = [0.0_f32; CHUNK];
-        let mut ex = [0.0_f32; CHUNK];
-        for (g_slice, p_slice) in dx.chunks_mut(CHUNK).zip(pre.chunks(CHUNK)) {
-            let n = g_slice.len();
-            for i in 0..n {
-                neg[i] = -p_slice[i];
+    let vforce = matches!(_backend.cpu_fallback(), Backend::Accelerate) && dx.len() >= 256;
+    let run = |(grad, pre): (&mut [f32], &[f32])| {
+        #[cfg(all(target_os = "macos", feature = "accelerate"))]
+        if vforce {
+            let mut ex = [0.0; VFORCE_CHUNK];
+            for (g, p) in grad.chunks_mut(VFORCE_CHUNK).zip(pre.chunks(VFORCE_CHUNK)) {
+                exp_neg_vforce(p, &mut ex);
+                for ((y, &x), &e) in g.iter_mut().zip(p).zip(&ex) {
+                    let s = 1.0 / (1.0 + e);
+                    *y *= s * (1.0 + x * (1.0 - s));
+                }
             }
-            let n_i32 = i32::try_from(n).expect("vvexpf chunk exceeds i32");
-            unsafe {
-                vvexpf(ex.as_mut_ptr(), neg.as_ptr(), &n_i32);
-            }
-            for i in 0..n {
-                let s = 1.0 / (1.0 + ex[i]);
-                g_slice[i] *= s * (1.0 + p_slice[i] * (1.0 - s));
-            }
+            return;
         }
-        return;
-    }
-
-    if use_rayon(backend, threads, dx.len()) {
+        silu_bwd_slice(grad, pre);
+    };
+    if threads > 1 && dx.len() >= PAR_ELEM_THRESHOLD {
         dx.par_chunks_mut(TASK_ELEMS)
             .zip(pre.par_chunks(TASK_ELEMS))
-            .for_each(|(g, p)| silu_bwd_slice(g, p));
+            .for_each(run);
     } else {
-        silu_bwd_slice(dx, pre);
+        run((dx, pre));
     }
 }
 
@@ -869,6 +848,42 @@ pub fn spherical_harmonics_l3_bwd(x: f32, y: f32, z: f32, d_sh: &[f32; 16]) -> [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_silu_matches_serial_with_partial_tasks() {
+        // 129 rows per task, then one short row. Neither the task target nor the
+        // vForce block size is a multiple of the bias width.
+        let bias: Vec<_> = (0..127).map(|i| i as f32 / 64.0 - 1.0).collect();
+        let input: Vec<_> = (0..259 * bias.len())
+            .map(|i| (i % 251) as f32 / 16.0 - 8.0)
+            .collect();
+        for backend in [
+            Backend::Faer,
+            #[cfg(all(target_os = "macos", feature = "accelerate"))]
+            Backend::Accelerate,
+        ] {
+            let mut expected = input.clone();
+            let mut pre = vec![0.0; input.len()];
+            bias_and_silu_inplace(backend, 1, &mut expected, &bias, Some(&mut pre));
+            let mut grad = input.clone();
+            silu_bwd_inplace(backend, 1, &mut grad, &pre);
+
+            crate::gemm::mlip_pool(4).install(|| {
+                let mut values = input.clone();
+                let mut saved = vec![0.0; input.len()];
+                bias_and_silu_inplace(backend, 4, &mut values, &bias, Some(&mut saved));
+                assert_eq!(saved, pre);
+                assert_eq!(values, expected);
+                let mut dx = input.clone();
+                silu_bwd_inplace(backend, 4, &mut dx, &saved);
+                assert_eq!(dx, grad);
+
+                values.copy_from_slice(&pre);
+                silu_inplace_with_save(backend, 4, &mut values, None);
+                assert_eq!(values, expected);
+            });
+        }
+    }
 
     #[test]
     fn fast_exp_f32_matches_libm_within_3e_7_relative_error() {

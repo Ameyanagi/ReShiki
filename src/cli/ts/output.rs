@@ -86,7 +86,7 @@ fn irc_xyz(
     text
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 mod report {
     use super::*;
     use crate::cli::{args::Ts, host::CliError, io};
@@ -413,10 +413,15 @@ mod report {
                     "endpoints_relaxed": self.endpoints_relaxed(),
                     "settings": {
                         "method": command.method_key(),
+                        "mlip": (command.target_method() == Method::Mlip).then(|| json!({
+                            "model_id": command.method_key(),
+                            "device": command.device,
+                            "weights_sha256": reshiki_mlip::find_catalog(command.method_key()).map(|entry| entry.sha256),
+                        })),
                         "solvent": command.solvent(),
                         "charge": command.charge,
                         "uhf": command.uhf,
-                        "scf": reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
+                        "scf": command.ts_scf(),
                     },
                     "neb": {"iteration": self.iteration},
                     "scf_retried_evaluations": self.scf.summary().by_stage,
@@ -433,6 +438,7 @@ mod report {
         pub masses: &'a [f64],
         pub report: TsReport,
         pub engine: Engine,
+        pub mlip: Option<reshiki_io::qcdata::MlipSettings>,
         pub uhf: u32,
         pub worker_check: Result<HessianAnalysis, String>,
         pub iterations: usize,
@@ -881,7 +887,10 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 let text = irc_xyz(self.numbers, &report.ts, branches, center, &annotation);
                 io::write_output(&dir.join(irc_file), text.as_bytes(), false)?;
             }
-            if let Some(text) = self.irc_path(&frame)? {
+            // The path-orbitals sidecar is only meaningful for an electronic structure method.
+            if self.command.target_method() != Method::Mlip
+                && let Some(text) = self.irc_path(&frame)?
+            {
                 io::write_output(&dir.join("irc-path.json"), text.as_bytes(), false)?;
             }
             Ok(())
@@ -995,14 +1004,15 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 "engine": self.engine,
                 "settings": {
                     "method": method,
-                    "conventions": "axtb",
+                    "conventions": if self.mlip.is_some() { "orb-fp32" } else { "axtb" },
+                    "mlip": self.mlip,
                     "solvent": self.command.solvent(),
                     "charge": self.command.charge,
                     "uhf": self.uhf,
-                    "scf": reshiki_xtb_jobs::scf::ts_settings(self.command.scf.clone().unwrap_or_default()),
+                    "scf": self.command.ts_scf(),
                     "images": self.command.images,
                     "workers": if self.command.refine.is_some() { 1 } else { self.command.workers },
-                    "threads_per_worker": 1,
+                    "threads_per_worker": self.command.threads_per_worker(),
                     "optimize_endpoints": !self.command.keep_endpoints,
                     "remap_hydrogens": self.command.remap_hydrogens,
                     "form": self.command.form,
@@ -1118,7 +1128,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
     }
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 pub(super) use report::{PartialRun, Summary, check_destinations, write_retained};
 
 #[cfg(test)]

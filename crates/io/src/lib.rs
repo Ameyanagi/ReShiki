@@ -48,6 +48,8 @@ pub mod preview;
 pub mod qc_input;
 pub mod qcread;
 pub mod recovery;
+pub mod smarts;
+pub mod structure_files;
 pub mod svg_drawing;
 pub mod task;
 pub mod template_library;

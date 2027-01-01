@@ -350,6 +350,7 @@ async fn every_format_is_non_empty_with_a_correct_receipt() {
                     "rsmi" => assert_eq!(text.trim(), "CCO>>CC=O"),
                     "mol" => assert!(text.contains("M  END"), "{text}"),
                     "smiles" => assert_eq!(text.trim(), "CCO"),
+                    "smarts" => assert_eq!(reshiki_io::smarts::read(&text).unwrap().atoms.len(), 3),
                     "inchi" => assert!(text.starts_with("InChI=1S/C2H6O/"), "{text}"),
                     _ => panic!("untested format {other}"),
                 }

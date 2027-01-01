@@ -1462,6 +1462,7 @@ async fn export_destinations_are_visible_without_opening_sections_and_keep_their
     let nodes = &collect.snapshot().nodes;
     for id in [
         "export-copy-office",
+        "export-publication-copy",
         "export-figure-format",
         "export-figure",
         "export-chemical-format",
@@ -1503,6 +1504,10 @@ async fn export_destinations_are_visible_without_opening_sections_and_keep_their
             activate(&mut ui, "export-copy-office"),
             Some(Message::CopyForOffice)
         ));
+        assert!(matches!(
+            activate(&mut ui, "export-publication-copy"),
+            Some(Message::InspectorAction(Action::PublicationCopy))
+        ));
     }
     assert!(matches!(
         activate(&mut ui, "export-figure"),
@@ -1526,6 +1531,10 @@ async fn export_destinations_are_visible_without_opening_sections_and_keep_their
         (
             ChemicalFormat::Smiles,
             reshiki::clipboard::CopyFormat::Smiles,
+        ),
+        (
+            ChemicalFormat::Smarts,
+            reshiki::clipboard::CopyFormat::Smarts,
         ),
         (ChemicalFormat::Inchi, reshiki::clipboard::CopyFormat::Inchi),
         (ChemicalFormat::Cdxml, reshiki::clipboard::CopyFormat::Cdxml),
@@ -1554,11 +1563,11 @@ fn the_export_tab_offers_cdx_and_follows_the_chemdraw_format_setting() {
     let (mut app, _) = App::new();
     assert_eq!(
         ChemicalFormat::ordered(ChemDrawFormat::Cdxml).map(ChemicalFormat::code),
-        ["mol", "smiles", "inchi", "cdxml", "cdx"]
+        ["mol", "smiles", "smarts", "inchi", "cdxml", "cdx"]
     );
     assert_eq!(
         ChemicalFormat::ordered(ChemDrawFormat::Cdx).map(ChemicalFormat::code),
-        ["mol", "smiles", "inchi", "cdx", "cdxml"]
+        ["mol", "smiles", "smarts", "inchi", "cdx", "cdxml"]
     );
     // A structure format stays when the setting changes.
     let _ = app.update(Message::Settings(Settings::ChemDrawFormat(

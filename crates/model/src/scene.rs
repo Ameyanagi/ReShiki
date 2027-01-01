@@ -542,6 +542,7 @@ impl LabelReach {
     fn of(&self, atom: &Atom) -> Option<f32> {
         let digits = |n: u32| n.checked_ilog10().map_or(1, |d| d as usize + 1);
         let glyphs = atom.element.len()
+            + atom.smarts.as_ref().map_or(0, String::len)
             + atom.display.variable.as_ref().map_or(0, String::len)
             + self.groups.get(&atom.id).copied().unwrap_or_default()
             + 1
@@ -737,6 +738,7 @@ fn label_runs(
     let isotope_symbol = isotopes.symbol(a);
     let label = internal_group
         .map(|group| group.label.as_str())
+        .or(a.smarts.as_deref())
         .or_else(|| {
             a.display
                 .variable
@@ -758,7 +760,8 @@ fn label_runs(
     // A free text label: its bonds meet the attachment glyph (O in MeO).
     let free_text = internal_group.is_none() && crate::atom_labels::free_text(a, doc);
     let attachment = a.display.label_attachment;
-    let condensed = (internal_group.is_some() || a.element == "*" || is_link)
+    let condensed = (a.smarts.is_none()
+        && (internal_group.is_some() || a.element == "*" || is_link))
         .then(|| crate::atom_labels::condensed_label(label))
         .flatten()
         .filter(|_| !free_text || attachment.is_auto());
@@ -2635,6 +2638,7 @@ struct SceneGraphics<'a> {
     figure: Option<(&'a [u64], &'a std::cell::RefCell<Vec<Primitive>>)>,
     shaded: Option<usize>,
     model_range: Option<&'a std::cell::Cell<(usize, usize)>>,
+    model_view: Option<(u64, &'a std::cell::Cell<(usize, usize)>)>,
 }
 
 impl SceneGraphics<'_> {
@@ -2744,7 +2748,13 @@ fn primitives_with_tables(
     push_label_halo(&mut out, doc, runs, opacity, &halos.above(None));
     out.extend(cells.above);
     let model_start = out.len();
-    out.extend(crate::models3d::primitives(raw));
+    crate::models3d::push_models(raw, &mut out, |model, start, end| {
+        if let Some((id, range)) = options.model_view
+            && model.contains(id)
+        {
+            range.set((start, end));
+        }
+    });
     if let Some(range) = options.model_range {
         range.set((model_start, out.len()));
     }

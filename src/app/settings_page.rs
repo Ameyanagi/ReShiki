@@ -6,7 +6,7 @@ use super::{
     widgets::{Fit, Segment, segmented, track},
     workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment},
 };
-use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Settings};
+use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Model3dMethod, Settings};
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{
     Space, canvas, column, container, image, row, scrollable, stack, text, tooltip,
@@ -17,6 +17,9 @@ use reshiki::document::Document;
 use reshiki::export::Background as Paper;
 use reshiki::style::units::Unit;
 
+#[cfg(not(target_arch = "wasm32"))]
+const COMPUTE_GROUP: &str = "ML potentials · Compute";
+const COMPUTE_DEVICE: &str = "Compute device";
 const SEARCH: &str = "settings-search";
 const COLOR: &str = "settings-color";
 const PANE: &str = "settings-pane";
@@ -93,8 +96,11 @@ pub enum Action {
     Query(String),
     ClearQuery,
     NewCanvas(CanvasTheme),
+    DrawingFocus(bool),
     DrawingUnit(Unit),
     EnergyUnit(EnergyUnit),
+    UpdateProfileUnits,
+    Model3dMethod(Model3dMethod),
     CopyBackground(Background),
     ExportBackground(Background),
     /// Copy pictures on this saved color, as Custom.
@@ -275,6 +281,7 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.canvas_theme = d.canvas_theme;
         }
         Section::Drawing => {
+            a.drawing_focus = d.drawing_focus;
             a.smart_guides = d.smart_guides;
             a.arrange_controls = d.arrange_controls;
             a.drawing_style_unit = d.drawing_style_unit;
@@ -297,6 +304,7 @@ fn restored(section: Section, a: &Settings) -> Settings {
         }
         Section::Calculations => {
             a.energy_unit = d.energy_unit;
+            a.model_3d_method = d.model_3d_method;
             a.mlip.device = d.mlip.device;
             a.mlip.low_memory = d.mlip.low_memory;
             a.mlip.electronic_properties = d.mlip.electronic_properties;
@@ -378,10 +386,11 @@ impl App {
                 self.commands.open = false;
                 self.palette = None;
                 self.context_menu = None;
-                return Task::batch([
-                    iced::widget::operation::focus(SEARCH),
-                    self.mlip_probe_hardware_if_needed(),
-                ]);
+                let focus = iced::widget::operation::focus(SEARCH);
+                if settings.section == Section::Calculations {
+                    return Task::batch([focus, self.mlip_probe_hardware_if_needed()]);
+                }
+                return focus;
             }
             Action::Close => {
                 settings.open = false;
@@ -402,7 +411,29 @@ impl App {
                 return snap;
             }
             Action::Mlip(action) => return self.mlip_settings_action(action),
-            Action::Query(query) => settings.query = query,
+            Action::Query(query) => {
+                settings.query = query;
+                #[cfg(not(target_arch = "wasm32"))]
+                if settings.mlip.hardware.is_none() && !settings.mlip.probing_hardware {
+                    let words: Vec<_> = settings
+                        .query
+                        .split_whitespace()
+                        .map(str::to_lowercase)
+                        .collect();
+                    // A substring can match rows far below the visible search results.
+                    // Only an explicit device search should start hardware detection.
+                    if words.iter().any(|word| device_word(word))
+                        && found(
+                            &words,
+                            Section::Calculations,
+                            Some(COMPUTE_GROUP),
+                            &self.compute_device_setting(),
+                        )
+                    {
+                        return self.mlip_probe_hardware_if_needed();
+                    }
+                }
+            }
             Action::ClearQuery => {
                 settings.query.clear();
                 return Task::batch([
@@ -417,17 +448,26 @@ impl App {
                 self.appearance.canvas_theme = theme;
                 self.save_preference(Section::Appearance, "canvas");
             }
+            Action::DrawingFocus(enabled) => {
+                self.appearance.drawing_focus = enabled;
+                self.sync_drawing_focus();
+                self.save_preference(Section::Drawing, "2D drawing mode");
+            }
             Action::DrawingUnit(unit) => {
                 self.appearance.drawing_style_unit = unit;
                 self.save_preference(Section::Drawing, "dimension unit");
                 self.sync_drawing_style_unit();
             }
             Action::EnergyUnit(unit) => {
-                if self.appearance.energy_unit != unit {
-                    self.update_energy_profile_units(unit);
-                }
                 self.appearance.energy_unit = unit;
                 self.save_preference(Section::Calculations, "energy unit");
+            }
+            Action::UpdateProfileUnits => {
+                self.update_energy_profile_units(self.appearance.energy_unit);
+            }
+            Action::Model3dMethod(method) => {
+                self.appearance.model_3d_method = method;
+                self.save_preference(Section::Calculations, "3D model method");
             }
             Action::CopyBackground(background) => {
                 self.appearance.copy_background = background;
@@ -505,7 +545,7 @@ impl App {
     }
 
     /// Puts the section's preferences back to the built-in ones. Saved colors
-    /// stay. A changed energy unit also updates linked figures.
+    /// stay. Updating linked figures is a separate drawing edit.
     fn restore_defaults(&mut self, section: Section) -> Task<Message> {
         self.status = if section == Section::Calculations {
             "Calculations restored to defaults (downloaded models kept)".into()
@@ -518,7 +558,6 @@ impl App {
             Section::Assistant => self.restore_assistant_defaults(),
             Section::Updates => return self.restore_update_defaults(),
             _ => {
-                let previous_unit = self.appearance.energy_unit;
                 self.appearance = restored(section, &self.appearance);
                 match section {
                     Section::Drawing => {
@@ -532,9 +571,6 @@ impl App {
                     Section::Names => {
                         self.tab.naming.structure = None;
                         self.tab.stereo_notes.clear();
-                    }
-                    Section::Calculations if self.appearance.energy_unit != previous_unit => {
-                        self.update_energy_profile_units(self.appearance.energy_unit);
                     }
                     _ => {}
                 }
@@ -702,7 +738,11 @@ impl App {
         let mut pane = column![].spacing(18);
         let mut found_any = false;
         for section in sections {
-            let groups = self.settings_groups(section);
+            let groups = if words.is_empty() && section != state.section {
+                Vec::new()
+            } else {
+                self.settings_groups(section)
+            };
             let matches = groups
                 .iter()
                 .map(|(title, items)| {
@@ -813,6 +853,27 @@ impl App {
         modal(base, page.into(), 880., 640., Placement::Center, close)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn compute_device_setting(&self) -> Item<'_> {
+        use crate::appearance::MlipDevicePref;
+        let detail =
+            if self.settings.mlip.hardware.is_none() && !self.settings.mlip.probing_hardware {
+                "Choose CPU or GPU hardware. Compute precision is always FP32.".to_owned()
+            } else {
+                self.mlip_hardware_detail()
+            };
+        Item::choice(
+            COMPUTE_DEVICE,
+            detail,
+            choices(
+                "settings-mlip-device",
+                &MlipDevicePref::ALL.map(|dev| (dev, dev.label().to_owned())),
+                self.appearance.mlip.device,
+                |dev| Message::Settings(Action::Mlip(super::mlip::Action::Device(dev))),
+            ),
+        )
+    }
+
     /// The section's groups: an optional title and its rows.
     fn settings_groups(&self, section: Section) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
         use super::{object_toolbar, stereo, view_settings::Action as View};
@@ -846,6 +907,13 @@ impl App {
             Section::Drawing => vec![(
                 None,
                 vec![
+                    Item::check(
+                        "settings-drawing-focus",
+                        "2D drawing mode",
+                        "Hide 3D and prediction tools while drawing. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
+                        a.drawing_focus,
+                        Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
+                    ),
                     Item::check(
                         "settings-smart-guides",
                         "Smart guides",
@@ -885,24 +953,63 @@ impl App {
                 ],
             )],
             Section::Calculations => {
-                #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
                 let mut groups = vec![(
                     None,
-                    vec![Item::choice(
-                        "Energy unit",
-                        "Relative energies in calculation results and exports.",
-                        choices(
-                            "settings-energy-unit",
-                            &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
-                            a.energy_unit,
-                            |unit| Message::Settings(Action::EnergyUnit(unit)),
+                    vec![
+                        Item::choice(
+                            "Energy unit",
+                            "Relative energies in results, exports and new figures. Placed figures keep their units.",
+                            choices(
+                                "settings-energy-unit",
+                                &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
+                                a.energy_unit,
+                                |unit| Message::Settings(Action::EnergyUnit(unit)),
+                            ),
                         ),
-                    )],
+                        Item::choice(
+                            "3D model method",
+                            "Default calculation method for Show as 3D and Show as 2D and 3D. Auto uses MMFF94s and falls back to UFF and MLIP/xTB refinement when needed.",
+                            choices(
+                                "settings-model-3d-method",
+                                &Model3dMethod::ALL
+                                    .map(|method| (method, method.label().to_owned())),
+                                a.model_3d_method,
+                                |method| Message::Settings(Action::Model3dMethod(method)),
+                            ),
+                        ),
+                    ],
                 )];
+                let affected = self
+                    .strip()
+                    .filter_map(|tab| {
+                        let count = tab.profiles_for_energy_unit(a.energy_unit).len();
+                        (count > 0).then(|| format!("{} ({count})", tab.name()))
+                    })
+                    .collect::<Vec<_>>();
+                if !affected.is_empty() {
+                    let label = format!("Update linked figures to {}", a.energy_unit.label());
+                    let detail = format!(
+                        "Affected drawings (figure count) · {}. Undo separately in each drawing.",
+                        affected.join(", ")
+                    );
+                    groups[0].1.insert(
+                        1,
+                        Item::wide(
+                            "Linked energy profile units",
+                            detail.clone(),
+                            super::workspace::accessible_command(
+                                "settings-update-profile-units",
+                                format!("{label}. {detail}"),
+                                label,
+                            )
+                            .on_press(Message::Settings(Action::UpdateProfileUnits)),
+                        ),
+                    );
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     use super::mlip::Action as MlipAction;
-                    use crate::appearance::{MlipDevicePref, MlipElectronicMethod};
+                    use crate::appearance::MlipElectronicMethod;
                     let mlip_msg = |act| Message::Settings(Action::Mlip(act));
                     groups.push((
                         Some("ML potentials · Models"),
@@ -913,19 +1020,9 @@ impl App {
                         )],
                     ));
                     groups.push((
-                        Some("ML potentials · Compute"),
+                        Some(COMPUTE_GROUP),
                         vec![
-                            Item::choice(
-                                "Compute device",
-                                self.mlip_hardware_detail(),
-                                choices(
-                                    "settings-mlip-device",
-                                    &MlipDevicePref::ALL
-                                        .map(|dev| (dev, dev.label().to_owned())),
-                                    a.mlip.device,
-                                    |dev| mlip_msg(MlipAction::Device(dev)),
-                                ),
-                            ),
+                            self.compute_device_setting(),
                             Item::check(
                                 "settings-mlip-low-memory",
                                 "Low-memory gradients",
@@ -1043,7 +1140,7 @@ impl App {
                         Item::check(
                             "settings-editable-drawing",
                             "Include editable drawing",
-                            "ReShiki can reopen the picture as this drawing. Anyone with it can too.",
+                            "Anyone with the picture can reopen the drawing in ReShiki. Embedded equipment can include author names and licenses.",
                             a.export_editable_drawing,
                             Message::View(View::ExportEditableDrawing(!a.export_editable_drawing)),
                         ),
@@ -1552,6 +1649,10 @@ impl<'a> Item<'a> {
     }
 }
 
+fn device_word(word: &str) -> bool {
+    matches!(word, "device" | "devices" | "hardware" | "gpu" | "cpu")
+}
+
 /// Whether every search word is in the setting's section, group, name or detail.
 fn found(words: &[String], section: Section, group: Option<&str>, item: &Item<'_>) -> bool {
     let haystack = format!(
@@ -1566,7 +1667,9 @@ fn found(words: &[String], section: Section, group: Option<&str>, item: &Item<'_
         let stem = word
             .strip_suffix('s')
             .filter(|stem| stem.chars().nth(2).is_some());
-        haystack.contains(word.as_str())
+        // The detected hardware summary may not include the original search term.
+        (item.name == COMPUTE_DEVICE && device_word(word))
+            || haystack.contains(word.as_str())
             || stem.is_some_and(|stem| {
                 haystack
                     .split(|ch: char| !ch.is_alphanumeric())

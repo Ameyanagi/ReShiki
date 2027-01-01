@@ -84,6 +84,7 @@ Extensions accepted by `file_open` and `file_save`; a dash means unsupported.
 | `.cds` | `cdx` | — |
 | `.smi` | `smiles` | `smiles` |
 | `.smiles` | `smiles` | `smiles` |
+| `.smarts` | `smarts` | `smarts` |
 | `.inchi` | `inchi` | `inchi` |
 | `.svg` | — | `svg` |
 | `.pdf` | — | `pdf` |

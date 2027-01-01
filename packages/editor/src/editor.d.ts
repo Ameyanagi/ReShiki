@@ -3,13 +3,23 @@
  * the binary ChemDraw file, `rsmi` reaction SMILES; `auto` tells the text
  * formats apart. */
 export type InputFormat =
-  "rsk" | "reshiki" | "mol" | "smiles" | "inchi" | "cdxml" | "cdx" | "rxn" | "rsmi" | "auto";
+  | "rsk"
+  | "reshiki"
+  | "mol"
+  | "smiles"
+  | "smarts"
+  | "inchi"
+  | "cdxml"
+  | "cdx"
+  | "rxn"
+  | "rsmi"
+  | "auto";
 
 /** Outputs returned as bytes. */
 export type BinaryFormat = "png" | "pdf" | "cdx";
 /** Outputs returned as text. */
 export type TextFormat =
-  "rsk" | "reshiki" | "svg" | "mol" | "smiles" | "inchi" | "cdxml" | "rxn" | "rsmi";
+  "rsk" | "reshiki" | "svg" | "mol" | "smiles" | "smarts" | "inchi" | "cdxml" | "rxn" | "rsmi";
 export type OutputFormat = BinaryFormat | TextFormat;
 
 /** Text is read as UTF-8; `cdx` input must be bytes. */

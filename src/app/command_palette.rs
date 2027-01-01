@@ -55,10 +55,13 @@ pub(super) const START_HERE: [&str; 8] = [
 /// A whole word of a command's name scores 60; weaker best matches also
 /// offer to insert the query as a chemical name or SMILES.
 const STRONG: u32 = 60;
+const HIDDEN_COMMAND: &str =
+    "This command is hidden in 2D drawing mode. Search for “Show all tools” to enable it.";
 
 #[derive(Debug, Clone)]
 pub enum Action {
     Open,
+    StudioChoices,
     Close,
     Query(String),
     /// Move the selection by this many rows, stopping at either end.
@@ -81,10 +84,13 @@ pub enum Action {
 #[derive(Debug, Default)]
 pub(super) struct State {
     pub(super) open: bool,
+    studio: bool,
     pub(super) query: String,
     /// The catalog, then rows made from this query.
     items: Vec<Command>,
     catalog: usize,
+    hidden_names: Vec<String>,
+    hidden_query: bool,
     /// Ranked indexes into `items`, in every category.
     hits: Vec<usize>,
     /// The hits in the filtered category.
@@ -305,7 +311,7 @@ impl App {
         #[cfg(test)]
         TARGET_QUERIES.with(|count| count.set(count.get() + 1));
 
-        if self.selected_model_view().is_some() {
+        if self.active_is_studio3d() || self.selected_model_view().is_some() {
             return Target::default();
         }
         let doc = &self.tab.doc;
@@ -355,6 +361,9 @@ impl App {
     }
 
     fn command_target_hint(&self, target: &Target) -> String {
+        if self.active_is_studio3d() {
+            return "3D Studio commands".into();
+        }
         if self.selected_model_view().is_some() {
             return "Acts on the selected 3D view".into();
         }
@@ -376,6 +385,9 @@ impl App {
 
     /// Why a command cannot run now; the palette shows it greyed with this.
     pub(super) fn command_unavailable(&self, command: &Command) -> Option<&'static str> {
+        if self.commands.studio != self.active_is_studio3d() {
+            return Some("The active workspace changed. Reopen search.");
+        }
         if self.selected_model_view().is_some()
             && command.need == Need::Selection
             && !matches!(&command.run, Run::Send(messages) if messages.iter().all(|message| matches!(message,
@@ -431,6 +443,13 @@ impl App {
             Need::Nothing => None,
             Need::Blocked(reason) => Some(reason),
             Need::Selection => selection_unavailable(),
+            Need::StudioSource if !self.can_open_model_in_studio() => {
+                Some("Finish the current edit or calculation first")
+            }
+            Need::StudioSource => self
+                .selected_model()
+                .is_none()
+                .then_some("Select one molecule or model first"),
             Need::LastingLayout => {
                 (self.alignment_count() < 2).then_some("Select at least two objects")
             }
@@ -637,18 +656,25 @@ impl App {
                 let next = (at + step).rem_euclid(FILTERS.len() as isize) as usize;
                 return self.palette_filter(FILTERS.get(next).copied().flatten());
             }
-            Action::Open => {
+            Action::Open | Action::StudioChoices => {
                 self.help_open = false;
                 self.palette = None;
                 self.context_menu = None;
-                let items = catalog::build(self);
+                let (items, hidden_names) = catalog::for_palette(self);
+                let studio = self.active_is_studio3d();
                 let state = &mut self.commands;
                 state.open = true;
-                state.query.clear();
+                state.studio = studio;
+                state.query = if matches!(action, Action::StudioChoices) {
+                    "studio".into()
+                } else {
+                    String::new()
+                };
                 state.filter = None;
                 state.viewport_height = 0.;
                 state.catalog = items.len();
                 state.items = items;
+                state.hidden_names = hidden_names;
                 self.rank_commands();
                 return iced::widget::operation::focus(SEARCH);
             }
@@ -711,6 +737,27 @@ impl App {
 
     /// Rank the catalog for the query, favoring commands for the target.
     pub(super) fn rank_commands(&mut self) {
+        let typed = self.commands.query().to_owned();
+        let extra = catalog::parameterised(self, &typed);
+        let hidden_tilt = !self.show_tilt() && extra.as_ref().is_some_and(Command::is_tilt);
+        let state = &mut self.commands;
+        state.hidden_query = hidden_tilt
+            || state.hidden_names.iter().any(|name| {
+                let mut words = typed.trim_end_matches(['.', '…']).split_whitespace();
+                name.trim_end_matches('…').split_whitespace().all(|word| {
+                    words
+                        .next()
+                        .is_some_and(|typed| word.eq_ignore_ascii_case(typed))
+                }) && words.next().is_none()
+            });
+        if state.hidden_query {
+            // No selected row for Enter, including after a filter change.
+            state.items.truncate(state.catalog);
+            state.start_here = 0;
+            state.hits.clear();
+            state.set_filter(state.filter);
+            return;
+        }
         let target = self.command_target();
         let boost = |category: Category| match category {
             Category::Bond if !target.bonds.is_empty() => 30,
@@ -719,7 +766,6 @@ impl App {
             Category::Insert | Category::Tool if target.atoms.is_empty() => 10,
             _ => 0,
         };
-        let typed = self.commands.query().to_owned();
         let prefer_selection = !typed.is_empty() && !self.tab.selected.is_empty();
         let use_outcome_titles = super::xtb::available()
             && prefer_selection
@@ -733,7 +779,6 @@ impl App {
                 .or_insert_with(|| self.need_unavailable(need, &target))
                 .is_some()
         };
-        let extra = catalog::parameterised(self, &typed);
         // A blocked scale or flip keeps its explanation first, followed by the
         // explicit display switch. Only one whole model can use that switch.
         let display_recovery = extra
@@ -762,6 +807,13 @@ impl App {
         // key matches, then the rest. With no recent commands yet, Start here
         // takes their place.
         let lead: Vec<&str> = match state.recent.as_slice() {
+            [] if state.studio => vec![
+                "Import structure…",
+                "Build",
+                "Measure",
+                "Compute",
+                "Save structure",
+            ],
             [] => START_HERE.to_vec(),
             recent => recent.iter().map(String::as_str).collect(),
         };
@@ -906,7 +958,7 @@ impl App {
         if let Some(command) = extra {
             rows.push((true, command));
         }
-        if !typed.is_empty() && best < STRONG && named {
+        if !state.studio && !typed.is_empty() && best < STRONG && named {
             if reshiki::chemistry::smiles::parse(&typed).is_ok() {
                 rows.push((
                     false,
@@ -1090,6 +1142,9 @@ impl App {
                 self.imports.set_text(&smiles);
                 self.update(Message::InsertInput)
             }
+            Run::SaveAs(name) if self.active_is_studio3d() => {
+                self.save_studio3d_document(true, Some(name))
+            }
             Run::SaveAs(name) => self.save_drawing_named(name),
             Run::OpenNamed(name) => self.open_drawing_named(name),
             Run::SaveAndClose => {
@@ -1232,7 +1287,12 @@ impl App {
         } else {
             &self.commands.query
         };
-        let keys = search::rank(super::help::entries(), query, self.help_contextual()).len();
+        let keys = search::rank(
+            super::help::workspace_entries(self.commands.studio),
+            query,
+            self.help_contextual(),
+        )
+        .len();
         let active = if self.help_open {
             Some(Category::Keys)
         } else {
@@ -1292,11 +1352,11 @@ impl App {
             .align_y(Alignment::Center),
             search,
             chips,
-            self.help_open.then(
-                || text("Single letters work when Keyboard drawing (F8) is off.")
-                    .size(12)
-                    .style(muted_text)
-            ),
+            (self.help_open && !self.active_is_studio3d()).then(|| text(
+                "Single letters work when Keyboard drawing (F8) is off."
+            )
+            .size(12)
+            .style(muted_text)),
             list,
             container(detail)
                 .id("command-palette-detail")
@@ -1313,18 +1373,18 @@ impl App {
                 )
                 .on_press(Message::Updates(super::updates::Action::Show(true)))
                 .style(control(false)),
-                reshiki::accessibility::button(
+                (!self.active_is_studio3d()).then(|| reshiki::accessibility::button(
                     "help-examples",
                     "Open shortcut examples",
                     text("Examples").size(12)
                 )
                 .on_press(Message::OpenShortcutExamples)
-                .style(control(false)),
+                .style(control(false))),
             ]
             .extend(
                 super::shortcut_examples::ScanExample::ALL
                     .into_iter()
-                    .filter(|_| super::xtb::available())
+                    .filter(|_| !self.active_is_studio3d() && super::xtb::available())
                     .map(|example| {
                         reshiki::accessibility::button(
                             example.id(),
@@ -1383,12 +1443,17 @@ impl App {
                     .map(|reason| format!(", unavailable: {reason}"))
                     .unwrap_or_default()
             ),
+            None if state.hidden_query => HIDDEN_COMMAND.into(),
             None => "Run a command; no results".into(),
         };
         let search = reshiki::accessibility::text_input(
             SEARCH,
             format!("{name}; {}", self.command_target_hint(&target)),
-            "Commands, structures, names",
+            if state.studio {
+                "Search 3D Studio commands"
+            } else {
+                "Commands, structures, names"
+            },
             &state.query,
         )
         .style(crate::appearance::input_style)
@@ -1442,13 +1507,19 @@ impl App {
         }
         if state.results.is_empty() {
             list = list.push(
-                text("No command matches. Try benzene, wedge, nmr or save.")
-                    .size(12)
-                    .style(muted_text),
+                text(if state.hidden_query {
+                    HIDDEN_COMMAND
+                } else if state.studio {
+                    "No command matches. Try measure, fit or save."
+                } else {
+                    "No command matches. Try benzene, wedge, nmr or save."
+                })
+                .size(12)
+                .style(muted_text),
             );
         }
         let entry = current.and_then(|command| {
-            super::help::entries()
+            super::help::workspace_entries(self.commands.studio)
                 .iter()
                 .find(|entry| entry.name.eq_ignore_ascii_case(&command.name))
         });

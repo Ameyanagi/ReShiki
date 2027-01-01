@@ -1,6 +1,6 @@
 # 3D optimization and keyboard drawing
 
-Open **3D model ▾** above the canvas. **Force-field 3D model (MMFF94s)…** (**Cmd/Ctrl+Shift+D**) generates a conformer and lets you adjust its projection before applying it. Builds without xTB call this **3D optimize…**. For [calculations](https://reshiki.com/guide/calculations/), choose **Optimize with GFN2-xTB**, **Opt + freq** or **Calculation settings…**.
+Open **3D model ▾** above the canvas. **Force-field 3D projection (MMFF94s)…** (**Cmd/Ctrl+Shift+D**) generates a conformer and lets you adjust its projection before applying it. Builds without xTB call this **Optimize 3D projection…**. For [calculations](https://reshiki.com/guide/calculations/), choose **Optimize with GFN2-xTB**, **Opt + freq** or **Calculation settings…**.
 
 Select and Lasso combine mouse and keyboard
 drawing by default: a visible hotspot is the target for contextual letters,

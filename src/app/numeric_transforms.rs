@@ -801,13 +801,12 @@ impl App {
         .spacing(8);
         let pending = state.to_apply(&self.tab.doc, &self.tab.selected);
         let edited = selected && !pending.is_empty();
-        let hidden_tilt = !state.more
-            && pending
-                .iter()
-                .any(|f| matches!(f, Field::TiltX | Field::TiltY));
+        let tilt_edited = pending
+            .iter()
+            .any(|f| matches!(f, Field::TiltX | Field::TiltY));
         let more = crate::app::workspace::disclosure(
             "transform-more",
-            if hidden_tilt {
+            if !state.more && tilt_edited {
                 "More · edited"
             } else {
                 "More"
@@ -835,7 +834,11 @@ impl App {
             },
             tooltip::Position::Top,
         );
-        body = if state.more {
+        // A tilt typed before the mode changed is still part of Apply.
+        // Leave its fields reachable until that draft is resolved.
+        body = if !self.show_tilt() && !tilt_edited {
+            body.push(container(apply).align_right(Length::Fill))
+        } else if state.more {
             body.push(more)
                 .push(pair(Field::TiltX, label(Field::TiltY).into(), Field::TiltY))
                 .push(container(apply).align_right(Length::Fill))

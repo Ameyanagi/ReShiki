@@ -21,6 +21,7 @@ __pycache__/
 /website/public/doc-images/
 
 /website/public/examples/shortcut-examples.rsk
+/website/public/examples/polymers/
 /website/src/content/docs/guide/shortcuts.md
 /website/src/content/docs/guide/assistant-setup.md
 /.claude/worktrees/

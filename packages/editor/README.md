@@ -55,7 +55,7 @@ const editor = await mount(document.getElementById("editor"), {
   onChange: () => console.log("edited"),
 });
 await editor.load(molfile, "mol"); // replaces the drawing in front
-const mol = await editor.save("mol"); // rsk, mol, smiles, inchi, cdxml, cdx, rxn, rsmi
+const mol = await editor.save("mol"); // rsk, mol, smiles, smarts, inchi, cdxml, cdx, rxn, rsmi
 const svg = await editor.exportImage("svg"); // svg (text), png or pdf (bytes)
 const stop = editor.onChange(() => {}); // returns a function that stops it
 editor.destroy();

@@ -10,9 +10,8 @@ type Cached<K, V> = RefCell<Option<(K, V)>>;
 
 #[derive(Default)]
 pub(in super::super) struct ViewCache {
-    analysis: Cached<u64, Arc<Analysis>>,
+    analysis: Cached<(u64, Option<u64>), Arc<Analysis>>,
     atom: Cached<(u64, usize, Option<FragmentKind>), Arc<AtomAnalysis>>,
-    frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
 }
 
@@ -41,6 +40,7 @@ pub(super) struct AtomAnalysis {
     pub coordination: Option<String>,
     pub stereocenter: bool,
     pub attachment_error: Option<&'static str>,
+    pub replaces_methyl: bool,
 }
 
 impl Studio {
@@ -61,13 +61,23 @@ impl Studio {
                 coordination: s.atom_coordination_summary(index),
                 stereocenter: s.is_tetrahedral_stereocenter(index),
                 attachment_error: kind.and_then(|k| s.fragment_attachment_error(index, k)),
+                replaces_methyl: kind.is_some_and(|k| s.methyl_replacement(index, k).is_some()),
             })
         })
     }
 
     pub(super) fn analysis(&self) -> Arc<Analysis> {
-        let (id, s) = self.analysis_source();
-        cached(&self.view_cache.analysis, id, || {
+        let (id, source) = self.analysis_source();
+        // The MD preview changes several times per second. Defer topology and
+        // symmetry analysis until a retained trajectory frame is inspected.
+        let preview =
+            (self.live_md().is_none() && self.previewing()).then_some(self.compute_result_rev);
+        cached(&self.view_cache.analysis, (id, preview), || {
+            let s = if preview.is_some() {
+                self.equilibrium_structure()
+            } else {
+                source
+            };
             Arc::new(Analysis {
                 polyhedra: s.coordination_polyhedra().into(),
                 clashes: s.steric_clashes().into(),
@@ -78,24 +88,6 @@ impl Studio {
                 has_hydrogens: s.atoms.iter().any(|a| a.element == "H"),
                 has_isotopes: s.atoms.iter().any(|a| a.isotope.is_some()),
             })
-        })
-    }
-
-    pub(super) fn frame_polyhedra(
-        &self,
-        frame: usize,
-        structure: &Structure,
-        coords: &[[f64; 3]],
-        cell: Option<Lattice>,
-    ) -> Arc<[Polyhedron]> {
-        let key = (self.geometry_state_id, self.compute_result_rev, frame);
-        cached(&self.view_cache.frame, key, || {
-            let mut preview = structure.clone();
-            for (atom, &xyz) in preview.atoms.iter_mut().zip(coords) {
-                atom.xyz = xyz;
-            }
-            preview.cell = cell.or(preview.cell);
-            preview.coordination_polyhedra().into()
         })
     }
 
@@ -148,7 +140,7 @@ mod tests {
         assert!(Arc::ptr_eq(&atom, &studio.atom_analysis(0)));
         let viewport = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
         assert!(viewport.polyhedra.is_empty() && viewport.clashes.is_empty());
-        gesture(&mut studio, ViewportEvent::EndAtomDrag);
+        gesture(&mut studio, ViewportEvent::EndAtomDrag(None));
         assert!(!Arc::ptr_eq(&original, &studio.analysis()));
         let updated = studio.atom_analysis(0);
         assert!(!Arc::ptr_eq(&atom, &updated));

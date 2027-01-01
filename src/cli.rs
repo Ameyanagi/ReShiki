@@ -55,8 +55,9 @@ mod read_output;
 mod reference;
 mod render;
 mod render_orbital;
+mod simulate;
 mod skill;
-#[cfg(any(feature = "xtb", test))]
+#[cfg(any(feature = "xtb", feature = "mlip", test))]
 mod ts;
 #[cfg(feature = "xtb")]
 mod ts_rsk;
@@ -177,6 +178,7 @@ async fn run_command(
         Command::Skill(skill) => skill::run(skill, out),
         Command::Info => info(out, err).await,
         Command::Version => version(out).map_err(CliError::Stdout),
+        Command::Simulate(command) => simulate::run(command, out, err),
         Command::Calc(command) => {
             #[cfg(feature = "xtb")]
             {
@@ -202,17 +204,20 @@ async fn run_command(
             }
         }
         Command::Ts(command) => {
-            #[cfg(feature = "xtb")]
+            #[cfg(any(feature = "xtb", feature = "mlip"))]
             {
                 match ts::run(command, out, err) {
                     Ok(verified) => return Ok(if verified { SUCCESS } else { FAILURE }),
                     Err(error) => Err(error),
                 }
             }
-            #[cfg(not(feature = "xtb"))]
+            #[cfg(not(any(feature = "xtb", feature = "mlip")))]
             {
                 let _ = command;
-                let _ = writeln!(err, "reshiki: xTB is not included in this build");
+                let _ = writeln!(
+                    err,
+                    "reshiki: TS calculations are not included in this build"
+                );
                 return Ok(FAILURE);
             }
         }

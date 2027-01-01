@@ -49,6 +49,9 @@ impl RememberedLabel {
             });
         }
         let atom = doc.atom(id)?;
+        if atom.smarts.is_some() {
+            return None;
+        }
         Some(Self {
             text: atom_text::entry(atom),
             mode: if atom.display.variable.is_some() && !doc.generic.owns_label(id) {
@@ -70,6 +73,7 @@ pub struct State {
     editor: text_editor::Content,
     format: TextFormat,
     mode: Mode,
+    query: bool,
     label_edited: bool,
     scripts_edited: bool,
     manual_scripts: bool,
@@ -83,7 +87,7 @@ pub struct State {
 }
 impl State {
     fn scripts_enabled(&self) -> bool {
-        self.members.is_none() && self.mode != Mode::Group
+        !self.query && self.members.is_none() && self.mode != Mode::Group
     }
 
     fn scripts(&self) -> Vec<ScriptRun> {
@@ -380,6 +384,7 @@ impl App {
                         Mode::Auto
                     },
                     error: None,
+                    query: atom.smarts.is_some(),
                     label_edited: false,
                     scripts_edited: false,
                     manual_scripts: group.is_none() && !atom.display.label_scripts.is_empty(),
@@ -400,6 +405,7 @@ impl App {
                 let task = self.atom_text_action(Action::Begin(Some(id)));
                 if let Some(label) = self.last_label.clone()
                     && let Some(state) = &mut self.tab.atom_text
+                    && !state.query
                     && state.id == id
                     && state.members.is_none()
                     && RememberedLabel::committed(&self.tab.doc, id).as_ref() != Some(&label)
@@ -472,6 +478,7 @@ impl App {
                                 editor: text_editor::Content::new(),
                                 format: TextFormat::default(),
                                 mode: Mode::Group,
+                                query: false,
                                 label_edited: true,
                                 scripts_edited: false,
                                 manual_scripts: false,
@@ -613,7 +620,11 @@ impl App {
             .size(18)
             .padding(10)
             .wrapping(iced::widget::text::Wrapping::None)
-            .placeholder("N, NH3, C2H5, Boc, Cp*, M…")
+            .placeholder(if state.query {
+                "[#6;R]"
+            } else {
+                "N, NH3, C2H5, Boc, Cp*, M…"
+            })
             .on_action(|action| Message::AtomText(Action::Editor(action)))
             .key_binding(key_binding)
             // The label's fonts, in the field's own text color for both themes.
@@ -640,7 +651,11 @@ impl App {
             .style(crate::appearance::editor_style);
         let editor = reshiki::accessibility::editor(
             "atom-text",
-            "Atom or group label",
+            if state.query {
+                "SMARTS atom predicate"
+            } else {
+                "Atom or group label"
+            },
             state.input.clone(),
             editor,
             |value| Message::AtomText(Action::Input(value)),
@@ -671,7 +686,9 @@ impl App {
             )
         };
         let mut content = column![
-            text(if state.members.is_some() {
+            text(if state.query {
+                "Edit SMARTS atom"
+            } else if state.members.is_some() {
                 "Abbreviate selection"
             } else {
                 "Edit atom label"
@@ -688,89 +705,94 @@ impl App {
                 editor,
             ]
             .spacing(3),
-            row![
-                script_control(
-                    "atom-text-subscript",
-                    "Subscript",
-                    "X₂",
-                    "-",
-                    Script::Subscript
-                ),
-                script_control(
-                    "atom-text-superscript",
-                    "Superscript",
-                    "X²",
-                    "+",
-                    Script::Superscript
-                ),
-                script_control(
-                    "atom-text-plain",
-                    "Plain text",
-                    "Plain",
-                    "T",
-                    Script::Normal
-                ),
-            ]
-            .spacing(6),
         ]
         .spacing(12);
-        if state.manual_scripts && state.scripts_enabled() {
-            let mut preview = reshiki::document::Document {
-                drawing_style: self.tab.doc.drawing_style.clone(),
-                canvas_theme: self.tab.doc.canvas_theme,
-                color_theme: self.tab.doc.color_theme,
-                ..Default::default()
-            };
-            let id = preview.add_atom("*", reshiki::document::Point::default());
-            if let Some(atom) = preview.atom_mut(id) {
-                atom.display.variable = Some(state.input.clone());
-                atom.display.label_scripts = state.scripts();
-                // Enlarged so small raised and lowered characters stay legible.
-                let mut style = state.format.style.clone();
-                style.size_pt = style.size_pt.max(PREVIEW_SIZE_PT);
-                atom.text_style = Some(style);
-            }
+        if state.query {
+            content = content.push(text("Enter one SMARTS atom. For example, [#6;R] matches a ring carbon and [#6;!R] a non-ring carbon.").size(12).style(muted_text));
+        } else {
             content = content.push(
-                column![
-                    text("Appearance").size(10).style(muted_text),
-                    canvas(crate::canvas::OwnedDrawingPreview(preview))
-                        .width(Length::Fill)
-                        .height(52),
+                row![
+                    script_control(
+                        "atom-text-subscript",
+                        "Subscript",
+                        "X₂",
+                        "-",
+                        Script::Subscript
+                    ),
+                    script_control(
+                        "atom-text-superscript",
+                        "Superscript",
+                        "X²",
+                        "+",
+                        Script::Superscript
+                    ),
+                    script_control(
+                        "atom-text-plain",
+                        "Plain text",
+                        "Plain",
+                        "T",
+                        Script::Normal
+                    ),
                 ]
-                .spacing(3),
+                .spacing(6),
             );
-        }
-        let choice = |name, id, list: Element<'a, Message>| {
-            container(column![text(name).size(10).style(muted_text), list].spacing(3))
-                .id(id)
-                .width(Length::Fill)
-                .into()
-        };
-        let mut choices: Vec<Element<'a, Message>> = vec![];
-        if state.members.is_none() {
+            if state.manual_scripts && state.scripts_enabled() {
+                let mut preview = reshiki::document::Document {
+                    drawing_style: self.tab.doc.drawing_style.clone(),
+                    canvas_theme: self.tab.doc.canvas_theme,
+                    color_theme: self.tab.doc.color_theme,
+                    ..Default::default()
+                };
+                let id = preview.add_atom("*", reshiki::document::Point::default());
+                if let Some(atom) = preview.atom_mut(id) {
+                    atom.display.variable = Some(state.input.clone());
+                    atom.display.label_scripts = state.scripts();
+                    // Enlarged so small raised and lowered characters stay legible.
+                    let mut style = state.format.style.clone();
+                    style.size_pt = style.size_pt.max(PREVIEW_SIZE_PT);
+                    atom.text_style = Some(style);
+                }
+                content = content.push(
+                    column![
+                        text("Appearance").size(10).style(muted_text),
+                        canvas(crate::canvas::OwnedDrawingPreview(preview))
+                            .width(Length::Fill)
+                            .height(52),
+                    ]
+                    .spacing(3),
+                );
+            }
+            let choice = |name, id, list: Element<'a, Message>| {
+                container(column![text(name).size(10).style(muted_text), list].spacing(3))
+                    .id(id)
+                    .width(Length::Fill)
+                    .into()
+            };
+            let mut choices: Vec<Element<'a, Message>> = vec![];
+            if state.members.is_none() {
+                choices.push(choice(
+                    "Label type",
+                    "atom-text-mode",
+                    crate::appearance::pick_list(
+                        [Mode::Auto, Mode::Text, Mode::Group],
+                        Some(state.mode),
+                        |mode| Message::AtomText(Action::Mode(mode)),
+                    )
+                    .width(Length::Fill)
+                    .into(),
+                ));
+            }
             choices.push(choice(
-                "Label type",
-                "atom-text-mode",
-                crate::appearance::pick_list(
-                    [Mode::Auto, Mode::Text, Mode::Group],
-                    Some(state.mode),
-                    |mode| Message::AtomText(Action::Mode(mode)),
-                )
+                "Alignment",
+                "atom-text-alignment",
+                crate::appearance::pick_list(LabelAlignment::ALL, Some(state.alignment), |value| {
+                    Message::AtomText(Action::Align(value))
+                })
                 .width(Length::Fill)
                 .into(),
             ));
-        }
-        choices.push(choice(
-            "Alignment",
-            "atom-text-alignment",
-            crate::appearance::pick_list(LabelAlignment::ALL, Some(state.alignment), |value| {
-                Message::AtomText(Action::Align(value))
-            })
-            .width(Length::Fill)
-            .into(),
-        ));
-        content = content.push(iced::widget::Column::with_children(choices).spacing(10));
-        content = content.push(text(if state.members.is_some() {
+            content = content.push(iced::widget::Column::with_children(choices).spacing(10));
+            content = content.push(text(if state.members.is_some() {
                 "The selected atoms define this group. Its formula and bonds are retained; expand it to edit the structure."
             } else if state.mode != Mode::Text
                 && atom_text::wrong_side(&self.tab.doc, state.id, &state.input)
@@ -779,27 +801,28 @@ impl App {
             } else { atom_text::description(&state.input, &state.scripts(), state.mode) })
                 .size(12)
                 .style(muted_text));
-        if state.members.is_none() {
-            let suggestions = atom_text::suggestions(&state.input, state.mode);
-            if !suggestions.is_empty() {
-                let buttons = suggestions.into_iter().map(|label| {
-                    reshiki::accessibility::button(
-                        format!("atom-text-suggest-{label}"),
-                        format!("Use {label} as a chemical abbreviation"),
-                        text(format!("Use {label}")).size(12),
-                    )
-                    .on_press(Message::AtomText(Action::Suggest(label)))
-                    .style(control(false))
-                    .padding([5, 9])
-                    .into()
-                });
-                content = content.push(
-                    column![
-                        text("Did you mean…").size(12),
-                        iced::widget::Column::with_children(buttons).spacing(4)
-                    ]
-                    .spacing(4),
-                );
+            if state.members.is_none() {
+                let suggestions = atom_text::suggestions(&state.input, state.mode);
+                if !suggestions.is_empty() {
+                    let buttons = suggestions.into_iter().map(|label| {
+                        reshiki::accessibility::button(
+                            format!("atom-text-suggest-{label}"),
+                            format!("Use {label} as a chemical abbreviation"),
+                            text(format!("Use {label}")).size(12),
+                        )
+                        .on_press(Message::AtomText(Action::Suggest(label)))
+                        .style(control(false))
+                        .padding([5, 9])
+                        .into()
+                    });
+                    content = content.push(
+                        column![
+                            text("Did you mean…").size(12),
+                            iced::widget::Column::with_children(buttons).spacing(4)
+                        ]
+                        .spacing(4),
+                    );
+                }
             }
         }
         if state.mode != Mode::Text

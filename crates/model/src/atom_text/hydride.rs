@@ -184,6 +184,9 @@ fn charged_element(input: &str) -> Result<Option<Hydride>, String> {
 }
 
 pub fn entry(atom: &crate::document::Atom) -> String {
+    if let Some(token) = &atom.smarts {
+        return token.clone();
+    }
     let element = if atom.isotope == 0 || atom.element == "*" {
         atom.element.clone()
     } else {

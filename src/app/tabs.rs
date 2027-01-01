@@ -158,6 +158,23 @@ fn elide(name: &str, width: f32) -> String {
 }
 
 impl App {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn open_file_paths(&self) -> Vec<(TabId, PathBuf)> {
+        self.strip()
+            .filter_map(|tab| tab.display_path().map(|path| (tab.id, path.to_owned())))
+            .collect()
+    }
+
+    pub(super) fn save_conflict(&mut self, owner: TabId) {
+        let name = self
+            .strip()
+            .find(|tab| tab.id == owner)
+            .map(DocumentTab::name);
+        if let Some(name) = name {
+            self.prompt = Some(super::prompt::Prompt::SaveConflict { owner, name });
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(super) fn browser_file_handles(&self) -> Vec<(TabId, wasm_bindgen::JsValue)> {
         self.strip()
@@ -401,6 +418,7 @@ impl App {
         self.sync_drawing_panel_context();
         self.sync_drawing_style_unit();
         self.show_repeat_label_offset();
+        self.sync_drawing_focus();
         if self.nmr_enter_tab() {
             return;
         }
@@ -712,7 +730,7 @@ impl App {
             .filter(|_| !cfg!(target_arch = "wasm32"))
             .and_then(|path| {
                 self.strip()
-                    .position(|tab| tab.path.as_deref().is_some_and(|p| same_file(p, path)))
+                    .position(|tab| tab.display_path().is_some_and(|p| same_file(p, path)))
             });
         if let Some(index) = open {
             self.select_tab(index);

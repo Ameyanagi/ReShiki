@@ -577,6 +577,109 @@ const NAME: CommandSpec = CommandSpec {
     body: name_help,
 };
 
+const SIMULATE: CommandSpec = CommandSpec {
+    name: "simulate",
+    summary: "Run molecular or periodic simulations with an ML potential, Polymer FF or xTB",
+    usage: "reshiki --cli simulate FILE.xyz --model MODEL
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
+    [--steps N] [--convergence normal|tight]
+    [--temperature K|--temperature-schedule STEP:K,...]
+    [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]",
+    options: &[
+        OptionSpec {
+            flag: "--model",
+            value: Some("MODEL"),
+            help: "orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, polymer-ff or, with xTB, gfn2, gfnff or gxtb.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--task",
+            value: Some("TASK"),
+            help: "Choose energy (default), gradient, optimize, cell-optimize, frequencies or md.",
+            default: Some(|| json!("energy")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--device",
+            value: Some("DEVICE"),
+            help: "Use auto (default), cpu or gpu. GPU requires an ML potential.",
+            default: Some(|| json!("auto")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--threads",
+            value: Some("N"),
+            help: "CPU threads from 1 to 64. Defaults to the available count up to 8.",
+            ..QC_OPTION
+        },
+        CHARGE_OPTION,
+        OptionSpec {
+            help: "Unpaired electrons. Defaults to the lowest spin for the electron count.",
+            ..UHF_OPTION
+        },
+        OptionSpec {
+            flag: "--steps",
+            value: Some("N"),
+            help: "Maximum optimization steps (default 300) or MD steps (default 100).",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--convergence",
+            value: Some("LEVEL"),
+            help: "With --task optimize, use normal (default) or tight convergence.",
+            default: Some(|| json!("normal")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--temperature",
+            value: Some("K"),
+            help: "MD target temperature in kelvin (default 300).",
+            default: Some(|| json!(300)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--temperature-schedule",
+            value: Some("STEP:K,..."),
+            help: "Linear MD ramps and holds, e.g. 0:300,200:500,400:500,600:300. Replaces --temperature. The last step sets --steps.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--timestep-fs",
+            value: Some("FS"),
+            help: "MD time step in femtoseconds (default 0.5 for polymer-ff, 1 otherwise).",
+            default: Some(|| json!(1)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--save-every",
+            value: Some("N"),
+            help: "Keep every Nth MD step plus both endpoints. Defaults to the smallest interval that fits Studio.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--seed",
+            value: Some("N"),
+            help: "Unsigned 64-bit MD random seed (default 42).",
+            default: Some(|| json!(42)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--out",
+            value: Some("PATH"),
+            help: "Write retained frames as extended XYZ to a new file. Existing files are preserved.",
+            ..QC_OPTION
+        },
+    ],
+    tools: &[],
+    operand: Some(Operand {
+        name: "FILE.xyz",
+        help: "Read the first XYZ or extended XYZ frame in angstroms.",
+        sets: None,
+    }),
+    body: simulate_help,
+};
+
 const CALCULATE: CommandSpec = CommandSpec {
     name: "calculate",
     summary: "Print a compact xTB calculation summary as one JSON line",
@@ -925,9 +1028,9 @@ const fn ts_option(
 
 const TS: CommandSpec = CommandSpec {
     name: "ts",
-    summary: "Search for or refine a transition state with xTB",
+    summary: "Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB",
     usage: "reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
-    [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
+    [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
     [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]",
@@ -937,9 +1040,10 @@ const TS: CommandSpec = CommandSpec {
             ..ts_option(
                 "--method",
                 Some("METHOD"),
-                "Use GFN2-xTB (default) or g-xTB for the entire search and verification.",
+                "Use GFN2-xTB (default), g-xTB or OrbMol-v2 FP32 for the entire search and verification.",
             )
         },
+        ts_option("--device", Some("DEVICE"), "OrbMol-v2 only. Select auto (default), cpu or gpu."),
         ts_option(
             "--refine",
             Some("gxtb"),
@@ -1008,7 +1112,7 @@ const TS: CommandSpec = CommandSpec {
         ts_option(
             "--workers",
             Some("N"),
-            "Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).",
+            "Use 1 to 8 workers. OrbMol-v2 defaults to 1 model copy. xTB defaults to at most 4, available CPUs and interior images.",
         ),
         ts_option(
             "--remap-hydrogens",
@@ -1252,6 +1356,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     READ_OUTPUT,
     EXPORT_INPUT,
     NAME,
+    SIMULATE,
     CALC,
     TS,
     PATH_ORBITALS,
@@ -1276,6 +1381,10 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     READ_OUTPUT,
     EXPORT_INPUT,
     NAME,
+    #[cfg(feature = "mlip")]
+    SIMULATE,
+    #[cfg(feature = "mlip")]
+    TS,
     PIECES,
     INFO,
     TOOLS,
@@ -1608,6 +1717,25 @@ fn analyze_help() -> String {
     format!("Usage: {}\n\n{ANALYZE_HELP}", ANALYZE.usage)
 }
 
+fn simulate_help() -> String {
+    format!(
+        "Usage: {}\n\nRead the first .xyz or .extxyz frame in angstroms. Periodic models include
+orb-v3-conservative-20-omat, mace-mp-0b3 (Apple Silicon Metal) and polymer-ff
+(experimental CPU model for explicit-H PE, iPP and PET). The last two require
+a Lattice and support energy, gradient and md. Omit --threads for these models.
+Use Orb-v3 for fixed-cell relaxation with optimize or
+cell-optimize to relax the atoms and cell. Frequencies use the input molecular
+geometry. Langevin MD uses friction 0.01 per fs.
+
+Print one JSON line including the backend, energy in eV, steps and frame count.
+Gradient results include forces in eV/angstrom. Check converged after relaxation.
+
+{}",
+        SIMULATE.usage,
+        option_help(&SIMULATE, 20)
+    )
+}
+
 fn calc_help() -> String {
     let mut text = format!("Usage: {}\n\n", CALC.usage);
     text.push_str(&option_help(&CALC, 28));
@@ -1630,6 +1758,8 @@ phase or, with --alpb, in implicit solvent. The app's solvents are\n\
 {}.\n\
 g-xTB adds the GFN2-xTB solvation energy, as in the app.\n\
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.\n\
+For --method orbmol-v2 install the full FP32 weights. Requires mlip or xtb.\n\
+OrbMol uses no solvent or SCF settings and does not produce orbital data.\n\
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.\n\
 Each structure must have 2 to {} atoms. With two files, atom order\n\
 defines the map. --remap-hydrogens requires two files and keeps heavy atoms\n\
@@ -1645,7 +1775,8 @@ checks, and IRC branches whose relaxed ends match both endpoints. Progress\n\
 and the hydrogen mapping review go to stderr.\n\n\
 Examples:\n  \
 reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results\n  \
-reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json\n  \
+reshiki --cli ts --reactant hcn.xyz --form 1-3 --break 1-2 --json ts.json\n  \
+reshiki --cli ts --method orbmol-v2 --reactant hcn.xyz --product hnc.xyz\n  \
 reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz\n  \
 reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1\n  \
 reshiki --cli ts --refine gxtb --from results --out-dir refined\n",
@@ -1655,7 +1786,7 @@ reshiki --cli ts --refine gxtb --from results --out-dir refined\n",
         option_help(&TS, 28),
     );
     text.push_str(&format!(
-        "\nDrawing mode\n\nUsage: {}\n\n\
+        "\nDrawing mode (requires xTB)\n\nUsage: {}\n\n\
 Run one arrow as the desktop Calculate card does. The drawing's saved method\n\
 and solvent are used, with GFN2-xTB in the gas phase as the initial level.\n\
 Resting-state schemes require the desktop app. Warnings go to stderr.\n\n\

@@ -1540,3 +1540,146 @@ fn generation_refuses_only_the_shapes_uff_gets_wrong() {
         assert!(solve(&request).is_ok(), "{name}");
     }
 }
+
+#[test]
+fn borazine_alternating_double_bonds_falls_back_to_uff_with_type_fallback() {
+    let request = molecule(
+        &[5, 7, 5, 7, 5, 7],
+        &[
+            (0, 1, 2),
+            (1, 2, 1),
+            (2, 3, 2),
+            (3, 4, 1),
+            (4, 5, 2),
+            (5, 0, 1),
+        ],
+        ForceField::MMFF94s,
+    );
+    assert!(!request.relaxed);
+
+    let generated = solve(&request).unwrap();
+    assert_eq!(generated.field, ForceField::UFF);
+    assert_eq!(generated.original_count, 6);
+    assert_eq!(generated.coordinates.len(), 6);
+    assert!(generated.hydrogen_parents.is_empty());
+    assert!(generated.energy.is_finite());
+    assert!(generated.energy <= generated.initial_energy + 1e-6);
+    for bond in &request.bonds {
+        let length = distance(&generated.coordinates, bond.a, bond.b);
+        assert!((1.2..=1.7).contains(&length), "{bond:?}: {length} A");
+    }
+    assert!(
+        generated
+            .approximations
+            .iter()
+            .any(|note| note == "UFF used: MMFF94s parameters are unavailable for this molecule"),
+        "{:?}",
+        generated.approximations
+    );
+    assert!(
+        generated
+            .approximations
+            .iter()
+            .any(|note| note == "UFF type B_2 (trigonal planar) for B"),
+        "{:?}",
+        generated.approximations
+    );
+
+    // Direct UFF generation, relaxation, and evaluation also succeed in strict mode.
+    let mut uff_generate = request.clone();
+    uff_generate.field = ForceField::UFF;
+    let direct = solve(&uff_generate).unwrap();
+    assert_eq!(direct.field, ForceField::UFF);
+    assert!(
+        direct
+            .approximations
+            .iter()
+            .any(|note| note == "UFF type B_2 (trigonal planar) for B"),
+        "{:?}",
+        direct.approximations
+    );
+
+    let mut uff_relax = uff_generate.clone();
+    uff_relax.operation = Operation::Relax;
+    uff_relax.coordinates = generated.coordinates.clone();
+    uff_relax.coordinates[0][0] += 0.08;
+    uff_relax.fixed_atoms = vec![0];
+    let relaxed = solve(&uff_relax).unwrap();
+    assert_eq!(relaxed.field, ForceField::UFF);
+    assert_eq!(relaxed.coordinates[0], uff_relax.coordinates[0]);
+    assert!(relaxed.energy <= relaxed.initial_energy + 1e-6);
+
+    let mut uff_eval = uff_generate.clone();
+    uff_eval.operation = Operation::Evaluate;
+    uff_eval.coordinates = relaxed.coordinates.clone();
+    let evaluated = solve(&uff_eval).unwrap();
+    assert_eq!(evaluated.field, ForceField::UFF);
+    assert!(evaluated.energy.is_finite());
+    let gradient = evaluated.gradient.unwrap();
+    assert_eq!(gradient.len(), 6);
+    assert!(gradient.iter().flatten().all(|value| value.is_finite()));
+
+    // MMFF Relax and Evaluate keep refusing rather than silently substituting UFF.
+    for operation in [Operation::Relax, Operation::Evaluate] {
+        let mut mmff = request.clone();
+        mmff.operation = operation;
+        mmff.coordinates = generated.coordinates.clone();
+        assert!(
+            solve(&mmff).unwrap_err().contains("MMFF parameters"),
+            "{operation:?}"
+        );
+    }
+}
+
+#[test]
+fn strict_main_group_uff_type_fallback_handles_selone_arsaalkene_and_sf6() {
+    let selone = molecule(&[6, 34], &[(0, 1, 2)], ForceField::MMFF94s);
+    let arsaalkene = molecule(&[6, 33, 6], &[(0, 1, 2), (1, 2, 1)], ForceField::MMFF94s);
+    let sf6 = molecule(
+        &[16, 9, 9, 9, 9, 9, 9],
+        &[
+            (0, 1, 1),
+            (0, 2, 1),
+            (0, 3, 1),
+            (0, 4, 1),
+            (0, 5, 1),
+            (0, 6, 1),
+        ],
+        ForceField::MMFF94s,
+    );
+    for (name, request, expected_type) in [
+        ("C=Se", &selone, "UFF type Se3+2 (tetrahedral) for Se"),
+        ("C=As-C", &arsaalkene, "UFF type As3+3 (tetrahedral) for As"),
+        ("SF6", &sf6, "UFF type S_3+6 (tetrahedral) for S"),
+    ] {
+        assert!(!request.relaxed);
+        let generated = solve(request).unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(generated.field, ForceField::UFF, "{name}");
+        assert!(generated.energy.is_finite(), "{name}");
+        assert!(
+            generated.energy <= generated.initial_energy + 1e-6,
+            "{name}"
+        );
+        assert!(
+            generated.approximations.iter().any(
+                |note| note == "UFF used: MMFF94s parameters are unavailable for this molecule"
+            ),
+            "{name}: {:?}",
+            generated.approximations
+        );
+        assert!(
+            generated
+                .approximations
+                .iter()
+                .any(|note| note == expected_type),
+            "{name}: {:?}",
+            generated.approximations
+        );
+        let mut eval = request.clone();
+        eval.field = ForceField::UFF;
+        eval.operation = Operation::Evaluate;
+        eval.coordinates = generated.coordinates;
+        let evaluated = solve(&eval).unwrap_or_else(|err| panic!("{name} evaluate: {err}"));
+        assert!(evaluated.energy.is_finite(), "{name}");
+    }
+}

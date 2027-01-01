@@ -122,18 +122,21 @@ reshiki --cli ts --rsk scheme.rsk -o calculated.rsk
 Add `--keep-full` to save the full path for playback when you reopen the drawing.
 
 For XYZ input, list the same atoms in the same order on both sides. The order defines the atom map.
+The [command-line tutorial](/developer/cli-calculations/#find-a-transition-state) gives both
+XYZ files for this example and shows how to verify the saddle and the IRC.
 
 ```sh
 reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
 ```
 
-You can also give one side and the bonds that change. ReShiki numbers atoms from 1 and builds the other side. For HCN with the atoms listed as C, N, H, the hydrogen moves from carbon to nitrogen.
+You can also give one side and the bonds that change. ReShiki numbers atoms from 1 and builds the other side. For HCN with the atoms listed as H, C, N, the hydrogen moves from carbon to nitrogen.
 
 ```sh
-reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
+reshiki --cli ts --reactant hcn.xyz --form 1-3 --break 1-2 --json ts.json
 ```
 
 - Choose `--method gfn2` or `--method gxtb` for 2 to 682 atoms. The default is gas phase. Add `--alpb water` for an implicit solvent with XYZ input. Set `--charge` and `--uhf` (unpaired electrons) when they are not 0.
+- For [an OrbMol search](/developer/cli-calculations/#search-with-orbmol), install the full FP32 weights and choose `--method orbmol-v2`. OrbMol runs in the gas phase without SCF options or path orbitals.
 - `--remap-hydrogens` (with two files) reassigns the product's hydrogens by least motion and lists any hydrogen that moved to another heavy atom.
 - `--images N` sets the number of path images, 5 to 24 (default 15). `--workers N` runs 1 to 8 calculations at once.
 - A GFN2-xTB search accepts `--keep-endpoints` to use your supplied endpoints. Refinement requires relaxed endpoints in the target method.

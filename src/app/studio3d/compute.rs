@@ -45,6 +45,7 @@ pub enum MlipModel {
     OrbMolV2Fp32,
     OrbV3Omat,
     UmaS1p1,
+    MaceMetal,
     MaceMp0b3,
     SevenNetOmpa,
     LocalDemo,
@@ -61,9 +62,11 @@ impl MlipModel {
         Self::CustomStdio,
     ];
 
-    pub(super) const PERIODIC: [Self; 6] = [
+    pub(super) const PERIODIC: &'static [Self] = &[
         Self::OrbV3Omat,
         Self::UmaS1p1,
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        Self::MaceMetal,
         Self::MaceMp0b3,
         Self::SevenNetOmpa,
         Self::LocalDemo,
@@ -72,7 +75,7 @@ impl MlipModel {
 
     pub(super) fn options_for(periodic: bool) -> &'static [Self] {
         if periodic {
-            &Self::PERIODIC
+            Self::PERIODIC
         } else {
             &Self::MOLECULAR
         }
@@ -90,7 +93,7 @@ impl MlipModel {
     }
 
     pub(super) fn is_native_mlip(self) -> bool {
-        self.catalog_id().is_some()
+        self == Self::MaceMetal || self.catalog_id().is_some()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -120,6 +123,7 @@ impl MlipModel {
             Self::OrbMolV2Fp32 => "OrbMol-v2 (FP32 · molecules)",
             Self::OrbV3Omat => "Orb-v3 OMat (native · PBC & crystals)",
             Self::UmaS1p1 => "UMA-S-1p1 (external worker)",
+            Self::MaceMetal => "MACE-MP-0b3 (native Metal)",
             Self::MaceMp0b3 => "MACE-MP-0b3 (external worker)",
             Self::SevenNetOmpa => "SevenNet-MF (external worker)",
             Self::LocalDemo => "Local Preview (Harmonic+LJ)",
@@ -133,6 +137,7 @@ impl MlipModel {
             Self::OrbMolV2Fp32 => "orbmol-v2",
             Self::OrbV3Omat => "orb-v3-conservative-20-omat",
             Self::UmaS1p1 => "uma-s-1p1",
+            Self::MaceMetal => "mace-mp-0b3-metal",
             Self::MaceMp0b3 => "mace-mp-0b3",
             Self::SevenNetOmpa => "sevennet-mf-ompa",
             Self::LocalDemo => "local-preview-lj",
@@ -188,7 +193,7 @@ impl XtbMethod {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComputeTask {
     SinglePoint,
     GeometryOpt,
@@ -266,7 +271,10 @@ pub(super) struct ComputeConfig {
     pub threads: u32,
     pub fmax_input: String,
     pub steps_input: String,
+    pub md_steps_input: Option<String>,
     pub temp_k_input: String,
+    pub md_schedule_input: String,
+    pub md_timestep_input: String,
     pub worker_cmd: String,
     pub worker_status: String,
     pub show_protocol: bool,
@@ -310,7 +318,10 @@ impl Default for ComputeConfig {
             threads: reshiki_xtb_jobs::threads(0),
             fmax_input: "0.05".into(),
             steps_input: "40".into(),
+            md_steps_input: None,
             temp_k_input: "300".into(),
+            md_schedule_input: String::new(),
+            md_timestep_input: "1".into(),
             worker_cmd: format!(
                 "reshiki-mlip-worker --model {} --jsonl",
                 mlip_model.short_id()
@@ -398,8 +409,17 @@ impl ComputeConfig {
         engines
     }
 
+    pub(super) fn fixed_cell_engine(&self, periodic: bool) -> bool {
+        periodic
+            && (self.family == BackendFamily::ForceField
+                || (self.family == BackendFamily::Mlip && self.mlip_model == MlipModel::MaceMetal))
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn native_engine_ready(&self, is_periodic: bool) -> bool {
+        if self.fixed_cell_engine(is_periodic) {
+            return true;
+        }
         match self.family {
             BackendFamily::ForceField => !is_periodic,
             BackendFamily::Xtb => !is_periodic && reshiki_xtb_worker::INCLUDED,
@@ -418,6 +438,14 @@ impl ComputeConfig {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn native_engine_status(&self, is_periodic: bool) -> Option<String> {
+        if self.fixed_cell_engine(is_periodic) {
+            return Some(match self.family {
+                BackendFamily::ForceField => {
+                    "Experimental fixed bonds · explicit H · use 0.5 fs for MD.".into()
+                }
+                _ => "MACE-MP-0b3 medium · Metal FP32 · fixed cell".into(),
+            });
+        }
         match self.family {
             BackendFamily::ForceField => {
                 (!is_periodic).then(|| format!("Built-in {} (COSMolKit)", self.force_field.label()))
@@ -447,7 +475,7 @@ impl ComputeConfig {
                 }
                 if !reshiki_xtb_worker::MLIP_INCLUDED {
                     return Some(
-                        "Native MLIP not compiled in this build (build with --features xtb)."
+                        "Native MLIP not compiled in this build (build with --features mlip or xtb)."
                             .into(),
                     );
                 }
@@ -474,13 +502,73 @@ impl ComputeConfig {
             .unwrap_or(0.05)
     }
 
+    pub(super) fn step_count_input(&self) -> &str {
+        if self.task != ComputeTask::MolecularDynamics {
+            return &self.steps_input;
+        }
+        let external = self.family == BackendFamily::Mlip && !self.mlip_model.is_native_mlip();
+        self.md_steps_input
+            .as_deref()
+            .unwrap_or(if external { "100" } else { "1000" })
+    }
+
+    pub(super) fn set_step_count(&mut self, value: String) {
+        if self.task == ComputeTask::MolecularDynamics {
+            self.md_steps_input = Some(value);
+        } else {
+            self.steps_input = value;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn md_temperature(&self) -> Result<reshiki_xtb_jobs::periodic::MdTemperature, &'static str> {
+        if !self.md_schedule_input.trim().is_empty() {
+            return self.md_schedule_input.parse();
+        }
+        self.temp_k_input
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|t| t.is_finite() && *t > 0.)
+            .map(reshiki_xtb_jobs::periodic::MdTemperature::constant)
+            .ok_or("Enter a positive temperature in kelvin.")
+    }
+
+    pub(super) fn md_timestep_fs(&self) -> Result<f64, &'static str> {
+        self.md_timestep_input
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|t| t.is_finite() && *t > 0.)
+            .ok_or("Enter a positive time step in femtoseconds.")
+    }
+
     pub(super) fn max_steps(&self) -> usize {
-        self.steps_input
+        let limit = if self.task == ComputeTask::MolecularDynamics {
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.md_schedule_input.trim().is_empty()
+                && let Ok(profile) = self.md_temperature()
+                && let Some(end) = profile.scheduled_steps()
+            {
+                return end;
+            }
+            1_000_000
+        } else {
+            300
+        };
+        self.step_count_input()
             .trim()
             .parse::<usize>()
             .ok()
             .unwrap_or(40)
-            .clamp(1, 300)
+            .clamp(1, limit)
+    }
+
+    /// Reserve a slot for step zero and keep the last step even off-stride.
+    pub(super) fn md_save_every(&self, atoms: usize) -> usize {
+        use reshiki::qcdata::{MAX_FRAMES, MAX_TRAJECTORY_ATOMS};
+        let capacity = MAX_FRAMES.min(MAX_TRAJECTORY_ATOMS / atoms.max(1));
+        self.max_steps().div_ceil(capacity - 1)
     }
 
     pub(super) fn temp_k(&self) -> f64 {
@@ -577,17 +665,52 @@ impl ComputeConfig {
         if self.task == ComputeTask::CellOpt && !is_periodic {
             return Some("Cell + ion relaxation requires an active periodic unit cell.");
         }
-        if is_periodic && self.family == BackendFamily::ForceField {
-            return Some(
-                "Classical MMFF94s/UFF does not support periodic boundary conditions — switch to ML Potential.",
-            );
+        if self.fixed_cell_engine(is_periodic) {
+            if force_local || cfg!(target_arch = "wasm32") {
+                return Some("This fixed-cell engine requires the native desktop app.");
+            }
+            if !matches!(
+                self.task,
+                ComputeTask::SinglePoint | ComputeTask::MolecularDynamics
+            ) {
+                return Some("Choose Single or MD for this fixed-cell model.");
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.family == BackendFamily::Mlip {
+                if !matches!(self.device, Device::Metal | Device::Auto) {
+                    return Some("Choose Metal or Auto for MACE-MP-0b3.");
+                }
+                if !reshiki_mlip::mace_model_dir()
+                    .is_some_and(|d| d.join("manifest.toml").is_file())
+                {
+                    return Some(
+                        "Install the converted MACE-MP-0b3 medium weights. See the MACE Metal setup guide.",
+                    );
+                }
+                if !std::env::var_os("RESHIKI_MACE_BIN")
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        std::env::current_exe()
+                            .ok()
+                            .map(|p| p.with_file_name("reshiki-mace"))
+                    })
+                    .is_some_and(|p| p.is_file())
+                {
+                    return Some(
+                        "Install reshiki-mace alongside ReShiki. See the MACE Metal setup guide.",
+                    );
+                }
+            }
         }
         if is_periodic && self.family == BackendFamily::Xtb {
             return Some(
                 "Built-in xTB runs molecular systems — switch to ML Potential or Periodic DFT Input.",
             );
         }
-        if !force_local && self.family == BackendFamily::Mlip && self.mlip_model.is_native_mlip() {
+        if !force_local
+            && self.family == BackendFamily::Mlip
+            && self.mlip_model.catalog_id().is_some()
+        {
             if is_periodic && !self.mlip_model.supports_periodic() {
                 return Some(
                     "OrbMol-v2 is molecular — switch to Orb-v3 OMat for periodic crystals & slabs.",
@@ -597,7 +720,7 @@ impl ComputeConfig {
             {
                 if !reshiki_xtb_worker::MLIP_INCLUDED {
                     return Some(
-                        "Native MLIP engine requires a desktop build with --features xtb.",
+                        "Native MLIP engine requires a desktop build with --features mlip or xtb.",
                     );
                 }
                 if self.mlip_model.installed_checkpoint().is_none() {
@@ -608,8 +731,38 @@ impl ComputeConfig {
             return Some("Native MLIP runs in the desktop app.");
         }
         let native_md_ready = !force_local
-            && matches!(self.family, BackendFamily::Mlip | BackendFamily::Xtb)
+            && (is_periodic || self.family != BackendFamily::ForceField)
             && self.native_engine_ready(is_periodic);
+        if self.task == ComputeTask::MolecularDynamics
+            && !force_local
+            && (native_md_ready || self.worker_is_available())
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let temperature = match self.md_temperature() {
+                    Ok(profile) => profile,
+                    Err(reason) => return Some(reason),
+                };
+                let dt = match self.md_timestep_fs() {
+                    Ok(dt) => dt,
+                    Err(reason) => return Some(reason),
+                };
+                if !native_md_ready && (temperature.scheduled_steps().is_some() || dt != 1.) {
+                    return Some("External MD needs a blank schedule and a 1 fs time step.");
+                }
+                let steps = temperature
+                    .scheduled_steps()
+                    .or_else(|| self.step_count_input().trim().parse().ok());
+                let limit = if native_md_ready { 1_000_000 } else { 300 };
+                if !steps.is_some_and(|s| (1..=limit).contains(&s)) {
+                    return Some(if native_md_ready {
+                        "Enter 1 to 1,000,000 MD steps."
+                    } else {
+                        "Enter 1 to 300 steps for external MD workers."
+                    });
+                }
+            }
+        }
         if self.task == ComputeTask::MolecularDynamics
             && (force_local || (!native_md_ready && !self.worker_is_available()))
         {
@@ -633,6 +786,7 @@ impl ComputeConfig {
                     self.mlip_model.label().to_owned()
                 }
             }
+            BackendFamily::ForceField if structure.cell.is_some() => "Polymer FF".into(),
             BackendFamily::ForceField => self.force_field.label().to_owned(),
             BackendFamily::Xtb => self.xtb_method.label().to_owned(),
         }
@@ -677,6 +831,8 @@ pub(super) struct TrajectoryFrame {
     pub pressure: Option<Pressure>,
     pub stress_max_gpa: Option<f64>,
     pub temperature_k: Option<f64>,
+    pub target_temperature_k: Option<f64>,
+    pub md_step: Option<usize>,
     pub time_fs: Option<f64>,
     pub scan_value: Option<f64>,
     pub scan_unit: Option<String>,
@@ -1169,7 +1325,7 @@ pub(super) fn run_clean_cascade(
         } else {
             engine.xtb_method.label()
         };
-        let result = run_native_xtb_or_mlip(structure, &engine, cancel);
+        let result = run_native_xtb_or_mlip(structure, &engine, cancel, |_| {});
         if let Some(outcome) = try_engine(label, result)? {
             return Ok(outcome);
         }
@@ -1313,13 +1469,14 @@ pub(super) fn run_native_xtb_or_mlip(
     original: &Structure,
     config: &ComputeConfig,
     cancel: &reshiki_xtb_worker::client::Cancel,
+    on_md: impl FnMut(super::jobs::MdProgress),
 ) -> Result<ComputeResult, String> {
-    if config.family == BackendFamily::ForceField {
+    if config.family == BackendFamily::ForceField && original.cell.is_none() {
         return run_native_forcefield(original, config);
     }
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not locate ReShiki binary: {e}"))?;
-    run_native_worker(&exe, original, config, cancel)
+    run_native_worker(&exe, original, config, cancel, on_md)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1328,8 +1485,24 @@ pub(super) fn run_native_worker(
     original: &Structure,
     config: &ComputeConfig,
     cancel: &reshiki_xtb_worker::client::Cancel,
+    mut on_md: impl FnMut(super::jobs::MdProgress),
 ) -> Result<ComputeResult, String> {
+    use reshiki_xtb_jobs::periodic::{FixedModel, MdJob};
     let (job, backend_tag, target_engine) = native_job(original, config)?;
+    let fixed_cell = if let Some(cell) = original.cell
+        && config.fixed_cell_engine(true)
+    {
+        let model = if config.family == BackendFamily::ForceField {
+            FixedModel::Polymer
+        } else {
+            FixedModel::MaceMetal(
+                reshiki_mlip::mace_model_dir().ok_or("Missing MACE model directory")?,
+            )
+        };
+        Some((model, cell.vectors))
+    } else {
+        None
+    };
     let n_atoms = job.numbers.len();
     let positions = job.positions.clone();
     let optimize = job.optimize;
@@ -1393,20 +1566,57 @@ pub(super) fn run_native_worker(
 
     if config.task == ComputeTask::MolecularDynamics {
         let opts = reshiki_xtb_jobs::periodic::MdOptions {
-            temperature_k: config.temp_k(),
-            timestep_fs: 1.0,
+            temperature: config.md_temperature()?,
+            timestep_fs: config.md_timestep_fs()?,
             friction_per_fs: 0.01,
             steps: config.max_steps(),
             seed: 42,
         };
-        let report = reshiki_xtb_jobs::periodic::run_nvt_md(exe, job, opts, cancel, |_| {})
-            .map_err(|f| f.to_string())?;
+        // A bounded number of snapshots goes to the inspector. Integration and
+        // cancellation are independent of both retention and UI refresh rate.
+        let stride = config.md_save_every(n_atoms);
+        let mut start = None;
+        let mut last_update = std::time::Duration::ZERO;
+        let mut elapsed = std::time::Duration::ZERO;
+        let report = reshiki_xtb_jobs::periodic::run_nvt_md_sampled(
+            exe,
+            MdJob { job, fixed_cell },
+            opts.clone(),
+            stride,
+            cancel,
+            |state| {
+                let step = state.step;
+                elapsed = start.get_or_insert_with(std::time::Instant::now).elapsed();
+                let since = elapsed - last_update;
+                if step != 0 && step != opts.steps && since.as_millis() < 125 {
+                    return;
+                }
+                last_update = elapsed;
+                on_md(super::jobs::MdProgress {
+                    step,
+                    steps: opts.steps,
+                    time_fs: step as f64 * opts.timestep_fs,
+                    seconds: elapsed.as_secs_f64(),
+                    temperature_k: state.temperature_k,
+                    coords: std::sync::Arc::from(state.positions_ang),
+                });
+            },
+        )
+        .map_err(|f| f.to_string())?;
         let resolved_backend_tag = format_native_backend_tag(
             &backend_tag,
             &report.backend_label,
             config.family,
             original.cell.is_some(),
         );
+        let resolved_backend_tag = if !elapsed.is_zero() {
+            format!(
+                "{resolved_backend_tag} · {:.2} steps/s",
+                opts.steps as f64 / elapsed.as_secs_f64()
+            )
+        } else {
+            resolved_backend_tag
+        };
         let e0_ev = report.frames.first().map_or(0.0, |f| f.potential_ev);
         let frames: Vec<TrajectoryFrame> = report
             .frames
@@ -1417,6 +1627,11 @@ pub(super) fn run_native_worker(
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
                 pressure: f.pressure_gpa.map(Pressure::CellGpa),
                 temperature_k: Some(f.temperature_k),
+                target_temperature_k: opts
+                    .temperature
+                    .scheduled_steps()
+                    .map(|_| opts.temperature.target_k(f.step)),
+                md_step: Some(f.step),
                 time_fs: Some(f.time_fs),
                 coords: f.positions_ang,
                 cell: original.cell,
@@ -1442,6 +1657,45 @@ pub(super) fn run_native_worker(
             enthalpy_correction_ev: None,
             gibbs_correction_ev: None,
             active_frame,
+            applied_frame: None,
+        });
+    }
+
+    if let Some((model, cell)) = fixed_cell {
+        let point = model
+            .single_point(exe, &job, cell, cancel)
+            .map_err(|e| e.to_string())?;
+        let forces = point.forces_ev_per_ang;
+        let frame = TrajectoryFrame {
+            energy_ev: Some(point.energy_ev),
+            fmax_ev_a: forces.iter().copied().map(len3).reduce(f64::max),
+            pressure: point
+                .stress_gpa
+                .map(|s| Pressure::CellGpa(-(s[0][0] + s[1][1] + s[2][2]) / 3.)),
+            coords: positions,
+            cell: original.cell,
+            forces,
+            ..TrajectoryFrame::default()
+        };
+        return Ok(ComputeResult {
+            executed_backend: format_native_backend_tag(
+                &backend_tag,
+                model.backend(),
+                config.family,
+                true,
+            ),
+            target_engine,
+            task: config.task,
+            fmax_target: config.fmax(),
+            smax_target_gpa: None,
+            fmax_is_component: false,
+            converged: true,
+            frames: vec![frame],
+            modes: Vec::new(),
+            zpe_ev: None,
+            enthalpy_correction_ev: None,
+            gibbs_correction_ev: None,
+            active_frame: 0,
             applied_frame: None,
         });
     }
@@ -1620,7 +1874,17 @@ fn native_job(
         Conventions, Method, MlipDevice, MlipOpen, ScfSettings, ThermoRequest,
     };
 
+    let fixed_cell = config.fixed_cell_engine(original.cell.is_some());
+    if fixed_cell
+        && !matches!(
+            config.task,
+            ComputeTask::SinglePoint | ComputeTask::MolecularDynamics
+        )
+    {
+        return Err("Fixed-cell potentials support Single and MD.".into());
+    }
     if original.cell.is_some()
+        && !fixed_cell
         && !(config.family == BackendFamily::Mlip && config.mlip_model.supports_periodic())
     {
         return Err(
@@ -1632,9 +1896,24 @@ fn native_job(
         return Err("Structure has no atoms.".into());
     }
     let (method, mlip, backend_tag, target_engine) = match config.family {
+        _ if fixed_cell => {
+            let label = if config.family == BackendFamily::ForceField {
+                "Polymer FF (experimental) · CPU · PBC"
+            } else {
+                "MACE-MP-0b3"
+            };
+            (
+                Method::Mlip,
+                None,
+                label.into(),
+                config.target_engine_label(original),
+            )
+        }
         BackendFamily::Mlip => {
             if !reshiki_xtb_worker::MLIP_INCLUDED {
-                return Err("Native MLIP engine requires a build with --features xtb.".into());
+                return Err(
+                    "Native MLIP engine requires a build with --features mlip or xtb.".into(),
+                );
             }
             let Some((path, entry)) = config.mlip_model.installed_checkpoint() else {
                 return Err(format!(

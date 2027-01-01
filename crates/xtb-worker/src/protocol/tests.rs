@@ -628,7 +628,7 @@ fn oversized_unknown_operation_still_returns_a_protocol_error_frame() {
 
 #[cfg(not(feature = "engine"))]
 #[test]
-fn disabled_worker_answers_hello_and_refuses_open() {
+fn worker_without_xtb_reports_available_methods_and_refuses_gfn2() {
     let mut input = raw_frame(r#"{"id":1,"op":"hello"}"#);
     input.extend(raw_frame(
         r#"{"id":2,"op":"open","numbers":[1],"positions":[[0,0,0]],"units":"bohr","method":"gfn2","heap_bytes":1048576}"#,
@@ -646,8 +646,13 @@ fn disabled_worker_answers_hello_and_refuses_open() {
     };
     assert_eq!(ok.protocol, VERSION);
     assert_eq!(ok.max_atoms, MAX_ATOMS);
-    assert!(ok.engine.is_none());
-    assert!(ok.methods.is_empty());
+    if cfg!(feature = "mlip") {
+        assert_eq!(ok.engine.unwrap().name, "reshiki-mlip");
+        assert_eq!(ok.methods, [Method::Mlip]);
+    } else {
+        assert!(ok.engine.is_none());
+        assert!(ok.methods.is_empty());
+    }
     assert_eq!(ok.max_hessian_atoms, MAX_HESSIAN_ATOMS);
 
     let response: Response<Opened> = read_frame(&mut output).unwrap().unwrap();

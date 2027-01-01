@@ -134,6 +134,58 @@ impl MlipDevicePref {
     }
 }
 
+/// Default calculation method used when generating a 3D model ("Show as 3D" / "Show as 2D and 3D").
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Model3dMethod {
+    /// MMFF94s for ordinary organic molecules; automatically falls back to UFF and MLIP/xTB refinement when needed.
+    #[default]
+    Auto,
+    /// Fast UFF force-field geometry without forced xTB/MLIP refinement (except misshaped heavy elements).
+    Uff,
+    /// Refine the 3D start with GFN-FF.
+    GfnFf,
+    /// Refine the 3D start with GFN2-xTB (uses g-xTB for lanthanides/actinides > Rn).
+    Gfn2Xtb,
+    /// Refine the 3D start with g-xTB.
+    GXtb,
+    /// Refine the 3D start with the default ★ ML potential (falls back to GFN2-xTB / g-xTB when unavailable or incompatible).
+    Mlip,
+}
+
+impl Model3dMethod {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Uff,
+        Self::GfnFf,
+        Self::Gfn2Xtb,
+        Self::GXtb,
+        Self::Mlip,
+    ];
+    #[cfg(target_arch = "wasm32")]
+    pub const ALL: [Self; 2] = [Self::Auto, Self::Uff];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Uff => "UFF",
+            Self::GfnFf => "GFN-FF",
+            Self::Gfn2Xtb => "GFN2-xTB",
+            Self::GXtb => "g-xTB",
+            Self::Mlip => "MLIP",
+        }
+    }
+
+    #[cfg_attr(
+        not(all(not(target_arch = "wasm32"), feature = "xtb")),
+        allow(dead_code)
+    )]
+    pub const fn always_refines(self) -> bool {
+        matches!(self, Self::GfnFf | Self::Gfn2Xtb | Self::GXtb | Self::Mlip)
+    }
+}
+
 /// xTB method used for single-point electronic properties (orbitals, ESP & bond orders)
 /// when running an MLIP calculation while preserving the MLIP energy.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +367,8 @@ pub struct Settings {
     pub mode: Mode,
     /// Last explicitly chosen canvas brightness, used only for new blank drawings.
     pub canvas_theme: reshiki::canvas_theme::CanvasTheme,
+    /// Simplify drawing tabs without changing the document or Studio tabs.
+    pub drawing_focus: bool,
     /// Arrange group in the Select context row. A new key: the retired
     /// `object_toolbar` preference (off by default) must not hide it.
     pub arrange_controls: bool,
@@ -337,6 +391,8 @@ pub struct Settings {
     /// Units of the canvas rulers, coordinate readout and arrow label gap.
     pub ruler_unit: crate::canvas::guides::Unit,
     pub energy_unit: EnergyUnit,
+    /// Default calculation method used when generating a 3D model ("Show as 3D" / "Show as 2D and 3D").
+    pub model_3d_method: Model3dMethod,
     pub(crate) playback_mode: crate::app::animation::PlaybackMode,
     pub(crate) playback_speed: crate::app::animation::PlaybackSpeed,
     pub(crate) profile_motion: crate::app::profile_animation::Motion,
@@ -368,6 +424,7 @@ impl Default for Settings {
         Self {
             mode: Mode::default(),
             canvas_theme: Default::default(),
+            drawing_focus: false,
             arrange_controls: true,
             smart_guides: true,
             iupac_style_notes: false,
@@ -379,6 +436,7 @@ impl Default for Settings {
             drawing_style_unit: Default::default(),
             ruler_unit: Default::default(),
             energy_unit: Default::default(),
+            model_3d_method: Default::default(),
             playback_mode: Default::default(),
             playback_speed: Default::default(),
             profile_motion: Default::default(),

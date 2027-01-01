@@ -290,6 +290,20 @@ pub fn combine(existing: &[u64], hits: &[u64], add: bool, subtract: bool) -> Vec
     ids
 }
 
+pub fn toggle(existing: &[u64], hits: &[u64]) -> Vec<u64> {
+    let mut ids: Vec<u64> = existing
+        .iter()
+        .filter(|id| !hits.contains(id))
+        .copied()
+        .collect();
+    for id in hits {
+        if !existing.contains(id) && !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    ids
+}
+
 #[cfg(test)]
 mod table_tests;
 
@@ -332,5 +346,24 @@ mod tests {
         assert!(crossing.iter().all(|p| contains(&polygon, *p)));
         assert!(!encloses(&polygon, &crossing, false));
         assert!(!encloses(&polygon, &crossing, true));
+    }
+
+    #[test]
+    fn toggle_computes_symmetric_difference_without_duplicates() {
+        // Disjoint
+        assert_eq!(toggle(&[1, 2], &[3, 4]), vec![1, 2, 3, 4]);
+        // Fully overlapping
+        assert_eq!(toggle(&[1, 2], &[1, 2]), Vec::<u64>::new());
+        assert_eq!(toggle(&[1, 2, 3], &[1, 3]), vec![2]);
+        // Partially overlapping
+        assert_eq!(toggle(&[1, 2], &[2, 3]), vec![1, 3]);
+        assert_eq!(toggle(&[3, 1, 2], &[2, 4, 1]), vec![3, 4]);
+        // Empty inputs
+        assert_eq!(toggle(&[], &[1, 2]), vec![1, 2]);
+        assert_eq!(toggle(&[1, 2], &[]), vec![1, 2]);
+        assert_eq!(toggle(&[], &[]), Vec::<u64>::new());
+        // Duplicate hits are deduplicated and do not re-add removed IDs
+        assert_eq!(toggle(&[1], &[2, 2, 1, 1, 3, 2]), vec![2, 3]);
+        assert_eq!(toggle(&[], &[4, 4, 5, 4]), vec![4, 5]);
     }
 }

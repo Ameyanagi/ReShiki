@@ -1,11 +1,13 @@
 //! Camera, scene cache and pointer interaction for the Studio 3D viewport.
 //!
 //! Default ergonomics:
-//! - Arrow (`Select`): Left-drag orbits 3D view, Left-click selects atom(s)
-//! - `BoxSelect` (`S`/`V`) & `Lasso` (`L`): Square marquee or freehand EvenOdd lasso
+//! - Arrow (`Select`, `V`): Left-drag orbits 3D view, Left-click selects atom(s)
+//! - `BoxSelect` (`S`) & `Lasso` (`L`): Square marquee or freehand EvenOdd lasso
 //! - Middle-drag (scroll wheel click): Pans the 3D view from any tool
 //! - Right-click: Opens native ReShiki context menu at cursor (never mutates atoms)
 mod draw;
+#[cfg(test)]
+mod navigation_tests;
 
 use super::icons::StudioIcon;
 use super::structure::{
@@ -18,6 +20,7 @@ use iced::widget::canvas::{self, Action as CanvasAction, Geometry};
 use iced::{Point, Rectangle, Renderer, Size, Theme};
 use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
 use reshiki::models3d;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -373,7 +376,11 @@ pub enum ViewportEvent {
     Orbit(f32, f32, bool),
     EndOrbit,
     Pan(f32, f32),
-    Zoom(f32),
+    Zoom {
+        factor: f32,
+        /// Pointer relative to the center of the viewport in logical pixels.
+        offset: [f32; 2],
+    },
     ClickAtom {
         index: usize,
         additive: bool,
@@ -406,7 +413,7 @@ pub enum ViewportEvent {
         index: usize,
         delta_world: [f64; 3],
     },
-    EndAtomDrag,
+    EndAtomDrag(Option<models3d::InteractionFrame>),
 }
 
 #[derive(Debug, Clone)]
@@ -567,15 +574,16 @@ pub struct ViewportState {
 
 pub(super) struct Viewport<'a> {
     pub structure: &'a Structure,
+    pub measurement_structure: &'a Structure,
     pub state_id: u64,
     pub image_owner: u64,
     pub compute_result_rev: u64,
     pub preview_frame_id: Option<usize>,
-    pub preview_coords: Option<&'a [[f64; 3]]>,
+    pub live_md: bool,
     pub animating: bool,
     pub mode_displacement: Option<(&'a [[f64; 3]], f64)>,
-    pub preview_cell: Option<Lattice>,
     pub camera: Camera3d,
+    pub interaction_frame: Option<models3d::InteractionFrame>,
     pub selection: &'a [usize],
     pub hover: Option<usize>,
     pub bond_anchor: Option<usize>,
@@ -624,7 +632,7 @@ struct ProjectedAtom<'a> {
 
 impl Viewport<'_> {
     fn active_cell(&self) -> Option<Lattice> {
-        self.preview_cell.or(self.structure.cell)
+        self.structure.cell
     }
 
     fn effective_show_hydrogens(&self) -> bool {
@@ -632,10 +640,7 @@ impl Viewport<'_> {
     }
 
     fn atom_xyz(&self, idx: usize) -> Option<[f64; 3]> {
-        let position = self
-            .preview_coords
-            .and_then(|coords| coords.get(idx).copied())
-            .or_else(|| self.structure.atoms.get(idx).map(|atom| atom.xyz))?;
+        let position = self.structure.atoms.get(idx)?.xyz;
         Some(
             self.mode_displacement
                 .and_then(|(vectors, amplitude)| {
@@ -652,15 +657,15 @@ impl Viewport<'_> {
         // Iced reuses the same canvas state across tabs. Revisions are local to each Studio.
         self.image_owner.hash(&mut h);
         self.state_id.hash(&mut h);
+        // Fit releases a drag's framing without changing the document revision.
+        self.interaction_frame.is_some().hash(&mut h);
         self.structure.atoms.len().hash(&mut h);
         self.structure.bonds.len().hash(&mut h);
         self.compute_result_rev.hash(&mut h);
         self.preview_frame_id.hash(&mut h);
-        self.preview_coords.is_some().hash(&mut h);
         // During playback project displacement vectors against a fixed equilibrium
         // frame. Pausing lets the camera fit the displaced coordinates.
         (!self.animating && self.mode_displacement.is_some()).hash(&mut h);
-        self.preview_cell.is_some().hash(&mut h);
         self.camera.perspective.to_bits().hash(&mut h);
         (self.render_style as u8).hash(&mut h);
         (self.look as u8).hash(&mut h);
@@ -696,8 +701,8 @@ impl Viewport<'_> {
                 .collect::<Vec<_>>()
         });
         let opts = RenderSceneOptions {
-            coords_override: displaced_coords.as_deref().or(self.preview_coords),
-            cell_override: self.preview_cell,
+            coords_override: displaced_coords.as_deref(),
+            cell_override: None,
             rotation: self.camera.rotation,
             repeat: self.repeat,
             copy_opacity: self.copy_opacity,
@@ -712,7 +717,10 @@ impl Viewport<'_> {
         };
         let doc = self.structure.to_reshiki_document(opts);
         let model = doc.models.first()?;
-        let geometry = models3d::interaction_geometry(&doc, model)?;
+        let mut geometry = models3d::interaction_geometry(&doc, model)?;
+        if let Some(frame) = self.interaction_frame {
+            geometry.set_frame(frame);
+        }
         let (lo, hi) = geometry.bounds;
         let built = Arc::new(CachedNativeScene {
             key,
@@ -743,10 +751,18 @@ impl Viewport<'_> {
         if let Some(pose) = state.pose.borrow().as_ref().filter(|p| p.key == key) {
             return Some(pose.clone());
         }
-        let mut model = scene.doc.models.first()?.clone();
-        model.rotation = self.camera.rotation;
-        for (i, atom) in model.atoms.iter_mut().enumerate() {
-            atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
+        // A fresh trajectory scene already contains this frame's coordinates.
+        // Only a held scene (drag), a new rotation or a vibration needs a copy.
+        let mut model = Cow::Borrowed(scene.doc.models.first()?);
+        if model.rotation != self.camera.rotation
+            || self.mode_displacement.is_some()
+            || scene.key != self.scene_key()
+        {
+            let model = model.to_mut();
+            model.rotation = self.camera.rotation;
+            for (i, atom) in model.atoms.iter_mut().enumerate() {
+                atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
+            }
         }
         let mut prims = scene.geometry.primitives(&scene.doc, &model)?;
         let (lo, hi) = (scene.lo, scene.hi);
@@ -825,6 +841,7 @@ impl Viewport<'_> {
         } else {
             self.structure.atoms.len()
         };
+        projection.sites.reserve(count.min(sites.len()));
         for site in sites.iter().take(count) {
             let xyz = add3(self.atom_xyz(site.source)?, site.offset.map(f64::from));
             let (p, z) = projection.project_world(xyz);
@@ -867,6 +884,22 @@ impl Viewport<'_> {
                     depth,
                 })
             })
+    }
+
+    fn overlay_atoms(&self, projection: &Projection) -> Vec<ProjectedAtom<'_>> {
+        // Pick-order badges avoid every visible ball. Otherwise an unlabeled,
+        // unselected MD frame only needs the sites with individual markers.
+        let all = self.label_mode != LabelMode::None || !self.selection.is_empty();
+        let mut atoms: Vec<_> = self
+            .visible_atoms(projection)
+            .filter(|a| {
+                all || a.atom.frozen
+                    || self.hover == Some(a.index)
+                    || self.bond_anchor == Some(a.index)
+            })
+            .collect();
+        atoms.sort_by(|a, b| a.depth.total_cmp(&b.depth));
+        atoms
     }
 
     fn pick_atom(&self, state: &ViewportState, cursor: Point, bounds: Rectangle) -> Option<usize> {
@@ -1049,6 +1082,16 @@ impl Viewport<'_> {
         placement
     }
 
+    fn end_atom_drag(&self, state: &ViewportState) -> ViewportEvent {
+        let frame = state
+            .scene_cache
+            .borrow()
+            .as_ref()
+            .filter(|scene| scene.owner == self.image_owner)
+            .map(|scene| scene.geometry.frame());
+        ViewportEvent::EndAtomDrag(frame)
+    }
+
     fn screen_delta_to_world(
         &self,
         state: &ViewportState,
@@ -1100,6 +1143,27 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<CanvasAction<ViewportEvent>> {
+        if let iced::Event::Window(iced::window::Event::Unfocused) = event {
+            // The pointer can be released in another window. Commit a moved
+            // selection once and discard any pending click or marquee.
+            let drag = state.drag.take();
+            state.modifiers = iced::keyboard::Modifiers::default();
+            state.pressed_button = None;
+            state.last_pos = None;
+            state.press_pos = None;
+            state.cursor_pos = None;
+            state.last_click = None;
+            state.moved = false;
+            return match drag {
+                Some(DragMode::MoveAtom(_)) => {
+                    Some(CanvasAction::publish(self.end_atom_drag(state)))
+                }
+                _ if self.hover.is_some() => {
+                    Some(CanvasAction::publish(ViewportEvent::HoverAtom(None)))
+                }
+                _ => Some(CanvasAction::request_redraw()),
+            };
+        }
         if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
             let alt_changed = state.modifiers.alt() != m.alt();
             state.modifiers = *m;
@@ -1115,10 +1179,16 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
             return None;
         };
         match mouse_event {
-            mouse::Event::WheelScrolled { delta } => {
-                if !cursor.is_over(bounds) {
-                    return None;
+            mouse::Event::CursorLeft => {
+                state.cursor_pos = None;
+                if self.hover.is_some() {
+                    return Some(CanvasAction::publish(ViewportEvent::HoverAtom(None)));
                 }
+                Some(CanvasAction::request_redraw())
+            }
+            mouse::Event::WheelScrolled { delta } => {
+                let pos = cursor.position_in(bounds)?;
+                state.cursor_pos = Some(pos);
                 let dy = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y * 0.10,
                     mouse::ScrollDelta::Pixels { y, .. } => *y * 0.004,
@@ -1133,16 +1203,19 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     let depth =
                         (self.placement_depth(state) + f64::from(dy) * 2.5).clamp(-10., 10.);
                     state.placement_depth = Some((self.image_owner, self.state_id, depth));
-                    state.cursor_pos = cursor.position_in(bounds);
                     return Some(CanvasAction::request_redraw().and_capture());
                 }
                 let factor = (1.0 + dy).clamp(0.75, 1.35);
-                Some(CanvasAction::publish(ViewportEvent::Zoom(factor)).and_capture())
+                let offset = [pos.x - bounds.width * 0.5, pos.y - bounds.height * 0.5];
+                Some(CanvasAction::publish(ViewportEvent::Zoom { factor, offset }).and_capture())
             }
             mouse::Event::ButtonPressed(
                 button @ (mouse::Button::Middle | mouse::Button::Right | mouse::Button::Left),
             ) => {
                 let pos = cursor.position_in(bounds)?;
+                if state.pressed_button.is_some() {
+                    return Some(CanvasAction::capture());
+                }
                 state.pressed_button = Some(*button);
                 state.last_pos = Some(pos);
                 state.press_pos = Some(pos);
@@ -1168,13 +1241,18 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                         current: pos,
                     },
                     (_, Tool::Lasso) => DragMode::LassoSelect { points: vec![pos] },
-                    (_, Tool::Move) => self
-                        .pick_atom(state, pos, bounds)
-                        .map(DragMode::MoveAtom)
-                        .unwrap_or(DragMode::Pending {
-                            pan: shift,
-                            press_mods,
-                        }),
+                    (_, Tool::Move)
+                        if self.preview_frame_id.is_none()
+                            && self.mode_displacement.is_none()
+                            && !self.animating =>
+                    {
+                        self.pick_atom(state, pos, bounds)
+                            .map(DragMode::MoveAtom)
+                            .unwrap_or(DragMode::Pending {
+                                pan: shift,
+                                press_mods,
+                            })
+                    }
                     _ => DragMode::Pending {
                         pan: shift && self.tool == Tool::Select,
                         press_mods,
@@ -1189,18 +1267,15 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                 state.drag = Some(drag);
                 Some(action)
             }
-            mouse::Event::CursorMoved { .. } => {
-                let clamped_pos = cursor.position().map(|p| {
-                    Point::new(
-                        (p.x - bounds.x).clamp(0.0, bounds.width),
-                        (p.y - bounds.y).clamp(0.0, bounds.height),
-                    )
-                });
+            mouse::Event::CursorMoved { position } => {
                 let in_pos = cursor.position_in(bounds);
                 if state.drag.is_some()
-                    && let (Some(pos), Some(last)) = (in_pos.or(clamped_pos), state.last_pos)
+                    && let Some(last) = state.last_pos
                 {
-                    state.cursor_pos = Some(pos);
+                    // A captured drag keeps following the pointer past the
+                    // panel edge. Only placement guides are clipped to it.
+                    let pos = Point::new(position.x - bounds.x, position.y - bounds.y);
+                    state.cursor_pos = in_pos;
                     let press_origin = state.press_pos.unwrap_or(last);
 
                     let first_move = !state.moved;
@@ -1275,8 +1350,8 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                 state.pressed_button = None;
                 let drag = state.drag.take();
                 let press_pos = state.press_pos.take();
-                let last_clamped = state.last_pos.take();
-                let release_pos = cursor.position_in(bounds).or(last_clamped);
+                state.cursor_pos = cursor.position_in(bounds);
+                let release_pos = state.cursor_pos.or(state.last_pos.take());
                 let was_moved = state.moved
                     || press_pos
                         .zip(release_pos)
@@ -1301,7 +1376,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                         Some(CanvasAction::capture())
                     }
                     (mouse::Button::Left, Some(DragMode::MoveAtom(_))) => {
-                        Some(CanvasAction::publish(ViewportEvent::EndAtomDrag).and_capture())
+                        Some(CanvasAction::publish(self.end_atom_drag(state)).and_capture())
                     }
                     (mouse::Button::Left, Some(DragMode::BoxSelect { start, current }))
                         if was_moved =>
@@ -1527,6 +1602,9 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
 }
 
 #[cfg(test)]
+mod performance;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::studio3d::{Studio, structure::Preset, view};
@@ -1655,7 +1733,7 @@ mod tests {
         ] {
             vp.active_fragment = kind;
             let plan = vp.fragment_preview(&state, Some(h)).unwrap();
-            assert_eq!(plan.replace, Some(h));
+            assert_eq!(plan.removed, [h]);
             assert_eq!(plan.contacts.len(), contacts);
             let _ = vp.fragment_preview(&state, None).unwrap();
             assert!(Arc::ptr_eq(
@@ -1837,6 +1915,41 @@ mod tests {
         assert!(before != held);
         state.drag = None;
         assert!(held == capture(&vp, &state));
+    }
+
+    #[test]
+    fn periodic_preview_sorts_only_needed_overlays_without_changing_pick_targets() {
+        let studio = Studio::new(
+            None,
+            Structure::preset(Preset::Silicon),
+            None,
+            None,
+            [2, 1, 1],
+        );
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        vp.preview_frame_id = Some(1);
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        let p = vp.projection(&state, bounds, false).unwrap();
+        assert!(vp.overlay_atoms(&p).is_empty());
+        assert_eq!(vp.atoms_in_region(&state, bounds, |_| true).len(), 8);
+
+        let mut frozen = studio.structure.clone();
+        frozen.atoms[2].frozen = true;
+        vp.structure = &frozen;
+        vp.hover = Some(0);
+        vp.bond_anchor = Some(1);
+        let markers = vp.overlay_atoms(&p);
+        assert_eq!(markers.len(), 3);
+        assert!(markers.iter().all(|a| a.index < 3));
+        assert!(markers.is_sorted_by(|a, b| a.depth <= b.depth));
+
+        vp.selection = &[0, 1];
+        assert_eq!(vp.overlay_atoms(&p).len(), 8);
+        vp.selection = &[];
+        vp.label_mode = LabelMode::Elements;
+        let labeled = vp.projection(&state, bounds, false).unwrap();
+        assert!(vp.overlay_atoms(&labeled).iter().any(|a| a.index >= 8));
     }
 
     #[test]

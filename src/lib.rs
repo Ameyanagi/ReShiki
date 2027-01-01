@@ -41,7 +41,7 @@ use reshiki_io::native_windows;
 pub use reshiki_io::{
     chemistry, cleanup, compatibility, crystal, document_styles, engine, exchange, export, formats,
     geometry, model_export, nmr, payload, piece_library, qc_input, qcdata, qcread, recovery,
-    svg_drawing, task, template_library,
+    smarts, structure_files, svg_drawing, task, template_library,
 };
 
 pub mod accessibility;
@@ -92,7 +92,7 @@ pub mod workers;
 pub mod xtb_agent;
 #[doc(hidden)]
 pub mod xtb_data;
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "xtb", feature = "mlip")))]
 #[doc(hidden)]
 pub mod xtb_pool;
 

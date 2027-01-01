@@ -435,7 +435,9 @@ pub(crate) fn components(document: &Document) -> (Vec<Document>, bool) {
     let ordinary = result
         .into_iter()
         .zip(unresolved)
-        .filter_map(|(part, unresolved)| (!unresolved).then_some(part))
+        // Query atoms carry their own visible predicates. They do not have
+        // a molecular valence or stereochemistry to refresh.
+        .filter_map(|(part, unresolved)| (!unresolved && !part.has_smarts()).then_some(part))
         .collect();
     (ordinary, any_unresolved)
 }

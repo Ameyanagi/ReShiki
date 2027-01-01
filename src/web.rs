@@ -880,12 +880,14 @@ pub(crate) async fn write_file(handle: &JsValue, bytes: &[u8]) -> Result<(), Str
 }
 
 /// Bare browser file names cannot establish identity; only handles can.
-pub(crate) async fn same_entry(handle: &JsValue, other: &JsValue) -> bool {
+pub(crate) async fn same_entry(handle: &JsValue, other: &JsValue) -> Result<bool, String> {
     handle
         .unchecked_ref::<FileHandle>()
         .is_same_entry(other)
         .await
-        .is_ok_and(|same| same.as_bool() == Some(true))
+        .ok()
+        .and_then(|same| same.as_bool())
+        .ok_or_else(|| "Could not verify whether this file is already open".into())
 }
 
 /// A hidden `<input type=file>`, answered by its change or cancel event.
@@ -966,7 +968,7 @@ fn send(request: Request) -> Result<(), JsError> {
 }
 
 /// Replace the drawing in front with `data` read as `format`: `rsk`, `mol`,
-/// `smiles`, `inchi`, `cdxml`, `cdx`, `rxn`, `rsmi` or `auto`.
+/// `smiles`, `smarts`, `inchi`, `cdxml`, `cdx`, `rxn`, `rsmi` or `auto`.
 #[wasm_bindgen]
 pub async fn load(data: Vec<u8>, format: String) -> Result<LoadResult, JsError> {
     let (doc, warnings) = formats::read_with_warnings(data, &format, &LocalEngine::default())
@@ -982,7 +984,7 @@ pub struct LoadResult {
     pub warnings: Vec<String>,
 }
 
-/// The drawing in front as `format`: `rsk`, `mol`, `smiles`, `inchi`, `cdxml`,
+/// The drawing in front as `format`: `rsk`, `mol`, `smiles`, `smarts`, `inchi`, `cdxml`,
 /// `cdx`, `rxn`, `rsmi`, or a figure (`svg`, `png` or `pdf`) as Export makes it.
 #[wasm_bindgen]
 pub async fn save(format: String) -> Result<Vec<u8>, JsError> {
@@ -1357,7 +1359,7 @@ pub(crate) fn download(path: &Path, bytes: &[u8]) -> Result<(), String> {
         Some("cdxml") => "chemical/x-cdxml",
         Some("glb") => "model/gltf-binary",
         Some("stl") => "model/stl",
-        Some("smiles" | "rsmi" | "inchi") => "text/plain",
+        Some("smiles" | "smarts" | "rsmi" | "inchi") => "text/plain",
         _ => "application/octet-stream",
     };
     let options = web_sys::BlobPropertyBag::new();

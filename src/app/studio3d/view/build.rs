@@ -1,7 +1,7 @@
 //! Build inspector for fragments, selections, internal coordinates and atom editing.
-use super::super::structure::{
-    CoordMoveMode, ElementGeometry, FragmentCategory, FragmentKind, SmartSelectKind,
-};
+mod templates;
+
+use super::super::structure::{CoordMoveMode, ElementGeometry, FragmentCategory, SmartSelectKind};
 use super::super::viewport::Tool;
 use super::super::{Action, BuildPalette, Studio};
 #[cfg(not(target_arch = "wasm32"))]
@@ -13,8 +13,9 @@ use super::{
 };
 use crate::app::workspace::{control, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
-use iced::widget::{Space, button, column, container, row, slider, text, text_input, tooltip};
+use iced::widget::{Space, column, container, row, slider, text, tooltip};
 use iced::{Alignment, Element, Font, Length};
+use reshiki::accessibility::{button, static_text, status, text_input};
 
 pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     let mut col = column![].spacing(10);
@@ -39,9 +40,16 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             let geom_track = container(
                 row(geom_options.iter().copied().map(|g| {
                     let active = studio.active_geometry == g;
-                    let btn = full_button(g.short_label(), 11.0, [4, 4])
-                        .style(segment(active))
-                        .on_press(Action::SetElementGeometry(g));
+                    let btn = button(
+                        format!("studio3d-geometry-{g:?}"),
+                        g.full_label(),
+                        text(g.short_label()).size(11).width(Length::Fill).center(),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 4])
+                    .checked(active)
+                    .style(segment(active))
+                    .on_press(Action::SetElementGeometry(g));
                     studio_hint(btn, g.full_label(), tooltip::Position::Top)
                 }))
                 .spacing(2),
@@ -55,6 +63,15 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             let attach_preview = studio
                 .active_geometry
                 .fragment_preview(&studio.active_element, true);
+            let hint = if studio.tool == Tool::Atom {
+                if studio.structure.atoms.is_empty() {
+                    "Click in the viewport to place the first atom, or place it at the origin."
+                } else {
+                    "Click H to substitute, click an atom to attach (Alt+click replaces), or click empty space."
+                }
+            } else {
+                "Select an element or geometry to start placing atoms."
+            };
             build_card = build_card
                 .push(
                     row![
@@ -65,96 +82,93 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                         .size(12.5)
                         .font(semibold()),
                         Space::new().width(Length::Fill),
-                        button(text("Add valence (+H)").size(10.5))
-                            .padding([3, 7])
-                            .style(control(studio.tool == Tool::AddValence))
-                            .on_press(Action::SetTool(Tool::AddValence)),
+                        button(
+                            "studio3d-build-valence",
+                            "Add valence hydrogen",
+                            text("Add valence (+H)").size(10.5)
+                        )
+                        .checked(studio.tool == Tool::AddValence)
+                        .padding([3, 7])
+                        .style(control(studio.tool == Tool::AddValence))
+                        .on_press(Action::SetTool(Tool::AddValence)),
                     ]
                     .align_y(Alignment::Center),
                 )
                 .push(geom_track)
-                .push(
-                    text("Click H to substitute, click atom to attach (Alt+click replaces), or click empty space.")
-                        .size(10.5)
-                        .style(muted_text),
-                );
+                .push(static_text(
+                    "studio3d-build-hint",
+                    hint,
+                    text(hint).size(10.5).style(muted_text),
+                ));
         }
         BuildPalette::FunctionalGroup => {
             let cat_track = container(
                 row(FragmentCategory::ALL.into_iter().map(|cat| {
-                    full_button(cat.label(), 10.5, [3, 4])
-                        .style(segment(studio.fragment_category == cat))
-                        .on_press(Action::SelectFragmentCategory(cat))
-                        .into()
+                    let selected = studio.fragment_category == cat;
+                    reshiki::accessibility::button(
+                        format!("studio3d-category-{cat:?}"),
+                        cat.label(),
+                        text(cat.label()).size(10.5).width(Length::Fill).center(),
+                    )
+                    .checked(selected)
+                    .width(Length::Fill)
+                    .padding([3, 4])
+                    .style(segment(selected))
+                    .on_press(Action::SelectFragmentCategory(cat))
+                    .into()
                 }))
                 .spacing(2),
             )
             .width(Length::Fill)
             .padding(2)
             .style(segment_track);
-            let mut tray = column![].spacing(2);
-            for chunk in FragmentKind::for_category(studio.fragment_category).chunks(3) {
-                let mut r = row![].spacing(2);
-                for &kind in chunk {
-                    let active = studio.active_fragment == kind;
-                    let btn = full_button(kind.label(), 11.5, [5, 4])
-                        .style(segment(active))
-                        .on_press(Action::SelectFragmentKind(kind));
-                    r = r.push(studio_hint(btn, kind.full_label(), tooltip::Position::Top));
-                }
-                tray = tray.push(r);
-            }
-            build_card = build_card
-                .push(cat_track)
-                .push(
-                    text(studio.active_fragment.full_label())
-                        .size(12)
-                        .font(semibold()),
-                )
-                .push(
-                    container(tray)
-                        .width(Length::Fill)
-                        .padding(3)
-                        .style(segment_track),
-                );
+            build_card = build_card.push(cat_track).push(templates::picker(
+                studio.fragment_category,
+                studio.active_fragment,
+            ));
             if let &[idx] = studio.selection.as_slice()
                 && let Some(atom) = studio.structure.atoms.get(idx)
             {
-                let error = studio.atom_analysis(idx).attachment_error;
+                let analysis = studio.atom_analysis(idx);
+                let error = analysis.attachment_error;
                 let action_label = if let Some(reason) = error {
                     reason.to_string()
-                } else if atom.element == "H" {
-                    format!(
-                        "Replace H #{} with {}",
-                        idx + 1,
-                        studio.active_fragment.label()
-                    )
                 } else {
-                    format!(
-                        "Attach {} to {} #{}",
-                        studio.active_fragment.label(),
-                        atom.element,
-                        idx + 1
+                    studio.active_fragment.target_label(
+                        idx,
+                        &atom.element,
+                        atom.element == "H" || analysis.replaces_methyl,
                     )
                 };
                 build_card = build_card.push(
-                    full_button(action_label, 11.5, [6, 10])
-                        .style(secondary)
-                        .on_press_maybe(
-                            error
-                                .is_none()
-                                .then_some(Action::AttachActiveFragmentToSelected),
-                        ),
+                    reshiki::accessibility::button(
+                        "studio3d-attach-fragment",
+                        action_label.clone(),
+                        text(action_label).size(11.5).width(Length::Fill).center(),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(secondary)
+                    .on_press_maybe(
+                        error
+                            .is_none()
+                            .then_some(Action::AttachActiveFragmentToSelected),
+                    ),
                 );
             }
-            build_card = build_card.push(
-                text(format!(
+            let hint = if studio.tool == Tool::Fragment {
+                format!(
                     "{} Alt-click to place freely. Alt + scroll adjusts depth.",
                     studio.active_fragment.placement_hint()
-                ))
-                .size(10.5)
-                .style(muted_text),
-            );
+                )
+            } else {
+                "Select a functional group to start placing it.".into()
+            };
+            build_card = build_card.push(static_text(
+                "studio3d-build-hint",
+                hint.clone(),
+                text(hint).size(10.5).style(muted_text),
+            ));
         }
     }
     let mut build_fragment_section =
@@ -175,7 +189,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     let mut sel_col = column![].spacing(8);
     if studio.selection.is_empty() {
         sel_col = sel_col.push(
-            text("Shift+click (or use Measure tool) to pick 2 atoms for bond length, 3 for angle, or 4 for dihedral.")
+            text("Use Measure to enter atom numbers or Shift+click atoms. Pick 2 for distance, 3 for angle or 4 for dihedral.")
                 .size(11.5)
                 .style(muted_text),
         );
@@ -228,10 +242,14 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 }),
                 column![
                     text(" ").size(10),
-                    button(text("Set").size(11.5).center())
-                        .padding([5, 10])
-                        .style(secondary)
-                        .on_press(Action::ApplyAtomCoords),
+                    button(
+                        "studio3d-coordinates-set",
+                        "Set atom coordinates",
+                        text("Set").size(11.5).center()
+                    )
+                    .padding([5, 10])
+                    .style(secondary)
+                    .on_press(Action::ApplyAtomCoords),
                 ]
                 .spacing(3),
             ]
@@ -259,9 +277,16 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             let mut r = row![].spacing(2);
             for &sym in row_syms {
                 r = r.push(
-                    full_button(sym, 11.5, [4, 2])
-                        .style(segment(atom.element == sym))
-                        .on_press(Action::SubstituteSelected(sym.into())),
+                    button(
+                        format!("studio3d-substitute-{sym}"),
+                        format!("Substitute {sym}"),
+                        text(sym).size(11.5).width(Length::Fill).center(),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 2])
+                    .checked(atom.element == sym)
+                    .style(segment(atom.element == sym))
+                    .on_press(Action::SubstituteSelected(sym.into())),
                 );
             }
             el_tray = el_tray.push(r);
@@ -278,11 +303,16 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
         let step_track = container(
             row([0.10_f64, 0.25_f64, 0.50_f64].into_iter().map(|s| {
                 let active = (step - s).abs() < 0.01;
-                button(text(format!("{s:.2} Å")).size(10.5).center())
-                    .padding([3, 7])
-                    .style(segment(active))
-                    .on_press(Action::SetNudgeStep(s))
-                    .into()
+                button(
+                    format!("studio3d-nudge-step-{s}"),
+                    format!("Nudge step {s:.2} Å"),
+                    text(format!("{s:.2} Å")).size(10.5).center(),
+                )
+                .checked(active)
+                .padding([3, 7])
+                .style(segment(active))
+                .on_press(Action::SetNudgeStep(s))
+                .into()
             }))
             .spacing(2),
         )
@@ -318,21 +348,29 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
         let q = atom.charge;
         let q_capsule = container(
             row![
-                button(text("−").size(11).center())
-                    .width(22)
-                    .padding([3, 0])
-                    .style(control(false))
-                    .on_press_maybe((q > -4).then_some(Action::SetAtomCharge(q - 1))),
+                button(
+                    "studio3d-charge-Decrease",
+                    format!("Decrease charge, currently {q}"),
+                    text("−").size(11).center()
+                )
+                .width(22)
+                .padding([3, 0])
+                .style(control(false))
+                .on_press_maybe((q > -4).then_some(Action::SetAtomCharge(q - 1))),
                 text(if q == 0 { "0".into() } else { format!("{q:+}") })
                     .size(11)
                     .font(Font::MONOSPACE)
                     .width(24)
                     .center(),
-                button(text("+").size(11).center())
-                    .width(22)
-                    .padding([3, 0])
-                    .style(control(false))
-                    .on_press_maybe((q < 4).then_some(Action::SetAtomCharge(q + 1))),
+                button(
+                    "studio3d-charge-Increase",
+                    format!("Increase charge, currently {q}"),
+                    text("+").size(11).center()
+                )
+                .width(22)
+                .padding([3, 0])
+                .style(control(false))
+                .on_press_maybe((q < 4).then_some(Action::SetAtomCharge(q + 1))),
             ]
             .align_y(Alignment::Center),
         )
@@ -353,10 +391,14 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 ),
                 column![
                     text(" ").size(10),
-                    button(text("Set").size(11))
-                        .padding([5, 8])
-                        .style(secondary)
-                        .on_press(Action::ApplyAtomProperties),
+                    button(
+                        "studio3d-properties-set",
+                        "Set spin and isotope",
+                        text("Set").size(11)
+                    )
+                    .padding([5, 8])
+                    .style(secondary)
+                    .on_press(Action::ApplyAtomProperties),
                 ]
                 .spacing(3),
             ]
@@ -399,12 +441,20 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 ("×", Action::RemoveSelectedBond),
             ]
             .map(|(label, action)| {
-                button(text(label).size(11).center())
-                    .width(26)
-                    .padding([4, 0])
-                    .style(control(false))
-                    .on_press(action)
-                    .into()
+                button(
+                    format!("studio3d-bond-{action:?}"),
+                    if label == "×" {
+                        "Remove bond".into()
+                    } else {
+                        format!("Set bond order {label}")
+                    },
+                    text(label).size(11).center(),
+                )
+                .width(26)
+                .padding([4, 0])
+                .style(control(false))
+                .on_press(action)
+                .into()
             }))
             .spacing(2),
         )
@@ -413,17 +463,26 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
 
         sel_col = sel_col.push(
             row![
-                text_input("Å", &studio.bond_length_input)
-                    .on_input(Action::BondLengthInput)
-                    .on_submit(Action::ApplyBondLength)
-                    .style(crate::appearance::input_style)
-                    .width(78)
-                    .size(12)
-                    .padding(5),
-                button(text("Set Å").size(11.5))
-                    .padding([5, 10])
-                    .style(primary)
-                    .on_press(Action::ApplyBondLength),
+                text_input(
+                    "studio3d-bond-length",
+                    "Bond length in angstroms",
+                    "Å",
+                    &studio.bond_length_input
+                )
+                .on_input(Action::BondLengthInput)
+                .on_submit(Action::ApplyBondLength)
+                .style(crate::appearance::input_style)
+                .width(78)
+                .size(12)
+                .padding(5),
+                button(
+                    "studio3d-bond-set",
+                    "Set bond length",
+                    text("Set Å").size(11.5)
+                )
+                .padding([5, 10])
+                .style(primary)
+                .on_press(Action::ApplyBondLength),
                 Space::new().width(Length::Fill),
                 bond_order_bar,
             ]
@@ -528,6 +587,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                         } else {
                             "Relax after edit"
                         }, 11.0, [5, 6])
+                    .checked(relax_active)
                     .style(toggle_button(relax_active))
                     .on_press_maybe(relax_unavailable.is_none().then_some(Action::ToggleRelaxAfterEdit)),
                     relax_unavailable.unwrap_or("After editing, relax surrounding atoms while holding this coordinate, frozen coordinates and frozen atoms"),
@@ -565,30 +625,45 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             row![
                 column![
                     text("Constraint").size(10).style(muted_text),
-                    button(text(freeze_lbl).size(11))
-                        .padding([5, 8])
-                        .style(toggle_button(is_coord_frozen))
-                        .on_press(Action::ToggleInternalFreeze),
+                    button(
+                        "studio3d-freeze-coordinate",
+                        freeze_lbl.clone(),
+                        text(freeze_lbl).size(11)
+                    )
+                    .checked(is_coord_frozen)
+                    .padding([5, 8])
+                    .style(toggle_button(is_coord_frozen))
+                    .on_press(Action::ToggleInternalFreeze),
                 ]
                 .spacing(3),
                 column![
                     text("Steps").size(10).style(muted_text),
-                    text_input("10", &studio.scan_steps_input)
-                        .on_input(Action::SetScanStepsInput)
-                        .style(crate::appearance::input_style)
-                        .width(44)
-                        .size(11)
-                        .padding(4),
+                    text_input(
+                        "studio3d-scan-steps",
+                        "Scan steps",
+                        "10",
+                        &studio.scan_steps_input
+                    )
+                    .on_input(Action::SetScanStepsInput)
+                    .style(crate::appearance::input_style)
+                    .width(44)
+                    .size(11)
+                    .padding(4),
                 ]
                 .spacing(3),
                 column![
                     text(format!("Step ({unit})")).size(10).style(muted_text),
-                    text_input(unit, &studio.scan_step_size_input)
-                        .on_input(Action::SetScanStepSizeInput)
-                        .style(crate::appearance::input_style)
-                        .width(54)
-                        .size(11)
-                        .padding(4),
+                    text_input(
+                        "studio3d-scan-increment",
+                        format!("Scan step size ({unit})"),
+                        unit,
+                        &studio.scan_step_size_input
+                    )
+                    .on_input(Action::SetScanStepSizeInput)
+                    .style(crate::appearance::input_style)
+                    .width(54)
+                    .size(11)
+                    .padding(4),
                 ]
                 .spacing(3),
                 column![
@@ -644,10 +719,14 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             };
             crow = crow.push(
                 constraint_row.push(
-                    button(text("×").size(11))
-                        .padding([1, 6])
-                        .style(control(false))
-                        .on_press(Action::RemoveInternalConstraint(ci)),
+                    button(
+                        format!("studio3d-remove-constraint-{ci}"),
+                        format!("Remove constraint {}", ci + 1),
+                        text("×").size(11),
+                    )
+                    .padding([1, 6])
+                    .style(control(false))
+                    .on_press(Action::RemoveInternalConstraint(ci)),
                 ),
             );
         }
@@ -839,12 +918,17 @@ fn atom_table(studio: &Studio) -> Element<'_, Action> {
     let has_cell = studio.structure.cell.is_some();
     let frac_mode = studio.atom_table_fractional && has_cell;
     let mut table_controls = row![
-        text_input("Filter element or #…", &studio.atom_filter)
-            .on_input(Action::SetAtomFilter)
-            .style(crate::appearance::input_style)
-            .size(11.5)
-            .padding(5)
-            .width(Length::Fill),
+        text_input(
+            "studio3d-filter",
+            "Filter atoms by element or number",
+            "Filter element or #…",
+            &studio.atom_filter
+        )
+        .on_input(Action::SetAtomFilter)
+        .style(crate::appearance::input_style)
+        .size(11.5)
+        .padding(5)
+        .width(Length::Fill),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -878,20 +962,80 @@ fn atom_table(studio: &Studio) -> Element<'_, Action> {
 
     let filter = studio.atom_filter.trim().to_ascii_lowercase();
     let atoms = &studio.structure.atoms;
-    let limit = if studio.show_all_atoms || !filter.is_empty() {
-        atoms.len()
-    } else {
-        8
-    };
-
+    // Bound the number of native controls even when all 10,000 atoms
+    // match a search. The unexpanded table only needs its first eight.
+    const PAGE_SIZE: usize = 100;
+    let expanded = studio.atom_table_page.is_some();
+    let matches = atoms
+        .iter()
+        .enumerate()
+        .filter(|(index, atom)| {
+            filter.is_empty()
+                || atom.element.to_ascii_lowercase().contains(&filter)
+                || (index + 1).to_string().contains(&filter)
+        })
+        .take(if expanded { atoms.len() } else { 8 })
+        .collect::<Vec<_>>();
+    let pages = matches.len().div_ceil(PAGE_SIZE);
+    let page = studio
+        .atom_table_page
+        .unwrap_or_default()
+        .min(pages.saturating_sub(1));
+    let mut atom_card = column![table_controls].spacing(6);
+    if pages > 1 {
+        let summary = format!("Page {} of {pages}", page + 1);
+        atom_card = atom_card.push(
+            row![
+                button(
+                    "studio3d-atoms-prev",
+                    "Previous page of atoms",
+                    text("Previous").size(11)
+                )
+                .style(secondary)
+                .on_press_maybe(
+                    page.checked_sub(1)
+                        .map(|p| Action::SetAtomTablePage(Some(p)))
+                ),
+                status(
+                    "studio3d-atoms-page",
+                    summary.clone(),
+                    text(summary).size(11).width(Length::Fill).center()
+                ),
+                button(
+                    "studio3d-atoms-next",
+                    "Next page of atoms",
+                    text("Next").size(11)
+                )
+                .style(secondary)
+                .on_press_maybe(
+                    (page + 1 < pages).then_some(Action::SetAtomTablePage(Some(page + 1)))
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    if filter.is_empty() && atoms.len() > 8 {
+        let label = if expanded {
+            "Show fewer atoms".to_owned()
+        } else {
+            format!("Browse {} atoms", atoms.len())
+        };
+        atom_card = atom_card.push(
+            button(
+                "studio3d-atoms-expand",
+                label.clone(),
+                text(label).size(11.5).width(Length::Fill).center(),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .expanded(expanded)
+            .style(control(false))
+            .on_press(Action::SetAtomTablePage((!expanded).then_some(0))),
+        );
+    }
     let mut rows = column![].spacing(2);
-    for (idx, atom) in atoms.iter().enumerate().take(limit) {
-        if !filter.is_empty()
-            && !atom.element.to_ascii_lowercase().contains(&filter)
-            && !(idx + 1).to_string().contains(&filter)
-        {
-            continue;
-        }
+    for (idx, atom) in matches.into_iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
         let coords = if frac_mode
             && let Some(cell) = &studio.structure.cell
             && let Some(f) = cell.fractional(atom.xyz)
@@ -904,6 +1048,17 @@ fn atom_table(studio: &Studio) -> Element<'_, Action> {
         let selected = studio.selection.contains(&idx);
         rows = rows.push(
             button(
+                format!("studio3d-atom-{idx}"),
+                format!(
+                    "{} #{}, {} coordinates {:.2}, {:.2}, {:.2}{}",
+                    atom.display_symbol(),
+                    idx + 1,
+                    if frac_mode { "fractional" } else { "angstrom" },
+                    coords[0],
+                    coords[1],
+                    coords[2],
+                    if atom.frozen { ", frozen" } else { "" }
+                ),
                 row![
                     text((idx + 1).to_string())
                         .size(10.5)
@@ -938,27 +1093,12 @@ fn atom_table(studio: &Studio) -> Element<'_, Action> {
             .width(Length::Fill)
             .padding([3, 4])
             .style(control(selected))
+            .checked(selected)
             .on_press(Action::SelectAtomFromList(idx)),
         );
     }
 
-    let mut atom_card = column![table_controls, table_header, rows].spacing(6);
-    if filter.is_empty() && atoms.len() > 8 {
-        atom_card = atom_card.push(
-            full_button(
-                if studio.show_all_atoms {
-                    "Show fewer atoms".to_owned()
-                } else {
-                    format!("Show all {} atoms", atoms.len())
-                },
-                11.5,
-                [5, 8],
-            )
-            .style(control(false))
-            .on_press(Action::ToggleShowAllAtoms),
-        );
-    }
-    atom_card.into()
+    atom_card.push(table_header).push(rows).into()
 }
 
 fn coord_header<'a>(title: iced::widget::Text<'a>, value: String) -> iced::widget::Row<'a, Action> {
@@ -967,10 +1107,14 @@ fn coord_header<'a>(title: iced::widget::Text<'a>, value: String) -> iced::widge
         Space::new().width(Length::Fill),
         text(value).size(12).font(Font::MONOSPACE),
         studio_hint(
-            button(text("Swap").size(10))
-                .padding([2, 6])
-                .style(control(false))
-                .on_press(Action::ReverseSelection),
+            button(
+                "studio3d-swap",
+                "Reverse atom pick order",
+                text("Swap").size(10)
+            )
+            .padding([2, 6])
+            .style(control(false))
+            .on_press(Action::ReverseSelection),
             "Reverse atom pick order",
             tooltip::Position::Top,
         ),
@@ -979,18 +1123,32 @@ fn coord_header<'a>(title: iced::widget::Text<'a>, value: String) -> iced::widge
 }
 
 fn angle_input(value: &str, on_input: fn(String) -> Action, apply: Action) -> Element<'_, Action> {
+    let kind = if matches!(apply, Action::ApplyDihedral) {
+        "dihedral"
+    } else {
+        "bond angle"
+    };
     row![
-        text_input("deg", value)
-            .on_input(on_input)
-            .on_submit(apply.clone())
-            .style(crate::appearance::input_style)
-            .width(84)
-            .size(12)
-            .padding(5),
-        button(text("Set °").size(11.5))
-            .padding([5, 10])
-            .style(primary)
-            .on_press(apply),
+        text_input(
+            format!("studio3d-{apply:?}-angle"),
+            format!("{kind} in degrees"),
+            "deg",
+            value
+        )
+        .on_input(on_input)
+        .on_submit(apply.clone())
+        .style(crate::appearance::input_style)
+        .width(84)
+        .size(12)
+        .padding(5),
+        button(
+            format!("studio3d-{apply:?}-set"),
+            format!("Set {kind}"),
+            text("Set °").size(11.5)
+        )
+        .padding([5, 10])
+        .style(primary)
+        .on_press(apply),
     ]
     .spacing(6)
     .align_y(Alignment::Center)
@@ -1014,9 +1172,17 @@ fn coord_end_controls<'a>(
                     CoordMoveMode::Group => "Move this atom together with its attached substituent",
                     CoordMoveMode::Atom => "Move only this single atom",
                 };
-                let btn = full_button(m.label(), 10.5, [3, 4])
-                    .style(segment(active == m))
-                    .on_press(on_pick(m));
+                let action = on_pick(m);
+                let btn = button(
+                    format!("studio3d-coordinate-{action:?}"),
+                    format!("{label}, {tip}"),
+                    text(m.label()).size(10.5).width(Length::Fill).center(),
+                )
+                .width(Length::Fill)
+                .padding([3, 4])
+                .checked(active == m)
+                .style(segment(active == m))
+                .on_press(action);
                 studio_hint(btn, tip, tooltip::Position::Top)
             }))
             .spacing(2),
@@ -1052,7 +1218,7 @@ fn coord_input<'a>(
 ) -> Element<'a, Action> {
     column![
         text(label).size(10).style(muted_text),
-        text_input("", value)
+        text_input(format!("studio3d-coordinate-{label}"), label, "", value)
             .on_input(on_input)
             .on_submit(Action::ApplyAtomCoords)
             .style(crate::appearance::input_style)
@@ -1065,16 +1231,26 @@ fn coord_input<'a>(
 }
 
 fn nudge_btn(label: &'static str, delta: [f64; 3]) -> Element<'static, Action> {
-    full_button(label, 11.0, [4, 2])
-        .style(control(false))
-        .on_press(Action::NudgeSelected(delta))
-        .into()
+    button(
+        format!("studio3d-nudge-{label}"),
+        format!("Nudge {label}"),
+        text(label).size(11).width(Length::Fill).center(),
+    )
+    .width(Length::Fill)
+    .padding([4, 2])
+    .style(control(false))
+    .on_press(Action::NudgeSelected(delta))
+    .into()
 }
 
 fn rot_btn(label: &'static str, axis: [f64; 3], deg: f64) -> Element<'static, Action> {
-    button(text(label).size(10.5).center())
-        .padding([3, 5])
-        .style(control(false))
-        .on_press(Action::RotateSelected(axis, deg))
-        .into()
+    button(
+        format!("studio3d-rotate-{label}"),
+        format!("Rotate {label} 15 degrees"),
+        text(label).size(10.5).center(),
+    )
+    .padding([3, 5])
+    .style(control(false))
+    .on_press(Action::RotateSelected(axis, deg))
+    .into()
 }

@@ -139,7 +139,10 @@ pub fn edges(doc: &Document) -> impl Iterator<Item = (u64, u64)> + '_ {
 /// Anonymous dummy/attachment symbols are editing aids, never figure content.
 /// A collapsed chemical group or an explicitly entered label remains visible.
 pub fn hidden(a: &Atom, doc: &Document) -> bool {
-    a.element == "*" && a.display.variable.is_none() && doc.abbreviation(a.id).is_none()
+    a.element == "*"
+        && a.smarts.is_none()
+        && a.display.variable.is_none()
+        && doc.abbreviation(a.id).is_none()
 }
 
 pub fn editor_markers(doc: &Document) -> impl Iterator<Item = &Atom> {

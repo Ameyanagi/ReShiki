@@ -231,8 +231,32 @@ impl App {
             return self.xtb_model_finished(key, Some(reason));
         }
         let generated = result.map_err(Failure::other).and_then(|optimized| {
-            job.generated(&self.tab.doc, &optimized)
-                .map(|model| (model, optimized.force_field))
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            let method = self.appearance.model_3d_method;
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            if job.reaction.is_none()
+                && method == crate::appearance::Model3dMethod::Uff
+                && job.rough.is_none()
+                && !job.relaxed()
+                && job.prepared.radicals().is_empty()
+            {
+                let model = job.prepared.model(&optimized).map_err(Failure::other)?;
+                return Ok((Generated::Model(model), optimized.force_field));
+            }
+            let generated = job.generated(&self.tab.doc, &optimized)?;
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            let generated = match generated {
+                Generated::Model(model) if job.reaction.is_none() && method.always_refines() => {
+                    Generated::Refine(reshiki::calculation_model::refine::Refinement::new(
+                        &self.tab.doc,
+                        &job.prepared,
+                        model,
+                        &optimized,
+                    ))
+                }
+                other => other,
+            };
+            Ok((generated, optimized.force_field))
         });
         let named = match generated {
             Ok((Generated::Model(model), field)) => self.model_succeeded(&job, model, field, None),
@@ -502,6 +526,18 @@ impl App {
         Some((atoms, index))
     }
 
+    /// Drawing mode keeps controls for a linked model or a build already in progress.
+    pub(super) fn structure_controls(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        if !self.drawing_focus() {
+            return self.selected_model();
+        }
+        if self.tab.doc.models.is_empty() && self.model_generation().is_none() {
+            return None;
+        }
+        self.selected_model()
+            .filter(|(atoms, index)| index.is_some() || self.pending(atoms).is_some())
+    }
+
     /// An existing model only. Unmodeled molecules still use `selected_model`
     /// for the Structure section's generation controls.
     pub(super) fn selected_existing_model(&self) -> Option<&models3d::Model3d> {
@@ -522,10 +558,11 @@ impl App {
 
     /// A button of the Structure section: 2D follows the model's 2D layout.
     pub(super) fn show_as(&self, display: Display) -> Action {
-        let model = self
-            .selected_model()
-            .and_then(|(_, index)| self.tab.doc.models.get(index?));
-        if display == Display::TwoD && model.is_some_and(|m| m.layout == Layout::View) {
+        if display == Display::TwoD
+            && self
+                .selected_existing_model()
+                .is_some_and(|m| m.layout == Layout::View)
+        {
             Action::Flatten
         } else {
             Action::Show(display)
@@ -637,7 +674,14 @@ impl App {
             }
             return Task::none();
         }
-        self.generate_model(atoms, display, ModelGeneration::default(), None)
+        let generation = match self.appearance.model_3d_method {
+            crate::appearance::Model3dMethod::Uff => ModelGeneration {
+                force_field: ForceField::Uff,
+                ..ModelGeneration::default()
+            },
+            _ => ModelGeneration::default(),
+        };
+        self.generate_model(atoms, display, generation, None)
     }
 
     fn regenerate_model(&mut self, fresh: bool) -> Task<Message> {
@@ -1284,7 +1328,7 @@ impl App {
 
     /// Show as 2D / 3D / Both for one selected molecule.
     pub(super) fn structure_section(&self) -> Option<Element<'_, Message>> {
-        let (atoms, index) = self.selected_model()?;
+        let (atoms, index) = self.structure_controls()?;
         let current = index
             .and_then(|i| self.tab.doc.models.get(i))
             .map_or(Display::TwoD, |m| m.display);

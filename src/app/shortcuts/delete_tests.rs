@@ -326,43 +326,47 @@ fn shift_double_click_on_a_bond_leaves_an_ordinary_delete_selection() {
         zoom: 1.,
     };
     let cursor = mouse::Cursor::Available(bounds.center());
-    let mut state = State::default();
+    // Both endpoints are the entire molecule. The first pair toggles it off.
+    // A fresh pair toggles it back on as an ordinary two-atom selection.
     for expected in [&[][..], &[a, b]] {
-        let mut canvas = MoleculeCanvas::preview(
-            &app.tab.doc,
-            &app.tab.selected,
-            camera,
-            PreviewStyles {
-                bond_drawing: app.tab.bond_drawing,
-                chain_drawing: app.tab.chain_drawing,
-                arrow_preset: app.tab.arrow_style,
-                arrow_style: &app.tab.arrows.style,
-                orbital_phase: app.tab.orbital_phase,
-                graphic_style: &app.tab.graphic_style,
-                bracket_sides: app.tab.bracket_sides,
-            },
-        );
-        canvas.keyboard_target = Some(at);
-        for event in [
-            Event::Keyboard(iced::keyboard::Event::ModifiersChanged(Modifiers::SHIFT)),
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-        ] {
-            canvas.update(&mut state, &event, bounds, cursor);
+        let mut state = State::default();
+        for _ in 0..2 {
+            let mut canvas = MoleculeCanvas::preview(
+                &app.tab.doc,
+                &app.tab.selected,
+                camera,
+                PreviewStyles {
+                    bond_drawing: app.tab.bond_drawing,
+                    chain_drawing: app.tab.chain_drawing,
+                    arrow_preset: app.tab.arrow_style,
+                    arrow_style: &app.tab.arrows.style,
+                    orbital_phase: app.tab.orbital_phase,
+                    graphic_style: &app.tab.graphic_style,
+                    bracket_sides: app.tab.bracket_sides,
+                },
+            );
+            canvas.keyboard_target = Some(at);
+            for event in [
+                Event::Keyboard(iced::keyboard::Event::ModifiersChanged(Modifiers::SHIFT)),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ] {
+                canvas.update(&mut state, &event, bounds, cursor);
+            }
+            let edit = canvas
+                .update(
+                    &mut state,
+                    &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                    bounds,
+                    cursor,
+                )
+                .unwrap()
+                .into_inner()
+                .0
+                .unwrap();
+            assert!(matches!(&edit, Edit::SelectAt(ids, point) if ids == expected && *point == at));
+            let _ = app.update(Message::Canvas(edit));
+            assert_eq!(app.tab.selected, expected);
         }
-        let edit = canvas
-            .update(
-                &mut state,
-                &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-                bounds,
-                cursor,
-            )
-            .unwrap()
-            .into_inner()
-            .0
-            .unwrap();
-        assert!(matches!(&edit, Edit::SelectAt(ids, point) if ids == expected && *point == at));
-        let _ = app.update(Message::Canvas(edit));
-        assert_eq!(app.tab.selected, expected);
     }
     assert!(app.tab.selected_bond.is_none());
     delete_key(&mut app, Named::Delete);

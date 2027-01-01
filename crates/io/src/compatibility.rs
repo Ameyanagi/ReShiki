@@ -27,7 +27,7 @@ pub fn structure_format(extension: &str) -> Option<&'static str> {
     } else if extension.eq_ignore_ascii_case("cds") {
         Some("cdx")
     } else {
-        ["mol", "rxn", "rsmi", "cdxml", "cdx", "inchi"]
+        ["mol", "rxn", "rsmi", "cdxml", "cdx", "inchi", "smarts"]
             .into_iter()
             .find(|format| extension.eq_ignore_ascii_case(format))
     }

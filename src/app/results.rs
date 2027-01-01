@@ -320,8 +320,11 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Query(..)
                 | Action::ClearQuery
                 | Action::NewCanvas(..)
+                | Action::DrawingFocus(..)
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)
+                | Action::UpdateProfileUnits
+                | Action::Model3dMethod(..)
                 | Action::CopyBackground(..)
                 | Action::ExportBackground(..)
                 | Action::Custom(..)
@@ -367,6 +370,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::FigureMenu(..)
                 | Action::ResolutionMenu(..)
                 | Action::ExportEditable(..)
+                | Action::PublicationCopy
                 | Action::ExportBackground(..)
                 | Action::ExportModel(..)
                 | Action::StlOptions(..)
@@ -379,6 +383,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Attachment(..)
                 | Action::DepthBonds
                 | Action::RingArc
+                | Action::ImplicitSmartsBond
                 | Action::StereoGroup(_)
                 | Action::RenumberStereoGroups => None,
             }
@@ -521,8 +526,11 @@ fn completion(message: &Message) -> Option<Completion> {
             match action {
                 Action::ImportedFile(..)
                 | Action::CleanFinished(..)
+                | Action::MdProgress(..)
                 | Action::ComputeFinished(..)
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::StudioSaveConflict(..) => Some(Completion::Studio3dSave),
                 Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::RunScan(..) | Action::DownloadMlip(..) => None,
@@ -580,7 +588,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SelectAtomFromList(..)
                 | Action::SetAtomFilter(..)
                 | Action::SetAtomTableFractional(..)
-                | Action::ToggleShowAllAtoms
+                | Action::SetAtomTablePage(..)
                 | Action::SetAtomCoord(..)
                 | Action::ApplyAtomCoords
                 | Action::SetNudgeStep(..)
@@ -660,6 +668,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetFmaxInput(..)
                 | Action::SetStepsInput(..)
                 | Action::SetTempInput(..)
+                | Action::UseHeatCoolExample
+                | Action::SetMdScheduleInput(..)
+                | Action::SetMdTimestepInput(..)
                 | Action::SetWorkerCmd(..)
                 | Action::TestMlipWorker
                 | Action::CopyWorkerCmd
@@ -682,6 +693,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SelectInputFile(..)
                 | Action::CopyActiveInput
                 | Action::SaveActiveInput
+                | Action::SetMeasurementAtom(..)
+                | Action::ReturnToWorkingStructure
+                | Action::ExportTrajectory
                 | Action::SaveInputBundle => None,
             }
         }
@@ -1059,8 +1073,13 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Cancel
                 | Action::ApplyAnyway
                 | Action::Discard => None,
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::Palette(super::xtb::palette::Action::LighterCopyConflict(..)) => {
+                    Some(Completion::Xtb)
+                }
                 Action::Palette(
                     super::xtb::palette::Action::Exported(..)
+                    | super::xtb::palette::Action::LighterCopySaved(..)
                     | super::xtb::palette::Action::IrcExported(..)
                     | super::xtb::palette::Action::IrExported(..)
                     | super::xtb::palette::Action::UvExported(..),

@@ -299,6 +299,33 @@ impl<B: ChemistryEngine> ChemistryEngine for LocalEngine<B> {
         if request.protocol != PROTOCOL {
             return Err("Unsupported protocol version".into());
         }
+        // A query is a graph of predicates. Passing its placeholder atoms to
+        // molecular perception or an ordinary exporter would discard them.
+        if request.format.as_deref() == Some("smarts")
+            && matches!(request.operation.as_str(), "import" | "export")
+        {
+            return crate::task::spawn_blocking(move || {
+                let (document, output) = if request.operation == "import" {
+                    let text = request.text.as_deref().ok_or("Missing SMARTS pattern")?;
+                    (Some(crate::smarts::read(text)?), None)
+                } else {
+                    let doc = request.document.as_ref().ok_or("Missing drawing")?;
+                    (None, Some(crate::smarts::write(doc)?))
+                };
+                Ok(Response {
+                    document,
+                    output,
+                    analysis: None,
+                    engine_version: crate::chemistry::RDKIT_VERSION.into(),
+                    warnings: Vec::new(),
+                })
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        if request.document.as_ref().is_some_and(Document::has_smarts) {
+            return Err("This operation needs a molecule. Use Copy as SMARTS or save as .rsk to keep query constraints.".into());
+        }
         if self.native_responses
             && matches!(request.operation.as_str(), "fischer" | "fischer_wedge")
         {

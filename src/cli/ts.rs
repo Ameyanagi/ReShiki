@@ -1,38 +1,43 @@
-//! Transition-state searches, in the gas phase or ALPB solvent, using the
-//! isolated xTB worker.
+//! Transition-state searches using the isolated xTB or molecular MLIP worker.
 
 mod geometry;
 mod output;
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 mod source;
 #[cfg(all(test, feature = "xtb"))]
 pub(super) mod tests;
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 mod worker;
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 use crate::cli::{args::Ts, calc::Geometry, host::CliError};
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 use reshiki_optimize::{
     ANGSTROM_PER_BOHR,
     ts::{self, Event, Search, Stage, TsOptions},
 };
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 use reshiki_xtb_worker::{
     client::{Cancel, Limits},
     protocol::{Conventions, Open, Units},
 };
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 use std::{io::Write, ops::ControlFlow, time::Instant};
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 use worker::Worker;
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 pub(super) fn run(
     mut command: Ts,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<bool, CliError> {
+    if command.method != reshiki_xtb_worker::protocol::Method::Mlip && !reshiki_xtb_worker::INCLUDED
+    {
+        return Err(CliError::Failed(
+            "xTB is not included in this build. Use --method orbmol-v2 for MLIP.".into(),
+        ));
+    }
     output::check_destinations(&command).map_err(CliError::Failed)?;
     let mut partial = output::PartialRun::default();
     let result = match run_search(&mut command, &mut partial, out, err) {
@@ -55,7 +60,7 @@ pub(super) fn run(
     result
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 fn run_search(
     command: &mut Ts,
     partial: &mut output::PartialRun,
@@ -111,7 +116,11 @@ fn run_search(
     let executable = std::env::current_exe().map_err(|error| {
         CliError::Failed(format!("cannot locate the xTB worker executable: {error}"))
     })?;
-    let limits = Limits::default();
+    let limits = Limits::for_trajectory(command.threads_per_worker(), command.images * 100);
+    let mlip = (command.method == reshiki_xtb_worker::protocol::Method::Mlip)
+        .then(|| super::simulate::mlip_open(command.method_key(), command.device))
+        .transpose()
+        .map_err(CliError::Failed)?;
     let open = Open {
         numbers: start.numbers.clone(),
         positions: start.positions.clone(),
@@ -121,10 +130,10 @@ fn run_search(
         method: command.target_method(),
         conventions: Conventions::Axtb,
         solvent: command.solvent(),
-        scf: reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
+        scf: command.ts_scf().unwrap_or_default(),
         gfnff: None,
-        mlip: None,
-        threads: 1,
+        mlip,
+        threads: command.threads_per_worker(),
         heap_bytes: limits.heap_bytes,
     };
     let started = Instant::now();
@@ -149,7 +158,7 @@ fn run_search(
         }
         let first = workers
             .first_mut()
-            .ok_or_else(|| CliError::Failed("no xTB worker".into()))?;
+            .ok_or_else(|| CliError::Failed("no calculation worker".into()))?;
         let Endpoints {
             reactant,
             mut product,
@@ -218,7 +227,7 @@ fn run_search(
             ts::refine_with_verification(
                 workers
                     .first_mut()
-                    .ok_or_else(|| CliError::Failed("no xTB worker".into()))?,
+                    .ok_or_else(|| CliError::Failed("no calculation worker".into()))?,
                 &search,
                 &bohr(guess),
                 &mut observe,
@@ -242,6 +251,7 @@ fn run_search(
             masses: &masses,
             report,
             engine,
+            mlip: workers.first().and_then(|w| w.mlip.clone()),
             uhf,
             worker_check,
             iterations: progress.iterations,
@@ -274,7 +284,7 @@ fn run_search(
     finish(&summary, out, err)
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 fn finish(
     summary: &output::Summary<'_>,
     out: &mut dyn Write,
@@ -298,12 +308,12 @@ fn finish(
     Ok(failure.is_none())
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 fn failed(error: impl Into<ts::TsError>) -> CliError {
     CliError::Failed(error.into().to_string())
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 fn bohr(geometry: &Geometry) -> Vec<f64> {
     geometry
         .positions
@@ -313,7 +323,7 @@ fn bohr(geometry: &Geometry) -> Vec<f64> {
         .collect()
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 struct Endpoints {
     reactant: Vec<f64>,
     product: Vec<f64>,
@@ -321,7 +331,7 @@ struct Endpoints {
     relaxed: [bool; 2],
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 fn build_endpoint(
     worker: &mut Worker,
     start: &Geometry,
@@ -389,7 +399,7 @@ fn build_endpoint(
     })
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 fn review_hydrogens(moved: &[geometry::MovingHydrogen], numbers: &[u8], err: &mut dyn Write) {
     if moved.is_empty() {
         let _ = writeln!(err, "Moving hydrogens: none");
@@ -410,19 +420,19 @@ fn review_hydrogens(moved: &[geometry::MovingHydrogen], numbers: &[u8], err: &mu
     }
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 struct Progress {
     iterations: usize,
     steps: usize,
     trace: bool,
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 fn trace_enabled(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true"))
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 impl Default for Progress {
     fn default() -> Self {
         Self {
@@ -433,7 +443,7 @@ impl Default for Progress {
     }
 }
 
-#[cfg(feature = "xtb")]
+#[cfg(any(feature = "xtb", feature = "mlip"))]
 impl Progress {
     fn show(&mut self, event: Event, err: &mut dyn Write) -> ControlFlow<()> {
         match event {

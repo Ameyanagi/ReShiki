@@ -7,10 +7,14 @@
 //! - Consolidated zero-allocation `OrbWorkspace` + optional `MemoryMode::Checkpoint`
 //! - Fail-closed input validation & f64 geometry/energy accumulation.
 
+mod radial;
+
+use radial::RadialTable;
 use std::f32::consts::TAU;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use rayon::prelude::*;
 use thiserror::Error;
 
 use crate::gemm::{Backend, ComputeDevice, linear_nn, linear_nt, sgemm_nn_beta, sgemm_nt};
@@ -59,8 +63,8 @@ pub enum MemoryMode {
     /// Keep per-layer edge pre-activations in a reused workspace for maximum speed.
     #[default]
     Fast,
-    /// Store only `(nodes_in, edges_in)` per layer and recompute `edge_mlp` + `encoder_edge`
-    /// forward during backward. Cuts activation memory by ~8-10x while remaining bit-identical.
+    /// Save layer inputs and replay edge MLPs during backward to reduce memory.
+    /// Metal keeps the edge encoder and final layer in existing scratch buffers.
     Checkpoint,
 }
 
@@ -204,6 +208,8 @@ struct LayerCheckpoint {
     sig_send: Vec<f32>,
 }
 
+type Neighbor = (f64, usize, [f32; 3]);
+
 /// Consolidated reusable scratch arena eliminating per-evaluation heap allocations
 /// and duplicate edge/node scratch buffers.
 #[derive(Default)]
@@ -213,7 +219,9 @@ pub struct OrbWorkspace {
     receivers: Vec<usize>,
     vectors: Vec<[f32; 3]>,
     lengths: Vec<f32>,
-    nbrs: Vec<(f64, usize, [f32; 3])>,
+    nbrs: Vec<Neighbor>,
+    periodic_rows: Vec<PeriodicRow>,
+    shell: Option<PeriodicShell>,
     node_offsets: Vec<usize>,
     edge_offsets: Vec<usize>,
     /// Edges grouped by sender / receiver for deterministic parallel scatter-adds.
@@ -282,7 +290,198 @@ pub struct OrbWorkspace {
     checkpoints: Vec<LayerCheckpoint>,
 }
 
+/// Small cells can contain multiple images of the same atom within the cutoff.
+fn periodic_images(
+    frac: &[[f64; 3]],
+    cell: [[f64; 3]; 3],
+    reach: [f64; 3],
+    s: usize,
+    r_max2: f64,
+    min_d2: f64,
+    out: &mut Vec<Neighbor>,
+) -> Result<(), OrbError> {
+    let [a, b, c] = cell;
+    let fs = frac[s];
+    // Project onto each face normal before forming Cartesian displacements.
+    // A shift k can only contribute if |df + k| * face_height <= cutoff.
+    // Keep the existing image cap and lexicographic order for tied shells.
+    let shifts = |df: f64, limit: f64| {
+        let lo = (-limit - df).ceil() as i32;
+        let hi = (limit - df).floor() as i32;
+        lo.max(-24)..=hi.min(24)
+    };
+    for (r, fr) in frac.iter().enumerate() {
+        let df0 = fr[0] - fs[0];
+        let df1 = fr[1] - fs[1];
+        let df2 = fr[2] - fs[2];
+        let ys = shifts(df1, reach[1]);
+        let zs = shifts(df2, reach[2]);
+        for ia in shifts(df0, reach[0]) {
+            let sa = df0 + (ia as f64);
+            let bx0 = sa * a[0];
+            let by0 = sa * a[1];
+            let bz0 = sa * a[2];
+            for ib in ys.clone() {
+                let sb = df1 + (ib as f64);
+                let bx1 = bx0 + sb * b[0];
+                let by1 = by0 + sb * b[1];
+                let bz1 = bz0 + sb * b[2];
+                for ic in zs.clone() {
+                    if s == r && ia == 0 && ib == 0 && ic == 0 {
+                        continue;
+                    }
+                    let sc = df2 + (ic as f64);
+                    let vx = bx1 + sc * c[0];
+                    let vy = by1 + sc * c[1];
+                    let vz = bz1 + sc * c[2];
+                    let d2 = vx * vx + vy * vy + vz * vz;
+                    if d2 < min_d2 {
+                        return Err(OrbError::CoincidentAtoms(s, r, d2.sqrt()));
+                    }
+                    if d2 < r_max2 {
+                        out.push((d2, r, [vx as f32, vy as f32, vz as f32]));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct PeriodicRow {
+    selected: Vec<Neighbor>,
+    candidates: Vec<usize>,
+}
+
+// Verlet shell for cells where each pair has at most one image inside
+// cutoff + skin. Never cache the truncated top-k graph: ranks can change
+// even for arbitrarily small displacements.
+struct PeriodicShell {
+    cell: [[f64; 3]; 3],
+    reference: Vec<[f64; 3]>,
+    radius: f64,
+}
+
+impl PeriodicShell {
+    const SKIN: f64 = 0.8;
+    const MAX_ROW: usize = 256;
+
+    fn valid(&self, frac: &[[f64; 3]], cell: [[f64; 3]; 3], radius: f64) -> bool {
+        self.cell == cell
+            && self.radius == radius
+            && self.reference.len() == frac.len()
+            && self.reference.iter().zip(frac).all(|(&old, &new)| {
+                let v = wrapped_vector(old, new, cell);
+                v[0] * v[0] + v[1] * v[1] + v[2] * v[2] < (Self::SKIN * 0.5).powi(2)
+            })
+    }
+}
+
+// Component-wise wrapping is sufficient here because the shell is narrower
+// than half every face spacing. Recompute the shift when an atom crosses a face.
+fn wrapped_vector(s: [f64; 3], r: [f64; 3], cell: [[f64; 3]; 3]) -> [f64; 3] {
+    let [x, y, z] = std::array::from_fn(|k| {
+        let df = r[k] - s[k];
+        df - df.round()
+    });
+    std::array::from_fn(|k| x * cell[0][k] + y * cell[1][k] + z * cell[2][k])
+}
+
+struct PeriodicBins {
+    dims: [usize; 3],
+    atoms: Vec<Vec<usize>>,
+}
+
+impl PeriodicBins {
+    /// A fractional bin spans at least the cutoff along its face normal. Even for
+    /// triclinic cells, a neighbor can therefore only lie in the same or an adjacent
+    /// bin along each axis. Two bins suffice: both adjacent bins then have the
+    /// same index but different image shifts. Only one image can be within the
+    /// cutoff because each face spacing exceeds twice the cutoff.
+    fn new(frac: &[[f64; 3]], heights: [f64; 3], radius: f64) -> Option<Self> {
+        // Bound storage for sparse cells and leave room for rounding at bin faces.
+        let limit = (frac.len() as f64).cbrt().ceil() as usize;
+        let width = radius.max(1e-4) * (1.0 + 1e-10);
+        let dims = heights.map(|h| ((h / width) as usize).min(limit));
+        if dims.iter().any(|&n| n < 2) {
+            return None;
+        }
+
+        let mut bins = Self {
+            dims,
+            atoms: vec![Vec::new(); dims.iter().product()],
+        };
+        for (i, &f) in frac.iter().enumerate() {
+            let [x, y, z] = bins.locate(f);
+            bins.atoms[(x * dims[1] + y) * dims[2] + z].push(i);
+        }
+        Some(bins)
+    }
+
+    fn locate(&self, f: [f64; 3]) -> [usize; 3] {
+        // rem_euclid(1.0) can round to 1.0 for a tiny negative coordinate.
+        std::array::from_fn(|k| ((f[k] * self.dims[k] as f64) as usize).min(self.dims[k] - 1))
+    }
+
+    fn neighbors(
+        &self,
+        frac: &[[f64; 3]],
+        cell: [[f64; 3]; 3],
+        s: usize,
+        radius2: f64,
+        min_d2: f64,
+        out: &mut Vec<Neighbor>,
+    ) -> Result<(), OrbError> {
+        let fs = frac[s];
+        let [a, b, c] = cell;
+        let center = self.locate(fs);
+        let [xs, ys, zs] = std::array::from_fn(|k| {
+            let i = center[k];
+            let n = self.dims[k];
+            [
+                if i == 0 { (n - 1, -1.0) } else { (i - 1, 0.0) },
+                (i, 0.0),
+                if i + 1 == n { (0, 1.0) } else { (i + 1, 0.0) },
+            ]
+        });
+
+        for (x, ia) in xs {
+            for (y, ib) in ys {
+                for (z, ic) in zs {
+                    let bin = (x * self.dims[1] + y) * self.dims[2] + z;
+                    for &r in &self.atoms[bin] {
+                        if s == r {
+                            continue;
+                        }
+                        // Match the subtraction, image shift and summation order of the full scan.
+                        let sa = frac[r][0] - fs[0] + ia;
+                        let sb = frac[r][1] - fs[1] + ib;
+                        let sc = frac[r][2] - fs[2] + ic;
+                        let vx = sa * a[0] + sb * b[0] + sc * c[0];
+                        let vy = sa * a[1] + sb * b[1] + sc * c[1];
+                        let vz = sa * a[2] + sb * b[2] + sc * c[2];
+                        let d2 = vx * vx + vy * vy + vz * vz;
+                        if d2 < radius2.max(min_d2) {
+                            out.push((d2, r, [vx as f32, vy as f32, vz as f32]));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Restore receiver order before the unstable nearest-neighbor selection,
+        // including the first reported pair when several atoms coincide.
+        out.sort_unstable_by_key(|&(_, r, _)| r);
+        if let Some(&(d2, r, _)) = out.iter().find(|&&(d2, _, _)| d2 < min_d2) {
+            return Err(OrbError::CoincidentAtoms(s, r, d2.sqrt()));
+        }
+        Ok(())
+    }
+}
+
 pub struct OrbModel {
+    radial: Option<RadialTable>,
     pub weights: OrbWeights,
     pub backend: Backend,
     pub threads: usize,
@@ -321,6 +520,7 @@ impl OrbModel {
     ) -> Self {
         let threads = effective_threads(threads);
         Self {
+            radial: RadialTable::configured(&weights),
             weights,
             backend,
             threads,
@@ -359,6 +559,7 @@ impl OrbModel {
         {
             if let Ok(runner) = MetalRunner::new(&weights, false) {
                 return Self {
+                    radial: RadialTable::configured(&weights),
                     weights,
                     backend: Backend::MetalFp32,
                     threads,
@@ -383,6 +584,7 @@ impl OrbModel {
             && let Ok(runner) = WgpuRunner::new_for_device(&weights, device, threads)
         {
             return Self {
+                radial: RadialTable::configured(&weights),
                 weights,
                 backend: Backend::WgpuFp32,
                 threads,
@@ -398,6 +600,15 @@ impl OrbModel {
         }
 
         Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode)
+    }
+
+    /// Radial evaluation mode selected when the model was loaded.
+    pub fn radial_mode(&self) -> &'static str {
+        if self.radial.is_some() {
+            "hermite"
+        } else {
+            "direct"
+        }
     }
 
     /// Eagerly initialize backend resources (e.g. GPU shader compilation & weight upload)
@@ -598,16 +809,8 @@ impl OrbModel {
             let n = pos.len();
             if let Some(cell) = item.cell_ang {
                 let (inv_cell, heights) = Self::validate_and_invert_cell(cell)?;
-                let a = cell[0];
-                let b = cell[1];
-                let c = cell[2];
-                let na = ((r_max / heights[0]).ceil() as i32 + 1).clamp(1, 24);
-                let nb = ((r_max / heights[1]).ceil() as i32 + 1).clamp(1, 24);
-                let nc = ((r_max / heights[2]).ceil() as i32 + 1).clamp(1, 24);
-
-                // Wrap atomic positions into fractional [0, 1) so periodic image
-                // shells [-n_k..=n_k] are guaranteed to cover every image within r_max
-                // for arbitrary triclinic cells.
+                // Allow for rounding at a face. The Cartesian test decides membership.
+                let reach = heights.map(|h| r_max.max(1e-4) / h + 1e-10);
                 let mut frac = Vec::with_capacity(n);
                 for p in pos {
                     let fa =
@@ -622,54 +825,105 @@ impl OrbModel {
                     frac.push([fa, fb, fc]);
                 }
 
-                for s in 0..n {
-                    ws.nbrs.clear();
-                    let fs = frac[s];
-                    for (r, fr) in frac.iter().enumerate() {
-                        let df0 = fr[0] - fs[0];
-                        let df1 = fr[1] - fs[1];
-                        let df2 = fr[2] - fs[2];
-                        for ia in -na..=na {
-                            let sa = df0 + (ia as f64);
-                            let bx0 = sa * a[0];
-                            let by0 = sa * a[1];
-                            let bz0 = sa * a[2];
-                            for ib in -nb..=nb {
-                                let sb = df1 + (ib as f64);
-                                let bx1 = bx0 + sb * b[0];
-                                let by1 = by0 + sb * b[1];
-                                let bz1 = bz0 + sb * b[2];
-                                for ic in -nc..=nc {
-                                    if s == r && ia == 0 && ib == 0 && ic == 0 {
-                                        continue;
-                                    }
-                                    let sc = df2 + (ic as f64);
-                                    let vx = bx1 + sc * c[0];
-                                    let vy = by1 + sc * c[1];
-                                    let vz = bz1 + sc * c[2];
-                                    let d2 = vx * vx + vy * vy + vz * vz;
-                                    if d2 < min_d2 {
-                                        return Err(OrbError::CoincidentAtoms(s, r, d2.sqrt()));
-                                    }
-                                    if d2 < r_max2 {
-                                        ws.nbrs.push((d2, r, [vx as f32, vy as f32, vz as f32]));
-                                    }
-                                }
+                let parallel = n >= 64 && self.threads > 1;
+                let shell_radius = r_max + PeriodicShell::SKIN;
+                let cacheable = parallel
+                    && items.len() == 1
+                    && n >= 128
+                    && heights
+                        .iter()
+                        .all(|&h| h > 2.0 * shell_radius * (1.0 + 1e-10));
+                // Invalidate before changing any rows in case the scan fails.
+                let previous = ws
+                    .shell
+                    .take()
+                    .filter(|old| cacheable && old.valid(&frac, cell, r_max));
+                let search = if cacheable { shell_radius } else { r_max };
+                let bins = if previous.is_none() {
+                    PeriodicBins::new(&frac, heights, search)
+                } else {
+                    None
+                };
+                let neighbors = |s: usize,
+                                 row: &mut Vec<Neighbor>,
+                                 candidates: &mut Vec<usize>|
+                 -> Result<(), OrbError> {
+                    row.clear();
+                    if previous.is_some() {
+                        for &r in candidates.iter() {
+                            let [x, y, z] = wrapped_vector(frac[s], frac[r], cell);
+                            let d2 = x * x + y * y + z * z;
+                            if d2 < min_d2 {
+                                return Err(OrbError::CoincidentAtoms(s, r, d2.sqrt()));
+                            }
+                            if d2 < r_max2 {
+                                row.push((d2, r, [x as f32, y as f32, z as f32]));
                             }
                         }
+                    } else if let Some(bins) = &bins {
+                        bins.neighbors(&frac, cell, s, search * search, min_d2, row)?;
+                        if cacheable {
+                            candidates.clear();
+                            candidates
+                                .extend(row.iter().take(PeriodicShell::MAX_ROW + 1).map(|v| v.1));
+                            row.retain(|v| v.0 < r_max2);
+                        }
+                    } else {
+                        periodic_images(&frac, cell, reach, s, r_max2, min_d2, row)?;
                     }
-                    if ws.nbrs.len() > max_nn {
-                        ws.nbrs
-                            .select_nth_unstable_by(max_nn, |x, y| x.0.total_cmp(&y.0));
-                        ws.nbrs.truncate(max_nn);
+                    if row.len() > max_nn {
+                        row.select_nth_unstable_by(max_nn, |x, y| x.0.total_cmp(&y.0));
+                        row.truncate(max_nn);
                     }
-                    for &(d2, r, v) in &ws.nbrs {
+                    Ok(())
+                };
+                // Keep only selected vectors and a bounded list of candidate IDs.
+                // Large temporary vectors stay in per-worker scratch.
+                if parallel {
+                    ws.periodic_rows.resize_with(n, PeriodicRow::default);
+                    if let Some(Err(err)) = ws
+                        .periodic_rows
+                        .par_iter_mut()
+                        .enumerate()
+                        .with_min_len(16)
+                        .map_init(Vec::new, |scratch, (s, row)| {
+                            neighbors(s, scratch, &mut row.candidates)?;
+                            row.selected.clone_from(scratch);
+                            Ok::<_, OrbError>(())
+                        })
+                        .find_first(Result::is_err)
+                    {
+                        return Err(err);
+                    }
+                }
+                // Preserve sender order and tie-breaking in the final graph.
+                for s in 0..n {
+                    let row = if parallel {
+                        &ws.periodic_rows[s].selected
+                    } else {
+                        neighbors(s, &mut ws.nbrs, &mut Vec::new())?;
+                        &ws.nbrs
+                    };
+                    for &(d2, r, v) in row {
                         ws.senders.push(node_base + s);
                         ws.receivers.push(node_base + r);
                         ws.vectors.push(v);
                         ws.lengths.push(d2.sqrt() as f32);
                     }
                 }
+                ws.shell = previous.or_else(|| {
+                    (cacheable
+                        && bins.is_some()
+                        && ws
+                            .periodic_rows
+                            .iter()
+                            .all(|row| row.candidates.len() <= PeriodicShell::MAX_ROW))
+                    .then_some(PeriodicShell {
+                        cell,
+                        reference: frac,
+                        radius: r_max,
+                    })
+                });
             } else {
                 for s in 0..n {
                     ws.nbrs.clear();
@@ -736,15 +990,19 @@ impl OrbModel {
         let proj = layer.cond_node_proj.as_ref()?;
         let c = cond?;
         let w = proj.weight.as_slice();
-        let b = proj.bias.as_slice();
-        let mut bias = vec![0.0_f32; proj.out_dim];
-        for o in 0..proj.out_dim {
-            let row = &w[o * proj.in_dim..(o + 1) * proj.in_dim];
-            let mut acc = b[o];
-            for j in 0..proj.in_dim {
-                acc += row[j] * c[j];
+        let mut bias = proj.bias.as_slice().to_vec();
+        // The validated latent width is a multiple of four. Interleave independent
+        // rows so each dot product keeps its original summation order.
+        let d = proj.in_dim;
+        let (outputs, _) = bias.as_chunks_mut::<4>();
+        for (out, rows) in outputs.iter_mut().zip(w.chunks_exact(4 * d)) {
+            let mut acc = *out;
+            for (j, &v) in c.iter().enumerate() {
+                for k in 0..4 {
+                    acc[k] += rows[k * d + j] * v;
+                }
             }
-            bias[o] = acc;
+            *out = acc;
         }
         Some(bias)
     }
@@ -1391,24 +1649,33 @@ impl OrbModel {
         self.build_graph_batch(items, ws)?;
         let n_tot = *ws.node_offsets.last().unwrap();
         let n_edges = ws.senders.len();
-        ws.send_csr.build(n_tot, &ws.senders);
-        ws.recv_csr.build(n_tot, &ws.receivers);
 
-        // Automatically switch to Checkpoint mode above 12,000 edges (~600 MiB Fast cache
-        // budget) so large batched workloads stay within bounded memory while typical
-        // drug-sized molecules keep the faster cached backward pass.
-        const AUTO_CHECKPOINT_EDGE_LIMIT: usize = 12_000;
-        let effective_memory_mode = if need_bwd && n_edges > AUTO_CHECKPOINT_EDGE_LIMIT {
+        // CPU and wgpu switch to checkpointing above ~600 MiB of activations.
+        // Metal applies its own budget based on the device working set.
+        let effective_memory_mode = if need_bwd && n_edges > 12_000 {
             MemoryMode::Checkpoint
         } else {
             self.memory_mode
         };
         let use_checkpoint = need_bwd && effective_memory_mode == MemoryMode::Checkpoint;
 
+        // Native Metal wins even for water. In Auto mode, wgpu needs at least 64
+        // edges to amortize GPU submission and readback on DX12 and Vulkan.
+        let backend =
+            if force_cpu || (self.auto_route_small_cpu && self.backend.is_wgpu() && n_edges < 64) {
+                self.backend.cpu_fallback()
+            } else {
+                self.backend
+            };
+        let use_metal = backend.is_metal();
+
         // 1. Edge featurization
         let r_max = self.weights.config.rbf_r_max;
         let prefactor = self.weights.config.rbf_prefactor;
-        resize_uninit_zero(&mut ws.edge_in, n_edges * 128);
+        // A Metal SIMD group expands the 8 radial × 16 angular features
+        // immediately before the edge encoder. CPU/wgpu use the full input.
+        let width = if use_metal { 24 } else { 128 };
+        resize_uninit_zero(&mut ws.edge_in, n_edges * width);
         resize_uninit_zero(&mut ws.cutoffs, n_edges);
         if need_bwd {
             resize_uninit_zero(&mut ws.d_cutoffs_dr, n_edges);
@@ -1427,15 +1694,23 @@ impl OrbModel {
             let uz = v[2] * inv_d;
 
             let (c, dc) = poly_cutoff_with_deriv(dist, r_max);
-            let (b, db) = bessel_with_deriv(dist, &self.weights.bessel_weights, prefactor);
+            let (b, db) = match &self.radial {
+                Some(table) => table.evaluate(dist, &self.weights.bessel_weights, prefactor),
+                None => bessel_with_deriv(dist, &self.weights.bessel_weights, prefactor),
+            };
             let sh = spherical_harmonics_l3(ux, uy, uz);
 
             ws.cutoffs[e] = c;
-            let dst = &mut ws.edge_in[e * 128..(e + 1) * 128];
-            for k in 0..8 {
-                let cb = c * b[k];
-                for m in 0..16 {
-                    dst[k * 16 + m] = cb * sh[m];
+            let dst = &mut ws.edge_in[e * width..(e + 1) * width];
+            if use_metal {
+                dst[..8].copy_from_slice(&b.map(|v| c * v));
+                dst[8..].copy_from_slice(&sh);
+            } else {
+                for k in 0..8 {
+                    let cb = c * b[k];
+                    for m in 0..16 {
+                        dst[k * 16 + m] = cb * sh[m];
+                    }
                 }
             }
 
@@ -1465,15 +1740,6 @@ impl OrbModel {
         let (cond_biases, cond_per_node) = self.build_cond_biases(items, &ws.node_offsets);
 
         // 4. Encoder + 5x AttentionInteractionNetwork (Metal GPU, wgpu GPU, OR CPU)
-        // Native Metal wins even for water. In Auto mode, wgpu needs at least 64
-        // edges to amortize GPU submission and readback on DX12 and Vulkan.
-        let backend =
-            if force_cpu || (self.auto_route_small_cpu && self.backend.is_wgpu() && n_edges < 64) {
-                self.backend.cpu_fallback()
-            } else {
-                self.backend
-            };
-        let use_metal = backend.is_metal();
         let use_wgpu = backend.is_wgpu();
         let use_gpu = use_metal || use_wgpu;
         #[cfg(all(target_os = "macos", feature = "metal"))]
@@ -1493,7 +1759,7 @@ impl OrbModel {
                 n_edges,
                 d,
                 need_bwd,
-                effective_memory_mode,
+                self.memory_mode,
             )?;
             resize_uninit_zero(&mut ws.nodes, n_tot * d);
             ws.nodes.copy_from_slice(nodes_slice);
@@ -1522,6 +1788,8 @@ impl OrbModel {
         }
 
         if !use_gpu {
+            ws.send_csr.build(n_tot, &ws.senders);
+            ws.recv_csr.build(n_tot, &ws.receivers);
             mlp_norm_fwd_into(
                 self.backend,
                 self.threads,
@@ -2048,22 +2316,6 @@ impl OrbModel {
 
         // 8. Backward through 5x AttentionInteractionNetwork + encoder_edge (GPU OR CPU)
         if n_edges > 0 {
-            #[cfg(all(target_os = "macos", feature = "metal"))]
-            if use_metal {
-                let mut metal_slot = self.metal.lock().unwrap();
-                let runner = metal_slot.as_mut().unwrap();
-                let (d_edge_in_s, d_cutoffs_s) = runner.run_gnn_backward(
-                    &ws.d_nodes,
-                    n_tot,
-                    n_edges,
-                    d,
-                    effective_memory_mode,
-                )?;
-                resize_uninit_zero(&mut ws.d_edge_in, n_edges * 128);
-                ws.d_edge_in.copy_from_slice(d_edge_in_s);
-                resize_uninit_zero(&mut ws.d_cutoffs, n_edges);
-                ws.d_cutoffs.copy_from_slice(d_cutoffs_s);
-            }
             #[cfg(feature = "wgpu")]
             if use_wgpu {
                 let mut wgpu_slot = self.wgpu.lock().unwrap();
@@ -2244,23 +2496,46 @@ impl OrbModel {
             }
         }
 
+        // Read Metal's completed gradients in place. The runner guard keeps
+        // the shared buffers alive through the force and virial calculation.
+        let gradients = (ws.d_edge_in.as_slice(), ws.d_cutoffs.as_slice());
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        let mut metal_slot;
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        let gradients = if use_metal && n_edges > 0 {
+            metal_slot = self.metal.lock().unwrap();
+            metal_slot.as_mut().unwrap().run_gnn_backward(
+                &ws.d_nodes,
+                n_tot,
+                n_edges,
+                d,
+                self.memory_mode,
+            )?
+        } else {
+            gradients
+        };
+        let (d_edge_in, d_cutoffs) = gradients;
+
         // 9. Backward through edge featurization, accumulating the per-structure
         // edge virial W_αβ = Σ_e v_α ∂E/∂v_β for periodic items.
-        let mut d_pos = vec![[0.0_f64; 3]; n_tot];
-        let mut virials = zbl_virials;
-        for (m, item) in items.iter().enumerate() {
-            let periodic = item.cell_ang.is_some();
-            for e in ws.edge_offsets[m]..ws.edge_offsets[m + 1] {
+        // Edge derivatives are independent. Only the scatter into atom forces
+        // and the virial sum below must follow the original order.
+        // Each unit vector is read for the last time here, so reuse its slot.
+        ws.unit_vecs
+            .par_iter_mut()
+            .enumerate()
+            .with_min_len(256)
+            .for_each(|(e, grad)| {
                 let dist = ws.lengths[e];
                 let c = ws.cutoffs[e];
                 let dc_dr = ws.d_cutoffs_dr[e];
                 let b = &ws.saved_bessel[e];
                 let db = &ws.saved_dbessel[e];
                 let sh = &ws.saved_sh[e];
-                let u = ws.unit_vecs[e];
-                let df = &ws.d_edge_in[e * 128..(e + 1) * 128];
+                let u = *grad;
+                let df = &d_edge_in[e * 128..(e + 1) * 128];
 
-                let mut d_c = ws.d_cutoffs[e];
+                let mut d_c = d_cutoffs[e];
                 let mut d_b = [0.0_f32; 8];
                 let mut d_sh = [0.0_f32; 16];
 
@@ -2284,10 +2559,14 @@ impl OrbModel {
                 let d_u = spherical_harmonics_l3_bwd(u[0], u[1], u[2], &d_sh);
                 let dot_du_u = d_u[0] * u[0] + d_u[1] * u[1] + d_u[2] * u[2];
                 let inv_d = 1.0 / dist;
-                let dvx = (d_dist * u[0] + (d_u[0] - dot_du_u * u[0]) * inv_d) as f64;
-                let dvy = (d_dist * u[1] + (d_u[1] - dot_du_u * u[1]) * inv_d) as f64;
-                let dvz = (d_dist * u[2] + (d_u[2] - dot_du_u * u[2]) * inv_d) as f64;
-
+                *grad = std::array::from_fn(|k| d_dist * u[k] + (d_u[k] - dot_du_u * u[k]) * inv_d);
+            });
+        let mut d_pos = vec![[0.0_f64; 3]; n_tot];
+        let mut virials = zbl_virials;
+        for (m, item) in items.iter().enumerate() {
+            let periodic = item.cell_ang.is_some();
+            for e in ws.edge_offsets[m]..ws.edge_offsets[m + 1] {
+                let [dvx, dvy, dvz] = ws.unit_vecs[e].map(f64::from);
                 let s = ws.senders[e];
                 let r = ws.receivers[e];
                 d_pos[r][0] += dvx;
@@ -2354,6 +2633,73 @@ mod pbc_tests {
     use crate::weights::OrbWeights;
 
     #[test]
+    fn periodic_bins_match_full_image_scan() {
+        let mut frac = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.02, 0.0],
+            [0.99, 0.98, 0.97],
+            [0.125, 0.0, 0.0], // on the cubic cutoff
+            [0.875, 0.0, 0.0],
+            [0.0625, 0.0, 0.0], // equidistant pair across the periodic face
+            [0.9375, 0.0, 0.0],
+        ];
+        for i in 1..=128 {
+            // Scramble receiver order and wrap coordinates from outside the unit cell.
+            frac.push([0.731, -0.413, 1.119].map(|k: f64| (k * f64::from(i)).rem_euclid(1.0)));
+        }
+        for cell in [
+            [[32., 0., 0.], [0., 32., 0.], [0., 0., 32.]],
+            [[16., 1., -2.], [4., 22., 3.], [2., -8., 31.]],
+            [[9., 0., 0.], [0., 9., 0.], [0., 0., 9.]],
+            [[9., 0., 0.], [1., 10., 0.], [0., 1., 18.]],
+        ] {
+            let (_, heights) = OrbModel::validate_and_invert_cell(cell).unwrap();
+            let bins = PeriodicBins::new(&frac, heights, 4.).unwrap();
+            for s in 0..frac.len() {
+                let mut got = Vec::new();
+                let mut expected = Vec::new();
+                bins.neighbors(&frac, cell, s, 16., 1e-8, &mut got).unwrap();
+                periodic_images(&frac, cell, [2.; 3], s, 16., 1e-8, &mut expected).unwrap();
+                // Compare before truncation: unstable top-k depends on the exact
+                // receiver order and f64 distances, especially for tied shells.
+                assert_eq!(got, expected, "sender {s}");
+            }
+        }
+        assert!(PeriodicBins::new(&frac, [32., 32., 7.], 4.).is_none());
+        assert!(PeriodicBins::new(&frac, [32., 32., 8.], 4.).is_none());
+    }
+
+    #[test]
+    fn small_cell_image_bounds_preserve_self_images_and_receiver_order() {
+        let frac = [[0.; 3], [0.33, 0.8, 0.2], [0.92, 0.04, 0.99]];
+        let cell = [[2., 0., 0.], [-1., 2., 0.], [0.5, -0.5, 7.]];
+        let (_, heights) = OrbModel::validate_and_invert_cell(cell).unwrap();
+        let reach = heights.map(|h| 4. / h + 1e-10);
+        for s in 0..frac.len() {
+            let mut got = Vec::new();
+            let mut expected = Vec::new();
+            periodic_images(&frac, cell, reach, s, 16., 1e-8, &mut got).unwrap();
+            periodic_images(&frac, cell, [5.; 3], s, 16., 1e-8, &mut expected).unwrap();
+            assert!(got.iter().any(|&(_, r, _)| r == s));
+            assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
+    fn periodic_bins_report_first_coincident_receiver_across_faces() {
+        let mut frac = vec![[0.5; 3]; 64];
+        frac[0] = [0.; 3];
+        frac[1] = [1e-6, 0., 0.];
+        frac[2] = [0.999999, 0., 0.];
+        let cell = [[32., 0., 0.], [0., 32., 0.], [0., 0., 32.]];
+        let bins = PeriodicBins::new(&frac, [32.; 3], 4.).unwrap();
+        assert!(matches!(
+            bins.neighbors(&frac, cell, 0, 16., 1e-8, &mut Vec::new()),
+            Err(OrbError::CoincidentAtoms(0, 1, d)) if d == 32e-6
+        ));
+    }
+
+    #[test]
     fn validate_and_invert_cell_handles_triclinic_and_rejects_degenerate() {
         // Triclinic / hexagonal Pt(111)-like cell
         let cell = [[5.54, 0.0, 0.0], [2.77, 4.7978, 0.0], [0.0, 0.0, 18.0]];
@@ -2377,6 +2723,114 @@ mod pbc_tests {
         // Degenerate zero-volume cell must be rejected
         let bad = [[5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 5.0]];
         assert!(OrbModel::validate_and_invert_cell(bad).is_err());
+    }
+
+    #[test]
+    fn parallel_periodic_neighbors_match_serial_rows_and_first_error() {
+        let Some(path) = find_catalog("orb-v3-conservative-20-omat")
+            .and_then(|entry| entry.installed_path())
+            .filter(|p| p.is_file())
+        else {
+            return;
+        };
+        let weights = OrbWeights::load(&path).unwrap();
+        let serial = OrbModel::new(weights.clone(), Backend::default_cpu(), 1);
+        let parallel = OrbModel::new(weights, Backend::default_cpu(), 4);
+        let mut one = OrbWorkspace::default();
+        let mut many = OrbWorkspace::default();
+        let mut pos: Vec<_> = (0..128)
+            .map(|i| [i % 4, i / 4 % 4, i / 16].map(|x| x as f64 * 1.5))
+            .collect();
+        let numbers = [14; 128];
+        // Exercise small-cell images, spatial bins, ties, and workspace reuse.
+        for (n, side) in [(64, 6.), (128, 16.), (65, 13.)] {
+            let batch = [BatchItem {
+                atomic_numbers: &numbers[..n],
+                positions_ang: &pos[..n],
+                total_charge: 0.,
+                spin_multiplicity: 1.,
+                cell_ang: Some([[side, 0., 0.], [0., side, 0.], [0., 0., side]]),
+            }];
+            serial.build_graph_batch(&batch, &mut one).unwrap();
+            parallel
+                .pool
+                .install(|| parallel.build_graph_batch(&batch, &mut many))
+                .unwrap();
+            assert_eq!(one.senders, many.senders);
+            assert_eq!(one.receivers, many.receivers);
+            assert_eq!(one.vectors, many.vectors);
+            assert_eq!(one.lengths, many.lengths);
+        }
+        pos[60] = pos[3];
+        pos[99] = pos[45];
+        let cell = [[16., 0., 0.], [0., 16., 0.], [0., 0., 16.]];
+        assert!(matches!(
+            parallel.evaluate_periodic(&numbers, &pos, cell, 0., 1.),
+            Err(OrbError::CoincidentAtoms(3, 60, _))
+        ));
+    }
+
+    #[test]
+    fn periodic_shell_rechecks_distances_order_and_shape() {
+        let Some(path) = find_catalog("orb-v3-conservative-20-omat")
+            .and_then(|entry| entry.installed_path())
+            .filter(|p| p.is_file())
+        else {
+            return;
+        };
+        let weights = OrbWeights::load(&path).unwrap();
+        let serial = OrbModel::new(weights.clone(), Backend::default_cpu(), 1);
+        let cached = OrbModel::new(weights, Backend::default_cpu(), 4);
+        let mut fresh = OrbWorkspace::default();
+        let mut warm = OrbWorkspace::default();
+        let mut cell = [[18., 0., 0.], [2., 17., 0.], [-1., 2., 16.]];
+        let mut pos: Vec<_> = (0..216)
+            .map(|i| [i % 6, (i / 6) % 6, i / 36].map(|v| v as f64 * 2.75))
+            .collect();
+        // Negative coordinate crosses the periodic face. A receiver just
+        // outside cutoff moves into range. Many equal-distance shells reorder.
+        pos[2][0] = 6.1;
+        for (step, displacement) in [0., -0.15, -0.29, -0.45, -0.46, -0.5]
+            .into_iter()
+            .enumerate()
+        {
+            pos[0][0] = displacement;
+            pos[2][0] = 6.1 + displacement;
+            if step == 2 {
+                pos[15][0] += 2.0 * cell[0][0];
+            }
+            pos[4][1] = -displacement * 0.5;
+            if step == 4 {
+                cell[1][0] += 0.1;
+            }
+            let n = if step == 5 { 215 } else { 216 };
+            let numbers = [14; 216];
+            let batch = [BatchItem {
+                atomic_numbers: &numbers[..n],
+                positions_ang: &pos[..n],
+                total_charge: 0.,
+                spin_multiplicity: 1.,
+                cell_ang: Some(cell),
+            }];
+            serial.build_graph_batch(&batch, &mut fresh).unwrap();
+            let old = warm.shell.as_ref().map(|v| v.reference.clone());
+            let previous_order = warm.receivers.clone();
+            cached
+                .pool
+                .install(|| cached.build_graph_batch(&batch, &mut warm))
+                .unwrap();
+            if cached.threads > 1 {
+                let current = &warm.shell.as_ref().unwrap().reference;
+                assert_eq!(old.as_ref() == Some(current), matches!(step, 1 | 2));
+            }
+            if step == 1 {
+                assert_ne!(warm.receivers, previous_order);
+            }
+            assert_eq!(warm.senders, fresh.senders);
+            assert_eq!(warm.receivers, fresh.receivers);
+            assert_eq!(warm.vectors, fresh.vectors);
+            assert_eq!(warm.lengths, fresh.lengths);
+        }
     }
 
     #[test]
@@ -2494,6 +2948,16 @@ mod pbc_tests {
             .evaluate_periodic(&numbers, &pos, cell, 0.0, 1.0)
             .expect("GPU PBC eval");
         assert!(out_gpu.backend.is_gpu());
+        // A runtime fallback after a Metal frame must reconstruct the full
+        // 128 features per edge, even when all atom and edge counts match.
+        gpu_model.runtime_force_cpu.store(true, Ordering::Relaxed);
+        let fallback = gpu_model
+            .evaluate_periodic(&numbers, &pos, cell, 0., 1.)
+            .unwrap();
+        assert_eq!(fallback.backend, out_cpu.backend);
+        assert_eq!(fallback.energy_ev, out_cpu.energy_ev);
+        assert_eq!(fallback.forces_ev_per_ang, out_cpu.forces_ev_per_ang);
+        assert_eq!(fallback.stress_ev_per_ang3, out_cpu.stress_ev_per_ang3);
         assert!(
             (out_cpu.energy_ev - out_gpu.energy_ev).abs() < 1e-3,
             "GPU vs CPU PBC energy mismatch: {} vs {}",

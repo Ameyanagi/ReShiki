@@ -27,11 +27,10 @@ fn xtb_context_row_ends_in_one_3d_model_menu_for_any_selection() {
         assert!(last.model_menu());
         assert!(last.enabled);
         assert_eq!(commands.iter().filter(|c| c.model_menu()).count(), 1);
-        assert!(
-            !commands
-                .iter()
-                .any(|c| matches!(c.label, "Optimize with GFN2-xTB" | "3D optimize…"))
-        );
+        assert!(!commands.iter().any(|c| matches!(
+            c.label,
+            "Optimize with GFN2-xTB" | "Optimize 3D projection…"
+        )));
     }
     app.tab.busy = true;
     assert!(!app.context_commands().last().unwrap().enabled);
@@ -51,7 +50,10 @@ fn non_xtb_context_row_keeps_the_plain_3d_optimize_action() {
         app.tab.selected = selected;
         let commands = app.context_commands();
         let last = commands.last().unwrap();
-        assert_eq!((last.label, last.menu), ("3D optimize…", "3D optimize…"));
+        assert_eq!(
+            (last.label, last.menu),
+            ("Optimize 3D projection…", "Optimize 3D projection…")
+        );
         assert!(matches!(
             last.message,
             Message::Optimization(super::super::optimization::Action::Begin)
@@ -104,7 +106,7 @@ fn model_menu_actions_keep_order_and_wait_for_busy_work() {
         [
             "Optimize with GFN2-xTB",
             "Opt + freq",
-            "Force-field 3D model (MMFF94s)…",
+            "Force-field 3D projection (MMFF94s)…",
             "Calculation settings…",
         ]
     );

@@ -35,7 +35,7 @@ impl App {
             // on, whichever is in front once they are read.
             Request::Drop(files) => {
                 let (id, ticket) = (self.tab.id, self.import_ticket());
-                let read = crate::web::read_files(files, super::import::limit);
+                let read = crate::web::read_files(files, self.drop_limit());
                 return Task::perform(read, move |files| {
                     let files = files.map(super::files::browser_files);
                     let read = super::import::Action::Read(ticket, files);

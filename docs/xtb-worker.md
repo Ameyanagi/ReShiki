@@ -326,13 +326,18 @@ spherical Molden output.
   (`native/process`): its own process group or job, three pipes, CPU-time,
   resident-memory, address-space (Linux) and file-size limits. Defaults: 2 GiB
   heap budget, 3 GiB resident memory, one hour of CPU time for the whole
-  session, 64 GiB address space on Linux, and 1 MiB file size. The client
+  session, 64 GiB address space on Linux, and 64 MiB file size. The client
   takes the `open` request's heap budget from its session limits. The client
   removes `AXTB_LAPACK` and `AXTB_LAPACK_BLAS` from the worker's environment
   so it uses axtb's built-in eigensolver. On Unix, an engine-enabled worker
   started with either variable set re-executes itself with both removed and
   keeps its arguments and standard streams. If re-execution fails, `open`
   returns `unavailable` and names both variables in the error message.
+- MD, cell relaxation and newly launched geometry optimization workers budget
+  one CPU hour per thread for each started block of 1,000 requested steps,
+  up to 1,000 blocks. The OS adds CPU time across threads. This budget is
+  separate from the timeout for any one request. CLI transition-state searches
+  use the same budget with 100 evaluations per band image as the estimate.
 - A client session stays on the thread that started it. On Linux the worker
   receives a parent-death signal if that thread exits. A `Cancel` handle can
   be shared with other threads.
@@ -415,6 +420,10 @@ the bundled axtb engine assumes point group C1. Supply `thermo.symmetry_number`
 to override its default rotational symmetry number of 1 for thermochemistry.
 
 ## Command line
+
+For runnable xTB and MLIP examples, see [Calculations from the command
+line](cli-calculations.md). Use [`simulate`](agent-cli.md#simulate) for
+molecular dynamics and periodic cells.
 
 `calc` is a CLI-only command.
 
@@ -569,7 +578,8 @@ The warning leaves the calculation's exit status unchanged. A refused method ×
 task combination exits 1 with qcdata's message. In a build without xTB the CLI
 prints `reshiki: xTB is not included in this build` on stderr and exits 1.
 
-`ts` uses single-threaded GFN2-xTB worker sessions for gas-phase
-transition-state searches. It independently requests a Hessian analysis at
-the final geometry and reports both the search and worker spectra.
+`ts` uses GFN2-xTB, g-xTB or OrbMol-v2 FP32 for XYZ transition-state
+searches. The xTB methods also support ALPB solvent. The command requests
+a separate Hessian analysis at the final geometry and reports both the
+search and worker spectra.
 [Transition-state command](agent-cli.md#ts)

@@ -71,6 +71,11 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
         atom.set_no_implicit(true);
     }
     let prepared = rebuilt(mol, topology, operations())?;
+    let (prepared, _) = apply_uff_type_fallback(&prepared)?;
+    Ok(prepared)
+}
+
+pub(super) fn apply_uff_type_fallback(prepared: &Molecule) -> Result<(Molecule, bool)> {
     let metadata = prepared
         .atom_metadata(false)
         .map_err(|error| error.to_string())?;
@@ -95,12 +100,13 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
                 .map_err(|error| error.to_string())?;
             changed = true;
         }
-        if atom_has_parameters(atom, total_valence, conjugated(&prepared, index))? {
+        if atom_has_parameters(atom, total_valence, conjugated(prepared, index))? {
             continue;
         }
-        // Some metal electron counts imply a hybridization absent from UFF's
-        // finite table (notably Pt(II) -> Pt6+2). Prefer the geometry associated
-        // with its drawn coordination number, then the nearest available type.
+        // Some electron counts imply a hybridization absent from UFF's finite
+        // table (e.g. Pt(II) -> Pt6+2, sp boron -> B_1, selone -> Se2+2,
+        // octahedral sulfur -> S_6+6). Prefer the geometry associated with its
+        // drawn coordination number, then the nearest available type.
         let degree = prepared.topology().adjacency.neighbors_of(index).len();
         let max_order = prepared
             .topology()
@@ -109,7 +115,7 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
             .iter()
             .map(|neighbor| prepared.bonds()[neighbor.bond.index()].order())
             .map(|order| match order {
-                BondOrder::Double => 2,
+                BondOrder::Double | BondOrder::Aromatic => 2,
                 BondOrder::Triple | BondOrder::Quadruple => 3,
                 _ => 1,
             })
@@ -138,7 +144,7 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
             Hybridization::S,
         ] {
             atom.set_hybridization(hybridization);
-            if atom_has_parameters(atom, total_valence, conjugated(&prepared, index))? {
+            if atom_has_parameters(atom, total_valence, conjugated(prepared, index))? {
                 selected = Some(hybridization);
                 break;
             }
@@ -156,9 +162,9 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
         // Preserve the selected UFF geometry while reinstalling rings and the
         // nonstrict cache for the otherwise unchanged calculation topology.
         let ops = Ops::SYMM_RINGS | Ops::KEKULIZE | Ops::SET_AROMATICITY | Ops::SET_CONJUGATION;
-        rebuilt(&prepared, topology, ops)
+        Ok((rebuilt(prepared, topology, ops)?, true))
     } else {
-        Ok(prepared)
+        Ok((prepared.clone(), false))
     }
 }
 

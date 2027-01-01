@@ -11,7 +11,7 @@ https://reshiki.com/developer/agent-reference/#proposal
 Run `reshiki --cli schema proposal` for the schema.
 
 Options:
-  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi.
+  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
                Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT    Write the file to OUTPUT. Without -o, or with -o -, the file
                goes to stdout and needs --to; pdf, png and cdx are never

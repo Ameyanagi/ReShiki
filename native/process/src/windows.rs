@@ -404,9 +404,13 @@ impl Child {
     pub fn read_errors(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         read(&mut self.errors, bytes)
     }
-    /// Synchronous PIPE_NOWAIT handles have no output-readiness event. Retain
+    /// Synchronous PIPE_NOWAIT handles have no readiness event. Retain
     /// the caller's bounded polling interval on this transport.
-    pub fn wait_for_output(&self, timeout: std::time::Duration) -> io::Result<()> {
+    pub fn wait_for_io(
+        &self,
+        timeout: std::time::Duration,
+        _input_pending: bool,
+    ) -> io::Result<()> {
         std::thread::sleep(timeout);
         Ok(())
     }

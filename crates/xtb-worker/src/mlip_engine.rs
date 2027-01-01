@@ -13,26 +13,20 @@ use reshiki_qcdata::{
     ANGSTROM_PER_BOHR, AtomicCharges, Beta, ChargeScheme, HARTREE_TO_EV, MlipSettings,
 };
 
+#[cfg(not(feature = "engine"))]
+use crate::protocol::Hello;
 #[cfg(feature = "engine")]
 use crate::protocol::OrbitalOutput;
 use crate::protocol::{
     self, ArrayHeader, ArrayName, Compute, Computed, ErrorKind, Method, MlipDevice, Open, Opened,
     ResponseError, SessionSettings, Units, VibrationsReport,
 };
-#[cfg(not(feature = "engine"))]
-use crate::protocol::{Engine, Hello};
 
 #[cfg(not(feature = "engine"))]
 pub(crate) fn hello_only_mlip() -> Hello {
     Hello {
         protocol: protocol::VERSION,
-        engine: Some(Engine {
-            name: "reshiki-mlip".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            license: "MIT OR Apache-2.0".into(),
-            source: "https://github.com/Ameyanagi/ReShiki".into(),
-            rev: "reshiki-mlip".into(),
-        }),
+        engine: Some(protocol::mlip_engine_info()),
         methods: vec![Method::Mlip],
         max_atoms: protocol::MAX_ATOMS,
         max_hessian_atoms: protocol::MAX_HESSIAN_ATOMS,
@@ -316,7 +310,7 @@ impl MlipSession {
         self.open
             .admit(Some(current), self.basis_functions, protocol::MAX_ATOMS)?;
 
-        let pos_ang = match compute.positions.clone() {
+        let pos_ang = match compute.positions {
             Some(p) => to_angstrom(p, compute.units)?,
             None => self.positions_ang.clone(),
         };
@@ -726,19 +720,22 @@ impl MlipSession {
             }
         }
         if let Some(mlip) = result_settings.mlip.as_mut() {
-            mlip.backend = Some(
-                self.used_backends
-                    .iter()
-                    .map(|backend| {
-                        if backend.is_gpu() {
-                            self.numerics.as_str()
-                        } else {
-                            backend.display_label()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" + "),
-            );
+            let mut label = self
+                .used_backends
+                .iter()
+                .map(|backend| {
+                    if backend.is_gpu() {
+                        self.numerics.as_str()
+                    } else {
+                        backend.display_label()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" + ");
+            if self.model.radial_mode() == "hermite" {
+                label.push_str(" · Hermite radial");
+            }
+            mlip.backend = Some(label);
         }
         if compute.cell_ang.is_none() {
             self.positions_ang = pos_ang;

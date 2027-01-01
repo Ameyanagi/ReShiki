@@ -34,7 +34,7 @@ inline float orb_dsilu(float x) {
 }
 
 // ---------------------------------------------------------------------------------------
-// GEMM: C (M x N) = A (M x K, row-major FP32) * W (K x N, row-major FP16 or FP32), with FP32
+// GEMM: C (M x N) = A (M x K, row-major FP32) * W (K x N, FP16 or FP32), with FP32
 // accumulation and a fused epilogue selected by a function constant. Forward layers use
 // pre-transposed weights, so every GEMM is "NN".
 // ---------------------------------------------------------------------------------------
@@ -115,7 +115,8 @@ inline void orb_epilogue(thread simdgroup_float8x8 (&acc)[FM][FN], uint m0, uint
 }
 
 // Fast path: simdgroup-matrix fragments are loaded straight from device memory (no
-// threadgroup staging), K unrolled by 16. 4 simdgroups in a 2x2 grid, each computing SM x SN.
+// threadgroup staging), K unrolled by 16. Each SIMD group computes SM x SN.
+// The 32x32 kernel uses a 1x2 grid. Smaller kernels can also process a second row of tiles.
 // Requires K % 16 == 0, N % (2 * SN) == 0 and A/C allocations padded to whole row tiles
 // (padding rows are computed but never stored by the epilogue).
 // tgid.z selects a K split of length p.k_chunk; split partials go to c + z * m_pad * N.
@@ -126,7 +127,15 @@ inline void orb_gemm_direct(device const float *a, device const BT *b, constant 
     constexpr int FN = SN / 8;
     const uint N = p.n;
     const uint K = p.k;
-    const uint m0 = tgid.y * (2 * SM) + (sg / 2) * SM;
+    // For wide layers, keep four row tiles on the same weight panel before
+    // advancing across N. Incomplete groups keep the original grid order.
+    if (SM == 32 && N == 1024 && (tgid.y | 3u) < (p.m + 31) / 32) {
+        uint block = (N / (2 * SN)) * (tgid.y & 3u) + tgid.x;
+        tgid.y = (tgid.y & ~3u) + (block & 3u);
+        tgid.x = block / 4;
+    }
+    constexpr int rows = SM == 32 ? SM : 2 * SM;
+    const uint m0 = tgid.y * rows + (sg / 2) * SM;
     const uint n0 = tgid.x * (2 * SN) + (sg % 2) * SN;
     const uint kb = tgid.z * p.k_chunk;
     const uint ke = min(K, kb + p.k_chunk);
@@ -140,7 +149,8 @@ inline void orb_gemm_direct(device const float *a, device const BT *b, constant 
         }
     }
     device const float *ap = a + m0 * K;
-    device const BT *bp = b + n0;
+    // Packed W layout: [K/8, N/8, 8, 8], matching upload_weight.
+    device const BT *bp = b + n0 * 8;
     for (uint k0 = kb; k0 < ke; k0 += 16) {
         simdgroup_float8x8 af[2][FM];
         simdgroup_matrix<BT, 8, 8> bf[2][FN];
@@ -152,7 +162,7 @@ inline void orb_gemm_direct(device const float *a, device const BT *b, constant 
             }
 #pragma clang loop unroll(full)
             for (int j = 0; j < FN; ++j) {
-                simdgroup_load(bf[u][j], bp + (k0 + u * 8) * N + j * 8, N);
+                simdgroup_load(bf[u][j], bp + (k0 + u * 8) * N + j * 64, 8);
             }
         }
 #pragma clang loop unroll(full)
@@ -201,12 +211,12 @@ kernel void NAME(device const BT *b [[buffer(1)]], ORB_GEMM_ARGS) {             
     orb_gemm_direct<SM, SN, BT>(a, b, p, ea, tgid, tid, sg);                           \
 }
 
-ORB_GEMM_DIRECT(k_gemm_32x64_h, 32, 64, half)
 ORB_GEMM_DIRECT(k_gemm_32x32_h, 32, 32, half)
 ORB_GEMM_DIRECT(k_gemm_16x32_h, 16, 32, half)
-ORB_GEMM_DIRECT(k_gemm_32x64_f, 32, 64, float)
+ORB_GEMM_DIRECT(k_gemm_8x32_h, 8, 32, half)
 ORB_GEMM_DIRECT(k_gemm_32x32_f, 32, 32, float)
 ORB_GEMM_DIRECT(k_gemm_16x32_f, 16, 32, float)
+ORB_GEMM_DIRECT(k_gemm_8x32_f, 8, 32, float)
 
 // Generic fallback for any shape: 32x32 tiles staged through threadgroup memory with full
 // bounds checks (B element type from GEMM_B_HALF). Split partials go to c + z * m_pad * N.
@@ -254,7 +264,10 @@ kernel void k_gemm_guarded(device const void *b [[buffer(1)]], ORB_GEMM_ARGS) {
             uint gn = n0 + cc;
             float v = 0.0f;
             if (gk < ke && gn < N) {
-                v = GEMM_B_HALF ? float(bh[gk * N + gn]) : bf[gk * N + gn];
+                uint idx = (K % 8 == 0 && N % 8 == 0)
+                    ? (gk / 8) * 8 * N + (gn / 8) * 64 + (gk % 8) * 8 + gn % 8
+                    : gk * N + gn;
+                v = GEMM_B_HALF ? float(bh[idx]) : bf[idx];
             }
             bs[r * LDB + cc] = v;
         }
@@ -312,6 +325,18 @@ kernel void k_gemm_reduce(
 // ---------------------------------------------------------------------------------------
 // Element-wise and graph kernels.
 // ---------------------------------------------------------------------------------------
+// One SIMD group per edge. Each lane expands a four-channel angular
+// fragment with a single cutoff-weighted radial component.
+kernel void k_edge_basis(
+    device const float *basis [[buffer(0)]],
+    device float4 *dst [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    device const float *row = basis + (gid / 32u) * 24u;
+    device const float4 *sh = (device const float4 *)(row + 8u);
+    dst[gid] = row[(gid / 4u) % 8u] * sh[gid % 4u];
+}
+
 kernel void k_fill_zero(
     device float *dst [[buffer(0)]],
     constant uint &len [[buffer(1)]],
@@ -353,7 +378,7 @@ kernel void k_add_inplace(
     a[gid] += b[gid];
 }
 
-// One threadgroup (256 threads) per row; dim is typically 256.
+// One SIMD group (32 threads) per row; dim is typically 256.
 kernel void k_rms_norm_fwd(
     device const float *x [[buffer(0)]],
     device const float *weight [[buffer(1)]],
@@ -429,7 +454,7 @@ kernel void k_attn_fwd(
 }
 
 // Deterministic zero-atomic CSR segment sum for both sender and receiver aggregations.
-// Grid: (n_nodes * d) threads; thread computes one (node, dim) slot.
+// Pack [node, received, sent] directly into the next MLP input.
 kernel void k_seg_sum_fwd(
     device const float *updated_edges [[buffer(0)]],
     device const float *sig_send [[buffer(1)]],
@@ -439,8 +464,8 @@ kernel void k_seg_sum_fwd(
     device const uint *send_idx [[buffer(5)]],
     device const uint *recv_ptr [[buffer(6)]],
     device const uint *recv_idx [[buffer(7)]],
-    device float *sent_agg [[buffer(8)]],
-    device float *recv_agg [[buffer(9)]],
+    device const float *nodes [[buffer(8)]],
+    device float *out [[buffer(9)]],
     constant uint &n_nodes [[buffer(10)]],
     constant uint &d [[buffer(11)]],
     uint gid [[thread_position_in_grid]])
@@ -457,7 +482,6 @@ kernel void k_seg_sum_fwd(
         uint e = send_idx[p];
         s_acc += updated_edges[e * d + j] * (sig_send[e] * cutoffs[e]);
     }
-    sent_agg[gid] = s_acc;
 
     float r_acc = 0.0f;
     uint rb = recv_ptr[node];
@@ -466,16 +490,17 @@ kernel void k_seg_sum_fwd(
         uint e = recv_idx[p];
         r_acc += updated_edges[e * d + j] * (sig_recv[e] * cutoffs[e]);
     }
-    recv_agg[gid] = r_acc;
+    uint base = node * 3 * d + j;
+    out[base] = nodes[gid];
+    out[base + d] = r_acc;
+    out[base + 2 * d] = s_acc;
 }
 
-kernel void k_node_concat3(
+kernel void k_node_no_edges(
     device const float *nodes [[buffer(0)]],
-    device const float *recv_agg [[buffer(1)]],
-    device const float *sent_agg [[buffer(2)]],
-    device float *out [[buffer(3)]],
-    constant uint &n_nodes [[buffer(4)]],
-    constant uint &d [[buffer(5)]],
+    device float *out [[buffer(1)]],
+    constant uint &n_nodes [[buffer(2)]],
+    constant uint &d [[buffer(3)]],
     uint gid [[thread_position_in_grid]])
 {
     uint total = n_nodes * d;
@@ -484,8 +509,8 @@ kernel void k_node_concat3(
     uint j = gid - i * d;
     uint base = i * 3 * d;
     out[base + j] = nodes[gid];
-    out[base + d + j] = recv_agg[gid];
-    out[base + 2 * d + j] = sent_agg[gid];
+    out[base + d + j] = 0.0f;
+    out[base + 2 * d + j] = 0.0f;
 }
 
 kernel void k_node_split3(
@@ -573,7 +598,19 @@ kernel void k_seg_sum_bwd_attn(
     }
 }
 
-// Deterministic zero-atomic CSR segment sum of d_h0 (E x H) into d_hs (N x H) and d_hr (N x H).
+// Sum adjacent channels together without changing the addition order within
+// any channel. The sender and receiver lists share the same feature matrix.
+template <typename T>
+inline T orb_channel_sum(device const T *src, device const uint *ptr, device const uint *idx,
+                         uint node, uint width, uint j) {
+    T sum = 0.0f;
+    const uint end = ptr[node + 1];
+    for (uint p = ptr[node]; p < end; ++p) {
+        sum += src[idx[p] * width + j];
+    }
+    return sum;
+}
+
 kernel void k_seg_sum_dh0(
     device const float *d_h0 [[buffer(0)]],
     device const uint *send_ptr [[buffer(1)]],
@@ -582,36 +619,27 @@ kernel void k_seg_sum_dh0(
     device const uint *recv_idx [[buffer(4)]],
     device float *d_hs [[buffer(5)]],
     device float *d_hr [[buffer(6)]],
-    constant uint &n_nodes [[buffer(7)]],
-    constant uint &h [[buffer(8)]],
+    constant uint &h [[buffer(7)]],
     uint gid [[thread_position_in_grid]])
 {
-    uint total = n_nodes * h;
-    if (gid >= total) return;
-    uint node = gid / h;
-    uint j = gid - node * h;
-
-    float s_acc = 0.0f;
-    uint sb = send_ptr[node];
-    uint se = send_ptr[node + 1];
-    for (uint p = sb; p < se; ++p) {
-        uint e = send_idx[p];
-        s_acc += d_h0[e * h + j];
+    if ((h & 3u) == 0) {
+        uint width = h / 4;
+        uint node = gid / width;
+        uint j = gid % width;
+        device const float4 *src = (device const float4 *)d_h0;
+        ((device float4 *)d_hs)[gid] = orb_channel_sum(src, send_ptr, send_idx, node, width, j);
+        ((device float4 *)d_hr)[gid] = orb_channel_sum(src, recv_ptr, recv_idx, node, width, j);
+    } else {
+        uint node = gid / h;
+        uint j = gid % h;
+        d_hs[gid] = orb_channel_sum(d_h0, send_ptr, send_idx, node, h, j);
+        d_hr[gid] = orb_channel_sum(d_h0, recv_ptr, recv_idx, node, h, j);
     }
-    d_hs[gid] = s_acc;
-
-    float r_acc = 0.0f;
-    uint rb = recv_ptr[node];
-    uint re = recv_ptr[node + 1];
-    for (uint p = rb; p < re; ++p) {
-        uint e = recv_idx[p];
-        r_acc += d_h0[e * h + j];
-    }
-    d_hr[gid] = r_acc;
 }
 )MSL";
 
 enum {
+    PSO_EDGE_BASIS,
     PSO_FILL_ZERO,
     PSO_COPY,
     PSO_ADD_BIAS,
@@ -620,7 +648,7 @@ enum {
     PSO_RMS_NORM_BWD,
     PSO_ATTN_FWD,
     PSO_SEG_SUM_FWD,
-    PSO_NODE_CONCAT3,
+    PSO_NODE_NO_EDGES,
     PSO_NODE_SPLIT3,
     PSO_SEG_SUM_BWD_ATTN,
     PSO_SEG_SUM_DH0,
@@ -628,6 +656,7 @@ enum {
 };
 
 static const char *const kPsoNames[PSO_COUNT] = {
+    "k_edge_basis",
     "k_fill_zero",
     "k_copy",
     "k_add_bias",
@@ -636,7 +665,7 @@ static const char *const kPsoNames[PSO_COUNT] = {
     "k_rms_norm_bwd",
     "k_attn_fwd",
     "k_seg_sum_fwd",
-    "k_node_concat3",
+    "k_node_no_edges",
     "k_node_split3",
     "k_seg_sum_bwd_attn",
     "k_seg_sum_dh0",
@@ -758,11 +787,13 @@ static MTLFunctionConstantValues *gemm_constants(int epi, int b_half) {
     return consts;
 }
 
-// Direct tile configs: per-simdgroup SM x SN (threadgroup tile 2*SM x 2*SN).
-static const uint32_t kDirectSM[GEMM_DIRECT_CFGS] = {32, 32, 16};
-static const uint32_t kDirectSN[GEMM_DIRECT_CFGS] = {64, 32, 32};
-// Minimum threadgroup count for each tile size (measured on M1); the smallest tile always fits.
-static const uint64_t kDirectMinTgs[GEMM_DIRECT_CFGS] = {160, 96, 0};
+// Direct tile configs: per-simdgroup SM x SN. Select and pad in pairs of rows
+// as before so that the split-K reduction order is unchanged.
+static const uint32_t kDirectSM[GEMM_DIRECT_CFGS] = {32, 16, 8};
+static const uint32_t kDirectSN = 32;
+// With packed weights the 32x32 tile beat 32x64 on M4 for large edge batches.
+// Use 16x32 when there are too few threadgroups to fill the GPU.
+static const uint64_t kDirectMinTgs[GEMM_DIRECT_CFGS] = {96, 0, 0};
 // Output grids below this many threadgroups are split along K to fill the GPU.
 static const uint32_t kSplitTargetTgs = 32;
 
@@ -770,7 +801,7 @@ static id<MTLComputePipelineState> gemm_direct_pso(OrbMetalContext *ctx, int cfg
                                                    int epi) {
     if (!ctx->gemm_direct[cfg][b_half][epi]) {
         NSString *name = [NSString stringWithFormat:@"k_gemm_%ux%u_%s", kDirectSM[cfg],
-                                                    kDirectSN[cfg], b_half ? "h" : "f"];
+                                                    kDirectSN, b_half ? "h" : "f"];
         ctx->gemm_direct[cfg][b_half][epi] = make_pso(ctx, name, gemm_constants(epi, b_half));
     }
     return ctx->gemm_direct[cfg][b_half][epi];
@@ -802,7 +833,7 @@ int orb_metal_prewarm(OrbMetalContext *ctx, int b_half) {
                 @autoreleasepool {
                     for (int g = 0; g < GEMM_DIRECT_CFGS; ++g) {
                         NSString *name = [NSString stringWithFormat:@"k_gemm_%ux%u_%s",
-                                                                    kDirectSM[g], kDirectSN[g],
+                                                                    kDirectSM[g], kDirectSN,
                                                                     b_half ? "h" : "f"];
                         ctx->gemm_direct[g][b_half][e] =
                             make_pso(ctx, name, gemm_constants(e, b_half));
@@ -938,6 +969,10 @@ void orb_metal_cmd_discard(OrbMetalContext *ctx, void *cmd_ptr) {
     }
 }
 
+uint64_t orb_metal_working_set(OrbMetalContext *ctx) {
+    return ctx->device.recommendedMaxWorkingSetSize;
+}
+
 void orb_metal_device_name(OrbMetalContext *ctx, char *out_buf, size_t max_len) {
     if (!out_buf || max_len == 0) return;
     out_buf[0] = '\0';
@@ -981,8 +1016,10 @@ void orb_metal_gemm(
         int cfg = -1;
         uint32_t tile_m = 32, tile_n = 32;
         if (k % 16 == 0) {
-            for (int g = 0; g < GEMM_DIRECT_CFGS; ++g) {
-                uint32_t tm = 2 * kDirectSM[g], tn = 2 * kDirectSN[g];
+            // Tiny molecules fit in one 8-row fragment per SIMD group.
+            int first = m <= 8 ? GEMM_DIRECT_CFGS - 1 : 0;
+            for (int g = first; g < GEMM_DIRECT_CFGS; ++g) {
+                uint32_t tm = 2 * kDirectSM[g], tn = 2 * kDirectSN;
                 if (n % tn != 0) continue;
                 uint64_t tgs = (uint64_t)((m + tm - 1) / tm) * (n / tn);
                 uint32_t m_pad = (m + tm - 1) / tm * tm;
@@ -1047,7 +1084,12 @@ void orb_metal_gemm(
         [enc setBuffer:BUF(p_recv ? p_recv : fallback) offset:0 atIndex:8];
         [enc setBytes:&params length:sizeof(params) atIndex:9];
         MTLSize grid = MTLSizeMake((n + tile_n - 1) / tile_n, m_pad / tile_m + (m_pad % tile_m != 0), splits);
-        [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        // Dispatch the two halves of large tiles independently. Short tiles
+        // also only need one pair of SIMD groups when their lower half is padding.
+        bool single_row = cfg >= 0 && (kDirectSM[cfg] == 32 || m <= tile_m / 2);
+        if (single_row) grid.height = (m + tile_m / 2 - 1) / (tile_m / 2);
+        uint32_t threads = single_row ? 64 : 128;
+        [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
         if (splits > 1) {
             id<MTLComputePipelineState> red = gemm_reduce_pso(ctx, epi);
             if (!red) {
@@ -1060,6 +1102,15 @@ void orb_metal_gemm(
             [enc setBytes:&splits length:sizeof(splits) atIndex:10];
             dispatch_1d(enc, m * n);
         }
+    }
+}
+
+void orb_metal_edge_basis(OrbMetalContext *ctx, void *cmd_ptr, void *basis, void *dst, uint32_t edges) {
+    @autoreleasepool {
+        id<MTLComputeCommandEncoder> enc = begin_kernel(ctx, cmd_ptr, PSO_EDGE_BASIS);
+        [enc setBuffer:BUF(basis) offset:0 atIndex:0];
+        [enc setBuffer:BUF(dst) offset:0 atIndex:1];
+        dispatch_1d(enc, edges * 32u);
     }
 }
 
@@ -1163,8 +1214,8 @@ void orb_metal_attn_fwd(OrbMetalContext *ctx, void *cmd_ptr, void *edges, void *
 
 void orb_metal_seg_sum_fwd(OrbMetalContext *ctx, void *cmd_ptr, void *updated_edges,
                            void *sig_send, void *sig_recv, void *cutoffs, void *send_ptr,
-                           void *send_idx, void *recv_ptr, void *recv_idx, void *sent_agg,
-                           void *recv_agg, uint32_t n_nodes, uint32_t d) {
+                           void *send_idx, void *recv_ptr, void *recv_idx, void *nodes,
+                           void *out, uint32_t n_nodes, uint32_t d) {
     if (n_nodes == 0 || d == 0) return;
     @autoreleasepool {
         id<MTLComputeCommandEncoder> enc = begin_kernel(ctx, cmd_ptr, PSO_SEG_SUM_FWD);
@@ -1176,25 +1227,23 @@ void orb_metal_seg_sum_fwd(OrbMetalContext *ctx, void *cmd_ptr, void *updated_ed
         [enc setBuffer:BUF(send_idx) offset:0 atIndex:5];
         [enc setBuffer:BUF(recv_ptr) offset:0 atIndex:6];
         [enc setBuffer:BUF(recv_idx) offset:0 atIndex:7];
-        [enc setBuffer:BUF(sent_agg) offset:0 atIndex:8];
-        [enc setBuffer:BUF(recv_agg) offset:0 atIndex:9];
+        [enc setBuffer:BUF(nodes) offset:0 atIndex:8];
+        [enc setBuffer:BUF(out) offset:0 atIndex:9];
         [enc setBytes:&n_nodes length:sizeof(n_nodes) atIndex:10];
         [enc setBytes:&d length:sizeof(d) atIndex:11];
         dispatch_1d(enc, n_nodes * d);
     }
 }
 
-void orb_metal_node_concat3(OrbMetalContext *ctx, void *cmd_ptr, void *nodes, void *recv_agg,
-                            void *sent_agg, void *out, uint32_t n_nodes, uint32_t d) {
+void orb_metal_node_no_edges(OrbMetalContext *ctx, void *cmd_ptr, void *nodes, void *out,
+                              uint32_t n_nodes, uint32_t d) {
     if (n_nodes == 0 || d == 0) return;
     @autoreleasepool {
-        id<MTLComputeCommandEncoder> enc = begin_kernel(ctx, cmd_ptr, PSO_NODE_CONCAT3);
+        id<MTLComputeCommandEncoder> enc = begin_kernel(ctx, cmd_ptr, PSO_NODE_NO_EDGES);
         [enc setBuffer:BUF(nodes) offset:0 atIndex:0];
-        [enc setBuffer:BUF(recv_agg) offset:0 atIndex:1];
-        [enc setBuffer:BUF(sent_agg) offset:0 atIndex:2];
-        [enc setBuffer:BUF(out) offset:0 atIndex:3];
-        [enc setBytes:&n_nodes length:sizeof(n_nodes) atIndex:4];
-        [enc setBytes:&d length:sizeof(d) atIndex:5];
+        [enc setBuffer:BUF(out) offset:0 atIndex:1];
+        [enc setBytes:&n_nodes length:sizeof(n_nodes) atIndex:2];
+        [enc setBytes:&d length:sizeof(d) atIndex:3];
         dispatch_1d(enc, n_nodes * d);
     }
 }
@@ -1254,8 +1303,7 @@ void orb_metal_seg_sum_dh0(OrbMetalContext *ctx, void *cmd_ptr, void *d_h0, void
         [enc setBuffer:BUF(recv_idx) offset:0 atIndex:4];
         [enc setBuffer:BUF(d_hs) offset:0 atIndex:5];
         [enc setBuffer:BUF(d_hr) offset:0 atIndex:6];
-        [enc setBytes:&n_nodes length:sizeof(n_nodes) atIndex:7];
-        [enc setBytes:&h length:sizeof(h) atIndex:8];
-        dispatch_1d(enc, n_nodes * h);
+        [enc setBytes:&h length:sizeof(h) atIndex:7];
+        dispatch_1d(enc, n_nodes * (h % 4 == 0 ? h / 4 : h));
     }
 }

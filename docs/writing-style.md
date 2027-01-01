@@ -125,7 +125,7 @@ rules, plus these:
 | Save as…                    | Save native document…                                  |
 | Abbreviate selection…       | Create group label…, Contract selection                |
 | Save as abbreviation        | Define abbreviation from selection                     |
-| 3D optimize…                | 3D optimization                                        |
+| Optimize 3D projection…     | 3D optimization                                        |
 | Clean up                    | Clean up structure, Tidy                               |
 | Atom maps                   | Atom mapping                                           |
 | Show/hide side panel        | Toggle inspector, Show or hide inspector               |

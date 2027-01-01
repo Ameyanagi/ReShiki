@@ -331,6 +331,7 @@ fn report() -> TsReport {
 
 fn command(directory: &std::path::Path) -> Ts {
     Ts {
+        device: reshiki_xtb_worker::protocol::MlipDevice::Auto,
         method: Method::Gfn2,
         refine: None,
         ts: None,
@@ -359,6 +360,7 @@ fn summary<'a>(command: &'a Ts) -> Summary<'a> {
         numbers: &[6, 1],
         masses: &[12.011, 1.008],
         report: report(),
+        mlip: None,
         engine: Engine {
             name: "axtb".into(),
             version: "test".into(),

@@ -7,11 +7,13 @@ mod build;
 mod cache;
 mod cell;
 mod compute;
+#[cfg(test)]
+mod hud_tests;
 mod input;
 
 use super::icons::{StudioGlyph, StudioIcon};
 use super::structure::{PERIODIC_PICKER_ROWS, Preset, SmartSelectKind};
-use super::viewport::{RenderStyle, Tool, Viewport};
+use super::viewport::{RenderStyle, Tool, Viewport, ViewportEvent};
 use super::{Action, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{
@@ -24,11 +26,12 @@ pub(super) use cache::ViewCache;
 use cell::cell_page;
 use compute::compute_page;
 use iced::widget::{
-    Space, button, canvas, column, container, mouse_area, row, scrollable, sensor, stack, text,
-    text_input, tooltip,
+    Space, button, canvas, column, container, mouse_area, responsive, row, scrollable, sensor,
+    stack, text, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector};
 use input::input_page;
+use reshiki::accessibility::{self, button as action_button};
 use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
 use reshiki::models3d::Look;
 
@@ -40,10 +43,10 @@ pub(super) fn view<'a>(
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
     inspector_width: f32,
-    linked: bool,
+    source: Option<String>,
     mlip: &'a MlipState,
 ) -> Element<'a, Action> {
-    let ctx_bar = context_bar(studio, linked);
+    let ctx_bar = context_bar(studio, source);
     let left_rail = tool_rail(studio);
     let center = viewport_area(studio, canvas_theme, color_theme);
     let status = status_bar(studio, canvas_theme, color_theme);
@@ -63,7 +66,7 @@ pub(super) fn view<'a>(
 
 /// Calm single-row context bar matching ReShiki's 2D context bar:
 /// borderless ghost actions separated by vertical hairlines, and at most one primary CTA.
-fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
+fn context_bar(studio: &Studio, source: Option<String>) -> Element<'_, Action> {
     let is_periodic = studio.structure.cell.is_some();
     let mode_track = segmented_pair(
         ("Molecule", !is_periodic, Action::SetPeriodic(false)),
@@ -71,27 +74,25 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
         156.0,
     );
 
-    let preset_picker = crate::appearance::pick_list(
-        Preset::ALL.as_slice(),
-        studio.active_preset,
-        Action::LoadPreset,
-    )
-    .placeholder("Starter structure…")
-    .width(196)
-    .text_size(12);
+    let preset_picker = starter_picker("studio3d-starter", studio.active_preset);
 
-    let energy_badge: Element<'_, Action> = if let Some(res) = &studio.compute_result
+    let energy_badge: Element<'_, Action> = if studio.live_md().is_none()
+        && let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
+        && (studio.previewing()
+            || res.applied_frame == Some(res.active_frame)
+            || res.frames.len() == 1)
+        && frame.delta_e_ev.is_some()
     {
         let engine_short = if res.is_local_preview() {
-            format!("Preview #{}", res.active_frame)
+            "Local Preview"
+        } else if res.executed_backend.starts_with("Imported trajectory") {
+            "Trajectory"
         } else {
-            let short = res
-                .executed_backend
+            res.executed_backend
                 .split(" · ")
                 .next()
-                .unwrap_or(&res.executed_backend);
-            format!("{short} #{}", res.active_frame)
+                .unwrap_or(&res.executed_backend)
         };
         let energy = frame.energy_change_label(2);
         let label = match res.frame_criterion(frame) {
@@ -114,35 +115,47 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
         Space::new().width(0).into()
     };
 
-    let send_label = if linked {
-        "Update 2D model"
-    } else {
-        "Send to 2D"
-    };
-
-    // Consistent calm context bar: Send to 2D & Export input… stay uniform ghost controls
-    // Keep Export input styled consistently across tabs.
     let has_atoms = !studio.structure.atoms.is_empty();
-    let send_btn: Element<'_, Action> = if linked {
-        button(text(send_label).size(12).wrapping(text::Wrapping::None))
+    let send_btn = if let Some(source) = source {
+        let mut short: String = source.chars().take(15).collect();
+        if short.len() < source.len() {
+            short.push('…');
+        }
+        studio_hint(
+            action_button(
+                "studio3d-send",
+                format!("Update 2D model in {source}"),
+                text(format!("Update 2D model · {short}"))
+                    .size(12)
+                    .wrapping(text::Wrapping::None),
+            )
             .padding([6, 10])
             .style(secondary)
-            .on_press_maybe(has_atoms.then_some(Action::SendTo2d))
-            .into()
+            .on_press_maybe(has_atoms.then_some(Action::SendTo2d)),
+            format!("Update 2D model in {source}"),
+            tooltip::Position::Bottom,
+        )
     } else {
-        button(text(send_label).size(12).wrapping(text::Wrapping::None))
-            .padding([6, 10])
-            .style(control(false))
-            .on_press_maybe(has_atoms.then_some(Action::SendTo2d))
-            .into()
+        action_button(
+            "studio3d-send",
+            "Send to 2D",
+            text("Send to 2D").size(12).wrapping(text::Wrapping::None),
+        )
+        .padding([6, 10])
+        .style(control(false))
+        .on_press_maybe(has_atoms.then_some(Action::SendTo2d))
+        .into()
     };
 
-    let export_btn: Element<'_, Action> = button(
+    let export_btn: Element<'_, Action> = action_button(
+        "studio3d-export-input",
+        "Export input",
         text("Export input…")
             .size(12)
             .wrapping(text::Wrapping::None),
     )
     .padding([6, 10])
+    .checked(studio.page == InspectorPage::Input)
     .style(control(studio.page == InspectorPage::Input))
     .on_press(Action::SelectPage(InspectorPage::Input))
     .into();
@@ -151,10 +164,14 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
         mode_track,
         v_divider(),
         preset_picker,
-        button(text("Import…").size(12).wrapping(text::Wrapping::None))
-            .padding([6, 10])
-            .style(control(false))
-            .on_press(Action::ImportFile),
+        action_button(
+            "studio3d-import",
+            "Import structure",
+            text("Import…").size(12).wrapping(text::Wrapping::None)
+        )
+        .padding([6, 10])
+        .style(control(false))
+        .on_press(Action::ImportFile),
         Space::new().width(Length::Fill),
         energy_badge,
         send_btn,
@@ -170,6 +187,21 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
         .into()
 }
 
+fn starter_picker(id: &'static str, preset: Option<Preset>) -> Element<'static, Action> {
+    accessibility::select(
+        id,
+        "Starter structure",
+        Preset::ALL.to_vec(),
+        preset.map_or("", Preset::label),
+        Action::LoadPreset,
+        crate::appearance::pick_list(Preset::ALL.as_slice(), preset, Action::LoadPreset)
+            .placeholder("Starter structure…")
+            .width(196)
+            .text_size(12),
+    )
+    .into()
+}
+
 /// Left tool rail matching ReShiki's authentic 2D rail:
 /// monochrome vector glyphs + calm 3-column borderless ATOMS grid.
 fn tool_rail(studio: &Studio) -> Element<'_, Action> {
@@ -182,7 +214,8 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         })
         .width(20)
         .height(20);
-        let btn = button(glyph)
+        let btn = action_button(format!("studio3d-tool-{tool:?}"), tool.label(), glyph)
+            .checked(active)
             .width(38)
             .height(34)
             .padding([7, 9])
@@ -204,12 +237,17 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         for sym in row_syms {
             let active = studio.tool == Tool::Atom && studio.active_element == sym;
             r = r.push(
-                button(text(sym).size(11.5).center())
-                    .width(20)
-                    .height(24)
-                    .padding([3, 0])
-                    .style(control(active))
-                    .on_press(Action::SetActiveElement(sym.to_owned())),
+                action_button(
+                    format!("studio3d-element-{sym}"),
+                    format!("Place {sym}"),
+                    text(sym).size(11.5).center(),
+                )
+                .checked(active)
+                .width(20)
+                .height(24)
+                .padding([3, 0])
+                .style(control(active))
+                .on_press(Action::SetActiveElement(sym.to_owned())),
             );
         }
         rail = rail.push(r);
@@ -222,17 +260,24 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         .any(|&s| s == studio.active_element);
     if !in_grid {
         rail = rail.push(
-            button(text(&studio.active_element).size(11.5).center())
-                .width(52)
-                .height(24)
-                .padding([3, 0])
-                .style(control(studio.tool == Tool::Atom))
-                .on_press(Action::SetTool(Tool::Atom)),
+            action_button(
+                "studio3d-element-custom",
+                format!("Place {}", studio.active_element),
+                text(&studio.active_element).size(11.5).center(),
+            )
+            .checked(studio.tool == Tool::Atom)
+            .width(52)
+            .height(24)
+            .padding([3, 0])
+            .style(control(studio.tool == Tool::Atom))
+            .on_press(Action::SetTool(Tool::Atom)),
         );
     }
 
     // Centered Periodic Table button inside the 68px rail.
-    let pt_btn = button(
+    let pt_btn = action_button(
+        "studio3d-table",
+        "Periodic table",
         column![
             canvas(StudioGlyph {
                 icon: StudioIcon::PeriodicTable,
@@ -247,6 +292,7 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         .align_x(Alignment::Center),
     )
     .width(56)
+    .expanded(studio.periodic_picker_open)
     .height(38)
     .padding([4, 2])
     .style(control(studio.periodic_picker_open))
@@ -257,7 +303,9 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         tooltip::Position::Right,
     ));
 
-    let help_btn = button(
+    let help_btn = action_button(
+        "studio3d-help",
+        "Studio help",
         column![
             canvas(StudioGlyph {
                 icon: StudioIcon::Help,
@@ -300,34 +348,18 @@ pub(super) fn viewport(
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
 ) -> Viewport<'_> {
-    // Read-only trajectory preview on Compute; all other pages display the committed working structure.
-    let preview_frame = (studio.page == InspectorPage::Compute)
-        .then(|| {
-            studio
-                .compute_result
-                .as_ref()
-                .and_then(|r| r.current_frame())
-        })
-        .flatten();
-    let mode = (studio.page == InspectorPage::Compute && studio.mode_phase != 0.0)
-        .then(|| {
-            studio
-                .compute_result
-                .as_ref()?
-                .modes
-                .get(studio.active_mode)
-        })
-        .flatten();
-    let preview_coords = preview_frame.map(|frame| frame.coords.as_slice());
-    let preview_cell = preview_frame.and_then(|f| f.cell);
-    let force_vectors = (studio.page == InspectorPage::Compute
-        && studio.compute.show_force_vectors)
-        .then(|| preview_frame.map(|f| f.forces.as_slice()))
-        .flatten();
-
-    let preview_frame_id = (studio.page == InspectorPage::Compute)
-        .then(|| studio.compute_result.as_ref().map(|r| r.active_frame))
-        .flatten();
+    let result = studio.compute_result.as_ref().filter(|_| {
+        studio.page == InspectorPage::Compute && !studio.show_working && studio.live_md().is_none()
+    });
+    let mode = studio.mode_displacement();
+    let force_vectors = result
+        .filter(|_| studio.compute.show_force_vectors)
+        .and_then(|result| result.current_frame())
+        .map(|frame| frame.forces.as_slice());
+    let preview_frame_id = result
+        .filter(|_| studio.previewing())
+        .map(|r| r.active_frame)
+        .or_else(|| studio.live_md().map(|md| md.step));
     let analysis = studio.analysis();
     let dragging = studio.dragging_snapshot.is_some();
     let miller_preview = (studio.page == InspectorPage::Cell
@@ -342,39 +374,36 @@ pub(super) fn viewport(
     let adsorption_sites = if !dragging
         && studio.show_adsorption_sites
         && analysis.is_slab
-        && preview_coords.is_none()
+        && preview_frame_id.is_none()
     {
         studio.adsorption_markers().unwrap_or_default()
     } else {
         Default::default()
     };
-    // Read-only previews use the same starting image indices as Apply.
-    let structure = preview_frame
-        .and(studio.pre_apply_structure.as_ref())
-        .unwrap_or(&studio.structure);
-    let polyhedra = if dragging || !studio.show_polyhedra || analysis.polyhedra.is_empty() {
+    let structure = studio.equilibrium_structure();
+    let polyhedra = if dragging || studio.live_md().is_some() || !studio.show_polyhedra {
         Default::default()
-    } else if let (Some(id), Some(coords)) = (preview_frame_id, preview_coords) {
-        studio.frame_polyhedra(id, structure, coords, preview_cell)
     } else {
         analysis.polyhedra.clone()
     };
     Viewport {
         structure,
+        measurement_structure: if studio.selection.len() >= 2 {
+            studio.displayed_structure()
+        } else {
+            structure
+        },
         state_id: studio.state_id,
         image_owner: studio.image_owner,
         compute_result_rev: studio.compute_result_rev,
         preview_frame_id,
-        preview_coords,
+        live_md: studio.live_md().is_some(),
         animating: studio.page == InspectorPage::Compute && studio.mode_animating,
-        mode_displacement: mode.map(|mode| {
-            (
-                mode.displacements.as_slice(),
-                studio.mode_phase.sin() * f64::from(studio.mode_amplitude),
-            )
-        }),
-        preview_cell,
+        mode_displacement: mode,
         camera: studio.camera,
+        interaction_frame: studio
+            .interaction_frame
+            .filter(|_| preview_frame_id.is_none() && mode.is_none() && !studio.mode_animating),
         selection: &studio.selection,
         hover: studio.hover,
         bond_anchor: studio.bond_anchor,
@@ -390,7 +419,7 @@ pub(super) fn viewport(
         show_cell: studio.show_cell,
         show_hydrogens: studio.show_hydrogens,
         polyhedra,
-        clashes: if dragging {
+        clashes: if dragging || studio.live_md().is_some() {
             Default::default()
         } else {
             analysis.clashes.clone()
@@ -419,9 +448,110 @@ fn viewport_area(
     .map(Action::Viewport);
 
     let tracked_vp = sensor(vp)
+        .key(studio.image_owner)
         .on_show(Action::ViewportSize)
         .on_resize(Action::ViewportSize);
 
+    // Lay out against the canvas's actual allocation, even before a resize notification.
+    let overlay = responsive(move |size| viewport_hud(studio, size.width));
+    let mut layers = stack![tracked_vp, overlay]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    if let Some(menu) = studio.context_menu {
+        layers = layers.push(context_menu_overlay(studio, menu));
+    }
+
+    let frame_bar: Element<'_, Action> = if let Some(md) = studio.live_md() {
+        let label = format!(
+            "Live MD · {:.3} ps · {:.1} K",
+            md.time_fs / 1000.,
+            md.temperature_k
+        );
+        container(accessibility::status(
+            "studio3d-md-preview",
+            label.clone(),
+            text(label).size(12).font(semibold()),
+        ))
+        .padding([7, 12])
+        .width(Length::Fill)
+        .style(panel)
+        .into()
+    } else if studio.page == InspectorPage::Compute
+        && let Some(result) = &studio.compute_result
+        && (result.frames.len() > 1 || studio.mode_preview())
+    {
+        let label = if studio.mode_preview() {
+            format!("Vibration preview · Mode {}", studio.active_mode + 1)
+        } else if studio.show_working {
+            "Working structure".to_string()
+        } else {
+            result.frame_label()
+        };
+        let mut bar = row![accessibility::status(
+            "studio3d-frame-status",
+            label.clone(),
+            text(label).size(12).font(semibold())
+        ),]
+        .align_y(Alignment::Center)
+        .spacing(8);
+        if studio.previewing() {
+            bar = bar.push(accessibility::static_text(
+                "studio3d-working-target",
+                "Save and Send to 2D use the working structure.",
+                text("Save and Send to 2D use the working structure.")
+                    .size(11)
+                    .style(muted_text),
+            ));
+            if !studio.mode_preview() {
+                bar = bar.push(
+                    action_button(
+                        "studio3d-frame-apply",
+                        "Apply this frame",
+                        text("Apply this frame").size(11.5),
+                    )
+                    .padding([5, 8])
+                    .style(crate::appearance::primary)
+                    .on_press(Action::ApplyTrajectoryFrame),
+                );
+            }
+            bar = bar.push(
+                action_button(
+                    "studio3d-frame-return",
+                    "Return to working structure",
+                    text("Return to working structure").size(11.5),
+                )
+                .padding([5, 8])
+                .style(secondary)
+                .on_press(Action::ReturnToWorkingStructure),
+            );
+        } else if studio.show_working {
+            bar = bar.push(
+                action_button(
+                    "studio3d-frame-preview",
+                    "Preview current frame",
+                    text("Preview frame").size(11.5),
+                )
+                .padding([5, 8])
+                .style(secondary)
+                .on_press(Action::ScrubTrajectory(result.active_frame)),
+            );
+        }
+        container(bar.wrap())
+            .padding([5, 12])
+            .width(Length::Fill)
+            .style(panel)
+            .into()
+    } else {
+        Space::new().height(0).into()
+    };
+    column![frame_bar, layers]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
     // Top-left structure summary badge with Unicode formula and compact periodic metadata.
     let analysis = studio.analysis();
     let n_atoms = studio.structure.atoms.len();
@@ -438,13 +568,14 @@ fn viewport_area(
             if n_bonds == 1 { "bond" } else { "bonds" }
         ));
         if studio.dragging_snapshot.is_none()
+            && studio.live_md().is_none()
             && let Some(group) = &analysis.point_group
         {
             subtitle_parts.push(group.clone());
         }
     } else {
-        if let Some(sg) = &studio.structure.space_group {
-            // Keep compact Hermann-Mauguin symbol (e.g. "Pm3̄m" or "(111) slab") so HUD never overflows.
+        if let Some(sg) = &studio.equilibrium_structure().space_group {
+            // Keep the compact Hermann-Mauguin symbol or slab name.
             let short_sg = sg.split(" (").next().unwrap_or(sg);
             subtitle_parts.push(short_sg.to_owned());
         }
@@ -458,16 +589,23 @@ fn viewport_area(
 
     let mut hud_left_row = if n_atoms == 0 {
         row![
-            text(studio.title_name()).size(12).font(semibold()),
+            text(studio.title_name())
+                .size(12)
+                .font(semibold())
+                .wrapping(text::Wrapping::WordOrGlyph),
             text("· Empty").size(11.5).style(muted_text),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
     } else {
         row![
-            text(analysis.formula.clone()).size(12.5).font(semibold()),
+            text(analysis.formula.clone())
+                .size(12.5)
+                .font(semibold())
+                .wrapping(text::Wrapping::WordOrGlyph),
             text(format!("· {}", subtitle_parts.join(" · ")))
                 .size(11.5)
+                .wrapping(text::Wrapping::WordOrGlyph)
                 .style(muted_text),
         ]
         .spacing(6)
@@ -491,14 +629,17 @@ fn viewport_area(
                 ..Default::default()
             }
         });
-        hud_left_row = hud_left_row
-            .push(text("·").size(11.5).style(muted_text))
-            .push(frozen_swatch)
-            .push(
+        hud_left_row = hud_left_row.push(
+            row![
+                text("·").size(11.5).style(muted_text),
+                frozen_swatch,
                 text(format!("{frozen_n} frozen"))
                     .size(11.5)
                     .style(muted_text),
-            );
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
     }
 
     if matches!(studio.tool, Tool::Select | Tool::BoxSelect | Tool::Lasso) {
@@ -509,11 +650,16 @@ fn viewport_area(
                 ("Lasso", Tool::Lasso),
             ]
             .map(|(label, tool)| {
-                button(text(label).size(10.5).wrapping(text::Wrapping::None))
-                    .padding([2, 6])
-                    .style(segment(studio.tool == tool))
-                    .on_press(Action::SetTool(tool))
-                    .into()
+                action_button(
+                    format!("studio3d-select-{tool:?}"),
+                    tool.label(),
+                    text(label).size(10.5).wrapping(text::Wrapping::None),
+                )
+                .checked(studio.tool == tool)
+                .padding([2, 6])
+                .style(segment(studio.tool == tool))
+                .on_press(Action::SetTool(tool))
+                .into()
             }))
             .spacing(2),
         )
@@ -540,9 +686,13 @@ fn viewport_area(
         );
     } else if studio.tool == Tool::Measure {
         hud_left_row = hud_left_row.push(v_divider()).push(
-            text("Click 2–4 atoms to measure & edit")
-                .size(11)
-                .style(muted_text),
+            text(if studio.previewing() {
+                "Click 2–4 atoms to measure"
+            } else {
+                "Click 2–4 atoms to measure & edit"
+            })
+            .size(11)
+            .style(muted_text),
         );
     }
 
@@ -556,24 +706,35 @@ fn viewport_area(
             format!("{} clashes", clashes.len())
         };
         hud_left_row = hud_left_row.push(v_divider()).push(
-            button(text(clash_lbl).size(10.5).style(error_text))
-                .padding([2, 6])
-                .style(control(false))
-                .on_press(Action::SelectClashPair(ca, cb)),
+            action_button(
+                "studio3d-clashes",
+                format!("Select clashing pair, {clash_lbl}"),
+                text(clash_lbl).size(10.5).style(error_text),
+            )
+            .padding([2, 6])
+            .style(control(false))
+            .on_press(Action::SelectClashPair(ca, cb)),
         );
     }
 
-    let hud_left = container(hud_left_row).padding([5, 9]).style(hud_card);
+    let hud_left = container(hud_left_row.wrap())
+        .padding([5, 9])
+        .style(hud_card);
 
     // Top-right display bar: segmented style track and ReShiki-native look/label toggles.
     let style_track = container(
         row(RenderStyle::ALL.into_iter().map(|s| {
             let active = studio.render_style == s;
-            button(text(s.label()).size(11).wrapping(text::Wrapping::None))
-                .padding([3, 6])
-                .style(segment(active))
-                .on_press(Action::SetRenderStyle(s))
-                .into()
+            action_button(
+                format!("studio3d-style-{s:?}"),
+                s.label(),
+                text(s.label()).size(11).wrapping(text::Wrapping::None),
+            )
+            .checked(active)
+            .padding([3, 6])
+            .style(segment(active))
+            .on_press(Action::SetRenderStyle(s))
+            .into()
         }))
         .spacing(2),
     )
@@ -585,10 +746,15 @@ fn viewport_area(
         .align_y(Alignment::Center);
     if !analysis.polyhedra.is_empty() {
         hud_right_row = hud_right_row.push(studio_hint(
-            button(text("Poly").size(11).wrapping(text::Wrapping::None))
-                .padding([3, 6])
-                .style(control(studio.show_polyhedra))
-                .on_press(Action::TogglePolyhedra),
+            action_button(
+                "studio3d-poly",
+                "Coordination polyhedra",
+                text("Poly").size(11).wrapping(text::Wrapping::None),
+            )
+            .checked(studio.show_polyhedra)
+            .padding([3, 6])
+            .style(control(studio.show_polyhedra))
+            .on_press(Action::TogglePolyhedra),
             "Toggle coordination polyhedra",
             tooltip::Position::Bottom,
         ));
@@ -599,15 +765,22 @@ fn viewport_area(
     };
     hud_right_row = hud_right_row
         .push(studio_hint(
-            button(text(look_label).size(11).wrapping(text::Wrapping::None))
-                .padding([3, 6])
-                .style(control(studio.look == Look::Glossy))
-                .on_press(Action::ToggleLook),
+            action_button(
+                "studio3d-look",
+                "Glossy shading",
+                text(look_label).size(11).wrapping(text::Wrapping::None),
+            )
+            .checked(studio.look == Look::Glossy)
+            .padding([3, 6])
+            .style(control(studio.look == Look::Glossy))
+            .on_press(Action::ToggleLook),
             "Switch ReShiki 3D shading look (Flat / Glossy)",
             tooltip::Position::Bottom,
         ))
         .push(studio_hint(
-            button(
+            action_button(
+                "studio3d-labels",
+                format!("Cycle atom labels, {}", studio.label_mode.label()),
                 text(format!("Labels: {}", studio.label_mode.label()))
                     .size(11)
                     .wrapping(text::Wrapping::None),
@@ -620,16 +793,35 @@ fn viewport_area(
         ));
     if analysis.has_hydrogens {
         hud_right_row = hud_right_row.push(studio_hint(
-            button(text("H").size(11).wrapping(text::Wrapping::None))
-                .padding([3, 6])
-                .style(control(studio.show_hydrogens))
-                .on_press(Action::ToggleHydrogens),
+            action_button(
+                "studio3d-hydrogens",
+                "Show hydrogen atoms",
+                text("H").size(11).wrapping(text::Wrapping::None),
+            )
+            .checked(studio.show_hydrogens)
+            .padding([3, 6])
+            .style(control(studio.show_hydrogens))
+            .on_press(Action::ToggleHydrogens),
             "Toggle hydrogen atoms",
             tooltip::Position::Bottom,
         ));
     }
 
-    let hud_right = container(hud_right_row).padding([3, 5]).style(hud_card);
+    let hud_right = container(hud_right_row.wrap())
+        .padding([3, 5])
+        .style(hud_card);
+
+    // Reserve the display controls' natural width first. Below that plus a
+    // typical summary and tool selector, give each card a full line.
+    let top: Element<'_, Action> = if width < 760. {
+        column![hud_left, container(hud_right).align_right(Length::Fill)]
+            .spacing(6)
+            .into()
+    } else {
+        row![container(hud_left).align_left(Length::Fill), hud_right]
+            .spacing(8)
+            .into()
+    };
 
     // Bottom-right axis view and projection controls.
     let view_dirs: &[(&str, ViewDirection)] = if studio.structure.cell.is_some() {
@@ -656,22 +848,35 @@ fn viewport_area(
     let cam_bar = container(
         row![
             row(view_dirs.iter().map(|&(lbl, dir)| {
-                button(text(lbl).size(11.5).wrapping(text::Wrapping::None))
-                    .padding([4, 8])
-                    .style(control(false))
-                    .on_press(Action::LookAlong(dir))
-                    .into()
+                action_button(
+                    format!("studio3d-view-{dir:?}"),
+                    format!("View along {lbl}"),
+                    text(lbl).size(11.5).wrapping(text::Wrapping::None),
+                )
+                .padding([4, 8])
+                .style(control(false))
+                .on_press(Action::LookAlong(dir))
+                .into()
             }))
             .spacing(2),
             v_divider(),
-            button(text(proj_label).size(11.5).wrapping(text::Wrapping::None))
-                .padding([4, 8])
-                .style(control(studio.camera.is_ortho()))
-                .on_press(Action::TogglePerspective),
-            button(text("Fit").size(11.5).wrapping(text::Wrapping::None))
-                .padding([4, 8])
-                .style(control(false))
-                .on_press(Action::FitCamera),
+            action_button(
+                "studio3d-projection",
+                "Orthographic projection",
+                text(proj_label).size(11.5).wrapping(text::Wrapping::None)
+            )
+            .checked(studio.camera.is_ortho())
+            .padding([4, 8])
+            .style(control(studio.camera.is_ortho()))
+            .on_press(Action::TogglePerspective),
+            action_button(
+                "studio3d-fit",
+                "Fit camera",
+                text("Fit").size(11.5).wrapping(text::Wrapping::None)
+            )
+            .padding([4, 8])
+            .style(control(false))
+            .on_press(Action::FitCamera),
         ]
         .spacing(3)
         .align_y(Alignment::Center),
@@ -679,31 +884,156 @@ fn viewport_area(
     .padding([4, 6])
     .style(hud_card);
 
-    let mut overlay_col = column![
-        row![hud_left, Space::new().width(Length::Fill), hud_right].align_y(Alignment::Start),
-    ]
-    .spacing(8)
-    .padding(12)
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    if studio.periodic_picker_open {
-        overlay_col = overlay_col.push(periodic_table_popover(studio));
-    }
-
-    overlay_col = overlay_col
-        .push(Space::new().height(Length::Fill))
-        .push(row![Space::new().width(Length::Fill), cam_bar].align_y(Alignment::End));
-
-    let mut layers = stack![tracked_vp, overlay_col]
+    let mut overlay_col = column![top]
+        .spacing(8)
+        .padding(12)
         .width(Length::Fill)
         .height(Length::Fill);
 
-    if let Some(menu) = studio.context_menu {
-        layers = layers.push(context_menu_overlay(studio, menu));
+    if studio.periodic_picker_open {
+        overlay_col = overlay_col.push(periodic_table_popover(studio));
+    } else if n_atoms == 0 && !matches!(studio.tool, Tool::Atom | Tool::Fragment) {
+        overlay_col = overlay_col.push(container(empty_start()).center(Length::Fill));
+    } else {
+        overlay_col = overlay_col.push(Space::new().height(Length::Fill));
+        if n_atoms == 0 {
+            let target = if studio.tool == Tool::Atom {
+                studio
+                    .active_geometry
+                    .fragment_preview(&studio.active_element, false)
+            } else {
+                studio.active_fragment.full_label().to_owned()
+            };
+            let label = format!("Place {target} at origin");
+            overlay_col = overlay_col.push(
+                container(
+                    action_button("studio3d-place-origin", label.clone(), text(label).size(12))
+                        .padding([6, 12])
+                        .style(crate::appearance::primary)
+                        .on_press(Action::Viewport(ViewportEvent::ClickEmpty {
+                            world: [0.; 3],
+                            snap_anchor: None,
+                            additive: false,
+                        })),
+                )
+                .center_x(Length::Fill),
+            );
+        } else if studio.tool == Tool::Measure {
+            overlay_col = overlay_col.push(measurement_picker(studio));
+        }
     }
 
-    layers.into()
+    overlay_col =
+        overlay_col.push(row![Space::new().width(Length::Fill), cam_bar].align_y(Alignment::End));
+
+    overlay_col.into()
+}
+
+fn empty_start() -> Element<'static, Action> {
+    let hint = "Choose an element, then click in the viewport to place it.";
+    container(
+        column![
+            text("Start a structure").size(15).font(semibold()),
+            accessibility::static_text(
+                "studio3d-empty-hint",
+                hint,
+                text(hint).size(11.5).style(muted_text)
+            ),
+            row![
+                action_button(
+                    "studio3d-empty-carbon",
+                    "Place carbon",
+                    text("Place carbon").size(12)
+                )
+                .padding([7, 12])
+                .style(crate::appearance::primary)
+                .on_press(Action::SetActiveElement("C".into())),
+                action_button(
+                    "studio3d-empty-element",
+                    "Choose element",
+                    text("Choose element").size(12)
+                )
+                .padding([7, 12])
+                .style(secondary)
+                .on_press(Action::TogglePeriodicPicker),
+            ]
+            .spacing(8),
+            row![
+                starter_picker("studio3d-empty-starter", None),
+                action_button(
+                    "studio3d-empty-import",
+                    "Import structure",
+                    text("Import…").size(12)
+                )
+                .padding([7, 12])
+                .style(secondary)
+                .on_press(Action::ImportFile),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10)
+        .align_x(Alignment::Center),
+    )
+    .padding(16)
+    .style(hud_card)
+    .into()
+}
+
+fn measurement_picker(studio: &Studio) -> Element<'_, Action> {
+    let atoms = &studio.structure.atoms;
+    let target = studio
+        .measurement_atom
+        .trim()
+        .trim_start_matches('#')
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .filter(|&i| i < atoms.len());
+    let label = target.map_or_else(
+        || "Pick atom".to_owned(),
+        |i| format!("Pick {} #{}", atoms[i].display_symbol(), i + 1),
+    );
+    let action = target.map(Action::SelectAtomFromList);
+    container(
+        row![
+            text(format!("Atom # (1–{})", atoms.len())).size(11.5),
+            accessibility::text_input(
+                "studio3d-measure-number",
+                format!("Atom number, 1 to {}", atoms.len()),
+                "Number",
+                &studio.measurement_atom
+            )
+            .on_input(Action::SetMeasurementAtom)
+            .on_submit_maybe(action.clone())
+            .style(crate::appearance::input_style)
+            .size(11.5)
+            .padding(5)
+            .width(82),
+            action_button(
+                "studio3d-measure-pick",
+                label.clone(),
+                text(label).size(11.5)
+            )
+            .padding([5, 8])
+            .style(secondary)
+            .on_press_maybe(action),
+            action_button(
+                "studio3d-measure-clear",
+                "Clear measurement",
+                text("Clear").size(11.5)
+            )
+            .padding([5, 8])
+            .style(control(false))
+            .on_press_maybe((!studio.selection.is_empty()).then_some(Action::ClearSelection)),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(6)
+        .wrap(),
+    )
+    .padding([5, 9])
+    .style(hud_card)
+    .into()
 }
 
 fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Element<'_, Action> {
@@ -866,7 +1196,7 @@ fn context_menu_item(
     } else {
         text(label).size(12)
     };
-    button(txt)
+    action_button(format!("studio3d-menu-{action:?}"), label, txt)
         .width(Length::Fill)
         .padding([5, 10])
         .style(control(false))
@@ -879,10 +1209,14 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
         row![
             text("Select Element").size(12).font(semibold()),
             Space::new().width(Length::Fill),
-            button(text("×").size(14))
-                .padding([1, 6])
-                .style(control(false))
-                .on_press(Action::TogglePeriodicPicker),
+            action_button(
+                "studio3d-table-close",
+                "Close periodic table",
+                text("×").size(14)
+            )
+            .padding([1, 6])
+            .style(control(false))
+            .on_press(Action::TogglePeriodicPicker),
         ]
         .align_y(Alignment::Center),
     ]
@@ -893,12 +1227,17 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
         for &sym in row_syms {
             let active = studio.active_element == sym;
             r = r.push(
-                button(text(sym).size(11).center())
-                    .width(30)
-                    .height(26)
-                    .padding([3, 0])
-                    .style(control(active))
-                    .on_press(Action::PickPeriodicElement(sym.to_owned())),
+                action_button(
+                    format!("studio3d-table-{sym}"),
+                    format!("Choose {sym}"),
+                    text(sym).size(11).center(),
+                )
+                .checked(active)
+                .width(30)
+                .height(26)
+                .padding([3, 0])
+                .style(control(active))
+                .on_press(Action::PickPeriodicElement(sym.to_owned())),
             );
         }
         grid = grid.push(r);
@@ -948,11 +1287,14 @@ fn status_bar(
     color_theme: ColorTheme,
 ) -> Element<'_, Action> {
     let readout_widget: Element<'_, Action> = if let Some(geom) = studio.geometry_readout() {
-        text(geom)
-            .size(11.5)
-            .font(Font::MONOSPACE)
-            .style(muted_text)
-            .into()
+        accessibility::status(
+            "studio3d-measurement",
+            geom.clone(),
+            text(geom)
+                .size(11.5)
+                .font(Font::MONOSPACE)
+                .style(muted_text),
+        )
     } else {
         text("Drag: rotate · Middle-drag: move · Scroll: zoom · Right-click: menu")
             .size(11.5)
@@ -961,20 +1303,29 @@ fn status_bar(
     };
 
     let color_picker = studio_hint(
-        crate::appearance::pick_list(
-            ColorTheme::ALL.as_slice(),
-            Some(color_theme),
+        accessibility::select(
+            "studio3d-color",
+            "Element color theme",
+            ColorTheme::ALL.to_vec(),
+            color_theme.to_string(),
             Action::SetColorTheme,
-        )
-        .text_size(11.0)
-        .padding([3, 7]),
+            crate::appearance::pick_list(
+                ColorTheme::ALL.as_slice(),
+                Some(color_theme),
+                Action::SetColorTheme,
+            )
+            .text_size(11.0)
+            .padding([3, 7]),
+        ),
         "3D element color theme (Publication / Presentation / Pastel / Jmol / VESTA)",
         tooltip::Position::Top,
     );
 
     let dark = canvas_theme.is_dark();
     let theme_btn = studio_hint(
-        button(
+        action_button(
+            "studio3d-theme",
+            "Dark canvas",
             canvas(crate::app::icons::Glyph(
                 if dark {
                     crate::app::icons::Icon::Moon
@@ -987,6 +1338,7 @@ fn status_bar(
             .height(18),
         )
         .padding([3, 5])
+        .checked(dark)
         .style(control(false))
         .on_press(Action::ToggleCanvasTheme),
         if dark {
@@ -998,7 +1350,11 @@ fn status_bar(
     );
 
     let bar = row![
-        text(&studio.status).size(11.5),
+        accessibility::status(
+            "studio3d-status",
+            &studio.status,
+            text(&studio.status).size(11.5)
+        ),
         Space::new().width(Length::Fill),
         readout_widget,
         v_divider(),
@@ -1017,11 +1373,15 @@ fn status_bar(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run_scan_button(index: usize, label: String, running: bool) -> Element<'static, Action> {
-    button(text(label).size(11))
-        .padding([4, 8])
-        .style(secondary)
-        .on_press_maybe((!running).then_some(Action::RunScan(index)))
-        .into()
+    action_button(
+        format!("studio3d-run-scan-{index}"),
+        label.clone(),
+        text(label).size(11),
+    )
+    .padding([4, 8])
+    .style(secondary)
+    .on_press_maybe((!running).then_some(Action::RunScan(index)))
+    .into()
 }
 
 fn studio_hint<'a>(
@@ -1048,13 +1408,18 @@ fn semibold() -> Font {
 }
 
 fn full_button<'a>(
-    label: impl text::IntoFragment<'a>,
+    label: impl Into<String>,
     size: f32,
     padding: [u16; 2],
-) -> button::Button<'a, Action> {
-    button(text(label).size(size).width(Length::Fill).center())
-        .width(Length::Fill)
-        .padding(padding)
+) -> accessibility::Button<'a, Action> {
+    let label = label.into();
+    action_button(
+        format!("studio3d-action-{label}"),
+        label.clone(),
+        text(label).size(size).width(Length::Fill).center(),
+    )
+    .width(Length::Fill)
+    .padding(padding)
 }
 
 fn toggle_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
@@ -1067,19 +1432,23 @@ fn toggle_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
     }
 }
 
-fn tab_row<'a, Label: text::IntoFragment<'a>>(
+fn tab_row<'a, Label: Into<String>>(
     tabs: impl IntoIterator<Item = (Label, bool, Action)>,
     size: f32,
     padding: [u16; 2],
 ) -> container::Container<'a, Action> {
     container(
         row(tabs.into_iter().map(|(label, selected, action)| {
-            button(
+            let label = label.into();
+            action_button(
+                format!("studio3d-tab-option-{action:?}"),
+                label.clone(),
                 text(label)
                     .size(size)
                     .center()
                     .wrapping(text::Wrapping::None),
             )
+            .checked(selected)
             .width(Length::Fill)
             .padding(padding)
             .style(segment(selected))
@@ -1106,13 +1475,16 @@ fn segmented_pair<'a>(
 ) -> Element<'a, Action> {
     container(
         row([left, right].map(|(label, selected, action)| {
-            button(
+            reshiki::accessibility::button(
+                format!("studio3d-option-{action:?}"),
+                label,
                 text(label)
                     .size(11.5)
                     .width(Length::Fill)
                     .center()
                     .wrapping(text::Wrapping::None),
             )
+            .checked(selected)
             .width(Length::Fill)
             .padding([4, 6])
             .style(segment(selected))
@@ -1173,7 +1545,7 @@ fn labeled_input_with_hint<'a>(
 ) -> Element<'a, Action> {
     column![
         text(label).size(10.5).style(muted_text),
-        text_input(hint, value)
+        accessibility::text_input(format!("studio3d-field-{label}"), label, hint, value)
             .on_input(on_input)
             .style(crate::appearance::input_style)
             .size(11.5)

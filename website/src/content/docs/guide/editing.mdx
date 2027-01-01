@@ -10,9 +10,10 @@ import Screenshot from "../../../components/Screenshot.astro";
 | Task                   | Gesture                                       |
 | ---------------------- | --------------------------------------------- |
 | Select a molecule      | Double-click an atom                          |
-| Add another molecule   | **Shift-double-click** its atom, bond or ring |
+| Toggle a molecule      | **Shift-double-click** its atom, bond or ring |
 | Select a bond          | Click its middle with **Select**              |
 | Select a region        | Drag with **Select** or **Lasso**             |
+| Toggle a region        | **Shift-drag** with **Select** or **Lasso**   |
 | Add / toggle an object | **Shift-click**                               |
 | Remove a region        | **Alt-drag** around it                        |
 | Select everything      | **⌘/Ctrl+A**                                  |
@@ -26,7 +27,9 @@ A mixed selection outlines each group, arrow or graphic in teal. To select a fra
 
 Drag a selected object or start in blank space inside its selection box to move it. Drag a corner handle to resize proportionally. Drag a side handle to change only width or height; labels and stroke widths keep their sizes. Use the top handle to rotate freely; **Shift** snaps rotation to 15°. While you drag, the pointer shows the angle and the step keys. Without the mouse, **Option/Alt+←/→** rotates the selection by 1° and **Option/Alt+↑/↓** by 15°; with [keyboard drawing](/guide/shortcuts/) off (**F8**), plain arrow keys move it.
 
-Moving a bonded endpoint or collapsed group follows the configured bond length and angle grid. Hold **Option/Alt** to move freely. Whole molecules move without changing their internal geometry. Whole objects snap their edges, centers and gaps to other objects on screen, and thin magenta smart guides show each match; **Option/Alt** also moves without guides, and **View → Smart guides** turns them off.
+To move one atom, click empty space to clear the selection, then drag the atom with **Select**. If the bond snaps back to its usual length or angle, hold **Option/Alt** until you release the atom. This temporarily overrides **Length** and **Angles** for a bonded endpoint or collapsed group.
+
+Whole molecules move without changing their internal geometry. Whole objects snap their edges, centers and gaps to other objects on screen, and thin magenta smart guides show each match. **Option/Alt** also moves without guides, and **View → Smart guides** turns them off.
 
 Hold **⌘/Ctrl** while dragging a selection to drop a copy and leave the original in place. Hold **Shift** to move only horizontally or vertically, or both keys for a copy along one axis. The keys held when you release decide, so to cancel a copy drag, release **⌘/Ctrl** first, then press **Escape**.
 
@@ -45,13 +48,15 @@ Right-click menus now show relevant commands under **Arrange & transform…**, *
 
 ### Work with 3D molecules
 
+Select a molecule or model, click the cube in the header and choose **Edit selection in 3D Studio** to open a linked tab. **New blank Studio** opens an independent tab. You can also press **Cmd/Ctrl+K** and search for **studio**. In Studio, **F1** lists Studio shortcuts and **Cmd/Ctrl+K** finds actions such as **Measure** and **Copy XYZ**.
+
 A MOL file with 3D coordinates keeps them when you open it, so you can tilt the molecule. Ordinary hydrogens become H counts on their atoms. Save a `.rsk` file to keep the 3D shape; MOL export keeps it too.
 
 To fade the bonds behind the front face of a 3D molecule such as C60, open **Properties → 3D appearance**. Type a value in **Rear opacity** and choose **Apply**. **100%** keeps the drawing opaque, and **0%** hides the rear bonds. With nothing selected, the setting applies to every molecule. A `.rsk` file keeps the setting; SVG, PDF and PNG keep the look.
 
 In desktop builds, open **3D model ▾** in the row above the canvas (or **⋯** when the row is narrow). Choose **Optimize with GFN2-xTB** or **Opt + freq** to start a [calculation](/guide/calculations/). **Calculation settings…** opens **Predict → Calculations**.
 
-**Force-field 3D model (MMFF94s)…** (**⌘/Ctrl+Shift+D**), called **3D optimize…** in builds without xTB, builds a 3D shape for one molecule and shows a preview before you apply it. The largest molecule it accepts depends on free memory, from about 128 to 640 atoms.
+**Force-field 3D projection (MMFF94s)…** (**⌘/Ctrl+Shift+D**), called **Optimize 3D projection…** in builds without xTB, builds a 3D shape for one molecule and shows a preview before you apply it. The largest molecule it accepts depends on free memory, from about 128 to 640 atoms.
 
 The preview's **Chemistry checks** start at **Strict**, which checks valences and the drawn chemistry first. Metal complexes and atoms with unusual bond counts, such as a crown ether holding K⁺, fail those checks. The preview then shows why and waits. Choose **Relaxed** to optimize the molecule as drawn: bond counts are taken as drawn, no hydrogens are added beyond those the drawing shows, and bonds drawn with the **Dative** tool become coordination bonds. Molecules with metals use **UFF**, because MMFF has no metal parameters. A relaxed preview is labeled **Relaxed: chemistry not validated** and lists each check it skipped and each approximation, such as the UFF atom type chosen for each metal. Treat the shape as a starting point: like RDKit's UFF, it can bend the trans ligands of a square-planar complex such as cisplatin, and it makes K⁺–O contacts short. The force-field preview cannot handle haptic bonds or query atoms. For supported Cp/Cp\* diruthenium hydrides, [start a calculation directly from the drawing](/guide/calculations/#metal-complexes-and-bridging-hydrides).
 
@@ -131,13 +136,15 @@ To align a reaction, select its molecules and arrow, right-click, and open **Arr
 ## Align a bond exactly or stretch one bond
 
 1. Select both atoms of a bond, or a shape with a straight edge.
-2. Open **Properties → Transform → Reference: align / stretch** and choose the bond or edge under **Reference**.
+2. Open **Properties → Transform → Reference bond and edge** and choose the bond or edge under **Reference**.
 3. Choose **Horizontal** or **Vertical**, or type an angle in **Direction** and choose **To angle**. 0° points right and 90° points down.
 4. To turn by an angle instead, type it in **Turn** and choose **Rotate**. **Copy + rotate** keeps the original and selects the rotated copy.
 
 **Moves** chooses what turns: the **Connected fragment** or only the **Selected objects**. **Pivot** chooses the center of the turn. **Pin selected center** pins the center of the current selection, for example to place copies at 90°, 180° and 270° around it.
 
-To stretch a bond that links two parts of a molecule, type a value in **Length** and choose **Set length**, or choose **Drag to stretch** and drag the moving end along the bond. One end stays fixed; **Swap fixed end** fixes the other end instead. Everything beyond the moving end moves with it and keeps its shape. Ring bonds cannot be stretched alone.
+To stretch a bond that links two parts of a molecule, check which end stays fixed. For a bond leading out of a tilted ring, keep the ring end fixed. Choose **Swap fixed end** if needed.
+
+Type a value in **Length** and choose **Set length**, or choose **Drag to stretch** and drag the round marker along the bond. The square marker stays fixed. Everything beyond the moving end moves with it and keeps its shape. Ring bonds cannot be stretched alone.
 
 Each alignment, turn, copy or stretch is one Undo step.
 
@@ -181,7 +188,7 @@ In keyboard drawing, mark the donor with **[**, move to the metal and press **}*
 
 To show the contact as a wedge or hash, choose **Solid wedge** or **Hashed wedge** under **Properties → Bond appearance → Style**. **Properties → Crossings & direction → Reverse projection tip** narrows the wedge at the other end. Click a plain dative bond again with the **Dative** tool to reverse it: donor and acceptor swap, the same as **Properties → Crossings & direction → Reverse bonds**.
 
-**Help** (**F1**, **Cmd/Ctrl+Shift+/** or **?** away from atoms and bonds) searches every shortcut by action, key or description and previews atom and bond keys with a before/after drawing. Selecting a row only shows it. A row marked **Run ↩** is also a command: press **Enter** or choose **Run** to run it. **Examples** in the shortcut palette opens an editable drawing in a **Shortcut examples** tab in the current window. Opening it again switches to an unchanged examples tab. **Save** asks for a location for your own copy.
+**Help** (**F1**, **Cmd/Ctrl+Shift+/** or **?** away from atoms and bonds) searches the current workspace’s shortcuts by action, key or description and previews atom and bond keys with a before/after drawing. Selecting a row only shows it. A row marked **Run ↩** is also a command: press **Enter** or choose **Run** to run it. **Examples** in the shortcut palette opens an editable drawing in a **Shortcut examples** tab in the current window. Opening it again switches to an unchanged examples tab. **Save** asks for a location for your own copy.
 
 Choose the search icon in the header, or press **Cmd/Ctrl+K**, **Cmd/Ctrl+Shift+P** or **:** for the **command palette**: type part of a command, such as **benzene**, **double bond**, **nmr** or **:w**, and press **Enter** to run it on the selection or the pointed atom or bond. Shortcuts with Cmd/Ctrl also work from text fields; **:** types a colon there. Dialogs keep their own keyboard input. Each row shows its shortcut. Press **Tab** / **Shift+Tab** (or click a chip) to show one category, such as **Edit** or **Insert**, and **Page Up/Page Down** to move a screenful.
 

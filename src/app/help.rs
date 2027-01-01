@@ -23,6 +23,7 @@ pub(super) const SEARCH: &str = "help-search";
 pub(super) const RESULTS: &str = "help-results";
 
 static ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(registry::entries);
+static STUDIO_ENTRIES: LazyLock<Vec<Entry>> = LazyLock::new(registry::studio_entries);
 
 pub(super) fn entries() -> &'static [Entry] {
     &ENTRIES
@@ -76,6 +77,7 @@ pub enum Action {
 #[derive(Debug, Default)]
 pub(super) struct State {
     pub(super) query: String,
+    studio: bool,
     /// A registry index; None selects the best match.
     selected: Option<usize>,
     /// The palette command each runnable registry entry names, found when
@@ -85,7 +87,7 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn results(&self, contextual: bool) -> Vec<usize> {
-        search::rank(entries(), &self.query, contextual)
+        search::rank(workspace_entries(self.studio), &self.query, contextual)
     }
     /// The selected row's position among `results`.
     pub(super) fn position(&self, results: &[usize]) -> Option<usize> {
@@ -106,8 +108,12 @@ impl State {
     #[cfg(test)]
     pub(super) fn selected(&self, contextual: bool) -> Option<&'static Entry> {
         self.current(&self.results(contextual))
-            .and_then(|i| entries().get(i))
+            .and_then(|i| workspace_entries(self.studio).get(i))
     }
+}
+
+pub(super) fn workspace_entries(studio: bool) -> &'static [Entry] {
+    if studio { &STUDIO_ENTRIES } else { entries() }
 }
 
 impl App {
@@ -127,7 +133,9 @@ impl App {
         self.commands.open = false;
         self.help_open = true;
         let catalog = self.commands.catalog();
-        let commands = (entries().iter().enumerate())
+        let studio = self.active_is_studio3d();
+        let registry = workspace_entries(studio);
+        let commands = (registry.iter().enumerate())
             .filter_map(|(index, entry)| {
                 catalog
                     .iter()
@@ -139,6 +147,7 @@ impl App {
             })
             .collect();
         self.help = State {
+            studio,
             commands,
             ..State::default()
         };
@@ -161,7 +170,7 @@ impl App {
                 )
             }
             Action::Select(index) => {
-                if index < entries().len() {
+                if index < workspace_entries(self.help.studio).len() {
                     self.help.selected = Some(index);
                 }
                 // A clicked row takes focus; typing and Enter stay in the search.
@@ -198,7 +207,8 @@ impl App {
     pub(super) fn with_keys<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         let results = self.help.results(self.help_contextual());
         let current = self.help.current(&results);
-        let selected = current.and_then(|i| entries().get(i));
+        let registry = workspace_entries(self.help.studio);
+        let selected = current.and_then(|i| registry.get(i));
         let command = current.and_then(|i| self.help.command(i));
         let unavailable = command.and_then(|command| self.command_unavailable(command));
         let name = match selected {
@@ -234,7 +244,7 @@ impl App {
         .padding(8);
         let mut list = column![].spacing(2);
         for &index in &results {
-            if let Some(entry) = entries().get(index) {
+            if let Some(entry) = registry.get(index) {
                 list = list.push(result_row(
                     index,
                     entry,
@@ -245,9 +255,13 @@ impl App {
         }
         if results.is_empty() {
             list = list.push(
-                text("No shortcut matches. Try a key, an action, or a group such as Boc.")
-                    .size(12)
-                    .style(muted_text),
+                text(if self.active_is_studio3d() {
+                    "No shortcut matches. Try a key, select or fit."
+                } else {
+                    "No shortcut matches. Try a key, an action, or a group such as Boc."
+                })
+                .size(12)
+                .style(muted_text),
             );
         }
         let run = current.filter(|_| command.is_some()).map(|index| {

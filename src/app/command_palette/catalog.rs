@@ -9,7 +9,7 @@ use super::super::{
     object_toolbar, optimization, pages, palettes, printing, qc_export, reaction_mapping,
     reactions,
     shortcuts::{self, TabKey, keys, tab_keys},
-    tabs, template_library, view_settings, xtb,
+    studio3d, tabs, template_library, view_settings, xtb,
 };
 use crate::canvas::Tool;
 use iced::keyboard::Modifiers;
@@ -70,6 +70,7 @@ pub(crate) enum Need {
     Nothing,
     Blocked(&'static str),
     Selection,
+    StudioSource,
     LastingLayout,
     Layout,
     ObjectOrder,
@@ -225,6 +226,13 @@ impl Command {
     fn alias(mut self, aliases: &'static [&'static str]) -> Self {
         self.aliases = aliases;
         self
+    }
+    pub(super) fn is_tilt(&self) -> bool {
+        matches!(&self.run, Run::Send(messages) if messages.iter().any(|message| matches!(
+            message,
+            Message::Tool(Tool::Tilt)
+                | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_))
+        )))
     }
     /// The key hint: vim aliases first, then the chord.
     pub(crate) fn hint(&self) -> String {
@@ -389,15 +397,34 @@ const ATOM_KEYS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-/// Every command; built when the palette opens, so toggles describe their
-/// current state and the template library is current.
+#[cfg(test)]
 pub(crate) fn build(app: &App) -> Vec<Command> {
+    for_palette(app).0
+}
+
+/// Built on opening. Keep the names of commands hidden by drawing mode so
+/// typing one exactly cannot run a fuzzy match in its place.
+pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
+    if let Some(studio) = app.tab.studio3d.as_deref() {
+        return (studio_commands(studio), Vec::new());
+    }
     let mut list = inserts(app);
     list.extend(bonds());
     list.extend(atoms());
     list.extend(edits(app));
     list.extend(analysis(app));
     list.extend(files());
+    list.push(
+        send(
+            "Edit selection in 3D Studio",
+            Category::Edit,
+            "Open the selected molecule or model in a linked tab",
+            "edit in 3d drawing structure",
+            Message::Studio3d(studio3d::Action::OpenLinkedFromSelection),
+        )
+        .need(Need::StudioSource),
+    );
+    list.push(blank_studio());
     // GitHub rows only where they apply now, such as Send for unsent drawings.
     #[cfg(not(target_arch = "wasm32"))]
     list.extend(
@@ -445,13 +472,40 @@ pub(crate) fn build(app: &App) -> Vec<Command> {
     }));
     list.extend(view(app));
     list.extend(tools());
+    let mut hidden = Vec::new();
+    if app.drawing_focus() {
+        // Keep the former command names from falling through to chemical insertion.
+        hidden.push("3D optimize…".into());
+        hidden.push("Force-field 3D model (MMFF94s)…".into());
+        let structure = app.structure_controls().is_some();
+        list.retain(|command| {
+            let Run::Send(messages) = &command.run else {
+                return true;
+            };
+            let hide = (!app.show_tilt() && command.is_tilt())
+                || messages.iter().any(|message| match message {
+                    Message::Optimization(_) | Message::Xtb(_) | Message::OpenScanExample(_) => {
+                        true
+                    }
+                    Message::Nmr(nmr::Action::Open) => true,
+                    Message::Inspector(InspectorTab::Predict) => !app.show_predict_tab(),
+                    Message::Models3d(_) => !structure,
+                    _ => false,
+                });
+            if hide {
+                hidden.push(command.name.clone());
+                hidden.extend(command.search_title.map(String::from));
+            }
+            !hide
+        });
+    }
     if cfg!(target_arch = "wasm32") {
         list.retain(|command| match &command.run {
             Run::Send(messages) => !messages.iter().any(browser_unavailable),
             _ => true,
         });
     }
-    list
+    (list, hidden)
 }
 
 /// A row that opens a drawing or repository known here, or a link.
@@ -990,11 +1044,11 @@ fn edits(app: &App) -> Vec<Command> {
         .need(Need::OneAtom),
         selection(
             if xtb::available() {
-                "Force-field 3D model (MMFF94s)…"
+                "Force-field 3D projection (MMFF94s)…"
             } else {
-                "3D optimize…"
+                "Optimize 3D projection…"
             },
-            "Generate an optimized 3D conformer",
+            "Preview an optimized 3D projection before applying it to the drawing",
             if xtb::available() {
                 "conformer mmff uff geometry optimize 3d optimize"
             } else {
@@ -1746,10 +1800,10 @@ fn analysis(app: &App) -> Vec<Command> {
         }
         list.push(
             Command::new(
-                "Run the last calculation",
+                "Run current setup",
                 Analyze,
-                "Calculate the selected molecule again with the card's last settings",
-                "xtb ml mlip potential rerun repeat again calculate",
+                "Calculate the selected molecule with the current settings",
+                "xtb ml mlip potential rerun repeat again calculate calculation last",
                 Run::Send(vec![Message::Xtb(xtb::Action::Entry(xtb::Entry::Rerun))]),
             )
             .keys(xtb::rerun_keys())
@@ -1904,17 +1958,9 @@ fn analysis(app: &App) -> Vec<Command> {
     list
 }
 
-fn files() -> Vec<Command> {
+fn document_commands(studio: bool) -> Vec<Command> {
     use Category::File;
-    let (command, alt, shift) = (Modifiers::COMMAND, Modifiers::ALT, Modifiers::SHIFT);
-    let mut list = vec![
-        send(
-            import::SVG_IMPORT,
-            File,
-            "Import SVG artwork as editable shapes",
-            "svg svgz vector equipment paths curves",
-            Message::Imports(import::Action::ChooseSvg),
-        ),
+    vec![
         send(
             "New drawing",
             File,
@@ -1926,21 +1972,29 @@ fn files() -> Vec<Command> {
         send(
             "Open…",
             File,
-            "Open a drawing in a new tab",
+            "Open a document in a new tab",
             "file load",
             Message::Open,
         )
         .alias(&["e", "edit"]),
         send(
-            "Save",
+            if studio { "Save structure" } else { "Save" },
             File,
-            "Save the drawing",
+            if studio {
+                "Save the working structure, display settings and input setup as .rsk3d"
+            } else {
+                "Save the drawing"
+            },
             "file write",
             Message::Save,
         )
         .alias(&["w", "write"]),
         send(
-            super::super::files::SAVE_AS,
+            if studio {
+                "Save structure as…"
+            } else {
+                super::super::files::SAVE_AS
+            },
             File,
             "Save a copy under a new name",
             "file write",
@@ -1983,7 +2037,7 @@ fn files() -> Vec<Command> {
         send(
             "Next tab",
             File,
-            "Switch to the next drawing",
+            "Switch to the next tab",
             "cycle switch",
             Message::Tabs(tabs::Action::Cycle(true)),
         )
@@ -1992,12 +2046,184 @@ fn files() -> Vec<Command> {
         send(
             "Previous tab",
             File,
-            "Switch to the previous drawing",
+            "Switch to the previous tab",
             "cycle switch",
             Message::Tabs(tabs::Action::Cycle(false)),
         )
         .keys(tab_keys(TabKey::Previous))
         .alias(&["tabp", "tabprevious"]),
+    ]
+}
+
+fn blank_studio() -> Command {
+    send(
+        "New blank Studio",
+        Category::File,
+        "Open an empty 3D Studio tab",
+        "3d create molecule crystal",
+        Message::Studio3d(studio3d::Action::OpenNewTab),
+    )
+}
+
+fn studio_commands(studio: &studio3d::Studio) -> Vec<Command> {
+    use Category::{Edit, File, View};
+    use studio3d::{Action, InspectorPage, Tool};
+    let available = |enabled, reason| {
+        if enabled {
+            Need::Nothing
+        } else {
+            Need::Blocked(reason)
+        }
+    };
+    let atoms = available(studio.has_atoms(), "Add or import atoms first");
+    let mut list = document_commands(true);
+    list.push(blank_studio());
+    list.push(send(
+        "Import structure…",
+        Category::Insert,
+        "Import coordinates or a trajectory into Studio",
+        "xyz cif pdb",
+        Message::Studio3d(Action::ImportFile),
+    ));
+    list.extend(studio3d::TOOL_SHORTCUTS.map(|(key, name, detail, tool)| {
+        send(
+            name,
+            View,
+            detail,
+            "",
+            Message::Studio3d(Action::SetTool(tool)),
+        )
+        .keys(key)
+    }));
+    list.extend([
+        send(
+            "Measure",
+            View,
+            "Pick atoms for a distance, angle or torsion",
+            "geometry dihedral",
+            Message::Studio3d(Action::SetTool(Tool::Measure)),
+        ),
+        send(
+            "Fit structure",
+            View,
+            "Fit the structure in the viewport",
+            "zoom camera",
+            Message::Fit,
+        )
+        .need(atoms),
+        send(
+            "Select all",
+            Edit,
+            "Select all atoms",
+            "everything",
+            Message::SelectAll,
+        )
+        .need(atoms),
+        send(
+            "Delete",
+            Edit,
+            "Delete selected atoms",
+            "backspace remove",
+            Message::Delete,
+        )
+        .need(available(
+            studio.has_selection(),
+            "Select one or more atoms first",
+        )),
+        send(
+            "Undo",
+            Edit,
+            "Undo the last Studio edit",
+            "history",
+            Message::Undo,
+        )
+        .need(available(studio.can_undo(), "Nothing to undo"))
+        .alias(&["u", "undo"]),
+        send("Redo", Edit, "Redo a Studio edit", "history", Message::Redo)
+            .need(available(studio.can_redo(), "Nothing to redo"))
+            .alias(&["red", "redo"]),
+        send(
+            "Copy XYZ",
+            Edit,
+            "Copy selected atoms or the entire structure as XYZ",
+            "clipboard coordinates",
+            Message::Studio3d(Action::CopySelectedXyz),
+        )
+        .need(atoms),
+        send(
+            "Export trajectory…",
+            File,
+            "Save the trajectory as an XYZ file",
+            "frames coordinates",
+            Message::Studio3d(Action::ExportTrajectory),
+        )
+        .need(available(
+            studio.has_trajectory(),
+            "Import or compute a trajectory first",
+        )),
+        send(
+            "Send to 2D",
+            File,
+            "Send the working structure to a drawing",
+            "update model drawing",
+            Message::Studio3d(Action::SendTo2d),
+        )
+        .need(atoms),
+        send(
+            "Settings",
+            View,
+            "Open application preferences",
+            "options",
+            Message::Settings(super::super::settings_page::Action::Open(None)),
+        )
+        .alias(&["settings", "preferences"]),
+        send(
+            "Help & shortcuts",
+            View,
+            "Search Studio shortcuts",
+            "keys keyboard",
+            Message::ToggleHelp,
+        )
+        .keys(super::super::help::registry::studio_finder_keys()),
+    ]);
+    for (page, detail) in [
+        (
+            InspectorPage::Build,
+            "Build a molecule with elements and functional groups",
+        ),
+        (
+            InspectorPage::Cell,
+            "Edit the crystal lattice and periodic cell",
+        ),
+        (
+            InspectorPage::Compute,
+            "Open calculations and trajectory frames",
+        ),
+        (InspectorPage::Input, "Prepare calculation input files"),
+    ] {
+        list.push(send(
+            page.label(),
+            View,
+            detail,
+            "",
+            Message::Studio3d(Action::SelectPage(page)),
+        ));
+    }
+    list
+}
+
+fn files() -> Vec<Command> {
+    use Category::File;
+    let (command, alt, shift) = (Modifiers::COMMAND, Modifiers::ALT, Modifiers::SHIFT);
+    let mut list = vec![send(
+        import::SVG_IMPORT,
+        File,
+        "Import SVG artwork as editable shapes",
+        "svg svgz vector equipment paths curves",
+        Message::Imports(import::Action::ChooseSvg),
+    )];
+    list.extend(document_commands(false));
+    list.extend([
         send(
             "Import structure or name",
             File,
@@ -2102,7 +2328,7 @@ fn files() -> Vec<Command> {
             Message::CopyAs(reshiki::clipboard::CopyFormat::Mol),
         )
         .keys(keys(command | alt, "O")),
-    ];
+    ]);
     for format in reshiki::clipboard::CopyFormat::ALL {
         list.push(send(
             format!("Copy as {}", format.label()),
@@ -2137,6 +2363,19 @@ fn view(app: &App) -> Vec<Command> {
     use super::super::atom_labels::{Action as Labels, Scope};
     use Category::View;
     let mut list = vec![
+        send(
+            if app.appearance.drawing_focus {
+                "Show all tools"
+            } else {
+                "Use 2D drawing mode"
+            },
+            View,
+            "Switch between 2D drawing mode and the full workspace",
+            "focus light simple drawing predict",
+            Message::Settings(super::super::settings_page::Action::DrawingFocus(
+                !app.appearance.drawing_focus,
+            )),
+        ),
         send(
             "Toggle IUPAC style notes",
             View,
@@ -2615,7 +2854,9 @@ fn starts(typed: &[&str], words: &[&str]) -> bool {
 pub(crate) fn parameterised(app: &App, query: &str) -> Option<Command> {
     // A github.com link: one row that opens what it names.
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((name, detail, action)) = app.github_link_row(query) {
+    if !app.active_is_studio3d()
+        && let Some((name, detail, action)) = app.github_link_row(query)
+    {
         return Some(Command::new(
             name,
             Category::File,
@@ -2629,7 +2870,14 @@ pub(crate) fn parameterised(app: &App, query: &str) -> Option<Command> {
     {
         let name = name.trim();
         if !name.is_empty() {
-            let name = super::super::files::native_drawing_name(name);
+            let name = if app.active_is_studio3d() {
+                if matches!(word, "e" | "edit") {
+                    return None;
+                }
+                studio3d::native_studio_name(name)
+            } else {
+                super::super::files::native_drawing_name(name)
+            };
             let (title, detail, run) = match word {
                 "w" | "sav" | "saveas" => (
                     format!("Save as {name}…"),
@@ -2644,6 +2892,9 @@ pub(crate) fn parameterised(app: &App, query: &str) -> Option<Command> {
             };
             return Some(Command::new(title, Category::File, detail, "", run));
         }
+    }
+    if app.active_is_studio3d() {
+        return None;
     }
     let query = query.trim().to_lowercase();
     let (typed, value) = query.rsplit_once(char::is_whitespace)?;

@@ -7,8 +7,9 @@ use super::{
 };
 use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
-use iced::widget::{Space, button, column, container, row, slider, text, tooltip};
+use iced::widget::{Space, column, container, row, slider, text, tooltip};
 use iced::{Alignment, Element, Font, Length};
+use reshiki::accessibility::{button, select, static_text};
 
 pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
     let mut col = column![].spacing(10);
@@ -73,17 +74,26 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                     .style(secondary)
                     .on_press(Action::ApplyCellParameters),
                 studio_hint(
-                    button(text("Reduce").size(12))
-                        .padding([6, 9])
-                        .style(secondary)
-                        .on_press(Action::ReduceCellMinkowski),
+                    button(
+                        "studio3d-cell-reduce",
+                        "Reduce lattice and wrap atoms",
+                        text("Reduce").size(12)
+                    )
+                    .padding([6, 9])
+                    .style(secondary)
+                    .on_press(Action::ReduceCellMinkowski),
                     "Minkowski lattice reduction (det = +1) and wrap atoms into reduced cell",
                     tooltip::Position::Top,
                 ),
-                button(text("Cell").size(12))
-                    .padding([6, 9])
-                    .style(control(studio.show_cell))
-                    .on_press(Action::ToggleShowCell),
+                button(
+                    "studio3d-cell-cell",
+                    "Show unit cell",
+                    text("Cell").size(12)
+                )
+                .padding([6, 9])
+                .checked(studio.show_cell)
+                .style(control(studio.show_cell))
+                .on_press(Action::ToggleShowCell),
             ]
             .spacing(5),
             stat_strip,
@@ -110,13 +120,20 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 Space::new().width(Length::Fill),
                 text(format!("{:.0}%", studio.copy_opacity * 100.0)).size(11),
             ],
-            slider(
-                0.05_f32..=0.80_f32,
-                studio.copy_opacity,
-                Action::SetCopyOpacity
-            )
-            .step(0.01_f32)
-            .on_release(Action::EndSliderDrag),
+            select(
+                "studio3d-cell-opacity",
+                "Ghost copy opacity, percent",
+                (5_u8..=80).collect(),
+                format!("{:.0}", studio.copy_opacity * 100.),
+                |percent| Action::SetCopyOpacity(f32::from(percent) / 100.),
+                slider(
+                    0.05_f32..=0.80_f32,
+                    studio.copy_opacity,
+                    Action::SetCopyOpacity
+                )
+                .step(0.01_f32)
+                .on_release(Action::EndSliderDrag),
+            ),
             text(format!(
                 "Preview: {}×{}×{} ({baked_atoms} atoms when baked)",
                 rep[0], rep[1], rep[2]
@@ -124,10 +141,14 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             .size(11)
             .style(muted_text),
             row![
-                button(text("Reset 1×1×1").size(12))
-                    .padding([6, 10])
-                    .style(secondary)
-                    .on_press_maybe((rep != [1, 1, 1]).then_some(Action::ResetRepeat)),
+                button(
+                    "studio3d-cell-reset",
+                    "Reset supercell to 1×1×1",
+                    text("Reset 1×1×1").size(12)
+                )
+                .padding([6, 10])
+                .style(secondary)
+                .on_press_maybe((rep != [1, 1, 1]).then_some(Action::ResetRepeat)),
                 full_button("Bake supercell", 12.0, [6, 10])
                     .style(primary)
                     .on_press_maybe((factor > 1).then_some(Action::BakeSupercell)),
@@ -162,6 +183,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             row(presets_hkl.into_iter().map(|(lbl, h, k, l)| {
                 let active = !is_slab && cur_hkl == Some((h, k, l));
                 full_button(lbl, 11.0, [4, 4])
+                    .checked(active)
                     .style(segment(active))
                     .on_press_maybe((!is_slab).then_some(Action::SetMillerPreset(h, k, l)))
                     .into()
@@ -216,18 +238,31 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 full_button("Cleave (hkl) slab", 12.0, [6, 10])
                     .style(secondary)
                     .on_press_maybe((!is_slab).then_some(Action::CleaveMillerSlab)),
-                button(text("Plane").size(12))
-                    .padding([6, 8])
-                    .style(toggle_button(studio.show_miller_preview && !is_slab))
-                    .on_press_maybe((!is_slab).then_some(Action::ToggleMillerPreview)),
-                button(text("Vacuum").size(12))
-                    .padding([6, 8])
-                    .style(secondary)
-                    .on_press(Action::AddVacuumSlab),
-                button(text("Wrap").size(12))
-                    .padding([6, 8])
-                    .style(secondary)
-                    .on_press(Action::WrapToCell),
+                button(
+                    "studio3d-cell-plane",
+                    "Show Miller plane",
+                    text("Plane").size(12)
+                )
+                .padding([6, 8])
+                .checked(studio.show_miller_preview && !is_slab)
+                .style(toggle_button(studio.show_miller_preview && !is_slab))
+                .on_press_maybe((!is_slab).then_some(Action::ToggleMillerPreview)),
+                button(
+                    "studio3d-cell-vacuum",
+                    "Add vacuum to slab",
+                    text("Vacuum").size(12)
+                )
+                .padding([6, 8])
+                .style(secondary)
+                .on_press(Action::AddVacuumSlab),
+                button(
+                    "studio3d-cell-wrap",
+                    "Wrap atoms to cell",
+                    text("Wrap").size(12)
+                )
+                .padding([6, 8])
+                .style(secondary)
+                .on_press(Action::WrapToCell),
             ]
             .spacing(5),
         ]
@@ -242,6 +277,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             let site_track = container(
                 row(AdsorbateSite::ALL.into_iter().map(|s| {
                     full_button(s.label(), 11.0, [4, 4])
+                        .checked(studio.adsorbate_site == s)
                         .style(segment(studio.adsorbate_site == s))
                         .on_press(Action::SetAdsorbateSite(s))
                         .into()
@@ -256,13 +292,20 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 row![
                     column![
                         text("Adsorbate").size(10.5).style(muted_text),
-                        crate::appearance::pick_list(
-                            AdsorbateKind::ALL.as_slice(),
-                            Some(studio.adsorbate_kind),
+                        select(
+                            "studio3d-cell-adsorbate",
+                            "Adsorbate",
+                            AdsorbateKind::ALL.to_vec(),
+                            studio.adsorbate_kind.to_string(),
                             Action::SetAdsorbateKind,
-                        )
-                        .width(Length::Fill)
-                        .text_size(11.5),
+                            crate::appearance::pick_list(
+                                AdsorbateKind::ALL.as_slice(),
+                                Some(studio.adsorbate_kind),
+                                Action::SetAdsorbateKind,
+                            )
+                            .width(Length::Fill)
+                            .text_size(11.5),
+                        ),
                     ]
                     .spacing(3)
                     .width(Length::FillPortion(2)),
@@ -288,7 +331,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                     .style(secondary)
                     .on_press(Action::PlaceAdsorbate),
                     studio_hint(
-                        button(
+                        button("studio3d-cell-sites", "Show adsorption sites",
                             text(if studio.show_adsorption_sites {
                                 "Sites: On"
                             } else {
@@ -298,7 +341,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                             .wrapping(text::Wrapping::None),
                         )
                         .padding([6, 9])
-                        .style(toggle_button(studio.show_adsorption_sites))
+                        .checked(studio.show_adsorption_sites).style(toggle_button(studio.show_adsorption_sites))
                         .on_press(Action::ToggleAdsorptionSites),
                         "Show top, bridge and hollow sites. Use Select to click a free marker and place the adsorbate.",
                         tooltip::Position::Top,
@@ -341,13 +384,20 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 row![
                     column![
                         text("Top layer").size(10.5).style(muted_text),
-                        crate::appearance::pick_list(
-                            INTERFACE_PRESETS.as_slice(),
-                            Some(studio.interface_top_preset),
+                        select(
+                            "studio3d-cell-interface_top_preset",
+                            "Top layer",
+                            INTERFACE_PRESETS.to_vec(),
+                            studio.interface_top_preset.to_string(),
                             Action::SetInterfaceTopPreset,
-                        )
-                        .width(Length::Fill)
-                        .text_size(11.5),
+                            crate::appearance::pick_list(
+                                INTERFACE_PRESETS.as_slice(),
+                                Some(studio.interface_top_preset),
+                                Action::SetInterfaceTopPreset,
+                            )
+                            .width(Length::Fill)
+                            .text_size(11.5)
+                        ),
                     ]
                     .spacing(3)
                     .width(Length::FillPortion(3)),
@@ -384,18 +434,26 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 labeled_input("Count", &studio.dope_count_input, Action::SetDopeCount),
                 column![
                     text(" ").size(10),
-                    button(text("Dope").size(11.5))
-                        .padding([5, 9])
-                        .style(secondary)
-                        .on_press(Action::ApplyDoping),
+                    button(
+                        "studio3d-cell-dope",
+                        "Dope selected element",
+                        text("Dope").size(11.5)
+                    )
+                    .padding([5, 9])
+                    .style(secondary)
+                    .on_press(Action::ApplyDoping),
                 ]
                 .spacing(3),
                 column![
                     text(" ").size(10),
-                    button(text("Vacancy").size(11.5))
-                        .padding([5, 8])
-                        .style(secondary)
-                        .on_press(Action::CreateVacancy),
+                    button(
+                        "studio3d-cell-vacancy",
+                        "Create vacancy",
+                        text("Vacancy").size(11.5)
+                    )
+                    .padding([5, 8])
+                    .style(secondary)
+                    .on_press(Action::CreateVacancy),
                 ]
                 .spacing(3),
             ]
@@ -409,10 +467,14 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 ),
                 column![
                     text(" ").size(10),
-                    button(text("Insert in void").size(11.5))
-                        .padding([5, 10])
-                        .style(secondary)
-                        .on_press(Action::InsertInterstitial),
+                    button(
+                        "studio3d-cell-void",
+                        "Insert in void",
+                        text("Insert in void").size(11.5)
+                    )
+                    .padding([5, 10])
+                    .style(secondary)
+                    .on_press(Action::InsertInterstitial),
                 ]
                 .spacing(3),
             ]
@@ -421,13 +483,20 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             row![
                 column![
                     text("Solvent").size(10.5).style(muted_text),
-                    crate::appearance::pick_list(
-                        SolventKind::ALL.as_slice(),
-                        Some(studio.solvent_kind),
+                    select(
+                        "studio3d-cell-solvent_kind",
+                        "Solvent",
+                        SolventKind::ALL.to_vec(),
+                        studio.solvent_kind.to_string(),
                         Action::SetSolventKind,
-                    )
-                    .width(Length::Fill)
-                    .text_size(11.5),
+                        crate::appearance::pick_list(
+                            SolventKind::ALL.as_slice(),
+                            Some(studio.solvent_kind),
+                            Action::SetSolventKind,
+                        )
+                        .width(Length::Fill)
+                        .text_size(11.5)
+                    ),
                 ]
                 .spacing(3)
                 .width(Length::FillPortion(2)),
@@ -438,10 +507,14 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 ),
                 column![
                     text(" ").size(10),
-                    button(text("Pack box").size(11.5))
-                        .padding([5, 10])
-                        .style(secondary)
-                        .on_press(Action::PackSolvent),
+                    button(
+                        "studio3d-cell-pack",
+                        "Pack solvent box",
+                        text("Pack box").size(11.5)
+                    )
+                    .padding([5, 10])
+                    .style(secondary)
+                    .on_press(Action::PackSolvent),
                 ]
                 .spacing(3),
             ]
@@ -476,41 +549,52 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
 }
 
 fn stat_cell(label: &'static str, value: String) -> Element<'static, Action> {
-    column![
-        text(label).size(9.5).style(muted_text),
-        text(value)
-            .size(11.5)
-            .font(Font::MONOSPACE)
-            .width(Length::Fill)
-            .wrapping(text::Wrapping::WordOrGlyph),
-    ]
-    .spacing(2)
-    .width(Length::Fill)
-    .into()
+    static_text(
+        format!("studio3d-cell-stat-{label}"),
+        format!("{label} {value}"),
+        column![
+            text(label).size(9.5).style(muted_text),
+            text(value)
+                .size(11.5)
+                .font(Font::MONOSPACE)
+                .width(Length::Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+    )
 }
 
 fn repeat_stepper(label: &'static str, axis: usize, value: u8) -> Element<'static, Action> {
     let capsule = container(
         row![
-            button(text("−").size(12).center())
-                .width(24)
-                .padding([4, 0])
-                .style(control(false))
-                .on_press_maybe(
-                    (value > 1).then_some(Action::SetRepeat(axis, value.saturating_sub(1))),
-                ),
+            button(
+                format!("studio3d-repeat-{axis}-Decrease"),
+                format!("Decrease {label} repeats, currently {value}"),
+                text("−").size(12).center()
+            )
+            .width(24)
+            .padding([4, 0])
+            .style(control(false))
+            .on_press_maybe(
+                (value > 1).then_some(Action::SetRepeat(axis, value.saturating_sub(1))),
+            ),
             text(value.to_string())
                 .size(12)
                 .font(Font::MONOSPACE)
                 .width(Length::Fill)
                 .center(),
-            button(text("+").size(12).center())
-                .width(24)
-                .padding([4, 0])
-                .style(control(false))
-                .on_press_maybe(
-                    (value < 4).then_some(Action::SetRepeat(axis, value.saturating_add(1))),
-                ),
+            button(
+                format!("studio3d-repeat-{axis}-Increase"),
+                format!("Increase {label} repeats, currently {value}"),
+                text("+").size(12).center()
+            )
+            .width(24)
+            .padding([4, 0])
+            .style(control(false))
+            .on_press_maybe(
+                (value < 4).then_some(Action::SetRepeat(axis, value.saturating_add(1))),
+            ),
         ]
         .align_y(Alignment::Center),
     )

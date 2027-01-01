@@ -5,8 +5,8 @@ references (verbatim command help, the MCP tool catalog, limits and errors,
 client setup), the Proposal schema and the example Proposal. It is rendered
 with the executable `/opt/reshiki/reshiki` and the application version
 normalized to `<app>`, so it does not depend on the operating system.
-The baseline uses a build without xTB. `xtb/SKILL.md` and `xtb/references/cli.md`
-pin the two files that include additional commands in an xTB build; the other
+The baseline uses a build without calculation engines. The `xtb/` and `mlip/`
+directories pin `SKILL.md` and `references/cli.md` for their respective builds. The other
 files are shared. `golden_files_match_the_live_renderers` in src/cli/skill/tests.rs
 renders the matching feature set and compares every file byte for byte.
 
@@ -23,5 +23,6 @@ repository root:
 
 ```sh
 cargo test --locked --no-default-features --lib cli::skill::tests::regenerate_the_golden -- --ignored --exact
+cargo test --locked --no-default-features --features mlip --lib cli::skill::tests::regenerate_the_golden -- --ignored --exact
 cargo test --locked --no-default-features --features xtb --lib cli::skill::tests::regenerate_the_golden -- --ignored --exact
 ```

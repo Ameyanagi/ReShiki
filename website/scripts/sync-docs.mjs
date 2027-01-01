@@ -14,6 +14,11 @@ await cp(
   path.join(root, "assets/examples/shortcut-examples.rsk"),
   path.join(root, "website/public/examples/shortcut-examples.rsk"),
 );
+await cp(
+  path.join(root, "assets/examples/polymers"),
+  path.join(root, "website/public/examples/polymers"),
+  { recursive: true },
+);
 const guides = {
   "first-molecule": ["bond-tools", "chain-tools", "tool-palettes"],
   templates: [
@@ -75,6 +80,9 @@ function rewriteLinks(body, directory) {
       return `](/${route}/${section}${suffix})`;
     }
     const relative = path.relative(root, resolved).split(path.sep).join("/");
+    if (relative.startsWith("assets/examples/polymers/")) {
+      return `](${relative.slice("assets".length)}${suffix})`;
+    }
     if (relative === "assets/examples/shortcut-examples.rsk") {
       return `](/examples/shortcut-examples.rsk${suffix})`;
     }

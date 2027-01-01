@@ -270,3 +270,193 @@ async fn about_names_the_data_folder_with_an_open_button() {
             .any(|node| node.id == "updates-data-folder")
     );
 }
+
+#[tokio::test]
+#[ignore = "Opt-in Studio inspector accessibility and layout check"]
+async fn studio_gallery_can_be_opened_browsed_and_applied_by_native_controls() {
+    use crate::app::studio3d::Action as StudioAction;
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let _ = app.update(Message::WindowSize(size));
+    let carbon = app
+        .tab
+        .doc
+        .add_atom("C", reshiki::document::Point::default());
+    let hydrogen = app
+        .tab
+        .doc
+        .add_atom("H", reshiki::document::Point::new(30., 0.));
+    app.tab.doc.add_bond(carbon, hydrogen, 1, "plain");
+    app.set_selection(vec![carbon, hydrogen]);
+    let _ = app.studio3d_action(StudioAction::OpenLinkedFromSelection);
+    let _ = app.studio3d_action(StudioAction::SelectAtomFromList(1));
+    app.inspector_open = true;
+    let fits = |n: &reshiki::accessibility::Node| {
+        n.visible_bounds.is_some_and(|v| {
+            (v.width - n.bounds.width).abs() < 0.01 && (v.height - n.bounds.height).abs() < 0.01
+        })
+    };
+    for id in [
+        "studio3d-option-SetBuildPalette(FunctionalGroup)",
+        "studio3d-category-Rings",
+        "studio3d-fragment-Phenyl",
+        "studio3d-category-Ligands",
+        "studio3d-fragment-Bipy",
+        "studio3d-category-Groups",
+        "studio3d-fragment-TertButyl",
+        "studio3d-attach-fragment",
+    ] {
+        let tree = snapshot(&app, &mut renderer, size);
+        let node = tree
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(fits(node), "{node:?}");
+        if id == "studio3d-attach-fragment" {
+            assert!(node.name.contains("−tBu"), "{node:?}");
+            assert_eq!(
+                tree.nodes
+                    .iter()
+                    .filter(|n| n.id.starts_with("studio3d-fragment-") && fits(n))
+                    .count(),
+                15
+            );
+        }
+        let mut ui = UserInterface::build(app.view(), size, Cache::new(), &mut renderer);
+        let mut action = activation(id.to_owned());
+        ui.operate(&renderer, &mut operation::black_box(&mut action));
+        let operation::Outcome::Some(Message::Studio3d(message)) = action.finish() else {
+            panic!("no Studio action for {id}");
+        };
+        drop(ui);
+        let _ = app.studio3d_action(message);
+    }
+    assert!(app.tab.studio3d.as_ref().unwrap().can_undo());
+    let tree = snapshot(&app, &mut renderer, size);
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "studio3d-attach-fragment" && !n.enabled)
+    );
+}
+
+#[tokio::test]
+async fn studio_controls_support_native_placement_measurement_and_input_export() {
+    use crate::app::studio3d::{self, Action as StudioAction};
+    use reshiki::accessibility::Role;
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(StudioAction::OpenNewTab);
+    app.inspector_open = true;
+
+    // Resolve the same mapped actions used by the native callback, including
+    // inputs that edit a Studio-local value rather than an App message.
+    let mut resolve = |app: &App, id: &str, value: Option<&str>| {
+        let tree = snapshot(app, &mut renderer, size);
+        let node = tree
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(node.enabled, "{node:?}");
+        let mut op = if let Some(value) = value {
+            assert!(node.role.takes_value());
+            set_value(id.to_owned(), value.to_owned())
+        } else {
+            activation(id.to_owned())
+        };
+        let mut ui = UserInterface::build(app.view(), size, Cache::new(), &mut renderer);
+        ui.operate(&renderer, &mut operation::black_box(&mut op));
+        let operation::Outcome::Some(Message::Studio3d(action)) = op.finish() else {
+            panic!("no action for {id}");
+        };
+        action
+    };
+    for id in ["studio3d-empty-carbon", "studio3d-place-origin"] {
+        let action = resolve(&app, id, None);
+        let _ = app.studio3d_action(action);
+    }
+    assert!(app.tab.studio3d.as_ref().unwrap().can_undo());
+    for (id, value) in [
+        ("studio3d-option-SetPeriodic(true)", None),
+        ("studio3d-tab-Cell", None),
+        ("studio3d-cell-opacity", Some("75")),
+        ("studio3d-export-input", None),
+    ] {
+        let action = resolve(&app, id, value);
+        let _ = app.studio3d_action(action);
+    }
+    assert!(matches!(
+        resolve(&app, "studio3d-save-bundle", None),
+        StudioAction::SaveInputBundle
+    ));
+    let _ = app.studio3d_action(StudioAction::OpenNewTab);
+    assert!(matches!(
+        resolve(&app, "studio3d-import", None),
+        StudioAction::ImportFile
+    ));
+    let xyz = "3\nA\nO 0 0 0\nH 0.96 0 0\nH 0 0.96 0\n3\nB\nO 1 0 0\nH 2.25 0 0\nH 1 0.96 0\n";
+    let _ = app.studio3d_action(StudioAction::ImportedFile(
+        app.tab.id,
+        studio3d::prepare_import("water.xyz".into(), xyz).map(Some),
+    ));
+    for (id, value) in [
+        ("studio3d-tool-Measure", None),
+        ("studio3d-measure-number", Some("1")),
+        ("studio3d-measure-pick", None),
+        ("studio3d-measure-number", Some("2")),
+        ("studio3d-measure-pick", None),
+        ("studio3d-frame-next", None),
+        ("studio3d-frame-apply", None),
+        ("studio3d-export-input", None),
+        ("studio3d-field-Method", Some("HF")),
+    ] {
+        let action = resolve(&app, id, value);
+        let _ = app.studio3d_action(action);
+    }
+    assert!(matches!(
+        resolve(&app, "studio3d-save-input", None),
+        StudioAction::SaveActiveInput
+    ));
+    assert!(matches!(
+        resolve(&app, "studio3d-send", None),
+        StudioAction::SendTo2d
+    ));
+    let tree = snapshot(&app, &mut renderer, size);
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "studio3d-field-Method" && n.value.as_deref() == Some("HF"))
+    );
+    assert!(tree.nodes.iter().any(|n| n.id == "studio3d-measurement"
+        && n.role == Role::Status
+        && n.name.contains("1.250 Å")));
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "studio3d-tool-Measure" && n.checked == Some(true))
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "studio3d-input-geometry" && n.name.contains("applied frame 2"))
+    );
+}

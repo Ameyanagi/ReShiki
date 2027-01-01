@@ -61,6 +61,11 @@ pub(crate) enum Action {
     TabsPage(usize),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
+    /// A separate .rsk export, using the Save As destination if already picked.
+    SaveLighterCopy(Option<std::path::PathBuf>, String),
+    LighterCopySaved(Result<Option<std::path::PathBuf>, String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    LighterCopyConflict(crate::app::document_tab::TabId),
     /// From a placed figure's Properties back to the result tab it came from.
     BackToResults,
 }
@@ -115,7 +120,7 @@ impl Default for Dock {
 /// One document's palette.
 #[derive(Default)]
 pub(crate) struct Palette {
-    /// The result shown, and the lighter copies Make lighter made of it:
+    /// The result shown, and its replacements after pinning orbital data:
     /// identities that Undo, Redo and other results' edits keep, unlike an
     /// index or an attachment ID.
     result: Vec<Weak<CalcResult>>,
@@ -337,7 +342,7 @@ impl Shown<'_> {
         results::step_positions(&self.stored.result, step, self.input, self.frame)
     }
 
-    fn repeatable(&self) -> bool {
+    pub(super) fn repeatable(&self) -> bool {
         results::config(&self.stored.result, self.frame, self.atoms, 1).is_some()
     }
 
@@ -1573,6 +1578,83 @@ impl App {
                 }
             }
             Action::SaveNamed(name) => return self.save_drawing_named(name),
+            Action::SaveLighterCopy(destination, name) => {
+                use crate::app::files;
+                let mut copy = self.tab.xtb.orbitals.save_snapshot(self.tab.doc.clone());
+                let view = reshiki::document::View {
+                    center: self.tab.camera.center,
+                    zoom: self.tab.camera.zoom,
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                let open = self.open_file_paths();
+                return Task::perform(
+                    async move {
+                        let path = if let Some(path) = destination {
+                            path
+                        } else {
+                            let Some(path) = files::save_path(
+                                "Save lighter copy",
+                                &name,
+                                reshiki::compatibility::NATIVE_EXTENSION,
+                            )
+                            .await
+                            else {
+                                return Action::LighterCopySaved(Ok(None));
+                            };
+                            path
+                        };
+                        if !path
+                            .extension()
+                            .and_then(|suffix| suffix.to_str())
+                            .is_some_and(reshiki::compatibility::is_native_extension)
+                        {
+                            return Action::LighterCopySaved(Err(
+                                "Choose a ReShiki drawing file name (.rsk).".into(),
+                            ));
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some((owner, _)) = open
+                            .into_iter()
+                            .find(|(_, other)| crate::session::same_file(other, &path))
+                        {
+                            return Action::LighterCopyConflict(owner);
+                        }
+                        let result = reshiki::task::spawn_blocking(move || {
+                            #[cfg(any(windows, target_os = "linux"))]
+                            let _target_owner = crate::desktop::write_target(&path)?;
+                            science::make_lighter(&mut copy);
+                            files::write(&path, &copy.file_json_with_view(Some(view))?)?;
+                            Ok(Some(path))
+                        })
+                        .await
+                        .unwrap_or_else(|error| Err(error.to_string()));
+                        Action::LighterCopySaved(result)
+                    },
+                    Message::from,
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::LighterCopyConflict(owner) => {
+                self.status = "Choose a different file for the lighter copy".into();
+                self.error = true;
+                if owner != self.tab.id {
+                    self.save_conflict(owner);
+                }
+            }
+            Action::LighterCopySaved(result) => match result {
+                Ok(Some(path)) => {
+                    self.status = format!(
+                        "Saved lighter copy · {}\nThe original stays open and unchanged.",
+                        path.display()
+                    );
+                    self.error = false;
+                }
+                Err(error) => {
+                    self.status = format!("Could not save a lighter copy\n{error}");
+                    self.error = true;
+                }
+                Ok(None) => {}
+            },
         }
         Task::none()
     }
@@ -1933,9 +2015,8 @@ impl App {
 }
 
 impl App {
-    /// The large-results question's answer, for the document it asked
-    /// about: Make lighter changes it first (one Undo step), then the save
-    /// goes on. With a different document in front nothing happens.
+    /// Only a full save may replace the source or complete a pending close.
+    /// With a different document in front nothing happens.
     pub(in crate::app) fn xtb_size_answer(
         &mut self,
         prompt: crate::app::prompt::Prompt,
@@ -1946,6 +2027,7 @@ impl App {
             tab,
             epoch,
             lighter,
+            then,
             ..
         } = &prompt
         else {
@@ -1961,22 +2043,32 @@ impl App {
             );
             return ours.then_some(Message::Cancel);
         }
-        if answer == Answer::Save && lighter.is_some() {
-            self.xtb_make_lighter();
+        if answer != Answer::Save {
+            self.tab.xtb.palette.size_checked = false;
+        }
+        if answer == Answer::DontSave && lighter.is_some() {
+            self.pending = None;
+            self.cancel_close();
+            self.office.closing.retain(|id| *id != self.tab.id);
+            let destination = match then.as_ref() {
+                #[cfg(not(target_arch = "wasm32"))]
+                Message::SaveAsPath(path) => Some(path.clone()),
+                _ => None,
+            };
+            let name = match then.as_ref() {
+                Message::Xtb(super::Action::Palette(Action::SaveNamed(name))) => name.clone(),
+                _ => self.document_name(),
+            };
+            let stem = std::path::Path::new(&name).file_stem().unwrap_or_default();
+            return Some(
+                Action::SaveLighterCopy(
+                    destination,
+                    format!("{} - light.rsk", stem.to_string_lossy()),
+                )
+                .into(),
+            );
         }
         Some(prompt.answer(answer))
-    }
-
-    /// "Make lighter" as one Undo step; the palette and run details follow
-    /// the lightened results.
-    fn xtb_make_lighter(&mut self) {
-        let mut doc = self.tab.doc.clone();
-        if science::make_lighter(&mut doc) == 0 {
-            return;
-        }
-        self.xtb_follow_results(&doc);
-        let before = std::mem::replace(&mut self.tab.doc, doc);
-        self.changed(before);
     }
 
     /// Before `doc` replaces the drawing: results it replaced by lighter or

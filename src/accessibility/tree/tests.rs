@@ -231,3 +231,42 @@ fn a_focusable_picture_takes_focus_and_is_never_clicked() {
         Some(Request::Focus("box".into()))
     );
 }
+
+#[test]
+fn read_only_text_announces_only_status_changes() {
+    let viewport = Rectangle::with_size(iced::Size::new(320., 220.));
+    let mut bridge = NativeTree::default();
+    for distance in ["0.960 Å", "1.250 Å"] {
+        let mut measurement = node("measurement");
+        measurement.role = Role::Status;
+        measurement.name = distance.to_owned();
+        measurement.focused = false;
+        let mut summary = node("summary");
+        summary.role = Role::StaticText;
+        summary.name = "3 atoms".into();
+        summary.focused = false;
+        let update = bridge
+            .update(
+                &snapshot(vec![measurement, summary]),
+                "ReShiki",
+                viewport,
+                1.,
+            )
+            .unwrap();
+        for (id, text, live) in [
+            ("measurement", distance, accesskit::Live::Polite),
+            ("summary", "3 atoms", accesskit::Live::Off),
+        ] {
+            let key = bridge.ids[id];
+            let (_, native) = update
+                .nodes
+                .iter()
+                .find(|(candidate, _)| *candidate == key)
+                .unwrap();
+            assert_eq!(native.role(), accesskit::Role::Label);
+            assert_eq!(native.value(), Some(text));
+            assert_eq!(native.live().unwrap_or(accesskit::Live::Off), live);
+            assert_eq!(bridge.resolve(&request(key)), None);
+        }
+    }
+}

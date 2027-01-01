@@ -417,6 +417,74 @@ async fn view_edits_preserve_cached_and_in_flight_properties_until_chemistry_cha
 }
 
 #[tokio::test]
+async fn drawing_focus_only_analyzes_the_visible_molecular_scope() {
+    use iced::advanced::subscription::into_recipes;
+    use reshiki::document::Point;
+    let (mut app, _) = App::new();
+    let c = app.tab.doc.add_atom("C", Point::default());
+    let o = app.tab.doc.add_atom("O", Point::new(42., 0.));
+    app.tab.doc.add_bond(c, o, 1, "plain");
+    app.tab.doc.add_atom("N", Point::new(160., 0.));
+    let whole = app.whole_property_key();
+    let timers = |app: &App| into_recipes(app.properties_subscription()).len();
+    assert_eq!(timers(&app), 1);
+    app.appearance.drawing_focus = true;
+    assert_eq!(timers(&app), 0, "Drawing settings have no identity card");
+    app.set_selection(vec![c]);
+    assert_eq!(timers(&app), 0, "An atom editor has no identity card");
+    app.set_selection(vec![c, o]);
+    assert_eq!(timers(&app), 1);
+    let molecule = app.property_request_key();
+    assert_eq!(app.next_property_request(), Some(molecule.clone()));
+    let _ = app.inspector_action(Action::RefreshPropertiesFor(whole.clone()));
+    assert!(app.tab.inspector_ui.pending.is_none(), "Old timer fired");
+    let _ = app.inspector_action(Action::RefreshPropertiesFor(molecule.clone()));
+    assert_eq!(app.tab.inspector_ui.pending.as_ref(), Some(&molecule));
+    app.inspector_open = false;
+    let result = analyze(&app, &molecule).await;
+    let _ = app.inspector_action(Action::PropertiesCalculated(molecule, Box::new(Ok(result))));
+    app.inspector_open = true;
+    assert_eq!(app.property_analysis().unwrap().formula, "CH4O");
+    assert_eq!(timers(&app), 0, "No hidden whole-drawing work");
+    app.appearance.drawing_focus = false;
+    assert_eq!(app.next_property_request(), Some(whole));
+    assert_eq!(app.property_analysis().unwrap().formula, "CH4O");
+}
+
+#[tokio::test]
+async fn drawing_focus_preserves_explicit_analysis_and_linked_labels() {
+    use reshiki::{
+        document::Point,
+        linked_properties::{self, Property},
+    };
+    let (mut app, _) = App::new();
+    app.appearance.drawing_focus = true;
+    let c = app.tab.doc.add_atom("C", Point::default());
+    let o = app.tab.doc.add_atom("O", Point::new(42., 0.));
+    app.tab.doc.add_bond(c, o, 1, "plain");
+    app.toggle_property(&[c, o], Property::Formula);
+    assert!(linked_properties::shown(
+        &app.tab.doc,
+        &[c, o],
+        Property::Formula
+    ));
+    assert!(app.next_property_request().is_none());
+    let _ = app.show_molecular_properties();
+    assert_eq!(app.next_property_request(), Some(app.whole_property_key()));
+    app.set_selection(vec![c]);
+    assert!(app.next_property_request().is_none());
+    let _ = app.show_molecular_properties();
+    let fragment = app.property_request_key();
+    assert_eq!(app.next_property_request(), Some(fragment.clone()));
+    let _ = app.inspector_action(Action::DismissMolecule);
+    let _ = app.inspector_action(Action::RefreshPropertiesFor(fragment));
+    assert!(app.tab.inspector_ui.pending.is_none());
+    settle(&mut app, false).await;
+    assert_eq!(app.property_analysis().unwrap().formula, "CH4");
+    assert!(app.whole_property_analysis().is_none());
+}
+
+#[tokio::test]
 async fn automatic_queued_request_rechecks_cache_selection_and_revision_before_starting() {
     let (mut app, _) = App::new();
     let o = app.tab.doc.add_atom("O", Default::default());

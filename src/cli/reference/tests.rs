@@ -30,12 +30,10 @@ fn the_agent_reference_is_current() {
 fn documented_and_compiled_commands_match_the_build() {
     let documented: Vec<_> = DOCUMENTED_COMMANDS
         .iter()
-        .filter(|spec| {
-            cfg!(feature = "xtb")
-                || !matches!(
-                    spec.name,
-                    "calc" | "calculate" | "conformers" | "ts" | "path-orbitals"
-                )
+        .filter(|spec| match spec.name {
+            "ts" | "simulate" => cfg!(any(feature = "xtb", feature = "mlip")),
+            "calc" | "calculate" | "conformers" | "path-orbitals" => cfg!(feature = "xtb"),
+            _ => true,
         })
         .map(|spec| spec.name)
         .collect();

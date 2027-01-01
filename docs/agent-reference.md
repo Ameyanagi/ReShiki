@@ -24,8 +24,9 @@ Commands:
   read-output     Print quantum chemistry job summaries and calculated values as one JSON line
   export-input    Write a quantum-chemistry input from an XYZ structure
   name            Print the systematic name of a structure
+  simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
   calc            Print an xTB calculation as one JSON line
-  ts              Search for or refine a transition state with xTB
+  ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
   path-orbitals   Compute the orbitals along a ts path, as the app's Path tab shows them
   pieces          Check or render equipment piece files
   info            Print versions, limits and formats as one JSON line
@@ -91,11 +92,11 @@ Input, exactly one of:
   --smiles TEXT  SMILES text; cannot be combined with --from.
 
 Options:
-  --from FORMAT  The input format: auto, smiles, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name.
+  --from FORMAT  The input format: auto, smiles, smarts, mol, rxn, rsmi, inchi, cdxml, cdx, reshiki, rsk, name.
                  rsk is another name for reshiki. name reads a chemical
                  name, parsed offline:
                  echo caffeine | reshiki --cli convert - --from name --to smiles
-  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi.
+  --to FORMAT    The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
                  rsmi is reaction SMILES; rxn and rsmi need a reaction.
                  Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT      Write the file to OUTPUT. Without -o, or with -o -, the file
@@ -202,7 +203,7 @@ https://reshiki.com/developer/agent-reference/#proposal
 Run `reshiki --cli schema proposal` for the schema.
 
 Options:
-  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi.
+  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, smarts, rsmi, inchi.
                Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT    Write the file to OUTPUT. Without -o, or with -o -, the file
                goes to stdout and needs --to; pdf, png and cdx are never
@@ -426,6 +427,45 @@ With --locants, value also contains locants: one string or null per imported
 atom, in input atom order. Atoms outside the principal parent have null.
 ```
 
+### reshiki --cli simulate
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli simulate FILE.xyz --model MODEL
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
+    [--steps N] [--convergence normal|tight]
+    [--temperature K|--temperature-schedule STEP:K,...]
+    [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]
+
+Read the first .xyz or .extxyz frame in angstroms. Periodic models include
+orb-v3-conservative-20-omat, mace-mp-0b3 (Apple Silicon Metal) and polymer-ff
+(experimental CPU model for explicit-H PE, iPP and PET). The last two require
+a Lattice and support energy, gradient and md. Omit --threads for these models.
+Use Orb-v3 for fixed-cell relaxation with optimize or
+cell-optimize to relax the atoms and cell. Frequencies use the input molecular
+geometry. Langevin MD uses friction 0.01 per fs.
+
+Print one JSON line including the backend, energy in eV, steps and frame count.
+Gradient results include forces in eV/angstrom. Check converged after relaxation.
+
+Options:
+  --model MODEL        orbmol-v2-fp16, orbmol-v2, orb-v3-conservative-20-omat, mace-mp-0b3, polymer-ff or, with xTB, gfn2, gfnff or gxtb.
+  --task TASK          Choose energy (default), gradient, optimize, cell-optimize, frequencies or md.
+  --device DEVICE      Use auto (default), cpu or gpu. GPU requires an ML potential.
+  --threads N          CPU threads from 1 to 64. Defaults to the available count up to 8.
+  --charge N           Set the molecular charge (default 0).
+  --uhf N              Unpaired electrons. Defaults to the lowest spin for the electron count.
+  --steps N            Maximum optimization steps (default 300) or MD steps (default 100).
+  --convergence LEVEL  With --task optimize, use normal (default) or tight convergence.
+  --temperature K      MD target temperature in kelvin (default 300).
+  --temperature-schedule STEP:K,... Linear MD ramps and holds, e.g. 0:300,200:500,400:500,600:300. Replaces --temperature. The last step sets --steps.
+  --timestep-fs FS     MD time step in femtoseconds (default 0.5 for polymer-ff, 1 otherwise).
+  --save-every N       Keep every Nth MD step plus both endpoints. Defaults to the smallest interval that fits Studio.
+  --seed N             Unsigned 64-bit MD random seed (default 42).
+  --out PATH           Write retained frames as extended XYZ to a new file. Existing files are preserved.
+```
+
 ### reshiki --cli calc
 
 ```text
@@ -476,7 +516,7 @@ See docs/xtb-worker.md (Command line)
 ```text
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
-    [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
+    [--method gfn2|gxtb|orbmol-v2] [--device auto|cpu|gpu] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
     [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
@@ -486,6 +526,8 @@ phase or, with --alpb, in implicit solvent. The app's solvents are
 water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
 g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
+For --method orbmol-v2 install the full FP32 weights. Requires mlip or xtb.
+OrbMol uses no solvent or SCF settings and does not produce orbital data.
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.
 Each structure must have 2 to 682 atoms. With two files, atom order
 defines the map. --remap-hydrogens requires two files and keeps heavy atoms
@@ -497,7 +539,8 @@ with at least 1000 iterations. --scf-retry replaces these settings.
 Unverified g-xTB candidates never report a barrier. Output files must be new.
 
 Options:
-  --method METHOD              Use GFN2-xTB (default) or g-xTB for the entire search and verification.
+  --method METHOD              Use GFN2-xTB (default), g-xTB or OrbMol-v2 FP32 for the entire search and verification.
+  --device DEVICE              OrbMol-v2 only. Select auto (default), cpu or gpu.
   --refine gxtb                Refine a TS with a g-xTB Hessian, saddle search, relaxed endpoints and IRC.
   --ts TS.xyz                  Start --refine from this TS and the usual endpoint or bond-change inputs.
   --from DIR                   Read a verified GFN2-xTB --out-dir; without report.json, use XYZ geometry seeds only.
@@ -512,7 +555,7 @@ Options:
   --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
   --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
-  --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
+  --workers N                  Use 1 to 8 workers. OrbMol-v2 defaults to 1 model copy. xTB defaults to at most 4, available CPUs and interior images.
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
   --keep-endpoints             Skip relaxation of the search endpoints.
   --out-dir DIR                Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json. Save available geometries on failure.
@@ -524,12 +567,13 @@ and the hydrogen mapping review go to stderr.
 
 Examples:
   reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
-  reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
+  reshiki --cli ts --reactant hcn.xyz --form 1-3 --break 1-2 --json ts.json
+  reshiki --cli ts --method orbmol-v2 --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
 
-Drawing mode
+Drawing mode (requires xTB)
 
 Usage: reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
     [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]
@@ -810,7 +854,7 @@ Import structure text or a chemical name as a new session document and return it
 
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `format` | `string` | true | false | enum: `["auto","smiles","mol","rxn","rsmi","inchi","cdxml","cdx","reshiki","rsk","name"]` | rsmi is reaction SMILES; cdx takes the binary file as base64 text; reshiki (also rsk) takes a native ReShiki drawing's JSON; name takes a chemical name such as caffeine or 2-methylpropan-1-ol, parsed offline; auto tells SMILES, MOL, RXN, reaction SMILES, InChI and CDXML apart and never reads text as a name. |
+| `format` | `string` | true | false | enum: `["auto","smiles","smarts","mol","rxn","rsmi","inchi","cdxml","cdx","reshiki","rsk","name"]` | smarts reads a query with explicit predicates; rsmi is reaction SMILES; cdx takes the binary file as base64 text; reshiki (also rsk) takes a native ReShiki drawing's JSON; name takes a chemical name such as caffeine or 2-methylpropan-1-ol, parsed offline; auto tells SMILES, MOL, RXN, reaction SMILES, InChI and CDXML apart and never reads text as a name. |
 | `text` | `string` | true | false |  | At most max_text_bytes, or max_cdx_base64 for cdx; info reports both. |
 
 Result `value`: `{document, revision, counts, analysis}`. The new session document's handle and revision; counts is {atoms, bonds, arrows, annotations, graphics}. analysis is {smiles, formula, display_formula, mass, exact_mass, logp, tpsa, donors, acceptors, rings, unpaired_electrons, inchi, inchikey}, or null when the engine returned none. mass, exact_mass, logp and tpsa are rounded to 9 decimal places to remove floating-point noise. The engine's warnings become the warnings.
@@ -904,7 +948,7 @@ Result `value`: `{width, height, byte_len}`. width and height are the PNG's pixe
 
 **Export file**
 
-Export a session document as a file, exactly as the app's Export command makes it: svg, pdf or png figures on the drawing's background, or cdxml, cdx, mol, rxn, smiles, rsmi (reaction SMILES) or inchi chemistry. PNG resolution steps down from the style's dpi until the image fits export_png_pixels. The file comes back inline, at most max_output_bytes (info reports both budgets), with a receipt {format, byte_len, detail}.
+Export a session document as a file, exactly as the app's Export command makes it: svg, pdf or png figures on the drawing's background, or cdxml, cdx, mol, rxn, smiles, smarts, rsmi (reaction SMILES) or inchi chemistry. PNG resolution steps down from the style's dpi until the image fits export_png_pixels. The file comes back inline, at most max_output_bytes (info reports both budgets), with a receipt {format, byte_len, detail}.
 
 | Hint | Value |
 | --- | --- |
@@ -916,7 +960,7 @@ Export a session document as a file, exactly as the app's Export command makes i
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |  |
-| `format` | `string` | true | false | enum: `["svg","pdf","png","cdxml","cdx","mol","rxn","smiles","rsmi","inchi"]` |  |
+| `format` | `string` | true | false | enum: `["svg","pdf","png","cdxml","cdx","mol","rxn","smiles","smarts","rsmi","inchi"]` |  |
 | `pages` | `null or boolean` | true | true |  | true exports every publication page as one PDF; it needs format pdf and a drawing with publication pages. null or false otherwise. |
 | `svg_text` | `null or string` | true | true | enum: `["outline","live"]` | outline (the default, also null) turns SVG text into paths for the same appearance in every viewer; live keeps text elements. Other formats ignore it. |
 
@@ -937,7 +981,7 @@ Open a structure file or a native ReShiki drawing as a new session document and 
 
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `format` | `string` | true | false | enum: `["auto","smiles","mol","rxn","rsmi","inchi","cdxml","cdx","reshiki","rsk","name"]` | auto follows the extension (.rsk, .reshiki and .moruno drawings; .mol, .rxn, .rsmi, .cdxml, .cdx, .smi, .smiles and .inchi structures); any other format must be the extension's own. name is not a file format. |
+| `format` | `string` | true | false | enum: `["auto","smiles","smarts","mol","rxn","rsmi","inchi","cdxml","cdx","reshiki","rsk","name"]` | auto follows the extension (.rsk, .reshiki and .moruno drawings; .mol, .rxn, .rsmi, .cdxml, .cdx, .smi, .smiles, .smarts and .inchi structures); any other format must be the extension's own. name is not a file format. |
 | `path` | `string` | true | false | maxLength: `4096` | An absolute path inside a folder the user granted for reading when the server started; info lists the granted folders and the extensions files open from. |
 
 Result `value`: `{document, revision, counts, analysis, source}`. import's value plus source: {path, bytes}, the requested path and the opened file's size. counts is {atoms, bonds, arrows, annotations, graphics}; analysis is {smiles, formula, display_formula, mass, exact_mass, logp, tpsa, donors, acceptors, rings, unpaired_electrons, inchi, inchikey}, or null when the engine returned none. mass, exact_mass, logp and tpsa are rounded to 9 decimal places to remove floating-point noise. The engine's warnings become the warnings.
@@ -946,7 +990,7 @@ Result `value`: `{document, revision, counts, analysis, source}`. import's value
 
 **Save file**
 
-Save a session document as a file: a native ReShiki drawing (reshiki or rsk, .rsk), svg, pdf or png figures, or cdxml, cdx, mol, rxn, smiles, rsmi or inchi chemistry, made exactly as export makes them. Every file is at most max_output_bytes. Returns a receipt {path, format, byte_len, replaced, detail}.
+Save a session document as a file: a native ReShiki drawing (reshiki or rsk, .rsk), svg, pdf or png figures, or cdxml, cdx, mol, rxn, smiles, smarts, rsmi or inchi chemistry, made exactly as export makes them. Every file is at most max_output_bytes. Returns a receipt {path, format, byte_len, replaced, detail}.
 
 | Hint | Value |
 | --- | --- |
@@ -958,7 +1002,7 @@ Save a session document as a file: a native ReShiki drawing (reshiki or rsk, .rs
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
 | `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |  |
-| `format` | `null or string` | true | true | enum: `["reshiki","rsk","svg","pdf","png","cdxml","cdx","mol","rxn","smiles","rsmi","inchi"]` | null follows the extension; any other format must be the extension's own. |
+| `format` | `null or string` | true | true | enum: `["reshiki","rsk","svg","pdf","png","cdxml","cdx","mol","rxn","smiles","smarts","rsmi","inchi"]` | null follows the extension; any other format must be the extension's own. |
 | `overwrite` | `boolean` | true | false |  | An existing file is kept unless this is true, which replaces it. |
 | `pages` | `null or boolean` | true | true |  | true saves every publication page as one PDF; null or false otherwise. |
 | `path` | `string` | true | false | maxLength: `4096` | An absolute path inside a folder the user granted for writing when the server started; info lists the granted folders and the extensions files save to. The parent folder must exist; folders are never created. |
@@ -1055,7 +1099,7 @@ Convert structure text in one call, keeping no session document: read input as i
 | `max_width` | `null or integer` | true | true | minimum: `1`; maximum: `8192` | The preview's width limit in pixels; null for 1600. Only preview uses it. |
 | `pages` | `null or boolean` | true | true |  | true exports every publication page as one PDF; it needs to pdf. null or false otherwise. |
 | `svg_text` | `null or string` | true | true | enum: `["outline","live"]` | outline (the default, also null) turns SVG text into paths for the same appearance in every viewer; live keeps text elements. Other formats ignore it. |
-| `to` | `string` | true | false | enum: `["preview","svg","pdf","png","cdxml","cdx","mol","rxn","smiles","rsmi","inchi"]` | preview is the editor's PNG preview on white; every other value is an export format. |
+| `to` | `string` | true | false | enum: `["preview","svg","pdf","png","cdxml","cdx","mol","rxn","smiles","smarts","rsmi","inchi"]` | preview is the editor's PNG preview on white; every other value is an export format. |
 
 Result `value`: `{receipt, width, height, analysis}`. receipt is {format, byte_len, detail}, as export's; a preview's format is png. width and height are the preview's pixel dimensions, or null for a file. analysis is import's, or null. The preview is attached as an image with MIME type image/png; a file as drawing.{format} with the format's MIME type. Either is at most max_output_bytes. The import's warnings come first, then the export's. No session document is created.
 
@@ -1263,6 +1307,7 @@ Extensions accepted by `file_open` and `file_save`; a dash means unsupported.
 | `.cds` | `cdx` | — |
 | `.smi` | `smiles` | `smiles` |
 | `.smiles` | `smiles` | `smiles` |
+| `.smarts` | `smarts` | `smarts` |
 | `.inchi` | `inchi` | `inchi` |
 | `.svg` | — | `svg` |
 | `.pdf` | — | `pdf` |
@@ -1274,7 +1319,7 @@ Extensions accepted by `file_open` and `file_save`; a dash means unsupported.
 | --- | --- |
 | `operation_api` | 2 |
 | `engine_protocol` | 1 |
-| `document` | 60 |
+| `document` | 61 |
 
 ## Proposal
 

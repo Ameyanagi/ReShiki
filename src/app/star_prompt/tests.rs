@@ -379,10 +379,15 @@ fn every_export_and_copy_counts_once_wherever_its_drawing_went() {
             epoch: 0,
             revision: 0,
             cut_ids: vec![],
-            result: Ok(CopyOutcome {
-                external_editable: false,
-                image_only,
-                notices: vec![],
+            result: Ok(crate::app::clipboard::CopyReceipt {
+                outcome: CopyOutcome {
+                    external_editable: false,
+                    embedded: true,
+                    image_only,
+                    notices: vec![],
+                },
+                scope: "selection",
+                publication: false,
             }),
         });
     }

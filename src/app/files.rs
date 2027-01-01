@@ -1,4 +1,4 @@
-use super::{Job, Message, Pending};
+use super::{Job, Message, Pending, document_tab::TabId};
 use crate::session::Host;
 use iced::Task;
 use reshiki::engine::Request;
@@ -64,15 +64,19 @@ pub(super) const SAVE_AS: &str = if cfg!(target_arch = "wasm32") {
 };
 
 /// The formats Save as offers, by extension and native picker label.
-pub(super) const SAVE_FORMATS: [(&str, &str); 4] = [
+type SaveFormats = [(&'static str, &'static str); 7];
+const SAVE_FORMATS: SaveFormats = [
     (reshiki::compatibility::NATIVE_EXTENSION, "ReShiki (.rsk)"),
     ("cdxml", "ChemDraw (.cdxml)"),
     ("cdx", "ChemDraw (.cdx)"),
     ("mol", "MOL (.mol)"),
+    ("mol2", "MOL2 structure copy (.mol2)"),
+    ("sdf", "SDF copy, one record (.sdf)"),
+    ("pdb", "PDB structure copy (.pdb)"),
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_formats(chemdraw: crate::appearance::ChemDrawFormat) -> [(&'static str, &'static str); 4] {
+fn save_formats(chemdraw: crate::appearance::ChemDrawFormat) -> SaveFormats {
     let mut formats = SAVE_FORMATS;
     if chemdraw == crate::appearance::ChemDrawFormat::Cdx {
         formats.swap(1, 2);
@@ -80,13 +84,22 @@ fn save_formats(chemdraw: crate::appearance::ChemDrawFormat) -> [(&'static str, 
     formats
 }
 
-/// The format of a ChemDraw or MOL file, which Save can write back in place.
-pub(super) fn kept_format(path: &std::path::Path) -> Option<&'static str> {
+fn exchange_format(path: &std::path::Path) -> Option<&'static str> {
     let extension = path.extension()?.to_str()?;
     SAVE_FORMATS[1..]
         .iter()
         .map(|(format, _)| *format)
         .find(|format| extension.eq_ignore_ascii_case(format))
+}
+
+fn structure_copy(format: &str) -> bool {
+    matches!(format, "mol2" | "sdf" | "pdb")
+}
+
+/// Only ChemDraw and MOL can become the tab's file. Other structure
+/// formats are copies, since even an SD file's record boundaries are lost.
+pub(super) fn kept_format(path: &std::path::Path) -> Option<&'static str> {
+    exchange_format(path).filter(|format| !structure_copy(format))
 }
 
 /// What each save format keeps of a drawing.
@@ -96,6 +109,8 @@ fn format_keeps(format: &str) -> &'static str {
             "ReShiki keeps the drawing and calculation results."
         }
         "mol" => "MOL keeps the structure only.",
+        "sdf" => "One structure record without SD data fields.",
+        "mol2" | "pdb" => "Structure only. No isotope labels or stereo wedges.",
         _ => "ChemDraw keeps most of the drawing.",
     }
 }
@@ -337,11 +352,11 @@ fn save_as_target(path: &std::path::Path, selected: Option<&str>) -> Result<Path
             if extension
                 .to_str()
                 .is_some_and(reshiki::compatibility::is_native_extension)
-                || kept_format(path).is_some() =>
+                || exchange_format(path).is_some() =>
         {
             Ok(path.to_owned())
         }
-        Some(_) => Err("Choose a ReShiki, CDXML, CDX or MOL file name".into()),
+        Some(_) => Err("Choose a ReShiki, CDXML, CDX, MOL, MOL2, SDF or PDB file name".into()),
     }
 }
 
@@ -451,7 +466,7 @@ async fn pick_linux_save_as(
     parent: Option<ashpd::WindowIdentifier>,
     name: String,
     directory: Option<PathBuf>,
-    formats: [(&'static str, &'static str); 4],
+    formats: SaveFormats,
     fallback: rfd::AsyncFileDialog,
 ) -> Result<Option<(PathBuf, Option<&'static str>)>, String> {
     use ashpd::desktop::{
@@ -721,21 +736,26 @@ pub enum Prepared {
 }
 
 #[derive(Debug, Clone)]
-pub struct Saved {
-    pub path: PathBuf,
+pub enum Saved {
     #[cfg(not(target_arch = "wasm32"))]
-    history: Option<Result<Vec<u8>, String>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    warnings: Vec<String>,
-    /// None means a download handoff, which does not establish a saved file.
-    #[cfg(target_arch = "wasm32")]
-    pub handle: Option<wasm_bindgen::JsValue>,
+    StructureCopy(PathBuf),
+    Written {
+        path: PathBuf,
+        #[cfg(not(target_arch = "wasm32"))]
+        history: Option<Result<Vec<u8>, String>>,
+        #[cfg(not(target_arch = "wasm32"))]
+        warnings: Vec<String>,
+        /// None means a download handoff, which does not establish a saved file.
+        #[cfg(target_arch = "wasm32")]
+        handle: Option<wasm_bindgen::JsValue>,
+    },
+    Conflict(TabId),
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 impl<T: Into<PathBuf>> From<T> for Saved {
     fn from(path: T) -> Self {
-        Self {
+        Self::Written {
             path: path.into(),
             history: None,
             warnings: Vec::new(),
@@ -749,7 +769,7 @@ pub type Opened = Option<(PathBuf, Result<Prepared, String>)>;
 #[cfg(target_arch = "wasm32")]
 pub(super) const OPENING: &str = "Opening…";
 
-/// Ex file commands use native drawings, retaining an explicit native suffix.
+/// Native downloads and named saves retain an explicit native suffix.
 pub(super) fn native_drawing_name(name: &str) -> String {
     if std::path::Path::new(name)
         .extension()
@@ -1098,6 +1118,20 @@ pub(super) fn open_dialog(
     })
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+async fn browser_owner<H>(
+    handle: &H,
+    handles: Vec<(TabId, H)>,
+    same_entry: impl AsyncFn(&H, &H) -> Result<bool, String>,
+) -> Result<Option<TabId>, String> {
+    for (id, other) in handles {
+        if same_entry(handle, &other).await? {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
 /// Opens read files as tabs in this order, or reports why they could not be read.
 pub(super) fn open_picked(
     files: Result<Vec<Picked>, String>,
@@ -1130,14 +1164,7 @@ pub(super) fn open_picked(
                                     | Prepared::Cube(..)
                             ) =>
                         {
-                            let mut duplicate = None;
-                            for (id, other) in handles {
-                                if crate::web::same_entry(&handle, &other).await {
-                                    duplicate = Some(id);
-                                    break;
-                                }
-                            }
-                            Ok(Prepared::Browser {
+                            browser_owner(&handle, handles, crate::web::same_entry).await.map(|duplicate| Prepared::Browser {
                                 handle,
                                 duplicate,
                                 prepared: Box::new(prepared),
@@ -1238,18 +1265,16 @@ impl super::App {
         let mut result = result;
         #[cfg(not(target_arch = "wasm32"))]
         let written = match &mut result {
-            Ok(Some(saved)) if epoch == self.tab.file_epoch => {
+            Ok(Some(Saved::Written { path, history, .. })) if epoch == self.tab.file_epoch => {
                 // Before a close, count the write as unsent so it asks whether to send it.
-                self.github_unread(&saved.path);
-                saved
-                    .history
-                    .take()
-                    .map(|history| (saved.path.clone(), history))
+                self.github_unread(path);
+                history.take().map(|history| (path.clone(), history))
             }
             _ => None,
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let saved = matches!(&result, Ok(Some(_))) && epoch == self.tab.file_epoch;
+        let saved =
+            matches!(&result, Ok(Some(Saved::Written { .. }))) && epoch == self.tab.file_epoch;
         let task = self.drawing_saved(epoch, snapshot, result);
         #[cfg(not(target_arch = "wasm32"))]
         let task = iced::Task::batch([task, self.github_saved(saved, written)]);
@@ -1263,35 +1288,59 @@ impl super::App {
         result: Result<Option<Saved>, String>,
     ) -> iced::Task<super::Message> {
         self.file_io.saving = false;
+        self.file_io.saving_tab = None;
         let snapshot = *snapshot;
         // The write still releases the serial save slot, but its dialog and
         // error belong to the document that started it.
         if epoch != self.tab.file_epoch {
             return iced::Task::none();
         }
-        if !matches!(&result, Ok(Some(_))) {
+        if !matches!(&result, Ok(Some(Saved::Written { .. }))) {
             self.office.closing.retain(|id| *id != self.tab.id);
         }
         if result.is_err() {
             self.cancel_close();
         }
         match result {
-            Ok(Some(saved)) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(Some(Saved::StructureCopy(path))) => {
+                self.cancel_close();
+                self.pending = None;
+                self.file_export_succeeded(&path);
+                self.status = export_status(&path, &[], false);
+                self.status.push_str(" · Structure only");
+                if self.dirty() {
+                    self.status.push_str(" · Save as .rsk to keep your edits");
+                }
+                self.error = false;
+            }
+            Ok(Some(Saved::Conflict(owner))) => {
+                self.cancel_close();
+                self.pending = None;
+                self.status = "File already open in another tab · Choose a different name".into();
+                self.error = true;
+                self.save_conflict(owner);
+            }
+            Ok(Some(Saved::Written {
+                path,
                 #[cfg(target_arch = "wasm32")]
-                let path = {
-                    let Some(handle) = saved.handle else {
+                handle,
+                #[cfg(not(target_arch = "wasm32"))]
+                warnings,
+                ..
+            })) => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let Some(handle) = handle else {
                         self.pending = None;
                         self.status = download_status(
-                            &saved.path.file_name().unwrap_or_default().to_string_lossy(),
+                            &path.file_name().unwrap_or_default().to_string_lossy(),
                         );
                         self.error = false;
                         return Task::none();
                     };
                     self.tab.file_handle = Some(handle);
-                    saved.path
-                };
-                #[cfg(not(target_arch = "wasm32"))]
-                let path = saved.path;
+                }
                 // Save As in ChemDraw format writes figures as plain lines and text.
                 let lost: Vec<_> = kept_format(&path)
                     .map(|format| figure_settings_lost(format, &snapshot).collect())
@@ -1331,9 +1380,9 @@ impl super::App {
                         .push_str(&format!(" · ChemDraw keeps no {}", lost.join(" or ")));
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                if !saved.warnings.is_empty() {
+                if !warnings.is_empty() {
                     self.status.push_str(" · Check format details\n");
-                    self.status.push_str(&saved.warnings.join("\n"));
+                    self.status.push_str(&warnings.join("\n"));
                 }
                 self.error = false;
                 if rebound_export.is_err() {
@@ -1745,7 +1794,8 @@ impl super::App {
             }
         };
         self.select_tab(index);
-        if kept_format(&path).is_none() && self.xtb_size_question(Message::SaveAsPath(path.clone()))
+        if exchange_format(&path).is_none()
+            && self.xtb_size_question(Message::SaveAsPath(path.clone()))
         {
             return Task::none();
         }
@@ -1867,6 +1917,13 @@ impl super::App {
             zoom: self.tab.camera.zoom,
         });
         let epoch = self.tab.file_epoch;
+        let tab = self.tab.id;
+        #[cfg(not(target_arch = "wasm32"))]
+        let open_paths = self.open_file_paths();
+        #[cfg(target_arch = "wasm32")]
+        let mut handles = self.browser_file_handles();
+        #[cfg(target_arch = "wasm32")]
+        handles.retain(|(id, _)| *id != tab);
         #[cfg(target_arch = "wasm32")]
         let handle = if !save_as && path.is_some() {
             self.tab.file_handle.clone()
@@ -1880,7 +1937,9 @@ impl super::App {
                     let handle = if let Some(handle) = handle {
                         Some(handle)
                     } else if download_name.is_none() && crate::web::can_save_file() {
-                        let Some(handle) = crate::web::save_file_picker(&suggested_name).await?
+                        let Some(handle) =
+                            crate::web::save_file_picker(&native_drawing_name(&suggested_name))
+                                .await?
                         else {
                             return Ok(None);
                         };
@@ -1890,18 +1949,25 @@ impl super::App {
                     };
                     let path = if let Some(handle) = &handle {
                         use wasm_bindgen::JsValue;
-                        js_sys::Reflect::get(handle, &JsValue::from_str("name"))
+                        if let Some(owner) =
+                            browser_owner(handle, handles, crate::web::same_entry).await?
+                        {
+                            return Ok(Some(Saved::Conflict(owner)));
+                        }
+                        let name = js_sys::Reflect::get(handle, &JsValue::from_str("name"))
                             .ok()
                             .and_then(|name| name.as_string())
-                            .map(PathBuf::from)
-                            .ok_or("The save file has no name")?
+                            .ok_or("The save file has no name")?;
+                        if native_drawing_name(&name) != name {
+                            return Err(
+                                "Choose a file name ending in .rsk to save the drawing".into()
+                            );
+                        }
+                        PathBuf::from(name)
                     } else {
-                        reshiki::storage::with_default_extension(
-                            std::path::Path::new(
-                                download_name.as_deref().unwrap_or(&suggested_name),
-                            ),
-                            reshiki::compatibility::NATIVE_EXTENSION,
-                        )
+                        PathBuf::from(native_drawing_name(
+                            download_name.as_deref().unwrap_or(&suggested_name).trim(),
+                        ))
                     };
                     let bytes = save_snapshot.file_json_with_view(view)?;
                     if let Some(handle) = &handle {
@@ -1909,7 +1975,7 @@ impl super::App {
                     } else {
                         write(&path, &bytes)?;
                     }
-                    Ok(Some(Saved { path, handle }))
+                    Ok(Some(Saved::Written { path, handle }))
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -1928,6 +1994,19 @@ impl super::App {
                         .as_ref()
                         .filter(|binding| binding.same_path(&path))
                         .map_or(path.clone(), |binding| binding.path.clone());
+                    let exchange = exchange_format(&path);
+                    if exchange.is_some() && export_snapshot.has_smarts() {
+                        return Err("Save as .rsk to keep the SMARTS query".into());
+                    }
+                    let copy = exchange.filter(|format| structure_copy(format));
+                    if let Some((owner, _)) = open_paths.into_iter().find(|(id, other)| {
+                        (*id != tab || copy.is_some()) && crate::session::same_file(other, &path)
+                    }) {
+                        if owner == tab {
+                            return Err("Choose another name for the structure copy".into());
+                        }
+                        return Ok(Some(Saved::Conflict(owner)));
+                    }
                     // A drawing kept in a GitHub repository is shared: each
                     // person's view stays out of its commits and versions.
                     let github = github_root.as_deref().is_some_and(|root| {
@@ -1935,8 +2014,8 @@ impl super::App {
                     });
                     let view = view.filter(|_| !github);
                     // A ChemDraw or MOL file is written by the chemistry engine.
-                    let (exported, export_history, warnings) = match kept_format(&path) {
-                        Some(format) => {
+                    let (exported, export_history, warnings) = match exchange {
+                        Some(format) if copy.is_none() => {
                             // History opens native drawings, including for working copies saved in other formats.
                             let history = github.then(|| std::sync::Arc::clone(&export_snapshot));
                             let (bytes, warnings) = reshiki::formats::write_with_details(
@@ -1948,12 +2027,15 @@ impl super::App {
                             .await?;
                             (Some(bytes), history, warnings)
                         }
-                        None => (None, None, Vec::new()),
+                        _ => (None, None, Vec::new()),
                     };
                     let saved = reshiki::task::spawn_blocking(move || {
-                        let bytes = match exported {
-                            Some(bytes) => bytes,
-                            None => save_snapshot.file_json_with_view(view)?,
+                        let bytes = match (copy, exported) {
+                            (Some(format), _) => {
+                                reshiki::structure_files::write(&save_snapshot, format)?
+                            }
+                            (_, Some(bytes)) => bytes,
+                            (_, None) => save_snapshot.file_json_with_view(view)?,
                         };
                         #[cfg(any(windows, target_os = "linux"))]
                         let _target_owner = if office.as_ref().is_some_and(|binding| {
@@ -1981,11 +2063,14 @@ impl super::App {
                             #[cfg(not(windows))]
                             write(&path, &bytes)?;
                         }
+                        if copy.is_some() {
+                            return Ok(Saved::StructureCopy(path));
+                        }
                         let history = github.then(|| match export_history {
                             Some(doc) => doc.file_json(),
                             None => Ok(bytes),
                         });
-                        Ok(Saved {
+                        Ok(Saved::Written {
                             path,
                             history,
                             warnings,

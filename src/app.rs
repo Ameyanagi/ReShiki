@@ -406,7 +406,7 @@ pub enum Message {
         epoch: u64,
         revision: u64,
         cut_ids: Vec<u64>,
-        result: Result<reshiki::clipboard::CopyOutcome, String>,
+        result: Result<clipboard::CopyReceipt, String>,
     },
     ClipboardRead {
         epoch: u64,
@@ -675,6 +675,35 @@ fn window_size_event(event: &iced::window::Event) -> Option<Message> {
 }
 
 impl App {
+    fn drawing_focus(&self) -> bool {
+        self.appearance.drawing_focus && !self.active_is_studio3d()
+    }
+
+    fn show_tilt(&self) -> bool {
+        !self.drawing_focus() || !self.tab.doc.models.is_empty()
+    }
+
+    fn show_predict_tab(&self) -> bool {
+        !self.drawing_focus()
+            || self.tab.nmr.is_pending()
+            || self.nmr_has_report()
+            || self.xtb_has_work_or_results()
+    }
+
+    fn sync_drawing_focus(&mut self) {
+        if !self.drawing_focus() {
+            return;
+        }
+        if self.tool == Tool::Tilt && self.structure_controls().is_none() {
+            self.select_tool(Tool::Select);
+        }
+        if self.inspector_tab == InspectorTab::Predict && !self.show_predict_tab() {
+            let open = self.inspector_open;
+            let _ = self.show_inspector_tab(InspectorTab::Properties);
+            self.inspector_open = open;
+        }
+    }
+
     /// Starts a file epoch, dropping per-file work so late results are ignored and new work can start.
     pub(super) fn begin_file_epoch(&mut self) {
         if self.tabs.temporary_depth == 0 {
@@ -1147,6 +1176,7 @@ impl App {
         let previous = self.tab.revision;
         self.tab.revision = previous.wrapping_add(1);
         if chemistry_changed {
+            self.detach_deleted_studio_sources();
             self.tab.analysis = None;
             self.tab.chemistry_notice = None;
             self.tab.labels_dirty = true;
@@ -1958,6 +1988,7 @@ fn window_title(name: &str, repo: Option<String>, dirty: bool) -> String {
 fn same_drawing(a: &Document, b: &Document) -> bool {
     // The canvas brightness is view state: saved with the file, never a change.
     a.science.orbital_revision == b.science.orbital_revision
+        && a.science == b.science
         && a.version == b.version
         && a.color_theme == b.color_theme
         && a.custom_theme == b.custom_theme
@@ -1998,6 +2029,7 @@ fn same_bond(a: &reshiki::document::Bond, b: &reshiki::document::Bond) -> bool {
         z_order,
         indicator,
         cip_label: _,
+        smarts,
         undefined_stereo: _,
         a: start,
         b: end,
@@ -2009,7 +2041,8 @@ fn same_bond(a: &reshiki::document::Bond, b: &reshiki::document::Bond) -> bool {
         secondary_display,
         color,
     } = a;
-    *distance_derived == b.distance_derived
+    *smarts == b.smarts
+        && *distance_derived == b.distance_derived
         && *highlight == b.highlight
         && *highlight_style == b.highlight_style
         && *ring_arc == b.ring_arc
@@ -2034,6 +2067,7 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         display,
         cip_label: _,
         steroid_label: _,
+        smarts,
         undefined_stereo: _,
         undefined_pseudoasymmetric: _,
         id,
@@ -2060,7 +2094,8 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         text_style,
         purpose,
     } = a;
-    *display == b.display
+    *smarts == b.smarts
+        && *display == b.display
         && *id == b.id
         && *element == b.element
         && *position == b.position

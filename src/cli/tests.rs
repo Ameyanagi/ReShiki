@@ -283,7 +283,17 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
     let (_, catalog, _) = call(&["help", "--json"]).await;
     let catalog: Value = serde_json::from_str(&catalog).unwrap();
     let reference = agent_reference();
-    for name in ["calc", "calculate", "conformers", "ts", "path-orbitals"] {
+    for name in [
+        "calc",
+        "calculate",
+        "conformers",
+        "ts",
+        "path-orbitals",
+        "simulate",
+    ] {
+        if cfg!(feature = "mlip") && matches!(name, "ts" | "simulate") {
+            continue;
+        }
         assert!(
             !overview
                 .lines()
@@ -1522,9 +1532,38 @@ async fn calc_without_xtb_reports_unavailability_and_no_stdout() {
 }
 
 #[test]
+fn ts_orbmol_selects_one_worker_and_rejects_electronic_settings() {
+    let args = [
+        "ts",
+        "--reactant",
+        "a.xyz",
+        "--product",
+        "b.xyz",
+        "--method",
+        "orbmol-v2",
+    ];
+    let Command::Ts(ts) = parsed(&[&args[..], &["--device", "cpu"]].concat()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(ts.method, Method::Mlip);
+    assert_eq!(ts.device, reshiki_xtb_worker::protocol::MlipDevice::Cpu);
+    assert_eq!(ts.workers, 1);
+    for extra in [
+        ["--alpb", "water"],
+        ["--etemp", "300"],
+        ["--scf-retry", "400"],
+        ["--max-iter", "10"],
+    ] {
+        assert!(parsed(&[&args[..], &extra].concat()).is_err());
+    }
+    assert!(parsed(&[&args[..5], &["--device", "gpu"]].concat()).is_err());
+}
+
+#[test]
 fn ts_parses_mapped_endpoints_and_defaults() {
     let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let expected = Ts {
+        device: reshiki_xtb_worker::protocol::MlipDevice::Auto,
         method: Method::Gfn2,
         refine: None,
         ts: None,
@@ -1715,6 +1754,7 @@ fn ts_parses_repeatable_bond_edits_and_output_paths() {
             "report.json",
         ]),
         Ok(Command::Ts(Ts {
+            device: reshiki_xtb_worker::protocol::MlipDevice::Auto,
             method: Method::Gfn2,
             refine: None,
             ts: None,
@@ -2003,7 +2043,14 @@ async fn ts_without_xtb_reports_unavailability() {
         call(&["ts", "--reactant", "unread.xyz", "--product", "unread.xyz"]).await;
     assert_eq!(code, FAILURE);
     assert!(out.is_empty());
-    assert_eq!(err, "reshiki: xTB is not included in this build\n");
+    if cfg!(feature = "mlip") {
+        assert!(err.contains("xTB is not included") && err.contains("--method orbmol-v2"));
+    } else {
+        assert_eq!(
+            err,
+            "reshiki: TS calculations are not included in this build\n"
+        );
+    }
 }
 
 #[cfg(feature = "xtb")]
@@ -3997,11 +4044,16 @@ async fn binary_output_never_goes_to_a_terminal() {
 #[cfg(feature = "xtb")]
 const JSON_HELP_GOLDEN: &str =
     include_str!("../../tests/fixtures/agent-contract/cli-help-xtb.json");
-#[cfg(not(feature = "xtb"))]
+#[cfg(all(not(feature = "xtb"), feature = "mlip"))]
+const JSON_HELP_GOLDEN: &str =
+    include_str!("../../tests/fixtures/agent-contract/cli-help-mlip.json");
+#[cfg(not(any(feature = "xtb", feature = "mlip")))]
 const JSON_HELP_GOLDEN: &str = include_str!("../../tests/fixtures/agent-contract/cli-help.json");
 #[cfg(feature = "xtb")]
 const HELP_OVERVIEW_GOLDEN: &str = include_str!("../../tests/fixtures/cli-help/help-xtb.txt");
-#[cfg(not(feature = "xtb"))]
+#[cfg(all(not(feature = "xtb"), feature = "mlip"))]
+const HELP_OVERVIEW_GOLDEN: &str = include_str!("../../tests/fixtures/cli-help/help-mlip.txt");
+#[cfg(not(any(feature = "xtb", feature = "mlip")))]
 const HELP_OVERVIEW_GOLDEN: &str = include_str!("../../tests/fixtures/cli-help/help.txt");
 
 const HELP_GOLDENS: &[(&str, &str)] = &[
@@ -4048,7 +4100,12 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         "conformers",
         include_str!("../../tests/fixtures/cli-help/conformers.txt"),
     ),
-    #[cfg(feature = "xtb")]
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
+    (
+        "simulate",
+        include_str!("../../tests/fixtures/cli-help/simulate.txt"),
+    ),
+    #[cfg(any(feature = "xtb", feature = "mlip"))]
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),
     #[cfg(feature = "xtb")]
     (
@@ -5609,4 +5666,34 @@ async fn path_orbitals_needs_the_ts_irc_path() {
             "reshiki: error: {from} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version\n"
         )
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn smarts_conversion_preserves_query_text_and_refuses_molecular_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ring.smarts");
+    std::fs::write(&path, "[#6;R](=[#8])\n").unwrap();
+    let file = path.to_str().unwrap();
+    let (code, out, err) = call(&[
+        "convert",
+        file,
+        "--from",
+        "smarts",
+        "--to",
+        "svg",
+        "--svg-text",
+        "live",
+    ])
+    .await;
+    assert_eq!(code, SUCCESS, "{err}");
+    assert!(out.contains("[#6;R]") && out.contains("[#8]"), "{out}");
+    let (code, out, err) = call(&["convert", file, "--to", "smarts"]).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    assert_eq!(out.trim(), "[#6;R]=[#8]");
+    let (code, out, err) = call(&["convert", file, "--to", "smiles"]).await;
+    assert_ne!(code, SUCCESS);
+    assert!(out.is_empty() && err.contains("SMARTS"), "{err}");
+    let (code, out, err) = call(&["convert", "--smiles", "CC(=O)C", "--to", "smarts"]).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    assert_eq!(crate::smarts::read(&out).unwrap().atoms.len(), 4);
 }

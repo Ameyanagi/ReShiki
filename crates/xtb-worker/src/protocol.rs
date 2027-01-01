@@ -736,6 +736,28 @@ pub struct Engine {
     pub rev: String,
 }
 
+pub(crate) fn mlip_engine_info() -> Engine {
+    Engine {
+        name: "reshiki-mlip".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        license: "MIT OR Apache-2.0".into(),
+        source: "https://github.com/Ameyanagi/ReShiki".into(),
+        rev: "reshiki-mlip".into(),
+    }
+}
+
+impl Hello {
+    /// A combined worker advertises axtb at startup. MLIP jobs use the
+    /// native ML engine even when both methods are compiled in.
+    pub fn engine_for(&self, method: Method) -> Option<Engine> {
+        if method == Method::Mlip && self.methods.contains(&method) {
+            Some(mlip_engine_info())
+        } else {
+            self.engine.clone()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Opened {

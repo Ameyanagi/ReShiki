@@ -22,6 +22,7 @@ pub struct Worker {
     results: Receiver<Result<Computed, Error>>,
     thread: Option<JoinHandle<()>>,
     pub gradients: usize,
+    pub(crate) mlip: Option<crate::qcdata::MlipSettings>,
     pub evaluations: Vec<Evaluation>,
     scf: ScfTrace,
     last_gradient: Option<GradientScf>,
@@ -176,6 +177,7 @@ impl Worker {
             results,
             thread: None,
             gradients: 0,
+            mlip: None,
             evaluations: Vec::new(),
             scf: ScfTrace::default(),
             last_gradient: None,
@@ -197,7 +199,7 @@ impl Worker {
             .spawn(move || {
                 let startup = (|| {
                     let (mut session, hello) = Session::start(&executable, limits, &cancel)?;
-                    let engine = hello.engine.ok_or(Error::Unavailable)?;
+                    let engine = hello.engine_for(open.method).ok_or(Error::Unavailable)?;
                     let opened = session.open(&open, &cancel)?;
                     Ok((session, engine, opened.uhf))
                 })();
@@ -227,6 +229,7 @@ impl Worker {
                 results,
                 thread: Some(thread),
                 gradients: 0,
+                mlip: None,
                 evaluations: Vec::new(),
                 scf: ScfTrace::default(),
                 last_gradient: None,
@@ -259,6 +262,7 @@ impl Worker {
             .recv()
             .map_err(disconnected)?
             .map_err(eval_error)?;
+        self.mlip.clone_from(&computed.settings.mlip);
         let scf = computed.scf.as_ref();
         let evaluation = Evaluation {
             energy: computed.energy,

@@ -216,17 +216,31 @@ pub enum ChemicalFormat {
     #[default]
     Mol,
     Smiles,
+    Smarts,
     Inchi,
     Cdxml,
     Cdx,
 }
 impl ChemicalFormat {
-    pub(super) const ALL: [Self; 5] =
-        [Self::Mol, Self::Smiles, Self::Inchi, Self::Cdxml, Self::Cdx];
+    pub(super) const ALL: [Self; 6] = [
+        Self::Mol,
+        Self::Smiles,
+        Self::Smarts,
+        Self::Inchi,
+        Self::Cdxml,
+        Self::Cdx,
+    ];
     /// The formats in menu order: the Settings ChemDraw format before the other one.
-    pub(super) fn ordered(chemdraw: ChemDrawFormat) -> [Self; 5] {
-        let [mol, smiles, inchi, ..] = Self::ALL;
-        [mol, smiles, inchi, chemdraw.into(), chemdraw.other().into()]
+    pub(super) fn ordered(chemdraw: ChemDrawFormat) -> [Self; 6] {
+        let [mol, smiles, smarts, inchi, ..] = Self::ALL;
+        [
+            mol,
+            smiles,
+            smarts,
+            inchi,
+            chemdraw.into(),
+            chemdraw.other().into(),
+        ]
     }
     pub(super) fn chemdraw(self) -> bool {
         matches!(self, Self::Cdxml | Self::Cdx)
@@ -235,6 +249,7 @@ impl ChemicalFormat {
         match self {
             Self::Mol => "mol",
             Self::Smiles => "smiles",
+            Self::Smarts => "smarts",
             Self::Inchi => "inchi",
             Self::Cdxml => "cdxml",
             Self::Cdx => "cdx",
@@ -245,6 +260,7 @@ impl ChemicalFormat {
         match self {
             Self::Mol => CopyFormat::Mol,
             Self::Smiles => CopyFormat::Smiles,
+            Self::Smarts => CopyFormat::Smarts,
             Self::Inchi => CopyFormat::Inchi,
             Self::Cdxml => CopyFormat::Cdxml,
             Self::Cdx => CopyFormat::Cdx,
@@ -254,6 +270,7 @@ impl ChemicalFormat {
         match self {
             Self::Mol => "Molecular structure and coordinates for chemistry software.",
             Self::Smiles => "A text representation of the molecular structure.",
+            Self::Smarts => "A substructure query that keeps SMARTS predicates.",
             Self::Inchi => "A standardized molecular identifier.",
             Self::Cdxml => "An editable ChemDraw drawing, as text.",
             Self::Cdx => "An editable ChemDraw drawing, as a binary file.",
@@ -273,6 +290,7 @@ impl std::fmt::Display for ChemicalFormat {
         f.write_str(match self {
             Self::Mol => "MOL structure",
             Self::Smiles => "SMILES text",
+            Self::Smarts => "SMARTS query",
             Self::Inchi => "InChI identifier",
             Self::Cdxml => "CDXML drawing",
             Self::Cdx => "CDX drawing",
@@ -295,6 +313,7 @@ pub enum Action {
     /// Include the editable drawing in exports from the Export tab; `None`
     /// follows the Settings default.
     ExportEditable(Option<bool>),
+    PublicationCopy,
     /// A panel-only choice shared by Office and picture file output.
     ExportBackground(Option<crate::appearance::Background>),
     ExportModel(reshiki::model_export::Format),
@@ -310,6 +329,7 @@ pub enum Action {
     Attachment(reshiki::attachments::Kind),
     DepthBonds,
     RingArc,
+    ImplicitSmartsBond,
     StereoGroup(GroupChoice),
     RenumberStereoGroups,
     PropertiesCalculated(PropertyKey, Box<Result<Analysis, String>>),
@@ -509,10 +529,12 @@ impl State {
             | Action::Centroid
             | Action::Attachment(_)
             | Action::RingArc
+            | Action::ImplicitSmartsBond
             | Action::StereoGroup(_)
             | Action::RenumberStereoGroups
             | Action::DepthBonds
             | Action::ExportEditable(_)
+            | Action::PublicationCopy
             | Action::CopyIdentity(_)
             | Action::IdentityCopied(..)
             | Action::NameIdentity
@@ -738,12 +760,49 @@ impl App {
             .map_or(&[], |(_, _, hints)| hints.as_slice())
     }
 
-    /// Whole drawing work keeps its debounce identity when only the selection changes.
-    /// One pending job bounds the work; cached failures are settled until the drawing changes.
+    /// Normally keep whole-drawing work stable across selection changes. In
+    /// drawing focus only schedule the scope shown by the molecular card.
     fn next_property_request(&self) -> Option<PropertyKey> {
+        if !self.inspector_open
+            || self.inspector_tab != InspectorTab::Properties
+            || self.tab.busy
+            || self.tab.erase_stroke
+            || self.tab.optimization.is_some()
+            || self.tab.inspector_ui.pending.is_some()
+        {
+            return None;
+        }
+        let focused = self.drawing_focus();
+        if focused {
+            if self.tab.joining.is_some()
+                || self.tab.equipment_authoring.is_some()
+                || self.tube_bend_active()
+                || (self.tab.inspector_ui.model_controls && self.selected_visible_model())
+            {
+                return None;
+            }
+            let visible = if self.tab.selected.is_empty() {
+                self.requested_molecular_properties()
+            } else if self.selected_cycle().is_some() {
+                self.tab.cycle_inputs.purpose_open
+            } else {
+                self.properties_molecular_selection(
+                    &self.tab.selected.iter().copied().collect(),
+                    self.selected_existing_model().is_some(),
+                )
+            };
+            if !visible {
+                return None;
+            }
+        }
+        if reshiki::attachments::present(&self.tab.doc) {
+            return None;
+        }
         let whole = self.whole_property_key();
-        [whole.clone(), self.property_request_key()]
+        (!focused)
+            .then(|| whole.clone())
             .into_iter()
+            .chain(std::iter::once_with(|| self.property_request_key()))
             .find(|key| {
                 !key.atoms.is_empty()
                     && !reshiki::models3d::crystal::touches(&self.tab.doc, &key.atoms)
@@ -753,16 +812,6 @@ impl App {
     }
 
     pub(super) fn properties_subscription(&self) -> Subscription<Message> {
-        if reshiki::attachments::present(&self.tab.doc)
-            || !self.inspector_open
-            || self.inspector_tab != InspectorTab::Properties
-            || self.tab.busy
-            || self.tab.erase_stroke
-            || self.tab.optimization.is_some()
-            || self.tab.inspector_ui.pending.is_some()
-        {
-            return Subscription::none();
-        }
         let Some(key) = self.next_property_request() else {
             return Subscription::none();
         };
@@ -779,6 +828,7 @@ impl App {
                 | Action::Attachment(_)
                 | Action::DepthBonds
                 | Action::RingArc
+                | Action::ImplicitSmartsBond
                 | Action::StereoGroup(_)
                 | Action::RenumberStereoGroups
         ) && self.refuse_model_view_geometry()
@@ -804,6 +854,20 @@ impl App {
                     "inspector-content",
                     iced::widget::operation::RelativeOffset { x: 0., y: 0. },
                 )
+            }
+            Action::ImplicitSmartsBond => {
+                let before = self.tab.doc.clone();
+                for bond in &mut self.tab.doc.bonds {
+                    if self.tab.selected.contains(&bond.a)
+                        && self.tab.selected.contains(&bond.b)
+                        && bond.smarts.is_some()
+                    {
+                        BondPreset::Single.apply(bond);
+                        bond.smarts = Some(String::new());
+                    }
+                }
+                self.changed(before);
+                Task::none()
             }
             Action::RingArc => {
                 let before = self.tab.doc.clone();
@@ -891,6 +955,13 @@ impl App {
                 self.changed(before);
                 Task::none()
             }
+            // A timer can already be queued when the user hides the card or
+            // switches into drawing focus. Explicit recalculation stays available.
+            Action::RefreshPropertiesFor(key)
+                if self.drawing_focus() && self.next_property_request().as_ref() != Some(&key) =>
+            {
+                Task::none()
+            }
             Action::RefreshProperties | Action::RefreshPropertiesFor(_) => {
                 if matches!(action, Action::RefreshProperties) {
                     self.tab.inspector_ui.arrow_hints = Some((
@@ -962,6 +1033,7 @@ impl App {
                 self.export_tab_background = background;
                 Task::none()
             }
+            Action::PublicationCopy => self.publication_copy(),
             Action::ExportEditable(editable) => {
                 self.export_tab_editable = editable;
                 Task::none()
@@ -1727,31 +1799,34 @@ impl App {
 
     fn molecular_actions(&self) -> Element<'_, Message> {
         let key = self.property_key();
-        column![
-            reshiki::accessibility::button(
-                "nmr.open",
-                "Predict NMR shifts for the selected molecule",
-                text("Predict NMR…").size(12).width(Length::Fill).center(),
+        column![]
+            .push((!self.drawing_focus()).then(|| {
+                reshiki::accessibility::button(
+                    "nmr.open",
+                    "Predict NMR shifts for the selected molecule",
+                    text("Predict NMR…").size(12).width(Length::Fill).center(),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .on_press(Message::Nmr(super::nmr::Action::Open))
+                .style(crate::appearance::secondary)
+            }))
+            .push(
+                panel_action(
+                    if key.is_some() {
+                        "Recalculate selection"
+                    } else {
+                        "Recalculate"
+                    },
+                    Message::InspectorAction(Action::RefreshProperties),
+                )
+                .on_press_maybe(
+                    (!self.tab.busy && self.tab.inspector_ui.pending.is_none())
+                        .then_some(Message::InspectorAction(Action::RefreshProperties)),
+                ),
             )
-            .padding([6, 8])
-            .width(Length::Fill)
-            .on_press(Message::Nmr(super::nmr::Action::Open))
-            .style(crate::appearance::secondary),
-            panel_action(
-                if key.is_some() {
-                    "Recalculate selection"
-                } else {
-                    "Recalculate"
-                },
-                Message::InspectorAction(Action::RefreshProperties),
-            )
-            .on_press_maybe(
-                (!self.tab.busy && self.tab.inspector_ui.pending.is_none())
-                    .then_some(Message::InspectorAction(Action::RefreshProperties)),
-            ),
-        ]
-        .spacing(6)
-        .into()
+            .spacing(6)
+            .into()
     }
 
     pub(super) fn alignment_count(&self) -> usize {
@@ -2148,14 +2223,40 @@ impl App {
     ) -> iced::widget::Column<'_, Message> {
         let preset =
             BondPreset::of(first).filter(|p| bonds.iter().all(|b| BondPreset::of(b) == Some(*p)));
-        let mut controls = column![
-            text("Style").size(11).style(muted_text),
-            crate::appearance::pick_list(BondPreset::ALL, preset, Message::ApplyBondPreset)
-                .placeholder("Mixed bond styles")
+        let mut controls = if bonds.iter().all(|b| b.smarts.is_some()) {
+            let implicit = bonds.iter().all(|b| b.smarts.as_deref() == Some(""));
+            let explicit = bonds.iter().all(|b| b.smarts.as_deref() != Some(""));
+            column![
+                text("SMARTS bond").size(11).style(muted_text),
+                crate::appearance::pick_list(
+                    [BondPreset::Single, BondPreset::Double, BondPreset::Triple],
+                    preset.filter(|_| explicit),
+                    Message::ApplyBondPreset,
+                )
+                .placeholder(if implicit {
+                    "Single or aromatic"
+                } else {
+                    "Mixed bonds"
+                })
                 .text_size(12)
                 .padding(7)
                 .width(Length::Fill),
-        ]
+                panel_action(
+                    "Use single or aromatic",
+                    Message::InspectorAction(Action::ImplicitSmartsBond)
+                )
+                .width(Length::Fill),
+            ]
+        } else {
+            column![
+                text("Style").size(11).style(muted_text),
+                crate::appearance::pick_list(BondPreset::ALL, preset, Message::ApplyBondPreset)
+                    .placeholder("Mixed bond styles")
+                    .text_size(12)
+                    .padding(7)
+                    .width(Length::Fill),
+            ]
+        }
         .spacing(7);
         if bonds.iter().any(|b| [2, 7].contains(&b.order)) {
             let position = bonds
@@ -2702,13 +2803,9 @@ impl App {
             .extend(self.export_notices())
             .push(self.export_destinations(figure, editable))
             .push(
-                text(if self.tab.selected.is_empty() {
-                    "Copy and the files above use the full drawing."
-                } else {
-                    "Copy uses the selection · Export… saves the full drawing."
-                })
-                .size(11)
-                .style(muted_text),
+                text("Export… saves the full drawing.")
+                    .size(11)
+                    .style(muted_text),
             )
             .extend(self.model_export_controls())
             .extend(self.export_calculation())
@@ -2852,6 +2949,9 @@ impl App {
             },
         );
         let no_selection = self.tab.selected.is_empty();
+        let can_copy = clipboard && self.tab.doc.object_ids().next().is_some();
+        let scope = self.copy_scope();
+        let state = if editable { "on" } else { "off" };
         let selection_hint = "Select objects to export a part";
         let selection_label = match (self.figure_exporting, no_selection) {
             (Some(Origin::Selection), _) => "Exporting selection".into(),
@@ -2865,15 +2965,37 @@ impl App {
                     .width(Length::Fill),
                 reshiki::accessibility::button(
                     "export-copy-office",
-                    "Copy for Word & PowerPoint",
+                    format!(
+                        "Copy {scope} for Word & PowerPoint, editable drawing in pictures {state}"
+                    ),
                     text(super::workspace::keyed("Copy", &Message::Copy(false))).size(12)
                 )
                 .padding([7, 9])
                 .style(crate::appearance::primary)
+                .on_press_maybe(can_copy.then_some(Message::CopyForOffice)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text(format!(
+                "Copy {scope} · Editable drawing in pictures {state}"
+            ))
+            .size(11)
+            .style(muted_text),
+            row![
+                reshiki::accessibility::button(
+                    "export-publication-copy",
+                    format!("Publication copy of {scope}, pictures only, no editable drawing"),
+                    text("Publication copy").size(12)
+                )
+                .padding([7, 9])
+                .style(crate::appearance::secondary)
                 .on_press_maybe(
-                    (clipboard && self.tab.doc.object_ids().next().is_some())
-                        .then_some(Message::CopyForOffice)
+                    can_copy.then_some(Message::InspectorAction(Action::PublicationCopy))
                 ),
+                text(format!("{scope} · Pictures only"))
+                    .size(11)
+                    .width(Length::Fill)
+                    .style(muted_text),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -3074,6 +3196,13 @@ impl App {
             .style(muted_text),
         ]
         .spacing(6);
+        if editable {
+            options = options.push(
+                text("Editable pictures can include equipment authors and licenses. Use Publication copy for pictures only.")
+                    .size(11)
+                    .style(muted_text),
+            );
+        }
         if figure == FigureFormat::Svg {
             options = options.push(
                 checkbox(self.appearance.export_svg_live_text)

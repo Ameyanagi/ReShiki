@@ -636,7 +636,7 @@ fn biphenyl_bridge(app: &mut App, d: &Driver<'_>) {
     d.activate(app, "reference-controls");
 }
 
-/// Reference: align / stretch, opened for the bridge bond.
+/// Reference bond and edge, opened for the bridge bond.
 fn reference_controls(app: &mut App, d: &Driver<'_>) {
     biphenyl_bridge(app, d);
     d.scroll_inspector(-7.);

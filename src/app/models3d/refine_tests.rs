@@ -824,3 +824,150 @@ fn seeded_frame_uses_new_seed_even_when_old_or_stale_model_exists() {
         (frame_stale.positions_angstrom[0][0] - f64::from(fresh_seed.atoms[0].xyz[0])).abs() < 1e-4
     );
 }
+
+#[test]
+fn default_model_3d_method_controls_uff_skip_and_forced_refinement() {
+    use crate::appearance::Model3dMethod;
+    use reshiki::qcdata::XtbMethod;
+
+    let ethane = || {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let a = app.tab.doc.add_atom("C", Point::default());
+        let b = app.tab.doc.add_atom("C", Point::new(42., 0.));
+        app.tab.doc.add_bond(a, b, 1, "plain");
+        app.tab.selected = vec![a, b];
+        app.tab.saved = app.tab.doc.clone();
+        app
+    };
+    let finish_ethane = |app: &mut App, field: ForceField| {
+        let job = app.tab.model_job.as_ref().expect("a generation");
+        let result = Optimized {
+            conformer: geometry::Conformer {
+                positions: vec![
+                    Point3 {
+                        x: 0.,
+                        y: 0.,
+                        z: 0.,
+                    },
+                    Point3 {
+                        x: 1.54,
+                        y: 0.,
+                        z: 0.,
+                    },
+                    Point3 {
+                        x: -0.36,
+                        y: 1.03,
+                        z: 0.,
+                    },
+                    Point3 {
+                        x: -0.36,
+                        y: -0.51,
+                        z: 0.89,
+                    },
+                    Point3 {
+                        x: -0.36,
+                        y: -0.51,
+                        z: -0.89,
+                    },
+                    Point3 {
+                        x: 1.90,
+                        y: -1.03,
+                        z: 0.,
+                    },
+                    Point3 {
+                        x: 1.90,
+                        y: 0.51,
+                        z: -0.89,
+                    },
+                    Point3 {
+                        x: 1.90,
+                        y: 0.51,
+                        z: 0.89,
+                    },
+                ],
+                original_atom_count: 2,
+                hydrogen_parents: vec![0, 0, 0, 1, 1, 1],
+            },
+            initial_energy: 1.,
+            energy: 0.5,
+            gradient: None,
+            converged: true,
+            iterations: 5,
+            force_field: field,
+            diagnostics: vec![],
+            approximations: vec![],
+            ensemble: vec![],
+        };
+        let _ = app.update(Message::Models3d(Action::Generated(
+            job.key,
+            Ok(Arc::new(result)),
+        )));
+    };
+
+    // 1. Model3dMethod::Uff starts with UFF and applies directly without forcing refinement.
+    let mut app = ethane();
+    app.appearance.model_3d_method = Model3dMethod::Uff;
+    show(&mut app);
+    assert_eq!(
+        app.tab.model_job.as_ref().unwrap().force_field,
+        ForceField::Uff
+    );
+    finish_ethane(&mut app, ForceField::Uff);
+    assert!(app.tab.model_job.is_none());
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(
+        app.tab.doc.models[0].force_field,
+        reshiki::models3d::ForceField::Uff
+    );
+
+    // 2. Model3dMethod::Gfn2Xtb / GXtb / GfnFf force refinement on an ordinary MMFF molecule.
+    for (pref, expected) in [
+        (Model3dMethod::GfnFf, XtbMethod::GfnFf),
+        (Model3dMethod::Gfn2Xtb, XtbMethod::Gfn2Xtb),
+        (Model3dMethod::GXtb, XtbMethod::GXtb),
+    ] {
+        let mut app = ethane();
+        app.appearance.model_3d_method = pref;
+        show(&mut app);
+        finish_ethane(&mut app, ForceField::Mmff94s);
+        let job = app
+            .tab
+            .model_job
+            .as_ref()
+            .expect("forced refinement should be in flight");
+        let refining = job.refining.as_ref().expect("refining state");
+        assert!(app.tab.doc.models.is_empty());
+        assert_eq!(
+            super::refine::choose_refiner(&app, refining.frame()).0,
+            expected,
+            "{pref:?}"
+        );
+    }
+
+    // 3. Heavy elements (> Rn or lanthanides) automatically fall back to g-xTB even under GFN-FF / GFN2-xTB.
+    let mut app = ethane();
+    let ce_frame = reshiki::qcdata::Frame {
+        numbers: vec![58, 9, 9, 9],
+        positions_angstrom: START.to_vec(),
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 2,
+        drawing_atoms: vec![None; 4],
+    };
+    for pref in [
+        Model3dMethod::Auto,
+        Model3dMethod::GfnFf,
+        Model3dMethod::Gfn2Xtb,
+        Model3dMethod::GXtb,
+        Model3dMethod::Mlip,
+    ] {
+        app.appearance.model_3d_method = pref;
+        assert_eq!(
+            super::refine::choose_refiner(&app, &ce_frame).0,
+            XtbMethod::GXtb,
+            "{pref:?} on CeF3"
+        );
+    }
+}

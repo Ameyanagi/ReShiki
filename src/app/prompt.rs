@@ -30,8 +30,11 @@ pub(super) enum Prompt {
     /// The first Save of a ChemDraw or MOL file: keep this format, or save
     /// as a ReShiki drawing.
     KeepFormat(&'static str),
-    /// Save found more than 5 MB of reducible calculation results.
-    /// Either choice goes on with `then`.
+    SaveConflict {
+        owner: super::document_tab::TabId,
+        name: String,
+    },
+    /// Only Save all continues the original save.
     LargeResults {
         /// The document asked about; another in front cancels.
         tab: super::document_tab::TabId,
@@ -82,10 +85,14 @@ impl Prompt {
                 _ => Message::Cancel,
             },
             Self::Notice { then, .. } => *then,
-            // Make lighter itself runs in App::xtb_size_answer.
+            Self::SaveConflict { owner, .. } => match answer {
+                Answer::Save => Message::Tabs(super::tabs::Action::Select(owner)),
+                _ => Message::Cancel,
+            },
+            // App::xtb_size_answer handles the separate copy.
             Self::LargeResults { then, .. } => match answer {
-                Answer::Save | Answer::DontSave => *then,
-                Answer::Cancel => Message::Cancel,
+                Answer::Save => *then,
+                _ => Message::Cancel,
             },
             Self::Download { name, action } => {
                 let save = answer == Answer::Save && !name.trim().is_empty();
@@ -185,23 +192,29 @@ impl App {
                     button("prompt-save", "Save as ReShiki", Answer::Save, true),
                 ],
             ),
+            Prompt::SaveConflict { name, .. } => (
+                format!("“{name}” is already open"),
+                "Choose a different name to save a copy.".into(),
+                row![
+                    button("prompt-cancel", "Cancel", Answer::Cancel, false),
+                    button("prompt-switch-tab", "Switch to tab", Answer::Save, true),
+                ],
+            ),
             Prompt::LargeResults { bytes, lighter, .. } => {
                 let title = format!("Save {} of results?", super::xtb::result_size(*bytes));
-                let mut buttons = row![button(
-                    "prompt-save-as-is",
-                    "Save all",
-                    Answer::DontSave,
-                    false
-                ),];
+                let mut buttons = row![button("prompt-cancel", "Cancel", Answer::Cancel, false)];
                 if let Some((_, after)) = lighter {
-                    let label = format!(
-                        "Make lighter ({}, keeps energies and geometries)",
-                        super::xtb::result_size(*after),
-                    );
-                    buttons =
-                        buttons.push(button("prompt-make-lighter", &label, Answer::Save, true));
+                    let label = format!("Save lighter copy ({})", super::xtb::result_size(*after));
+                    buttons = buttons.push(button(
+                        "prompt-make-lighter",
+                        &label,
+                        Answer::DontSave,
+                        false,
+                    ));
                 }
-                (title, String::new(), buttons)
+                buttons = buttons.push(button("prompt-save-as-is", "Save all", Answer::Save, true));
+                let description = "A lighter copy keeps energies and final geometries. It omits intermediate optimization coordinates, gradients, Hessians, vibration modes, unpinned orbital coefficients, small bond orders and some reaction path data. The original stays open and unchanged.";
+                (title, description.into(), buttons)
             }
             Prompt::Notice { title, text, .. } => (
                 title.clone(),
@@ -210,10 +223,14 @@ impl App {
             ),
         };
         let header = row![
-            text(title)
-                .size(15)
-                .width(Length::Fill)
-                .wrapping(text::Wrapping::WordOrGlyph),
+            reshiki::accessibility::static_text(
+                "prompt-title",
+                title.clone(),
+                text(title)
+                    .size(15)
+                    .width(Length::Fill)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ),
             reshiki::accessibility::button("prompt-close", "Close dialog", text("×").size(20))
                 .width(32)
                 .height(32)
@@ -225,11 +242,15 @@ impl App {
         .align_y(Alignment::Start);
         let show_body = !description.is_empty() || matches!(prompt, Prompt::Download { .. });
         let mut body = column![(!description.is_empty()).then(|| {
-            text(description)
-                .size(13)
-                .width(Length::Fill)
-                .style(muted_text)
-                .wrapping(text::Wrapping::WordOrGlyph)
+            reshiki::accessibility::static_text(
+                "prompt-description",
+                description.clone(),
+                text(description)
+                    .size(13)
+                    .width(Length::Fill)
+                    .style(muted_text)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            )
         }),]
         .spacing(10);
         if let Prompt::Download { name, .. } = prompt {

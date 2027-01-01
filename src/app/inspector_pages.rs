@@ -52,15 +52,24 @@ impl App {
         }
     }
 
+    // Drawing focus or the document can change while a nested page is open.
+    // Resolve the saved destination against the current tab, including its jobs.
+    fn inspector_page_target(&self, previous: Option<InspectorTab>) -> InspectorTab {
+        previous
+            .filter(|&tab| tab != InspectorTab::Predict || self.show_predict_tab())
+            .unwrap_or(InspectorTab::Properties)
+    }
+
     pub(super) fn inspector_parent_tab(&self) -> InspectorTab {
         let tab = if is_page(self.inspector_tab) {
-            self.inspector_pages
+            let parent = self
+                .inspector_pages
                 .previous
                 .iter()
                 .rev()
                 .copied()
-                .find(|tab| !is_page(*tab))
-                .unwrap_or(InspectorTab::Properties)
+                .find(|tab| !is_page(*tab));
+            self.inspector_page_target(parent)
         } else {
             self.inspector_tab
         };
@@ -78,11 +87,8 @@ impl App {
         if !is_page(self.inspector_tab) {
             return Task::none();
         }
-        let previous = self
-            .inspector_pages
-            .previous
-            .pop()
-            .unwrap_or(InspectorTab::Properties);
+        let previous = self.inspector_pages.previous.pop();
+        let previous = self.inspector_page_target(previous);
         self.assistant.menu = None;
         self.inspector_tab = previous;
         self.inspector_open = true;
@@ -131,12 +137,7 @@ impl App {
         if !is_page(self.inspector_tab) {
             return None;
         }
-        let previous = self
-            .inspector_pages
-            .previous
-            .last()
-            .copied()
-            .unwrap_or(InspectorTab::Properties);
+        let previous = self.inspector_page_target(self.inspector_pages.previous.last().copied());
         Some(match previous {
             InspectorTab::Properties => "Properties",
             InspectorTab::Predict => "Predict",

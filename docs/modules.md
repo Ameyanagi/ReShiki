@@ -10,7 +10,7 @@ explains how the crates and modules fit together.
 
 - `src/accessibility/button.rs`
 - `src/accessibility/editor.rs`: Native semantics attached to an app-owned, editable Iced text editor.
-- `src/accessibility/image.rs`: A picture that screen readers name.
+- `src/accessibility/image.rs`: Read-only content with a screen reader description.
 - `src/accessibility/inert.rs`: A drawn modal background keeps its state but receives no input or operations.
 - `src/accessibility/mod.rs`: Semantics and keyboard behavior attached to the controls that are drawn.
 - `src/accessibility/operations.rs`
@@ -230,6 +230,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.
+- `src/app/studio3d/structure/copied_group.rs`: A detached substituent for reuse within a Studio tab.
 - `src/app/studio3d/structure/fragments.rs`: Element and fragment placement, valence and hydrogen completion.
 - `src/app/studio3d/structure/geometry.rs`: Internal coordinates, stereochemistry and molecular symmetry.
 - `src/app/studio3d/structure/images.rs`: Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
@@ -238,14 +239,17 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
 - `src/app/studio3d/surface.rs`: Per-tab adsorption preview, site markers and placement feedback.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
+- `src/app/studio3d/transfer/layout.rs`: Position new branches without moving any retained drawing atom.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
 - `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.
+- `src/app/studio3d/view/build/templates.rs`: Attached fragment previews.
 - `src/app/studio3d/view/cache.rs`: World-space analysis shared by the viewport, its badges and the inspector.
 - `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
+- `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.
 - `src/app/tables.rs`: Native table creation and explicit cell editing.
 - `src/app/tabs.rs`: Document tabs
@@ -457,10 +461,11 @@ explains how the crates and modules fit together.
 - `src/cli/reference.rs`: Deterministic agent documentation from the live CLI and operation contracts.
 - `src/cli/render.rs`: `reshiki --cli render`
 - `src/cli/render_orbital.rs`: Render one stored or freshly calculated orbital to SVG or PNG.
+- `src/cli/simulate.rs`: Molecular and periodic calculations through the same worker jobs as Studio.
 - `src/cli/skill.rs`: The Agent Skill folder `reshiki --cli skill` writes
 - `src/cli/skill/references.rs`: Skill references rendered from live command help, operation contracts and MCP setup options.
 - `src/cli/skill/template.rs`: SKILL.md, the only hand-written part of a generated skill
-- `src/cli/ts.rs`: Transition-state searches, in the gas phase or ALPB solvent, using the isolated xTB worker.
+- `src/cli/ts.rs`: Transition-state searches using the isolated xTB or molecular MLIP worker.
 - `src/cli/ts/geometry.rs`: XYZ admission and atom mapping before a transition-state search.
 - `src/cli/ts/output.rs`: Transition-state table and optional machine-readable outputs.
 - `src/cli/ts/source.rs`: Admit a previous, verified GFN2 result without guessing legacy provenance.
@@ -707,7 +712,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/rings.rs`: Figueras symmetric SSSR perception from RDKit FindRings.cpp (2026.03.6), with normalized traversal and legacy result ordering from 2026.09.1.
 - `crates/chemistry/src/rings/search.rs`: Iterative searches adapted from RDKit FindRings.cpp (2026.03.6).
 - `crates/chemistry/src/sanitize.rs`: Default graph sanitization order from RDKit MolOps.cpp (2026.09.1).
-- `crates/chemistry/src/smarts.rs`: Bounded SMARTS syntax validation for imported substance-group queries.
+- `crates/chemistry/src/smarts.rs`: Bounded SMARTS syntax validation and editable query graphs.
 - `crates/chemistry/src/smiles.rs`: SMILES graph construction adapted from RDKit smiles.ll/smiles.yy, SmilesParseOps.cpp and Canon.cpp (2026.03.6).
 - `crates/chemistry/src/smiles/atom.rs`
 - `crates/chemistry/src/smiles/chirality.rs`: Coordination permutation tables adapted from RDKit NontetrahedralStereo.cpp.
@@ -921,6 +926,8 @@ explains how the crates and modules fit together.
 - `crates/io/src/qcread/sdf.rs`: Molecular geometries from native MOL and SD records.
 - `crates/io/src/qcread/xyz.rs`: Molecular geometries from plain and extended XYZ.
 - `crates/io/src/recovery.rs`
+- `crates/io/src/smarts.rs`: Editable SMARTS.
+- `crates/io/src/structure_files.rs`: Single-structure chemical files for Save As.
 - `crates/io/src/svg_drawing.rs`: Bounded SVG import as ordinary, editable vector graphics.
 - `crates/io/src/svg_drawing/css.rs`: Remove unsupported CSS effects without changing selectors or the cascade.
 - `crates/io/src/svg_drawing/references.rs`: Disable unused use references before usvg eagerly expands definitions.
@@ -953,6 +960,7 @@ explains how the crates and modules fit together.
 - `crates/mlip/src/lib.rs`: Native Rust OrbMol / Orb-v3 machine learning interatomic potential engine.
 - `crates/mlip/src/metal_backend.rs`: Native Apple Metal GNN backend for `orb-rs`.
 - `crates/mlip/src/model.rs`: High-speed, low-memory native Rust OrbMol GNS engine with
+- `crates/mlip/src/model/radial.rs`: Optional piecewise cubic Bessel basis for repeated Orb evaluations.
 - `crates/mlip/src/ops.rs`: Forward and analytical reverse-mode primitives with zero-allocation buffer reuse, fused bias + SiLU + pre-activation save, and runtime-checked vForce / Rayon dispatch.
 - `crates/mlip/src/physics.rs`: Analytical physics terms
 - `crates/mlip/src/potential.rs`: Bridge connecting `OrbModel` to ReShiki's `reshiki_optimize::Potential` trait, including batched central-difference Cartesian Hessians for `Task::Hessian` and `Task::TransitionState` (`reshiki_optimize::ts`).
@@ -1362,6 +1370,11 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
 - `crates/xtb-jobs/src/periodic.rs`: Native worker-backed periodic drivers on one persistent worker session
+- `crates/xtb-jobs/src/periodic/fixed.rs`: Fixed-cell evaluators shared by single points and the MD integrator.
+- `crates/xtb-jobs/src/periodic/mace.rs`: One resident helper per fixed-cell run.
+- `crates/xtb-jobs/src/periodic/polymer.rs`: Fixed-topology, explicit-H polymer MD for periodic PE, iPP and PET.
+- `crates/xtb-jobs/src/periodic/polymer/neighbors.rs`: Fractional cell bins.
+- `crates/xtb-jobs/src/periodic/polymer/parameters.rs`: Selected OPLS-AA constants and assignments for the polymer examples.
 - `crates/xtb-jobs/src/report.rs`: Full-precision JSON data for xTB results and their geometries.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
@@ -1402,6 +1415,10 @@ explains how the crates and modules fit together.
 - `native/linux/src/protocol.rs`
 - `native/linux/src/wayland_qa.rs`: Test-only cancellation of an actual GUI-owner request.
 - `native/linux/src/x11.rs`
+
+## reshiki-mace
+
+- `native/mace/src/main.rs`: Resident MACE-MP-0b3 Medium worker.
 
 ## reshiki-macos
 

@@ -1,6 +1,8 @@
 //! Studio document ownership, recovery, coordinate imports and input file exports.
-#[cfg(not(target_arch = "wasm32"))]
-use super::Action;
+use super::{
+    Action, ComputeConfig, InputConfig,
+    input::{GeneratedFile, safe_stem},
+};
 use super::{
     App, Camera3d, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio,
     StudioDocument, TabId, compute::TrajectoryFrame, input::generate_files, is_studio3d_path,
@@ -37,7 +39,7 @@ fn import_limit(path: &Path) -> u64 {
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(super) fn prepare_import(
+pub(in crate::app) fn prepare_import(
     path: PathBuf,
     contents: impl Into<Vec<u8>>,
 ) -> Result<StudioImport, String> {
@@ -79,6 +81,69 @@ pub(super) fn prepare_import(
     })))
 }
 
+/// Only the parameters used by input generation travel with a structure.
+/// Worker commands, device choices and local paths belong to this machine.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct InputSetup {
+    input: InputConfig,
+    task: ComputeTask,
+    fmax: String,
+    steps: String,
+    temperature: String,
+    #[serde(default)]
+    md_schedule: String,
+    #[serde(default = "default_md_timestep")]
+    md_timestep: String,
+}
+
+fn default_md_timestep() -> String {
+    "1".into()
+}
+
+impl InputSetup {
+    pub(super) fn capture(input: &InputConfig, compute: &ComputeConfig) -> Self {
+        Self {
+            input: input.clone(),
+            task: compute.task,
+            fmax: compute.fmax_input.clone(),
+            steps: compute.step_count_input().into(),
+            temperature: compute.temp_k_input.clone(),
+            md_schedule: compute.md_schedule_input.clone(),
+            md_timestep: compute.md_timestep_input.clone(),
+        }
+    }
+
+    pub(super) fn matches(&self, input: &InputConfig, compute: &ComputeConfig) -> bool {
+        &self.input == input
+            && self.task == compute.task
+            && self.fmax == compute.fmax_input
+            && self.steps == compute.step_count_input()
+            && self.temperature == compute.temp_k_input
+            && self.md_schedule == compute.md_schedule_input
+            && self.md_timestep == compute.md_timestep_input
+    }
+}
+
+impl StudioDocument {
+    fn into_studio(self) -> Studio {
+        let mut studio = Studio::new(None, self.structure, None, None, self.repeat);
+        studio.copy_opacity = self.copy_opacity;
+        studio.show_cell = self.show_cell;
+        studio.show_polyhedra = self.show_polyhedra;
+        if let Some(setup) = self.setup {
+            studio.input = setup.input;
+            studio.compute.task = setup.task;
+            studio.compute.fmax_input = setup.fmax;
+            studio.compute.set_step_count(setup.steps);
+            studio.compute.temp_k_input = setup.temperature;
+            studio.compute.md_schedule_input = setup.md_schedule;
+            studio.compute.md_timestep_input = setup.md_timestep;
+            studio.mark_saved();
+        }
+        studio
+    }
+}
+
 impl App {
     /// Restore a 3D Studio tab from an autosaved recovery snapshot.
     pub(in crate::app) fn restore_studio3d_candidate(
@@ -90,10 +155,7 @@ impl App {
         let Ok(doc) = StudioDocument::from_json(json) else {
             return false;
         };
-        let mut studio = Studio::new(None, doc.structure, None, None, doc.repeat);
-        studio.copy_opacity = doc.copy_opacity;
-        studio.show_cell = doc.show_cell;
-        studio.show_polyhedra = doc.show_polyhedra;
+        let mut studio = doc.into_studio();
         // Recovered unsaved work must remain dirty until explicitly saved.
         studio.saved_state_id = 0;
         let base_name = source
@@ -126,12 +188,18 @@ impl App {
                 if asked == tab_id
         );
         let tab_is_front = self.tab.id == tab_id;
+        let setup = self
+            .studio3d_for_tab_mut(tab_id)
+            .and_then(|s| s.saving_setup.take());
         match result {
             Ok(Some(path)) => {
                 let mut tab_clean = false;
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
                     studio.saved_path = Some(path.clone());
                     studio.saved_state_id = saved_state_id;
+                    if let Some(setup) = setup {
+                        studio.saved_setup = setup;
+                    }
                     studio.status = format!("Saved {}", path.display());
                     tab_clean = !studio.is_dirty();
                 }
@@ -220,12 +288,8 @@ impl App {
                 return;
             }
         };
-        let mut studio = Studio::new(None, doc.structure, None, None, doc.repeat);
-        studio.copy_opacity = doc.copy_opacity;
-        studio.show_cell = doc.show_cell;
-        studio.show_polyhedra = doc.show_polyhedra;
+        let mut studio = doc.into_studio();
         studio.saved_path = Some(path.clone());
-        studio.mark_saved();
         studio.status = format!("Opened {}", path.display());
         self.add_imported_studio(studio);
     }
@@ -245,7 +309,6 @@ impl App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn pick_studio3d_import(&self) -> Task<Message> {
         let tab_id = self.tab.id;
         Task::perform(
@@ -278,14 +341,6 @@ impl App {
                 )
             },
         )
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn pick_studio3d_import(&mut self) -> Task<Message> {
-        if let Some(studio) = &mut self.tab.studio3d {
-            studio.status = "File import dialog is desktop-only in this POC".into();
-        }
-        Task::none()
     }
 
     pub(super) fn handle_studio3d_import(
@@ -385,7 +440,7 @@ impl App {
         };
         match generate_files(&studio.structure, &studio.input, &studio.compute) {
             Ok(files) => {
-                let idx = studio.input.active_file.min(files.len().saturating_sub(1));
+                let idx = studio.active_input_file.min(files.len().saturating_sub(1));
                 if let Some(file) = files.get(idx) {
                     studio.status = format!("Copied {} to clipboard", file.name);
                     return iced::clipboard::write(file.text.clone());
@@ -398,103 +453,114 @@ impl App {
         Task::none()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn save_studio3d_input(&mut self) -> Task<Message> {
-        let Some(studio) = &self.tab.studio3d else {
+    pub(super) fn save_studio3d_input(&mut self, trajectory: bool) -> Task<Message> {
+        let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
-        let tab_id = self.tab.id;
-        let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
-            return Task::none();
+        let file = if trajectory {
+            let Some(result) = &studio.compute_result else {
+                return Task::none();
+            };
+            GeneratedFile {
+                name: format!("{}-trajectory.xyz", safe_stem(&studio.structure.name)),
+                text: super::input::trajectory_xyz(&studio.structure, &result.frames),
+                warnings: vec![],
+            }
+        } else {
+            let mut files = match generate_files(&studio.structure, &studio.input, &studio.compute)
+            {
+                Ok(files) => files,
+                Err(error) => {
+                    studio.status = error;
+                    return Task::none();
+                }
+            };
+            files.remove(studio.active_input_file.min(files.len() - 1))
         };
-        let idx = studio.input.active_file.min(files.len().saturating_sub(1));
-        let Some(active) = files.get(idx).cloned() else {
-            return Task::none();
-        };
+        let tab = self.tab.id;
         Task::perform(
             async move {
-                let handle = rfd::AsyncFileDialog::new()
-                    .set_title("Save Calculation Input")
-                    .set_file_name(&active.name)
-                    .save_file()
-                    .await;
-                let Some(file) = handle else {
-                    return Ok(None);
+                #[cfg(not(target_arch = "wasm32"))]
+                let path = {
+                    let Some(handle) = rfd::AsyncFileDialog::new()
+                        .set_title(if trajectory {
+                            "Export trajectory"
+                        } else {
+                            "Save Calculation Input"
+                        })
+                        .set_file_name(&file.name)
+                        .save_file()
+                        .await
+                    else {
+                        return Ok(None);
+                    };
+                    handle.path().to_path_buf()
                 };
-                let path = file.path().to_path_buf();
-                reshiki::storage::write_saved(&path, active.text.as_bytes())?;
+                #[cfg(target_arch = "wasm32")]
+                let path = PathBuf::from(file.name);
+                crate::app::files::write(&path, file.text.as_bytes())?;
                 Ok(Some(path))
             },
             move |res| {
                 Message::Tab(
-                    tab_id,
-                    Box::new(Message::Studio3d(Action::SavedInput(tab_id, res))),
+                    tab,
+                    Box::new(Message::Studio3d(Action::SavedInput(tab, res))),
                 )
             },
         )
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn save_studio3d_input(&mut self) -> Task<Message> {
-        self.copy_studio3d_input()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn save_studio3d_bundle(&mut self) -> Task<Message> {
-        let Some(studio) = &self.tab.studio3d else {
+        let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
-        let tab_id = self.tab.id;
-        let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
-            return Task::none();
+        let tab = self.tab.id;
+        let files = match generate_files(&studio.structure, &studio.input, &studio.compute) {
+            Ok(files) => files,
+            Err(error) => {
+                studio.status = error;
+                return Task::none();
+            }
         };
+        let stem = safe_stem(&studio.structure.name);
         Task::perform(
             async move {
-                let handle = rfd::AsyncFileDialog::new()
-                    .set_title("Choose Folder for Calculation Bundle")
-                    .pick_folder()
-                    .await;
-                let Some(dir) = handle else {
-                    return Ok(None);
-                };
-                let folder = dir.path().to_path_buf();
-                for f in &files {
-                    reshiki::storage::write_saved(&folder.join(&f.name), f.text.as_bytes())?;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let Some(parent) = rfd::AsyncFileDialog::new()
+                        .set_title("Choose a parent folder for a new calculation folder")
+                        .pick_folder()
+                        .await
+                    else {
+                        return Ok(None);
+                    };
+                    write_bundle(parent.path(), &stem, &files).map(Some)
                 }
-                Ok(Some(folder))
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let path = PathBuf::from(format!("{stem}-inputs.zip"));
+                    crate::app::files::write(
+                        &path,
+                        &bundle_zip(&files).map_err(|e| e.to_string())?,
+                    )?;
+                    Ok(Some(path))
+                }
             },
             move |res| {
                 Message::Tab(
-                    tab_id,
-                    Box::new(Message::Studio3d(Action::SavedInput(tab_id, res))),
+                    tab,
+                    Box::new(Message::Studio3d(Action::SavedInput(tab, res))),
                 )
             },
         )
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn save_studio3d_bundle(&mut self) -> Task<Message> {
-        self.copy_studio3d_input()
-    }
-
-    fn studio3d_default_filename(name: &str) -> String {
-        let stem: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_lowercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let stem = stem.trim_matches('_');
-        let stem = if stem.is_empty() { "structure" } else { stem };
-        format!("{stem}.rsk3d.json")
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn save_studio3d_document(&mut self, force_save_as: bool) -> Task<Message> {
+    pub(in crate::app) fn save_studio3d_document(
+        &mut self,
+        force_save_as: bool,
+        suggested_name: Option<String>,
+    ) -> Task<Message> {
         if self.file_io.saving {
             // Only this tab's own save can go on with the dialog's action.
             if self.file_io.saving_tab != Some(self.tab.id) {
@@ -507,27 +573,25 @@ impl App {
             self.status = msg.into();
             return Task::none();
         }
-        let Some(studio) = &self.tab.studio3d else {
+        let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
         let tab_id = self.tab.id;
         let saved_state_id = studio.state_id;
-        let json = match StudioDocument::from_studio(studio).to_json_pretty() {
+        let doc = StudioDocument::from_studio(studio);
+        let json = match doc.to_json_pretty() {
             Ok(json) => json,
             Err(err) => {
                 return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
             }
         };
+        studio.saving_setup = doc.setup;
         let existing_path = (!force_save_as)
             .then(|| studio.saved_path.clone())
             .flatten();
-        let other_paths: Vec<_> = self
-            .tabs
-            .background
-            .iter()
-            .filter_map(|tab| tab.studio3d.as_ref()?.saved_path().cloned())
-            .collect();
-        let default_name = Self::studio3d_default_filename(&studio.structure.name);
+        let default_name = suggested_name
+            .unwrap_or_else(|| super::native_studio_name(&safe_stem(&studio.structure.name)));
+        let other_paths = self.open_file_paths();
         self.file_io.saving = true;
         self.file_io.saving_tab = Some(tab_id);
         Task::perform(
@@ -536,48 +600,245 @@ impl App {
                     p
                 } else {
                     let handle = rfd::AsyncFileDialog::new()
-                        .set_title("Save 3D Studio Document")
+                        .set_title("Save 3D structure and input setup")
                         .set_file_name(&default_name)
-                        .add_filter("ReShiki 3D Studio", &["rsk3d.json", "rsk3d"])
+                        .add_filter("ReShiki 3D Studio", &["rsk3d"])
                         .save_file()
                         .await;
                     let Some(file) = handle else {
-                        return Ok(None);
+                        return Action::SavedStudioDoc(tab_id, saved_state_id, Ok(None));
                     };
                     file.path().to_path_buf()
                 };
-                if other_paths
-                    .iter()
-                    .any(|p| crate::session::same_file(p, &path))
+                if let Some((owner, _)) = other_paths
+                    .into_iter()
+                    .find(|(id, p)| *id != tab_id && crate::session::same_file(p, &path))
                 {
-                    return Err(
-                        "This file is open in another Studio tab. Choose a different name.".into(),
-                    );
+                    return Action::StudioSaveConflict(tab_id, owner);
                 }
-                reshiki::storage::write_saved(&path, json.as_bytes())?;
-                Ok(Some(path))
+                let saved =
+                    reshiki::storage::write_saved(&path, json.as_bytes()).map(|()| Some(path));
+                Action::SavedStudioDoc(tab_id, saved_state_id, saved)
             },
-            move |res| Message::Studio3d(Action::SavedStudioDoc(tab_id, saved_state_id, res)),
+            Message::Studio3d,
         )
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(super) fn save_studio3d_document(&mut self, _force_save_as: bool) -> Task<Message> {
-        let Some(studio) = &self.tab.studio3d else {
+    pub(in crate::app) fn save_studio3d_document(
+        &mut self,
+        force_save_as: bool,
+        suggested_name: Option<String>,
+    ) -> Task<Message> {
+        let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
         let tab_id = self.tab.id;
         let saved_state_id = studio.state_id;
-        let json = match StudioDocument::from_studio(studio).to_json_pretty() {
+        let doc = StudioDocument::from_studio(studio);
+        let json = match doc.to_json_pretty() {
             Ok(json) => json,
             Err(err) => {
                 return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
             }
         };
-        let path = studio.saved_path.clone().unwrap_or_else(|| {
-            PathBuf::from(Self::studio3d_default_filename(&studio.structure.name))
-        });
+        studio.saving_setup = doc.setup;
+        let path = (!force_save_as)
+            .then(|| studio.saved_path.clone())
+            .flatten()
+            .unwrap_or_else(|| {
+                PathBuf::from(suggested_name.unwrap_or_else(|| {
+                    super::native_studio_name(&safe_stem(&studio.structure.name))
+                }))
+            });
         let res = crate::app::files::write(&path, json.as_bytes()).map(|()| Some(path));
         self.finish_studio3d_save(tab_id, saved_state_id, res)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_bundle(parent: &Path, stem: &str, files: &[GeneratedFile]) -> Result<PathBuf, String> {
+    // A fresh directory protects prior jobs. TempDir cleans up partial writes.
+    let job = tempfile::Builder::new()
+        .prefix(&format!("{stem}-inputs-"))
+        .tempdir_in(parent)
+        .map_err(|e| format!("Could not create calculation folder: {e}"))?;
+    for file in files {
+        reshiki::storage::write_saved(&job.path().join(&file.name), file.text.as_bytes())?;
+    }
+    Ok(job.keep())
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn bundle_zip(files: &[GeneratedFile]) -> zip::result::ZipResult<Vec<u8>> {
+    use std::io::{Cursor, Write};
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for file in files {
+        archive.start_file(&file.name, zip::write::SimpleFileOptions::default())?;
+        archive.write_all(file.text.as_bytes())?;
+    }
+    Ok(archive.finish()?.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{input::InputFormat, structure::Preset};
+    use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn md_schedule_survives_reopening_and_leaves_fixed_settings_intact() {
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Polyethylene),
+            None,
+            None,
+            [1; 3],
+        );
+        studio.compute.task = ComputeTask::MolecularDynamics;
+        studio.compute.set_step_count("120".into());
+        super::super::handle_studio_local_action(&mut studio, Action::UseHeatCoolExample);
+        assert_eq!(studio.compute.max_steps(), 2400);
+        assert_eq!(studio.compute.md_timestep_fs(), Ok(0.5));
+        let json = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+        let mut reopened = StudioDocument::from_json(&json).unwrap().into_studio();
+        assert!(!reopened.is_dirty());
+        assert_eq!(reopened.compute.max_steps(), 2400);
+        assert_eq!(reopened.compute.md_timestep_fs(), Ok(0.5));
+        reopened.compute.md_schedule_input.clear();
+        assert_eq!(reopened.compute.max_steps(), 120);
+        assert!(reopened.is_dirty());
+    }
+
+    #[test]
+    fn md_setup_reopens_with_its_saved_duration_and_separate_optimizer_limit() {
+        let mut studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+        studio.compute.task = ComputeTask::MolecularDynamics;
+        studio.compute.set_step_count("10000".into());
+        let json = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+        let mut reopened = StudioDocument::from_json(&json).unwrap().into_studio();
+        assert!(!reopened.is_dirty());
+        assert_eq!(reopened.compute.max_steps(), 10_000);
+        reopened.compute.task = ComputeTask::GeometryOpt;
+        assert_eq!(reopened.compute.max_steps(), 40);
+    }
+
+    #[test]
+    fn studio_setup_round_trips_without_worker_paths_and_reads_legacy_files() {
+        let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        studio.compute.worker_cmd = "/private/worker".into();
+        assert!(!studio.is_dirty());
+        studio.input.format = InputFormat::Orca;
+        studio.input.method = "PBE0".into();
+        studio.compute.steps_input = "92".into();
+        assert!(studio.is_dirty());
+        let json = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+        assert!(!json.contains("/private/worker"));
+        let opened = StudioDocument::from_json(&json).unwrap().into_studio();
+        assert_eq!(opened.input, studio.input);
+        assert_eq!(opened.compute.steps_input, "92");
+        assert!(!opened.is_dirty());
+        let mut legacy: serde_json::Value = serde_json::from_str(&json).unwrap();
+        legacy.as_object_mut().unwrap().remove("setup");
+        let opened = StudioDocument::from_json(&legacy.to_string())
+            .unwrap()
+            .into_studio();
+        assert_eq!(opened.input, InputConfig::default());
+        assert!(!opened.is_dirty());
+        assert_eq!(safe_stem("C₆H₁₂O"), "c6h12o");
+        assert_eq!(safe_stem("C₇H₁₄O"), "c7h14o");
+    }
+
+    #[test]
+    fn save_in_progress_keeps_subsequent_setup_edits_dirty() {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
+        let tab = app.tab.id;
+        let id = app.tab.studio3d.as_ref().unwrap().state_id;
+        let _ = app.save_studio3d_document(true, None);
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Xyz));
+        let _ = app.finish_studio3d_save(tab, id, Ok(Some("delayed.rsk3d".into())));
+        assert!(app.dirty());
+        let _ = app.studio3d_action(Action::SetInputFormat(InputFormat::Orca));
+        assert!(!app.dirty());
+    }
+
+    #[test]
+    fn exported_trajectory_keeps_cells_energy_forces_positions_and_isotopes() {
+        let text = r#"1
+Lattice="4 0 0 0 4 0 0 0 4" Properties=species:S:1:pos:R:3:forces:R:3 energy=-13.5 step=5 time_fs=2.5 temperature_k=285.4 target_temperature_k=350
+13C 0.2 0.123456789 0 0 0 0.5
+1
+Lattice="5 0 0 0 5 0 0 0 5"
+13C 1.5 0 0
+"#;
+        let (s, frames) = Structure::parse_multiframe_xyz("a.xyz", text)
+            .unwrap()
+            .unwrap();
+        let xyz = super::super::input::trajectory_xyz(&s, &frames);
+        let (s2, reopened) = Structure::parse_multiframe_xyz("b.xyz", &xyz)
+            .unwrap()
+            .unwrap();
+        assert_eq!(s2.atoms[0].isotope, Some(13));
+        assert_eq!(reopened[0].md_step, Some(5));
+        assert_eq!(reopened[0].time_fs, Some(2.5));
+        assert_eq!(reopened[0].temperature_k, Some(285.4));
+        assert_eq!(reopened[0].target_temperature_k, Some(350.));
+        assert_eq!(reopened.len(), 2);
+        for (a, b) in frames.iter().zip(reopened) {
+            assert_eq!(a.coords, b.coords);
+            assert_eq!(a.forces, b.forces);
+            assert_eq!(a.cell, b.cell);
+            assert_eq!(a.energy_ev, b.energy_ev);
+        }
+    }
+
+    #[test]
+    fn vasp_bundle_preserves_prior_jobs_and_downloads_all_files() {
+        use std::io::{Cursor, Read};
+        let input = InputConfig {
+            format: InputFormat::Vasp,
+            ..InputConfig::default()
+        };
+        let mut files = generate_files(
+            &Structure::preset(Preset::NaCl),
+            &input,
+            &ComputeConfig::default(),
+        )
+        .unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let old = parent.path().join("POSCAR");
+        std::fs::write(&old, "prior job").unwrap();
+        let first = write_bundle(parent.path(), "salt", &files).unwrap();
+        let second = write_bundle(parent.path(), "salt", &files).unwrap();
+        assert_ne!(first, second);
+        let mut archive = zip::ZipArchive::new(Cursor::new(bundle_zip(&files).unwrap())).unwrap();
+        assert_eq!(archive.len(), files.len());
+        assert!(files.len() >= 3);
+        for file in &files {
+            let mut text = String::new();
+            archive
+                .by_name(&file.name)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            assert_eq!(text, file.text);
+            assert_eq!(
+                std::fs::read_to_string(first.join(&file.name)).unwrap(),
+                text
+            );
+        }
+        files[1].name = "missing/INCAR".into();
+        assert!(write_bundle(parent.path(), "salt", &files).is_err());
+        assert_eq!(std::fs::read_dir(parent.path()).unwrap().count(), 3);
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "prior job");
     }
 }

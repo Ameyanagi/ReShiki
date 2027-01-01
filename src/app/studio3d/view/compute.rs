@@ -14,10 +14,9 @@ use super::{
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
-use iced::widget::{
-    Space, button, canvas, column, container, row, scrollable, slider, text, text_input, tooltip,
-};
+use iced::widget::{Space, canvas, column, container, row, scrollable, slider, text, tooltip};
 use iced::{Alignment, Element, Font, Length};
+use reshiki::accessibility::{self, button, text_input};
 
 pub(super) fn compute_page<'a>(
     studio: &'a Studio,
@@ -62,25 +61,42 @@ pub(super) fn compute_page<'a>(
             ]
             .spacing(6),
             row![
-                crate::appearance::pick_list(
-                    MlipModel::options_for(is_periodic),
-                    Some(cfg.mlip_model),
+                accessibility::select(
+                    "studio3d-model",
+                    "ML potential",
+                    MlipModel::options_for(is_periodic).to_vec(),
+                    cfg.mlip_model.label(),
                     Action::SetMlipModel,
-                )
-                .width(Length::FillPortion(3))
-                .text_size(12),
-                crate::appearance::pick_list(
-                    Device::ALL.as_slice(),
-                    Some(cfg.device),
+                    crate::appearance::pick_list(
+                        MlipModel::options_for(is_periodic),
+                        Some(cfg.mlip_model),
+                        Action::SetMlipModel,
+                    )
+                    .width(Length::FillPortion(3))
+                    .text_size(12)
+                ),
+                accessibility::select(
+                    "studio3d-device",
+                    "Compute device",
+                    Device::ALL.to_vec(),
+                    cfg.device.label(),
                     Action::SetDevice,
-                )
-                .width(Length::FillPortion(1))
-                .text_size(12),
+                    crate::appearance::pick_list(
+                        Device::ALL.as_slice(),
+                        Some(cfg.device),
+                        Action::SetDevice,
+                    )
+                    .width(Length::FillPortion(1))
+                    .text_size(12)
+                ),
             ]
             .spacing(6),
         ]
         .spacing(3)
         .into(),
+        BackendFamily::ForceField if is_periodic => {
+            text("Polymer FF · PE, iPP, PET · CPU").size(12).into()
+        }
         BackendFamily::ForceField => segmented_pair_fill(
             (
                 ForceFieldKind::Mmff94s.label(),
@@ -120,6 +136,8 @@ pub(super) fn compute_page<'a>(
             .into_iter()
             .map(|(t, short)| {
                 button(
+                    format!("studio3d-task-{t:?}"),
+                    t.label(),
                     text(short)
                         .size(11.5)
                         .width(Length::Fill)
@@ -128,6 +146,7 @@ pub(super) fn compute_page<'a>(
                 )
                 .width(Length::Fill)
                 .padding([5, 4])
+                .checked(cfg.task == t)
                 .style(segment(cfg.task == t))
                 .on_press(Action::SetComputeTask(t))
                 .into()
@@ -156,13 +175,95 @@ pub(super) fn compute_page<'a>(
             ));
         }
         ComputeTask::MolecularDynamics => {
-            engine_card = engine_card.push(
-                row![
-                    labeled_input("Max steps", &cfg.steps_input, Action::SetStepsInput),
-                    labeled_input("T (K)", &cfg.temp_k_input, Action::SetTempInput),
-                ]
-                .spacing(6),
-            );
+            let native = native_ready && (is_periodic || cfg.family != BackendFamily::ForceField);
+            let scheduled = !cfg.md_schedule_input.trim().is_empty();
+            let show_controls = native || scheduled || cfg.md_timestep_fs() != Ok(1.);
+            if show_controls {
+                engine_card = engine_card.push(super::labeled_input_with_hint(
+                    "Schedule (step:K, optional)",
+                    "0:300,500:500,1000:300",
+                    &cfg.md_schedule_input,
+                    Action::SetMdScheduleInput,
+                ));
+            }
+            let mut settings = row![].spacing(6).align_y(Alignment::End);
+            if !scheduled {
+                settings = settings
+                    .push(labeled_input(
+                        "Steps",
+                        cfg.step_count_input(),
+                        Action::SetStepsInput,
+                    ))
+                    .push(labeled_input(
+                        "T (K)",
+                        &cfg.temp_k_input,
+                        Action::SetTempInput,
+                    ));
+            }
+            if show_controls {
+                settings = settings.push(labeled_input(
+                    "Step (fs)",
+                    &cfg.md_timestep_input,
+                    Action::SetMdTimestepInput,
+                ));
+                if scheduled {
+                    settings = settings.push(
+                        button(
+                            "studio3d-clear-schedule",
+                            "Clear schedule",
+                            text("Clear schedule").size(11.5),
+                        )
+                        .style(secondary)
+                        .on_press(Action::SetMdScheduleInput(String::new())),
+                    );
+                }
+            }
+            engine_card = engine_card.push(settings);
+            if native && !scheduled {
+                engine_card = engine_card.push(
+                    button(
+                        "studio3d-heat-cool",
+                        "Use heat and cool example",
+                        text("Heat & cool · 300 → 500 → 300 K")
+                            .size(11.5)
+                            .center()
+                            .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .style(secondary)
+                    .on_press(Action::UseHeatCoolExample),
+                );
+            }
+            if native
+                && unavailable.is_none()
+                && !studio.compute_job.running()
+                && let Ok(dt) = cfg.md_timestep_fs()
+            {
+                let steps = cfg.max_steps();
+                let atoms = studio.structure.atoms.len();
+                let stride = cfg.md_save_every(atoms);
+                let frames = 1 + steps.div_ceil(stride);
+                let mut note = format!(
+                    "{atoms} atoms · {steps} steps · {:.3} ps · {frames} frames",
+                    steps as f64 * dt / 1000.
+                );
+                if stride > 1 {
+                    note.push_str(&format!(" · every {stride} steps + final"));
+                }
+                if scheduled {
+                    note.push_str("\nFixed volume · linear ramps between targets.");
+                }
+                if is_periodic && studio.repeat != [1, 1, 1] {
+                    note.push_str(
+                        "\nMD excludes preview copies. To include them, choose Cell → Bake supercell.",
+                    );
+                }
+                engine_card = engine_card.push(accessibility::static_text(
+                    "studio3d-md-plan",
+                    note.clone(),
+                    text(note).size(11).style(muted_text),
+                ));
+            }
         }
         ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
             let params_row = if uses_native_preset {
@@ -198,7 +299,7 @@ pub(super) fn compute_page<'a>(
     }
     #[cfg(not(target_arch = "wasm32"))]
     let missing_checkpoint = cfg.family == BackendFamily::Mlip
-        && cfg.mlip_model.is_native_mlip()
+        && cfg.mlip_model.catalog_id().is_some()
         && cfg.mlip_model.installed_checkpoint().is_none();
     #[cfg(target_arch = "wasm32")]
     let missing_checkpoint = false;
@@ -221,6 +322,8 @@ pub(super) fn compute_page<'a>(
         } else {
             engine_card = engine_card.push(
                 button(
+                    "studio3d-download-model",
+                    format!("Download {}", entry.short_label),
                     text(format!(
                         "Download {} ({} MB)",
                         entry.short_label,
@@ -250,8 +353,22 @@ pub(super) fn compute_page<'a>(
                 .style(notice_surface),
         );
     }
-    if let Some(reason) = unavailable.filter(|reason| *reason != "Model weights required.") {
-        engine_card = engine_card.push(text(reason).size(11).style(error_text));
+    let worker_ready = cfg.worker_is_available();
+    let uses_local = !worker_ready
+        && !native_ready
+        && !missing_checkpoint
+        && cfg.task != ComputeTask::Frequencies;
+    let blocked = if uses_local {
+        local_unavailable
+    } else {
+        unavailable
+    };
+    if let Some(reason) = blocked {
+        engine_card = engine_card.push(accessibility::status(
+            "studio3d-run-blocked",
+            reason,
+            text(reason).size(11).style(error_text),
+        ));
     }
     if cfg.task == ComputeTask::Frequencies
         && unavailable.is_none()
@@ -263,32 +380,53 @@ pub(super) fn compute_page<'a>(
                 .style(muted_text),
         );
     }
-    let has_unapplied_traj = studio
-        .compute_result
-        .as_ref()
-        .is_some_and(|r| r.frames.len() > 1 && r.applied_frame != Some(r.active_frame));
-    let worker_ready = cfg.worker_is_available();
+    let has_unapplied_traj = studio.previewing();
+    if has_unapplied_traj && !studio.compute_job.running() {
+        engine_card = engine_card.push(
+            text("Run uses the working structure and replaces this trajectory on success.")
+                .size(11)
+                .style(muted_text),
+        );
+    }
+    if let Some(md) = studio.live_md() {
+        let fraction = md.step as f32 / md.steps as f32;
+        let step = format!("Step {} / {} · {:.0}%", md.step, md.steps, 100. * fraction);
+        engine_card = engine_card
+            .push(accessibility::status(
+                "studio3d-md-progress",
+                step.clone(),
+                text(step).font(semibold()).size(12),
+            ))
+            .push(iced::widget::progress_bar(0.0..=1., fraction).girth(5));
+        if md.step > 0 && md.seconds > 0. {
+            let rate = md.step as f64 / md.seconds;
+            let remaining = ((md.steps - md.step) as f64 / rate).ceil() as u64;
+            let eta = if remaining < 60 {
+                format!("{remaining} s")
+            } else {
+                format!("{} min {} s", remaining / 60, remaining % 60)
+            };
+            let detail = format!("{rate:.2} steps/s · ~{eta} left");
+            engine_card = engine_card.push(accessibility::status(
+                "studio3d-md-rate",
+                detail.clone(),
+                text(detail).size(11).style(muted_text),
+            ));
+        }
+    }
     if studio.compute_job.running() {
         engine_card = engine_card.push(
             row![
-                full_button(
-                    if studio.compute_is_scan {
-                        "Running relaxed scan…"
-                    } else if native_ready {
-                        "Running native engine…"
-                    } else if studio.compute_is_worker {
-                        "Running worker…"
-                    } else {
-                        "Running local preview…"
-                    },
-                    12.0,
-                    [7, 10]
+                full_button(format!("Running {}…", studio.running_engine), 12.0, [7, 10])
+                    .style(secondary),
+                button(
+                    "studio3d-run-cancel",
+                    "Cancel calculation",
+                    text("Cancel").size(12)
                 )
-                .style(secondary),
-                button(text("Cancel").size(12))
-                    .padding([7, 12])
-                    .style(destructive_button)
-                    .on_press(Action::CancelCompute),
+                .padding([7, 12])
+                .style(destructive_button)
+                .on_press(Action::CancelCompute),
             ]
             .spacing(6),
         );
@@ -317,35 +455,46 @@ pub(super) fn compute_page<'a>(
                     primary
                 })
                 .on_press_maybe(unavailable.is_none().then_some(Action::RunCompute)),
-                button(text("Local preview").size(11.5))
-                    .padding([7, 9])
-                    .style(secondary)
-                    .on_press_maybe(
-                        local_unavailable
-                            .is_none()
-                            .then_some(Action::RunLocalPreview)
-                    ),
+                button(
+                    "studio3d-run-local",
+                    "Run Local Preview · approximate harmonic model",
+                    text("Local preview").size(11.5)
+                )
+                .padding([7, 9])
+                .style(secondary)
+                .on_press_maybe(
+                    local_unavailable
+                        .is_none()
+                        .then_some(Action::RunLocalPreview)
+                ),
             ]
             .spacing(6),
         );
-    } else if !missing_checkpoint && cfg.task != ComputeTask::Frequencies {
-        engine_card = engine_card.push(
-            full_button(
-                format!("Run local preview · {}", cfg.task.label()),
-                12.0,
-                [7, 10],
-            )
-            .style(if has_unapplied_traj {
-                secondary
-            } else {
-                primary
-            })
-            .on_press_maybe(
-                local_unavailable
-                    .is_none()
-                    .then_some(Action::RunLocalPreview),
-            ),
-        );
+    } else if uses_local {
+        let engine = "Local Preview · approximate harmonic model";
+        engine_card = engine_card
+            .push(accessibility::static_text(
+                "studio3d-local-engine",
+                engine,
+                text(engine).size(11.5).font(semibold()),
+            ))
+            .push(
+                full_button(
+                    format!("Run Local Preview · {}", cfg.task.label()),
+                    12.0,
+                    [7, 10],
+                )
+                .style(if has_unapplied_traj {
+                    secondary
+                } else {
+                    primary
+                })
+                .on_press_maybe(
+                    local_unavailable
+                        .is_none()
+                        .then_some(Action::RunLocalPreview),
+                ),
+            );
     }
     #[cfg(not(target_arch = "wasm32"))]
     for (i, constraint) in studio.structure.constraints.iter().enumerate() {
@@ -380,7 +529,8 @@ pub(super) fn compute_page<'a>(
     }
     col = col.push(section_card(studio, "Potential & Task", engine_card.into()));
 
-    if let Some(res) = &studio.compute_result
+    if studio.live_md().is_none()
+        && let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
     {
         let max_frame = res.frames.len().saturating_sub(1);
@@ -445,7 +595,10 @@ pub(super) fn compute_page<'a>(
                         .map(|t| format!(" · {t:.1} fs"))
                         .unwrap_or_default();
                     (
-                        format!("Trajectory · {max_frame} steps{time_part}"),
+                        format!(
+                            "Trajectory · {}{time_part}",
+                            super::super::plural(res.frames.len(), "frame", "frames")
+                        ),
                         res.executed_backend.clone(),
                     )
                 }
@@ -472,12 +625,18 @@ pub(super) fn compute_page<'a>(
                     };
                     if res.converged {
                         (
-                            format!("Converged · {max_frame} steps"),
+                            format!(
+                                "Converged · {}",
+                                super::super::plural(max_frame, "step", "steps")
+                            ),
                             format!("{}{fmax_part}{stress_part}", res.executed_backend),
                         )
                     } else {
                         (
-                            format!("Not converged · {max_frame} steps"),
+                            format!(
+                                "Not converged · {}",
+                                super::super::plural(max_frame, "step", "steps")
+                            ),
                             format!("{}{fmax_part}{stress_part}", res.executed_backend),
                         )
                     }
@@ -490,7 +649,7 @@ pub(super) fn compute_page<'a>(
             amber_notice_surface
         };
         let frame_tag = if res.active_frame < max_frame {
-            format!("frame {}", res.active_frame)
+            format!("frame {}", res.active_frame + 1)
         } else {
             "final".into()
         };
@@ -505,30 +664,26 @@ pub(super) fn compute_page<'a>(
         };
 
         let mut res_col = column![
-            container(
-                column![
-                    text(banner_title).size(11.5).font(semibold()),
-                    text(banner_detail).size(10.5).style(muted_text),
-                ]
-                .spacing(2),
-            )
-            .width(Length::Fill)
-            .padding([6, 8])
-            .style(banner_style),
-            row![
-                text(format!("ΔE ({frame_tag})"))
-                    .size(11.5)
-                    .style(muted_text),
-                Space::new().width(Length::Fill),
-                text(frame.energy_change_label(3))
-                    .size(12)
-                    .font(Font::MONOSPACE),
-            ],
-            row![
-                text(fmax_row_label).size(11.5).style(muted_text),
-                Space::new().width(Length::Fill),
-                text(fmax_display).size(12).font(Font::MONOSPACE),
-            ],
+            accessibility::static_text(
+                "studio3d-result-summary",
+                format!("{banner_title}. {banner_detail}"),
+                container(
+                    column![
+                        text(banner_title).size(11.5).font(semibold()),
+                        text(banner_detail).size(10.5).style(muted_text),
+                    ]
+                    .spacing(2),
+                )
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(banner_style)
+            ),
+            result_value(
+                "energy",
+                format!("ΔE ({frame_tag})"),
+                frame.energy_change_label(3)
+            ),
+            result_value("force", fmax_row_label, fmax_display),
         ]
         .spacing(5);
 
@@ -537,19 +692,15 @@ pub(super) fn compute_page<'a>(
             && let Some(first) = res.frames.first()
             && let Some((rms, max)) = frame.displacements_from(first)
         {
-            res_col = res_col.push(row![
-                text(if is_periodic {
+            res_col = res_col.push(result_value(
+                "rms",
+                if is_periodic {
                     "RMS shift (PBC)"
                 } else {
                     "RMSD vs start"
-                })
-                .size(11.5)
-                .style(muted_text),
-                Space::new().width(Length::Fill),
-                text(format!("{rms:.3} Å (max {max:.2} Å)"))
-                    .size(11.5)
-                    .font(Font::MONOSPACE),
-            ]);
+                },
+                format!("{rms:.3} Å (max {max:.2} Å)"),
+            ));
         }
 
         if let (Some(value), Some(unit)) = (frame.scan_value, frame.scan_unit.as_deref()) {
@@ -563,54 +714,47 @@ pub(super) fn compute_page<'a>(
             } else {
                 ""
             };
-            res_col = res_col.push(row![
-                text("Scan coordinate").size(11.5).style(muted_text),
-                Space::new().width(Length::Fill),
-                text(format!("{coord_val}{status_tag}"))
-                    .size(12)
-                    .font(Font::MONOSPACE),
-            ]);
+            res_col = res_col.push(result_value(
+                "scan",
+                "Scan coordinate",
+                format!("{coord_val}{status_tag}"),
+            ));
         }
         if let Some(pressure) = frame.pressure {
             let (label, p, unit) = match pressure {
                 Pressure::CellGpa(p) => ("Cell pressure", p, "GPa"),
                 Pressure::InPlaneNPerM(p) => ("In-plane pressure", p, "N/m"),
             };
-            res_col = res_col.push(row![
-                text(label).size(11.5).style(muted_text),
-                Space::new().width(Length::Fill),
-                text(format!("{p:+.2} {unit}"))
-                    .size(12)
-                    .font(Font::MONOSPACE),
-            ]);
+            res_col = res_col.push(result_value("pressure", label, format!("{p:+.2} {unit}")));
         }
         if let Some(sm) = frame.stress_max_gpa {
             let target_suffix = res
                 .smax_target_gpa
                 .map(|t| format!(" (≤ {t:.2})"))
                 .unwrap_or_default();
-            res_col = res_col.push(row![
-                text("Max stress (σmax)").size(11.5).style(muted_text),
-                Space::new().width(Length::Fill),
-                text(format!("{sm:.2} GPa{target_suffix}"))
-                    .size(12)
-                    .font(Font::MONOSPACE),
-            ]);
+            res_col = res_col.push(result_value(
+                "stress",
+                "Max stress (σmax)",
+                format!("{sm:.2} GPa{target_suffix}"),
+            ));
         }
         if let Some(t_k) = frame.temperature_k {
             let time_suffix = frame
                 .time_fs
                 .map(|t| format!(" · {t:.1} fs"))
                 .unwrap_or_default();
-            res_col = res_col.push(row![
-                text(format!("Temperature ({frame_tag})"))
-                    .size(11.5)
-                    .style(muted_text),
-                Space::new().width(Length::Fill),
-                text(format!("{t_k:.0} K{time_suffix}"))
-                    .size(12)
-                    .font(Font::MONOSPACE),
-            ]);
+            res_col = res_col.push(result_value(
+                "temperature",
+                format!("Temperature ({frame_tag})"),
+                format!("{t_k:.0} K{time_suffix}"),
+            ));
+            if let Some(target) = frame.target_temperature_k {
+                res_col = res_col.push(result_value(
+                    "bath",
+                    "Target temperature",
+                    format!("{target:.1} K"),
+                ));
+            }
         }
 
         if (res.task != ComputeTask::Frequencies || max_frame > 0)
@@ -632,73 +776,97 @@ pub(super) fn compute_page<'a>(
         }
 
         let has_forces = !frame.forces.is_empty();
-        let forces_active = cfg.show_force_vectors && has_forces;
+        let forces_active = cfg.show_force_vectors && has_forces && !studio.show_working;
         if max_frame > 0 {
-            let is_applied = res.applied_frame == Some(res.active_frame);
             let scrubber = row![
-                button(text("‹").size(15).center())
-                    .width(26)
-                    .height(24)
-                    .padding([1, 0])
-                    .style(secondary)
-                    .on_press_maybe(
-                        (res.active_frame > 0)
-                            .then(|| Action::ScrubTrajectory(res.active_frame - 1)),
-                    ),
-                slider(0.0_f32..=(max_frame as f32), res.active_frame as f32, |v| {
-                    Action::ScrubTrajectory(v.round() as usize)
-                },)
-                .step(1.0_f32),
-                button(text("›").size(15).center())
-                    .width(26)
-                    .height(24)
-                    .padding([1, 0])
-                    .style(secondary)
-                    .on_press_maybe(
-                        (res.active_frame < max_frame)
-                            .then(|| Action::ScrubTrajectory(res.active_frame + 1)),
-                    ),
+                button(
+                    "studio3d-frame-prev",
+                    "Previous frame",
+                    text("‹").size(15).center()
+                )
+                .width(26)
+                .height(24)
+                .padding([1, 0])
+                .style(secondary)
+                .on_press_maybe(
+                    (res.active_frame > 0).then(|| Action::ScrubTrajectory(res.active_frame - 1)),
+                ),
+                accessibility::select(
+                    "studio3d-frame-selector",
+                    "Trajectory frame",
+                    (1..=res.frames.len()).collect(),
+                    (res.active_frame + 1).to_string(),
+                    |number| Action::ScrubTrajectory(number - 1),
+                    slider(0.0_f32..=(max_frame as f32), res.active_frame as f32, |v| {
+                        Action::ScrubTrajectory(v.round() as usize)
+                    })
+                    .step(1.0_f32)
+                ),
+                button(
+                    "studio3d-frame-next",
+                    "Next frame",
+                    text("›").size(15).center()
+                )
+                .width(26)
+                .height(24)
+                .padding([1, 0])
+                .style(secondary)
+                .on_press_maybe(
+                    (res.active_frame < max_frame)
+                        .then(|| Action::ScrubTrajectory(res.active_frame + 1)),
+                ),
             ]
             .spacing(4)
             .align_y(Alignment::Center);
 
             let mut action_row = row![
-                text(format!("Frame {} / {}", res.active_frame, max_frame))
-                    .size(11)
-                    .font(Font::MONOSPACE),
+                text(format!(
+                    "Frame {} of {}",
+                    res.active_frame + 1,
+                    res.frames.len()
+                ))
+                .size(11)
+                .font(Font::MONOSPACE),
                 Space::new().width(Length::Fill),
-                button(text("Forces").size(11))
-                    .padding([4, 8])
-                    .style(toggle_button(forces_active))
-                    .on_press_maybe(has_forces.then_some(Action::ToggleForceVectors)),
                 button(
-                    text(if is_applied { "Applied" } else { "Apply" })
-                        .size(11)
-                        .wrapping(text::Wrapping::None),
+                    "studio3d-forces",
+                    "Show force vectors",
+                    text("Forces").size(11)
                 )
-                .padding([4, 10])
-                .style(if is_applied { secondary } else { primary })
-                .on_press_maybe((!is_applied).then_some(Action::ApplyTrajectoryFrame)),
+                .padding([4, 8])
+                .checked(forces_active)
+                .style(toggle_button(forces_active))
+                .on_press_maybe(
+                    (has_forces && !studio.show_working).then_some(Action::ToggleForceVectors)
+                ),
             ]
             .spacing(5)
             .align_y(Alignment::Center);
             let has_frozen = studio.structure.atoms.iter().any(|a| a.frozen);
             if !is_periodic && !has_frozen && res.active_frame > 0 {
                 action_row = action_row.push(studio_hint(
-                    button(text("Align").size(11).wrapping(text::Wrapping::None))
-                        .padding([4, 8])
-                        .style(secondary)
-                        .on_press(Action::AlignFrameToStart),
+                    button(
+                        "studio3d-frame-align",
+                        "Align frame to start",
+                        text("Align").size(11).wrapping(text::Wrapping::None),
+                    )
+                    .padding([4, 8])
+                    .style(secondary)
+                    .on_press(Action::AlignFrameToStart),
                     "Kabsch-align this frame and forces onto starting orientation",
                     tooltip::Position::Top,
                 ));
             }
             if studio.pre_apply_structure.is_some() {
                 action_row = action_row.push(
-                    button(text("Revert").size(11).wrapping(text::Wrapping::None))
-                        .padding([4, 8])
-                        .style(secondary)
-                        .on_press(Action::RevertTrajectory),
+                    button(
+                        "studio3d-frame-revert",
+                        "Revert to original structure",
+                        text("Revert").size(11).wrapping(text::Wrapping::None),
+                    )
+                    .padding([4, 8])
+                    .style(secondary)
+                    .on_press(Action::RevertTrajectory),
                 );
             }
             res_col = res_col.push(action_row);
@@ -709,6 +877,8 @@ pub(super) fn compute_page<'a>(
                     text("Force vectors").size(11).style(muted_text),
                     Space::new().width(Length::Fill),
                     button(
+                        "studio3d-forces",
+                        "Show force vectors",
                         text(if forces_active {
                             "Hide forces"
                         } else {
@@ -717,6 +887,7 @@ pub(super) fn compute_page<'a>(
                         .size(11)
                     )
                     .padding([4, 10])
+                    .checked(forces_active)
                     .style(toggle_button(forces_active))
                     .on_press(Action::ToggleForceVectors),
                 ]
@@ -727,7 +898,10 @@ pub(super) fn compute_page<'a>(
         col = col.push(section_card(studio, "Calculation Results", res_col.into()));
     }
 
-    if cfg.family == BackendFamily::Mlip && !cfg.mlip_model.is_native_mlip() {
+    if cfg.family == BackendFamily::Mlip
+        && !cfg.mlip_model.is_native_mlip()
+        && cfg.mlip_model != MlipModel::LocalDemo
+    {
         let mut proto = column![
             row![
                 text("Worker stdio (reshiki.mlip.v1)")
@@ -738,20 +912,33 @@ pub(super) fn compute_page<'a>(
             ]
             .align_y(Alignment::Center),
             row![
-                text_input("worker command", &cfg.worker_cmd)
-                    .on_input(Action::SetWorkerCmd)
-                    .style(crate::appearance::input_style)
-                    .size(11)
-                    .padding(5)
-                    .width(Length::Fill),
-                button(text("Test").size(11.5))
-                    .padding([5, 9])
-                    .style(secondary)
-                    .on_press(Action::TestMlipWorker),
-                button(text("Copy").size(11.5))
-                    .padding([5, 9])
-                    .style(secondary)
-                    .on_press(Action::CopyWorkerCmd),
+                text_input(
+                    "studio3d-worker-cmd",
+                    "MLIP worker command",
+                    "worker command",
+                    &cfg.worker_cmd
+                )
+                .on_input(Action::SetWorkerCmd)
+                .style(crate::appearance::input_style)
+                .size(11)
+                .padding(5)
+                .width(Length::Fill),
+                button(
+                    "studio3d-worker-test",
+                    "Test worker",
+                    text("Test").size(11.5)
+                )
+                .padding([5, 9])
+                .style(secondary)
+                .on_press(Action::TestMlipWorker),
+                button(
+                    "studio3d-worker-copy",
+                    "Copy worker command",
+                    text("Copy").size(11.5)
+                )
+                .padding([5, 9])
+                .style(secondary)
+                .on_press(Action::CopyWorkerCmd),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -797,6 +984,19 @@ pub(super) fn compute_page<'a>(
     col.into()
 }
 
+fn result_value(id: &str, label: impl Into<String>, value: String) -> Element<'static, Action> {
+    let label = label.into();
+    accessibility::static_text(
+        format!("studio3d-result-{id}"),
+        format!("{label} {value}"),
+        row![
+            text(label).size(11.5).style(muted_text),
+            Space::new().width(Length::Fill),
+            text(value).size(12).font(Font::MONOSPACE),
+        ],
+    )
+}
+
 fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<'a, Action> {
     let playable = result
         .modes
@@ -813,6 +1013,7 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
         let intensity = mode
             .ir_intensity_km_mol
             .map_or_else(|| "—".into(), |v| format!("{v:.1} km/mol"));
+        let name = format!("Mode {} · {frequency} · {intensity}", i + 1);
         let entry = row![
             text((i + 1).to_string())
                 .width(28)
@@ -826,7 +1027,8 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
         ]
         .align_y(Alignment::Center);
         modes = modes.push(
-            button(entry)
+            button(format!("studio3d-mode-{i}"), name, entry)
+                .checked(studio.active_mode == i)
                 .padding([4, 7])
                 .width(Length::Fill)
                 .style(control(studio.active_mode == i))
@@ -836,6 +1038,8 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
     let mut content = column![
         row![
             button(
+                "studio3d-mode-play",
+                "Play vibrational mode",
                 text(if studio.mode_animating {
                     "Pause"
                 } else {
@@ -845,9 +1049,17 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
             )
             .padding([4, 10])
             .style(primary)
+            .checked(studio.mode_animating)
             .on_press_maybe(playable.then_some(Action::ToggleModeAnimation)),
             text("Amplitude").size(11).style(muted_text),
-            slider(0.0..=2.0, studio.mode_amplitude, Action::SetModeAmplitude).step(0.05_f32),
+            accessibility::select(
+                "studio3d-mode-amplitude",
+                "Amplitude in angstroms",
+                (0..=40).map(|i| i as f32 / 20.).collect(),
+                studio.mode_amplitude.to_string(),
+                Action::SetModeAmplitude,
+                slider(0.0..=2.0, studio.mode_amplitude, Action::SetModeAmplitude).step(0.05_f32)
+            ),
             text(format!("{:.2} Å", studio.mode_amplitude)).size(11),
         ]
         .spacing(7)

@@ -3,6 +3,7 @@ mod connectivity;
 mod constraints;
 mod fragments;
 mod periodic_frames;
+mod trajectory;
 mod transfer;
 
 use super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
@@ -718,7 +719,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         reshiki::canvas_theme::CanvasTheme::Light,
         reshiki::canvas_theme::ColorTheme::default(),
         384.,
-        false,
+        None,
         &mlip,
     );
 }
@@ -837,7 +838,7 @@ fn overlapping_save_clears_other_tabs_pending_close() {
     app.file_io.saving = true;
     app.file_io.saving_tab = Some(tab_a);
     app.pending = Some(crate::app::Pending::CloseTab(tab_b));
-    let _ = app.save_studio3d_document(false);
+    let _ = app.save_studio3d_document(false, None);
     assert!(
         app.pending.is_none(),
         "overlapping save from another tab must clear pending close"
@@ -1313,7 +1314,7 @@ fn move_click_without_drag_refreshes_the_selected_atom_fields() {
         super::Tool::Move,
         &[
             super::ViewportEvent::BeginAtomDrag { index: 1 },
-            super::ViewportEvent::EndAtomDrag,
+            super::ViewportEvent::EndAtomDrag(None),
         ],
     );
 }
@@ -1929,7 +1930,7 @@ fn check_water_frequencies(mut cfg: ComputeConfig) {
     for frozen in [true, false] {
         water.atoms[0].frozen = frozen;
         water.atoms[1].frozen = frozen;
-        let result = run_native_worker(&exe, &water, &cfg, &Default::default()).unwrap();
+        let result = run_native_worker(&exe, &water, &cfg, &Default::default(), |_| {}).unwrap();
         assert!(
             result.converged,
             "{} (frozen = {frozen})",
@@ -2512,7 +2513,7 @@ fn native_cell_opt_and_md_availability_gate_correctly() {
     assert!(cfg.unavailability_reason(false, false).is_some());
     // A desktop build without MLIP cannot use even an installed checkpoint.
     let expected = if !reshiki_xtb_worker::MLIP_INCLUDED {
-        Some("Native MLIP engine requires a desktop build with --features xtb.")
+        Some("Native MLIP engine requires a desktop build with --features mlip or xtb.")
     } else if cfg.mlip_model.installed_checkpoint().is_none() {
         Some("Model weights required.")
     } else {
@@ -2672,6 +2673,8 @@ fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
             pressure: None,
             stress_max_gpa: None,
             temperature_k: None,
+            target_temperature_k: None,
+            md_step: None,
             time_fs: None,
             scan_value: None,
             scan_unit: None,
@@ -2809,4 +2812,221 @@ fn closing_studio_cancels_clean_and_compute_workers() {
     assert!(clean.flag.load(Ordering::Relaxed));
     #[cfg(not(target_arch = "wasm32"))]
     assert!(compute.xtb.is_cancelled() && clean.xtb.is_cancelled());
+}
+
+#[test]
+fn polymer_starters_load_the_periodic_cli_inputs_without_extra_preview_copies() {
+    for (preset, counts) in [
+        (Preset::Polyethylene, [32, 64, 0]),
+        (Preset::IsotacticPp, [36, 72, 0]),
+        (Preset::Pet, [40, 32, 16]),
+    ] {
+        let s = Structure::preset(preset);
+        assert!(preset.is_periodic() && s.cell.is_some());
+        assert_eq!(preset.preview_repeat(), [1; 3]);
+        assert_eq!(s.atoms.len(), counts.iter().sum::<usize>());
+        assert_eq!(
+            ["C", "H", "O"].map(|symbol| s.atoms.iter().filter(|a| a.element == symbol).count()),
+            counts
+        );
+        assert!(!s.bonds.is_empty());
+    }
+}
+
+#[test]
+fn md_preserves_requested_steps_and_bounds_saved_frames() {
+    let mut cfg = ComputeConfig {
+        task: ComputeTask::MolecularDynamics,
+        mlip_model: super::compute::MlipModel::OrbV3Omat,
+        ..Default::default()
+    };
+    assert_eq!(cfg.max_steps(), 1000);
+    assert_eq!(cfg.md_save_every(12), 2);
+    for steps in [1, 300, 301, 999, 1000, 10_001, 1_000_000] {
+        cfg.set_step_count(steps.to_string());
+        for n in [1, 12, 6000, reshiki::qcdata::MAX_FRAME_ATOMS] {
+            let stride = cfg.md_save_every(n);
+            let count = 1 + cfg.max_steps().div_ceil(stride);
+            assert!(count <= reshiki::qcdata::MAX_FRAMES);
+            assert!(count * n <= reshiki::qcdata::MAX_TRAJECTORY_ATOMS);
+            assert_eq!(cfg.max_steps(), steps);
+        }
+    }
+    cfg.task = ComputeTask::GeometryOpt;
+    assert_eq!(cfg.max_steps(), 40);
+    cfg.set_step_count("85".into());
+    cfg.task = ComputeTask::MolecularDynamics;
+    assert_eq!(cfg.max_steps(), 1_000_000);
+    cfg.task = ComputeTask::CellOpt;
+    assert_eq!(cfg.max_steps(), 85);
+}
+
+#[test]
+fn md_live_preview_is_read_only_and_rejects_late_progress() {
+    use super::{Action, InspectorPage, jobs::MdProgress};
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Compute));
+    let id = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.compute.task = ComputeTask::MolecularDynamics;
+    studio.compute_job.start();
+    studio.compute_source_state_id = Some(studio.geometry_state_id);
+    let original = studio.structure.atoms[0].xyz;
+    let mut coords: Vec<_> = studio.structure.atoms.iter().map(|a| a.xyz).collect();
+    coords[0][0] += 0.1;
+    let moved = coords[0];
+    let progress = Action::MdProgress(
+        id,
+        studio.compute_job.id,
+        MdProgress {
+            step: 40,
+            steps: 1000,
+            seconds: 1.,
+            temperature_k: 299.,
+            time_fs: 1.,
+            coords: coords.into(),
+        },
+    );
+    let _ = app.studio3d_action(progress.clone());
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(studio.displayed_structure().atoms[0].xyz, moved);
+    assert!(studio.block_preview_edit());
+    assert_eq!(studio.structure.atoms[0].xyz, original);
+    assert!(studio.preview_structure.get().is_none());
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Build));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.atom_coord_inputs[0] = "12.".into();
+    let revision = studio.compute_result_rev;
+    let _ = app.studio3d_action(progress.clone());
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(studio.compute_result_rev, revision);
+    assert_eq!(studio.atom_coord_inputs[0], "12.");
+    assert_eq!(studio.displayed_structure().atoms[0].xyz, original);
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Compute));
+    let _ = app.studio3d_action(Action::CancelCompute);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(studio.status, "MD canceled");
+    assert_eq!(studio.displayed_structure().atoms[0].xyz, original);
+    studio.compute_job.start();
+    studio.compute_source_state_id = Some(studio.geometry_state_id);
+    let _ = app.studio3d_action(progress);
+    assert!(app.tab.studio3d.as_ref().unwrap().md_progress.is_none());
+}
+
+#[cfg(all(any(feature = "xtb", feature = "mlip"), not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires RESHIKI_XTB_EXECUTABLE and installed OrbMol-v2 compact and Orb-v3 OMat"]
+fn native_md_runs_molecules_and_crystals_with_live_progress() {
+    use super::compute::{BackendFamily, MlipModel, run_native_worker};
+    let exe = std::path::PathBuf::from(std::env::var_os("RESHIKI_XTB_EXECUTABLE").unwrap());
+    for (preset, model, steps) in [
+        (Preset::Ethanol, MlipModel::OrbMolV2Fp16, 1_001),
+        (Preset::Silicon, MlipModel::OrbV3Omat, 100),
+    ] {
+        let structure = Structure::preset(preset);
+        let cfg = ComputeConfig {
+            family: BackendFamily::Mlip,
+            task: ComputeTask::MolecularDynamics,
+            mlip_model: model,
+            md_steps_input: Some(steps.to_string()),
+            threads: 4,
+            ..Default::default()
+        };
+        let stride = cfg.md_save_every(structure.atoms.len());
+        let mut progress = Vec::new();
+        let result = run_native_worker(&exe, &structure, &cfg, &Default::default(), |p| {
+            assert_eq!(p.coords.len(), structure.atoms.len());
+            assert!(p.temperature_k.is_finite());
+            progress.push(p.step);
+        })
+        .unwrap();
+        assert_eq!(progress[0], 0);
+        assert_eq!(progress.last(), Some(&steps));
+        assert!(progress.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(result.frames.len(), 1 + steps.div_ceil(stride));
+        for (i, frame) in result.frames.iter().enumerate() {
+            assert_eq!(frame.time_fs, Some((i * stride).min(steps) as f64));
+            assert_eq!(frame.pressure.is_some(), structure.cell.is_some());
+            assert!(frame.energy_ev.unwrap().is_finite());
+            assert!(frame.coords.iter().flatten().all(|v| v.is_finite()));
+        }
+        eprintln!(
+            "{preset:?}: {} · {} frames",
+            result.executed_backend,
+            result.frames.len()
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn periodic_polymer_md_uses_the_native_integrator_in_studio() {
+    use super::compute::{BackendFamily, run_native_xtb_or_mlip};
+    use reshiki_xtb_worker::client::Cancel;
+    for preset in [Preset::Polyethylene, Preset::IsotacticPp, Preset::Pet] {
+        let mut structure = Structure::preset(preset);
+        structure.atoms[0].frozen = true;
+        let mut cfg = ComputeConfig {
+            family: BackendFamily::ForceField,
+            task: ComputeTask::MolecularDynamics,
+            md_schedule_input: "0:300,2:500,4:300".into(),
+            md_timestep_input: "0.5".into(),
+            ..Default::default()
+        };
+        assert_eq!(cfg.unavailability_for_structure(&structure, false), None);
+        assert!(cfg.native_engine_ready(true) && !cfg.worker_is_available());
+        let mut progress = Vec::new();
+        let report = run_native_xtb_or_mlip(&structure, &cfg, &Cancel::default(), |p| {
+            progress.push(p.step)
+        })
+        .unwrap();
+        assert!(report.executed_backend.contains("Polymer FF"));
+        assert_eq!(progress.first(), Some(&0));
+        assert_eq!(progress.last(), Some(&4));
+        let last = report.frames.last().unwrap();
+        assert_eq!(last.md_step, Some(4));
+        assert_eq!(last.target_temperature_k, Some(300.));
+        assert_eq!(last.time_fs, Some(2.));
+        assert_eq!(last.coords[0], structure.atoms[0].xyz);
+        assert!(last.pressure.is_some());
+        cfg.task = ComputeTask::SinglePoint;
+        let single = run_native_xtb_or_mlip(&structure, &cfg, &Cancel::default(), |_| {}).unwrap();
+        assert_eq!(single.frames[0].energy_ev, report.frames[0].energy_ev);
+        cfg.task = ComputeTask::GeometryOpt;
+        assert!(
+            cfg.unavailability_for_structure(&structure, false)
+                .is_some()
+        );
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn periodic_mace_metal_cannot_fall_back_to_preview_or_external_worker() {
+    use super::compute::{BackendFamily, Device, MlipModel};
+    let mut cfg = ComputeConfig {
+        family: BackendFamily::Mlip,
+        mlip_model: MlipModel::MaceMetal,
+        task: ComputeTask::MolecularDynamics,
+        device: Device::Cpu,
+        ..Default::default()
+    };
+    assert!(MlipModel::options_for(true).contains(&MlipModel::MaceMetal));
+    assert!(!MlipModel::options_for(false).contains(&MlipModel::MaceMetal));
+    assert!(cfg.native_engine_ready(true) && !cfg.worker_is_available());
+    assert!(
+        cfg.unavailability_reason(true, false)
+            .unwrap()
+            .contains("Metal")
+    );
+    assert!(cfg.unavailability_reason(true, true).is_some());
+    cfg.device = Device::Metal;
+    cfg.task = ComputeTask::GeometryOpt;
+    assert!(
+        cfg.unavailability_reason(true, false)
+            .unwrap()
+            .contains("Single")
+    );
 }

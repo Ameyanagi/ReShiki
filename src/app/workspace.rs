@@ -774,8 +774,21 @@ impl App {
         // The browser build updates with its page and has no local assistant.
         let browser = cfg!(target_arch = "wasm32");
         let drawing = !self.active_is_studio3d();
+        let focus = self.drawing_focus();
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
+        let search_label = if drawing {
+            "Search commands, structures and names"
+        } else {
+            "Search 3D Studio commands"
+        };
+        let studio_choices =
+            drawing && (!self.tab.selected.is_empty() || self.selected_model_view().is_some());
+        let studio_label = if studio_choices {
+            "Edit selection in 3D or open a new blank Studio"
+        } else {
+            "New blank Studio"
+        };
         let bar = row![
             hover_hint(
                 reshiki::accessibility::button(
@@ -812,13 +825,27 @@ impl App {
             ),
             icon_button(
                 Icon::Save,
-                keyed("Save", &Message::Save),
+                keyed(
+                    if drawing {
+                        "Save"
+                    } else {
+                        "Save structure and input setup"
+                    },
+                    &Message::Save
+                ),
                 Some(Message::Save),
                 false
             ),
             icon_button(
                 Icon::SaveAs,
-                keyed(super::files::SAVE_AS, &Message::SaveAs),
+                keyed(
+                    if drawing {
+                        super::files::SAVE_AS
+                    } else {
+                        "Save structure and input setup as…"
+                    },
+                    &Message::SaveAs
+                ),
                 Some(Message::SaveAs),
                 false
             ),
@@ -854,7 +881,7 @@ impl App {
             hover_hint(
                 reshiki::accessibility::button(
                     "header-search",
-                    format!("Search commands, structures and names; {search_keys}"),
+                    format!("{search_label}; {search_keys}"),
                     canvas(Glyph(Icon::Search, true)).width(24).height(24),
                 )
                 .width(36)
@@ -862,30 +889,53 @@ impl App {
                 .padding(6)
                 .style(control(self.commands.open))
                 .on_press(search.clone()),
-                keyed("Search commands, structures and names", &search),
+                keyed(search_label, &search),
                 tooltip::Position::Bottom,
             ),
             drawing.then(|| self.check_button()),
             drawing.then(|| self.cleanup_button()),
-            hover_hint(
-                reshiki::accessibility::button(
-                    "header-studio-3d",
-                    "New 3D Studio tab",
-                    canvas(super::studio3d::icons::StudioGlyph {
-                        icon: super::studio3d::icons::StudioIcon::Cube3d,
-                        active: self.active_is_studio3d(),
-                    })
-                    .width(22)
-                    .height(22),
+            if focus {
+                hover_hint(
+                    reshiki::accessibility::button(
+                        "header-full-workspace",
+                        "Leave 2D drawing mode and show all tools",
+                        text("2D").size(13).center(),
+                    )
+                    .width(36)
+                    .height(36)
+                    .padding(0)
+                    .style(control(true))
+                    .on_press(Message::Settings(
+                        super::settings_page::Action::DrawingFocus(false),
+                    )),
+                    "2D drawing mode · Show all tools",
+                    tooltip::Position::Bottom,
                 )
-                .width(36)
-                .height(36)
-                .padding(7)
-                .style(control(self.active_is_studio3d()))
-                .on_press(Message::Studio3d(super::studio3d::Action::OpenNewTab)),
-                "New 3D Studio tab (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
-                tooltip::Position::Bottom,
-            ),
+            } else {
+                hover_hint(
+                    reshiki::accessibility::button(
+                        "header-studio-3d",
+                        studio_label,
+                        canvas(super::studio3d::icons::StudioGlyph {
+                            icon: super::studio3d::icons::StudioIcon::Cube3d,
+                            active: self.active_is_studio3d(),
+                        })
+                        .width(22)
+                        .height(22),
+                    )
+                    .width(36)
+                    .height(36)
+                    .padding(7)
+                    .style(control(self.active_is_studio3d()))
+                    .on_press(if studio_choices {
+                        Message::Commands(super::command_palette::Action::StudioChoices)
+                    } else {
+                        Message::Studio3d(super::studio3d::Action::OpenNewTab)
+                    }),
+                    studio_label,
+                    tooltip::Position::Bottom,
+                )
+            },
             divider(),
             (drawing && !browser).then(|| icon_button(
                 Icon::Assistant(self.assistant.busy),
@@ -1007,10 +1057,13 @@ impl App {
             (Tool::Icons, "Icons"),
         ];
         let mut grid = column![].spacing(TOOL_GAP);
-        for pair in tools.chunks(2) {
-            let mut line = row![].spacing(4);
-            for (tool, hint) in pair {
-                line = line.push(self.tool_palette_button(*tool, hint));
+        let mut tools = tools
+            .into_iter()
+            .filter(|(tool, _)| *tool != Tool::Tilt || self.show_tilt());
+        while let Some((tool, hint)) = tools.next() {
+            let mut line = row![self.tool_palette_button(tool, hint)].spacing(4);
+            if let Some((tool, hint)) = tools.next() {
+                line = line.push(self.tool_palette_button(tool, hint));
             }
             grid = grid.push(line);
         }
@@ -1313,7 +1366,7 @@ impl App {
     /// Context row commands, most important first: a short row folds them
     /// into ⋯ from the end. Selection commands come before global ones.
     pub(super) fn context_commands(&self) -> Vec<RowCommand> {
-        let xtb = super::xtb::available();
+        let xtb = !self.drawing_focus() && super::xtb::available();
         let keyboard = self.keyboard_drawing_active();
         let mut commands = if keyboard {
             self.keyboard_drawing_commands()
@@ -1413,16 +1466,19 @@ impl App {
                 enabled: !self.tab.busy,
             });
         }
+        if self.drawing_focus() {
+            return commands;
+        }
         commands.push(RowCommand {
             label: if xtb {
                 "3D model ▾"
             } else {
-                "3D optimize…"
+                "Optimize 3D projection…"
             },
             menu: if xtb {
                 "3D model menu"
             } else {
-                "3D optimize…"
+                "Optimize 3D projection…"
             },
             message: if xtb {
                 Message::ContextMenu(super::context_menu::Action::Open(
@@ -2442,16 +2498,26 @@ impl App {
         }
         let selected_tab = (!super::inspector_pages::is_page(self.inspector_tab))
             .then(|| self.inspector_parent_tab());
-        let tabs = inspector_tabs(INSPECTOR_TABS.map(|(label, tab)| {
-            let selected = selected_tab == Some(tab)
-                || (tab == InspectorTab::Templates && selected_tab == Some(InspectorTab::Import));
-            (
-                format!("inspector-tab-{tab:?}"),
-                label,
-                selected,
-                Message::Inspector(tab),
-            )
-        }));
+        let tabs = inspector_tabs(
+            INSPECTOR_TABS
+                .into_iter()
+                .filter(|&(_, tab)| {
+                    tab != InspectorTab::Predict
+                        || selected_tab == Some(tab)
+                        || self.show_predict_tab()
+                })
+                .map(|(label, tab)| {
+                    let selected = selected_tab == Some(tab)
+                        || (tab == InspectorTab::Templates
+                            && selected_tab == Some(InspectorTab::Import));
+                    (
+                        format!("inspector-tab-{tab:?}"),
+                        label,
+                        selected,
+                        Message::Inspector(tab),
+                    )
+                }),
+        );
         // A GitHub drawing's History: a clock just after the track, next in
         // focus order.
         #[cfg(not(target_arch = "wasm32"))]

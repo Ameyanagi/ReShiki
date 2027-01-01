@@ -175,7 +175,7 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
     let model = if super::super::xtb::available() {
         "3D model ▾"
     } else {
-        "3D optimize…"
+        "Optimize 3D projection…"
     };
     let labels: Vec<_> = app.context_commands().iter().map(|c| c.label).collect();
     assert_eq!(labels, [model]);

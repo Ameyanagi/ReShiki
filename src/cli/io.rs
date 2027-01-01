@@ -64,6 +64,15 @@ pub(crate) fn text(format: &str, bytes: Vec<u8>) -> Result<String, String> {
 /// `path` is either untouched or complete. Without `force` an existing
 /// `path` is kept and is an error; with it, the file replaces `path`.
 pub(crate) fn write_output(path: &Path, bytes: &[u8], force: bool) -> Result<(), String> {
+    write_output_with(path, force, |file| file.write_all(bytes))
+}
+
+/// Stream large outputs without also holding the complete encoded file in memory.
+pub(super) fn write_output_with<T>(
+    path: &Path,
+    force: bool,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<T>,
+) -> Result<T, String> {
     let failed = |error: io::Error| format!("cannot write {}: {error}", path.display());
     let parent = path
         .parent()
@@ -72,7 +81,10 @@ pub(crate) fn write_output(path: &Path, bytes: &[u8], force: bool) -> Result<(),
     // 0666 less the umask, the mode `File::create` gives a new file, so the
     // published output gets the user's usual mode.
     let mut file = crate::storage::temporary_in(parent, 0o666).map_err(failed)?;
-    file.write_all(bytes).map_err(failed)?;
+    let mut buffered = io::BufWriter::new(&mut file);
+    let result = write(&mut buffered).map_err(failed)?;
+    buffered.flush().map_err(failed)?;
+    drop(buffered);
     file.as_file().sync_all().map_err(failed)?;
     let persisted = if force {
         file.persist(path)
@@ -81,7 +93,7 @@ pub(crate) fn write_output(path: &Path, bytes: &[u8], force: bool) -> Result<(),
     };
     // A failed persist drops the temporary file, which deletes it.
     match persisted {
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(result),
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
             "{} exists; pass --force to replace",
             path.display()

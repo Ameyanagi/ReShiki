@@ -155,7 +155,10 @@ async fn checked_with_notice(
     doc.validate()?;
     // Tracked drawing anchors and semantic attachments can be rendered without
     // assigning a molecular identity to their contacts or ALL/ANY target sets.
-    if doc.atoms.is_empty() || doc.atoms.iter().any(|atom| !atom.centroid.is_empty()) {
+    if doc.atoms.is_empty()
+        || doc.has_smarts()
+        || doc.atoms.iter().any(|atom| !atom.centroid.is_empty())
+    {
         return Ok((doc, None));
     }
     let response = engine

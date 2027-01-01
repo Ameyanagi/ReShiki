@@ -13,6 +13,18 @@ impl Structure {
             Preset::TiO2Rutile => preset_tio2(),
             Preset::CsPbI3Perovskite => preset_perovskite(),
             Preset::Pt111Slab => preset_pt111_slab(),
+            Preset::Polyethylene => polymer(
+                preset,
+                include_str!("../../../../assets/examples/polymers/pe.extxyz"),
+            ),
+            Preset::IsotacticPp => polymer(
+                preset,
+                include_str!("../../../../assets/examples/polymers/ipp.extxyz"),
+            ),
+            Preset::Pet => polymer(
+                preset,
+                include_str!("../../../../assets/examples/polymers/pet.extxyz"),
+            ),
         };
         if s.bonds.is_empty() {
             s.detect_bonds();
@@ -21,6 +33,22 @@ impl Structure {
         }
         s
     }
+}
+
+// Share the exact periodic inputs and atom order with the CLI tutorial.
+fn polymer(preset: Preset, source: &str) -> Structure {
+    let input = reshiki::crystal::read_xyz_frame(source).expect("valid built-in polymer");
+    let frame = &input.frames[0];
+    let mut structure = Structure::empty();
+    structure.name = preset.label().to_owned();
+    structure.cell = frame.lattice.map(|vectors| Lattice { vectors });
+    structure.atoms = input
+        .nuclei
+        .iter()
+        .zip(&frame.positions)
+        .map(|(&(z, _), &xyz)| atom(reshiki::chemistry::ELEMENTS[usize::from(z)].symbol, xyz))
+        .collect();
+    structure
 }
 
 fn preset_benzene() -> Structure {

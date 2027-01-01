@@ -24,7 +24,7 @@ pub mod weights;
 #[cfg(all(feature = "engine", feature = "wgpu"))]
 pub mod wgpu_backend;
 
-pub use catalog::{CATALOG, CatalogEntry, file_sha256, find_catalog, models_dir};
+pub use catalog::{CATALOG, CatalogEntry, file_sha256, find_catalog, mace_model_dir, models_dir};
 pub use gemm::{Backend, ComputeDevice, HardwareInfo, detect_hardware};
 #[cfg(feature = "engine")]
 pub use model::{
