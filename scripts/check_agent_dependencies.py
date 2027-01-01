@@ -16,7 +16,8 @@ The xTB audit rejects copyleft licenses and the axtb fork in default production
 graphs for release targets and WebAssembly. It requires exactly the pinned LGPL
 fork crates as the copyleft packages in every native and browser xTB build. All other
 xTB dependencies face the existing license check. The lock, worker revision,
-source notice and upstream license files must agree.
+source notice and upstream license files must agree. The two MACE Metal git
+dependencies must match the revisions reviewed for their notice supplements.
 """
 
 import argparse
@@ -397,6 +398,33 @@ def kde_protocol_problems(root, locked_packages):
     )
 
 
+def mace_pin_problems(root, locked_packages):
+    """Both git packages can change source without changing their crate version."""
+    pins = [p for p in locked_packages if p["name"] in {"llmlip", "e3nn-core"}]
+    if not pins:
+        return []
+    manifest = json.loads((root / "licenses/rust/manifest.json").read_text(encoding="utf-8"))
+    notice = (root / "native/mace/NOTICES.txt").read_text(encoding="utf-8")
+    problems = []
+    for name in ("llmlip", "e3nn-core"):
+        matches = [p for p in pins if p["name"] == name]
+        if len(matches) != 1:
+            problems.append(f"Cargo.lock must pin exactly one {name} for MACE Metal")
+            continue
+        package = matches[0]
+        key = f"{name}@{package['version']}"
+        review = manifest.get(key)
+        if not review:
+            problems.append(f"{key} needs a reviewed license supplement")
+            continue
+        url, rev = review["repository"], review["revision"]
+        if package.get("source") != f"git+{url}?rev={rev}#{rev}":
+            problems.append(f"Cargo.lock {key} must match the reviewed source {url} at {rev}")
+        if f"revision {rev}\n{url}\n" not in notice:
+            problems.append(f"native/mace/NOTICES.txt must identify {url} at {rev}")
+    return problems
+
+
 def license_problems(metadata, known, locked_packages):
     problems = []
     for package in metadata["packages"]:
@@ -436,6 +464,7 @@ def verify(root=ROOT, metadata=None):
     locked_packages = lock.get("package", [])
     problems += license_problems(metadata, known, locked_packages)
     problems += kde_protocol_problems(root, locked_packages)
+    problems += mace_pin_problems(root, locked_packages)
 
     revision = axtb_revision(root)
     for target in (*RELEASE_TARGETS, "wasm32-unknown-unknown"):

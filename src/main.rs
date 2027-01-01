@@ -83,7 +83,28 @@ fn main() -> iced::Result {
     }
     // Headless modes enter before Office registration, graphics, Apple events
     // and the std::env::args() checks below.
-    match launch::mode(std::env::args_os().skip(1)) {
+    let mode = launch::mode(std::env::args_os().skip(1));
+    #[cfg(all(
+        target_os = "macos",
+        target_arch = "aarch64",
+        any(feature = "mlip", feature = "xtb")
+    ))]
+    {
+        let needs_mace = match &mode {
+            launch::Launch::Gui => reshiki_mlip::mace_model_dir()
+                .is_some_and(|dir| dir.join("manifest.toml").is_file()),
+            launch::Launch::Cli(args) => {
+                args.first().is_some_and(|cmd| cmd == "simulate")
+                    && args.iter().any(|arg| arg == "mace-mp-0b3")
+            }
+            launch::Launch::Mcp(_) => false,
+        };
+        if needs_mace && let Err(error) = reshiki_xtb_jobs::periodic::prepare_mace_metal() {
+            eprintln!("reshiki: cannot initialize MACE Metal: {error}");
+            std::process::exit(1);
+        }
+    }
+    match mode {
         launch::Launch::Gui => {}
         launch::Launch::Mcp(args) => launch::mcp(args),
         launch::Launch::Cli(args) => launch::cli(args),

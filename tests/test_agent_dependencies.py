@@ -25,6 +25,7 @@ from check_agent_dependencies import (
     kde_protocol_problems,
     layout,
     license_allowed,
+    mace_pin_problems,
     reviewed_archive,
     verify,
 )
@@ -390,6 +391,21 @@ class AgentDependencyTests(unittest.TestCase):
             self.assertEqual(record[field], value)
         self.assertEqual(record["selected_license"], "MIT")
         self.assertEqual(set(record["upstream_texts"]), {"LICENSE-MIT", "UNLICENSE", "COPYING"})
+
+    def test_mace_git_sources_match_their_reviewed_notices(self):
+        lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+        pins = [p for p in lock if p["name"] in {"llmlip", "e3nn-core"}]
+        self.assertEqual(len(pins), 2)
+        self.assertEqual(mace_pin_problems(ROOT, pins), [])
+        for package, other in (pins, reversed(pins)):
+            with self.subTest(package=package["name"]):
+                self.assertTrue(mace_pin_problems(ROOT, [other]))
+                for change in (
+                    {"source": None},
+                    {"source": package["source"] + "0"},
+                    {"version": "9"},
+                ):
+                    self.assertTrue(mace_pin_problems(ROOT, [other, {**package, **change}]))
 
     def test_kde_protocol_crates_stay_on_the_reviewed_archives(self):
         lock = tomllib.loads((ROOT / "Cargo.lock").read_text(encoding="utf-8"))["package"]

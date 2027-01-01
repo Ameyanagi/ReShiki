@@ -29,7 +29,7 @@ ReShiki verifies the download against the catalog’s SHA-256 checksum and stars
 
 ## Run periodic dynamics in 3D Studio
 
-Open a periodic starter structure and choose **Compute → MD**. For an Apple Silicon Mac, [install MACE-MP-0b3 medium](/developer/mace-metal/), then select **ML Potential → MACE-MP-0b3 (native Metal)**. Use **Auto** or **Metal**. This engine supports single points and fixed-cell MD.
+Open a periodic starter structure and choose **Compute → MD**. On Apple Silicon, ReShiki includes the Metal engine. [Install the MACE-MP-0b3 Medium weights](/developer/mace-metal/), then select **ML Potential → MACE-MP-0b3 (native Metal)**. Use **Auto** or **Metal**. This engine supports single points and fixed-cell MD.
 
 For a quick trial with explicit hydrogens, open PE, isotactic PP or PET and select **Force Field → MD → Heat & cool**. The experimental [Polymer FF](/developer/polymer-force-field/) runs on the CPU without model weights. Check the 0.5 fs step and 1.2 ps duration, run the cycle and compare the trajectory at the hot and cold stages. A short cycle cannot establish a melting point.
 

@@ -114,7 +114,11 @@ impl MlipModel {
     pub(super) const PERIODIC: &'static [Self] = &[
         Self::OrbV3Omat,
         Self::UmaS1p1,
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(all(
+            target_os = "macos",
+            target_arch = "aarch64",
+            any(feature = "mlip", feature = "xtb")
+        ))]
         Self::MaceMetal,
         Self::MaceMp0b3,
         Self::SevenNetOmpa,
@@ -194,6 +198,9 @@ impl MlipModel {
             if !periodic || !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
                 return Some("MACE Metal requires a periodic cell on Apple silicon.");
             }
+            if !cfg!(any(feature = "mlip", feature = "xtb")) {
+                return Some("MACE Metal requires a build with mlip or xtb enabled.");
+            }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if !reshiki_mlip::mace_model_dir()
@@ -201,19 +208,6 @@ impl MlipModel {
                 {
                     return Some(
                         "Install the converted MACE-MP-0b3 medium weights. See the MACE Metal setup guide.",
-                    );
-                }
-                if !std::env::var_os("RESHIKI_MACE_BIN")
-                    .map(std::path::PathBuf::from)
-                    .or_else(|| {
-                        std::env::current_exe()
-                            .ok()
-                            .map(|p| p.with_file_name("reshiki-mace"))
-                    })
-                    .is_some_and(|p| p.is_file())
-                {
-                    return Some(
-                        "Install reshiki-mace alongside ReShiki. See the MACE Metal setup guide.",
                     );
                 }
             }
@@ -2065,7 +2059,7 @@ pub(super) fn run_native_worker(
 
     if let Some((model, cell)) = fixed_cell {
         let point = model
-            .single_point(exe, &job, cell, cancel)
+            .single_point(&job, cell, cancel)
             .map_err(|e| e.to_string())?;
         let forces = point.forces_ev_per_ang;
         let frame = TrajectoryFrame {

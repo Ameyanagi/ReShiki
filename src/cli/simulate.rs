@@ -405,9 +405,7 @@ pub(super) fn run(
             }
         }
         (_, Some((model, lattice))) => {
-            let point = model
-                .single_point(&exe, &job, lattice, &cancel)
-                .map_err(failed)?;
+            let point = model.single_point(&job, lattice, &cancel).map_err(failed)?;
             let forces = if command.task == SimTask::Gradient {
                 let scale = -ANGSTROM_PER_BOHR / HARTREE_TO_EV;
                 let gradient: Vec<_> = point

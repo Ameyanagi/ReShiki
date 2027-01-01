@@ -1,7 +1,7 @@
 //! Fixed-cell evaluators shared by single points and the MD integrator.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
 use super::mace;
-use super::{Cancel, Engine, Failure, Job, Mat3, Path, Point, canceled, polymer, volume};
+use super::{Cancel, Engine, Failure, Job, Mat3, Point, canceled, polymer, volume};
 
 #[derive(Debug, Clone)]
 pub enum FixedModel {
@@ -11,8 +11,8 @@ pub enum FixedModel {
 
 pub(super) enum Evaluator {
     Polymer(Box<polymer::Polymer>),
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    MaceMetal(mace::Mace),
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
+    MaceMetal(Box<mace::Mace>),
 }
 
 impl FixedModel {
@@ -42,20 +42,13 @@ impl FixedModel {
         }
     }
 
-    pub fn single_point(
-        &self,
-        executable: &Path,
-        job: &Job,
-        cell: Mat3,
-        cancel: &Cancel,
-    ) -> Result<Point, Failure> {
-        self.open(executable, job, cell, cancel)?
+    pub fn single_point(&self, job: &Job, cell: Mat3, cancel: &Cancel) -> Result<Point, Failure> {
+        self.open(job, cell, cancel)?
             .evaluate(&job.positions, cancel)
     }
 
     pub(super) fn open(
         &self,
-        _executable: &Path,
         job: &Job,
         cell: Mat3,
         cancel: &Cancel,
@@ -86,17 +79,16 @@ impl FixedModel {
                 &job.positions,
                 cell,
             )?))),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            Self::MaceMetal(dir) => Ok(Evaluator::MaceMetal(mace::Mace::new(
-                _executable,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
+            Self::MaceMetal(dir) => Ok(Evaluator::MaceMetal(Box::new(mace::Mace::new(
                 dir,
                 &job.numbers,
                 cell,
                 cancel,
-            )?)),
-            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            )?))),
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal")))]
             Self::MaceMetal(_) => Err(Failure::Other(
-                "MACE Metal requires an Apple Silicon Mac.".into(),
+                "MACE Metal requires an Apple Silicon build with mlip or xtb enabled.".into(),
             )),
         }
     }
@@ -110,7 +102,7 @@ impl Evaluator {
     ) -> Result<Point, Failure> {
         match self {
             Self::Polymer(model) => model.evaluate(positions),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
             Self::MaceMetal(model) => model.evaluate(positions, _cancel),
         }
     }

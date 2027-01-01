@@ -7,6 +7,7 @@ publish = false
 
 [features]
 test-fixtures = []
+mace-metal = ["dep:llmlip", "dep:rayon", "dep:sha2"]
 browser-engine = ["reshiki-xtb-worker/engine"]
 
 [dependencies]
@@ -21,6 +22,11 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 glam = "0.25"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+llmlip = { git = "https://github.com/mizukami-group/llmlip.rs", rev = "1929f8ab256257331092467f6bf90ebf1e22ba75", optional = true, default-features = false, features = ["parallel-blas", "apple-metal"] }
+rayon = { version = "1", optional = true }
+sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 miniz_oxide = "0.8"

@@ -428,8 +428,9 @@ fn hessian(&mut self, positions: &[f64], out: &mut [f64]) -> Option<Result<(), E
 | Requests per session        | no fixed count; CPU-time limit              |
 
 The worker advertises the shared scientific frame size for energy, gradients,
-optimization, molecular dynamics and conformer jobs. Both xTB and ML potentials
-use this path. Clients also honor a smaller limit advertised by an older worker.
+optimization, molecular dynamics and conformer jobs. xTB and Orb models
+use this path. [Native MACE Metal](mace-metal.md) runs in the ReShiki process.
+Clients also honor a smaller limit advertised by an older worker.
 The frame size is a data limit. Actual capacity depends on the model, available
 memory, worker budgets, timeout and requested outputs.
 

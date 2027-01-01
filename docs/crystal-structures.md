@@ -1131,8 +1131,8 @@ separate choices for molecules and periodic cells in each tab.
   molecules, and is opt-in under **Compute → xTB** (GFN2-xTB remains the
   default). Studio uses the electron count of the current structure to check
   multiplicity requirements.
-- **MACE-MP-0b3 (native Metal)** runs on Apple Silicon with a
-  [separate installation](mace-metal.md). It supports single points and
+- **MACE-MP-0b3 (native Metal)** runs on Apple Silicon.
+  [Install the converted weights](mace-metal.md) for single points and
   fixed-cell molecular dynamics.
 - **UMA-S-1p1**, the external **MACE-MP-0b3** option and **SevenNet-MF** need a separate
   worker that supports the `reshiki.mlip.v1` protocol and the selected
@@ -1183,7 +1183,7 @@ For a polymer example, open **Starter structure** and choose **PE · Polyethylen
 the following engines.
 
 - **Force Field** on a periodic structure uses [Polymer FF](polymer-force-field.md), an experimental CPU model with fixed connectivity and explicit hydrogen atoms.
-- **ML Potential → MACE-MP-0b3 (native Metal)** uses the [separate Apple Silicon installation](mace-metal.md). The external worker entry remains available.
+- **ML Potential → MACE-MP-0b3 (native Metal)** uses the [converted weights](mace-metal.md) on Apple Silicon. The external worker entry remains available.
 - **ML Potential → Orb-v3 OMat** uses the weights installed in Settings.
 
 Choose **MD**, then **Heat & cool**. This fills in **Step (fs)** with

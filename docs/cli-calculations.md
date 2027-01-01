@@ -22,7 +22,7 @@ coordinates. Start with [water](#optimize-water-with-xtb),
    learning interatomic potentials (MLIPs), open **Settings → Calculations** and
    [download the model weights](https://reshiki.com/guide/calculation-mlip/#choose-a-model)
    for Orb calculations. For periodic MD, [Polymer FF](polymer-force-field.md)
-   needs no weights. [MACE Metal](mace-metal.md) has a separate installation.
+   needs no weights. For MACE Metal, [install the converted weights](mace-metal.md).
 3. **Use a fresh directory.** The examples use a POSIX shell. You can also
    save the text between each pair of `EOF` markers in a file of the given name.
    The extraction commands use `jq`. Shell redirection with `>` can replace an
@@ -41,7 +41,7 @@ export PATH="$PWD/target/release:$PATH"
 reshiki --cli help simulate
 ```
 
-To prepare an offline machine, copy the required `.safetensors` files from
+For offline Orb calculations, copy the required `.safetensors` files from
 a ReShiki installation into the corresponding directory for the account
 running the calculation. Create the directory if needed.
 
@@ -326,14 +326,14 @@ constant-temperature control. Energy zeros differ across models.
 | Model                         | What to use it for                                         | Setup                                                                  |
 | ----------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `polymer-ff`                  | Quick all-atom trials with the PE, iPP and PET cells below | One CPU thread. [Parameter choices and limits](polymer-force-field.md) |
-| `mace-mp-0b3`                 | Periodic, neutral structures on Apple Silicon              | [Install the Metal helper and converted medium model](mace-metal.md)   |
+| `mace-mp-0b3`                 | Periodic, neutral structures on Apple Silicon              | [Install the converted MACE-MP-0b3 Medium weights](mace-metal.md)      |
 | `orb-v3-conservative-20-omat` | Periodic MD and fixed or variable-cell relaxation          | Download Orb-v3 OMat in Settings. [Orb Metal options](orb-metal-md.md) |
 
 Both `polymer-ff` and `mace-mp-0b3` support `energy`, `gradient` and `md`.
 Supply a fully periodic lattice and zero charge and unpaired electrons.
 Leave `--threads` unset. The CLI returns the backend actually used. A failed
 Metal initialization stops a MACE run. To try the same input on the two
-engines, start in the checkout after installing MACE and run
+engines, start in the checkout after installing the MACE weights and run
 
 ```sh
 for model in polymer-ff mace-mp-0b3; do

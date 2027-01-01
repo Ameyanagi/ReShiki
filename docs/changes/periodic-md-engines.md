@@ -2,10 +2,12 @@
 
 Checked on an Apple M4 with 32 GB of memory. The measurements below refer to the local release build. Timings for one potential or material do not predict performance for another.
 
+**Historical MACE results.** All MACE checks and timings on this page used the earlier standalone Metal helper. [Current builds](../mace-metal.md) link llmlip directly.
+
 ## Checks
 
 - [Polymer FF](../polymer-force-field.md) passed energy derivatives against forces and strain derivatives against stress on PE, iPP and PET. Tests also covered periodic wrapping, cell replication, neighbor-list rebuilds and short-run energy conservation. In 3D Studio, the PE starter completed the 2,400-step heating and cooling preset and displayed frame 801 of 801, final temperature, pressure and displacement.
-- [MACE-MP-0b3 Medium](../mace-metal.md) ran through the resident Metal helper. The silicon regression test passed. Each polymer starter completed a gradient calculation and a 200-step cycle. A 512-atom periodic silicon run completed 1,000 steps with 101 saved frames. The helper uses the pinned llmlip.rs implementation. Agreement with that implementation checks integration and units, without establishing independent model accuracy.
+- [MACE-MP-0b3 Medium](../mace-metal.md) ran through the resident Metal helper. The silicon regression test passed. Each polymer starter completed a gradient calculation and a 200-step cycle. A 512-atom periodic silicon run completed 1,000 steps with 101 saved frames. The helper used the pinned llmlip.rs implementation. Agreement with that implementation checks integration and units, without establishing independent model accuracy.
 - [Orb on Metal](../orb-metal-md.md) passed paired checks with direct radial evaluation and optional Hermite interpolation. The median time to build a 6,000-atom Si neighbor graph fell from 7.70 to 4.44 ms. The measured change in total inference time varied across inputs.
 - In the desktop UI, MACE and Orb each completed a 200-step PE cycle with 201 frames and reported Metal FP32. The Studio suite passed 277 tests with one ignored. The combined xTB and MLIP build passed the CLI simulation tests and the text, JSON and agent skill contract checks. The documentation site includes CLI tutorials and model-specific instructions.
 

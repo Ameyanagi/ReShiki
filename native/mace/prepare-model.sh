@@ -1,5 +1,5 @@
 #!/bin/sh
-# One-time conversion only. The MD helper has no Python dependency.
+# One-time conversion only. ReShiki inference has no Python dependency.
 set -eu
 
 model=${RESHIKI_MACE_MODEL:-"$HOME/Library/Application Support/org.reshiki.ReShiki/mlip-models/mace_mp0b_runtime.e3rs"}
@@ -8,14 +8,14 @@ if [ -e "$model" ]; then
     echo "Destination already exists: $model" >&2
     exit 1
 fi
-manifest=$(dirname "$0")/Cargo.toml
+manifest=$(dirname "$0")/../../Cargo.toml
 work=$(mktemp -d "${TMPDIR:-/tmp}/reshiki-mace.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 uv venv --python 3.12 "$work/venv"
 python="$work/venv/bin/python"
 # Use the exact exporter from Cargo.lock, including its checkpoint inventory.
-cargo metadata --locked --format-version 1 --manifest-path "$manifest" > "$work/metadata.json"
+cargo metadata --locked --features mlip --filter-platform aarch64-apple-darwin --format-version 1 --manifest-path "$manifest" > "$work/metadata.json"
 upstream=$("$python" -c '
 import json, pathlib, sys
 package = next(p for p in json.load(sys.stdin)["packages"] if p["name"] == "llmlip")

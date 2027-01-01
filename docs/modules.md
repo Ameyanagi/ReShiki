@@ -1535,9 +1535,9 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/lib.rs`: Shared xTB calculations and conformer searches for desktop and Python clients.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
-- `crates/xtb-jobs/src/periodic.rs`: Native worker-backed periodic drivers on one persistent worker session
+- `crates/xtb-jobs/src/periodic.rs`: Native periodic drivers for direct and worker-backed potentials
 - `crates/xtb-jobs/src/periodic/fixed.rs`: Fixed-cell evaluators shared by single points and the MD integrator.
-- `crates/xtb-jobs/src/periodic/mace.rs`: One resident helper per fixed-cell run.
+- `crates/xtb-jobs/src/periodic/mace.rs`: Direct MACE-MP-0b3 inference.
 - `crates/xtb-jobs/src/periodic/polymer.rs`: Fixed-topology, explicit-H polymer MD for periodic PE, iPP and PET.
 - `crates/xtb-jobs/src/periodic/polymer/neighbors.rs`: Fractional cell bins.
 - `crates/xtb-jobs/src/periodic/polymer/parameters.rs`: Selected OPLS-AA constants and assignments for the polymer examples.
@@ -1590,10 +1590,6 @@ explains how the crates and modules fit together.
 - `native/linux/src/protocol.rs`
 - `native/linux/src/wayland_qa.rs`: Test-only cancellation of an actual GUI-owner request.
 - `native/linux/src/x11.rs`
-
-## reshiki-mace
-
-- `native/mace/src/main.rs`: Resident MACE-MP-0b3 Medium worker.
 
 ## reshiki-macos
 

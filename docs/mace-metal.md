@@ -1,15 +1,18 @@
 # MACE-MP-0b3 Medium on Apple Silicon
 
-The optional `reshiki-mace` helper runs fully periodic, fixed-cell
-`energy`, `gradient` and `md` calculations on Apple Silicon Macs. Use a
+ReShiki links llmlip directly on Apple Silicon Macs. For native Metal
+calculations, install the converted MACE-MP-0b3 Medium weights once.
+You can reuse an existing verified `.e3rs` directory.
+
+Use `energy`, `gradient` or `md` with a fully periodic, fixed cell and a
 neutral system with zero unpaired electrons. Provide all three lattice
 vectors in Å, including the off-diagonal components of a skewed cell.
 The model covers the 89 elements listed in its converted `manifest.toml`.
 
 ## Quick setup for a local source build
 
-On an Apple Silicon Mac with Xcode Command Line Tools, Rust, Cargo and
-`uv`, run these commands from the project root.
+In a native arm64 terminal with Xcode Command Line Tools, Rust, Cargo and
+`uv`, run these commands from the ReShiki project root.
 
 ```sh
 cargo build --release --locked --features mlip --bin reshiki
@@ -17,48 +20,33 @@ scripts/install-mace-metal.sh
 export PATH="$PWD/target/release:$PATH"
 ```
 
-This places `reshiki-mace` beside the release binary and prepares the model
-if it is missing. Use `--features xtb` instead of `--features mlip` when
-building with xTB too. In 3D Studio, select a periodic structure, then
+Use `--features xtb` in place of `--features mlip` to include xTB too.
+Both builds include the Metal engine. The install script only prepares
+the model weights. Restart ReShiki after installing them.
+
+In 3D Studio, select a periodic structure, then choose
 **Compute → ML Potential → MACE-MP-0b3 (native Metal)** and **Single** or
 **MD**. The external worker option uses a different protocol.
 
-## Build and install
-
-Use a native arm64 terminal with Xcode Command Line Tools, Rust and Cargo.
-Run these commands from the ReShiki source root. The helper has its own
-Cargo workspace and lockfile. The app and helper can be built separately.
-
-```sh
-CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=/usr/bin/clang \
-  cargo build --locked --release --manifest-path native/mace/Cargo.toml
-export RESHIKI_MACE_BIN="$PWD/native/mace/target/release/reshiki-mace"
-```
-
-Alternatively, place the helper beside the `reshiki` executable. The
-`RESHIKI_MACE_BIN` override takes precedence.
-
 ## Prepare the model once
 
-If you already have the verified `.e3rs` directory, set `RESHIKI_MACE_MODEL`
-to its absolute path. Otherwise install `uv` and run the conversion script.
+If you already have the verified `.e3rs` directory in another location,
+set `RESHIKI_MACE_MODEL` to its absolute path before starting ReShiki.
+
+For a new installation, `scripts/install-mace-metal.sh` calls
+[`native/mace/prepare-model.sh`](../native/mace/prepare-model.sh).
 It downloads the official checkpoint, verifies its SHA-256 before loading
 it, converts it using the pinned exporter in an isolated Python 3.12
 environment, then checks the full output inventory. The temporary environment
-is removed on exit. Running ReShiki needs neither Python nor network access
-for this model.
-
-```sh
-sh native/mace/prepare-model.sh
-```
+is removed on exit. ReShiki can then run the model offline without Python.
 
 The default destination is
 `~/Library/Application Support/org.reshiki.ReShiki/mlip-models/mace_mp0b_runtime.e3rs`.
 Set `RESHIKI_MACE_MODEL` before running the script to choose another directory.
-The script leaves an existing destination untouched. The helper expects a
+The script leaves an existing destination untouched. ReShiki expects a
 directory containing `manifest.toml`, `mace_lite.json`,
 `upstream_state_dict_inventory.json` and `weights/`. It checks the three
-metadata hashes and llmlip checks all 64 tensor hashes on every startup.
+metadata hashes and llmlip checks all 64 tensor hashes when loading the model.
 
 ## Check a silicon cell
 
@@ -85,19 +73,25 @@ tensor. Stress is positive in tension. ReShiki multiplies the model’s
 eV/Å³ values by 160.2176634. MD also includes the kinetic contribution
 when reporting pressure.
 
-The worker keeps one loaded model and prediction workspace for the run.
-It uses the GPU55 preset with four host threads and requests FP32 Metal
+ReShiki keeps one loaded model and prediction workspace for the run.
+The pinned llmlip version reads its Metal settings from the environment.
+If the settings are missing, ReShiki re-executes itself once at startup
+with the same process ID, before launching the GUI with weights installed
+or running a MACE simulation from the CLI. No separate helper is needed.
+It uses the GPU55 preset with four local threads and requests FP32 Metal
 energy, forces and stress together. Hermite interpolation uses 1,024 knots.
 An isolated atom can have no active edges and still complete the Metal
 node calculation. A failed Metal request stops the job. Both `--device gpu`
 and `--device auto` require Metal. Omit `--threads` or use `--threads 4`.
+ReShiki checks for cancellation between predictions. If you choose
+**Cancel** during a prediction, that prediction finishes before the run stops.
 
-To run the resident-worker regression test, export both paths explicitly,
-including `RESHIKI_MACE_MODEL` when using the default installation.
+To run the silicon regression test, export `RESHIKI_MACE_MODEL` explicitly,
+even when using the default installation.
 
 ```sh
 export RESHIKI_MACE_MODEL="${RESHIKI_MACE_MODEL:-$HOME/Library/Application Support/org.reshiki.ReShiki/mlip-models/mace_mp0b_runtime.e3rs}"
-cargo test --locked -p reshiki-xtb-jobs mace_metal_resident_silicon -- --ignored
+cargo test --locked -p reshiki-xtb-jobs --features mace-metal mace_metal_resident_silicon -- --ignored
 ```
 
 ## Provenance and notices
@@ -115,6 +109,6 @@ cargo test --locked -p reshiki-xtb-jobs mace_metal_resident_silicon -- --ignored
   and `apple-metal` with stock Rayon. The GPU settings follow the upstream
   [Metal startup check](https://github.com/mizukami-group/llmlip.rs/blob/1929f8ab256257331092467f6bf90ebf1e22ba75/tools/reference/mp0b_mac/check_fast_path.py).
 - [Third-party notices](../native/mace/NOTICES.txt) cover llmlip and its
-  e3nn core. This source integration ships no weights or prebuilt helper.
+  e3nn core. Model weights are distributed separately.
   Consult the [upstream distribution notes](https://github.com/mizukami-group/llmlip.rs/blob/1929f8ab256257331092467f6bf90ebf1e22ba75/docs/distribution_policy.md)
   and the dependency licenses before redistributing a binary.

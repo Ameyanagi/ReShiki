@@ -1,4 +1,4 @@
-//! Native worker-backed periodic drivers on one persistent worker session:
+//! Native periodic drivers for direct and worker-backed potentials:
 //! variable-cell "Cell + ions" relaxation from the analytical MLIP stress, and
 //! NVT Langevin (BAOAB) molecular dynamics for molecules and crystals.
 
@@ -13,8 +13,10 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 mod fixed;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
 mod mace;
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
+pub use mace::prepare_mace_metal;
 mod polymer;
 pub use fixed::FixedModel;
 
@@ -301,7 +303,7 @@ fn run_md(
     check_fixed(&job)?;
     let masses = masses(&job)?;
     if let Some((model, cell)) = fixed_cell {
-        let mut evaluator = model.open(executable, &job, cell, cancel)?;
+        let mut evaluator = model.open(&job, cell, cancel)?;
         let frames = nvt_md(
             &masses,
             job.positions,

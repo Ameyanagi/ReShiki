@@ -1,25 +1,32 @@
-//! One resident helper per fixed-cell run. Keep llmlip and all GPU55 settings
-//! in its process, independent of the app's Rayon pool and other ML workers.
-use super::{Cancel, Failure, GPA_PER_EV_PER_ANG3, Limits, Mat3, Point, canceled};
-use reshiki_model::chemistry::ELEMENTS;
-use std::{
-    env,
-    io::{self, BufRead, BufReader, Write},
-    path::Path,
-    process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
-    thread,
-    time::{Duration, Instant},
+//! Direct MACE-MP-0b3 inference. A fixed cell owns its Metal workspace for the run.
+use super::{Cancel, Failure, GPA_PER_EV_PER_ANG3, Mat3, Point, canceled};
+use llmlip::{
+    Cell, LlmlipModel, Mp0bRadialMode, Mp0bRadialPath, PredictionComputeDtype, PredictionOptions,
+    PreparedPredictionWorkspace, Structure,
 };
+use reshiki_model::chemistry::ELEMENTS;
+use sha2::{Digest, Sha256};
+use std::{env, fs, path::Path, process::Command};
+
+// llmlip tools/reference/mp0b_mac/check_fast_path.py, MODEL_FILES.
+// LlmlipModel::load verifies each of the 64 tensor digests in this manifest.
+const MODEL_FILES: [(&str, &str); 3] = [
+    (
+        "manifest.toml",
+        "66a8f8cbe307253008c970b4ed7535d6e7917c19b276c42305b4b6a792087e61",
+    ),
+    (
+        "mace_lite.json",
+        "e16f3b0094af40fae28099d64744c2b3dfb560f36c935e57c0ce73a12e514973",
+    ),
+    (
+        "upstream_state_dict_inventory.json",
+        "7e1bd177277576c5c6d183387b2da7cabe55996c4327054da041cdbc7f0c13dc",
+    ),
+];
 
 // llmlip 1929f8a, check_fast_path.configure_smoke_runtime(True, 4, False, False).
 const GPU55: &[(&str, &str)] = &[
-    ("RAYON_NUM_THREADS", "4"),
-    ("OMP_NUM_THREADS", "4"),
-    ("OMP_DYNAMIC", "FALSE"),
-    ("VECLIB_MAXIMUM_THREADS", "1"),
-    ("MKL_NUM_THREADS", "1"),
-    ("OPENBLAS_NUM_THREADS", "1"),
     ("LLMLIP_MP0B_PROFILE", "auto1044"),
     ("LLMLIP_CPU_POOL_ENTRY", "on"),
     ("LLMLIP_DYNAMIC_SKIN", "1"),
@@ -42,33 +49,58 @@ const GPU55: &[(&str, &str)] = &[
     ("LLMLIP_MP0B_REQUIRE_METAL", "1"),
 ];
 
-pub(super) struct Mace {
-    child: Child,
-    requests: Sender<Vec<u8>>,
-    replies: Receiver<io::Result<String>>,
+// This revision reads its Metal policy from the environment and caches parts
+// of it on first use. Set only llmlip's variables, before any prediction.
+fn configured() -> bool {
+    GPU55
+        .iter()
+        .all(|&(key, value)| env::var_os(key).is_some_and(|v| v == value))
 }
 
-impl Drop for Mace {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+fn configured_command() -> std::io::Result<Command> {
+    let mut command = Command::new(env::current_exe()?);
+    for (key, _) in env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"LLMLIP_") {
+            command.env_remove(key);
+        }
     }
+    command.envs(GPU55.iter().copied());
+    Ok(command)
+}
+
+/// At startup, replace the process image once if necessary. This keeps the PID
+/// and arguments, avoids mutating a live process environment, and never starts
+/// a child process. Other CLI commands and worker modes skip this entirely.
+pub fn prepare_mace_metal() -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    if !configured() {
+        return Err(configured_command()?.args(env::args_os().skip(1)).exec());
+    }
+    Ok(())
+}
+
+pub(super) struct Mace {
+    model: LlmlipModel,
+    structure: Structure,
+    workspace: PreparedPredictionWorkspace,
+    pool: rayon::ThreadPool,
 }
 
 fn failure(error: impl std::fmt::Display) -> Failure {
-    Failure::Other(format!("MACE Metal worker: {error}"))
+    Failure::Other(format!("MACE Metal: {error}"))
 }
 
 impl Mace {
     pub(super) fn new(
-        executable: &Path,
-        model_dir: &Path,
+        dir: &Path,
         numbers: &[u8],
         cell: Mat3,
         cancel: &Cancel,
     ) -> Result<Self, Failure> {
-        if cancel.is_cancelled() {
-            return Err(canceled());
+        if !configured() {
+            return Err(failure(
+                "restart ReShiki after installing the model to initialize the Metal profile",
+            ));
         }
         let species = numbers
             .iter()
@@ -76,104 +108,35 @@ impl Mace {
                 ELEMENTS
                     .get(usize::from(z))
                     .filter(|_| z != 0)
-                    .map(|e| e.symbol)
+                    .map(|e| e.symbol.to_owned())
                     .ok_or_else(|| failure(format!("invalid atomic number {z}")))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let binary = env::var_os("RESHIKI_MACE_BIN")
-            .filter(|p| !p.is_empty())
-            .map_or_else(|| executable.with_file_name("reshiki-mace"), Into::into);
-        let session = Self::launch(&binary, model_dir)?;
-        session.request::<()>(&(species, cell), Limits::default().open, cancel)?;
-        Ok(session)
-    }
-
-    fn launch(binary: &Path, model_dir: &Path) -> Result<Self, Failure> {
-        let mut command = Command::new(binary);
-        for (key, _) in env::vars_os() {
-            if ["LLMLIP_", "RAYON_", "OMP_"]
-                .iter()
-                .any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_bytes()))
-            {
-                command.env_remove(key);
+        for (name, digest) in MODEL_FILES {
+            let bytes = fs::read(dir.join(name)).map_err(failure)?;
+            if format!("{:x}", Sha256::digest(bytes)) != digest {
+                return Err(failure(format!(
+                    "MACE-MP-0b3 Medium SHA-256 mismatch for {name}"
+                )));
             }
         }
-        let mut child = command
-            .envs(GPU55.iter().copied())
-            .arg(model_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                failure(format!(
-                    "could not start {} ({e}). Set RESHIKI_MACE_BIN to the helper executable.",
-                    binary.display()
-                ))
-            })?;
-        let mut input = child.stdin.take().expect("piped stdin");
-        let mut output = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-        let (requests, incoming) = mpsc::channel::<Vec<u8>>();
-        let (outgoing, replies) = mpsc::channel();
-        let session = Self {
-            child,
-            requests,
-            replies,
-        };
-        // Both pipes can block on a large frame. Keep cancellation responsive
-        // during writes as well as while Metal compiles or evaluates a graph.
-        thread::Builder::new()
-            .name("mace-io".into())
-            .spawn(move || {
-                for request in incoming {
-                    let result = input.write_all(&request).and_then(|_| {
-                        output.next().unwrap_or_else(|| {
-                            Err(io::Error::new(
-                                io::ErrorKind::UnexpectedEof,
-                                "helper exited without a reply",
-                            ))
-                        })
-                    });
-                    let failed = result.is_err();
-                    if outgoing.send(result).is_err() || failed {
-                        break;
-                    }
-                }
-            })
+        // The resident Metal skin needs a supported thread count. Leave the
+        // application's global Rayon pool and other calculation engines alone.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
             .map_err(failure)?;
-        Ok(session)
-    }
-
-    fn request<T: serde::de::DeserializeOwned>(
-        &self,
-        value: &impl serde::Serialize,
-        timeout: Duration,
-        cancel: &Cancel,
-    ) -> Result<T, Failure> {
+        let model = pool.install(|| LlmlipModel::load(dir)).map_err(failure)?;
         if cancel.is_cancelled() {
             return Err(canceled());
         }
-        let mut bytes = serde_json::to_vec(value).map_err(failure)?;
-        bytes.push(b'\n');
-        self.requests.send(bytes).map_err(failure)?;
-        let start = Instant::now();
-        loop {
-            match self.replies.recv_timeout(Duration::from_millis(10)) {
-                Ok(line) => {
-                    return serde_json::from_str::<Result<T, String>>(&line.map_err(failure)?)
-                        .map_err(failure)?
-                        .map_err(failure);
-                }
-                Err(RecvTimeoutError::Disconnected) => return Err(failure("helper disconnected")),
-                Err(RecvTimeoutError::Timeout) => {
-                    if cancel.is_cancelled() {
-                        return Err(canceled());
-                    }
-                    if start.elapsed() >= timeout {
-                        return Err(failure("request timed out"));
-                    }
-                }
-            }
-        }
+        Ok(Self {
+            model,
+            structure: Structure::new(species, Vec::with_capacity(numbers.len()))
+                .with_cell(Cell::new(cell), [true; 3]),
+            workspace: PreparedPredictionWorkspace::new(),
+            pool,
+        })
     }
 
     pub(super) fn evaluate(
@@ -181,40 +144,65 @@ impl Mace {
         positions: &[[f64; 3]],
         cancel: &Cancel,
     ) -> Result<Point, Failure> {
-        let (energy_ev, forces_ev_per_ang, stress): (f64, Vec<[f64; 3]>, Mat3) =
-            self.request(&positions, Limits::default().compute, cancel)?;
-        if forces_ev_per_ang.len() != positions.len() {
-            return Err(failure("expected one force per atom"));
+        if cancel.is_cancelled() {
+            return Err(canceled());
         }
-        // llmlip returns ASE stress, positive in tension, in eV/Å³.
+        positions.clone_into(&mut self.structure.positions);
+        let options = PredictionOptions {
+            compute_energy: true,
+            compute_forces: true,
+            compute_stress: true,
+            ..PredictionOptions::default()
+        };
+        let (prediction, path) = self
+            .pool
+            .install(|| {
+                self.model.predict_with_radial_mode(
+                    &self.structure,
+                    &options,
+                    PredictionComputeDtype::Float32,
+                    Some(&mut self.workspace),
+                    Mp0bRadialMode::Hermite,
+                )
+            })
+            .map_err(failure)?;
+        if cancel.is_cancelled() {
+            return Err(canceled());
+        }
+        if !matches!(
+            path,
+            Some(Mp0bRadialPath::Hermite1024 | Mp0bRadialPath::NoEdges)
+        ) {
+            return Err(failure("unexpected MACE radial path"));
+        }
+        // Strict Metal verifies device completion, shape and finiteness.
+        let stress = prediction.stress.ok_or_else(|| failure("missing stress"))?;
         Ok(Point {
-            energy_ev,
-            forces_ev_per_ang,
+            energy_ev: prediction.energy.ok_or_else(|| failure("missing energy"))?,
+            forces_ev_per_ang: prediction.forces.ok_or_else(|| failure("missing forces"))?,
+            // ASE stress is positive in tension, in eV/Å³.
             stress_gpa: Some(stress.map(|row| row.map(|x| x * GPA_PER_EV_PER_ANG3))),
         })
     }
 }
 
 #[test]
-fn cancel_unresponsive_mace_process() {
-    // sleep holds the pipes open but never sends a response.
-    let worker = Mace::launch(Path::new("/bin/sleep"), Path::new("5")).unwrap();
-    let cancel = Cancel::default();
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            thread::sleep(Duration::from_millis(30));
-            cancel.cancel();
-        });
-        let result = worker.request::<()>(&(), Duration::from_secs(2), &cancel);
-        assert!(
-            matches!(result, Err(Failure::Other(message)) if message == "Calculation canceled")
-        );
-    });
-}
-
-#[test]
-#[ignore = "requires Apple Silicon, RESHIKI_MACE_BIN and RESHIKI_MACE_MODEL"]
+#[ignore = "requires Apple Silicon and RESHIKI_MACE_MODEL"]
 fn mace_metal_resident_silicon() {
+    // The test harness already has other threads. Only configure this test.
+    if !configured() {
+        let status = configured_command()
+            .unwrap()
+            .args([
+                "--ignored",
+                "--exact",
+                "periodic::mace::mace_metal_resident_silicon",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     // Independent llmlip FP32 Hermite results for the two-atom primitive
     // cell, followed by a 0.03 Å displacement along x.
     let cell = [
@@ -225,20 +213,17 @@ fn mace_metal_resident_silicon() {
     let mut positions = [[0.; 3], [1.35775; 3]];
     let cancel = Cancel::default();
     let model = env::var_os("RESHIKI_MACE_MODEL").unwrap();
-    let mut worker = Mace::new(
-        &env::current_exe().unwrap(),
-        Path::new(&model),
-        &[14, 14],
-        cell,
-        &cancel,
-    )
-    .unwrap();
-    let first = worker.evaluate(&positions, &cancel).unwrap();
+    let mut mace = Mace::new(Path::new(&model), &[14, 14], cell, &cancel).unwrap();
+    let first = mace.evaluate(&positions, &cancel).unwrap();
     assert!((first.energy_ev + 10.76206331).abs() < 1e-5);
     assert!((first.stress_gpa.unwrap()[0][0] + 1.84551).abs() < 1e-3);
     positions[0][0] = 0.03;
-    let second = worker.evaluate(&positions, &cancel).unwrap();
+    let second = mace.evaluate(&positions, &cancel).unwrap();
     assert!((second.energy_ev + 10.75637787).abs() < 1e-5);
     assert!((second.forces_ev_per_ang[0][0] + 0.37870556).abs() < 1e-4);
     assert!((second.stress_gpa.unwrap()[1][2] + 1.047).abs() < 1e-3);
+    cancel.cancel();
+    assert!(
+        matches!(mace.evaluate(&positions, &cancel), Err(Failure::Other(message)) if message == "Calculation canceled")
+    );
 }

@@ -28,6 +28,7 @@ of adaptations, copyright notices, and license texts are recorded in:
   licenses/dejavu-fonts/   Interface symbols from DejaVu Sans in the browser build (Bitstream Vera)
   licenses/axtb/           xTB engine in builds with the `xtb` feature (LGPL-3.0-or-later)
   licenses/orb-models/     OrbMol / Orb-v3 architecture & optional weights (Apache-2.0)
+  native/mace/NOTICES.txt  MACE Metal inference with llmlip.rs and e3nn-core-rs
   licenses/nmrshiftdb2/    Observed-shift derivative database (separate data license)
   data/nmr/               Offline index, provenance and held-out validation
   licenses/name-aliases/   Offline retained-name catalog (OPSIN MIT; ChEBI CC BY 4.0)
@@ -95,6 +96,13 @@ Materials' orb-models (Apache-2.0, Copyright 2024 Orbital Materials, Inc.).
 Model weights are not bundled in application distributions; optional
 checkpoints downloaded on demand from the mlip-models-v1 release retain
 Apache-2.0 terms as documented in licenses/orb-models/.
+
+On Apple Silicon Macs, builds with the `xtb` or `mlip` feature link
+llmlip.rs and e3nn-core-rs for MACE-MP-0b3 inference. Users install
+the model weights separately. The source revisions and scientific
+attributions are in native/mace/NOTICES.txt. The release notices include
+both projects' MIT and Apache-2.0 texts, the Cephes BSD-3-Clause and
+sse_mathfun zlib notices, and e3nn-core's scientific data sources.
 
 On Linux, the MIT crates wayland-protocols-plasma and wayland-protocols-misc
 generate Wayland bindings from KDE protocol descriptions licensed

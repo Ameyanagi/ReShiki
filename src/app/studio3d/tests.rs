@@ -4471,7 +4471,11 @@ fn periodic_polymer_md_uses_the_native_integrator_in_studio() {
     }
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    any(feature = "mlip", feature = "xtb")
+))]
 #[test]
 fn periodic_mace_metal_cannot_fall_back_to_preview_or_external_worker() {
     use super::compute::{BackendFamily, Device, MlipModel};

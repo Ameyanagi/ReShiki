@@ -1,7 +1,8 @@
-ReShiki optional MACE Metal helper
-=================================
+ReShiki MACE Metal inference
+============================
 
-Local source build. Weights are obtained separately.
+ReShiki links these libraries on Apple Silicon Macs when built with
+the xtb or mlip feature. Users obtain model weights separately.
 The llmlip dependency enables parallel-blas and apple-metal. It omits
 the optional Orb feature and uses stock Rayon.
 
@@ -10,7 +11,9 @@ https://github.com/mizukami-group/llmlip.rs
 e3nn-core-rs, revision 4ce6ae45a1940477d6322de6da7958e8b207897e
 https://github.com/mizukami-group/e3nn-core-rs
 
-The two projects supply the same MIT text.
+The two projects supply the same MIT text. The packaged
+THIRD-PARTY-NOTICES.txt also contains the Apache-2.0 terms and llmlip's
+implementation notices. See licenses/rust/manifest.json for sources.
 
 MIT License
 
