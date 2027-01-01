@@ -658,9 +658,7 @@ fn simulate(options: &Options) -> Result<Command, String> {
     let threads = if fixed {
         let count = if model == "polymer-ff" { 1 } else { 4 };
         if threads.is_some_and(|n| n != count) {
-            return Err(format!(
-                "{model} uses {count} CPU thread(s). Omit --threads"
-            ));
+            return Err(format!("Omit --threads for {model} or set it to {count}"));
         }
         count
     } else {
