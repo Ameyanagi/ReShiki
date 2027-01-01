@@ -39,7 +39,15 @@ async fn live_md_bypasses_single_use_tiles_and_restores_static_shading() {
         }
         let pixels =
             Headless::screenshot(&mut renderer, Size::new(380, 310), 1., iced::Color::WHITE);
-        assert!(pixels.chunks_exact(4).filter(|p| p[0] < 190).count() > 500);
+        assert!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] < 190)
+                .count()
+                > 500
+        );
     }
 }
 

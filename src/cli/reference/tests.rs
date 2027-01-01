@@ -31,14 +31,17 @@ fn the_agent_reference_is_current() {
 fn documented_and_compiled_commands_match_the_build() {
     let documented: Vec<_> = DOCUMENTED_COMMANDS
         .iter()
-        .filter(|spec| match spec.name {
-            "ts" | "simulate" => cfg!(any(feature = "xtb", feature = "mlip")),
-            "calc" | "calculate" | "conformers" | "scheme" | "path-orbitals" => {
-                cfg!(feature = "xtb")
-            }
-            _ => true,
-        })
         .map(|spec| spec.name)
+        .filter(|name| {
+            cfg!(any(feature = "xtb", feature = "mlip")) || !matches!(*name, "ts" | "simulate")
+        })
+        .filter(|name| {
+            cfg!(feature = "xtb")
+                || !matches!(
+                    *name,
+                    "calc" | "calculate" | "conformers" | "scheme" | "path-orbitals"
+                )
+        })
         .filter(|name| cfg!(not(feature = "desktop-lite")) || *name != "skill")
         .collect();
     let compiled: Vec<_> = COMMANDS.iter().map(|spec| spec.name).collect();
