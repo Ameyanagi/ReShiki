@@ -291,7 +291,7 @@ fn install_target(exe: &Path) -> Result<PathBuf, String> {
     {
         let folder = exe.parent().ok_or("Missing installation folder")?;
         if !folder.join("build.json").is_file() && !folder.join("unins000.exe").is_file() {
-            return Err("Run an installed or portable release to use automatic updates.".into());
+            return Err("This copy of ReShiki cannot update itself. Install the new version the way you installed this one, or download it from the release page.".into());
         }
         Ok(folder.into())
     }

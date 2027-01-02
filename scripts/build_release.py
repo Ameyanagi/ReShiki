@@ -950,7 +950,7 @@ def main():
     parser.add_argument(
         "--installer",
         action="store_true",
-        help="Also build and verify a Windows setup or macOS disk image",
+        help="Also build and verify a Windows setup, macOS disk image, or Linux .deb and AppImage",
     )
     parser.add_argument("--target", choices=sorted(RELEASE_TARGETS))
     parser.add_argument("--check-tag-only", action="store_true")

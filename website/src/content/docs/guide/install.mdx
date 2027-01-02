@@ -53,6 +53,32 @@ Try new features and fixes before the next stable release. Nightly builds ship *
 
 For a newer build, refresh this page and download again. If you already have ReShiki, you can [switch to the Nightly channel](#updates) in Settings.
 
+### Linux packages
+
+Releases after 0.19.0, and Nightly builds, also offer **Full ReShiki** as a `.deb` and an AppImage
+for x64 and ARM64. Find them on the [release page](https://github.com/Ameyanagi/ReShiki/releases),
+in the **Installer** column. They need the same systems as the `.tar.gz` archive: Ubuntu 22.04 or
+Debian 12 and newer on x64, Ubuntu 24.04 or Debian 13 and newer on ARM64.
+
+- **`.deb`** for Debian, Ubuntu and their relatives. It adds ReShiki to the applications menu, opens
+  `.rsk` files with it and installs the `reshiki` command. Put the name of your download after `./`:
+
+  ```sh
+  sudo apt install ./reshiki-VERSION-linux-x64.deb
+  ```
+
+  Remove it with `sudo apt remove reshiki`. Your settings and drafts stay in `~/.reshiki/`.
+
+- **AppImage** for other distributions. Nothing is installed: make the file executable and open it.
+
+  ```sh
+  chmod +x reshiki-VERSION-linux-x64.AppImage
+  ./reshiki-VERSION-linux-x64.AppImage
+  ```
+
+ReShiki tells you about a new version but does not replace these packages itself. Download the new
+one and install it the same way. Use the `.tar.gz` archive if you want **Update and restart**.
+
 ### Homebrew on macOS
 
 Install stable **Full ReShiki** and the `reshiki` command together on Apple Silicon or Intel.
@@ -162,8 +188,8 @@ Update with `nix profile upgrade`; the in-app updater only replaces downloaded r
 ReShiki identifies its Wayland and X11 windows as `reshiki`. If you create a
 launcher for a self-built or portable app, name it `reshiki.desktop` and set
 `StartupWMClass=reshiki` so the desktop can group its windows with the launcher.
-Its `Icon` entry must name an installed icon. The Nix package installs a matching
-launcher and icon.
+Its `Icon` entry must name an installed icon. The `.deb` and the Nix package install
+a matching launcher and icon.
 
 ## Data and removal
 
@@ -203,8 +229,8 @@ Send them before you delete it.
    Secret Service keyring (Linux), not in `~/.reshiki/`. If the app is already
    gone, delete the `dev.reshiki.ReShiki.github` item in Keychain Access, or
    run `secret-tool clear service dev.reshiki.ReShiki.github`.
-2. Delete the app: **ReShiki** in **Applications**, or the extracted folder on
-   Linux.
+2. Delete the app: **ReShiki** in **Applications**, or on Linux the extracted
+   folder or the AppImage. Remove the `.deb` with `sudo apt remove reshiki`.
 3. Delete `~/.reshiki/`. If **About ReShiki** named another data folder (the
    old one, when ReShiki could not move it), delete that one too.
 

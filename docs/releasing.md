@@ -10,16 +10,18 @@ verified release-signed Windows packages.
 
 Stable releases offer **Full ReShiki** and **[ReShiki Lite](settings.md#reshiki-lite)** as separate downloads.
 Both editions have portable ZIPs for macOS (Apple Silicon and Intel) and Windows (x64 and ARM64), and tar.gz archives for Linux (x64 and ARM64).
-Full also has signed macOS disk images and Windows setup programs.
+Full also has signed macOS disk images, Windows setup programs, and a `.deb` and an AppImage for Linux.
 Each package contains one Rust application executable. InChI and macOS clipboard and printing use isolated modes of that executable.
 Drawing and chemistry work offline without Python, RDKit or uv.
 
 Windows setup uses Inno Setup 6.7.3, downloaded with a pinned SHA-256 checksum. It installs per user, adds a Start menu shortcut, and offers a desktop shortcut and `.rsk` file association. Setup and uninstall preserve user data. CI installs twice to check upgrades, runs native chemistry, and checks uninstallation. Upgrades remove the old app-owned worker while preserving user drawings and caches.
 
+The Linux packages are made by `scripts/linux_packages.py` from the same folder as the tar.gz archive, for x64 and ARM64. Both hold the executable, a launcher, icons, file types for `.rsk` and `.rsk3d`, and the license texts in `usr/share/doc/reshiki/`. The `.deb` asks for the glibc version its executable needs and for the window libraries ReShiki loads while it runs; `LIBRARIES` in the script lists them. The AppImage needs `mksquashfs` to build. It starts with the [AppImage runtime](https://github.com/AppImage/type2-runtime), downloaded with a pinned SHA-256 checksum; `packaging/linux/appimage-runtime.txt` has its license and goes into the AppImage. CI unpacks both, compares the executable with the verified one and runs native chemistry. Neither package has a `build.json` beside the executable, so the in-app updater leaves them alone.
+
 The macOS disk image contains the signed app and an Applications shortcut, created as a zlib image (`UDZO`) and then converted to LZMA (`ULMO`), because creating an LZMA image straight from a folder can fail. On hosted runners the conversion has failed with "Resource temporarily unavailable", which `hdiutil` reports when it cannot lock an image file; what held the lock is not known. As a workaround each conversion attempt reads a fresh copy of the zlib image, and each `hdiutil` step is tried up to five times, waiting 5, 10, 20 and 40 seconds in between. The image is given an explicit size (the files' total length plus 10% and 32 MB), because `hdiutil`'s own estimate can be too small for the copy. Both the app and disk image are notarized and stapled. CI mounts the image, copies the app out, and verifies chemistry, its signature and Gatekeeper status.
 
-Stable releases have 16 application downloads, ten for Full and six for Lite.
-Nightlies have eight Full downloads and omit Intel Macs.
+Stable releases have 20 application downloads, 14 for Full and six for Lite.
+Nightlies have 12 Full downloads and omit Intel Macs.
 Both workflows publish the source archive, its `.sha256` file and `SHA256SUMS`.
 The publisher verifies the filenames, checksums and signing status before it generates the download tables.
 The stable release page has a separate **ReShiki Lite downloads** table with one link per target.
@@ -73,10 +75,10 @@ branch. Tag tested commits on `main` for stable releases.
 
 The **Nightly builds** workflow builds `main` daily at 18:37 UTC (03:37 JST), or on
 manual dispatch with `main` selected. Each successful run publishes a downloadable
-GitHub prerelease with eight application downloads, the source archive, its
+GitHub prerelease with 12 application downloads, the source archive, its
 checksum sidecar and `SHA256SUMS`: a signed and notarized macOS
 DMG/ZIP for Apple Silicon, Windows setup/ZIP for both architectures, and
-Linux archives for both architectures. Nightlies are not built for Intel Macs,
+a Linux archive, `.deb` and AppImage for both architectures. Nightlies are not built for Intel Macs,
 whose build kept reaching the job's time limit; stable releases still include
 them. Nightlies reuse the stable installer,
 Developer ID signing, notarization and extracted-application verification paths. The complete

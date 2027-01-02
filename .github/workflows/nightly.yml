@@ -170,4 +170,4 @@ jobs:
           uv run --no-project --python 3.12.15 python ../scripts/release_downloads.py --directory . --repository "$GH_REPO" --tag "nightly-$NIGHTLY_VERSION" --notes notes.md --append --windows-signing "$WINDOWS_SIGNING"
           gh release create "nightly-$NIGHTLY_VERSION" --target "$NIGHTLY_COMMIT" \
             --title "Nightly $NIGHTLY_VERSION" --prerelease --latest=false \
-            --generate-notes --notes-file notes.md *.zip *.tar.gz *.dmg *-setup.exe *-source.tar.gz.sha256 SHA256SUMS
+            --generate-notes --notes-file notes.md *.zip *.tar.gz *.dmg *-setup.exe *.deb *.AppImage *-source.tar.gz.sha256 SHA256SUMS

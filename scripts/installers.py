@@ -560,4 +560,6 @@ def build_installer(folder, output_dir, signed=False):
         return mac_disk_image(folder, output_dir, signed)
     if platform.system() == "Windows":
         return windows_installer(folder, output_dir)
-    return None
+    from linux_packages import linux_packages
+
+    return "\n".join(map(str, linux_packages(folder, output_dir)))

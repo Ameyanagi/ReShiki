@@ -14,7 +14,7 @@ RUN printf '%s\n' 'path-exclude=/usr/share/doc/*' 'path-exclude=/usr/share/man/*
         && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
             ca-certificates curl git tar gzip xz-utils zstd unzip build-essential pkg-config python3 file \
             libicu70 libssl3 zlib1g libgssapi-krb5-2 \
-            binutils iproute2 libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev \
+            binutils squashfs-tools iproute2 libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev \
             libxcursor-dev libxinerama-dev libgl1-mesa-dev libfontconfig1-dev libudev-dev \
         && break; \
         [ "$attempt" = 3 ] && exit 1; sleep 30; \

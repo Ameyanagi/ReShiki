@@ -11,13 +11,19 @@ from urllib.parse import quote
 
 # Both publishing workflows use this package list. Nightlies omit Lite and Intel macOS.
 PLATFORMS = (
-    ("macOS", "Apple Silicon (ARM64)", "macos-arm64", ".dmg", ".zip"),
-    ("macOS", "Intel (x64)", "macos-x64", ".dmg", ".zip"),
-    ("Windows", "Intel / AMD (x64)", "windows-x64", "-setup.exe", ".zip"),
-    ("Windows", "ARM64", "windows-arm64", "-setup.exe", ".zip"),
-    ("Linux", "Intel / AMD (x64)", "linux-x64", None, ".tar.gz"),
-    ("Linux", "ARM64", "linux-arm64", None, ".tar.gz"),
+    ("macOS", "Apple Silicon (ARM64)", "macos-arm64", (".dmg",), ".zip"),
+    ("macOS", "Intel (x64)", "macos-x64", (".dmg",), ".zip"),
+    ("Windows", "Intel / AMD (x64)", "windows-x64", ("-setup.exe",), ".zip"),
+    ("Windows", "ARM64", "windows-arm64", ("-setup.exe",), ".zip"),
+    ("Linux", "Intel / AMD (x64)", "linux-x64", (".deb", ".AppImage"), ".tar.gz"),
+    ("Linux", "ARM64", "linux-arm64", (".deb", ".AppImage"), ".tar.gz"),
 )
+INSTALLER_LABELS = {
+    ".dmg": "DMG",
+    "-setup.exe": "Setup EXE",
+    ".deb": ".deb",
+    ".AppImage": "AppImage",
+}
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?"
 
 
@@ -40,9 +46,8 @@ def platforms(*, nightly: bool = False) -> list[tuple]:
 def filenames(version: str, *, nightly: bool = False) -> list[str]:
     files = [
         f"reshiki-{version}-{platform}{suffix}"
-        for _, _, platform, installer, portable in platforms(nightly=nightly)
-        for suffix in (installer, portable)
-        if suffix
+        for _, _, platform, installers, portable in platforms(nightly=nightly)
+        for suffix in (*installers, portable)
     ]
     if not nightly:
         files.extend(
@@ -178,12 +183,10 @@ def prepare(directory: Path, repository: str, tag: str, windows_signing: str = "
             "| --- | --- | --- | --- |",
         ]
     )
-    for system, architecture, platform, installer, portable in platforms(nightly=nightly):
+    for system, architecture, platform, installers, portable in platforms(nightly=nightly):
         stem = f"reshiki-{version}-{platform}"
-        installation = (
-            link(stem + installer, "DMG" if installer == ".dmg" else "Setup EXE")
-            if installer
-            else "—"
+        installation = " · ".join(
+            link(stem + installer, INSTALLER_LABELS[installer]) for installer in installers
         )
         archive = link(stem + portable, "ZIP" if portable == ".zip" else "tar.gz")
         lines.append(f"| {system} | {architecture} | {installation} | {archive} |")
