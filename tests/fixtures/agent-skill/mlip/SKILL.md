@@ -67,6 +67,7 @@ read-output     Print quantum chemistry job summaries and calculated values as o
 export-input    Write a quantum-chemistry input from an XYZ structure
 name            Print the systematic name of a structure
 simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
+crystal-search  Search for low-energy crystals at a fixed formula or across a binary system
 ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
 pieces          Check or render equipment piece files
 info            Print versions, limits and formats as one JSON line

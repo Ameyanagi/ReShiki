@@ -13,10 +13,11 @@ Open **Settings → Calculations**. Under **ML potentials · Models**, choose **
 
 - **OrbMol-v2 · Compact FP16 weights** is the recommended starting point for molecules and organometallics. It accepts charge and spin and uses about 52 MB on disk.
 - **OrbMol-v2 · Full FP32 weights** keeps the weights at full precision and takes about 104 MB. Both OrbMol variants compute in FP32.
-- **Orb-v3 Conservative · OMat** supports periodic cells and isolated structures with a neutral, closed-shell electronic state. Choose OrbMol-v2 for a molecular ion or radical.
+- **Orb-v3 Conservative · OMat** supports neutral periodic cells and isolated structures. It uses the lowest spin multiplicity consistent with electron parity and cannot distinguish different magnetic orderings. Choose OrbMol-v2 for a molecular ion or radical.
 
 For command-line examples, [optimize water with OrbMol](/developer/cli-calculations/#optimize-with-orbmol),
 [relax a silicon cell](/developer/cli-calculations/#relax-a-periodic-cell),
+[search for crystals from a formula or two elements](/developer/cli-calculations/#search-for-crystal-structures),
 [run molecular dynamics](/developer/cli-calculations/#run-molecular-dynamics) or
 [heat and cool PE, PP and PET](/developer/cli-calculations/#heat-and-cool-pe-pp-and-pet).
 

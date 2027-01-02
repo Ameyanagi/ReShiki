@@ -15,6 +15,7 @@ Commands:
   export-input    Write a quantum-chemistry input from an XYZ structure
   name            Print the systematic name of a structure
   simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
+  crystal-search  Search for low-energy crystals at a fixed formula or across a binary system
   calc            Print an xTB calculation as one JSON line
   ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
   scheme          Calculate a reaction scheme and place its energy profile in a drawing

@@ -40,6 +40,8 @@ mod compose;
 #[cfg(feature = "xtb")]
 mod conformers;
 mod convert;
+#[cfg(any(feature = "xtb", feature = "mlip"))]
+mod crystal_search;
 #[cfg(feature = "xtb")]
 mod cube;
 mod export_input;
@@ -200,6 +202,19 @@ async fn run_command(
         Command::Info => info(out, err).await,
         Command::Version => version(out).map_err(CliError::Stdout),
         Command::Simulate(command) => simulate::run(command, out, err),
+        Command::CrystalSearch(command) => {
+            #[cfg(any(feature = "xtb", feature = "mlip"))]
+            {
+                crystal_search::run(command, out, err)
+            }
+            #[cfg(not(any(feature = "xtb", feature = "mlip")))]
+            {
+                let _ = command;
+                Err(CliError::Failed(
+                    "crystal-search requires a build with MLIP support".into(),
+                ))
+            }
+        }
         Command::Calc(command) => {
             #[cfg(feature = "xtb")]
             {

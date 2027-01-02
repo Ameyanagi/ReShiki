@@ -41,6 +41,7 @@ reaction, with checks for convergence and transition-state verification.
 | [export-input](#export-input)     | Write a quantum-chemistry input from an XYZ structure               |
 | [name](#name)                     | Print the systematic name of a structure                            |
 | [simulate](#simulate)             | Run xTB, MLIP or polymer calculations, cell relaxation and dynamics |
+| [crystal-search](#crystal-search) | Search for low-energy crystals at fixed or binary compositions      |
 | [calc](#calc)                     | Print an xTB calculation as one JSON line                           |
 | [ts](#ts)                         | Search for a transition state with xTB or OrbMol-v2                 |
 | [scheme](#scheme)                 | Calculate a scheme and add its energy profile to a drawing          |
@@ -1293,6 +1294,52 @@ The MD summary includes `friction_per_fs`, final `time_fs`, `temperature_k`, `ki
 periodic `pressure_gpa`. The optional trajectory records step and energy,
 plus time and temperature for MD. MD writes snapshots as the job runs and
 publishes the trajectory at `--out` only on success.
+
+## crystal-search
+
+```text
+reshiki --cli crystal-search
+    (--formula FORMULA [--formula-units N,...] | --elements A,B [--max-atoms N])
+    [--model MODEL] [--device auto|cpu|gpu] [--population N]
+    [--max-relaxations-per-size N] [--steps N] [--seed N] [--random-only] --out DIR
+```
+
+Use a build with MLIP support and install Orb-v3 OMat in **Settings → Calculations**.
+The search generates periodic structures and relaxes the atoms and lattice at zero
+applied pressure. Choose one of the following modes.
+
+- **Fixed formula.** Search one composition at one or more cell sizes. The silicon
+  example allows 48 attempts each for 2, 4 and 8 atoms, or 144 attempts in total.
+- **Binary system.** Search all ratios of two elements, including pure elements,
+  from one atom per cell through the chosen limit. The sodium–chlorine example
+  allows 48 attempts for each of 14 combinations of atom counts, or 672 in total.
+
+```sh
+reshiki --cli crystal-search --formula Si --formula-units 2,4,8 --out si
+reshiki --cli crystal-search --elements Na,Cl --max-atoms 4 --out na-cl
+```
+
+| Option                         | Command        | Meaning                                                                                                           |
+| ------------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `--formula FORMULA`            | crystal-search | Use element symbols and positive integer counts, e.g. `TiO2`. Each cell can have up to 64 atoms.                  |
+| `--formula-units N,...`        | crystal-search | With `--formula`, choose up to 16 distinct positive counts per cell. Default 1.                                   |
+| `--elements A,B`               | crystal-search | Choose two different element symbols for a binary search.                                                         |
+| `--max-atoms N`                | crystal-search | With `--elements`, set the maximum atom count per cell from 2 to 12. Default 4.                                   |
+| `--model MODEL`                | crystal-search | `orb-v3-conservative-20-omat` is the default and only supported model.                                            |
+| `--device DEVICE`              | crystal-search | Choose `auto` (default), `cpu` or `gpu`.                                                                          |
+| `--population N`               | crystal-search | Candidates per generation, from 2 to 256. Default 12.                                                             |
+| `--max-relaxations-per-size N` | crystal-search | Budget per exact composition and atom count, from 1 to 10000. Default 48. Failed proposals and relaxations count. |
+| `--steps N`                    | crystal-search | Maximum steps per relaxation, from 1 to 2000. Default 300.                                                        |
+| `--seed N`                     | crystal-search | Unsigned 64-bit random seed. Default 42.                                                                          |
+| `--random-only`                | crystal-search | Disable evolution and generate fresh random structures for all attempts.                                          |
+| `--out DIR`                    | crystal-search | Required. Choose a new directory for the search results.                                                          |
+
+The command prints a JSON summary and writes `result.json`, an attempt log in
+`attempts.jsonl` and candidate structures in extended XYZ format. Compare energy per
+atom within one composition. For a binary search, the estimated convex hull
+requires converged references for both pure elements. It includes only the phases
+found in this search. Model errors and missing phases can change the inferred
+stability of a candidate.
 
 ## calc
 

@@ -725,6 +725,101 @@ const SIMULATE: CommandSpec = CommandSpec {
     body: simulate_help,
 };
 
+pub(super) const CRYSTAL_SEARCH_MODEL: &str = "orb-v3-conservative-20-omat";
+const CRYSTAL_SEARCH: CommandSpec = CommandSpec {
+    name: "crystal-search",
+    summary: "Search for low-energy crystals at a fixed formula or across a binary system",
+    usage: "reshiki --cli crystal-search
+    (--formula FORMULA [--formula-units N,...] | --elements A,B [--max-atoms N])
+    [--model MODEL] [--device auto|cpu|gpu] [--population N]
+    [--max-relaxations-per-size N] [--steps N] [--seed N] [--random-only] --out DIR",
+    options: &[
+        OptionSpec {
+            flag: "--formula",
+            value: Some("FORMULA"),
+            help: "Search one composition, e.g. Si or NaCl. Limit each cell to 64 atoms.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--formula-units",
+            value: Some("N,..."),
+            help: "With --formula, try up to 16 distinct positive counts per cell (default 1).",
+            default: Some(|| json!([1])),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--elements",
+            value: Some("A,B"),
+            help: "Search a binary system, including the pure elements, e.g. Na,Cl.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--max-atoms",
+            value: Some("N"),
+            help: "With --elements, set the atom limit per cell from 2 to 12 (default 4).",
+            default: Some(|| json!(4)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--model",
+            value: Some("MODEL"),
+            help: "Use orb-v3-conservative-20-omat (default and only supported model).",
+            default: Some(|| json!(CRYSTAL_SEARCH_MODEL)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--device",
+            value: Some("DEVICE"),
+            help: "Use auto (default), cpu or gpu.",
+            default: Some(|| json!("auto")),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--population",
+            value: Some("N"),
+            help: "Population size from 2 to 256 (default 12).",
+            default: Some(|| json!(12)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--max-relaxations-per-size",
+            value: Some("N"),
+            help: "Attempt 1 to 10000 relaxations per exact composition and atom count (default 48).",
+            default: Some(|| json!(48)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--steps",
+            value: Some("N"),
+            help: "Maximum steps per relaxation from 1 to 2000 (default 300).",
+            default: Some(|| json!(300)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--seed",
+            value: Some("N"),
+            help: "Unsigned 64-bit random seed (default 42).",
+            default: Some(|| json!(42)),
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--random-only",
+            value: None,
+            help: "Generate fresh random candidates throughout the search. Disable evolution.",
+            ..QC_OPTION
+        },
+        OptionSpec {
+            flag: "--out",
+            value: Some("DIR"),
+            help: "Write results to a new directory (required).",
+            ..QC_OPTION
+        },
+    ],
+    tools: &[],
+    operand: None,
+    body: crystal_search_help,
+};
+
 const CALCULATE: CommandSpec = CommandSpec {
     name: "calculate",
     summary: "Print a compact xTB calculation summary as one JSON line",
@@ -1563,6 +1658,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     EXPORT_INPUT,
     NAME,
     SIMULATE,
+    CRYSTAL_SEARCH,
     CALC,
     TS,
     SCHEME,
@@ -1591,6 +1687,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     NAME,
     #[cfg(feature = "mlip")]
     SIMULATE,
+    #[cfg(feature = "mlip")]
+    CRYSTAL_SEARCH,
     #[cfg(feature = "mlip")]
     TS,
     PIECES,
@@ -1960,6 +2058,32 @@ Gradient results include forces in eV/angstrom. Check converged after relaxation
 {}",
         SIMULATE.usage,
         option_help(&SIMULATE, 20)
+    )
+}
+
+fn crystal_search_help() -> String {
+    format!(
+        "Usage: {}\n\nInstall Orb-v3 OMat in Settings → Calculations. The search relaxes periodic
+cells and ranks converged candidates by predicted energy per atom within each
+composition. Each exact composition and atom count gets its own budget.
+Failed proposals and relaxations count toward that budget.
+
+For a fixed formula, choose the number of formula units per cell.
+  reshiki --cli crystal-search --formula Si --formula-units 2,4,8 --out si
+
+For a binary system, vary the ratio of two elements up to the atom limit.
+With a limit of 4, the default budget allows 14 × 48 = 672 relaxation attempts.
+  reshiki --cli crystal-search --elements Na,Cl --max-atoms 4 --out na-cl
+
+The binary convex hull is an MLIP estimate based on the phases found in this
+run. Missing phases and model errors can change which structures appear stable.
+
+Read the JSON summary on stdout. The new directory contains result.json,
+attempts.jsonl and extended XYZ files for the candidates.
+
+{}",
+        CRYSTAL_SEARCH.usage,
+        option_help(&CRYSTAL_SEARCH, 28)
     )
 }
 

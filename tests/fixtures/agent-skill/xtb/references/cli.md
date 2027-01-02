@@ -20,6 +20,7 @@ Commands:
   export-input    Write a quantum-chemistry input from an XYZ structure
   name            Print the systematic name of a structure
   simulate        Run molecular or periodic simulations with an ML potential, Polymer FF or xTB
+  crystal-search  Search for low-energy crystals at a fixed formula or across a binary system
   calc            Print an xTB calculation as one JSON line
   ts              Search for a transition state with xTB or OrbMol-v2, or refine with g-xTB
   scheme          Calculate a reaction scheme and place its energy profile in a drawing
@@ -483,6 +484,48 @@ Options:
   --save-every N       Keep every Nth MD step plus both endpoints. Defaults to the smallest interval that fits Studio.
   --seed N             Unsigned 64-bit MD random seed (default 42).
   --out PATH           Write retained frames as extended XYZ to a new file. Existing files are preserved.
+```
+
+## reshiki --cli crystal-search
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli crystal-search
+    (--formula FORMULA [--formula-units N,...] | --elements A,B [--max-atoms N])
+    [--model MODEL] [--device auto|cpu|gpu] [--population N]
+    [--max-relaxations-per-size N] [--steps N] [--seed N] [--random-only] --out DIR
+
+Install Orb-v3 OMat in Settings → Calculations. The search relaxes periodic
+cells and ranks converged candidates by predicted energy per atom within each
+composition. Each exact composition and atom count gets its own budget.
+Failed proposals and relaxations count toward that budget.
+
+For a fixed formula, choose the number of formula units per cell.
+  reshiki --cli crystal-search --formula Si --formula-units 2,4,8 --out si
+
+For a binary system, vary the ratio of two elements up to the atom limit.
+With a limit of 4, the default budget allows 14 × 48 = 672 relaxation attempts.
+  reshiki --cli crystal-search --elements Na,Cl --max-atoms 4 --out na-cl
+
+The binary convex hull is an MLIP estimate based on the phases found in this
+run. Missing phases and model errors can change which structures appear stable.
+
+Read the JSON summary on stdout. The new directory contains result.json,
+attempts.jsonl and extended XYZ files for the candidates.
+
+Options:
+  --formula FORMULA            Search one composition, e.g. Si or NaCl. Limit each cell to 64 atoms.
+  --formula-units N,...        With --formula, try up to 16 distinct positive counts per cell (default 1).
+  --elements A,B               Search a binary system, including the pure elements, e.g. Na,Cl.
+  --max-atoms N                With --elements, set the atom limit per cell from 2 to 12 (default 4).
+  --model MODEL                Use orb-v3-conservative-20-omat (default and only supported model).
+  --device DEVICE              Use auto (default), cpu or gpu.
+  --population N               Population size from 2 to 256 (default 12).
+  --max-relaxations-per-size N Attempt 1 to 10000 relaxations per exact composition and atom count (default 48).
+  --steps N                    Maximum steps per relaxation from 1 to 2000 (default 300).
+  --seed N                     Unsigned 64-bit random seed (default 42).
+  --random-only                Generate fresh random candidates throughout the search. Disable evolution.
+  --out DIR                    Write results to a new directory (required).
 ```
 
 ## reshiki --cli calc

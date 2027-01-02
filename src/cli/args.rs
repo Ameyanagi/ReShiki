@@ -41,6 +41,7 @@ pub(crate) enum Command {
     Version,
     Calc(Calc),
     Simulate(Simulate),
+    CrystalSearch(CrystalSearch),
     Conformers(Conformers),
     Ts(Ts),
     TsRsk(TsRsk),
@@ -114,6 +115,22 @@ pub(crate) struct Simulate {
     pub(crate) tight: bool,
     pub(crate) seed: u64,
     pub(crate) output: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct CrystalSearch {
+    pub(crate) formula: Option<String>,
+    pub(crate) elements: Option<String>,
+    pub(crate) formula_units: Vec<usize>,
+    pub(crate) max_atoms: usize,
+    pub(crate) model: &'static str,
+    pub(crate) device: MlipDevice,
+    pub(crate) population: usize,
+    pub(crate) max_relaxations_per_size: usize,
+    pub(crate) steps: usize,
+    pub(crate) seed: u64,
+    pub(crate) random_only: bool,
+    pub(crate) output: PathBuf,
 }
 
 /// `calc`: the first XYZ frame and one xTB calculation.
@@ -515,6 +532,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
         "simulate" => simulate(&options(spec, rest)?),
+        "crystal-search" => crystal_search(&options(spec, rest)?),
         "ts" if has_ts_option(spec, rest, "--animate") => {
             ts_movie(options(&commands::TS_MOVIE, rest)?)
         }
@@ -758,6 +776,73 @@ fn simulate(options: &Options) -> Result<Command, String> {
         tight,
         seed: integer("--seed", options.seed.as_deref(), 42)?,
         output,
+    }))
+}
+
+fn crystal_search(options: &Options) -> Result<Command, String> {
+    fn bounded(
+        flag: &str,
+        value: Option<&OsStr>,
+        default: usize,
+        min: usize,
+        max: usize,
+    ) -> Result<usize, String> {
+        let n = integer(flag, value, default)?;
+        if !(min..=max).contains(&n) {
+            return Err(format!("{flag} must be from {min} to {max}"));
+        }
+        Ok(n)
+    }
+
+    if options.input.is_some() {
+        return Err("crystal-search takes no positional input".into());
+    }
+    let formula = option_text("--formula", options.formula.as_deref())?;
+    let elements = option_text("--elements", options.elements.as_deref())?;
+    match (formula, elements) {
+        (Some(_), None) if options.max_atoms.is_some() => {
+            return Err("--max-atoms requires --elements".into());
+        }
+        (None, Some(_)) if options.formula_units.is_some() => {
+            return Err("--formula-units requires --formula".into());
+        }
+        (Some(_), None) | (None, Some(_)) => {}
+        _ => return Err("crystal-search needs exactly one of --formula or --elements".into()),
+    }
+    let formula_units = option_text("--formula-units", options.formula_units.as_deref())?
+        .unwrap_or("1")
+        .split(',')
+        .map(|count| count.trim().parse::<usize>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "--formula-units needs comma-separated positive integers")?;
+    let model = commands::CRYSTAL_SEARCH_MODEL;
+    if option_text("--model", options.model.as_deref())?.is_some_and(|id| id != model) {
+        return Err(format!("crystal-search requires --model {model}"));
+    }
+    let output = options
+        .output
+        .as_deref()
+        .filter(|path| !path.is_empty() && *path != "-")
+        .ok_or("crystal-search needs --out DIR for a new directory")?;
+    Ok(Command::CrystalSearch(CrystalSearch {
+        formula: formula.map(str::to_owned),
+        elements: elements.map(str::to_owned),
+        formula_units,
+        max_atoms: bounded("--max-atoms", options.max_atoms.as_deref(), 4, 2, 12)?,
+        model,
+        device: mlip_device(options.device.as_deref())?,
+        population: bounded("--population", options.population.as_deref(), 12, 2, 256)?,
+        max_relaxations_per_size: bounded(
+            "--max-relaxations-per-size",
+            options.max_relaxations_per_size.as_deref(),
+            48,
+            1,
+            10_000,
+        )?,
+        steps: bounded("--steps", options.steps.as_deref(), 300, 1, 2000)?,
+        seed: integer("--seed", options.seed.as_deref(), 42)?,
+        random_only: options.random_only,
+        output: PathBuf::from(output),
     }))
 }
 
@@ -2099,6 +2184,13 @@ struct Options {
     steps: Option<OsString>,
     device: Option<OsString>,
     model: Option<OsString>,
+    formula: Option<OsString>,
+    elements: Option<OsString>,
+    formula_units: Option<OsString>,
+    max_atoms: Option<OsString>,
+    population: Option<OsString>,
+    max_relaxations_per_size: Option<OsString>,
+    random_only: bool,
     alpb: Option<OsString>,
     gbsa: Option<OsString>,
     solvent_correction: Option<OsString>,
@@ -2266,6 +2358,12 @@ fn parse_options(
                 "--steps" => options.steps = Some(value),
                 "--device" => options.device = Some(value),
                 "--model" => options.model = Some(value),
+                "--formula" => options.formula = Some(value),
+                "--elements" => options.elements = Some(value),
+                "--formula-units" => options.formula_units = Some(value),
+                "--max-atoms" => options.max_atoms = Some(value),
+                "--population" => options.population = Some(value),
+                "--max-relaxations-per-size" => options.max_relaxations_per_size = Some(value),
                 "--alpb" => options.alpb = Some(value),
                 "--gbsa" => options.gbsa = Some(value),
                 "--solvent-correction" => options.solvent_correction = Some(value),
@@ -2318,6 +2416,7 @@ fn parse_options(
                 "--json" => options.json = true,
                 "--locants" => options.locants = true,
                 "--gradient" => options.gradient = true,
+                "--random-only" => options.random_only = true,
                 "--wbo" => options.wbo = true,
                 "--esp" => options.esp = true,
                 "--remap-hydrogens" => options.remap_hydrogens = true,

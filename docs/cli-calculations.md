@@ -5,12 +5,13 @@ or simulate a crystal. The examples run locally and include the starting
 coordinates. Start with [water](#optimize-water-with-xtb),
 [silicon](#relax-a-periodic-cell), [polymers](#heat-and-cool-pe-pp-and-pet) or [HCN](#find-a-transition-state).
 
-| Goal                                                                              | Command                                   | What to inspect                                |
-| --------------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| Get an xTB energy, optimized geometry or spectrum                                 | [`calculate`](#optimize-water-with-xtb)   | `value` and `warnings` in JSON                 |
-| Inspect an xTB gradient, Hessian, bond orders or orbitals                         | [`calc`](#inspect-gradients-and-orbitals) | Arrays in JSON and optional cube files         |
-| Optimize with an ML potential or xTB, relax a cell or run molecular dynamics (MD) | [`simulate`](#optimize-with-orbmol)       | A JSON summary and optional extended XYZ file  |
-| Find a transition state (TS) and check both ends of the path                      | [`ts`](#find-a-transition-state)          | Exit status, `report.json` and path geometries |
+| Goal                                                                              | Command                                            | What to inspect                                |
+| --------------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------- |
+| Get an xTB energy, optimized geometry or spectrum                                 | [`calculate`](#optimize-water-with-xtb)            | `value` and `warnings` in JSON                 |
+| Inspect an xTB gradient, Hessian, bond orders or orbitals                         | [`calc`](#inspect-gradients-and-orbitals)          | Arrays in JSON and optional cube files         |
+| Optimize with an ML potential or xTB, relax a cell or run molecular dynamics (MD) | [`simulate`](#optimize-with-orbmol)                | A JSON summary and optional extended XYZ file  |
+| Discover crystal structures or compare binary compositions                        | [`crystal-search`](#search-for-crystal-structures) | Ranked structures and sampled hull             |
+| Find a transition state (TS) and check both ends of the path                      | [`ts`](#find-a-transition-state)                   | Exit status, `report.json` and path geometries |
 
 ## Use it
 
@@ -204,6 +205,129 @@ jq -e '.converged' cell.json
 Check `converged` and compare the final `cell_ang` with the starting lattice.
 `cell-optimize` allows the cell and the atoms to move. Use `optimize` to keep
 the cell fixed and relax just the atomic positions.
+
+## Search for crystal structures
+
+Use `crystal-search` with a build that includes MLIP or xTB and the
+**Orb-v3 Conservative · OMat** weights. It proposes neutral, fully periodic
+cells, relaxes the lattice and atoms at zero applied pressure and keeps
+distinct converged candidates. You supply a formula or two element symbols.
+No starting coordinates or reference database are needed.
+
+### Search one formula
+
+Try two silicon atoms per cell. Use a new output directory for each run.
+
+```sh
+reshiki --cli crystal-search --formula Si --formula-units 2 \
+  --population 4 --max-relaxations-per-size 8 --seed 42 --device cpu \
+  --out si > si.json
+jq '.candidates[:5][] | {id, energy_ev_per_atom, fmax_ev_per_ang, stress_max_gpa}' si.json
+```
+
+Open the corresponding `si/candidate-ID.extxyz` in 3D Studio. The ID is
+the attempt number. The first candidate has the lowest predicted energy per
+atom. Try `--formula TiO2 --formula-units 2,4` to include 6- and 12-atom
+cells. Use flat formulas with integer counts. The largest cell can have
+64 atoms.
+
+Each atom count gets its own budget. The first generation mixes random
+triclinic cells with cubic lattice families and special positions. Later
+generations can recombine slices of relaxed parents, strain a cell, move
+atoms or swap species. Use `--random-only` for independent proposals.
+Keep the attempt budget larger than the population to exercise evolution.
+Repeat with different seeds and compare `evaluations` and `elapsed_seconds`.
+The same number of attempts can require very different amounts of work.
+
+### Vary a binary composition
+
+```sh
+reshiki --cli crystal-search --elements Na,Cl --max-atoms 3 \
+  --population 3 --max-relaxations-per-size 6 --seed 42 --device cpu \
+  --out na-cl > na-cl.json
+jq '.warnings, (.candidates[] | {id, species, formation_ev_per_atom,
+    above_hull_ev_per_atom})' na-cl.json
+```
+
+Here the nine atom lists include pure Na and Cl with one, two or three
+atoms, plus NaCl, Na₂Cl and NaCl₂. Each list gets six attempts, for 54
+in total. The search can also substitute species in a previous composition's
+relaxed cell. Raising the atom limit to N gives N(N + 3)/2 lists. The
+maximum is 12. With the default limit of four and 48 attempts per list,
+a run allows 672 attempts.
+
+For each candidate, let x be the fraction of the second element. Let
+E be the candidate energy per atom and A and B be the lowest energies
+per atom found for the pure elements with the same model.
+
+- **Formation energy per atom** is E − (1 − x)A − xB. It measures the
+  predicted energy change from the elemental references.
+- **Energy above the sampled hull** is the energy excess over the best
+  single phase or mixture of two phases at x. A compound can have a negative
+  formation energy and still be above the hull. Multiply eV/atom by 1000
+  to get meV/atom.
+
+The two candidate IDs in `elemental_references` follow the order of `elements`.
+If either pure element is missing, both energy differences are null. A value of zero
+above the hull means only that this search found no lower-energy combination.
+Small cells can miss elemental phases, especially molecular crystals such
+as solid chlorine. Increase the allowed sizes and budget before interpreting
+a phase diagram. These static calculations omit temperature and entropy.
+
+### Check convergence and compare with Materials Project
+
+`result.json` contains the same report as stdout, including the model hash,
+search settings and actual backend per candidate. Follow progress in
+`attempts.jsonl`. Failed proposals, duplicates and relaxations exceeding
+`--steps` count against the budget. A candidate must reach a maximum force
+of 0.05 eV/Å and a maximum stress component of 0.1 GPa. Check warnings and
+try more steps if many attempts are unconverged. Symmetry-related structures
+can still appear separately, particularly for different supercells.
+
+From a source checkout with [uv](https://docs.astral.sh/uv/), use the
+[reference scripts](https://github.com/Ameyanagi/ReShiki/tree/main/scripts/crystal_search)
+after completing a blind run. The snapshot step downloads public data.
+The comparison can then run offline with cached dependencies.
+
+```sh
+uv run scripts/crystal_search/snapshot.py Si --out mp-si.json
+uv run scripts/crystal_search/validate.py mp-si.json si/result.json --formula Si
+uv run scripts/crystal_search/snapshot.py Na-Cl --out mp-nacl.json
+uv run scripts/crystal_search/validate.py mp-nacl.json na-cl/result.json
+```
+
+First check whether the target fits the allowed cells and whether the
+search recovered its structure. Then compare polymorph rankings, volume
+errors and formation energies for matched phases. Build the MLIP and
+[Materials Project phase diagrams](https://docs.materialsproject.org/methodology/materials-methodology/thermodynamic-stability/phase-diagrams-pds)
+separately. Combining raw model energies with corrected DFT energies can
+produce spurious stability. Confirm promising new phases with consistent
+DFT calculations of the candidates and competing phases.
+
+### Isolate the model error from the search
+
+Run Orb single points at every frozen Na–Cl reference geometry. This separate
+experiment checks the energy model even when the search misses a structure.
+
+```sh
+uv run scripts/crystal_search/reference.py mp-nacl.json --reshiki reshiki \
+  --out na-cl-reference.json
+jq '.errors, (.references[] | select(.material_id == "mp-22862"))' na-cl-reference.json
+```
+
+The script rebuilds the corrected MP hull and checks it against the stored
+values before evaluating the MLIP. When all calculations use one functional,
+it also reconstructs the uncorrected DFT hull. Each hull uses its own lowest
+elemental references. Report the reference convention alongside every error.
+
+For example, in the public 2025.09.25 snapshot, all 30 Na–Cl system entries
+used GGA. The NaCl structure `mp-22862` had a formation energy of −1.8073
+eV/atom with Orb, −1.8026 with raw GGA and −2.1096 with corrected MP.
+The [MP energy corrections](https://docs.materialsproject.org/methodology/materials-methodology/thermodynamic-stability/thermodynamic-stability)
+change this comparison by 0.307 eV/atom. Orb and raw GGA both put only NaCl
+on the binary hull between the elements. The corrected hull also includes
+NaCl₃ and NaCl₇. Agreement with raw GGA alone does not establish that a
+predicted phase is physically stable.
 
 ## Run molecular dynamics
 

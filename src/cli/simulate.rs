@@ -102,6 +102,31 @@ fn write_frame(
     Ok(())
 }
 
+#[cfg(any(feature = "mlip", feature = "xtb"))]
+pub(super) fn write_candidate(
+    out: &mut dyn Write,
+    c: &reshiki_xtb_jobs::search::Candidate,
+) -> std::io::Result<()> {
+    let structure = &c.structure;
+    let nuclei = structure
+        .numbers
+        .iter()
+        .map(|&z| (z, 0))
+        .collect::<Vec<_>>();
+    write_frame(
+        out,
+        &nuclei,
+        Snapshot {
+            step: c.id,
+            energy_ev: c.energy_ev_per_atom * nuclei.len() as f64,
+            cell: Some(structure.cell_ang),
+            positions: &structure.positions_ang,
+            forces: &[],
+            md: None,
+        },
+    )
+}
+
 fn forces(gradient: &[[f64; 3]]) -> Vec<[f64; 3]> {
     let scale = -HARTREE_TO_EV / ANGSTROM_PER_BOHR;
     gradient.iter().map(|row| row.map(|v| v * scale)).collect()

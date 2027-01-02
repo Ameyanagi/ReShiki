@@ -13,6 +13,8 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 mod fixed;
+mod search_worker;
+pub(crate) use search_worker::SearchWorker;
 #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
 mod mace;
 #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "mace-metal"))]
@@ -516,21 +518,46 @@ impl Fire {
     }
 }
 
+fn cell_opt(
+    positions: Vec<[f64; 3]>,
+    cell: Mat3,
+    fixed: &[usize],
+    opts: &CellOptOptions,
+    cancel: &Cancel,
+    on_frame: &mut impl FnMut(&CellOptFrame),
+    evaluate: impl FnMut(&[[f64; 3]], Mat3) -> Result<Point, Failure>,
+) -> Result<(bool, Vec<CellOptFrame>), Failure> {
+    let mut frames = Vec::new();
+    let converged = minimize_cell(
+        positions,
+        cell,
+        fixed,
+        opts,
+        cancel,
+        |frame| {
+            on_frame(&frame);
+            frames.push(frame);
+        },
+        evaluate,
+    )?;
+    Ok((converged, frames))
+}
+
 /// Variable-cell FIRE: atoms move in Cartesian space while the lattice takes a
 /// homogeneous deformation `D` (`cell ← cell·(I+D)`, atoms follow affinely),
 /// driven by the generalized strain force `-V·σ` scaled by the atom count as in
 /// ASE's `UnitCellFilter`. Fixed atoms only follow the strain, so they keep their
 /// fractional coordinates. Slabs relax symmetric in-plane strain while keeping
 /// `c` and slab-normal heights fixed, even when `c` is oblique.
-fn cell_opt(
+fn minimize_cell(
     mut positions: Vec<[f64; 3]>,
     mut cell: Mat3,
     fixed: &[usize],
     opts: &CellOptOptions,
     cancel: &Cancel,
-    on_frame: &mut impl FnMut(&CellOptFrame),
+    mut on_frame: impl FnMut(CellOptFrame),
     mut evaluate: impl FnMut(&[[f64; 3]], Mat3) -> Result<Point, Failure>,
-) -> Result<(bool, Vec<CellOptFrame>), Failure> {
+) -> Result<bool, Failure> {
     if !(opts.fmax_ev_per_ang > 0.0 && opts.smax_gpa > 0.0)
         || !opts.fmax_ev_per_ang.is_finite()
         || !opts.smax_gpa.is_finite()
@@ -569,17 +596,17 @@ fn cell_opt(
         &mask,
         slab_basis.as_ref(),
     );
-    on_frame(&first);
-    let mut frames = vec![first];
+    let converged = |frame: &CellOptFrame| {
+        frame.fmax_ev_per_ang <= opts.fmax_ev_per_ang && frame.stress_max_gpa <= opts.smax_gpa
+    };
+    let mut done = converged(&first);
+    let mut step = 0;
+    on_frame(first);
     let mut fire = Fire::new(3 * n + 9);
     let mut rejections = 0;
     loop {
-        let last = frames.last().expect("the input frame");
-        if last.fmax_ev_per_ang <= opts.fmax_ev_per_ang && last.stress_max_gpa <= opts.smax_gpa {
-            return Ok((true, frames));
-        }
-        if last.step >= opts.max_steps || rejections > MAX_REJECTIONS {
-            return Ok((false, frames));
+        if done || step >= opts.max_steps || rejections > MAX_REJECTIONS {
+            return Ok(done);
         }
         if cancel.is_cancelled() {
             return Err(canceled());
@@ -608,8 +635,8 @@ fn cell_opt(
                 });
             }
         }
-        let step = fire.step(&force);
-        let (atoms, strain) = step.split_at(3 * n);
+        let displacement = fire.step(&force);
+        let (atoms, strain) = displacement.split_at(3 * n);
         let atoms = atoms.as_chunks::<3>().0;
         let atom_max = atoms.iter().map(|d| norm(d)).fold(0.0_f64, f64::max);
         let strain_max = strain.iter().fold(0.0_f64, |m, d| m.max(d.abs())) / scale;
@@ -667,8 +694,9 @@ fn cell_opt(
                 point = trial;
                 positions = trial_positions;
                 cell = trial_cell;
+                step += 1;
                 let frame = cell_frame(
-                    last.step + 1,
+                    step,
                     &point,
                     stress,
                     delta,
@@ -678,8 +706,8 @@ fn cell_opt(
                     &mask,
                     slab_basis.as_ref(),
                 );
-                on_frame(&frame);
-                frames.push(frame);
+                done = converged(&frame);
+                on_frame(frame);
             }
             _ => {
                 rejections += 1;
