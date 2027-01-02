@@ -19,6 +19,14 @@ await cp(
   path.join(root, "website/public/examples/polymers"),
   { recursive: true },
 );
+const crystalExamples = path.join(root, "scripts/crystal_search/examples");
+const publishedCrystals = path.join(root, "website/public/examples/crystals");
+await mkdir(publishedCrystals, { recursive: true });
+for (const file of await readdir(crystalExamples)) {
+  if (file.endsWith(".extxyz") || file === "au-pd-o-refined.json") {
+    await cp(path.join(crystalExamples, file), path.join(publishedCrystals, file));
+  }
+}
 const guides = {
   "first-molecule": ["bond-tools", "chain-tools", "tool-palettes"],
   templates: [
@@ -82,6 +90,18 @@ function rewriteLinks(body, directory) {
     const relative = path.relative(root, resolved).split(path.sep).join("/");
     if (relative.startsWith("assets/examples/polymers/")) {
       return `](${relative.slice("assets".length)}${suffix})`;
+    }
+    if (
+      relative.startsWith("scripts/crystal_search/examples/") &&
+      (relative.endsWith(".extxyz") || relative.endsWith("/au-pd-o-refined.json"))
+    ) {
+      return `](/examples/crystals/${path.basename(relative)}${suffix})`;
+    }
+    if (relative === "website/src/data/crystal-mlip-m4.json") {
+      return `](/benchmarks/crystal-mlip-m4.json${suffix})`;
+    }
+    if (relative === "website/src/content/docs/guide/calculation-benchmarks.mdx") {
+      return `](/guide/calculation-benchmarks/${fragment}${suffix})`;
     }
     if (relative === "assets/examples/shortcut-examples.rsk") {
       return `](/examples/shortcut-examples.rsk${suffix})`;

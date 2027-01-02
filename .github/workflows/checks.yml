@@ -651,6 +651,8 @@ jobs:
       - name: Test conformer CLI parity on Apple silicon
         if: matrix.target == 'aarch64-apple-darwin'
         run: cargo test --locked --test it --features xtb -- cli::conformers
+      - name: Test native PET without downloading model weights
+        run: cargo test --locked -p reshiki-pet --features engine
       # The performance harnesses run in a release test build, which has no
       # debug assertions; only this step compiles the tests that way.
       - name: Build the release test executable for the performance harnesses

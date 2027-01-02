@@ -11,6 +11,9 @@ reshiki-qcdata = { path = "../qcdata" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reshiki-periodic-pairs = { path = "../periodic-pairs" }
+
 [dev-dependencies]
 # MMFF94 benchmark potential only; release code reaches MMFF through the geometry worker.
 cosmolkit = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "c753835e5bef582bb737c7a19819633df32dff76", default-features = false, features = ["cap-conformer", "cap-forcefields", "cap-hydrogens", "cap-sanitize", "cap-smiles"] }

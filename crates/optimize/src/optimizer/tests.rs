@@ -42,6 +42,154 @@ fn proceed(_: &Step) -> ControlFlow<()> {
     ControlFlow::Continue(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scheduled_switch_uses_the_accepted_point_and_shares_the_step_budget() {
+    let run = |x: &[f64], method, max_steps| {
+        let mut p = surface(|x, g, _| {
+            let e = well(x, g);
+            g[4] += 0.7;
+            Ok(e + 0.7 * x[4])
+        });
+        let opts = Options {
+            periodic: true,
+            preconditioner_cell_bohr: Some([[12., 0., 0.], [0., 12., 0.], [0., 0., 12.]]),
+            rebuild: Rebuild::SwitchToLbfgs(1),
+            max_steps,
+            ..anchored(method)
+        };
+        optimize(&mut p, &[1, 1], x, &opts, proceed)
+    };
+    let first = run(&INITIAL, Method::AncRfo, 1);
+    let second = run(&first.positions, Method::Lbfgs, 1);
+    let combined = run(&INITIAL, Method::AncRfo, 2);
+    assert_eq!(first.methods, [Method::AncRfo]);
+    assert_eq!(combined.methods, [Method::AncRfo, Method::Lbfgs]);
+    assert_eq!(first.lbfgs_start, None);
+    assert_eq!(second.lbfgs_start, Some(0));
+    assert_eq!(combined.lbfgs_start, Some(1));
+    assert_eq!(combined.status, Status::MaxSteps);
+    assert_eq!(combined.steps, 2);
+    assert_eq!(combined.positions, second.positions);
+    assert_eq!(
+        combined.energies,
+        [first.energies[0], first.energy, second.energy]
+    );
+    assert_eq!(
+        combined.evaluations + 1,
+        first.evaluations + second.evaluations
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adaptive_handoff_reuses_the_accepted_point_and_respects_stopping() {
+    let start = [0., 0., -0., 4.3, 0.1, -0.3, 7.7, 0.5, 0.4, 12.1, -0.4, 0.4];
+    let run = |rebuild, max_steps, stop_at: Option<usize>| {
+        let calls = std::cell::Cell::new(0);
+        let mut potential = surface(|x, g, _| {
+            calls.set(calls.get() + 1);
+            let mut energy = 0.;
+            for i in 0..x.len() {
+                let d = x[i] - if i % 3 == 0 { 4. * (i / 3) as f64 } else { 0. };
+                g[i] = d * (0.01 * (i * i + 1) as f64);
+                energy += 0.5 * d * g[i];
+            }
+            // A large force on the frozen site cannot trigger a plateau.
+            g[0] = 100.;
+            Ok(energy)
+        });
+        let options = Options {
+            periodic: true,
+            preconditioner_cell_bohr: Some([[16., 0., 0.], [0., 18., 0.], [0., 0., 18.]]),
+            acceleration: Acceleration::Gdiis,
+            curvature_floor: 0.03,
+            rebuild,
+            max_steps,
+            ..anchored(Method::AncRfo)
+        };
+        let out = optimize(&mut potential, &[14; 4], &start, &options, |step| {
+            assert_eq!(step.positions[2].to_bits(), (-0.0_f64).to_bits());
+            assert_eq!(&step.positions[..3], &start[..3]);
+            if Some(step.index) == stop_at {
+                ControlFlow::Break(())
+            } else {
+                proceed(step)
+            }
+        });
+        assert_eq!(out.evaluations, calls.get());
+        out
+    };
+    let adaptive = run(Rebuild::AdaptiveLbfgs, 100, None);
+    let at = adaptive.lbfgs_start.expect("expected a handoff");
+    assert!((5..30).contains(&at));
+    assert_eq!(adaptive.status, Status::Converged);
+    assert_eq!(adaptive.methods, [Method::AncRfo, Method::Lbfgs]);
+    let replay = run(Rebuild::SwitchToLbfgs(at), 100, None);
+    assert_eq!(adaptive.energies, replay.energies);
+    assert_eq!(adaptive.evaluations, replay.evaluations);
+    assert_eq!(adaptive.positions, replay.positions);
+    let stopped = run(Rebuild::AdaptiveLbfgs, 100, Some(at));
+    let limited = run(Rebuild::AdaptiveLbfgs, at, None);
+    assert_eq!(stopped.status, Status::Cancelled);
+    assert_eq!(limited.status, Status::MaxSteps);
+    assert_eq!(stopped.lbfgs_start, None);
+    assert_eq!(limited.lbfgs_start, None);
+    assert_eq!(stopped.evaluations, limited.evaluations);
+    assert_eq!(stopped.energies, adaptive.energies[..=at]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn crystal_metric_relaxes_a_periodic_chain_with_a_frozen_site() {
+    // Two wavelengths in a harmonic ring give the scalar solver both stiff
+    // local vibrations and a slow acoustic mode.
+    const N: usize = 48;
+    let cell = [[4. * N as f64, 0., 0.], [0., 18., 0.], [0., 0., 18.]];
+    let initial: Vec<_> = (0..N)
+        .flat_map(|i| {
+            let phase = std::f64::consts::TAU * i as f64 / N as f64;
+            [
+                4. * i as f64 + 0.25 * phase.sin() + 0.03 * (17. * phase).sin(),
+                0.,
+                -0.,
+            ]
+        })
+        .collect();
+    let run = |lattice| {
+        let mut chain = surface(|x, g, _| {
+            let mut energy = 0.;
+            g.fill(0.);
+            for i in 0..N {
+                let j = (i + 1) % N;
+                let d = x[3 * j] - x[3 * i] + if j == 0 { cell[0][0] } else { 0. } - 4.;
+                energy += 0.1 * d * d;
+                g[3 * i] -= 0.2 * d;
+                g[3 * j] += 0.2 * d;
+            }
+            Ok(energy)
+        });
+        let options = Options {
+            periodic: true,
+            preconditioner_cell_bohr: lattice,
+            ..anchored(Method::Lbfgs)
+        };
+        let mut last_energy = f64::INFINITY;
+        let result = optimize(&mut chain, &[14; N], &initial, &options, |step| {
+            assert_eq!(step.positions[2].to_bits(), (-0.0_f64).to_bits());
+            assert_eq!(&step.positions[..3], &initial[..3]);
+            last_energy = step.energy;
+            proceed(step)
+        });
+        assert_eq!(result.status, Status::Converged);
+        (result.evaluations, last_energy)
+    };
+    let (plain, _) = run(None);
+    let (conditioned, energy) = run(Some(cell));
+    assert!(conditioned < plain, "{conditioned} vs {plain}");
+    assert!(energy < 1e-5, "{energy}");
+}
+
 #[test]
 fn default_internal_step_preserves_fixed_atoms_and_can_be_cancelled() {
     assert_eq!(Method::default(), Method::Internal);
@@ -716,6 +864,37 @@ fn singular_model_falls_back_without_evaluating_the_input_twice() {
 }
 
 #[test]
+fn anc_only_does_not_credit_a_fallback_to_lbfgs() {
+    for (rebuild, expected_start) in [
+        (Rebuild::AncOnly, None),
+        (Rebuild::SwitchToLbfgs(30), Some(0)),
+        (Rebuild::AdaptiveLbfgs, Some(0)),
+    ] {
+        let mut p = surface(|x, g, _| {
+            g.fill(0.);
+            g[3] = -1.;
+            Ok(-x[3])
+        });
+        // Coincident atoms make the ANC basis unavailable.
+        let options = Options {
+            rebuild,
+            max_steps: 1,
+            ..anchored(Method::AncRfo)
+        };
+        let out = optimize(&mut p, &[1, 1], &[0.; 6], &options, proceed);
+        assert_eq!(out.lbfgs_start, expected_start);
+        if expected_start.is_none() {
+            assert!(matches!(out.status, Status::Failed(_)));
+            assert_eq!((out.steps, out.evaluations), (0, 1));
+            assert_eq!(out.methods, [Method::AncRfo]);
+        } else {
+            assert_eq!((out.steps, out.evaluations), (1, 2));
+            assert_eq!(out.methods, [Method::AncRfo, Method::Lbfgs]);
+        }
+    }
+}
+
+#[test]
 fn failed_first_fallback_trial_records_every_attempted_optimizer() {
     for (method, methods) in [
         (
@@ -1168,6 +1347,152 @@ fn rfo_diagnostics_describe_the_accepted_trial_after_rejection() {
     );
     assert_eq!(result.status, Status::MaxSteps);
     assert_eq!((result.steps, result.evaluations, callbacks), (1, 3, 2));
+}
+
+#[test]
+fn fp32_allowance_is_opt_in_and_limited_to_roundoff() {
+    let run = |line_search, jump| {
+        let mut p = surface(|x, g, _| {
+            g.fill(0.);
+            let d = x[3] - 3.;
+            g[3] = 0.5 * d;
+            Ok(0.25 * d * d + if d <= 0. { jump } else { 0. })
+        });
+        optimize(
+            &mut p,
+            &[1, 1],
+            &[0., 0., 0., 3.0002, 0., 0.],
+            &Options {
+                periodic: true,
+                line_search,
+                max_steps: 1,
+                ..anchored(Method::Lbfgs)
+            },
+            proceed,
+        )
+    };
+    let rounded = run(LineSearch::Float32, 5e-8);
+    assert_eq!(rounded.status, Status::Converged);
+    assert_eq!(rounded.evaluations, 2);
+    assert_eq!(rounded.energy, 5e-8);
+    assert_eq!(rounded.positions[3], 3.);
+    for other in [
+        run(LineSearch::Armijo, 5e-8),
+        run(LineSearch::Float32, 2e-7),
+    ] {
+        assert!(other.positions[3] > 3.);
+        assert!(other.evaluations > 2);
+    }
+}
+
+#[test]
+fn short_backtrack_alone_cannot_satisfy_the_noisy_displacement_test() {
+    for line_search in [
+        LineSearch::Armijo,
+        LineSearch::Float32,
+        LineSearch::NeighborSwitches,
+    ] {
+        let mut p = surface(|x, g, _| {
+            g.fill(0.);
+            let d = x[3] - 3.;
+            g[3] = 0.0012 + 0.99 * d;
+            Ok(0.0012 * d + 0.495 * d * d + if d < -0.002 { 0.01 } else { 0. })
+        });
+        let out = optimize(
+            &mut p,
+            &[1, 1],
+            &[0., 0., 0., 3., 0., 0.],
+            &Options {
+                periodic: true,
+                line_search,
+                max_steps: 1,
+                ..anchored(Method::Lbfgs)
+            },
+            proceed,
+        );
+        // The accepted half-step (0.0012 bohr) meets the displacement
+        // threshold. The full direction (0.0024 bohr) exceeds it.
+        assert_eq!(out.evaluations, 3);
+        assert!((out.positions[3] - 2.9988).abs() < 1e-10);
+        assert_eq!(
+            out.status == Status::Converged,
+            line_search == LineSearch::Armijo
+        );
+    }
+}
+
+#[test]
+fn neighbor_switch_line_search_bounds_uphill_work_and_keeps_the_force_test() {
+    // Crossing x=3 lowers the smooth part of the energy by 0.02025 mEh.
+    // A small discontinuity can hide the minimum from ordinary Armijo.
+    let run = |line_search, jump, stiffness| {
+        let mut p = surface(|x, g, _| {
+            g.fill(0.);
+            let d = x[3] - 3.;
+            g[3] = stiffness * d;
+            Ok(0.5 * stiffness * d * d + if d <= 0. { jump } else { 0. })
+        });
+        let options = Options {
+            periodic: true,
+            line_search,
+            max_steps: 1,
+            ..anchored(Method::Lbfgs)
+        };
+        optimize(
+            &mut p,
+            &[1, 1],
+            &[0., 0., 0., 3.009, 0., 0.],
+            &options,
+            proceed,
+        )
+    };
+    let crossed = run(LineSearch::NeighborSwitches, 3e-5, 0.5);
+    assert_eq!(crossed.status, Status::Converged);
+    assert_eq!(crossed.evaluations, 2);
+    assert_eq!(crossed.positions[3], 3.);
+    for blocked in [
+        run(LineSearch::Armijo, 3e-5, 0.5),
+        run(LineSearch::NeighborSwitches, 1e-3, 0.5),
+    ] {
+        assert_eq!(blocked.status, Status::MaxSteps);
+        assert!(blocked.positions[3] > 3.);
+        assert_eq!(blocked.evaluations, 3);
+    }
+    // A smooth overshoot that is inside the energy allowance still needs
+    // backtracking. Interpolation lands directly on the minimum.
+    let overshoot = run(LineSearch::NeighborSwitches, 0., 1.1);
+    assert_eq!(overshoot.status, Status::Converged);
+    assert_eq!(overshoot.evaluations, 3);
+    assert_eq!(overshoot.positions[3], 3.);
+}
+
+#[test]
+fn force_guided_fallback_cannot_bypass_the_neighbor_jump_limit() {
+    for line_search in [
+        LineSearch::NeighborSwitches,
+        LineSearch::Float32,
+        LineSearch::Armijo,
+    ] {
+        let mut p = surface(|x, g, _| {
+            g.fill(0.);
+            let d = x[3] - 2.99;
+            g[3] = 2. * d;
+            Ok(d * d + if x[3] <= 3. { 1e-3 } else { 0. })
+        });
+        let options = Options {
+            periodic: true,
+            line_search,
+            ..anchored(Method::Lbfgs)
+        };
+        // Every trial crosses the discontinuity. A half-gradient step lands
+        // exactly at zero force but 24.5 meV above the starting point.
+        // Even the interpolated FP32 backtracks must cross the jump.
+        let start = [0., 0., 0., 3.000000001, 0., 0.];
+        let result = optimize(&mut p, &[1, 1], &start, &options, proceed);
+        assert!(matches!(result.status, Status::Failed(_)));
+        assert_eq!(result.steps, 0);
+        assert_eq!(result.positions, start);
+    }
 }
 
 #[test]

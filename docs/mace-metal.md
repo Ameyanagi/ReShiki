@@ -4,8 +4,13 @@ ReShiki links llmlip directly on Apple Silicon Macs. For native Metal
 calculations, install the converted MACE-MP-0b3 Medium weights once.
 You can reuse an existing verified `.e3rs` directory.
 
-Use `energy`, `gradient` or `md` with a fully periodic, fixed cell and a
-neutral system with zero unpaired electrons. Provide all three lattice
+Use `energy`, `gradient`, `optimize` or `md` with a fixed periodic cell.
+Use `cell-optimize` to relax both atoms and lattice, or
+[search for structures](cli-calculations.md#search-for-crystal-structures)
+from a formula or element list with `crystal-search --model mace-mp-0b3`.
+The model takes neutral structures without a spin input. The CLI defaults
+to `--uhf 0` for this model, including cells with odd electron counts.
+Provide all three lattice
 vectors in Å, including the off-diagonal components of a skewed cell.
 The model covers the 89 elements listed in its converted `manifest.toml`.
 
@@ -25,8 +30,8 @@ Both builds include the Metal engine. The install script only prepares
 the model weights. Restart ReShiki after installing them.
 
 In 3D Studio, select a periodic structure, then choose
-**Compute → ML Potential → MACE-MP-0b3 (native Metal)** and **Single** or
-**MD**. The external worker option uses a different protocol.
+**Compute → ML Potential → MACE-MP-0b3 · Metal**. Choose **Single**,
+**Opt**, **Cell** or **MD**. The external worker option uses a different protocol.
 
 ## Prepare the model once
 
@@ -93,6 +98,19 @@ even when using the default installation.
 export RESHIKI_MACE_MODEL="${RESHIKI_MACE_MODEL:-$HOME/Library/Application Support/org.reshiki.ReShiki/mlip-models/mace_mp0b_runtime.e3rs}"
 cargo test --locked -p reshiki-xtb-jobs --features mace-metal mace_metal_resident_silicon -- --ignored
 ```
+
+## Reuse the model across compositions
+
+Each MACE crystal search worker loads the verified weights once. A new
+proposal starts with a fresh structure and neighbor workspace. The thread
+pool persists across atom counts and compositions. Small numerical changes
+can lead subsequent evolutionary proposals to a different basin. Keep the
+executable version with the seed and journal.
+
+For fixed cells use [batch energy scoring](cli-calculations.md#score-several-periodic-cells-at-once).
+Only energies are returned. The pinned strict Metal path still computes
+derivatives internally. The speedup comes from reusing the process and
+model. For a second model see the [multi-model guide](crystal-campaigns.md).
 
 ## Provenance and notices
 

@@ -19,22 +19,52 @@ from pymatgen.analysis.phase_diagram import PDEntry, PhaseDiagram  # ty: ignore[
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from crystal_search.pet import PET, predict
 from crystal_search.validate import check_snapshot, geometry
 
 MODEL = "orb-v3-conservative-20-omat"
+MACE = "mace-mp-0b3"
 
 
-def fixed_energies(executable, structures):
+def xyz_batches(structures):
+    """Keep each ASCII input within both CLI limits, even for heterogeneous cells."""
+    group, frames, size = [], [], 0
+    for structure in structures:
+        lattice = " ".join(map(str, structure.lattice.matrix.flat))
+        frame = (
+            f'{len(structure)}\nLattice="{lattice}" pbc="T T T" Properties=species:S:1:pos:R:3\n'
+        )
+        frame += "".join(
+            f"{site.specie.symbol} {' '.join(map(str, site.coords))}\n" for site in structure
+        )
+        if group and (len(group) == 1000 or size + len(frame) > 16 * 1024 * 1024):
+            yield group, "".join(frames)
+            group, frames, size = [], [], 0
+        group.append(structure)
+        frames.append(frame)
+        size += len(frame)
+    if group:
+        yield group, "".join(frames)
+
+
+def fixed_energies(executable, structures, model=MODEL):
+    if model == PET:
+        rows = [
+            {
+                "species": [site.specie.symbol for site in s],
+                "positions_ang": s.cart_coords.tolist(),
+                "cell_ang": s.lattice.matrix.tolist(),
+            }
+            for s in structures
+        ]
+        metadata, predictions = predict(rows)
+        return metadata, [row["energy_ev"] for row in predictions]
+
     energies, metadata, backends = [], {}, set()
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "reference.extxyz"
-        for index, structure in enumerate(structures, 1):
-            lattice = " ".join(map(str, structure.lattice.matrix.flat))
-            with path.open("w", encoding="utf-8") as file:
-                print(len(structure), file=file)
-                print(f'Lattice="{lattice}" pbc="T T T" Properties=species:S:1:pos:R:3', file=file)
-                for site in structure:
-                    print(site.specie.symbol, *site.coords, file=file)
+        for group, text in xyz_batches(structures):
+            path.write_text(text, encoding="ascii")
             command = [
                 executable,
                 "--cli",
@@ -43,30 +73,42 @@ def fixed_energies(executable, structures):
                 "--task",
                 "energy",
                 "--device",
-                "cpu",
+                "gpu" if model == MACE else "cpu",
                 "--model",
-                MODEL,
+                model,
+                "--batch",
             ]
             run = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
             data = json.loads(run.stdout)
-            if (
-                data["model"] != MODEL
-                or data["task"] != "energy"
-                or data["atoms"] != len(structure)
-                or not math.isfinite(data["energy_ev"])
-                or data["cell_ang"] is None
-            ):
-                raise ValueError(f"Invalid periodic single point for reference {index}")
+            if data["model"] != model or data["task"] != "energy":
+                raise ValueError("Unexpected single-point model or task")
+            if data.get("batch") is not True or data["frames"] != len(group):
+                raise ValueError("Expected one energy result per input frame")
+            results = data["results"]
+            for structure, row in zip(group, results, strict=True):
+                if (
+                    row["atoms"] != len(structure)
+                    or not math.isfinite(row["energy_ev"])
+                    or row["cell_ang"] is None
+                    or not all(
+                        math.isclose(a, b, abs_tol=1e-9)
+                        for ar, br in zip(row["cell_ang"], structure.lattice.matrix, strict=True)
+                        for a, b in zip(ar, br, strict=True)
+                    )
+                ):
+                    raise ValueError(
+                        f"Invalid periodic single point for reference {len(energies) + 1}"
+                    )
+                energies.append(row["energy_ev"])
             current = {key: data[key] for key in ("model", "weights_sha256", "engine")}
             if metadata and current != metadata:
                 raise ValueError("Inconsistent model or engine across single points")
             metadata = current
             backends.add(data["backend"])
-            energies.append(data["energy_ev"])
     return {**metadata, "backend_labels": sorted(backends)}, energies
 
 
-def diagnose(snapshot, executable, max_atoms):
+def diagnose(snapshot, executable, max_atoms, model_id=MODEL):
     refs = snapshot["references"]
     elements = snapshot["elements"]
     check_snapshot(snapshot)
@@ -76,9 +118,6 @@ def diagnose(snapshot, executable, max_atoms):
             f"Largest reference has {largest} atoms. Increase --max-atoms to include all phases"
         )
     structures = [geometry(ref, elements) for ref in refs]
-    for symbol in elements:
-        if not any(set(ref["species"]) == {symbol} for ref in refs):
-            raise ValueError(f"Missing elemental endpoint {symbol}")
 
     def diagram(energies):
         entries = [
@@ -113,7 +152,7 @@ def diagnose(snapshot, executable, max_atoms):
         raw_vertices, comparisons["uncorrected_mp"] = diagram(
             total - ref["correction_ev_per_cell"] for total, ref in zip(totals, refs, strict=True)
         )
-    metadata, energies = fixed_energies(executable, structures)
+    metadata, energies = fixed_energies(executable, structures, model_id)
     model_vertices, model = diagram(energies)
     rows = []
     for i, structure in enumerate(structures):
@@ -159,6 +198,7 @@ def diagnose(snapshot, executable, max_atoms):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
+    parser.add_argument("--model", choices=(MODEL, MACE, PET), default=MODEL)
     parser.add_argument("--reshiki", default="reshiki", help="ReShiki executable")
     parser.add_argument(
         "--max-atoms", type=int, default=64, help="abort if any cell exceeds this size"
@@ -168,7 +208,7 @@ def main():
     if args.out.exists():
         parser.error("choose a new output path")
     data = args.snapshot.read_bytes()
-    report = diagnose(json.loads(data), args.reshiki, args.max_atoms)
+    report = diagnose(json.loads(data), args.reshiki, args.max_atoms, args.model)
     report["snapshot_sha256"] = hashlib.sha256(data).hexdigest()
     with args.out.open("x", encoding="utf-8") as output:
         print(json.dumps(report, indent=2, allow_nan=False), file=output)

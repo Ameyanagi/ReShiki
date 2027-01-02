@@ -41,10 +41,12 @@ def verify_payload(package):
     """Reject a stale chemistry project or interpreter in a native distribution."""
     for entry in package.rglob("*"):
         relative = entry.relative_to(package)
+        name = entry.name.lower()
+        if name.endswith((".ckpt", ".safetensors")):
+            raise ValueError(f"ML potential weights must be downloaded separately: {relative}")
         # These are required attribution records, not executable dependencies.
         if "Licenses" in relative.parts:
             continue
-        name = entry.name.lower()
         if name in {
             "reshiki-inchi-helper",
             "reshiki-inchi-helper.exe",
@@ -123,6 +125,10 @@ def sanitized_environment(root, user_data=None):
     for key in (
         "RESHIKI_NAMING_HELPER",
         "RESHIKI_INCHI_HELPER",
+        "RESHIKI_PET_MODEL",
+        "RESHIKI_PET_DEVICE",
+        "RESHIKI_PET_SITE_REUSE",
+        "RESHIKI_PET_PYTHON",
         "MORUNO_INCHI_HELPER",
         "VIRTUAL_ENV",
         "PYTHONPATH",
@@ -153,6 +159,58 @@ def sanitized_environment(root, user_data=None):
         }.items():
             environment[f"{prefix}_{key}"] = str(value)
     return environment
+
+
+def verify_pet_cli(binary):
+    """Reach the native checkpoint reader with no interpreter, network fetch or real weights."""
+    binary = Path(binary).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="ReShiki PET CLI check ") as temporary:
+        root = Path(temporary)
+        environment = sanitized_environment(root)
+        checkpoint = root / "invalid checkpoint"
+        checkpoint.touch()
+        environment["RESHIKI_PET_MODEL"] = str(checkpoint)
+        cell = root / "crystal.extxyz"
+        cell.write_text(
+            '1\nLattice="5 0 0 0 5 0 0 0 5" pbc="T T T" Properties=species:S:1:pos:R:3\nSi 0 0 0\n',
+            encoding="utf-8",
+        )
+        help_text = subprocess.run(
+            [binary, "--cli", "help", "download-model"],
+            cwd=root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=CLI_GUI_LIMIT,
+            check=True,
+        )
+        if "download-model pet-oam-l" not in help_text.stdout:
+            raise ValueError("Missing PET-OAM-L downloader in the packaged application")
+        result = subprocess.run(
+            [
+                binary,
+                "--cli",
+                "simulate",
+                cell,
+                "--model",
+                "pet-oam-l",
+                "--device",
+                "cpu",
+                "--task",
+                "energy",
+            ],
+            cwd=root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=CLI_GUI_LIMIT,
+        )
+        if result.returncode != 1 or "pet-oam-l-v0.1.1.ckpt file size" not in result.stderr:
+            raise ValueError(
+                f"Packaged PET reader failed to reject invalid weights: {result.stderr}"
+            )
+        if checkpoint.stat().st_size or any(root.rglob("*.ckpt")):
+            raise ValueError("PET inference modified or downloaded weights")
 
 
 def verify_runtime(binary, package, *, user_data=None):

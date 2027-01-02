@@ -1,0 +1,57 @@
+[package]
+name = "reshiki-pet"
+version.workspace = true
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Conservative PET-OAM-L inference on CPU and Apple Silicon"
+repository = "https://github.com/Ameyanagi/ReShiki"
+include = [
+  "src/**",
+  "examples/*.rs",
+  "tests/*.rs",
+  "tests/reference.json",
+  "README.md",
+  "LICENSE-*",
+  "NOTICE",
+]
+
+[features]
+# The workspace pins faer's low-level dependencies to the axtb fork.
+# As with Orb, keep the inference stack out of default and Lite builds.
+engine = [
+  "dep:reshiki-periodic-pairs",
+  "dep:bytemuck",
+  "dep:rayon",
+  "dep:sha2",
+  "dep:metal",
+  "dep:faer",
+]
+
+[dependencies]
+reshiki-periodic-pairs = { path = "../periodic-pairs", optional = true }
+bytemuck = { version = "1", optional = true }
+rayon = { version = "1", optional = true }
+sha2 = { version = "0.10.9", default-features = false, optional = true }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+metal = { version = "0.33", optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+faer = { version = "0.22", default-features = false, features = ["std", "rayon"], optional = true }
+
+[dev-dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[[example]]
+name = "silicon"
+required-features = ["engine"]
+
+[[test]]
+name = "derivatives"
+required-features = ["engine"]
+
+[[test]]
+name = "reference"
+required-features = ["engine"]

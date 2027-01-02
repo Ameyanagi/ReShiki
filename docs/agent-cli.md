@@ -40,8 +40,9 @@ reaction, with checks for convergence and transition-state verification.
 | [read-output](#read-output)       | Print quantum-chemistry job summaries as one JSON line              |
 | [export-input](#export-input)     | Write a quantum-chemistry input from an XYZ structure               |
 | [name](#name)                     | Print the systematic name of a structure                            |
+| [download-model](#download-model) | Download and verify PET-OAM-L weights from Hugging Face             |
 | [simulate](#simulate)             | Run xTB, MLIP or polymer calculations, cell relaxation and dynamics |
-| [crystal-search](#crystal-search) | Search for low-energy crystals at fixed or binary compositions      |
+| [crystal-search](#crystal-search) | Search crystals at fixed, binary or ternary compositions            |
 | [calc](#calc)                     | Print an xTB calculation as one JSON line                           |
 | [ts](#ts)                         | Search for a transition state with xTB or OrbMol-v2                 |
 | [scheme](#scheme)                 | Calculate a scheme and add its energy profile to a drawing          |
@@ -1226,46 +1227,96 @@ several lines:
 }
 ```
 
+## download-model
+
+```text
+reshiki --cli download-model pet-oam-l
+```
+
+In a build with MLIP support, this command downloads the official PET-OAM-L
+checkpoint from Hugging Face (about 772 MB). It verifies the SHA-256 digest
+before installing `pet-oam-l-v0.1.1.ckpt` in the `mlip-models` directory
+under ReShiki’s application data folder. A matching file is reused offline.
+If the file differs, the command leaves it in place and exits with code 1.
+
+The command prints a single JSON line with `model`, `path`, `weights_sha256`,
+`bytes`, `license`, `experimental` and `api`. It needs no Python interpreter
+and leaves your default model unchanged. Both `simulate` and `crystal-search`
+use local weights and never download them automatically. A `warning` field
+appears if `RESHIKI_PET_MODEL` overrides the downloaded file.
+
 ## simulate
 
 ```text
 reshiki --cli simulate FILE.xyz --model MODEL
-    [--task energy|gradient|optimize|cell-optimize|frequencies|md]
+    [--task energy|gradient|optimize|cell-optimize|frequencies|md] [--batch]
     [--device auto|cpu|gpu] [--threads N] [--charge N] [--uhf N]
-    [--steps N] [--convergence normal|tight]
+    [--steps N] [--convergence normal|tight] [--optimizer auto|anc|fixed30|adaptive|lbfgs]
     [--temperature K|--temperature-schedule STEP:K,...]
     [--timestep-fs FS] [--save-every N] [--seed N] [--out PATH]
 ```
 
-Read the first XYZ or extended XYZ frame in ångströms. Choose an installed ML
+By default, read the first XYZ or extended XYZ frame in ångströms. Choose an installed ML
 potential, Polymer FF or an xTB method. For starting coordinates and complete commands, see
 [molecular optimization](cli-calculations.md#optimize-with-orbmol),
 [cell relaxation](cli-calculations.md#relax-a-periodic-cell) and
 [molecular dynamics](cli-calculations.md#run-molecular-dynamics).
 
-| Option                              | Command  | Meaning                                                                                                                         |
-| ----------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `--model MODEL`                     | simulate | Required. `orbmol-v2-fp16`, `orbmol-v2`, `orb-v3-conservative-20-omat`, `mace-mp-0b3`, `polymer-ff`, `gfn2`, `gfnff` or `gxtb`. |
-| `--task TASK`                       | simulate | `energy` (default), `gradient`, `optimize`, `cell-optimize`, `frequencies` or `md`.                                             |
-| `--device DEVICE`                   | simulate | `auto` (default), `cpu` or `gpu`. GPU requires an ML potential.                                                                 |
-| `--threads N`                       | simulate | 1 to 64 CPU threads. Defaults to available CPUs, up to 8.                                                                       |
-| `--charge N`                        | simulate | Net charge, default 0.                                                                                                          |
-| `--uhf N`                           | simulate | Unpaired electrons. Defaults to the lowest spin for the electron count.                                                         |
-| `--steps N`                         | simulate | Maximum optimization steps (default 300) or MD steps (default 100). Must be positive.                                           |
-| `--convergence LEVEL`               | simulate | For `--task optimize` only. Choose `normal` (default) or `tight`.                                                               |
-| `--temperature K`                   | simulate | MD target temperature in kelvin, at least zero. Default 300.                                                                    |
-| `--temperature-schedule STEP:K,...` | simulate | Linear ramps and holds from step 0. Replaces `--temperature`. The final step sets the duration.                                 |
-| `--timestep-fs FS`                  | simulate | Positive MD time step in femtoseconds. Default 0.5 for Polymer FF, otherwise 1.                                                 |
-| `--save-every N`                    | simulate | Keep every Nth MD step plus the initial and final frames. By default the interval fits Studio's import limits.                  |
-| `--seed N`                          | simulate | Unsigned 64-bit MD random seed. Default 42.                                                                                     |
-| `--out PATH`                        | simulate | Write retained frames to a new extended XYZ file. Existing files are preserved.                                                 |
+| Option                              | Command  | Meaning                                                                                                                                      |
+| ----------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--model MODEL`                     | simulate | Required. `orbmol-v2-fp16`, `orbmol-v2`, `orb-v3-conservative-20-omat`, `mace-mp-0b3`, `pet-oam-l`, `polymer-ff`, `gfn2`, `gfnff` or `gxtb`. |
+| `--task TASK`                       | simulate | `energy` (default), `gradient`, `optimize`, `cell-optimize`, `frequencies` or `md`.                                                          |
+| `--batch`                           | simulate | Evaluate all periodic frames with MACE, PET-OAM-L or Orb OMat (energy only).                                                                 |
+| `--device DEVICE`                   | simulate | `auto` (default), `cpu` or `gpu`. GPU requires an ML potential.                                                                              |
+| `--threads N`                       | simulate | 1 to 64 CPU threads. Defaults to available CPUs, up to 8. Omit for MACE, PET-OAM-L and Polymer FF.                                           |
+| `--charge N`                        | simulate | Net charge, default 0.                                                                                                                       |
+| `--uhf N`                           | simulate | Unpaired electrons. Defaults to zero for MACE and PET-OAM-L, otherwise the lowest spin for the electron count.                               |
+| `--steps N`                         | simulate | Maximum optimization steps (default 300) or MD steps (default 100). Must be positive.                                                        |
+| `--convergence LEVEL`               | simulate | For `--task optimize` only. Choose `normal` (default) or `tight`.                                                                            |
+| `--optimizer METHOD`                | simulate | For PET-OAM-L fixed-cell optimization only. Choose `auto` (default), `anc`, `fixed30`, `adaptive` or `lbfgs`.                                |
+| `--temperature K`                   | simulate | MD target temperature in kelvin, at least zero. Default 300.                                                                                 |
+| `--temperature-schedule STEP:K,...` | simulate | Linear ramps and holds from step 0. Replaces `--temperature`. The final step sets the duration.                                              |
+| `--timestep-fs FS`                  | simulate | Positive MD time step in femtoseconds. Default 0.5 for Polymer FF, otherwise 1.                                                              |
+| `--save-every N`                    | simulate | Keep every Nth MD step plus the initial and final frames. By default the interval fits Studio's import limits.                               |
+| `--seed N`                          | simulate | Unsigned 64-bit MD random seed. Default 42.                                                                                                  |
+| `--out PATH`                        | simulate | Write retained frames to a new extended XYZ file. Existing files are preserved.                                                              |
 
-For a periodic `Lattice`, use Orb-v3 OMat, [MACE Metal](mace-metal.md)
-or [Polymer FF](polymer-force-field.md). The latter two require a neutral
-periodic system with zero unpaired electrons and support only `energy`,
-`gradient` and `md`. Omit `--threads` for both. MACE uses Metal on Apple
-Silicon with four host threads. Polymer FF uses one CPU thread.
-For Orb-v3, `optimize` keeps the lattice fixed. `cell-optimize` requires a lattice and
+For a periodic `Lattice`, use Orb-v3 OMat, [MACE Metal](mace-metal.md),
+PET-OAM-L or [Polymer FF](polymer-force-field.md). All four support `energy`,
+`gradient` and `md`. MACE, PET-OAM-L and Polymer FF require a neutral periodic
+system with `--uhf 0`. MACE uses Metal on Apple Silicon. Polymer FF uses
+one CPU thread.
+
+`--model pet-oam-l` selects the native Rust engine `reshiki-pet`. Use
+[`download-model`](#download-model) to install the checkpoint or set
+`RESHIKI_PET_MODEL` to the path of an existing local copy. The environment
+variable takes precedence. PET needs no Python or `uv` installation.
+
+For PET `--task optimize`, the default switches from ANC-RFO to L-BFGS
+based on progress below 64 atoms and starts with L-BFGS on larger cells.
+The result records the resolved `optimizer`, the accepted step count
+before the first L-BFGS trial (`lbfgs_start`, when used) and the sizes
+of the final connected components (`pet_component_sizes`). See
+[how to compare the methods](cli-calculations.md#choose-a-pet-fixed-cell-optimizer).
+
+With `--device auto`, PET selects Metal on Apple Silicon and CPU elsewhere.
+Set `RESHIKI_PET_DEVICE` to `cpu` or `metal` to change that default.
+The legacy value `mps` is an alias for `metal`. Explicit `--device cpu` or
+`--device gpu` takes precedence. PET GPU calculations require Apple Silicon.
+CPU calculations use Accelerate on macOS and `faer` elsewhere. The backend
+manages parallelism, so PET rejects `--threads` and omits `threads` from its
+JSON summaries. Single-frame and batch energy calculations skip derivatives.
+Use `--task gradient` for forces and stress.
+
+```sh
+reshiki --cli simulate cell.extxyz --model pet-oam-l --task gradient
+reshiki --cli simulate cells.extxyz --model pet-oam-l --batch
+```
+
+With `--batch`, supply a `Lattice` for each frame and omit `--out`. Read the
+ordered frame energies from `results` in the JSON summary.
+
+For Orb-v3, MACE and PET-OAM-L, `optimize` keeps the lattice fixed. `cell-optimize` requires a lattice and
 relaxes both the cell and the atoms. `frequencies` evaluates the supplied
 isolated geometry. `md` runs fixed-volume Langevin dynamics with friction
 0.01 fs⁻¹. Only `--task md` accepts `--temperature`, `--temperature-schedule`, `--timestep-fs`,
@@ -1283,15 +1334,23 @@ pairs. Each scheduled frame records `target_temperature_k` alongside the
 measured `temperature_k`. The summary reports their final values.
 See [the polymer tutorial](cli-calculations.md#heat-and-cool-pe-pp-and-pet).
 
-The command prints one JSON line, including `model`, `backend`, `charge`, `uhf`,
+For a single input frame, the command prints one JSON line, including `model`, `backend`, `charge`, `uhf`,
 `steps`, `frames`, final potential energy `energy_ev`, `cell_ang` and
 `elapsed_seconds`. For reproducibility, record the `engine` name and version
 and, for ML potentials, `weights_sha256`.
 Gradients include `gradient_hartree_per_bohr` and `forces_ev_per_ang`.
 For either optimization, check `converged` before using `positions_ang`.
 Exit 0 can include an unconverged optimization at the step limit.
+For `cell-optimize`, compare `fmax_ev_per_ang` and `stress_max_gpa` with
+the limits of 0.05 eV/Å and 0.1 GPa. The latter is the largest absolute
+stress component over the relaxed strain directions. A small mean pressure
+alone does not establish convergence.
 The MD summary includes `friction_per_fs`, final `time_fs`, `temperature_k`, `kinetic_ev` and
-periodic `pressure_gpa`. The optional trajectory records step and energy,
+periodic `pressure_gpa`. For MD, `initial_seconds` covers setup through step
+zero. Divide `integration_seconds` by `steps` for the mean cost of advancing
+the trajectory. Use `elapsed_seconds` for total run time. `evaluations` includes
+the initial geometry in MD and includes rejected trials in MACE and
+PET-OAM-L optimization. The optional trajectory records step and energy,
 plus time and temperature for MD. MD writes snapshots as the job runs and
 publishes the trajectory at `--out` only on success.
 
@@ -1299,12 +1358,16 @@ publishes the trajectory at `--out` only on success.
 
 ```text
 reshiki --cli crystal-search
-    (--formula FORMULA [--formula-units N,...] | --elements A,B [--max-atoms N])
-    [--model MODEL] [--device auto|cpu|gpu] [--population N]
-    [--max-relaxations-per-size N] [--steps N] [--seed N] [--random-only] --out DIR
+    (--formula FORMULA [--formula-units N,...] | --elements A,B[,C] [--max-atoms N])
+    [--model MODEL] [--also-model MODEL] [--device auto|cpu|gpu] [--workers N]
+    [--population N] [--max-relaxations-per-size N] [--steps N] [--seed N]
+    [--random-only | --explore] [--space-groups]
+    [--grow-to N [--restack]] [--budget N] [--live] --out DIR
 ```
 
-Use a build with MLIP support and install Orb-v3 OMat in **Settings → Calculations**.
+Use a build with MLIP support and install Orb-v3 OMat, [MACE Metal](mace-metal.md)
+or [PET-OAM-L](#simulate). PET uses the same native engine, local checkpoint
+and device settings as `simulate`.
 The search generates periodic structures and relaxes the atoms and lattice at zero
 applied pressure. Choose one of the following modes.
 
@@ -1313,31 +1376,77 @@ applied pressure. Choose one of the following modes.
 - **Binary system.** Search all ratios of two elements, including pure elements,
   from one atom per cell through the chosen limit. The sodium–chlorine example
   allows 48 attempts for each of 14 combinations of atom counts, or 672 in total.
+- **Ternary system.** Include all three pure phases and binary pairs. The example
+  uses three attempts per atom list for 34 lists, or 102 attempts.
 
 ```sh
 reshiki --cli crystal-search --formula Si --formula-units 2,4,8 --out si
+reshiki --cli crystal-search --formula AuPdO2 --grow-to 16 --explore --restack --out au-pd-o2
+reshiki --cli crystal-search --formula AuPdO2 --model mace-mp-0b3 --also-model orb-v3-conservative-20-omat --out paired
+reshiki --cli crystal-search --formula Si --formula-units 2 --model pet-oam-l --device cpu --out si-pet
 reshiki --cli crystal-search --elements Na,Cl --max-atoms 4 --out na-cl
+reshiki --cli crystal-search --elements Li,Al,O --max-atoms 4 --population 2 --max-relaxations-per-size 3 --out li-al-o
 ```
 
-| Option                         | Command        | Meaning                                                                                                           |
-| ------------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `--formula FORMULA`            | crystal-search | Use element symbols and positive integer counts, e.g. `TiO2`. Each cell can have up to 64 atoms.                  |
-| `--formula-units N,...`        | crystal-search | With `--formula`, choose up to 16 distinct positive counts per cell. Default 1.                                   |
-| `--elements A,B`               | crystal-search | Choose two different element symbols for a binary search.                                                         |
-| `--max-atoms N`                | crystal-search | With `--elements`, set the maximum atom count per cell from 2 to 12. Default 4.                                   |
-| `--model MODEL`                | crystal-search | `orb-v3-conservative-20-omat` is the default and only supported model.                                            |
-| `--device DEVICE`              | crystal-search | Choose `auto` (default), `cpu` or `gpu`.                                                                          |
-| `--population N`               | crystal-search | Candidates per generation, from 2 to 256. Default 12.                                                             |
-| `--max-relaxations-per-size N` | crystal-search | Budget per exact composition and atom count, from 1 to 10000. Default 48. Failed proposals and relaxations count. |
-| `--steps N`                    | crystal-search | Maximum steps per relaxation, from 1 to 2000. Default 300.                                                        |
-| `--seed N`                     | crystal-search | Unsigned 64-bit random seed. Default 42.                                                                          |
-| `--random-only`                | crystal-search | Disable evolution and generate fresh random structures for all attempts.                                          |
-| `--out DIR`                    | crystal-search | Required. Choose a new directory for the search results.                                                          |
+Open the [interactive ternary diagram](cli-calculations.md#read-a-ternary-diagram-in-3d-studio)
+with `reshiki --open li-al-o/result.json`. Use **Compare…** to add a
+stability report produced from that exact file.
 
-The command prints a JSON summary and writes `result.json`, an attempt log in
+| Option                         | Command        | Meaning                                                                                                                               |
+| ------------------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `--formula FORMULA`            | crystal-search | Use element symbols and positive integer counts, e.g. `TiO2`. Each cell can have up to 256 atoms.                                     |
+| `--formula-units N,...`        | crystal-search | With `--formula`, choose up to 16 distinct positive counts per cell. Default 1.                                                       |
+| `--elements A,B[,C]`           | crystal-search | Choose two or three distinct element symbols for a sweep.                                                                             |
+| `--max-atoms N`                | crystal-search | Set the atom limit to 2–12 for binary or 3–12 for ternary systems. Default 4.                                                         |
+| `--model MODEL`                | crystal-search | Use `orb-v3-conservative-20-omat` (default), `mace-mp-0b3` on Apple Silicon or `pet-oam-l`.                                           |
+| `--also-model MODEL`           | crystal-search | Give a different model its own search and relax its retained candidates again with `--model`.                                         |
+| `--device DEVICE`              | crystal-search | Choose `auto` (default), `cpu` or `gpu` for the primary model. MACE requires Metal.                                                   |
+| `--workers N`                  | crystal-search | Use 1 to 8 parallel relaxation workers. PET Metal defaults to a shared batch sized for the largest cell. Other backends default to 1. |
+| `--population N`               | crystal-search | Candidates per generation, from 2 to 256. Default 12.                                                                                 |
+| `--max-relaxations-per-size N` | crystal-search | Budget per exact composition and atom count, from 1 to 10000. Default 48. Failed proposals and relaxations count.                     |
+| `--steps N`                    | crystal-search | Maximum steps per relaxation, from 1 to 2000. Default 300.                                                                            |
+| `--seed N`                     | crystal-search | Unsigned 64-bit random seed. Default 42.                                                                                              |
+| `--grow-to N`                  | crystal-search | Double the smallest cell per composition up to N atoms (maximum 256) and inherit structures. Enables --explore.                       |
+| `--restack`                    | crystal-search | With `--grow-to`, try half-turns and translations of a repeat or join compatible smaller cells.                                       |
+| `--budget N`                   | crystal-search | Adaptively share N attempts across cells after one initial population each. The per-size cap still applies.                           |
+| `--live`                       | crystal-search | Write a separate `live.html` for each search to watch and replay its rankings.                                                        |
+| `--space-groups`               | crystal-search | Sample space groups for some starting structures. Enables `--explore`. Relaxation is unconstrained.                                   |
+| `--explore`                    | crystal-search | Mix additional lattice families with diverse parent selection. Incompatible with `--random-only`.                                     |
+| `--random-only`                | crystal-search | Disable evolution and generate fresh random structures for all attempts.                                                              |
+| `--out DIR`                    | crystal-search | Required. Choose a new directory for the search results.                                                                              |
+
+Use `--grow-to 64` with `--formula LiAlO2` to try 4, 8, 16, 32 and 64 atoms.
+Each stage introduces new structures and can perturb a supercell from a
+previous stage. With `--restack`, the first generation at larger sizes
+keeps independent starts and uses some of the same budget to try new
+stacking arrangements. All three models support this option.
+
+With `--space-groups`, the search tries symmetry-related sites and falls
+back to generic packing. The `requested_space_group` field in `attempts.jsonl`
+describes the starting structure only.
+
+Using `--also-model` requires both selected models to be installed. Only
+MACE requires Apple Silicon. Each model gets the full attempt budget.
+The secondary search uses Orb on CPU, MACE on Metal or PET-OAM-L with
+`auto` and increments the seed by one, wrapping at 64 bits. Each search
+writes its own report, attempt log and optional replay in `primary/` or
+`secondary/`. The primary model relaxes each retained secondary candidate
+again before geometric deduplication. Only primary energies enter the
+combined ranking and hull in `result.json`. Check `refinements.jsonl` for
+the retained ID, duplicate or failure associated with each secondary ID.
+
+`--live` writes `live.html` and `live.js` together. Move both
+files together when sharing a replay. Keep `unconverged.extxyz` separate
+from the ranked candidates. Its frame step is the attempt ID.
+
+The search runs at most one worker per candidate in a generation, up to the
+number of attempts left in the budget. To benchmark parallel Orb relaxations, use
+`--device cpu` and compare worker counts with the same seed and budget.
+
+The command prints a JSON summary and writes `result.json`. Each search writes
 `attempts.jsonl` and candidate structures in extended XYZ format. Compare energy per
-atom within one composition. For a binary search, the estimated convex hull
-requires converged references for both pure elements. It includes only the phases
+atom within one composition. For binary and ternary searches, the estimated convex hull
+requires a converged reference for every pure element. It includes only the phases
 found in this search. Model errors and missing phases can change the inferred
 stability of a candidate.
 
@@ -1899,10 +2008,16 @@ Messages go to standard error, one per line:
 
 ## Memory ceiling
 
-`RESHIKI_AGENT_HEAP_MB` sets the memory ceiling in MiB: 256 to 16384, with
-a default of 2048. Another value exits 2 with
+`RESHIKI_AGENT_HEAP_MB` sets the Rust heap ceiling to a whole number of MiB
+from 256 to 16384. The usual default is 2048 MiB. For `simulate` or
+`crystal-search` with PET-OAM-L, the CLI uses half the available memory,
+bounded to 2048–8192 MiB. If the system cannot report available memory,
+the default remains 2048 MiB. This ceiling does not preallocate memory.
+An explicit value always wins. The MCP default remains 2048 MiB.
+
+An invalid value exits 2 with
 `reshiki: RESHIKI_AGENT_HEAP_MB must be a whole number of MiB from 256 to 16384`.
-Raise it when a large input exits 75:
+For example, this command allows a large conversion to use up to 4 GiB.
 
 ```sh
 RESHIKI_AGENT_HEAP_MB=4096 reshiki --cli convert large.cdxml -o large.pdf

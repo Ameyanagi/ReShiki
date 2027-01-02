@@ -288,6 +288,7 @@ class ReleaseTests(unittest.TestCase):
             (worker_id, ["engine"]),
             (worker_id, ["mlip"]),
             (mlip_id, ["engine"]),
+            (f"{workspace}/crates/pet#reshiki-pet@0.1.0", ["engine"]),
         ]:
             with (
                 self.subTest(package=package_id, features=features),

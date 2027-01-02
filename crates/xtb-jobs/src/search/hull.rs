@@ -1,4 +1,6 @@
-//! Lower convex envelope of the sampled binary energies, all in eV per atom.
+//! Lower convex envelopes of the sampled energies, all in eV per atom.
+pub(super) use reshiki_model::materials3d::TernaryHull;
+
 pub(super) struct Hull {
     vertices: Vec<(f64, f64)>,
 }
@@ -35,6 +37,7 @@ impl Hull {
         (formation, (e - mix).max(0.))
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +67,67 @@ mod tests {
         }
         assert!(Hull::build(vec![(0., 0.), (0.5, -1.)]).is_none());
         assert!(Hull::build(vec![(0.5, -1.), (1., 0.)]).is_none());
+    }
+
+    const A: [usize; 3] = [1, 0, 0];
+    const B: [usize; 3] = [0, 1, 0];
+    const C: [usize; 3] = [0, 0, 1];
+
+    #[test]
+    fn ternary_requires_each_reference_and_accepts_a_flat_hull() {
+        for (u, v) in [(A, B), (B, C), (C, A)] {
+            assert!(TernaryHull::build(vec![(u, 0.), (v, 0.), ([1; 3], 0.)]).is_none());
+        }
+        let h = TernaryHull::build(vec![
+            (A, 0.),
+            (B, 0.),
+            (C, 0.),
+            ([1; 3], 0.),
+            ([1, 2, 1], 2.),
+        ])
+        .unwrap();
+        assert_eq!(h.samples[4].distances(2.), (2., 2.));
+    }
+
+    #[test]
+    fn ternary_mixture_of_three_binary_phases() {
+        let h = TernaryHull::build(vec![
+            (A, 0.),
+            (B, 0.),
+            (C, 0.),
+            ([0, 1, 1], -1.),
+            ([1, 0, 1], -1.),
+            ([1, 1, 0], -1.),
+            ([1; 3], -0.75),
+        ])
+        .unwrap();
+        assert_eq!(h.samples[6].distances(-0.75), (-0.75, 0.25));
+    }
+
+    #[test]
+    fn ternary_edges_interior_and_polymorphs() {
+        for [a, b, c] in [[0., 0., 0.], [-7., 13., 4.]] {
+            let phases = [
+                (A, 1., 1.),
+                (B, 0., 0.),
+                (C, 0., 0.),
+                ([2, 0, 0], 0., 0.),
+                ([1, 1, 0], -1., 1.),
+                ([2, 2, 0], -2., 0.),
+                ([1, 1, 2], -3., 0.),
+                ([1, 3, 0], -0.75, 0.25),
+                ([1, 1, 6], -1., 0.5),
+                // A, AB and ABC2 with weights 1/4, 1/4, 1/2.
+                ([2, 1, 1], 0., 2.),
+            ];
+            let energies = phases.map(|(counts, e, _)| {
+                let [x, y, z] = counts.map(|n| n as f64 / counts.iter().sum::<usize>() as f64);
+                (counts, e + a * x + b * y + c * z)
+            });
+            let h = TernaryHull::build(energies.to_vec()).unwrap();
+            for (i, (_, e, above)) in phases.into_iter().enumerate() {
+                assert_eq!(h.samples[i].distances(energies[i].1), (e, above));
+            }
+        }
     }
 }

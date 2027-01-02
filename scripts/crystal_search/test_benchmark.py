@@ -8,6 +8,7 @@
 import gzip
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -16,9 +17,10 @@ from pymatgen.core import Lattice, Structure  # ty: ignore[import-not-found]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from crystal_search.reference import MODEL, diagnose
+from crystal_search.reference import MACE, MODEL, diagnose
 from crystal_search.snapshot import THERMO, archive_documents, freeze
-from crystal_search.validate import score
+from crystal_search.snapshot import main as snapshot_main
+from crystal_search.validate import close_match, score
 
 SOURCE = {"source": "synthetic", "database_version": "test"}
 
@@ -99,6 +101,34 @@ class BenchmarkTests(unittest.TestCase):
         self.assertFalse(group["any_rank"])
         self.assertFalse(group["top_5"])
         self.assertIsNone(group["target_rank"])
+        self.assertIsNone(group["close_target_rank"])
+        self.assertEqual(group["close_target_count"], 0)
+
+    def test_close_match_bounds_and_secondary_ranking(self):
+        for error in (-10.0, 10.0):
+            self.assertTrue(close_match(dict(rms_normalized=0.10, volume_error_percent=error)))
+            self.assertFalse(close_match(dict(rms_normalized=0.101, volume_error_percent=error)))
+            self.assertFalse(close_match(dict(rms_normalized=0, volume_error_percent=1.01 * error)))
+
+        expanded = self.si.copy()
+        expanded.scale_lattice(1.68 * expanded.volume)
+        self.result["atom_counts"] = [[2], [4]]
+        self.result["candidates"] = [
+            candidate(1, expanded, -6.1),
+            candidate(2, self.si, -6),
+            candidate(3, self.si * [2, 1, 1], -5.9),
+        ]
+        group = score(self.snapshot, self.result, "Si")["compositions"][0]
+        self.assertTrue(group["top_1"])
+        self.assertEqual(group["target_rank"], 1)
+        self.assertEqual(group["close_target_rank"], 2)
+        self.assertEqual(group["close_target_count"], 2)
+        self.assertEqual(group["matched_candidates"], 3)
+        self.assertEqual(group["close_matched_candidates"], 2)
+        self.assertEqual(group["close_matched_references"], 1)
+        matches = group["references"][0]["matches"]
+        self.assertEqual([m["close"] for m in matches], [False, True, True])
+        self.assertAlmostEqual(matches[0]["volume_error_percent"], 68)
 
     def test_binary_comparison_requires_matching_geometry(self):
         salt = Structure(self.si.lattice, ["Na", "Cl"], [[0] * 3, [0.5] * 3])
@@ -172,6 +202,81 @@ class BenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Mixed"):
             score(self.snapshot, self.result)
 
+    def test_ternary_snapshot_includes_all_subsystems(self):
+        systems = {"Al", "Li", "O", "Al-Li", "Al-O", "Li-O", "Al-Li-O"}
+        docs = [
+            document(e, Structure(self.simple.lattice, [e], [[0] * 3]), -2)
+            for e in ("Li", "Al", "O")
+        ]
+        for source, args in [("archive_documents", []), ("api_documents", ["--live"])]:
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "snapshot.json"
+                argv = ["snapshot.py", "Li-Al-O", "--out", str(path), *args]
+                with (
+                    patch(
+                        f"crystal_search.snapshot.{source}", return_value=(docs, SOURCE)
+                    ) as fetch,
+                    patch.object(sys, "argv", argv),
+                    patch("builtins.print"),
+                ):
+                    snapshot_main()
+                fetch.assert_called_once_with(systems)
+                self.assertEqual(json.loads(path.read_text())["elements"], ["Al", "Li", "O"])
+
+    def test_ternary_hulls_include_binary_competitors(self):
+        # Equal parts of the three binaries give LiAlO at -1 eV/atom formation energy.
+        phases = [
+            (["Li"], -1, 0, 0),
+            (["Al"], -2, 0, 0),
+            (["O"], -3, 0, 0),
+            (["Li", "Al"], -2.5, -1, 0),
+            (["Li", "O"], -3, -1, 0),
+            (["Al", "O"], -3.5, -1, 0),
+            (["Li", "Al", "O"], -2.75, -0.75, 0.25),
+        ]
+        positions = [[0] * 3, [0.5] * 3, [0.2, 0.4, 0.7]]
+        docs, rows, totals = [], [], []
+        for i, (species, energy, formation, above) in enumerate(phases):
+            structure = Structure(Lattice.cubic(4), species, positions[: len(species)])
+            doc = document(str(i), structure, energy)
+            doc.update(formation_energy_per_atom=formation, energy_above_hull=above)
+            docs.append(doc)
+            row = candidate(i, structure, energy)
+            row.update(formation_ev_per_atom=formation, above_hull_ev_per_atom=above)
+            rows.append(row)
+            totals.append(energy * len(species))
+
+        snapshot = freeze(["Al", "Li", "O"], docs, SOURCE)
+        result = {
+            "model": "test",
+            "elements": ["Li", "Al", "O"],
+            "atom_counts": [[1, 1, 1], [1, 1, 2]],
+            "variable_composition": True,
+            "candidates": rows,
+        }
+        (group,) = score(snapshot, result, "LiAlO")["compositions"]
+        self.assertTrue(group["target_representable"])
+        self.assertTrue(group["top_1"])
+        (match,) = group["references"][0]["matches"]
+        self.assertAlmostEqual(match["above_hull_ev_per_atom"], 0.25)
+        rows[-1]["above_hull_ev_per_atom"] = 0
+        with self.assertRaisesRegex(ValueError, "above_hull"):
+            score(snapshot, result)
+        del rows[2]
+        with self.assertRaisesRegex(ValueError, "formation"):
+            score(snapshot, result)
+        for row in rows:
+            row.update(formation_ev_per_atom=None, above_hull_ev_per_atom=None)
+        score(snapshot, result)
+
+        with patch("crystal_search.reference.fixed_energies", return_value=({}, totals)) as run:
+            report = diagnose(snapshot, "reshiki", 3)
+            self.assertEqual(report["model_hull_vertices"], ["0", "1", "2", "3", "4", "5"])
+            del snapshot["references"][3]
+            with self.assertRaisesRegex(ValueError, "Cannot reproduce MP above_hull"):
+                diagnose(snapshot, "reshiki", 3)
+            run.assert_called_once()
+
     def test_duplicate_material_and_thermo_ids(self):
         with self.assertRaisesRegex(ValueError, "Duplicate MP material_id"):
             freeze(["Si"], [self.diamond, self.diamond], SOURCE)
@@ -200,26 +305,31 @@ class BenchmarkTests(unittest.TestCase):
         # Total energies on the model's own scale. Its endpoints average to zero.
         totals = iter([-1.0, 1.0, -1.8, 0.2])
 
+        device, model = "cpu", MODEL
+
         def simulate(command, **kwargs):
             self.assertEqual(command[1:3], ["--cli", "simulate"])
-            self.assertEqual(command[4:], ["--task", "energy", "--device", "cpu", "--model", MODEL])
+            options = ["--task", "energy", "--device", device, "--model", model]
+            self.assertEqual(command[4:], options + ["--batch"])
             lines = Path(command[3]).read_text().splitlines()
-            self.assertIn('pbc="T T T"', lines[1])
-            self.assertEqual(len(lines), int(lines[0]) + 2)
-            return Mock(
-                stdout=json.dumps(
-                    {
-                        "atoms": int(lines[0]),
-                        "model": MODEL,
-                        "task": "energy",
-                        "engine": "test",
-                        "weights_sha256": "abc",
-                        "backend": "CPU",
-                        "cell_ang": lattice.matrix.tolist(),
-                        "energy_ev": next(totals),
-                    }
+            frames = []
+            while lines:
+                self.assertIn('pbc="T T T"', lines[1])
+                n = int(lines[0])
+                frames.append(
+                    {"atoms": n, "cell_ang": lattice.matrix.tolist(), "energy_ev": next(totals)}
                 )
-            )
+                lines = lines[n + 2 :]
+            data = {
+                "model": model,
+                "task": "energy",
+                "engine": "test",
+                "weights_sha256": "abc",
+                "backend": device,
+            }
+            self.assertEqual([r["atoms"] for r in frames], [1, 1, 2, 2])
+            data.update(batch=True, frames=len(frames), results=frames)
+            return Mock(stdout=json.dumps(data))
 
         with patch("crystal_search.reference.subprocess.run", side_effect=simulate):
             report = diagnose(snapshot, "reshiki", 2)
@@ -234,10 +344,11 @@ class BenchmarkTests(unittest.TestCase):
         self.assertAlmostEqual(
             report["errors"]["uncorrected_mp"]["formation_mae_mev_per_atom"], 275.0
         )
+        device, model = "gpu", MACE
         snapshot["references"][0]["functional"] = "GGA+U"
         totals = iter([-1.0, 1.0, -1.8, 0.2])
         with patch("crystal_search.reference.subprocess.run", side_effect=simulate):
-            mixed = diagnose(snapshot, "reshiki", 2)
+            mixed = diagnose(snapshot, "reshiki", 2, MACE)
         self.assertIsNone(mixed["uncorrected_mp_hull_vertices"])
         self.assertNotIn("uncorrected_mp", mixed["errors"])
         with patch("crystal_search.reference.subprocess.run") as launch:

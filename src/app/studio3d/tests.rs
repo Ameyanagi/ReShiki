@@ -1112,7 +1112,6 @@ fn compute_view_at_frame_zero_does_not_panic() {
     res.active_frame = 0;
     studio.compute_result = Some(res);
     // Building the iced view tree at frame 0 must not underflow/panic in debug builds.
-    let mlip = crate::app::mlip::State::default();
     let _tree = super::view::view(
         &studio,
         reshiki::canvas_theme::CanvasTheme::Light,
@@ -1120,7 +1119,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         384.,
         false,
         None,
-        &mlip,
+        Default::default(),
         None,
         None,
         &[],
@@ -3505,6 +3504,7 @@ fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
             scan_value: None,
             scan_unit: None,
             point_converged: None,
+            pet_component_count: 0,
             coords,
             cell: None,
             forces,
@@ -4488,7 +4488,7 @@ fn periodic_mace_metal_cannot_fall_back_to_preview_or_external_worker() {
     };
     assert!(MlipModel::options_for(true).contains(&MlipModel::MaceMetal));
     assert!(!MlipModel::options_for(false).contains(&MlipModel::MaceMetal));
-    assert!(cfg.native_engine_ready(true) && !cfg.worker_is_available());
+    assert!(!cfg.worker_is_available());
     assert!(
         cfg.unavailability_reason(true, false)
             .unwrap()
@@ -4496,10 +4496,227 @@ fn periodic_mace_metal_cannot_fall_back_to_preview_or_external_worker() {
     );
     assert!(cfg.unavailability_reason(true, true).is_some());
     cfg.device = Device::Metal;
-    cfg.task = ComputeTask::GeometryOpt;
+    let installed =
+        reshiki_mlip::mace_model_dir().is_some_and(|d| d.join("manifest.toml").is_file());
+    assert_eq!(cfg.native_engine_ready(true), installed);
+    for task in [ComputeTask::GeometryOpt, ComputeTask::CellOpt] {
+        cfg.task = task;
+        assert_eq!(cfg.unavailability_reason(true, false).is_none(), installed);
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "desktop-lite")))]
+#[test]
+fn periodic_pet_opt_out_blocks_new_jobs_without_altering_a_saved_or_running_calculation() {
+    use super::compute::{BackendFamily, MlipModel};
+    use super::{Action, App};
+    use crate::app::mlip::Action as MlipAction;
+    use crate::appearance::MlipPrefs;
+
     assert!(
-        cfg.unavailability_reason(true, false)
+        !serde_json::from_str::<MlipPrefs>("{}")
             .unwrap()
-            .contains("Single")
+            .pet_disabled
     );
+    let (mut app, _) = App::new();
+    let before = app.appearance.mlip.clone();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Silicon));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.compute.family = BackendFamily::Mlip;
+    studio.compute.set_mlip_model_for(MlipModel::PetOamL, true);
+    studio.compute_result = Some(run_local_calculation(
+        &studio.structure,
+        &ComputeConfig::default(),
+    ));
+    let _ = studio.compute_job.start();
+    let id = studio.compute_job.id;
+    let _ = app.mlip_settings_action(MlipAction::SetPetEnabled(false));
+    let saved = serde_json::to_string(&app.appearance.mlip).unwrap();
+    assert!(
+        serde_json::from_str::<MlipPrefs>(&saved)
+            .unwrap()
+            .pet_disabled
+    );
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert!(studio.compute_job.finish(id));
+    let _ = app.studio3d_action(Action::RunCompute);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(studio.status, MlipModel::PET_DISABLED);
+    assert!(!studio.compute_job.running());
+    studio.status.clear();
+    let _ = app.run_studio3d_clean(None, false);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(studio.status, MlipModel::PET_DISABLED);
+    assert_eq!(studio.compute_job.id, id);
+    assert!(studio.compute_result.is_some());
+    assert_eq!(studio.compute.saved_method().as_id(), "pet-oam-l");
+    let _ = app.studio3d_action(Action::EnablePet);
+    assert_eq!(
+        app.appearance.mlip,
+        MlipPrefs {
+            pet_disabled: false,
+            ..before
+        }
+    );
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(
+        studio
+            .compute
+            .disabled_model(app.appearance.mlip.pet_disabled)
+            .is_none()
+    );
+    assert!(studio.compute_result.is_some());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn periodic_pet_picker_and_launch_follow_local_configuration() {
+    use super::compute::{MlipModel, SavedComputeMethod};
+    use crate::appearance::MlipDevicePref;
+    use reshiki_xtb_jobs::periodic::PetConfig;
+
+    let pet = MlipModel::PetOamL;
+    assert_eq!(pet.label(), "PET-OAM-L (Rust)");
+    assert_eq!(pet.catalog_id(), None);
+    assert!(MlipModel::options_for(true).contains(&pet));
+    assert!(!MlipModel::options_for(false).contains(&pet));
+    assert_eq!(
+        SavedComputeMethod::from_id("pet-oam-l"),
+        SavedComputeMethod::Mlip(pet)
+    );
+    let mut cfg = ComputeConfig::default();
+    cfg.set_mlip_model_for(MlipModel::UmaS1p1, true);
+    cfg.set_mlip_model_for(pet, true);
+    assert!(cfg.worker_cmd.is_empty() && !cfg.worker_is_available());
+    assert_eq!(cfg.saved_method().as_id(), "pet-oam-l");
+    cfg.sync_for_structure(&Structure::preset(Preset::Ethanol));
+    assert_ne!(cfg.mlip_model, pet);
+    let silicon = Structure::preset(Preset::Silicon);
+    cfg.sync_for_structure(&silicon);
+    assert_eq!(cfg.mlip_model, pet);
+    assert!(!cfg.native_engine_ready(false));
+    assert!(cfg.native_engine_status(false).is_none());
+    let setup_reason = if PetConfig::from_env(Some(false)).is_ok() {
+        None
+    } else if !cfg!(any(feature = "mlip", feature = "xtb")) {
+        Some(MlipModel::PET_SETUP_REQUIRED)
+    } else if reshiki::mlip_download::pet_override().is_some() {
+        Some(MlipModel::PET_OVERRIDE_INVALID)
+    } else {
+        Some(MlipModel::WEIGHTS_REQUIRED)
+    };
+    for (device, gpu) in [
+        (MlipDevicePref::Auto, None),
+        (MlipDevicePref::Cpu, Some(false)),
+        (MlipDevicePref::Gpu, Some(true)),
+    ] {
+        cfg.native_device = device;
+        let config = PetConfig::from_env(gpu);
+        let ready = config.is_ok();
+        if device == MlipDevicePref::Gpu && !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        {
+            assert!(!ready);
+        }
+        let (_, reason) = cfg
+            .mlip_model_options(true)
+            .find(|(m, _)| *m == pet)
+            .unwrap();
+        assert_eq!(reason, setup_reason);
+        assert_eq!(cfg.native_engine_ready(true), ready);
+        let status = cfg.native_engine_status(true);
+        assert_eq!(status.is_some(), ready);
+        match config {
+            Ok(config) => {
+                let backend = config.backend();
+                assert!(status.unwrap().contains(backend));
+                match device {
+                    MlipDevicePref::Gpu => assert_eq!(backend, "Rust · Metal FP32"),
+                    MlipDevicePref::Cpu if cfg!(target_os = "macos") => {
+                        assert_eq!(backend, "Rust · Accelerate FP32");
+                    }
+                    MlipDevicePref::Cpu => assert_eq!(backend, "Rust · faer FP32"),
+                    MlipDevicePref::Auto => assert!(backend.starts_with("Rust · ")),
+                }
+            }
+            Err(error) => assert_eq!(cfg.launch_error(MlipModel::PET_SETUP_REQUIRED), error),
+        }
+        for task in [
+            ComputeTask::SinglePoint,
+            ComputeTask::GeometryOpt,
+            ComputeTask::CellOpt,
+            ComputeTask::MolecularDynamics,
+        ] {
+            cfg.task = task;
+            assert_eq!(
+                cfg.unavailability_for_structure(&silicon, false),
+                (!ready).then_some(setup_reason.unwrap_or(MlipModel::PET_SETUP_REQUIRED))
+            );
+            assert!(cfg.unavailability_for_structure(&silicon, true).is_some());
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn periodic_pet_and_mace_jobs_require_neutral_cells_and_ignore_electron_parity() {
+    use super::compute::{MlipModel, native_job};
+    let mut cell = Structure::empty();
+    cell.cell = Structure::preset(Preset::Silicon).cell;
+    cell.add_atom("Au", [0.; 3], None);
+    cell.add_atom("Pd", [2., 0., 0.], None);
+    cell.atoms[1].isotope = Some(106);
+    cell.atoms[0].frozen = true;
+    assert_eq!(cell.recommended_multiplicity(), 2);
+    for mlip_model in [MlipModel::PetOamL, MlipModel::MaceMetal] {
+        let mut cfg = ComputeConfig {
+            mlip_model,
+            native_tight: true,
+            ..Default::default()
+        };
+        for task in [
+            ComputeTask::SinglePoint,
+            ComputeTask::GeometryOpt,
+            ComputeTask::CellOpt,
+            ComputeTask::MolecularDynamics,
+        ] {
+            cfg.task = task;
+            let (job, backend, _) = native_job(&cell, &cfg).unwrap();
+            assert_eq!((job.charge, job.uhf), (0, 0));
+            assert!(job.mlip.is_none() && job.tight);
+            assert_eq!(job.fixed, [0]);
+            assert_eq!(job.optimize, task == ComputeTask::GeometryOpt);
+            if task == ComputeTask::MolecularDynamics {
+                assert!(job.masses.is_some());
+                assert_eq!(job.isotope_labels, [79000, 46106]);
+            }
+            assert!(mlip_model.label().starts_with(&backend));
+        }
+        for task in [
+            ComputeTask::Frequencies,
+            ComputeTask::Conformers,
+            ComputeTask::Neb,
+        ] {
+            cfg.task = task;
+            assert!(native_job(&cell, &cfg).is_err());
+        }
+        cfg.task = ComputeTask::GeometryOpt;
+        assert!(cfg.scan_unavailability(cell.engine_input()).is_some());
+        let mut constrained = cell.clone();
+        assert!(constrained.toggle_internal_freeze(&[0, 1]));
+        assert!(
+            cfg.unavailability_for_structure(&constrained, false)
+                .unwrap()
+                .contains("internal")
+        );
+        let mut charged = cell.clone();
+        charged.atoms[0].charge = 1;
+        assert!(
+            cfg.unavailability_for_structure(&charged, false)
+                .unwrap()
+                .contains("neutral")
+        );
+        assert!(native_job(&charged, &cfg).is_err());
+        assert!(native_job(&Structure::preset(Preset::Ethanol), &cfg).is_err());
+    }
 }

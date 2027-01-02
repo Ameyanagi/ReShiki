@@ -188,7 +188,7 @@ pub(super) fn unsupported_file(path: &Path) -> String {
 }
 fn kind(path: &Path) -> Kind {
     let extension = extension(path);
-    if super::studio3d::is_studio3d_path(path) {
+    if extension == "json" || super::studio3d::is_studio3d_path(path) {
         Kind::StudioDocument
     } else if let Some((_, format)) = STRUCTURES.iter().find(|(e, _)| *e == extension) {
         Kind::Structure(format)
@@ -574,7 +574,9 @@ pub(super) fn open_limit(path: &Path) -> u64 {
         super::files::MAX_GBW_BYTES as u64
     } else if matches!(extension.as_str(), "cub" | "cube") {
         reshiki::qcread::cube::MAX_FILE_BYTES as u64
-    } else if extension == "xyz" || super::files::is_qc_file(path, &extension) {
+    } else if matches!(extension.as_str(), "xyz" | "json")
+        || super::files::is_qc_file(path, &extension)
+    {
         // A selected XYZ can also be an ORCA input's geometry. The chooser
         // reads both files before the input can identify its companion.
         reshiki::qcread::MAX_FILE_BYTES as u64

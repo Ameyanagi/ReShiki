@@ -93,6 +93,7 @@ pub enum MlipModel {
     OrbV3Omat,
     UmaS1p1,
     MaceMetal,
+    PetOamL,
     MaceMp0b3,
     SevenNetOmpa,
     LocalDemo,
@@ -120,6 +121,7 @@ impl MlipModel {
             any(feature = "mlip", feature = "xtb")
         ))]
         Self::MaceMetal,
+        Self::PetOamL,
         Self::MaceMp0b3,
         Self::SevenNetOmpa,
         Self::LocalDemo,
@@ -146,7 +148,12 @@ impl MlipModel {
     }
 
     pub(super) fn is_native_mlip(self) -> bool {
-        self == Self::MaceMetal || self.catalog_id().is_some()
+        self.is_direct_mlip() || self.catalog_id().is_some()
+    }
+
+    /// Periodic models evaluated through FixedModel, outside the Orb worker protocol.
+    fn is_direct_mlip(self) -> bool {
+        matches!(self, Self::MaceMetal | Self::PetOamL)
     }
 
     pub(super) fn is_external_worker(self) -> bool {
@@ -163,8 +170,38 @@ impl MlipModel {
     pub(super) const UNSUPPORTED_OG: &str =
         "Native Orb models support atomic numbers 1–117. Og (118) is unsupported.";
 
+    pub(super) const PET_SETUP_REQUIRED: &str =
+        "PET-OAM-L requires a native build and a supported device.";
+
+    pub(super) const PET_OVERRIDE_INVALID: &str = "RESHIKI_PET_MODEL does not point to a file. Correct the path or unset it and restart ReShiki to download PET-OAM-L.";
+
+    pub(super) const PET_DISABLED: &str =
+        "PET-OAM-L is disabled in Studio. Enable it in the model picker or choose another model.";
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pet_checkpoint_unavailability() -> Option<&'static str> {
+        // A GPU preference from another model must not prevent selecting PET on a CPU-only host.
+        if reshiki_xtb_jobs::periodic::PetConfig::from_env(Some(false)).is_ok() {
+            return None;
+        }
+        if !cfg!(any(feature = "mlip", feature = "xtb")) {
+            return Some(Self::PET_SETUP_REQUIRED);
+        }
+        // Downloads always use the standard model directory. A custom path would mask the file.
+        if reshiki::mlip_download::pet_override().is_some() {
+            return Some(Self::PET_OVERRIDE_INVALID);
+        }
+        Some(Self::WEIGHTS_REQUIRED)
+    }
+
     /// Match the inputs sent to the native worker, independent of installed weights.
     pub(super) fn input_unavailability(self, input: EngineInput) -> Option<&'static str> {
+        if self.is_direct_mlip() {
+            if !input.periodic {
+                return Some("This potential requires a periodic cell.");
+            }
+            return (input.charge != 0).then_some("This potential requires a neutral cell.");
+        }
         if self.catalog_id().is_none() || cfg!(target_arch = "wasm32") {
             return None;
         }
@@ -193,6 +230,13 @@ impl MlipModel {
             return Some(
                 "OrbMol-v2 is molecular — switch to Orb-v3 OMat for periodic crystals & slabs.",
             );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self == Self::PetOamL {
+            if !periodic {
+                return Some("PET-OAM-L requires a periodic cell.");
+            }
+            return Self::pet_checkpoint_unavailability();
         }
         if self == Self::MaceMetal {
             if !periodic || !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -259,6 +303,7 @@ impl MlipModel {
             Self::OrbV3Omat => "Orb-v3 OMat · clusters & PBC",
             Self::UmaS1p1 => "UMA-S-1p1 (external worker)",
             Self::MaceMetal => "MACE-MP-0b3 (native Metal)",
+            Self::PetOamL => "PET-OAM-L (Rust)",
             Self::MaceMp0b3 => "MACE-MP-0b3 (external worker)",
             Self::SevenNetOmpa => "SevenNet-MF (external worker)",
             Self::LocalDemo => "Local Preview (Harmonic+LJ)",
@@ -273,6 +318,7 @@ impl MlipModel {
             Self::OrbV3Omat => "orb-v3-conservative-20-omat",
             Self::UmaS1p1 => "uma-s-1p1",
             Self::MaceMetal => "mace-mp-0b3-metal",
+            Self::PetOamL => "pet-oam-l",
             Self::MaceMp0b3 => "mace-mp-0b3",
             Self::SevenNetOmpa => "sevennet-mf-ompa",
             Self::LocalDemo => "local-preview-lj",
@@ -383,6 +429,7 @@ impl SavedComputeMethod {
             "orb-v3-conservative-20-omat" => Self::Mlip(MlipModel::OrbV3Omat),
             "uma-s-1p1" => Self::Mlip(MlipModel::UmaS1p1),
             "mace-mp-0b3-metal" => Self::Mlip(MlipModel::MaceMetal),
+            "pet-oam-l" => Self::Mlip(MlipModel::PetOamL),
             "mace-mp-0b3" => Self::Mlip(MlipModel::MaceMp0b3),
             "sevennet-mf-ompa" => Self::Mlip(MlipModel::SevenNetOmpa),
             "local-preview-lj" => Self::Mlip(MlipModel::LocalDemo),
@@ -652,6 +699,13 @@ impl ComputeConfig {
         self.set_mlip_model_for(target, periodic);
     }
 
+    pub(super) fn disabled_model(&self, pet_disabled: bool) -> Option<&'static str> {
+        (pet_disabled
+            && self.family == BackendFamily::Mlip
+            && self.mlip_model == MlipModel::PetOamL)
+            .then_some(MlipModel::PET_DISABLED)
+    }
+
     fn clean_base(&self) -> Self {
         let mut base = self.clone();
         base.clear_saved_method_notices();
@@ -659,9 +713,32 @@ impl ComputeConfig {
         base
     }
 
-    /// Native engines in cleanup order for both free and constrained relaxation.
+    /// Free cleanup can use a selected direct potential before the worker fallbacks.
     #[cfg(not(target_arch = "wasm32"))]
     fn native_clean_engines(&self, structure: &Structure) -> Vec<Self> {
+        let mut engines = self.worker_clean_engines(structure);
+        if structure.cell.is_some()
+            && self.family == BackendFamily::Mlip
+            && self.mlip_model.is_direct_mlip()
+        {
+            // Clean always optimizes atoms at fixed lattice, regardless of the task picker.
+            let selected = Self {
+                task: ComputeTask::GeometryOpt,
+                ..self.clone()
+            };
+            if selected
+                .unavailability_for_structure(structure, false)
+                .is_none()
+            {
+                engines.insert(0, selected);
+            }
+        }
+        engines
+    }
+
+    /// Worker-backed fallbacks shared with constrained cleanup, which cannot use direct MLIPs.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn worker_clean_engines(&self, structure: &Structure) -> Vec<Self> {
         let periodic = structure.cell.is_some();
         let preferred = if periodic {
             self.periodic_mlip_model
@@ -703,10 +780,30 @@ impl ComputeConfig {
         engines
     }
 
-    pub(super) fn fixed_cell_engine(&self, periodic: bool) -> bool {
+    fn direct_periodic_engine(&self, periodic: bool) -> bool {
         periodic
             && ((self.family == BackendFamily::ForceField && self.polymer_ff)
-                || (self.family == BackendFamily::Mlip && self.mlip_model == MlipModel::MaceMetal))
+                || (self.family == BackendFamily::Mlip && self.mlip_model.is_direct_mlip()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pet_config(&self) -> Result<reshiki_xtb_jobs::periodic::PetConfig, String> {
+        use crate::appearance::MlipDevicePref;
+        reshiki_xtb_jobs::periodic::PetConfig::from_env(match self.native_device {
+            MlipDevicePref::Auto => None,
+            MlipDevicePref::Gpu => Some(true),
+            MlipDevicePref::Cpu => Some(false),
+        })
+    }
+
+    pub(super) fn launch_error(&self, reason: &'static str) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        if reason == MlipModel::PET_SETUP_REQUIRED
+            && let Err(error) = self.pet_config()
+        {
+            return error;
+        }
+        reason.to_owned()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -716,7 +813,9 @@ impl ComputeConfig {
         }
         match self.family {
             BackendFamily::ForceField => is_periodic == self.polymer_ff,
-            BackendFamily::Mlip if self.fixed_cell_engine(is_periodic) => true,
+            BackendFamily::Mlip if self.mlip_model.is_direct_mlip() => {
+                self.engine_unavailability(is_periodic).is_none()
+            }
             BackendFamily::Xtb => !is_periodic && reshiki_xtb_worker::INCLUDED,
             BackendFamily::Mlip => {
                 (!is_periodic || self.mlip_model.supports_periodic())
@@ -736,12 +835,16 @@ impl ComputeConfig {
         if self.unavailable_saved_method.is_some() {
             return None;
         }
-        if self.fixed_cell_engine(is_periodic) {
+        if self.direct_periodic_engine(is_periodic) {
             return Some(match self.family {
                 BackendFamily::ForceField => {
                     "Experimental fixed bonds · explicit H · use 0.5 fs for MD.".into()
                 }
-                _ => "MACE-MP-0b3 medium · Metal FP32 · fixed cell".into(),
+                _ if self.mlip_model == MlipModel::PetOamL => format!(
+                    "PET-OAM-L · {} · spin-independent",
+                    self.pet_config().ok()?.backend()
+                ),
+                _ => "MACE-MP-0b3 medium · Metal FP32 · spin-independent".into(),
             });
         }
         match self.family {
@@ -752,7 +855,7 @@ impl ComputeConfig {
                 "Built-in {} (native axtb)",
                 self.xtb_method.label()
             )),
-            BackendFamily::Mlip if self.mlip_model.is_native_mlip() => {
+            BackendFamily::Mlip if self.mlip_model.catalog_id().is_some() => {
                 let domain = if is_periodic { "PBC" } else { "molecular" };
                 Some(format!(
                     "Installed locally · native {} ({domain})",
@@ -888,8 +991,8 @@ impl ComputeConfig {
         if self.family == BackendFamily::Mlip && self.mlip_model.is_external_worker() {
             return Some("Relaxed scans need a built-in engine or Local Preview.");
         }
-        if self.fixed_cell_engine(input.periodic) {
-            return Some("Fixed-cell potentials support Single and MD.");
+        if self.direct_periodic_engine(input.periodic) {
+            return Some("This periodic potential does not support relaxed scans.");
         }
         // A scan is a series of constrained optimizations, independent of the task picker.
         self.input_unavailability(input)
@@ -972,6 +1075,11 @@ impl ComputeConfig {
             && self.mlip_model.is_external_worker();
         let periodic = structure.cell.is_some();
         if has_frozen_internal(structure) && self.task != ComputeTask::SinglePoint {
+            if self.direct_periodic_engine(periodic) {
+                return Some(
+                    "This potential can freeze atoms but cannot hold internal coordinates.",
+                );
+            }
             if self.task != ComputeTask::GeometryOpt {
                 return Some(CONSTRAINT_TASK_ERROR);
             }
@@ -1015,17 +1123,15 @@ impl ComputeConfig {
         if self.task == ComputeTask::CellOpt && !is_periodic {
             return Some("Cell + ion relaxation requires an active periodic unit cell.");
         }
-        if self.fixed_cell_engine(is_periodic) {
+        if self.direct_periodic_engine(is_periodic) {
             if force_local || cfg!(target_arch = "wasm32") {
-                return Some("This fixed-cell engine requires the native desktop app.");
+                return Some("This periodic potential requires the desktop app.");
             }
-            if !matches!(
-                self.task,
-                ComputeTask::SinglePoint | ComputeTask::MolecularDynamics
-            ) {
-                return Some("Choose Single or MD for this fixed-cell model.");
+            if let Some(reason) = self.direct_task_unavailability() {
+                return Some(reason);
             }
             if self.family == BackendFamily::Mlip
+                && self.mlip_model == MlipModel::MaceMetal
                 && !matches!(self.device, Device::Metal | Device::Auto)
             {
                 return Some("Choose Metal or Auto for MACE-MP-0b3.");
@@ -1087,6 +1193,17 @@ impl ComputeConfig {
         None
     }
 
+    fn direct_task_unavailability(&self) -> Option<&'static str> {
+        match self.task {
+            ComputeTask::SinglePoint | ComputeTask::MolecularDynamics => None,
+            _ if self.family == BackendFamily::ForceField => {
+                Some("Choose Single or MD for Polymer FF.")
+            }
+            ComputeTask::GeometryOpt | ComputeTask::CellOpt => None,
+            _ => Some("Choose Single, Opt, Cell or MD for this periodic potential."),
+        }
+    }
+
     fn engine_unavailability(&self, is_periodic: bool) -> Option<&'static str> {
         if self.family == BackendFamily::ForceField && self.polymer_ff != is_periodic {
             return Some(if is_periodic {
@@ -1096,6 +1213,13 @@ impl ComputeConfig {
             });
         }
         if self.family == BackendFamily::Mlip {
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.mlip_model == MlipModel::PetOamL && is_periodic {
+                return self.pet_config().err().map(|_| {
+                    MlipModel::pet_checkpoint_unavailability()
+                        .unwrap_or(MlipModel::PET_SETUP_REQUIRED)
+                });
+            }
             self.mlip_model
                 .unavailability(is_periodic, self.worker_is_available())
         } else {
@@ -1179,6 +1303,8 @@ pub(super) struct TrajectoryFrame {
     pub fmax_comp_ev_a: Option<f64>,
     pub pressure: Option<Pressure>,
     pub stress_max_gpa: Option<f64>,
+    /// Number of groups on a PET relaxation endpoint. Zero if not evaluated.
+    pub pet_component_count: usize,
     pub temperature_k: Option<f64>,
     pub target_temperature_k: Option<f64>,
     pub md_step: Option<usize>,
@@ -1858,8 +1984,7 @@ fn movable_forces(structure: &Structure, mut forces: Vec<[f64; 3]>) -> Vec<[f64;
     forces
 }
 
-/// Run ReShiki's built-in native Rust MLIP (`OrbMol-v2` / `Orb-v3` on Apple Metal GPU or CPU)
-/// or a native xTB method via ReShiki's isolated worker subprocess (`--xtb-worker`).
+/// Dispatch a Studio job to the selected built-in evaluator or isolated worker.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_native_xtb_or_mlip(
     original: &Structure,
@@ -1885,11 +2010,13 @@ pub(super) fn run_native_worker(
 ) -> Result<ComputeResult, String> {
     use reshiki_xtb_jobs::periodic::{FixedModel, MdJob};
     let (job, backend_tag, target_engine) = native_job(original, config)?;
-    let fixed_cell = if let Some(cell) = original.cell
-        && config.fixed_cell_engine(true)
+    let direct = if let Some(cell) = original.cell
+        && config.direct_periodic_engine(true)
     {
         let model = if config.family == BackendFamily::ForceField {
             FixedModel::Polymer
+        } else if config.mlip_model == MlipModel::PetOamL {
+            FixedModel::Pet(config.pet_config()?)
         } else {
             FixedModel::MaceMetal(
                 reshiki_mlip::mace_model_dir().ok_or("Missing MACE model directory")?,
@@ -1902,18 +2029,27 @@ pub(super) fn run_native_worker(
     let n_atoms = job.numbers.len();
     let positions = job.positions.clone();
     let optimize = job.optimize;
-    let tight = job.tight;
+    let level = if job.tight {
+        reshiki_optimize::Level::Tight
+    } else {
+        reshiki_optimize::Level::Normal
+    };
     let frequencies = job.frequencies;
 
-    if config.task == ComputeTask::CellOpt {
+    let relax_cell = config.task == ComputeTask::CellOpt;
+    if relax_cell || (direct.is_some() && config.task == ComputeTask::GeometryOpt) {
         let opts = reshiki_xtb_jobs::periodic::CellOptOptions {
             is_slab: original.is_slab(),
             fmax_ev_per_ang: config.fmax(),
             smax_gpa: 0.1,
             max_steps: config.max_steps(),
         };
-        let report = reshiki_xtb_jobs::periodic::run_cell_opt(exe, job, opts, cancel, |_| {})
-            .map_err(|f| f.to_string())?;
+        let report = if let Some((model, cell)) = direct {
+            model.relax(job, cell, relax_cell.then_some(opts), cancel)
+        } else {
+            reshiki_xtb_jobs::periodic::run_cell_opt(exe, job, opts, cancel, |_| {})
+        }
+        .map_err(|f| f.to_string())?;
         let resolved_backend_tag = format_native_backend_tag(
             &backend_tag,
             &report.backend_label,
@@ -1921,15 +2057,16 @@ pub(super) fn run_native_worker(
             original.cell.is_some(),
         );
         let e0_ev = report.frames.first().map_or(0.0, |f| f.energy_ev);
-        let frames: Vec<TrajectoryFrame> = report
+        let mut frames: Vec<TrajectoryFrame> = report
             .frames
             .into_iter()
             .map(|f| TrajectoryFrame {
                 energy_ev: Some(f.energy_ev),
                 delta_e_ev: Some(f.energy_ev - e0_ev),
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
+                fmax_comp_ev_a: f.max_gradient_ev_per_ang,
                 pressure: Some(Pressure::CellGpa(f.pressure_gpa)),
-                stress_max_gpa: Some(f.stress_max_gpa),
+                stress_max_gpa: relax_cell.then_some(f.stress_max_gpa),
                 coords: f.positions_ang,
                 cell: Some(Lattice {
                     vectors: f.cell_ang,
@@ -1938,17 +2075,22 @@ pub(super) fn run_native_worker(
                 ..TrajectoryFrame::default()
             })
             .collect();
-        if frames.is_empty() {
-            return Err("Cell + ions optimization returned no frames.".into());
-        }
+        let last = frames
+            .last_mut()
+            .ok_or("Periodic relaxation returned no frames.")?;
+        last.pet_component_count = report.pet_component_sizes.as_ref().map_or(0, Vec::len);
         let active_frame = frames.len().saturating_sub(1);
         return Ok(ComputeResult {
             executed_backend: resolved_backend_tag,
             target_engine,
             task: config.task,
-            fmax_target: opts.fmax_ev_per_ang,
-            smax_target_gpa: Some(opts.smax_gpa),
-            fmax_is_component: false,
+            fmax_target: if relax_cell {
+                opts.fmax_ev_per_ang
+            } else {
+                level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR
+            },
+            smax_target_gpa: relax_cell.then_some(opts.smax_gpa),
+            fmax_is_component: !relax_cell,
             converged: report.converged,
             frames,
             modes: Vec::new(),
@@ -1976,7 +2118,10 @@ pub(super) fn run_native_worker(
         let mut elapsed = std::time::Duration::ZERO;
         let report = reshiki_xtb_jobs::periodic::run_nvt_md_sampled(
             exe,
-            MdJob { job, fixed_cell },
+            MdJob {
+                job,
+                fixed_cell: direct,
+            },
             opts.clone(),
             stride,
             cancel,
@@ -2057,7 +2202,7 @@ pub(super) fn run_native_worker(
         });
     }
 
-    if let Some((model, cell)) = fixed_cell {
+    if let Some((model, cell)) = direct {
         let point = model
             .single_point(&job, cell, cancel)
             .map_err(|e| e.to_string())?;
@@ -2214,11 +2359,6 @@ pub(super) fn run_native_worker(
         None
     };
     let active_frame = frames.len().saturating_sub(1);
-    let level = if tight {
-        reshiki_optimize::Level::Tight
-    } else {
-        reshiki_optimize::Level::Normal
-    };
     Ok(ComputeResult {
         executed_backend: resolved_backend_tag,
         target_engine,
@@ -2270,17 +2410,18 @@ pub(super) fn native_job(
         Conventions, Method, MlipDevice, MlipOpen, ScfSettings, ThermoRequest,
     };
 
-    let fixed_cell = config.fixed_cell_engine(original.cell.is_some());
-    if fixed_cell
-        && !matches!(
-            config.task,
-            ComputeTask::SinglePoint | ComputeTask::MolecularDynamics
-        )
+    let direct = config.direct_periodic_engine(original.cell.is_some());
+    if config.family == BackendFamily::Mlip
+        && config.mlip_model.is_direct_mlip()
+        && let Some(reason) = config.input_unavailability(original.engine_input())
     {
-        return Err("Fixed-cell potentials support Single and MD.".into());
+        return Err(reason.into());
+    }
+    if direct && let Some(reason) = config.direct_task_unavailability() {
+        return Err(reason.into());
     }
     if original.cell.is_some()
-        && !fixed_cell
+        && !direct
         && !(config.family == BackendFamily::Mlip && config.mlip_model.supports_periodic())
     {
         return Err(
@@ -2292,9 +2433,11 @@ pub(super) fn native_job(
         return Err("Structure has no atoms.".into());
     }
     let (method, mlip, backend_tag, target_engine) = match config.family {
-        _ if fixed_cell => {
+        _ if direct => {
             let label = if config.family == BackendFamily::ForceField {
                 "Polymer FF (experimental) · CPU · PBC"
+            } else if config.mlip_model == MlipModel::PetOamL {
+                "PET-OAM-L"
             } else {
                 "MACE-MP-0b3"
             };
@@ -2374,7 +2517,13 @@ pub(super) fn native_job(
         .filter_map(|(i, a)| a.frozen.then_some(i))
         .collect();
     let charge = original.total_charge();
-    let uhf = original.recommended_multiplicity().saturating_sub(1);
+    // The isotope-mass frame needs the correct parity even when the potential ignores spin.
+    let multiplicity = original.multiplicity_at_charge(charge);
+    let uhf = if direct && config.family == BackendFamily::Mlip {
+        0
+    } else {
+        multiplicity.saturating_sub(1)
+    };
     // Tight relaxation respects frozen atoms. The full-molecule force check
     // after relaxation decides whether to show thermochemistry.
     let optimize = matches!(
@@ -2385,7 +2534,7 @@ pub(super) fn native_job(
     let frequencies = config.task == ComputeTask::Frequencies;
     let need_masses = frequencies || config.task == ComputeTask::MolecularDynamics;
     let (masses, isotope_labels) =
-        if need_masses && let Some(frame) = original.to_qc_frame(charge, uhf + 1) {
+        if need_masses && let Some(frame) = original.to_qc_frame(charge, multiplicity) {
             let masses = reshiki::science::isotope_masses(&frame);
             let labels = if masses.is_some() {
                 numbers
@@ -2431,6 +2580,60 @@ pub(super) fn native_job(
     };
 
     Ok((job, backend_tag, target_engine))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn periodic_clean_prefers_only_the_selected_available_direct_model() {
+    let mut cell = Structure::preset(super::Preset::Silicon);
+    cell.atoms[0].frozen = true;
+    let mut charged = cell.clone();
+    charged.atoms[0].charge = 1;
+    let mut constrained = cell.clone();
+    assert!(constrained.toggle_internal_freeze(&[0, 1]));
+    for model in [MlipModel::PetOamL, MlipModel::MaceMetal] {
+        let mut cfg = ComputeConfig {
+            task: ComputeTask::CellOpt,
+            native_device: crate::appearance::MlipDevicePref::Cpu,
+            ..Default::default()
+        };
+        cfg.set_mlip_model_for(model, true);
+        let mut candidates = cfg.native_clean_engines(&cell).into_iter();
+        if cfg.native_engine_ready(true) {
+            let first = candidates.next().unwrap();
+            assert_eq!(first.mlip_model, model);
+            assert_eq!(first.task, ComputeTask::GeometryOpt);
+            assert_eq!(first.native_device, cfg.native_device);
+        }
+        let fallback = cfg.worker_clean_engines(&cell);
+        assert!(fallback.iter().all(|e| !e.mlip_model.is_direct_mlip()));
+        assert!(
+            candidates
+                .map(|e| e.mlip_model)
+                .eq(fallback.iter().map(|e| e.mlip_model))
+        );
+        assert_eq!(cfg.task, ComputeTask::CellOpt);
+        let skips_direct = |cfg: &ComputeConfig, s: &Structure| {
+            cfg.native_clean_engines(s)
+                .iter()
+                .all(|e| !e.mlip_model.is_direct_mlip())
+        };
+        assert!(skips_direct(&cfg, &charged));
+        assert!(skips_direct(&cfg, &constrained));
+        if model == MlipModel::MaceMetal {
+            cfg.device = Device::Cpu;
+            assert!(skips_direct(&cfg, &cell));
+            cfg.device = Device::Auto;
+        }
+        cfg.unavailable_saved_method = Some("future-method".into());
+        assert!(skips_direct(&cfg, &cell));
+        cfg.unavailable_saved_method = None;
+        cfg.family = BackendFamily::ForceField;
+        assert!(skips_direct(&cfg, &cell));
+        cfg.family = BackendFamily::Mlip;
+        cfg.set_mlip_model_for(MlipModel::LocalDemo, true);
+        assert!(skips_direct(&cfg, &cell));
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

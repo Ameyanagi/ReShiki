@@ -8,6 +8,7 @@ use super::super::compute::{
 };
 use super::super::ensemble::{ConformerEnsemble, NebPathSummary};
 use super::super::{Action, Studio};
+use super::ModelControls;
 #[cfg(not(target_arch = "wasm32"))]
 use super::run_scan_button;
 use super::{
@@ -15,13 +16,12 @@ use super::{
     notice_surface, section_card, segmented_pair_fill, segmented_with_reasons, semibold,
     slim_scrollbar, studio_hint, toggle_button,
 };
-use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
 use iced::widget::{Space, canvas, column, container, row, scrollable, slider, text, tooltip};
 use iced::{Alignment, Element, Font, Length};
 
-pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
+pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: ModelControls<'a>) -> Element<'a, Action> {
     let cfg = &studio.compute;
     let periodic = studio.structure.cell.is_some();
     let expanded = studio.mlip_models_open;
@@ -31,6 +31,7 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
         MlipModel::OrbV3Omat => "Orb-v3 OMat",
         MlipModel::UmaS1p1 => "UMA-S-1p1",
         MlipModel::MaceMetal => "MACE-MP-0b3 · Metal",
+        MlipModel::PetOamL => "PET-OAM-L",
         MlipModel::MaceMp0b3 => "MACE-MP-0b3",
         MlipModel::SevenNetOmpa => "SevenNet-MF",
         MlipModel::LocalDemo => "Local Preview",
@@ -82,16 +83,23 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
     }
 
     let mut picker = column![selectors].spacing(4);
-    if cfg.mlip_model.catalog_id().is_some() && !expanded {
+    if (cfg.mlip_model.catalog_id().is_some() || cfg.mlip_model == MlipModel::PetOamL)
+        && !expanded
+        && cfg.disabled_model(mlip.pet_disabled).is_none()
+    {
         use crate::appearance::MlipDevicePref;
+        let pet = cfg.mlip_model == MlipModel::PetOamL;
         let devices = row(MlipDevicePref::ALL.map(|device| {
-            let label = if device == MlipDevicePref::Gpu {
-                "Prefer GPU"
-            } else {
-                device.label()
+            let label = match device {
+                MlipDevicePref::Gpu if pet => "Metal",
+                MlipDevicePref::Gpu => "Prefer GPU",
+                _ => device.label(),
             };
+            let metal_unavailable = pet
+                && device == MlipDevicePref::Gpu
+                && !cfg!(all(target_os = "macos", target_arch = "aarch64"));
             let selected = device == cfg.native_device;
-            reshiki::accessibility::button(
+            let button = reshiki::accessibility::button(
                 format!("studio3d-native-device-{device:?}"),
                 format!("Device · {label}"),
                 text(label)
@@ -104,8 +112,18 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
             .padding([4, 2])
             .checked(selected)
             .style(segment(selected))
-            .on_press(Action::SetNativeDevice(device))
-            .into()
+            .on_press_maybe((!metal_unavailable).then_some(Action::SetNativeDevice(device)));
+            if metal_unavailable {
+                studio_hint(button, "PET Metal requires an Apple silicon Mac.", tooltip::Position::Top)
+            } else if pet && device == MlipDevicePref::Auto {
+                studio_hint(
+                    button,
+                    "Auto uses Metal on Apple silicon and CPU elsewhere unless RESHIKI_PET_DEVICE is set.",
+                    tooltip::Position::Top,
+                )
+            } else {
+                button.into()
+            }
         }))
         .spacing(2);
         picker = picker.push(
@@ -124,6 +142,8 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
         let mut needs_worker = false;
         let mut input_warning = None;
         for (model, reason) in cfg.mlip_model_options(periodic) {
+            let reason = reason.or((mlip.pet_disabled && model == MlipModel::PetOamL)
+                .then_some(MlipModel::PET_DISABLED));
             let setup = model.is_external_worker() && !cfg!(target_arch = "wasm32");
             let input = model.input_unavailability(studio.engine_input());
             let detail = match reason {
@@ -142,7 +162,11 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                     "Worker missing"
                 }
                 Some(MlipModel::WEIGHTS_REQUIRED) => "No weights",
+                Some(MlipModel::PET_DISABLED) => "Disabled",
+                Some(MlipModel::PET_OVERRIDE_INVALID) => "Check path",
+                Some(MlipModel::PET_SETUP_REQUIRED) => "Needs setup",
                 Some(_) => "Engine unavailable",
+                None if model == MlipModel::PetOamL => "Native Rust",
                 None if model == MlipModel::LocalDemo => "Harmonic + LJ",
                 None if model.is_external_worker() => "Worker found",
                 None => "Installed",
@@ -179,8 +203,21 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                 );
             }
             #[cfg(not(target_arch = "wasm32"))]
+            if reason == Some(MlipModel::PET_DISABLED) {
+                options = options.push(
+                    reshiki::accessibility::button(
+                        "studio3d-enable-pet",
+                        "Enable PET-OAM-L in Studio",
+                        text("Enable").size(11),
+                    )
+                    .padding([5, 8])
+                    .style(secondary)
+                    .on_press(Action::EnablePet),
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             if reason == Some(MlipModel::WEIGHTS_REQUIRED)
-                && let Some(entry) = model.catalog_id().and_then(reshiki_mlip::find_catalog)
+                && let Some(entry) = reshiki::mlip_download::find(model.short_id())
             {
                 options = options.push(
                     reshiki::accessibility::button(
@@ -198,6 +235,20 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                 );
             }
             picker = picker.push(options);
+            if reason == Some(MlipModel::PET_OVERRIDE_INVALID) {
+                picker = picker.push(
+                    text(MlipModel::PET_OVERRIDE_INVALID)
+                        .size(10.5)
+                        .style(muted_text),
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if reason == Some(MlipModel::PET_SETUP_REQUIRED)
+                && input.is_none()
+                && let Err(error) = reshiki_xtb_jobs::periodic::PetConfig::from_env(Some(false))
+            {
+                picker = picker.push(text(error).size(10.5).style(muted_text));
+            }
         }
         if let Some(warning) = input_warning {
             picker = picker.push(text(warning).size(10.5).style(muted_text));
@@ -206,13 +257,13 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
             picker = picker.push(text("External models need reshiki-mlip-worker. Choose Set up to enter the command or its full path.").size(10.5).style(muted_text));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(error) = &mlip.error {
+        if let Some(error) = mlip.error {
             picker = picker.push(text(error).size(11).style(error_text));
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(download) = &mlip.download
-        && let Some(entry) = reshiki_mlip::find_catalog(&download.id)
+    if let Some(download) = mlip.download
+        && let Some(entry) = reshiki::mlip_download::find(&download.id)
     {
         let percent = (100.0 * download.received as f64 / download.total.max(1) as f64).min(100.0);
         picker = picker.push(
@@ -221,8 +272,6 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                 .style(muted_text),
         );
     }
-    #[cfg(target_arch = "wasm32")]
-    let _ = mlip;
     if cfg.mlip_model == MlipModel::LocalDemo {
         let note = "Approximate preview using harmonic bonds and short-range repulsion. No ML model is used.";
         picker = picker.push(reshiki::accessibility::static_text(
@@ -320,7 +369,7 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
     picker.into()
 }
 
-pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
+pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: ModelControls<'a>) -> Element<'a, Action> {
     let cfg = &studio.compute;
     let is_periodic = studio.structure.cell.is_some();
     let input = studio.engine_input();
@@ -336,7 +385,9 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
     } else {
         &studio.structure
     };
-    let unavailable = cfg.unavailability_for_input(run_structure, false, input);
+    let unavailable = cfg
+        .disabled_model(mlip.pet_disabled)
+        .or_else(|| cfg.unavailability_for_input(run_structure, false, input));
 
     let mut col = column![].spacing(10);
 
@@ -725,9 +776,10 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         );
     }
     if let Some(reason) = unavailable {
+        let reason = cfg.launch_error(reason);
         engine_card = engine_card.push(reshiki::accessibility::status(
             "studio3d-run-blocked",
-            reason,
+            reason.clone(),
             text(reason).size(11).style(error_text),
         ));
     }
@@ -885,7 +937,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         let is_scan = frame.scan_value.is_some();
         let imag_count = res.modes.iter().filter(|m| m.freq_cm1 < -25.0).count();
         let freq_non_stationary = res.non_stationary_frequencies();
-        let (banner_title, banner_detail) = if is_scan {
+        let (banner_title, mut banner_detail) = if is_scan {
             let title = if res.converged {
                 format!("Relaxed PES · {} points", res.frames.len())
             } else {
@@ -1007,11 +1059,18 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 }
             }
         };
-        let banner_style = if res.converged && !freq_non_stationary && imag_count == 0 {
-            notice_surface
-        } else {
-            amber_notice_surface
-        };
+        let groups = res.final_frame().map_or(0, |f| f.pet_component_count);
+        if groups > 1 {
+            banner_detail.push_str(&format!(
+                "\nPET sees {groups} disconnected groups in the final frame. Check fragment placement."
+            ));
+        }
+        let banner_style =
+            if res.converged && !freq_non_stationary && imag_count == 0 && groups <= 1 {
+                notice_surface
+            } else {
+                amber_notice_surface
+            };
         let frame_tag = if res.task == ComputeTask::Conformers {
             format!("#{}", res.active_frame + 1)
         } else if res.task == ComputeTask::Neb || res.active_frame < max_frame {

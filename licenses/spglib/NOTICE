@@ -1,0 +1,12 @@
+Primitive space-group operations
+===============================
+
+crates/xtb-jobs/src/search/space_groups.in contains data derived from the
+spglib 2.8.0 space-group database, https://github.com/spglib/spglib/tree/v2.8.0.
+Copyright (c) 2024, Spglib team. See COPYING for the BSD-3-Clause terms.
+
+scripts/crystal_search/generate_space_groups.py selects the first Hall
+setting for each international number, transforms rotations and translations
+to a primitive basis, removes copies related by centering translations and
+encodes the resulting operations as integers. The native search embeds this
+table and does not link spglib.

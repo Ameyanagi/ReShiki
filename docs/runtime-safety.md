@@ -188,6 +188,21 @@ An invalid `RESHIKI_AGENT_HEAP_MB` is a usage error (exit 2) before anything
 is read. The heap ceiling counts the server or command's own allocations; the
 InChI and geometry workers it starts keep their own limits.
 
+The CLI default is 2048 MiB except for PET-OAM-L in `simulate` or
+`crystal-search`, including a secondary PET search. These commands use half
+the observed memory headroom, rounded down to MiB and clamped to
+2048–8192 MiB. Missing memory information leaves the default at 2048 MiB.
+This adjusts the maximum, with no up-front reservation. An explicit
+`RESHIKI_AGENT_HEAP_MB` always overrides it. The MCP server retains its own
+2048 MiB default. PET CPU calculations budget for already-loaded weights
+and leave 64 MiB for other work when planning activation buffers. On
+non-macOS x86-64 hosts the allowance is 128 MiB for packed matrix panels.
+Both backends can recompute projections during differentiation. Metal
+buffers have a separate working-set check that includes the checkpoint
+and inputs. The application limits Metal and desktop CPU activations to
+80% of observed headroom when available. See
+[large-cell calculations](cli-calculations.md#choose-a-memory-budget).
+
 ### Containment
 
 These limits apply to the standalone server. [Live attachment](agent-api.md#attaching-to-the-open-window) uses the open window’s limits. It runs over a local socket on macOS and Linux, or a named pipe on Windows. Both ends check the user and prove that they hold the window’s key. On Windows they also check the sign-in session. Turn on **Allow agent connections** under **Settings → Agents**, or start the window with `RESHIKI_ATTACH=1`. Sharing tabs requires a grant for the current connection. The window offers read or edit access and can revoke each tab separately. File tools are unavailable through this connection.
@@ -223,9 +238,18 @@ These limits apply to the standalone server. [Live attachment](agent-api.md#atta
 - **Fences.** Outside its `access` module, `reshiki-agent` cannot call
   filesystem APIs, and `reshiki-mcp` uses none (`clippy.toml` in each crate,
   checked by `tests/test_agent_fs_fence.py`).
-- **Command line.** `reshiki --cli` reads and writes the paths on its command
-  line with the user's own permissions, without grants or an extension
-  allowlist. It never replaces an existing output without `--force`.
+- **Command line.** `reshiki --cli` runs with the user's own file permissions,
+  without grants or an extension allowlist. Commands that offer `--force`
+  require it to replace an existing output.
+- **PET-OAM-L installation.** [`reshiki --cli download-model pet-oam-l`](agent-cli.md#download-model)
+  explicitly requests the checkpoint from Hugging Face or the mirror set by
+  `RESHIKI_MLIP_CATALOG_BASE_URL`. No structure data is sent. The installer
+  checks the size and pinned SHA-256 digest before publishing the file in
+  `mlip-models` under ReShiki's local application data folder. It reuses a
+  matching checkpoint offline and refuses to replace a different file.
+  The native Rust engine verifies the local checkpoint before reading its
+  tensors. Simulations and searches never download weights or invoke Python
+  for PET. MCP has no model download tool.
 - **Windows.** Both modes keep the client's pipes out of the worker processes
   they start, so a worker that outlives the server cannot hold the client's
   output open; startup fails if a pipe stays inheritable.

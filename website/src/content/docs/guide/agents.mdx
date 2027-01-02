@@ -216,7 +216,7 @@ If a standalone agent saves changes to a native drawing you have open, ReShiki [
 
 ## Use the command line
 
-`reshiki --cli` runs one command and exits. It reads and writes the paths you give it with your own permissions; folder grants do not apply. An existing output file is replaced only with `--force`.
+`reshiki --cli` runs one command and exits. It uses your own file permissions. Folder grants do not apply. Commands that offer `--force` require it to replace an existing output.
 
 ```sh
 reshiki --cli convert --smiles 'CCO' -o ethanol.mol
@@ -298,4 +298,8 @@ The documentation is also published as plain text for language models:
 
 ## Privacy
 
-The agent API runs only when you or a client you configured start it. It opens no network connection: no update checks, downloads or telemetry. Your MCP client, and the model service it uses, receive what the tools return, including structures, rendered images and text from the drawings the agent works on, and the client’s own privacy terms apply. A standalone server sees only its own drawings and uses the folders you grant. Live sharing gives the agent access to the tabs you share for that connection. The command line uses your own permissions. Read the [privacy policy](/developer/privacy-policy/#optional-agent-api-and-command-line-experimental) for details, and [runtime safety](/developer/runtime-safety/#agent-api-p1-experimental) for limits and remaining risks.
+The agent API runs only when you or a client you configured start it. Neither mode checks for updates or sends telemetry. The MCP server makes no network requests. Your MCP client and its model service receive the tool results, including structures, rendered images and text from the drawings the agent works on. The client’s privacy terms apply. A standalone server sees only its own drawings and uses the folders you grant. Live sharing gives the agent access to the tabs you share for that connection.
+
+The CLI runs offline except when you explicitly request [`reshiki --cli download-model pet-oam-l`](/developer/agent-cli/#download-model). The command downloads about 772 MB from Hugging Face or the mirror set by `RESHIKI_MLIP_CATALOG_BASE_URL`. It sends no structures and verifies the size and SHA-256 digest before installing the weights in ReShiki’s local application data folder. The native PET engine runs locally. Simulations and crystal searches never download weights.
+
+Read the [privacy policy](/developer/privacy-policy/#optional-agent-api-and-command-line-experimental) for details and [runtime safety](/developer/runtime-safety/#agent-api-p1-experimental) for limits and remaining risks.

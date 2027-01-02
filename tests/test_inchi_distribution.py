@@ -602,6 +602,7 @@ class HelperTests(unittest.TestCase):
                 patch("installers.verify_inchi_worker", side_effect=helper),
                 patch("installers.verify_xtb_worker") as xtb,
                 patch("installers.verify_xtb_cli") as xtb_cli,
+                patch("installers.verify_pet_cli") as pet,
                 patch("installers.verify_runtime") as runtime,
                 patch("installers.verify_agent_api") as agent,
             ):
@@ -609,6 +610,7 @@ class HelperTests(unittest.TestCase):
             self.assertEqual(runtime.call_args.args, (installed[-1] / "reshiki.exe", installed[-1]))
             xtb.assert_called_once_with(installed[-1] / "reshiki.exe", metadata)
             xtb_cli.assert_called_once_with(installed[-1] / "reshiki.exe", metadata)
+            pet.assert_called_once_with(installed[-1] / "reshiki.exe")
             agent.assert_called_once_with(*runtime.call_args.args)
             self.assertEqual(
                 runtime.call_args.kwargs["user_data"], installed[-1].parent / "User data"

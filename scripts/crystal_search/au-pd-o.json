@@ -1,0 +1,12 @@
+{
+  "elements": ["Au", "Pd", "O"],
+  "max_atoms": 4,
+  "population": 4,
+  "per_size": 8,
+  "steps": 150,
+  "runs": [
+    { "model": "mace-mp-0b3", "method": "explore", "seed": 811 },
+    { "model": "orb-v3-conservative-20-omat", "method": "explore", "seed": 812 },
+    { "model": "pet-oam-l", "method": "basin-hop", "seed": 813 }
+  ]
+}

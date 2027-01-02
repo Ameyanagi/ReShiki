@@ -1,0 +1,1005 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Crystal search · ReShiki</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: #182638;
+      --muted: #56677a;
+      --line: #d9e1e9;
+      --paper: #fff;
+      --wash: #f4f7fa;
+      --accent: #00756c;
+      --tint: #e1f5ef;
+      --edge: #647b92;
+      --near: #bb7105;
+      --high: #5475ae;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: #edf2f9;
+        --muted: #a4b5c9;
+        --line: #344255;
+        --paper: #151e2b;
+        --wash: #101925;
+        --accent: #5de1c5;
+        --tint: #143a39;
+        --edge: #a1b1c3;
+        --near: #ffc055;
+        --high: #8babe3;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    html,
+    body {
+      background: transparent;
+    }
+    body {
+      max-width: 960px;
+      margin: auto;
+      padding: clamp(8px, 2vw, 20px);
+      font:
+        13px/1.45 system-ui,
+        sans-serif;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: 20px;
+      letter-spacing: -0.5px;
+    }
+    h2 {
+      font-size: 14px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    small,
+    .sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    button,
+    select {
+      font: inherit;
+      font-weight: 500;
+      color: inherit;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      padding: 5px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    button:hover,
+    select:hover,
+    button[aria-pressed="true"] {
+      color: var(--accent);
+      background: var(--tint);
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    button:focus-visible,
+    select:focus-visible,
+    canvas:focus-visible {
+      outline: 2px solid var(--accent);
+    }
+    header {
+      margin: 0 2px 14px;
+    }
+    #state {
+      color: var(--accent);
+      font-weight: 600;
+      text-align: right;
+    }
+    #count {
+      white-space: nowrap;
+    }
+    main {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    section {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+    }
+    article,
+    aside,
+    footer {
+      min-width: 0;
+      padding: 14px;
+    }
+    article {
+      background: var(--wash);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    #pick {
+      min-width: 0;
+      flex: 1;
+    }
+    #stage {
+      position: relative;
+      flex: 1;
+      min-height: 224px;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+    }
+    #cell {
+      position: absolute;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+    #cell:active {
+      cursor: grabbing;
+    }
+    #empty {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      pointer-events: none;
+      text-align: center;
+    }
+    #legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    i {
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      margin-right: 4px;
+    }
+    aside {
+      border-left: 1px solid var(--line);
+    }
+    #gap {
+      font-size: 26px;
+      font-weight: 650;
+      color: var(--accent);
+      letter-spacing: -0.5px;
+    }
+    #note {
+      min-height: 3em;
+      margin: 4px 0 12px;
+    }
+    #best {
+      border-top: 1px solid var(--line);
+      height: 133px;
+      overflow: auto;
+      margin-top: 6px;
+    }
+    #best button {
+      width: 100%;
+      border: 0;
+      border-radius: 4px;
+      gap: 6px;
+      padding: 6px;
+    }
+    #best span {
+      margin-right: auto;
+    }
+    section.with-map {
+      grid-template-columns: 1.1fr 1fr 0.95fr;
+    }
+    #ternary {
+      min-width: 0;
+      padding: 14px;
+    }
+    #triangle {
+      display: block;
+      width: 100%;
+      max-width: 324px;
+      margin: 6px auto;
+      touch-action: manipulation;
+    }
+    #triangle text {
+      fill: var(--ink);
+      font-size: 15px;
+      font-weight: 650;
+      text-anchor: middle;
+    }
+    #triangle .point {
+      stroke: var(--paper);
+      stroke-width: 1.5;
+    }
+    #tie-lines {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 1.5;
+      opacity: 0.72;
+    }
+    #map-key {
+      display: flex;
+      justify-content: center;
+      gap: 4px 12px;
+      flex-wrap: wrap;
+    }
+    #map-key i {
+      width: 9px;
+      height: 9px;
+    }
+    #readout {
+      margin-top: 8px;
+      text-align: center;
+      padding: 7px 4px;
+      border-radius: 7px;
+      background: var(--wash);
+    }
+    #composition {
+      font-weight: 600;
+    }
+    @media (max-width: 820px) {
+      section.with-map {
+        grid-template-columns: 1fr 1fr;
+      }
+      .with-map aside {
+        grid-column: 1 / -1;
+        border-left: none;
+        border-top: 1px solid var(--line);
+      }
+      .with-map #note {
+        min-height: 0;
+      }
+    }
+    footer {
+      border-top: 1px solid var(--line);
+    }
+    #chart {
+      height: 76px;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    #seek {
+      display: block;
+      width: 100%;
+      margin: 0 0 9px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    #play {
+      min-width: 65px;
+      background: var(--accent);
+      color: var(--paper);
+      border-color: transparent;
+    }
+    #event {
+      text-align: right;
+      overflow-wrap: anywhere;
+    }
+    #controls {
+      margin-top: 9px;
+      flex-wrap: wrap;
+    }
+    #help {
+      margin-top: 10px;
+    }
+    @media (max-width: 575px) {
+      section,
+      section.with-map {
+        grid-template-columns: 1fr;
+      }
+      aside {
+        border-left: 0;
+        border-top: 1px solid var(--line);
+      }
+      #best {
+        height: auto;
+        max-height: 116px;
+      }
+      #stage {
+        min-height: 190px;
+      }
+      #event {
+        text-align: left;
+      }
+      #note {
+        min-height: 0;
+      }
+    }
+  </style>
+  <header class="row">
+    <div>
+      <h1 id="title">Crystal search</h1>
+      <p class="sub" id="model">ReShiki</p>
+    </div>
+    <div>
+      <div id="state" role="status">Connecting</div>
+      <div id="count" class="sub"></div>
+    </div>
+  </header>
+  <main>
+    <section>
+      <article>
+        <div class="row">
+          <select id="pick" aria-label="Follow latest structure or pin a structure by ID">
+            <option value="">Latest structure</option>
+          </select>
+          <button id="fit" title="Reset the rotation and fit the unit cell">Fit cell</button>
+        </div>
+        <div id="stage">
+          <canvas
+            id="cell"
+            tabindex="0"
+            aria-label="Unit cell. Drag or use arrow keys to rotate."
+          ></canvas>
+          <p id="empty" class="sub">Waiting for a relaxed structure</p>
+        </div>
+        <div class="row">
+          <div id="legend"></div>
+          <small>Drag to rotate</small>
+        </div>
+      </article>
+      <div id="ternary" hidden>
+        <div class="row">
+          <h2>Composition</h2>
+          <small id="map-count"></small>
+        </div>
+        <svg
+          id="triangle"
+          viewBox="0 0 300 264"
+          role="img"
+          aria-label="Ternary diagram by atomic fraction. Select a point here or use the Best by formula list."
+        >
+          <path id="outline" fill="var(--wash)" stroke="var(--edge)"></path>
+          <path id="grid" fill="none" stroke="var(--line)"></path>
+          <path id="tie-lines"></path>
+          <g id="points"></g>
+          <circle id="focus-ring" r="9" stroke="var(--ink)" fill="none" stroke-width="2" />
+          <text id="vertex-0" x="30" y="258"></text>
+          <text id="vertex-1" x="270" y="258"></text>
+          <text id="vertex-2" x="150" y="17"></text>
+        </svg>
+        <div id="map-key" class="sub"></div>
+        <div id="readout">
+          <div id="composition"></div>
+          <div id="fractions" class="sub"></div>
+        </div>
+      </div>
+      <aside>
+        <div class="row">
+          <h2 id="name">Structure</h2>
+          <button id="pin" disabled>Pin</button>
+        </div>
+        <div><span id="gap">—</span> <span class="sub" id="unit"></span></div>
+        <p id="note" class="sub"></p>
+        <div class="row">
+          <h2>Best by formula</h2>
+          <small>Gap · meV/atom</small>
+        </div>
+        <div id="best"></div>
+      </aside>
+    </section>
+    <details id="warnings" hidden>
+      <summary id="warning-title"></summary>
+      <ul id="warning-list"></ul>
+    </details>
+    <footer>
+      <div class="row">
+        <h2 id="trace">Gap history</h2>
+        <small id="scale"></small>
+      </div>
+      <canvas
+        id="chart"
+        aria-label="Search history. Tick marks show new or improved structures."
+      ></canvas>
+      <input id="seek" type="range" min="1" max="1" value="1" aria-label="Attempt" />
+      <div class="row" id="controls">
+        <div class="row">
+          <button id="play" disabled>Play</button>
+          <select id="speed" aria-label="Replay speed">
+            <option value="1">1×</option>
+            <option value="5">5×</option>
+            <option value="25">25×</option>
+          </select>
+          <button id="end">Latest</button>
+        </div>
+        <div id="event" class="sub"></div>
+      </div>
+      <p class="sub" id="help">
+        Ticks mark new or improved structures. Select a formula to follow its best structure. Pin an
+        ID to see how its gap changed.
+      </p>
+    </footer>
+  </main>
+  <script>
+    "use strict";
+    const $ = (id) => document.getElementById(id);
+    const attempts = [],
+      ids = new Set(),
+      structures = new Map();
+    const best = new Map(),
+      floors = new Map();
+    let config,
+      done = false,
+      cursor = 0,
+      following = true,
+      timer;
+    let latest, pinned, formula, selected;
+
+    function init(info) {
+      if (config) return;
+      config = info;
+      $("title").textContent = info.elements.join("–") + " crystal search";
+      $("model").textContent = info.model + " · Seed " + info.seed;
+      $("unit").textContent = info.variable
+        ? "meV/atom above sampled hull"
+        : "meV/atom above formula minimum";
+      if (info.variable && info.elements.length === 3) initTriangle();
+    }
+    function record(step) {
+      if (ids.has(step.id)) return;
+      ids.add(step.id);
+      attempts.push(step);
+      if (step.candidate) {
+        structures.set(step.id, step);
+        $("pick").add(new Option("Pin " + step.formula + " · #" + step.id, step.id));
+      }
+    }
+    function showWarnings(messages) {
+      $("warnings").hidden = false;
+      $("warning-title").textContent =
+        messages.length === 1
+          ? messages[0]
+          : messages.length + " search warnings · check before interpreting the hull";
+      $("warning-list").replaceChildren(
+        ...messages.map((message) => {
+          const item = document.createElement("li");
+          item.textContent = message;
+          return item;
+        }),
+      );
+    }
+    function finish() {
+      done = true;
+    }
+
+    function gap(step, floor) {
+      if (floor == null) return null;
+      return Math.max(0, (step.candidate.energy_ev_per_atom - floor) * 1000);
+    }
+    function gapLabel(value) {
+      if (value == null) return "Pending";
+      return value > 1e-7 && value < 0.05 ? "<0.1" : value.toFixed(1);
+    }
+    function seek(n) {
+      if (n < cursor) {
+        best.clear();
+        floors.clear();
+        latest = null;
+        cursor = 0;
+      }
+      while (cursor < n) {
+        const step = attempts[cursor++];
+        for (const [key, value] of Object.entries(step.floors)) floors.set(key, value);
+        if (!step.candidate) continue;
+        latest = step;
+        const old = best.get(step.formula);
+        if (!old || step.candidate.energy_ev_per_atom < old.candidate.energy_ev_per_atom)
+          best.set(step.formula, step);
+      }
+      render();
+    }
+    function choose(id, key) {
+      pinned = id;
+      formula = key;
+      render();
+    }
+    function render() {
+      if (!config) return;
+      const step = attempts[cursor - 1],
+        last = attempts.length;
+      $("state").textContent = cursor < last ? "Replay" : done ? "Complete" : "Watching";
+      $("count").textContent = cursor + " / " + config.total + " attempts";
+      $("event").textContent = step
+        ? "#" +
+          step.id +
+          " · " +
+          step.formula +
+          " · Gen " +
+          step.generation +
+          " · " +
+          step.operator +
+          " · " +
+          step.status.replaceAll("_", " ")
+        : "Waiting for attempts";
+      $("seek").max = Math.max(1, last);
+      $("seek").value = cursor;
+      $("play").disabled = last < 2;
+      $("end").textContent = done ? "End" : "Live";
+      const target = pinned ? structures.get(pinned) : formula ? best.get(formula) : latest;
+      selected = target && target.id <= step?.id ? target : null;
+      $("pick").options[0].text = formula ? "Following " + formula + " · best" : "Latest structure";
+      $("pick").value = pinned || "";
+      $("pin").disabled = !target && !formula;
+      $("pin").textContent = pinned || formula ? "Latest" : "Pin";
+      const atoms = selected?.candidate.species.length;
+      $("name").textContent = selected
+        ? selected.formula +
+          " · #" +
+          selected.id +
+          " · " +
+          atoms +
+          (atoms === 1 ? " atom" : " atoms")
+        : formula || "Structure";
+      $("empty").textContent = selected
+        ? ""
+        : pinned || formula
+          ? "Not yet discovered"
+          : done && cursor === last
+            ? "No relaxed structures"
+            : "Waiting for a relaxed structure";
+      const value = selected && gap(selected, floors.get(selected.formula));
+      $("gap").textContent = selected ? gapLabel(value) : "—";
+      $("note").textContent = config.variable
+        ? value == null
+          ? "The hull needs a relaxed reference for each pure element."
+          : "Zero means on the sampled hull. New competing phases can raise this gap."
+        : "Zero marks the lowest energy found for this formula across all cell sizes.";
+      if (selected && best.get(selected.formula)?.id !== selected.id) {
+        const winner = best.get(selected.formula);
+        const delta =
+          (selected.candidate.energy_ev_per_atom - winner.candidate.energy_ev_per_atom) * 1000;
+        $("note").textContent =
+          "Selected #" +
+          selected.id +
+          " is " +
+          gapLabel(delta) +
+          " meV/atom above the lowest " +
+          selected.formula +
+          " (#" +
+          winner.id +
+          ").";
+      }
+      const list = $("best"),
+        top = list.scrollTop;
+      list.replaceChildren();
+      for (const [key, entry] of best) {
+        const row = document.createElement("button");
+        row.className = "row";
+        row.setAttribute("aria-pressed", key === formula);
+        row.onclick = () => choose(null, key);
+        const id = document.createElement("small"),
+          label = document.createElement("span");
+        id.textContent = "#" + entry.id;
+        label.textContent = key;
+        const d = gap(entry, floors.get(key));
+        row.append(label, id, gapLabel(d));
+        list.append(row);
+      }
+      list.scrollTop = top;
+      if (!$("ternary").hidden) renderTriangle();
+      $("legend").replaceChildren();
+      for (const symbol of new Set(selected?.candidate.species)) {
+        const label = document.createElement("span"),
+          dot = document.createElement("i");
+        dot.style.background = color(symbol);
+        label.append(dot, symbol);
+        $("legend").append(label);
+      }
+      draw();
+      chart();
+    }
+
+    // Atomic fractions follow the CLI's element order, regardless of site order.
+    const triangle = $("triangle");
+    const corners = [
+      [30, 236],
+      [270, 236],
+      [150, 236 - 120 * Math.sqrt(3)],
+    ];
+    let compositions = [];
+    function initTriangle() {
+      $("ternary").hidden = false;
+      $("ternary").parentElement.classList.add("with-map");
+      $("outline").setAttribute("d", "M" + corners.join("L") + "Z");
+      let grid = "";
+      for (const [i, a] of corners.entries()) {
+        $("vertex-" + i).textContent = config.elements[i];
+        for (let n = 1; n < 5; n++) {
+          const along = (b) => a.map((x, j) => x + ((b[j] - x) * n) / 5);
+          grid += "M" + along(corners[(i + 1) % 3]) + "L" + along(corners[(i + 2) % 3]);
+        }
+      }
+      $("grid").setAttribute("d", grid);
+      $("help").textContent =
+        "Each dot shows the best structure at that composition. Fractions increase toward each element’s corner in 20% steps. " +
+        "Lines connect coexisting phases on the sampled hull. Select a dot to follow its formula, or pin a structure by ID. Ticks mark new or improved structures.";
+      function nearest(e) {
+        const pos = new DOMPoint(e.clientX, e.clientY).matrixTransform(
+          triangle.getScreenCTM().inverse(),
+        );
+        let match,
+          radius = 14;
+        for (const point of compositions) {
+          const distance = Math.hypot(point.x - pos.x, point.y - pos.y);
+          if (distance < radius) {
+            match = point;
+            radius = distance;
+          }
+        }
+        return match;
+      }
+      triangle.onpointermove = (e) => {
+        const point = nearest(e);
+        triangle.style.cursor = point ? "pointer" : "default";
+        preview(point);
+      };
+      triangle.onpointerleave = () => preview();
+      triangle.onclick = (e) => {
+        const point = nearest(e);
+        if (point) choose(null, point.entry.formula);
+      };
+    }
+
+    // A tie line is a shared edge of two distinct lower supporting planes.
+    // Through each pair, bound the possible transverse slope by every other
+    // on-hull point. A single possible slope is a flat face, not a diagonal.
+    function tieLines(stable) {
+      let path = "";
+      for (const [i, a] of stable.entries()) {
+        for (const b of stable.slice(i + 1)) {
+          const dx = b.x - a.x,
+            dy = b.y - a.y;
+          const length = Math.hypot(dx, dy);
+          let lower = -Infinity,
+            upper = Infinity;
+          for (const c of stable) {
+            if (c === a || c === b) continue;
+            const x = c.x - a.x,
+              y = c.y - a.y;
+            const t = (x * dx + y * dy) / (length * length);
+            const side = (dx * y - dy * x) / length;
+            const residual = c.energy - a.energy - t * (b.energy - a.energy);
+            if (Math.abs(side) < 1e-9) {
+              if (residual < -1e-10 || (t > 0 && t < 1 && residual <= 1e-10)) {
+                upper = -Infinity;
+                break;
+              }
+            } else if (side > 0) upper = Math.min(upper, residual / side);
+            else lower = Math.max(lower, residual / side);
+            if (lower >= upper - 1e-12) break;
+          }
+          if (lower < upper - 1e-12) path += "M" + a.x + "," + a.y + "L" + b.x + "," + b.y;
+        }
+      }
+      return path;
+    }
+
+    function renderTriangle() {
+      const missing = config.elements.filter((symbol) => !best.has(symbol));
+      const ready = missing.length === 0 && floors.size > 0;
+      const stable = [];
+      const dots = [],
+        hullDots = [];
+      const radius = Math.min(4.8, 48 / Math.sqrt(best.size || 1));
+      compositions = [];
+      for (const [key, entry] of best) {
+        const species = entry.candidate.species;
+        const fractions = config.elements.map(
+          (s) => species.filter((el) => el === s).length / species.length,
+        );
+        const [x, y] = [0, 1].map((j) =>
+          fractions.reduce((sum, fraction, i) => sum + fraction * corners[i][j], 0),
+        );
+        const value = ready ? gap(entry, floors.get(key)) : null;
+        const point = { x, y, entry, fractions, value, energy: entry.candidate.energy_ev_per_atom };
+        compositions.push(point);
+        const onHull = value != null && value <= 1e-7;
+        if (onHull) stable.push(point);
+        const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        dot.setAttribute("class", "point");
+        dot.setAttribute("cx", x);
+        dot.setAttribute("cy", y);
+        dot.setAttribute("r", onHull ? radius + 1.5 : radius);
+        const shade = value == null ? "edge" : onHull ? "accent" : value <= 50 ? "near" : "high";
+        dot.setAttribute("fill", "var(--" + shade + ")");
+        (onHull ? hullDots : dots).push(dot);
+      }
+      $("points").replaceChildren(...dots, ...hullDots);
+      $("tie-lines").setAttribute("d", tieLines(stable));
+      $("map-count").textContent =
+        best.size +
+        (best.size === 1 ? " formula" : " formulas") +
+        (ready ? " · " + stable.length + " on hull" : "");
+      const legend = $("map-key");
+      legend.replaceChildren();
+      if (ready) {
+        for (const [shade, label] of [
+          ["accent", "On hull"],
+          ["near", "≤50"],
+          ["high", ">50 meV/atom"],
+        ]) {
+          const item = document.createElement("span");
+          const dot = document.createElement("i");
+          dot.style.background = "var(--" + shade + ")";
+          item.append(dot, label);
+          legend.append(item);
+        }
+      } else {
+        legend.textContent =
+          "Hull pending" + (missing.length ? " · Missing pure " + missing.join(", ") : "");
+      }
+      preview();
+    }
+    function preview(point = compositions.find((p) => p.entry.formula === selected?.formula)) {
+      const ring = $("focus-ring");
+      ring.setAttribute("visibility", point ? "visible" : "hidden");
+      if (!point) {
+        $("composition").textContent = best.size
+          ? "Select a composition"
+          : "No relaxed formulas yet";
+        $("fractions").textContent = "Each corner is a pure element";
+        return;
+      }
+      ring.setAttribute("cx", point.x);
+      ring.setAttribute("cy", point.y);
+      const { entry, fractions, value } = point;
+      $("composition").textContent =
+        entry.formula +
+        " · Best #" +
+        entry.id +
+        " · " +
+        gapLabel(value) +
+        (value == null ? "" : " meV/atom");
+      $("fractions").textContent = fractions
+        .map((f, i) => config.elements[i] + " " + Number((100 * f).toFixed(1)) + "%")
+        .join(" · ");
+    }
+
+    function pause() {
+      clearInterval(timer);
+      timer = null;
+      following = false;
+      $("play").textContent = "Play";
+    }
+    $("pick").onchange = (e) => choose(+e.target.value, null);
+    $("pin").onclick = () => choose(pinned || formula ? null : selected.id, null);
+    $("seek").oninput = (e) => {
+      pause();
+      seek(+e.target.value);
+    };
+    $("end").onclick = () => {
+      pause();
+      following = true;
+      seek(attempts.length);
+    };
+    $("play").onclick = () => {
+      if (timer) {
+        pause();
+        return;
+      }
+      following = false;
+      if (cursor === attempts.length) seek(1);
+      $("play").textContent = "Pause";
+      timer = setInterval(() => {
+        seek(Math.min(cursor + +$("speed").value, attempts.length));
+        if (cursor === attempts.length) {
+          pause();
+          following = true;
+        }
+      }, 250);
+    };
+
+    function canvas(id) {
+      const el = $(id),
+        ratio = devicePixelRatio || 1;
+      const { width: w, height: h } = el.getBoundingClientRect();
+      el.width = Math.round(w * ratio);
+      el.height = Math.round(h * ratio);
+      const ctx = el.getContext("2d");
+      ctx.scale(ratio, ratio);
+      return { ctx, w, h };
+    }
+    const css = (name) => getComputedStyle(document.documentElement).getPropertyValue("--" + name);
+    function chart() {
+      const { ctx, w, h } = canvas("chart");
+      const x = (i) => 8 + ((w - 16) * i) / Math.max(1, attempts.length - 1);
+      const tracking = pinned || formula;
+      const points = tracking ? [] : [[8, 0]];
+      let floor,
+        peak = 0,
+        found = false;
+      ctx.fillStyle = css("edge");
+      for (let i = 0; i < cursor; i++) {
+        const step = attempts[i];
+        if (step.candidate) {
+          ctx.fillRect(x(i), h - 9, 1.5, 6);
+          if (!tracking) points.push([x(i), ++peak]);
+        }
+        if (!tracking) continue;
+        if (!selected) continue;
+        const change = step.floors[selected.formula];
+        if (change != null) floor = change;
+        if (step.id === selected.id) found = true;
+        if (found && floor != null && (step.id === selected.id || change != null)) {
+          const value = gap(selected, floor);
+          peak = Math.max(peak, value);
+          points.push([x(i), value]);
+        }
+      }
+      const ceiling = Math.max(1, Math.ceil(+peak.toFixed(3)));
+      $("trace").textContent = tracking
+        ? "Gap history" + (selected ? " · " + selected.formula + " #" + selected.id : "")
+        : "Structure updates";
+      $("scale").textContent = !tracking
+        ? peak + " total"
+        : points.length
+          ? "0–" + ceiling + " meV/atom"
+          : "";
+      ctx.fillStyle = css("line");
+      ctx.fillRect(8, h - 15, w - 16, 1);
+      const end = x(Math.max(0, cursor - 1));
+      ctx.fillRect(end, 4, 1, h - 6);
+      if (!points.length) return;
+      ctx.strokeStyle = ctx.fillStyle = css("accent");
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      let y;
+      for (const [px, value] of points) {
+        if (y != null) ctx.lineTo(px, y);
+        y = h - 15 - (value / ceiling) * (h - 24);
+        ctx.lineTo(px, y);
+      }
+      ctx.lineTo(end, y);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(end, y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    $("chart").onclick = (e) => {
+      if (!attempts.length) return;
+      pause();
+      const t = (e.offsetX - 8) / ($("chart").clientWidth - 16);
+      seek(1 + Math.round(Math.max(0, Math.min(1, t)) * (attempts.length - 1)));
+    };
+
+    // Map Cartesian positions back into the displayed periodic cell.
+    function color(symbol) {
+      const i = config.elements.indexOf(symbol);
+      return ["#2986ce", "#e88131", "#22a889"][i] || "hsl(" + ((i * 137) % 360) + " 60% 55%)";
+    }
+    let yaw = -0.58,
+      pitch = 0.44;
+    function draw() {
+      const { ctx, w, h } = canvas("cell");
+      if (!selected || !w || !h) return;
+      const { cell_ang: basis, positions_ang: sites, species } = selected.candidate;
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const reciprocal = basis.map((axis, i) => {
+        const [x, y, z] = basis[(i + 1) % 3],
+          [u, v, t] = basis[(i + 2) % 3];
+        const normal = [y * t - z * v, z * u - x * t, x * v - y * u];
+        const volume = dot(axis, normal);
+        return normal.map((n) => n / volume);
+      });
+      function project(f) {
+        const [x, y, z] = [0, 1, 2].map((i) =>
+          basis.reduce((sum, a, j) => sum + a[i] * (f[j] - 0.5), 0),
+        );
+        const depth = z * Math.cos(yaw) - x * Math.sin(yaw);
+        return {
+          x: x * Math.cos(yaw) + z * Math.sin(yaw),
+          y: depth * Math.sin(pitch) - y * Math.cos(pitch),
+          z: depth * Math.cos(pitch) + y * Math.sin(pitch),
+        };
+      }
+      const corners = Array.from({ length: 8 }, (_, i) => project([i & 1, (i >> 1) & 1, i >> 2]));
+      const radius = Math.min(20, 0.085 * Math.min(w, h), 32 / Math.cbrt(sites.length));
+      const scale = Math.min(
+        ...corners.map((p) =>
+          Math.min((w / 2 - radius - 4) / Math.abs(p.x), (h / 2 - radius - 4) / Math.abs(p.y)),
+        ),
+      );
+      const objects = sites.map((site, i) => {
+        const f = reciprocal.map((axis) => {
+          const n = dot(axis, site);
+          return n - Math.floor(n);
+        });
+        return { ...project(f), symbol: species[i] };
+      });
+      corners.forEach((a, i) => {
+        for (const bit of [1, 2, 4])
+          if (!(i & bit)) {
+            const b = corners[i | bit];
+            objects.push({ a, b, z: (a.z + b.z) / 2 });
+          }
+      });
+      ctx.translate(w / 2, h / 2);
+      const edge = css("edge");
+      for (const o of objects.sort((a, b) => a.z - b.z)) {
+        if (o.a) {
+          ctx.strokeStyle = edge;
+          ctx.globalAlpha = o.z < 0 ? 0.43 : 0.95;
+          ctx.setLineDash(o.z < 0 ? [4, 3] : []);
+          ctx.beginPath();
+          ctx.moveTo(o.a.x * scale, o.a.y * scale);
+          ctx.lineTo(o.b.x * scale, o.b.y * scale);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        } else {
+          const x = o.x * scale,
+            y = o.y * scale,
+            r = radius;
+          const sphere = ctx.createRadialGradient(x - r * 0.32, y - r * 0.38, 0, x, y, r);
+          sphere.addColorStop(0, "#ffffff");
+          sphere.addColorStop(0.48, color(o.symbol));
+          sphere.addColorStop(1, "#183044");
+          ctx.fillStyle = sphere;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, 2 * Math.PI);
+          ctx.fill();
+        }
+      }
+    }
+    const cell = $("cell");
+    cell.onpointerdown = (e) => cell.setPointerCapture(e.pointerId);
+    cell.onpointermove = (e) => {
+      if (cell.hasPointerCapture(e.pointerId)) {
+        yaw += e.movementX * 0.012;
+        pitch += e.movementY * 0.012;
+        draw();
+      }
+    };
+    cell.onkeydown = (e) => {
+      if (!e.key.startsWith("Arrow")) return;
+      e.preventDefault();
+      yaw += 0.15 * ((e.key === "ArrowRight") - (e.key === "ArrowLeft"));
+      pitch += 0.15 * ((e.key === "ArrowDown") - (e.key === "ArrowUp"));
+      draw();
+    };
+    $("fit").onclick = () => {
+      yaw = -0.58;
+      pitch = 0.44;
+      draw();
+    };
+    new ResizeObserver(() => {
+      draw();
+      chart();
+    }).observe($("stage"));
+    matchMedia("(prefers-color-scheme:dark)").addEventListener("change", () => {
+      draw();
+      chart();
+    });
+
+    // A sibling script also works under file://. Retry partial writes on the next poll.
+    function poll() {
+      const script = document.createElement("script");
+      const previous = attempts.length;
+      script.onload = script.onerror = () => {
+        script.remove();
+        if (!config) $("state").textContent = "Waiting for live.js";
+        if (done || previous !== attempts.length || !previous)
+          seek(following ? attempts.length : cursor);
+        if (!done) setTimeout(poll, 2000);
+      };
+      script.src = "live.js?" + Date.now();
+      document.head.append(script);
+    }
+    /*__INLINE_REPLAY__*/
+    if (done) seek(attempts.length);
+    else poll();
+  </script>
+</html>

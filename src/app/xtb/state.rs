@@ -93,7 +93,9 @@ impl FailureDetails for Failure {
                 "The calculation stopped unexpectedly. Your drawing is safe.".into(),
                 "Run again, or copy the details for a bug report.".into(),
             ),
-            Self::Other(message) => (capitalized(message), String::new()),
+            Self::AtomOverlap(message) | Self::Other(message) => {
+                (capitalized(message), String::new())
+            }
         }
     }
 }

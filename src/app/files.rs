@@ -774,6 +774,7 @@ pub enum Prepared {
     Frames(Box<super::frames_import::File>),
     /// A saved ReShiki 3D Studio document (`.rsk3d` / `.rsk3d.json`).
     Studio3d(String),
+    Phase(std::sync::Arc<super::studio3d::Diagram>),
     #[cfg(target_arch = "wasm32")]
     Browser {
         file: BrowserFile,
@@ -917,6 +918,9 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
             .map_err(|e| format!("3D Studio document is not valid UTF-8: {e}"))?;
         super::studio3d::validate_studio3d_json(&text)?;
         Ok(Prepared::Studio3d(text))
+    } else if extension == "json" {
+        let text = std::str::from_utf8(&contents).map_err(|_| "Search result must be UTF-8")?;
+        super::studio3d::Diagram::parse(text).map(|d| Prepared::Phase(d.into()))
     } else if extension == "gbw" {
         if contents.len() > MAX_GBW_BYTES {
             return Err("The GBW file exceeds 512 MB".into());
@@ -1973,6 +1977,9 @@ impl super::App {
                 }
                 // An import may complete in the background. Only the new
                 // tab owns the handle, and only after a successful parse.
+                if matches!(*prepared, Prepared::Phase(_)) {
+                    return self.file_prepared(Some((path, Ok(*prepared))));
+                }
                 if let Prepared::Studio3d(text) = *prepared {
                     if let Some(tab) = self.open_studio3d_from_file(path, text) {
                         tab.file_handle = Some(handle);
@@ -2069,6 +2076,16 @@ impl super::App {
                 } else {
                     return self.ask_frames_import(path, *file);
                 }
+            }
+            Ok(Prepared::Phase(diagram)) => {
+                #[cfg(not(feature = "desktop-lite"))]
+                self.open_phase_diagram(diagram);
+                #[cfg(feature = "desktop-lite")]
+                {
+                    drop(diagram);
+                    self.studio_file_needs_full(path);
+                }
+                return Task::none();
             }
             Ok(Prepared::Studio3d(text)) => {
                 #[cfg(not(feature = "desktop-lite"))]

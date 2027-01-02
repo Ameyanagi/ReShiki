@@ -16,7 +16,7 @@ mod mcp;
 pub(crate) use mcp::mcp;
 use reshiki::cli::{
     FAILURE, USAGE,
-    heap::{DEFAULT_HEAP_MIB, HEAP_MIB, HEAP_VARIABLE},
+    heap::{DEFAULT_HEAP_MIB, HEAP_MIB, HEAP_VARIABLE, PET_MAX_AUTO_HEAP_MIB},
 };
 use reshiki_agent::ops::budget::Budgets;
 use std::{
@@ -86,7 +86,7 @@ pub(crate) fn gui_flag(args: impl IntoIterator<Item = OsString>, flag: &str) -> 
 
 const MIB: usize = 1024 * 1024;
 
-/// The heap ceiling in bytes for `--mcp` and `--cli`, from the value of
+/// The standard ceiling in bytes for `--mcp` and `--cli`, from the value of
 /// [`HEAP_VARIABLE`]: 2 GiB when it is unset, else its whole number of MiB
 /// from 256 to 16384.
 ///
@@ -109,6 +109,23 @@ pub(super) fn heap_budget(value: Option<OsString>) -> Result<usize, String> {
                 HEAP_MIB.end(),
             )
         })
+}
+
+/// PET can retain the full forward pass when enough memory is available.
+/// This is a ceiling, so a small calculation only allocates what it uses.
+fn cli_heap_budget(
+    value: Option<OsString>,
+    pet: bool,
+    headroom: impl FnOnce() -> Option<u64>,
+) -> Result<usize, String> {
+    if !pet || value.is_some() {
+        return heap_budget(value);
+    }
+    let mib = headroom().unwrap_or_default() / (2 * MIB as u64);
+    let mib = mib.clamp(DEFAULT_HEAP_MIB as u64, PET_MAX_AUTO_HEAP_MIB as u64);
+    Ok((mib as usize)
+        .checked_mul(MIB)
+        .unwrap_or(DEFAULT_HEAP_MIB * MIB))
 }
 
 /// The headless runtime: two workers and at least two blocking threads.
@@ -173,7 +190,11 @@ pub(crate) fn cli(args: Vec<OsString>) -> ! {
         Ok(command) => command,
         Err(code) => process::exit(code),
     };
-    match heap_budget(std::env::var_os(HEAP_VARIABLE)) {
+    match cli_heap_budget(
+        std::env::var_os(HEAP_VARIABLE),
+        command.uses_pet(),
+        reshiki_process_heap::policy::Capabilities::memory_headroom,
+    ) {
         Ok(bytes) => reshiki_process_heap::begin(bytes),
         Err(error) => {
             let _ = writeln!(io::stderr(), "reshiki: {error}");

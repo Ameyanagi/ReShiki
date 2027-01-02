@@ -8,7 +8,8 @@ Rust doc comments so rustdoc does not treat it as a link); the key is the BibTeX
 [xtb.bib](xtb.bib).
 
 DOI metadata was checked against Crossref records on 26 November 2026 and, for the three
-metadynamics papers, 13 December 2026
+metadynamics papers, 13 December 2026. The three additional crystal optimizer
+references were checked against Crossref on 2 January 2027
 (authors, title, journal, volume, first page or article number, year), with the publisher
 as the source for Young2021autodE and DataCite for RDKit. Books without a Crossref record for the
 cited edition were checked by ISBN on Open Library, the thesis on HAL; software and format
@@ -40,6 +41,7 @@ file and specify the release you used.
 | Geometry optimization, default (TRIC with rational-function steps) | Wang2016TRIC, Baker1996DLC, Lindh1995Hessian, Banerjee1985PRFO                                                                                                                                              |
 | Geometry optimization, ANC                                         | Grimme2017ANCopt, Lindh1995Hessian (with the default model Hessian), Banerjee1985PRFO                                                                                                                       |
 | Geometry optimization, L-BFGS                                      | Liu1989LBFGS, Armijo1966LineSearch                                                                                                                                                                          |
+| Periodic ML potential relaxation                                   | Liu1989LBFGS, Packwood2016Contacts, Mones2018Preconditioners, Gubler2023Cell (bulk strain), Shi2022Noise, Greten2026Benchmark                                                                               |
 | Conformer search (ETKDG)                                           | Riniker2015ETKDG, Wang2020ETKDGv3, Butina1999Clustering, and what minimized the starts: Halgren1999MMFF94s (default), Halgren1996MMFF, Rappe1992UFF, or the GFN-FF or GFN2-xTB method paper                 |
 | Conformer search (metadynamics)                                    | Grimme2019Metadynamics, Pracht2020Exploration, Pracht2024CREST, Butina1999Clustering, and the selected method                                                                                               |
 | Frequencies and thermochemistry                                    | Grimme2012QRRHO, FernandezRamos2007Symmetry                                                                                                                                                                 |
@@ -146,7 +148,34 @@ Paths below are relative to `crates/optimize/src`.
   (`model_hessian.rs`, `optimizer/internal/topology.rs`).
 - **Packwood2016Contacts**: Packwood et al., J. Chem. Phys. 144, 164109 (2016),
   doi:10.1063/1.4947024. Distance weight of the optional nonbonded contact curvature
-  (`model_hessian/contacts.rs`).
+  (`model_hessian/contacts.rs`) and exponential graph preconditioning
+  (`optimizer/crystal.rs`). ReShiki applies an approximate inverse with
+  conjugate gradients between the two L-BFGS loops.
+- **Mones2018Preconditioners** — Mones, Ortner & Csányi, Sci. Rep. 8, 13991
+  (2018), [doi:10.1038/s41598-018-32105-x](https://doi.org/10.1038/s41598-018-32105-x).
+  Motivates positive directional curvature. ReShiki uses a short-range
+  spring network with longitudinal and transverse stiffness, without a
+  separate molecular force field.
+- **Gubler2023Cell** — Gubler et al., J. Comput. Phys. X 17, 100131 (2023),
+  [doi:10.1016/j.jcpx.2023.100131](https://doi.org/10.1016/j.jcpx.2023.100131).
+  Equations 15–16 discuss scaling lattice coordinates with system size.
+  ReShiki applies the same size dependence to a local homogeneous strain
+  in `xtb-jobs/src/periodic.rs`. The 2 Å prefactor and coupled spring
+  response are specific to ReShiki.
+- **Shi2022Noise** — Shi et al., SIAM J. Optim. 32, 29–55 (2022),
+  [doi:10.1137/20M1373190](https://doi.org/10.1137/20M1373190).
+  Background on relaxed Armijo acceptance for noisy objectives. ReShiki
+  checks the predicted work from both endpoint gradients. For FP32
+  fixed-cell L-BFGS, the extra energy allowance is at most 1 µeV per
+  atom, capped by the convergence level's energy threshold. Orb OMat
+  uses up to 0.5 meV per atom, capped at 15 meV per cell, for jumps in
+  the nearest-neighbor list. These bounds and the interpolation rule are
+  ReShiki implementation choices.
+- **Greten2026Benchmark** — Greten et al., J. Chem. Phys. 165, 064106 (2026),
+  [doi:10.1063/5.0326585](https://doi.org/10.1063/5.0326585).
+  Motivation for comparing optimizers by model calls, convergence and
+  the minima reached on the same inputs. The five-step switch used in
+  ReShiki is a separate heuristic tested on PET-OAM-L.
 - **Pyykko2009Radii**: Pyykkö & Atsumi, Chem. Eur. J. 15, 186 (2009),
   doi:10.1002/chem.200800987, and **Pyykko2009Double**: Pyykkö & Atsumi, Chem. Eur. J. 15,
   12770 (2009), doi:10.1002/chem.200901472. Covalent radii for the bond graph

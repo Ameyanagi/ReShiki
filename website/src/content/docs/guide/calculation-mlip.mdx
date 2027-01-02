@@ -1,11 +1,13 @@
 ---
 title: Machine learning potentials
-description: Install OrbMol or Orb-v3, optimize a molecule, and use xTB to see orbitals and electrostatic potential at the optimized geometry.
+description: Install OrbMol, Orb-v3, MACE or PET, optimize molecules and choose a periodic model for crystal simulations.
 ---
 
 import Screenshot from "../../../components/Screenshot.astro";
 
 A machine learning interatomic potential (MLIP) predicts energies and forces from a 3D structure. In the desktop app you can use one to optimize a molecule, rank conformers or search for a transition state. The calculation runs on your computer. The model weights are a separate download.
+
+For periodic structures, [compare MACE, Orb and PET on the same crystals](/guide/calculation-benchmarks/). The benchmarks cover molecular dynamics, forces and relaxation.
 
 ## Choose a model
 
@@ -17,7 +19,7 @@ Open **Settings → Calculations**. Under **ML potentials · Models**, choose **
 
 For command-line examples, [optimize water with OrbMol](/developer/cli-calculations/#optimize-with-orbmol),
 [relax a silicon cell](/developer/cli-calculations/#relax-a-periodic-cell),
-[search for crystals from a formula or two elements](/developer/cli-calculations/#search-for-crystal-structures),
+[search for crystals from a formula or two or three elements](/developer/cli-calculations/#search-for-crystal-structures),
 [run molecular dynamics](/developer/cli-calculations/#run-molecular-dynamics) or
 [heat and cool PE, PP and PET](/developer/cli-calculations/#heat-and-cool-pe-pp-and-pet).
 
@@ -26,11 +28,28 @@ For command-line examples, [optimize water with OrbMol](/developer/cli-calculati
   alt="Settings open to Calculations, with download buttons for both OrbMol-v2 variants and Orb-v3 Conservative. The compact variant is marked Recommended."
 />
 
-ReShiki verifies the download against the catalog’s SHA-256 checksum and stars the new model as the default. Click the star beside another installed model to switch the default. If you already have a conservative OrbMol or Orb-v3 checkpoint, choose **+ Add local .safetensors…** and keep the file in its original location.
+ReShiki verifies the download against the catalog’s SHA-256 checksum and stars a newly downloaded Orb model as the default. Click the star beside another installed model to switch the default. If you already have a conservative OrbMol or Orb-v3 checkpoint, choose **+ Add local .safetensors…** and keep the file in its original location.
+
+## Explore an Au–Pd–O search in 3D Studio
+
+Download the <a href="/examples/crystals/au-pd-o-refined.json" download>Au–Pd–O example</a>
+and drop the JSON file into ReShiki. It contains 640 relaxed structures
+from a MACE search followed by PET refinement. Viewing the results works
+without downloading a model.
+
+1. In **Find formula**, select `Au2PdO4`. Each point on the triangle represents a composition. Different structures at the same composition share one point.
+2. Compare **#817** and **#818** in the list. The lower-energy structure lies on the sampled hull. This means no mixture in the sample has lower energy at that composition. A missing phase could change that conclusion.
+3. Choose **Open in 3D**. The diagram stays open in its own tab. **Cell** shows the lattice and **Compute** lets you run another calculation with a locally installed model.
+
+Follow the [illustrated walkthrough](/developer/crystal-campaigns/#follow-one-point-into-3d-studio)
+or [run a new search from the CLI](/developer/cli-calculations/#vary-a-ternary-composition).
 
 ## Run periodic dynamics in 3D Studio
 
-Open a periodic starter structure and choose **Compute → MD**. On Apple Silicon, ReShiki includes the Metal engine. [Install the MACE-MP-0b3 Medium weights](/developer/mace-metal/), then select **ML Potential → MACE-MP-0b3 (native Metal)**. Use **Auto** or **Metal**. This engine supports single points and fixed-cell MD.
+Open a periodic starter structure and choose **Compute → ML Potential**. Two additional crystal models are available. Both support **Single**, **Opt** (fixed lattice), **Cell** (atoms and lattice) and **MD** for neutral periodic structures.
+
+- **PET-OAM-L** is built into the full ReShiki executable. Only its weights are downloaded. Click **Get · 772 MB** next to the model or [download the verified checkpoint from the CLI](/developer/crystal-campaigns/#install-pet-oam-l-for-studio-and-the-cli). The app and CLI share one download. In **Settings → Calculations**, use **Disable in Studio** to keep the file and existing results. **Enable** in the model picker restores access. The CLI still accepts explicit PET requests. Select **PET-OAM-L → Auto** for Metal on Apple Silicon and CPU elsewhere. The model stays loaded throughout an MD or optimization run. See the [CLI tutorial](/developer/cli-calculations/#run-pet-oam-l-on-a-crystal) for energy, forces, cell relaxation and MD. The [PET benchmark guide](/developer/crystal-campaigns/#time-one-geometry-or-a-trajectory) shows how to time inference and check both forces and stress after relaxation.
+- **MACE-MP-0b3 · Metal** runs directly on Apple Silicon. [Install the converted MACE-MP-0b3 Medium weights](/developer/mace-metal/), then select the Metal entry in Studio.
 
 For a quick trial with explicit hydrogens, open PE, isotactic PP or PET and select **Force Field → MD → Heat & cool**. The experimental [Polymer FF](/developer/polymer-force-field/) runs on the CPU without model weights. Check the 0.5 fs step and 1.2 ps duration, run the cycle and compare the trajectory at the hot and cold stages. A short cycle cannot establish a melting point.
 

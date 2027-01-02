@@ -5,6 +5,9 @@
 //! Cartesian position is `f · cell` for fractional coordinates `f`.
 //! Lengths are in ångström.
 
+mod ternary;
+pub use ternary::{TernaryHull, TernarySample};
+
 use crate::editing::covalent_radius;
 
 type V3 = [f64; 3];

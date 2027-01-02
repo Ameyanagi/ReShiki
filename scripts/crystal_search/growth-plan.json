@@ -1,0 +1,47 @@
+{
+  "first": {
+    "seeds": [611, 612, 613, 614, 615],
+    "population": 8,
+    "per_size": 16,
+    "systems": {
+      "LiAlO2": 64,
+      "SiO2": 48,
+      "TiO2": 48,
+      "MgAl2O4": 56,
+      "SrTiO3": 40,
+      "ZnO": 32
+    }
+  },
+  "extended": {
+    "seeds": [721, 722, 723],
+    "population": 8,
+    "per_size": 8,
+    "systems": {
+      "LiAlO2": 256,
+      "Li5AlO4": 160,
+      "LiAl5O8": 224
+    }
+  },
+  "throughput": {
+    "seeds": [641, 642, 643],
+    "population": 8,
+    "per_size": 16,
+    "systems": {
+      "LiAlO2": 64,
+      "SiO2": 48
+    }
+  },
+  "alloy": {
+    "seeds": [814, 815, 816],
+    "population": 8,
+    "per_size": 16,
+    "systems": {
+      "AuPd": 64,
+      "Au3Pd": 64,
+      "AuPd3": 64,
+      "PdO": 64,
+      "Au2O3": 40,
+      "AuPdO2": 64
+    }
+  }
+}

@@ -1131,9 +1131,18 @@ separate choices for molecules and periodic cells in each tab.
   molecules, and is opt-in under **Compute → xTB** (GFN2-xTB remains the
   default). Studio uses the electron count of the current structure to check
   multiplicity requirements.
-- **MACE-MP-0b3 (native Metal)** runs on Apple Silicon.
-  [Install the converted weights](mace-metal.md) for single points and
-  fixed-cell molecular dynamics.
+- **MACE-MP-0b3 · Metal** runs on Apple Silicon.
+  [Install the converted weights](mace-metal.md) for single points,
+  atomic relaxation, cell relaxation and fixed-cell molecular dynamics.
+- **PET-OAM-L** runs locally in Rust. Open a neutral periodic cell,
+  [download the checkpoint](crystal-campaigns.md#install-pet-oam-l-for-studio-and-the-cli)
+  with **Get · 772 MB** and select **PET-OAM-L**. Choose **Single**, **Opt**,
+  **Cell** or **MD**. Studio keeps one model loaded through the calculation.
+  **Auto** uses Metal on Apple Silicon and CPU elsewhere. Choose **CPU** to
+  run with Accelerate on macOS or faer on other systems.
+  **Settings → Calculations → ML potentials · Models → PET-OAM-L →
+  Disable in Studio** keeps the weights and results. Use **Enable** in the
+  model picker to resume without downloading again.
 - **UMA-S-1p1**, the external **MACE-MP-0b3** option and **SevenNet-MF** need a separate
   worker that supports the `reshiki.mlip.v1` protocol and the selected
   model. If the worker is missing, choose **Set up**. This puts the
@@ -1162,7 +1171,8 @@ creates both sizes from the same lattice parameter.
    geometry and any frozen atoms before starting. Relax a strained input with
    **Compute → Opt** first and choose **Apply this frame** to use that geometry.
 2. In **Compute**, choose **ML Potential** and an installed model. Use OrbMol-v2
-   for molecules or Orb-v3 OMat for a neutral, closed-shell periodic cell.
+   for molecules. For a neutral periodic cell, try Orb-v3 OMat, PET-OAM-L
+   or MACE-MP-0b3 on Apple Silicon.
    For a molecule, a build with xTB also offers **xTB**. Choose **MD**.
 3. Enter **Steps** and **T (K)**. Native MD starts at 1,000 steps and 300 K.
    At 1 fs per step this spans 1 ps. Changing the optimizer's 40-step limit
@@ -1183,7 +1193,7 @@ For a polymer example, open **Starter structure** and choose **PE · Polyethylen
 the following engines.
 
 - **Force Field** on a periodic structure uses [Polymer FF](polymer-force-field.md), an experimental CPU model with fixed connectivity and explicit hydrogen atoms.
-- **ML Potential → MACE-MP-0b3 (native Metal)** uses the [converted weights](mace-metal.md) on Apple Silicon. The external worker entry remains available.
+- **ML Potential → MACE-MP-0b3 · Metal** uses the [converted weights](mace-metal.md) on Apple Silicon. The external worker entry remains available.
 - **ML Potential → Orb-v3 OMat** uses the weights installed in Settings.
 
 Choose **MD**, then **Heat & cool**. This fills in **Step (fs)** with

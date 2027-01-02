@@ -198,6 +198,8 @@ pub struct MlipPrefs {
     pub default_model: Option<String>,
     /// Installed catalog models and user-selected local `.safetensors` checkpoints.
     pub models: Vec<MlipLocalModel>,
+    /// Studio opt-out. Keep downloaded weights and saved projects intact.
+    pub pet_disabled: bool,
     /// Compute device routing preference.
     pub device: MlipDevicePref,
     /// Always use gradient checkpointing instead of auto (> 6,000 edges).
@@ -214,6 +216,7 @@ impl Default for MlipPrefs {
         Self {
             default_model: None,
             models: Vec::new(),
+            pet_disabled: false,
             device: MlipDevicePref::Auto,
             low_memory: false,
             electronic_properties: true,

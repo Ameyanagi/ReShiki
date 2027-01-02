@@ -5,6 +5,8 @@
 mod anc;
 mod constraints;
 mod coordinates;
+#[cfg(not(target_arch = "wasm32"))]
+mod crystal;
 pub(crate) mod internal;
 mod lbfgs;
 mod rfo;
@@ -21,7 +23,7 @@ pub use constraints::InternalConstraint;
 use constraints::{Constraints, ProjectionError};
 use coordinates::{Coordinates, metrics, project};
 use internal::{Curvature as InternalCurvature, InternalModel};
-use lbfgs::Lbfgs;
+pub use lbfgs::Lbfgs;
 use trust::{DirectionError, Search, TrustRegion};
 pub use trust::{Rebuild, Trust};
 
@@ -176,6 +178,18 @@ impl Level {
     }
 }
 
+/// Energy resolution used to accept periodic L-BFGS trials. This never
+/// changes the requested convergence tolerances or reported energies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LineSearch {
+    #[default]
+    Armijo,
+    /// Smooth MLIPs evaluated in single precision.
+    Float32,
+    /// MLIPs with discontinuities at a hard neighbor-count cutoff.
+    NeighborSwitches,
+}
+
 /// With the Tight recheck off, the defaults used 2,663 evaluations on 154
 /// GFN2-xTB starts (0.85× `xtb --opt` by geometric mean across starts).
 #[derive(Debug, Clone, PartialEq)]
@@ -191,8 +205,8 @@ pub struct Options {
     /// Curvature floor in hartree/bohr² (default 1e-3). Sets TRIC fragment
     /// motion priors and regularizes supplied Hessians and ANC curvature.
     pub curvature_floor: f64,
-    /// Scheduled RFO basis rebuild and curvature transport. Defaults to every
-    /// 30 accepted displacements.
+    /// RFO basis update or switch to L-BFGS. Defaults to a basis rebuild
+    /// with curvature transport every 30 accepted displacements.
     pub rebuild: Rebuild,
     /// Add weak nonbonded stretch curvature to Lindh, excluding covalent and
     /// 1–3 pairs. Off by default, with no measurable GFN2 benchmark gain.
@@ -225,6 +239,12 @@ pub struct Options {
     /// Periodic fixed-cell optimization: keep global rotations in the active
     /// subspace (only uniform translations are projected out when `fixed_atoms` is empty).
     pub periodic: bool,
+    /// Optional row lattice (bohr) for the short-range crystal preconditioner
+    /// in periodic Cartesian L-BFGS. The ordinary scalar metric is the default.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub preconditioner_cell_bohr: Option<[[f64; 3]; 3]>,
+    /// For periodic systems only. Other calculations always use Armijo.
+    pub line_search: LineSearch,
     /// Recheck convergence with [`Accuracy::Tight`]. Off by default. Turn it on
     /// when frequencies or other properties follow, so the final geometry is
     /// converged with Tight SCF.
@@ -250,6 +270,9 @@ impl Default for Options {
             fixed_atoms: Vec::new(),
             internal_constraints: Vec::new(),
             periodic: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            preconditioner_cell_bohr: None,
+            line_search: LineSearch::Armijo,
             tight_final: false,
         }
     }
@@ -311,6 +334,9 @@ pub struct Outcome {
     /// Algorithms whose searches were attempted, in order, including failed
     /// searches and fallback attempts. Empty if no search step was attempted.
     pub methods: Vec<Method>,
+    /// Accepted displacement count when the first L-BFGS search was
+    /// attempted. Zero means it started on the input geometry.
+    pub lbfgs_start: Option<usize>,
     /// One energy per accepted geometry, including the input. A successful
     /// accuracy change replaces the entry at the same geometry.
     pub energies: Vec<f64>,
@@ -358,6 +384,24 @@ impl Diagnostics {
 }
 
 impl Point {
+    // Relaxed Armijo (cf. Shi et al. [Shi2022Noise]). Estimate work from
+    // the endpoint slopes and require descent with a margin.
+    fn accepts_noisy_step(
+        &self,
+        trial: &Point,
+        prediction: f64,
+        end: f64,
+        allowance: f64,
+        shortened_at_switch: bool,
+    ) -> bool {
+        trial.energy <= self.energy + 1e-4 * prediction + allowance
+            && end < -0.9 * prediction
+            && (shortened_at_switch
+                || end <= 0.
+                || dot(&trial.active_gradient, &trial.active_gradient)
+                    < dot(&self.active_gradient, &self.active_gradient))
+    }
+
     fn step(
         &self,
         index: usize,
@@ -504,6 +548,9 @@ struct Engine<'a> {
     options: &'a Options,
     method: Method,
     methods: Vec<Method>,
+    lbfgs_start: Option<usize>,
+    step_can_converge: bool,
+    anc_progress: trust::AncProgress,
     anc: Option<Anc>,
     internal: Option<InternalModel>,
     internal_built_at: usize,
@@ -520,6 +567,9 @@ impl<'a> Engine<'a> {
             options,
             method: options.method,
             methods: Vec::new(),
+            lbfgs_start: None,
+            step_can_converge: true,
+            anc_progress: trust::AncProgress::default(),
             anc: None,
             internal: None,
             internal_built_at: 0,
@@ -667,6 +717,24 @@ impl<'a> Engine<'a> {
         point: &Point,
         accuracy_changed: bool,
     ) -> Result<(Point, Diagnostics), Status> {
+        let search = if self.options.periodic {
+            self.options.line_search
+        } else {
+            LineSearch::Armijo
+        };
+        let neighbor_switches = search == LineSearch::NeighborSwitches;
+        let criteria = self.options.level.criteria();
+        let atoms = (point.positions.len() / 3) as f64;
+        let allowance = match search {
+            LineSearch::Armijo => 0.,
+            // Allow 1 µeV/atom for FP32 roundoff, bounded by the level's ΔE.
+            LineSearch::Float32 => {
+                (1e-6 * atoms / reshiki_qcdata::HARTREE_TO_EV).min(criteria.energy)
+            }
+            LineSearch::NeighborSwitches => {
+                (0.0005 * atoms).min(0.015) / reshiki_qcdata::HARTREE_TO_EV
+            }
+        };
         loop {
             let Some(mut d) = self.lbfgs.direction(&point.active_gradient, &point.rigid) else {
                 return Err(Status::Failed("no finite L-BFGS descent direction".into()));
@@ -675,34 +743,67 @@ impl<'a> Engine<'a> {
             let mut scale = 1.;
             // The accuracy switch discarded the learned inverse curvature.
             // A stiff mode can need a much shorter first step on this surface.
-            let halvings = if accuracy_changed { 20 } else { 10 };
-            for _ in 0..=halvings {
-                if let Some(trial) = eval.trial(point, &d)?
-                    && trial.energy <= point.energy + 1e-4 * scale * slope
-                {
-                    let radius = 0.3 * scale;
-                    let largest = d
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .map(|atom| norm(atom))
-                        .fold(0., f64::max);
-                    let diagnostics = Diagnostics {
-                        radius,
-                        on_boundary: largest >= radius * (1. - 32. * f64::EPSILON),
-                        ratio: (trial.energy - point.energy) / (scale * slope),
-                    };
-                    self.periodic_seam_steps = 0;
-                    return Ok((trial, diagnostics));
+            let backtracks = if accuracy_changed {
+                20
+            } else if neighbor_switches {
+                4
+            } else {
+                10
+            };
+            for _ in 0..=backtracks {
+                let mut factor = 0.5;
+                if let Some(trial) = eval.trial(point, &d)? {
+                    let prediction = scale * slope;
+                    let armijo = point.energy + 1e-4 * prediction;
+                    let mut accept = trial.energy <= armijo;
+                    if search != LineSearch::Armijo && !accept {
+                        let end = dot(&trial.active_gradient, &d);
+                        accept = point.accepts_noisy_step(
+                            &trial,
+                            prediction,
+                            end,
+                            allowance,
+                            neighbor_switches && scale < 1.,
+                        );
+                        // Interpolate a zero of the directional derivative on
+                        // overshoot. Otherwise shorten across the jump.
+                        factor = if end > 0. {
+                            (-prediction / (end - prediction)).clamp(0.1, 0.5)
+                        } else {
+                            0.35
+                        };
+                    }
+                    if accept {
+                        // A short line search alone is not evidence of a
+                        // stationary point. Test the undamped proposal too.
+                        self.step_can_converge = search == LineSearch::Armijo || scale == 1. || {
+                            let (max, rms) = metrics(&d);
+                            max <= criteria.max_step * scale && rms <= criteria.rms_step * scale
+                        };
+                        let radius = 0.3 * scale;
+                        let largest = d
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .map(|atom| norm(atom))
+                            .fold(0., f64::max);
+                        let diagnostics = Diagnostics {
+                            radius,
+                            on_boundary: largest >= radius * (1. - 32. * f64::EPSILON),
+                            ratio: (trial.energy - point.energy) / prediction,
+                        };
+                        self.periodic_seam_steps = 0;
+                        return Ok((trial, diagnostics));
+                    }
                 }
-                scale *= 0.5;
-                d.iter_mut().for_each(|v| *v *= 0.5);
+                scale *= factor;
+                d.iter_mut().for_each(|v| *v *= factor);
             }
             if !self.lbfgs.has_history() {
                 // Periodic k-NN MLIPs (such as Orb-v3 with k=20) can exhibit tiny (~meV)
                 // step discontinuities when the k-th and (k+1)-th periodic neighbors swap.
                 // Take a small capped force-guided step (ASE LBFGS style) to cross the seam.
-                if self.options.periodic && self.periodic_seam_steps < 8 {
+                if neighbor_switches && self.periodic_seam_steps < 8 {
                     let mut step: Vec<f64> =
                         point.active_gradient.iter().map(|&g| -0.5 * g).collect();
                     project(&mut step, &point.rigid);
@@ -717,11 +818,20 @@ impl<'a> Engine<'a> {
                         let factor = cap / largest;
                         step.iter_mut().for_each(|v| *v *= factor);
                     }
+                    let prediction = dot(&point.active_gradient, &step);
                     if largest > 1e-12
                         && let Some(trial) = eval.trial(point, &step)?
-                        && trial.energy <= point.energy + 2e-3
+                        && (trial.energy <= point.energy + 1e-4 * prediction
+                            || point.accepts_noisy_step(
+                                &trial,
+                                prediction,
+                                dot(&trial.active_gradient, &step),
+                                allowance,
+                                false,
+                            ))
                     {
                         self.periodic_seam_steps = self.periodic_seam_steps.saturating_add(1);
+                        self.step_can_converge = false;
                         self.lbfgs.clear();
                         let diagnostics = Diagnostics {
                             radius: cap,
@@ -742,11 +852,26 @@ impl<'a> Engine<'a> {
         eval: &mut Evaluator<P>,
         numbers: &[u8],
         point: &Point,
-        steps: usize,
+        current: &Step,
         accuracy_changed: bool,
     ) -> Result<(Point, Motion, Diagnostics), Status> {
+        let steps = current.index;
+        let switch = match self.options.rebuild {
+            Rebuild::SwitchToLbfgs(after) => steps >= after,
+            Rebuild::AdaptiveLbfgs if self.method == Method::AncRfo => self
+                .anc_progress
+                .should_switch(current, self.options.level.criteria(), eval.count),
+            _ => false,
+        };
+        if self.method != Method::Lbfgs && switch {
+            self.method = Method::Lbfgs;
+            self.anc = None;
+            self.internal = None;
+            self.history.clear();
+        }
         let (next, diagnostics) = loop {
-            if self.methods.last() != Some(&self.method) {
+            let entering = self.methods.last() != Some(&self.method);
+            if entering {
                 self.methods.push(self.method);
             }
             match self.method {
@@ -769,10 +894,34 @@ impl<'a> Engine<'a> {
                     {
                         break trial;
                     }
+                    if self.options.rebuild == Rebuild::AncOnly {
+                        return Err(Status::Failed("ANC-RFO search exhausted".into()));
+                    }
                     self.method = Method::Lbfgs;
                     self.anc = None;
                 }
-                Method::Lbfgs => break self.search_lbfgs(eval, point, accuracy_changed)?,
+                Method::Lbfgs => {
+                    self.lbfgs_start.get_or_insert(steps);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if self.options.periodic
+                        && let Some(cell) = self.options.preconditioner_cell_bohr
+                        && (entering
+                            || self
+                                .lbfgs
+                                .crystal
+                                .as_ref()
+                                .is_some_and(|m| m.stale(&point.positions, cell)))
+                    {
+                        // Only an accepted geometry may change the search metric.
+                        // If construction fails, keep the scalar path for this run.
+                        self.lbfgs.crystal = crystal::CrystalMetric::new(
+                            &point.positions,
+                            cell,
+                            &eval.coords.indices,
+                        );
+                    }
+                    break self.search_lbfgs(eval, point, accuracy_changed)?;
+                }
             }
         };
         // Use the displacement that survived floating-point addition at the trial.
@@ -825,12 +974,14 @@ impl<'a> Engine<'a> {
 /// invalid, or after two consecutive incomplete or failed back-transforms.
 ///
 /// An unusable model or exhausted search switches methods at the last accepted
-/// geometry in the order Internal → ANC-RFO → L-BFGS. An energy or gradient
-/// evaluation error stops the run.
+/// geometry in the order Internal → ANC-RFO → L-BFGS. [`Rebuild::AncOnly`]
+/// stops on ANC exhaustion. An energy or gradient evaluation error stops the run.
 ///
 /// The default [`Convergence::Standard`] uses [`Level`] thresholds on absolute
 /// energy change and maximum/RMS free Cartesian gradient and step components.
 /// A maximum gradient below 1/100 of its threshold waives the energy and step tests.
+/// With a noise-aware periodic [`LineSearch`], a backtracked L-BFGS
+/// displacement must also pass the step test before shortening.
 /// Without held atoms, the gradient is projected off global rigid motion.
 /// [`Convergence::EnergyGradient`] instead requires two qualifying accepted
 /// displacements and a gradient norm bound. The same small-gradient exception
@@ -875,6 +1026,7 @@ pub fn optimize<P: Potential + ?Sized>(
         hessian_evaluations: 0,
         method: options.method,
         methods: Vec::new(),
+        lbfgs_start: None,
         energies: Vec::new(),
     };
     let coords =
@@ -968,9 +1120,10 @@ pub fn optimize<P: Potential + ?Sized>(
             convergence_info.rms_step = previous.rms;
         }
         let converged = match options.convergence {
-            Convergence::Standard => {
-                convergence_info.converged(criteria, convergence_motion.is_some())
-            }
+            Convergence::Standard => convergence_info.converged(
+                criteria,
+                convergence_motion.is_some() && engine.step_can_converge,
+            ),
             Convergence::EnergyGradient { gradient_norm } => {
                 let active_gradient_norm = norm(&point.active_gradient);
                 let small_gradient = convergence_info.converged(criteria, false)
@@ -1021,6 +1174,7 @@ pub fn optimize<P: Potential + ?Sized>(
             out.energies[out.steps] = point.energy;
             engine.lbfgs.clear();
             engine.history.clear();
+            engine.anc_progress = trust::AncProgress::default();
             motion = None;
             diagnostics = Diagnostics::at_geometry(diagnostics.radius);
             continue;
@@ -1034,7 +1188,7 @@ pub fn optimize<P: Potential + ?Sized>(
                 Err(status) => break status,
             };
         }
-        match engine.advance(&mut eval, numbers, &point, out.steps, accuracy_changed) {
+        match engine.advance(&mut eval, numbers, &point, &info, accuracy_changed) {
             Ok((next, displacement, next_diagnostics)) => {
                 point = next;
                 motion = Some(displacement);
@@ -1054,6 +1208,7 @@ pub fn optimize<P: Potential + ?Sized>(
     out.hessian_evaluations = eval.hessian_count;
     out.method = engine.method;
     out.methods = engine.methods;
+    out.lbfgs_start = engine.lbfgs_start;
     out
 }
 

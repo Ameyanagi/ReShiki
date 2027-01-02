@@ -604,7 +604,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ToggleOrbital
                 | Action::CancelOrbitals => None,
                 #[cfg(not(target_arch = "wasm32"))]
-                Action::RunScan(..) | Action::DownloadMlip(..) => None,
+                Action::RunScan(..) | Action::DownloadMlip(..) | Action::EnablePet => None,
                 #[cfg(test)]
                 Action::NudgeSelected(..) => None,
                 Action::ToggleStudio
@@ -715,6 +715,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::LoadPreset(..)
                 | Action::EditParticle(..)
                 | Action::CreateNanoparticle
+                | Action::Phase(..)
                 | Action::ImportFile
                 | Action::SetPeriodic(..)
                 | Action::CellField(..)

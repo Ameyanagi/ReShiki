@@ -8,6 +8,7 @@ publish = false
 [features]
 test-fixtures = []
 mace-metal = ["dep:llmlip", "dep:rayon", "dep:sha2"]
+pet-native = ["dep:reshiki-pet", "dep:reshiki-process-heap"]
 browser-engine = ["reshiki-xtb-worker/engine"]
 
 [dependencies]
@@ -20,6 +21,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reshiki-pet = { path = "../pet", features = ["engine"], optional = true }
+reshiki-process-heap = { path = "../process-heap", optional = true }
+directories-next = { workspace = true }
 glam = "0.25"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
@@ -30,3 +34,11 @@ sha2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 miniz_oxide = "0.8"
+
+[[example]]
+name = "pet_benchmark"
+required-features = ["pet-native"]
+
+[[example]]
+name = "pet_optimizer"
+required-features = ["pet-native"]

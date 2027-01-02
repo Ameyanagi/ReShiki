@@ -23,6 +23,26 @@ from pymatgen.core.structure_matcher import (  # ty: ignore[import-not-found]
 TOLERANCES = dict(
     ltol=0.2, stol=0.3, angle_tol=5, primitive_cell=True, scale=True, attempt_supercell=True
 )
+CLOSE_RMS = 0.10
+CLOSE_VOLUME_PERCENT = 10.0
+
+
+def matcher_settings():
+    return {
+        **TOLERANCES,
+        "comparator": "ElementComparator",
+        "pymatgen_core": version("pymatgen-core"),
+        "close_max_rms_normalized": CLOSE_RMS,
+        "close_max_abs_volume_error_percent": CLOSE_VOLUME_PERCENT,
+    }
+
+
+def close_match(match):
+    """Apply the secondary displacement and volume bounds to a StructureMatcher hit."""
+    return bool(
+        match["rms_normalized"] <= CLOSE_RMS
+        and abs(match["volume_error_percent"]) <= CLOSE_VOLUME_PERCENT
+    )
 
 
 def check_snapshot(snapshot):
@@ -31,6 +51,9 @@ def check_snapshot(snapshot):
         raise ValueError("Expected a nonempty version 1 snapshot")
     if any(ref["thermo_type"] != snapshot["thermo_type"] for ref in refs):
         raise ValueError("Mixed MP thermo types")
+    for element in snapshot["elements"]:
+        if not any(set(ref["species"]) == {element} for ref in refs):
+            raise ValueError(f"No eligible elemental reference for {element}")
     for key in ("material_id", "thermo_id"):
         ids = [ref[key] for ref in refs if key in ref]
         if len(ids) != len(set(ids)):
@@ -106,10 +129,10 @@ def score(snapshot, result, formula=None):
     matcher = StructureMatcher(comparator=ElementComparator(), **TOLERANCES)
     groups = []
     for name in formulas:
-        # Each composition has its own ranking, even for a combined binary hull run.
+        # Each composition has its own ranking, even when the hull spans multiple systems.
         refs = sorted(references[name], key=lambda pair: pair[0]["energy_ev_per_atom"])
         ranked = sorted(candidates[name], key=lambda pair: pair[0]["energy_ev_per_atom"])
-        phases, hits = [], set()
+        phases, hits, close_hits = [], set(), set()
         target_energy = None
         for mp_rank, (ref, original) in enumerate(refs, 1):
             primitive_atoms = len(original.get_primitive_structure())
@@ -129,6 +152,9 @@ def score(snapshot, result, formula=None):
                     "rms_normalized": float(rms),
                     "volume_error_percent": 100 * (ratio - 1),
                 }
+                match["close"] = close_match(match)
+                if match["close"]:
+                    close_hits.add(candidate["id"])
                 # Differences are internal to each scale before comparing models.
                 if target_energy is not None and mp_rank > 1:
                     model_gap = candidate["energy_ev_per_atom"] - target_energy
@@ -141,12 +167,15 @@ def score(snapshot, result, formula=None):
                         match[f"mp_{key}"] = ref[key]
                         match[f"{metric}_error_mev_per_atom"] = 1000 * (candidate[key] - ref[key])
                 matches.append(match)
+            close_ranks = [m["rank"] for m in matches if m["close"]]
             phases.append(
                 {
                     "material_id": ref["material_id"],
                     "mp_rank": mp_rank,
                     "primitive_atoms": primitive_atoms,
                     "representable": possible,
+                    "close_rank": close_ranks[0] if close_ranks else None,
+                    "close_match_count": len(close_ranks),
                     "matches": matches,
                 }
             )
@@ -159,9 +188,13 @@ def score(snapshot, result, formula=None):
                 "candidate_count": len(ranked),
                 "matched_candidates": len(hits),
                 "matched_references": sum(bool(phase["matches"]) for phase in phases),
+                "close_matched_candidates": len(close_hits),
+                "close_matched_references": sum(p["close_rank"] is not None for p in phases),
                 "target_id": target["material_id"] if target else None,
                 "target_representable": target["representable"] if target else None,
                 "target_rank": rank,
+                "close_target_rank": target["close_rank"] if target else None,
+                "close_target_count": target["close_match_count"] if target else None,
                 "any_rank": rank is not None if target else None,
                 "top_1": rank == 1 if target else None,
                 "top_5": rank is not None and rank <= 5 if target else None,
@@ -173,11 +206,7 @@ def score(snapshot, result, formula=None):
         "source": snapshot["provenance"]["source"],
         "database_version": snapshot["provenance"]["database_version"],
         "thermo_type": snapshot["thermo_type"],
-        "matcher": {
-            **TOLERANCES,
-            "comparator": "ElementComparator",
-            "pymatgen_core": version("pymatgen-core"),
-        },
+        "matcher": matcher_settings(),
         "compositions": groups,
     }
 

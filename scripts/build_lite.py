@@ -17,7 +17,11 @@ COMMAND = ("-p", "reshiki-lite", "--bin", "reshiki-lite", "--locked", "--no-defa
 COMMAND += ("--features", "desktop-lite", "--message-format=json-render-diagnostics")
 # Only Full uses these packages: its GPU renderer, MCP server and xTB engine.
 FULL_ONLY = re.compile(r"reshiki|reshiki-mcp|rmcp|iced_wgpu|cryoglyph|naga|wgpu(-.+)?|axtb(-.+)?")
-ENGINE_FEATURES = {"reshiki-xtb-worker": {"engine", "mlip"}, "reshiki-mlip": {"engine"}}
+ENGINE_FEATURES = {
+    "reshiki-xtb-worker": {"engine", "mlip"},
+    "reshiki-mlip": {"engine"},
+    "reshiki-pet": {"engine"},
+}
 PACKED_DATA = {
     "nazuchem-n2s": "compressed-tables",
     "nazuchem-s2n": "compressed-tables",

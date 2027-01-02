@@ -6,8 +6,10 @@ client setup), the Proposal schema and the example Proposal. It is rendered
 with the executable `/opt/reshiki/reshiki` and the application version
 normalized to `<app>`, so it does not depend on the operating system.
 The baseline uses a build without calculation engines. The `xtb/` and `mlip/`
-directories pin `SKILL.md` and `references/cli.md` for their respective builds. The other
-files are shared. `golden_files_match_the_live_renderers` in src/cli/skill/tests.rs
+directories pin `SKILL.md`, `references/cli.md` and
+`references/limits-and-errors.md` for their respective builds. Both calculation
+builds document the adaptive PET heap limit. The other files are shared.
+`golden_files_match_the_live_renderers` in src/cli/skill/tests.rs
 renders the matching feature set and compares every file byte for byte.
 
 `assets/proposal-schema.json` must stay byte-equal to

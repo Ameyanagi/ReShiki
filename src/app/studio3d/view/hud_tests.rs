@@ -10,6 +10,35 @@ use iced::advanced::{
 use iced::{Event, Rectangle, Size};
 use iced_runtime::{UserInterface, user_interface::Cache};
 
+fn click_mlip_label(
+    ui: &mut UserInterface<'_, Action, iced::Theme, iced::Renderer>,
+    renderer: &mut iced::Renderer,
+    size: Size,
+    labels: &HudText,
+    label: &str,
+) -> Vec<Action> {
+    let bounds = labels
+        .0
+        .iter()
+        .rev()
+        .find(|(name, _)| name == label)
+        .unwrap_or_else(|| panic!("missing model option {label}"))
+        .1;
+    assert!(bounds.width > 0. && bounds.is_within(&Rectangle::with_size(size)));
+    let mut actions = Vec::new();
+    let _ = ui.update(
+        &[
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(bounds.center()),
+        renderer,
+        &mut clipboard::Null,
+        &mut actions,
+    );
+    actions
+}
+
 #[tokio::test]
 async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_reachable() {
     use crate::app::studio3d::compute::MlipModel;
@@ -20,11 +49,15 @@ async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_r
     )
     .await
     .expect("software renderer");
-    let mlip = MlipState::default();
-    for preset in [Preset::Ethanol, Preset::Pt111Slab] {
+    let mlip = ModelControls::default();
+    for (preset, charge) in [
+        (Preset::Ethanol, 1),
+        (Preset::Pt111Slab, 1),
+        (Preset::Silicon, 0),
+    ] {
         let mut studio = Studio::new(None, Structure::preset(preset), None, None, [1; 3]);
         // A net charge rules out OMat even when the checkpoint is installed.
-        studio.structure.atoms[0].charge = 1;
+        studio.structure.atoms[0].charge = charge;
         // Even on machines with a worker installed, a missing custom command is unavailable.
         studio
             .compute
@@ -33,37 +66,78 @@ async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_r
         studio.mlip_models_open = true;
         let size = Size::new(306., 1100.);
         let mut ui = UserInterface::build(
-            compute::mlip_picker(&studio, &mlip),
+            compute::mlip_picker(&studio, mlip),
             size,
             Cache::new(),
             &mut renderer,
         );
         let mut labels = HudText::default();
         ui.operate(&renderer, &mut labels);
-        let mut click = |label: &str| {
-            let bounds = labels
-                .0
-                .iter()
-                .rev()
-                .find(|(name, _)| name == label)
-                .unwrap_or_else(|| panic!("missing model option {label}"))
-                .1;
-            assert!(bounds.width > 0. && bounds.is_within(&Rectangle::with_size(size)));
-            let mut actions = Vec::new();
-            let _ = ui.update(
-                &[
-                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-                ],
-                mouse::Cursor::Available(bounds.center()),
-                &mut renderer,
-                &mut clipboard::Null,
-                &mut actions,
-            );
-            actions
-        };
+        let mut click =
+            |label: &str| click_mlip_label(&mut ui, &mut renderer, size, &labels, label);
+        if charge == 0 {
+            let actions = click("PET-OAM-L");
+            let (_, reason) = studio
+                .compute
+                .mlip_model_options(true)
+                .find(|(model, _)| *model == MlipModel::PetOamL)
+                .unwrap();
+            if reason.is_none() {
+                assert!(labels.0.iter().any(|(name, _)| name == "Native Rust"));
+                assert!(matches!(
+                    &*actions,
+                    [Action::SetMlipModel(MlipModel::PetOamL)]
+                ));
+            } else {
+                assert!(actions.is_empty());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let get = format!("Get · {} MB", reshiki::mlip_download::PET.size_mb());
+                if reason == Some(MlipModel::WEIGHTS_REQUIRED) {
+                    assert!(
+                        matches!(&*click(&get), [Action::DownloadMlip(id)] if id == "pet-oam-l")
+                    );
+                } else {
+                    assert!(!labels.0.iter().any(|(label, _)| label == &get));
+                }
+                if reason == Some(MlipModel::PET_OVERRIDE_INVALID) {
+                    assert!(labels.0.iter().any(|(label, _)| label.contains("unset it")));
+                }
+                if reason.is_none() {
+                    let disabled = ModelControls {
+                        pet_disabled: true,
+                        ..mlip
+                    };
+                    let mut ui = UserInterface::build(
+                        compute::mlip_picker(&studio, disabled),
+                        size,
+                        Cache::new(),
+                        &mut renderer,
+                    );
+                    let mut labels = HudText::default();
+                    ui.operate(&renderer, &mut labels);
+                    assert!(labels.0.iter().any(|(name, _)| name == "Disabled"));
+                    assert!(
+                        click_mlip_label(&mut ui, &mut renderer, size, &labels, "PET-OAM-L")
+                            .is_empty()
+                    );
+                    assert!(matches!(
+                        &*click_mlip_label(&mut ui, &mut renderer, size, &labels, "Enable"),
+                        [Action::EnablePet]
+                    ));
+                    assert!(!labels.0.iter().any(|(name, _)| name == &get));
+                }
+            }
+            continue;
+        }
         assert!(click("Neutral only").is_empty());
         assert!(click("Orb-v3 OMat").is_empty());
+        if studio.structure.cell.is_some() {
+            assert!(click("PET-OAM-L").is_empty());
+        } else {
+            assert!(!labels.0.iter().any(|(name, _)| name == "PET-OAM-L"));
+        }
         assert!(click("UMA-S-1p1").is_empty());
         assert!(click("Custom JSONL worker").is_empty());
         assert!(matches!(
@@ -74,6 +148,94 @@ async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_r
             &*click("Local Preview"),
             [Action::SetMlipModel(MlipModel::LocalDemo)]
         ));
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "mlip", feature = "xtb")))]
+#[tokio::test]
+async fn periodic_pet_download_progress_disables_another_download() {
+    use crate::app::mlip::ActiveDownload;
+    use reshiki::mlip_download::PET;
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let mut studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+    studio.mlip_models_open = true;
+    let mlip = ModelControls {
+        download: Some(&ActiveDownload {
+            id: PET.id.into(),
+            received: 1,
+            total: 4,
+            cancel: Default::default(),
+            handle: None,
+        }),
+        ..Default::default()
+    };
+    let size = Size::new(306., 1100.);
+    let mut ui = UserInterface::build(
+        compute::mlip_picker(&studio, mlip),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut labels = HudText::default();
+    ui.operate(&renderer, &mut labels);
+    let message = format!("Downloading {} · 25%", PET.short_label);
+    assert!(labels.0.iter().any(|(label, _)| label == &message));
+    for (label, _) in &labels.0 {
+        if label.starts_with("Get · ") {
+            assert!(click_mlip_label(&mut ui, &mut renderer, size, &labels, label).is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn periodic_pet_device_buttons_select_native_backends() {
+    use crate::app::studio3d::compute::MlipModel;
+    use crate::appearance::MlipDevicePref;
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let mlip = ModelControls::default();
+    let mut studio = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+    studio.compute.set_mlip_model_for(MlipModel::PetOamL, true);
+    let size = Size::new(306., 480.);
+    let mut ui = UserInterface::build(
+        compute::mlip_picker(&studio, mlip),
+        size,
+        Cache::new(),
+        &mut renderer,
+    );
+    let mut labels = HudText::default();
+    ui.operate(&renderer, &mut labels);
+    assert!(
+        !labels
+            .0
+            .iter()
+            .any(|(label, _)| label.contains("Worker command"))
+    );
+    for (label, device) in [
+        ("Auto", MlipDevicePref::Auto),
+        ("Metal", MlipDevicePref::Gpu),
+        ("CPU", MlipDevicePref::Cpu),
+    ] {
+        let actions = click_mlip_label(&mut ui, &mut renderer, size, &labels, label);
+        if device == MlipDevicePref::Gpu && !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        {
+            assert!(actions.is_empty());
+        } else {
+            assert!(matches!(&*actions, [Action::SetNativeDevice(clicked)] if *clicked == device));
+        }
     }
 }
 
@@ -161,7 +323,7 @@ async fn conformer_labels_distinguish_all_atom_displacement_from_the_table_fit()
     )
     .await
     .unwrap();
-    let mlip = MlipState::default();
+    let mlip = ModelControls::default();
     let mut water = Structure::empty();
     water.add_atom("O", [0.; 3], None);
     water.add_atom("H", [0.96, 0., 0.], Some(0));
@@ -221,7 +383,7 @@ async fn conformer_labels_distinguish_all_atom_displacement_from_the_table_fit()
         assert!(rmsd > 0.01);
         let expected = if kind == "Heavy-atom" { 0. } else { rmsd };
         let mut ui = UserInterface::build(
-            container(compute_page(&studio, &mlip)).width(310),
+            container(compute_page(&studio, mlip)).width(310),
             Size::new(310., 2400.),
             Cache::new(),
             &mut renderer,
@@ -263,7 +425,7 @@ async fn single_point_energy_matches_the_completed_backend_in_the_badge_and_card
     .await
     .unwrap();
     let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
-    let mlip = MlipState::default();
+    let mlip = ModelControls::default();
     let mut result = run_local_calculation(
         &studio.structure,
         &ComputeConfig {
@@ -296,7 +458,7 @@ async fn single_point_energy_matches_the_completed_backend_in_the_badge_and_card
         let mut ui = UserInterface::build(
             iced::widget::column![
                 context_bar(&studio, false, None),
-                container(compute_page(&studio, &mlip)).width(360)
+                container(compute_page(&studio, mlip)).width(360)
             ],
             Size::new(1280., 1400.),
             Cache::new(),
@@ -347,7 +509,7 @@ async fn studio_gxtb_picker_handles_odd_electrons_and_unsupported_elements() {
     )
     .await
     .expect("software renderer");
-    let mlip = MlipState::default();
+    let mlip = ModelControls::default();
     let size = Size::new(306., 880.);
     for (metal, supported) in [("Au", true), ("Lr", true), ("Rf", false)] {
         let mut structure = Structure::empty();
@@ -358,7 +520,7 @@ async fn studio_gxtb_picker_handles_odd_electrons_and_unsupported_elements() {
         studio.compute.task = ComputeTask::SinglePoint;
         assert_eq!(studio.compute.xtb_method, XtbMethod::Gfn2Xtb);
         let mut ui = UserInterface::build(
-            compute_page(&studio, &mlip),
+            compute_page(&studio, mlip),
             size,
             Cache::new(),
             &mut renderer,
@@ -406,7 +568,7 @@ async fn omat_shows_the_actual_electron_count_and_tells_doublets_apart_from_ions
     )
     .await
     .expect("software renderer");
-    let settings = MlipState::default();
+    let settings = ModelControls::default();
     let mut gold = Structure::empty();
     for i in 0..13 {
         gold.add_atom("Au", [i as f64 * 2.88, 0., 0.], None);
@@ -422,7 +584,7 @@ async fn omat_shows_the_actual_electron_count_and_tells_doublets_apart_from_ions
         studio.compute.task = ComputeTask::SinglePoint;
         studio.compute.mlip_model = model;
         let mut ui = UserInterface::build(
-            compute_page(&studio, &settings),
+            compute_page(&studio, settings),
             Size::new(320., 900.),
             Cache::new(),
             &mut renderer,
@@ -850,7 +1012,7 @@ async fn long_reference_names_leave_clear_reachable_and_comparisons_explain_save
         .collapsed_sections
         .insert("Molecular & Steric Descriptors");
     studio.compute.task = ComputeTask::Neb;
-    let mlip = MlipState::default();
+    let mlip = ModelControls::default();
     let mut ui = UserInterface::build(
         analyze::analyze_page(&studio),
         size,
@@ -893,7 +1055,7 @@ async fn long_reference_names_leave_clear_reachable_and_comparisons_explain_save
             .any(|(label, _)| label.contains("Save excludes this reference"))
     );
     let mut ui = UserInterface::build(
-        compute::compute_page(&studio, &mlip),
+        compute::compute_page(&studio, mlip),
         size,
         Cache::new(),
         &mut renderer,
@@ -1036,7 +1198,7 @@ async fn studio_measurement_accepts_numbered_keyboard_picks_across_atom_pages() 
     }
     let mut studio = Studio::new(None, structure, None, None, [1; 3]);
     let size = Size::new(1280., 800.);
-    let mlip = MlipState::default();
+    let mlip = ModelControls::default();
     handle_studio_local_action(&mut studio, Action::SetTool(Tool::Measure));
     handle_studio_local_action(&mut studio, Action::SetAtomTablePage(Some(1)));
     let mut cache = Cache::new();
@@ -1055,7 +1217,7 @@ async fn studio_measurement_accepts_numbered_keyboard_picks_across_atom_pages() 
                 360.,
                 false,
                 None,
-                &mlip,
+                mlip,
                 None,
                 None,
                 &[],
@@ -1145,7 +1307,7 @@ async fn compute_panel_shows_legacy_and_unavailable_saved_method_notices_and_dis
     )
     .await
     .expect("software renderer");
-    let mlip = MlipState::default();
+    let mlip = ModelControls::default();
     let size = Size::new(320., 1100.);
 
     // 1. Legacy document notice appears until the user explicitly chooses a Compute method.
@@ -1153,7 +1315,7 @@ async fn compute_panel_shows_legacy_and_unavailable_saved_method_notices_and_dis
     legacy.compute.legacy_method_unset = true;
     {
         let mut ui = UserInterface::build(
-            compute_page(&legacy, &mlip),
+            compute_page(&legacy, mlip),
             size,
             Cache::new(),
             &mut renderer,
@@ -1172,7 +1334,7 @@ async fn compute_panel_shows_legacy_and_unavailable_saved_method_notices_and_dis
     handle_studio_local_action(&mut legacy, Action::SetMlipModel(MlipModel::LocalDemo));
     {
         let mut ui = UserInterface::build(
-            compute_page(&legacy, &mlip),
+            compute_page(&legacy, mlip),
             size,
             Cache::new(),
             &mut renderer,
@@ -1195,7 +1357,7 @@ async fn compute_panel_shows_legacy_and_unavailable_saved_method_notices_and_dis
     unknown.compute.task = ComputeTask::SinglePoint;
     {
         let mut ui = UserInterface::build(
-            compute_page(&unknown, &mlip),
+            compute_page(&unknown, mlip),
             size,
             Cache::new(),
             &mut renderer,
@@ -1259,7 +1421,7 @@ async fn compute_panel_shows_legacy_and_unavailable_saved_method_notices_and_dis
     periodic_ff.compute.task = ComputeTask::SinglePoint;
     {
         let mut ui = UserInterface::build(
-            compute_page(&periodic_ff, &mlip),
+            compute_page(&periodic_ff, mlip),
             size,
             Cache::new(),
             &mut renderer,

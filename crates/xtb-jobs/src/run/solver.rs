@@ -287,6 +287,7 @@ pub(crate) fn with_potential<T>(
     let mut potential = Xtb {
         compute: &mut |request| session.compute(request, cancel),
         evaluations: &mut Vec::new(),
+        last_gradient: None,
         failure: None,
     };
     let result = sample(&mut potential).map_err(|error| {
@@ -404,6 +405,7 @@ fn drive(
 ) -> Result<Completed, Failure> {
     let mut history = History::default();
     let mut evaluations = Vec::new();
+    let mut last_gradient = None;
     let outcome = if job.optimize {
         let xyz = job.positions.as_flattened();
         let positions: Vec<_> = xyz.iter().map(|x| x / ANGSTROM_PER_BOHR).collect();
@@ -411,6 +413,13 @@ fn drive(
         let mut xtb = Xtb {
             compute: &mut compute,
             evaluations: &mut evaluations,
+            last_gradient: (job.method == Method::Mlip
+                && !job.frequencies
+                && job
+                    .mlip
+                    .as_ref()
+                    .is_some_and(|m| m.cell_ang.is_some() && m.electronic_properties.is_none()))
+            .then_some(&mut last_gradient),
             failure: None,
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -456,6 +465,25 @@ fn drive(
     let final_xyz = outcome.as_ref().map(|outcome| outcome.positions.as_slice());
     let request = final_request(&job, final_xyz);
     let mut evaluate = |request: &Compute| {
+        // Periodic MLIP optimization already computed this gradient. Reuse
+        // the full answer only for the same geometry and requested properties.
+        if let Some((previous, computed)) = last_gradient.take()
+            && request.positions == previous.positions
+            && request.units == previous.units
+            && request.cell_ang == previous.cell_ang
+            && request.gradient
+            && !request.bond_orders
+            && request.orbitals == OrbitalOutput::None
+            && request.hessian.is_none()
+        {
+            // The final progress callback may have canceled the job. There
+            // is no worker call left to check the cancellation token.
+            #[cfg(not(target_arch = "wasm32"))]
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            return Ok(computed);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if request.hessian.is_some() {
             on_event(Event::Hessian);
@@ -548,6 +576,16 @@ fn options(job: &Job) -> Options {
         tight_final: job.frequencies,
         ..Options::default()
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if job.method == Method::Mlip
+        && let Some(model) = &job.mlip
+        && let Some(cell) = model.cell_ang
+    {
+        crate::periodic::configure_crystal_ions(&mut options, cell);
+        if model.model_id == "orb-v3-conservative-20-omat" {
+            options.line_search = reshiki_optimize::LineSearch::NeighborSwitches;
+        }
+    }
     if let Some(max_steps) = job.max_steps {
         options.max_steps = max_steps;
     }
@@ -624,6 +662,7 @@ fn angstroms(positions: &[f64]) -> Vec<[f64; 3]> {
 struct Xtb<'a> {
     compute: &'a mut dyn FnMut(&Compute) -> Result<Computed, Error>,
     evaluations: &'a mut Vec<Evaluation>,
+    last_gradient: Option<&'a mut Option<(Compute, Computed)>>,
     // The optimizer's Failed status carries only a string.
     failure: Option<Failure>,
 }
@@ -650,9 +689,14 @@ impl Potential for Xtb<'_> {
         self.evaluations.push(Evaluation::from(&computed));
         let rows = computed
             .gradient
+            .as_ref()
             .ok_or_else(|| EvalError::Failed("the xTB worker returned no gradient".into()))?;
         gradient.copy_from_slice(rows.as_flattened());
-        Ok(computed.energy)
+        let energy = computed.energy;
+        if let Some(cache) = &mut self.last_gradient {
+            **cache = Some((request, computed));
+        }
+        Ok(energy)
     }
 
     fn hessian(&mut self, positions: &[f64], out: &mut [f64]) -> Option<Result<(), EvalError>> {
@@ -871,6 +915,111 @@ pub(crate) mod tests {
             thermo: Default::default(),
             mlip: None,
         }
+    }
+
+    fn periodic_job() -> Job {
+        let mut job = job();
+        job.method = Method::Mlip;
+        job.positions = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+        let cell = [[6., 0., 0.], [1., 7., 0.], [0., 0., 8.]];
+        job.mlip = Some(protocol::MlipOpen {
+            weights_path: "model.safetensors".into(),
+            model_id: "orb-v3-conservative-20-omat".into(),
+            model_name: "Orb".into(),
+            weights_sha256: None,
+            device: protocol::MlipDevice::Auto,
+            low_memory: false,
+            electronic_properties: None,
+            cell_ang: Some(cell),
+        });
+        job.tight = true;
+        job.max_steps = Some(17);
+        job
+    }
+
+    #[test]
+    fn final_step_callback_can_cancel_a_cached_periodic_job() {
+        let cancel = Cancel::default();
+        let mut calls = 0;
+        let outcome = drive(
+            periodic_job().into(),
+            example_engine(),
+            None,
+            &cancel,
+            &mut |event| {
+                if let Event::Steps { first: 1, .. } = event {
+                    cancel.cancel();
+                }
+            },
+            |_| {
+                calls += 1;
+                let mut result = example_computed(-5. - calls as f64, 3.);
+                let mut gradient = vec![[0.; 3]; 3];
+                if calls == 1 {
+                    gradient[1][0] = 0.01;
+                }
+                result.gradient = Some(gradient);
+                Ok(result)
+            },
+        );
+        assert_eq!(outcome.err().unwrap().to_string(), canceled().to_string());
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn periodic_worker_uses_the_lattice_and_reuses_only_matching_gradients() {
+        let mut job = periodic_job();
+        let cell = job.mlip.as_ref().unwrap().cell_ang.unwrap();
+        let opts = options(&job);
+        assert_eq!(opts.method, Optimizer::Lbfgs);
+        assert_eq!(opts.fixed_atoms, [0]);
+        assert_eq!(opts.level, Level::Tight);
+        assert_eq!(opts.max_steps, 17);
+        assert_eq!(
+            opts.line_search,
+            reshiki_optimize::LineSearch::NeighborSwitches
+        );
+        assert_eq!(
+            opts.preconditioner_cell_bohr,
+            Some(cell.map(|row| row.map(|v| v / ANGSTROM_PER_BOHR)))
+        );
+        let check = |job: Job, expected_calls| {
+            let mut calls = 0;
+            let report = drive(
+                job.into(),
+                example_engine(),
+                None,
+                &Cancel::default(),
+                &mut |_| {},
+                |request| {
+                    calls += 1;
+                    let mut result = example_computed(-5., 3.);
+                    result.gradient = request.gradient.then(|| vec![[0.; 3]; 3]);
+                    Ok(result)
+                },
+            )
+            .unwrap()
+            .report;
+            assert!(report.converged);
+            assert_eq!(report.steps, 0);
+            assert_eq!(calls, expected_calls);
+            assert_eq!(report.evaluations.len(), expected_calls);
+        };
+        check(job.clone(), 1);
+        job.properties = Some(Properties {
+            gradient: true,
+            bond_orders: true,
+            orbitals: OrbitalOutput::None,
+        });
+        check(job.clone(), 2);
+        job.properties = None;
+        job.mlip.as_mut().unwrap().cell_ang = None;
+        assert_eq!(
+            options(&job).line_search,
+            reshiki_optimize::LineSearch::Armijo
+        );
+        assert!(options(&job).preconditioner_cell_bohr.is_none());
+        check(job, 2);
     }
 
     #[test]

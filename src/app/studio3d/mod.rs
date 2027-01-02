@@ -12,6 +12,8 @@ mod input;
 mod jobs;
 mod particles;
 mod persistence;
+mod phase;
+pub(super) use phase::data::Diagram;
 mod polymer;
 mod solid;
 mod structure;
@@ -203,6 +205,7 @@ pub enum SlabPosition {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    Phase(u64, phase::Action),
     /// Switch between 3D Studio and the 2D drawing tab; opens a 3D Studio tab if none exists.
     ToggleStudio,
     /// Open a brand-new standalone 3D tab (independent of any 2D drawing).
@@ -401,6 +404,8 @@ pub enum Action {
     RunScan(usize),
     #[cfg(not(target_arch = "wasm32"))]
     DownloadMlip(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    EnablePet,
     SelectMode(usize),
     ToggleModeAnimation,
     SetModeAmplitude(f32),
@@ -713,6 +718,7 @@ impl Origin {
 }
 
 pub(super) struct Studio {
+    phase: Option<phase::Browser>,
     origin: Option<Origin>,
     structure: Structure,
     active_preset: Option<Preset>,
@@ -897,6 +903,10 @@ pub(super) struct Studio {
 }
 
 impl Studio {
+    pub(super) fn is_phase_diagram(&self) -> bool {
+        self.phase.is_some()
+    }
+
     pub(super) fn title_name(&self) -> &str {
         &self.structure.name
     }
@@ -957,7 +967,8 @@ impl Studio {
     }
 
     pub(super) fn is_blank(&self) -> bool {
-        self.structure.atoms.is_empty()
+        self.phase.is_none()
+            && self.structure.atoms.is_empty()
             && self.origin.is_none()
             && self.saved_path.is_none()
             && !self.is_dirty()
@@ -1185,6 +1196,7 @@ impl Studio {
             )
         };
         Self {
+            phase: None,
             origin,
             structure,
             active_preset,
@@ -2417,7 +2429,11 @@ impl App {
                 self.studio_inspector_width(),
                 can_update,
                 destination.map(|tab| tab.name()),
-                &self.settings.mlip,
+                view::ModelControls {
+                    download: self.settings.mlip.download.as_ref(),
+                    error: self.settings.mlip.error.as_deref(),
+                    pet_disabled: self.appearance.mlip.pet_disabled,
+                },
                 self.studio_group.as_ref(),
                 self.studio_cluster.as_ref().map(|c| c.0.atoms.len()),
                 &self.appearance.input_templates,
@@ -2454,7 +2470,28 @@ impl App {
         if crate::branding::LITE {
             return None;
         }
-        self.tab.studio3d.as_ref()?;
+        let studio = self.tab.studio3d.as_ref()?;
+        if studio.phase.is_some()
+            && matches!(
+                message,
+                Message::Undo
+                    | Message::Redo
+                    | Message::Delete
+                    | Message::SelectAll
+                    | Message::Fit
+                    | Message::Save
+                    | Message::SaveAs
+                    | Message::ToggleInspector
+                    | Message::Commands(super::command_palette::Action::Open)
+                    | Message::Paste
+                    | Message::Copy(_)
+                    | Message::ContextKey(_)
+                    | Message::Escape
+                    | Message::Shortcut(super::shortcuts::Action::DeleteKey)
+            )
+        {
+            return Some(Task::none());
+        }
         match message {
             Message::Undo
             | Message::Redo
@@ -2656,6 +2693,24 @@ impl App {
         if crate::branding::LITE {
             return Task::none();
         }
+        // Diagram tabs use the Studio tab strip but have no editable structure.
+        if self
+            .tab
+            .studio3d
+            .as_deref()
+            .is_some_and(Studio::is_phase_diagram)
+            && !matches!(
+                action,
+                Action::Phase(..)
+                    | Action::ToggleStudio
+                    | Action::OpenNewTab
+                    | Action::ImportFile
+                    | Action::ImportedFile(..)
+                    | Action::OpenHelp
+            )
+        {
+            return Task::none();
+        }
         // A tab shortcut can precede an edit or activation from the old
         // inspector in the same widget batch. Only accept the current visit.
         let action = match action {
@@ -2797,6 +2852,18 @@ impl App {
                     studio.status = format!("3D element palette: {color_theme}");
                 }
                 Task::none()
+            }
+            Action::Phase(owner, action) => {
+                if self
+                    .tab
+                    .studio3d
+                    .as_ref()
+                    .is_some_and(|s| s.image_owner == owner)
+                {
+                    self.phase_action(action)
+                } else {
+                    Task::none()
+                }
             }
             Action::ImportFile => self.pick_studio3d_import(persistence::ImportTarget::Document),
             Action::ImportedFile(tab_id, result) => self.handle_studio3d_import(tab_id, result),
@@ -3319,6 +3386,10 @@ impl App {
             Action::RunCompute => self.run_studio3d_compute(false, None),
             #[cfg(not(target_arch = "wasm32"))]
             Action::RunScan(index) => self.run_studio3d_compute(false, Some(index)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::EnablePet => {
+                self.mlip_settings_action(super::mlip::Action::SetPetEnabled(true))
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Action::DownloadMlip(id) => {
                 self.mlip_settings_action(super::mlip::Action::Download(id))
@@ -5423,7 +5494,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::SetOrbitalIsovalue(..)
         | Action::OrbitalFinished(..) => {}
         #[cfg(not(target_arch = "wasm32"))]
-        Action::RunScan(_) | Action::DownloadMlip(_) | Action::MdProgress(..) => {}
+        Action::RunScan(_)
+        | Action::DownloadMlip(_)
+        | Action::EnablePet
+        | Action::MdProgress(..) => {}
         Action::ModeTick(..)
         | Action::RunCompute
         | Action::RunLocalPreview
@@ -6204,6 +6278,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
         | Action::ViewportSize(..)
+        | Action::Phase(..)
         | Action::ImportFile
         | Action::ImportedFile(..)
         | Action::ImportReferenceOverlay

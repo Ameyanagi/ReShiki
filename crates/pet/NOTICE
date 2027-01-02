@@ -1,0 +1,18 @@
+PET-OAM-L v0.1.1
+=================
+
+The ReShiki PET evaluator implements the conservative energy model described
+by the UPET and metatrain projects. The Rust and Metal implementations use
+a packed graph, analytical reverse pass and a fixed checkpoint layout.
+The reference tests use predictions from UPETCalculator.
+
+UPET 0.4.0
+https://github.com/lab-cosmo/upet
+metatrain 2026.5, metatrain/pet/modules
+https://github.com/metatensor/metatrain
+Copyright (c) 2023, Laboratory of Computational Science and Modeling
+Both projects publish the BSD 3-Clause terms in the accompanying LICENSE-BSD-3-Clause.
+
+The PET-OAM-L v0.1.1 checkpoint is a separate user download. The publisher
+lists BSD-3-Clause at https://huggingface.co/lab-cosmo/upet.
+ReShiki ships no checkpoint or learned parameters.

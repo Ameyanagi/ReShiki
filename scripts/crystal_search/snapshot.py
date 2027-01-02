@@ -3,7 +3,7 @@
 # requires-python = "==3.12.*"
 # dependencies = ["pymatgen-core==2026.12.15", "requests==2.34.2"]
 # ///
-"""Freeze MP thermo references for one unary or binary chemical system."""
+"""Freeze MP thermo references for a unary, binary or ternary chemical system."""
 
 import argparse
 import gzip
@@ -16,6 +16,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from importlib.metadata import version
+from itertools import combinations
 from pathlib import Path
 
 import requests  # ty: ignore[import-not-found]
@@ -108,9 +109,6 @@ def freeze(elements, docs, provenance):
                 "positions_ang": structure.cart_coords.tolist(),
             }
         )
-    for element in elements:
-        if not any(set(ref["species"]) == {element} for ref in references):
-            raise ValueError(f"No eligible elemental reference for {element}")
     snapshot = {
         "schema": 1,
         "provenance": provenance,
@@ -126,18 +124,22 @@ def freeze(elements, docs, provenance):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("system", help="Si or Na-Cl, for example")
+    parser.add_argument("system", help="Si, Na-Cl or Li-Al-O, for example")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--live", action="store_true", help="use mp-api and MP_API_KEY")
     args = parser.parse_args()
     elements = sorted(args.system.split("-"))
     if (
-        len(elements) > 2
+        len(elements) > 3
         or len(set(elements)) != len(elements)
         or not all(Element.is_valid_symbol(e) for e in elements)
     ):
-        parser.error("specify one element or two distinct element symbols separated by '-'")
-    systems = {*elements, "-".join(elements)}
+        parser.error("specify one to three distinct element symbols separated by '-'")
+    systems = {
+        "-".join(subset)
+        for size in range(1, len(elements) + 1)
+        for subset in combinations(elements, size)
+    }
     docs, provenance = (api_documents if args.live else archive_documents)(systems)
     snapshot = freeze(elements, docs, provenance)
     data = (json.dumps(snapshot, indent=2, sort_keys=True, allow_nan=False) + "\n").encode()

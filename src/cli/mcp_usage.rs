@@ -69,8 +69,9 @@ pub mod heap {
     /// The environment variable that sets the heap ceiling of `--mcp` and
     /// `--cli`.
     pub const HEAP_VARIABLE: &str = "RESHIKI_AGENT_HEAP_MB";
-    /// The heap ceiling without [`HEAP_VARIABLE`]: 2 GiB.
+    /// Default for MCP and ordinary CLI commands. PET can use more headroom.
     pub const DEFAULT_HEAP_MIB: usize = 2048;
+    pub const PET_MAX_AUTO_HEAP_MIB: usize = 8192;
     /// The ceilings [`HEAP_VARIABLE`] may set, in MiB.
     pub const HEAP_MIB: RangeInclusive<usize> = 256..=16384;
 }

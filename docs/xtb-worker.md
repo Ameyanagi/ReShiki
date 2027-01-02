@@ -390,7 +390,10 @@ BLAS installation is required.
   (`native/process`): its own process group or job, three pipes, CPU-time,
   resident-memory, address-space (Linux) and file-size limits. Defaults: 2 GiB
   heap budget, 3 GiB resident memory, one hour of CPU time for the whole
-  session, 64 GiB address space on Linux, and 64 MiB file size. The client
+  session, 64 GiB address space on Linux, and 64 MiB file size.
+  On macOS, a persistent worker keeps the file limit and returns `EFBIG`
+  to Metal for an oversized shader-cache write so the calculation can continue.
+  The client
   takes the `open` request's heap budget from its session limits. The client
   removes `AXTB_LAPACK` and `AXTB_LAPACK_BLAS` from the worker's environment
   so a parent process cannot choose a different LAPACK library. On Unix, an engine-enabled worker
@@ -473,8 +476,12 @@ fn hessian(&mut self, positions: &[f64], out: &mut [f64]) -> Option<Result<(), E
 
 The worker advertises the shared scientific frame size for energy, gradients,
 optimization, molecular dynamics and conformer jobs. xTB and Orb models
-use this path. [Native MACE Metal](mace-metal.md) runs in the ReShiki process.
-Clients also honor a smaller limit advertised by an older worker.
+use this path. [Native MACE Metal](mace-metal.md) and
+[PET-OAM-L](crystal-campaigns.md#install-pet-oam-l-for-studio-and-the-cli)
+run in the ReShiki process. PET keeps one model resident for the lifetime
+of an MD or relaxation job. Crystal search workers share a PET model and
+can batch the force evaluations of independent structures.
+Clients of the xTB protocol also honor a smaller limit advertised by an older worker.
 The frame size is a data limit. Actual capacity depends on the model, available
 memory, worker budgets, timeout and requested outputs.
 

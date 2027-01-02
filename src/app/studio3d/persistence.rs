@@ -32,6 +32,7 @@ pub(crate) enum StudioImport {
         #[cfg(target_arch = "wasm32")]
         browser: Option<crate::app::files::BrowserFile>,
     },
+    Phase(std::sync::Arc<super::Diagram>),
     Cif(super::cif::File),
     Coordinates(Box<ImportedCoordinates>),
 }
@@ -66,7 +67,7 @@ pub(in crate::app) fn prepare_import(
     let limit = import_limit(&path);
     if bytes.len() as u64 > limit {
         return Err(format!(
-            "{name} exceeds the {} MiB XYZ file limit",
+            "{name} exceeds the {} MiB Studio file limit",
             limit / (1024 * 1024)
         ));
     }
@@ -78,6 +79,9 @@ pub(in crate::app) fn prepare_import(
             #[cfg(target_arch = "wasm32")]
             browser: None,
         });
+    }
+    if name.to_ascii_lowercase().ends_with(".json") && text.trim_start().starts_with('{') {
+        return super::Diagram::parse(&text).map(|diagram| StudioImport::Phase(diagram.into()));
     }
     let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
     if format == "cif" {
@@ -437,7 +441,7 @@ impl App {
 
     pub(super) fn pick_studio3d_import(&mut self, target: ImportTarget) -> Task<Message> {
         let title = match target {
-            ImportTarget::Document => "Open 3D or Crystal Structure",
+            ImportTarget::Document => "Open Structure or Ternary Search JSON",
             ImportTarget::Reference => "Open Reference Structure for Overlay",
             ImportTarget::NebProduct => "Open Product Structure for NEB / TS Path",
         };
@@ -529,6 +533,10 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let ImportedCoordinates { structure, frames } = match result {
+                Ok(Some(StudioImport::Phase(diagram))) => {
+                    app.open_phase_diagram(diagram);
+                    return;
+                }
                 Ok(Some(StudioImport::Cif(file))) => {
                     let _ = app.choose_cif(file, None);
                     return;
@@ -954,6 +962,9 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
+                Ok(Some(StudioImport::Phase(_))) => {
+                    Err("Open a crystal from the ternary diagram first.".into())
+                }
                 Ok(Some(StudioImport::Native { path, text, .. })) => {
                     let label = path
                         .file_name()
@@ -1117,6 +1128,9 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
+                Ok(Some(StudioImport::Phase(_))) => {
+                    Err("Open a crystal from the ternary diagram first.".into())
+                }
                 Ok(Some(StudioImport::Native { text, .. })) => StudioDocument::from_json(&text)
                     .map(|doc| doc.structure)
                     .map_err(|e| format!("Invalid .rsk3d document: {e}")),
@@ -2093,6 +2107,7 @@ Lattice="5 0 0 0 5 0 0 0 5"
             SavedComputeMethod::Mlip(MlipModel::OrbMolV2Fp16),
             SavedComputeMethod::Mlip(MlipModel::OrbMolV2Fp32),
             SavedComputeMethod::Mlip(MlipModel::MaceMetal),
+            SavedComputeMethod::Mlip(MlipModel::PetOamL),
             SavedComputeMethod::Mlip(MlipModel::OrbV3Omat),
             SavedComputeMethod::ForceField(ForceFieldKind::Mmff94s),
             SavedComputeMethod::ForceField(ForceFieldKind::Uff),

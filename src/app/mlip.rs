@@ -1,4 +1,4 @@
-//! Machine Learning Potential (OrbMol / Orb-v3) management for Settings:
+//! Machine learning potential management for Settings:
 //! curated catalog downloader with SHA-256 verification and atomic install,
 //! local `.safetensors` picker, ★ default model selection, hardware probe,
 //! and electronic-properties fallback preferences.
@@ -25,6 +25,8 @@ use super::settings_page::text_button;
 #[cfg(not(target_arch = "wasm32"))]
 use super::workspace::{control, error_text, horizontal_line, hover_hint, muted_text};
 use super::{App, Message};
+#[cfg(not(target_arch = "wasm32"))]
+use reshiki::mlip_download::{PET, PET_OVERRIDE_WARNING, pet_override};
 
 impl MlipLocalModel {
     pub(super) fn is_omat(&self) -> bool {
@@ -71,6 +73,8 @@ impl MlipLocalModel {
 #[derive(Debug, Clone)]
 pub enum Action {
     Star(String),
+    #[cfg(not(target_arch = "wasm32"))]
+    SetPetEnabled(bool),
     Download(String),
     CancelDownload,
     DownloadProgress {
@@ -156,6 +160,19 @@ impl App {
             return Task::none();
         }
         match action {
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::SetPetEnabled(enabled) => {
+                self.settings.mlip.confirm_remove = None;
+                self.settings.mlip.error = None;
+                self.settings.mlip.notice = Some(if enabled {
+                    "PET-OAM-L enabled for new Studio calculations.".into()
+                } else {
+                    "PET-OAM-L disabled in Studio. Weights, running calculations and results are kept.".into()
+                });
+                self.appearance.mlip.pet_disabled = !enabled;
+                self.save_preference(Section::Calculations, "PET-OAM-L in 3D Studio");
+                Task::none()
+            }
             Action::HardwareDetected(summary) => {
                 self.settings.mlip.probing_hardware = false;
                 self.settings.mlip.hardware = Some(summary);
@@ -241,6 +258,20 @@ impl App {
                     self.settings.mlip.download = None;
                 }
                 match result {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Ok(_) if id == PET.id => {
+                        self.settings.mlip.error = None;
+                        if self.appearance.mlip.pet_disabled {
+                            self.appearance.mlip.pet_disabled = false;
+                            self.save_preference(Section::Calculations, "PET-OAM-L in 3D Studio");
+                        }
+                        self.settings.mlip.notice = Some(if pet_override().is_some() {
+                            PET_OVERRIDE_WARNING.into()
+                        } else {
+                            "PET-OAM-L is ready for periodic calculations in 3D Studio and the CLI."
+                                .into()
+                        });
+                    }
                     Ok(model) => {
                         let name = model.name.clone();
                         let model_id = model.id.clone();
@@ -267,7 +298,7 @@ impl App {
                 if self.settings.mlip.download.is_some() {
                     return Task::none();
                 }
-                let Some(entry) = reshiki_mlip::find_catalog(&id) else {
+                let Some(entry) = reshiki::mlip_download::find(&id) else {
                     self.settings.mlip.error = Some(format!("Unknown MLIP catalog entry `{id}`."));
                     return Task::none();
                 };
@@ -358,6 +389,11 @@ impl App {
             Action::RequestRemove(id) => {
                 self.settings.mlip.error = None;
                 self.settings.mlip.notice = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                if id == PET.id {
+                    self.settings.mlip.confirm_remove = Some(id);
+                    return Task::none();
+                }
                 let needs_confirm = self
                     .appearance
                     .mlip
@@ -387,6 +423,18 @@ impl App {
                 self.settings.mlip.confirm_remove = None;
                 #[cfg(target_arch = "wasm32")]
                 let _ = id;
+                #[cfg(not(target_arch = "wasm32"))]
+                if id == PET.id {
+                    // Never remove an arbitrary RESHIKI_PET_MODEL override.
+                    if let Some(path) = PET.installed_path()
+                        && path.is_file()
+                        && let Err(err) = std::fs::remove_file(&path)
+                    {
+                        self.settings.mlip.error =
+                            Some(format!("Could not delete PET checkpoint: {err}"));
+                    }
+                    return Task::none();
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(pos) = self.appearance.mlip.models.iter().position(|m| m.id == id) {
                     if let Some(target) = self.appearance.mlip.models.get(pos)
@@ -437,11 +485,9 @@ impl App {
         if active_default.is_none() {
             rows = rows.push(
                 container(
-                    text(
-                        "Not set up yet — download a model below or add a local .safetensors file.",
-                    )
-                    .size(11.5)
-                    .style(muted_text),
+                    text("Choose an Orb model for molecular jobs.")
+                        .size(11.5)
+                        .style(muted_text),
                 )
                 .padding(iced::Padding {
                     bottom: 8.,
@@ -454,12 +500,20 @@ impl App {
         let mut row_count = 0usize;
 
         // Curated catalog models (including any local checkpoint matched to a catalog entry).
-        for entry in reshiki_mlip::CATALOG {
+        for entry in reshiki_mlip::CATALOG
+            .iter()
+            .chain(reshiki::mlip_download::find(PET.id))
+        {
             if row_count > 0 {
                 rows = rows.push(horizontal_line());
             }
             row_count += 1;
 
+            let pet = entry.id == PET.id;
+            let checkpoint = pet
+                .then(|| PET.installed_path())
+                .flatten()
+                .filter(|path| path.is_file());
             let installed = prefs
                 .models
                 .iter()
@@ -498,7 +552,46 @@ impl App {
                 .spacing(2)
                 .width(Length::Fill);
 
-            let action_el: Element<'_, Message> = if let Some(dl) = downloading {
+            let custom = if pet { pet_override() } else { None };
+            if custom
+                .as_ref()
+                .or(checkpoint.as_ref())
+                .is_some_and(|p| p.is_file())
+            {
+                let label = if prefs.pet_disabled {
+                    "Enable in Studio"
+                } else {
+                    "Disable in Studio"
+                };
+                info = info.push(
+                    reshiki::accessibility::button(
+                        "settings-mlip-pet-enabled",
+                        format!("{label} · PET-OAM-L"),
+                        text(label).size(11),
+                    )
+                    .padding([4, 8])
+                    .style(if prefs.pet_disabled { primary } else { outline })
+                    .on_press(Action::SetPetEnabled(prefs.pet_disabled).into()),
+                );
+            }
+            let action_el: Element<'_, Message> = if let Some(path) = custom {
+                let exists = path.is_file();
+                let status = if exists {
+                    "Using RESHIKI_PET_MODEL. Unset it and restart to manage the app download."
+                } else {
+                    "RESHIKI_PET_MODEL is missing. Correct it or unset it and restart to use the app download."
+                };
+                info = info.push(hover_hint(
+                    text(status)
+                        .size(11)
+                        .style(if exists { muted_text } else { error_text }),
+                    path.to_string_lossy().into_owned(),
+                    tooltip::Position::Bottom,
+                ));
+                text(if exists { "Custom path" } else { "Check path" })
+                    .size(12)
+                    .into()
+            } else if let Some(dl) = downloading {
                 if dl.total == 0 {
                     info = info.push(text("Connecting…").size(11).style(muted_text));
                 } else {
@@ -526,6 +619,19 @@ impl App {
                 .style(outline)
                 .on_press(Action::CancelDownload.into())
                 .into()
+            } else if let Some(path) = checkpoint {
+                info = info.push(hover_hint(
+                    text(format!(
+                        "Installed · {} MB · {}",
+                        entry.size_mb(),
+                        entry.license
+                    ))
+                    .size(11)
+                    .style(muted_text),
+                    path.to_string_lossy().into_owned(),
+                    tooltip::Position::Bottom,
+                ));
+                remove_control(entry.id, entry.short_label, confirming)
             } else if let Some(inst) = installed {
                 let mb = round_mb(inst.file_bytes);
                 if inst.from_catalog {
@@ -946,141 +1052,17 @@ fn start_download(
 fn download_blocking(
     entry: &'static reshiki_mlip::CatalogEntry,
     cancel: &AtomicBool,
-    mut on_progress: impl FnMut(u64, u64),
+    on_progress: impl FnMut(u64, u64),
 ) -> Result<MlipLocalModel, String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Write as _;
-
-    let dest = entry.installed_path().ok_or_else(|| {
-        "Could not determine application data directory for MLIP models.".to_owned()
-    })?;
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create model directory: {e}"))?;
-    }
-    static PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
-    let part = dest.with_extension(format!("safetensors.part.{}.{seq}", std::process::id()));
-    let url = entry.download_url();
-    let parsed_url =
-        reqwest::Url::parse(&url).map_err(|e| format!("Invalid MLIP catalog URL `{url}`: {e}"))?;
-    let is_loopback = matches!(
-        parsed_url.host_str(),
-        Some("localhost" | "127.0.0.1" | "::1")
-    );
-
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("Failed to start download runtime: {e}"))?;
-
-    let sha256_hex = match rt.block_on(async {
-        let client = reqwest::Client::builder()
-            .https_only(!is_loopback)
-            .connect_timeout(std::time::Duration::from_secs(20))
-            .read_timeout(std::time::Duration::from_secs(60))
-            .user_agent(concat!("ReShiki/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| format!("Could not initialize HTTPS client: {e}"))?;
-
-        let mut resp = client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| format!("Download failed for {url}: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "Download failed ({}): {} — you can also add a local .safetensors file.",
-                resp.status(),
-                url
-            ));
-        }
-
-        let total = resp.content_length().unwrap_or(entry.size_bytes);
-        let mut file = std::fs::File::create(&part)
-            .map_err(|e| format!("Could not create temporary download file: {e}"))?;
-        let mut hasher = Sha256::new();
-        let mut received = 0u64;
-        let mut last_reported = 0u64;
-
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Network error during download: {e}"))?
-        {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("canceled".to_owned());
-            }
-            file.write_all(&chunk)
-                .map_err(|e| format!("Disk write error: {e}"))?;
-            hasher.update(&chunk);
-            received = received.saturating_add(chunk.len() as u64);
-            if received.saturating_sub(last_reported) >= 256 * 1024 || received >= total {
-                last_reported = received;
-                on_progress(received, total);
-            }
-        }
-        file.sync_all()
-            .map_err(|e| format!("Disk flush error: {e}"))?;
-        let digest = hasher.finalize();
-        let mut hex = String::with_capacity(64);
-        for byte in digest {
-            use std::fmt::Write as _;
-            let _ = write!(&mut hex, "{byte:02x}");
-        }
-        Ok::<String, String>(hex)
-    }) {
-        Ok(hex) => hex,
-        Err(err) => {
-            let _ = std::fs::remove_file(&part);
-            return Err(err);
-        }
-    };
-
-    if !sha256_hex.eq_ignore_ascii_case(entry.sha256) {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!(
-            "SHA-256 verification failed for {} (expected {}, got {sha256_hex}).",
-            entry.filename, entry.sha256
-        ));
-    }
-
-    let summary = reshiki_mlip::inspect_safetensors(&part).map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        format!("Downloaded checkpoint is invalid: {e}")
-    })?;
-    if !summary.config.conservative {
-        let _ = std::fs::remove_file(&part);
-        return Err("Downloaded checkpoint is not a conservative potential.".into());
-    }
-
-    if cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&part);
-        return Err("canceled".to_owned());
-    }
-
-    // Atomic rename into final path so readers never observe partial writes.
-    #[cfg(target_os = "windows")]
-    if dest.exists()
-        && let Err(e) = std::fs::remove_file(&dest)
-    {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("Could not replace existing model file: {e}"));
-    }
-    if let Err(e) = std::fs::rename(&part, &dest) {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("Could not finalize downloaded model file: {e}"));
-    }
-
+    let installed = reshiki::mlip_download::download(entry.id, cancel, on_progress)?;
     Ok(MlipLocalModel {
         id: entry.id.to_owned(),
         name: entry.short_label.to_owned(),
-        path: dest.to_string_lossy().into_owned(),
+        path: installed.to_string_lossy().into_owned(),
         from_catalog: true,
-        sha256: Some(sha256_hex),
-        charge_spin_aware: summary.config.has_charge_spin_cond,
-        compact_fp16: summary.compact_fp16,
-        file_bytes: summary.file_bytes,
+        sha256: Some(entry.sha256.to_owned()),
+        charge_spin_aware: entry.charge_spin_aware,
+        compact_fp16: entry.compact_fp16,
+        file_bytes: entry.size_bytes,
     })
 }

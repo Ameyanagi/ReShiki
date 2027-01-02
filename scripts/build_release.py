@@ -29,6 +29,7 @@ from check_runtime_dependencies import (
     verify_agent_api,
     verify_macos_workers,
     verify_payload,
+    verify_pet_cli,
     verify_runtime,
     verify_single_executable,
 )
@@ -931,6 +932,8 @@ def verify_archive(archive_path, signed=False, *, lite=False):
             verify_inchi_worker(binary, metadata["inchi"]["version"])
             verify_xtb_worker(binary, metadata)
             verify_xtb_cli(binary, metadata)
+            if metadata["xtb"]["included"]:
+                verify_pet_cli(binary)
         verify_runtime(binary, folder)
         if not lite:
             verify_agent_api(binary, folder, quarantine=signed and platform.system() == "Darwin")
